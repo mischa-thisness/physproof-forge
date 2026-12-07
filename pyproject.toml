@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "physproof-forge"
+version = "0.1.0"
+description = "Untrusted GPU CEGIS & exact Q4.11 CROWN BaB certificate synthesis for PhysProof"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.optional-dependencies]
+gpu = ["torch>=2.2"]
+dev = ["pytest>=8.0"]
