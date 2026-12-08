@@ -4,6 +4,13 @@ All notable changes to **physproof-forge** are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+- **Gate 0 P0-B Anti-Goodhart Guards (`guards/rsi_guard.py`, `tests/test_rsi_guard.py`):**
+  - Added `IMMUTABLE_PATHS` quarantine checker (`check-paths`) protecting the `10` `GapCorrectness*` files, `12` locked `PermanentSorryRegistry` modules, `PhysProof/Validation/*`, `PhysProof/Util/*`, `PhysProof/Linter.lean`, `PhysProof/Axioms/LiveAxiomInventory.lean`, `TRUST.md`, `README.md`, `lakefile.*`, `lake-manifest.json`, `lean-toolchain`, and `.github/*`.
+  - Added transitive dependency-cone `statement_and_defs_sha256` pinning & fail-closed verification (`pin`, `verify-pin`) hashing target theorem signatures together with every reachable upstream project helper `def`/`abbrev`/`structure`/`class`/`inductive`/`opaque`/`axiom`/`instance` across local imports.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added
