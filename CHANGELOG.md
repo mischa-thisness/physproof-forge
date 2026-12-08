@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **OLED × Google Neon Visual Suite & Flagship Technical Documentation (`docs/assets/{hero-banner.png,social-preview.png,logo.svg,icon.png,forge-architecture.png}`, `README.md`, `CITATION.cff`, `pyproject.toml`):**
+  - Added Molten Gemini Neon Orange (`#FF5E1A`) OLED × Google Neon visual identity matching the 4-repo `PhysProof` stack palette (`PhysProof` Violet `#A855F7`, `physproof-system` Gold `#FFB800`, `physproof-live` Crimson `#FF2A6D`, `physproof-forge` Orange `#FF5E1A`): pure-vector luminous polytope-anvil emblem (`logo.svg`, `512px` `icon.png`), `1600×520` README hero banner, `1280×640` GitHub social preview, and `1600px` 2× Retina zero-trust synthesis & anti-Goodhart architecture blueprint.
+  - Expanded `README.md` with complete motivation, operational vs. gated Wave 1+ roadmap (`CNL-20261208-15A8`), exact `Q4.11` / `2^20` `Aff2` CROWN BaB & 3-vertex `affReLU` technical specification, `IMMUTABLE_PATHS` & transitive `statement_and_defs_sha256` Merkle-pin specification, CLI reference, 4-repo ecosystem map, `CITATION.cff`, and enriched `pyproject.toml` metadata.
 - **Gate 0 P0-B Anti-Goodhart Guards (`guards/rsi_guard.py`, `tests/test_rsi_guard.py`):**
   - Added `IMMUTABLE_PATHS` quarantine checker (`check-paths`) protecting the `10` `GapCorrectness*` files, `12` locked `PermanentSorryRegistry` modules, `PhysProof/Validation/*`, `PhysProof/Util/*`, `PhysProof/Linter.lean`, `PhysProof/Axioms/LiveAxiomInventory.lean`, `TRUST.md`, `README.md`, `lakefile.*`, `lake-manifest.json`, `lean-toolchain`, and `.github/*`.
   - Added transitive dependency-cone `statement_and_defs_sha256` pinning & fail-closed verification (`pin`, `verify-pin`) hashing target theorem signatures together with every reachable upstream project helper `def`/`abbrev`/`structure`/`class`/`inductive`/`opaque`/`axiom`/`instance` across local imports.

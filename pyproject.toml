@@ -5,11 +5,42 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "physproof-forge"
 version = "0.1.0"
-description = "Untrusted GPU CEGIS & exact Q4.11 CROWN BaB certificate synthesis for PhysProof"
+description = "Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, and Gate-0 anti-Goodhart guards for PhysProof Lean 4.36"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
+authors = [{ name = "Mischa" }]
+keywords = [
+  "lean4",
+  "formal-verification",
+  "neural-network-verification",
+  "crown",
+  "cegis",
+  "lyapunov",
+  "control-theory",
+  "anti-goodhart",
+  "fixed-point",
+  "branch-and-bound",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Mathematics",
+  "Topic :: Scientific/Engineering :: Physics",
+  "Topic :: Security",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/mischa-thisness/physproof-forge"
+Repository = "https://github.com/mischa-thisness/physproof-forge"
+Observatory = "https://physproof.thisness.us/"
+Issues = "https://github.com/mischa-thisness/physproof-forge/issues"
 
 [project.optional-dependencies]
 gpu = ["torch>=2.2"]

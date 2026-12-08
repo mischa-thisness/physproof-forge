@@ -1,0 +1,25 @@
+cff-version: 1.2.0
+title: physproof-forge
+message: "If you use or reference physproof-forge, please cite it using the metadata below."
+type: software
+authors:
+  - name: Mischa
+repository-code: "https://github.com/mischa-thisness/physproof-forge"
+url: "https://physproof.thisness.us/"
+license: MIT
+keywords:
+  - lean4
+  - formal-verification
+  - neural-network-verification
+  - crown
+  - cegis
+  - control-theory
+  - lyapunov
+  - anti-goodhart
+  - branch-and-bound
+  - fixed-point
+abstract: >-
+  Zero-trust off-kernel synthesis, exact Q4.11 CROWN branch-and-bound
+  certificate generation, balanced zero-Mathlib Lean 4 shard emission, and
+  Gate-0 anti-Goodhart guards (IMMUTABLE_PATHS quarantine and transitive
+  dependency-cone statement_and_defs_sha256 pinning) for PhysProof.
