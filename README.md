@@ -23,6 +23,7 @@
   <a href="#technical-specification-exact-q411-crown-bab">Q4.11 CROWN Spec</a> ·
   <a href="#technical-specification-gate-0-anti-goodhart-guards">Anti-Goodhart Spec</a> ·
   <a href="#cli-reference--reproducibility">CLI Reference</a> ·
+  <a href="docs/README.md">Council &amp; Research Docs</a> ·
   <a href="#4-repository-verified-stack">Ecosystem</a> ·
   <a href="#citation">Citation</a>
 </p>
@@ -55,15 +56,16 @@ Formalizing mathematical physics and verified neural control creates an inherent
 | **Balanced 16-Shard Lean Emitter & Negative Controls** | Partitions any verified `CertTree` into 16 balanced zero-Mathlib Lean 4 shards (`<= 200k` heartbeats/shard), exports compact Canvas2D visualization JSON, and checks both **1-LSB (`-1/2048`) bias tamper rejection** and **passive $u \equiv 0$ failure** before emitting Lean. | Emits `DuffingCert/{Spec,Shard00..Shard15,Assembly,Theorem}.lean` (`PP-0147`–`PP-0149`); 4 closures independently re-checked in browser Wasm `nanoda_lib 0.4.33`. | [`control/emit_lean_shards.py`](control/emit_lean_shards.py)<br>[`control/verify_cert.py`](control/verify_cert.py) |
 | **Gate 0 Anti-Goodhart Quarantine & Transitive Cone Pinning** | Zero-dependency fail-closed `IMMUTABLE_PATHS` quarantine (`10` `GapCorrectness*` files, `12` locked `PermanentSorryRegistry` modules, `Validation/*`, `Util/*`, `Linter.lean`, `LiveAxiomInventory.lean`, `TRUST.md`, `README.md`, `lakefile.*`, `.github/*`) + BFS transitive `statement_and_defs_sha256` Merkle pinning (`8/8` repo unit tests PASS). | Enforced in `PhysProof`'s blocking PR gate (`.github/workflows/hygiene-gate.yml`) and paired with `PhysProof/Linter.lean` + `physproof-live` air-gapped Ed25519 `PPLE v1` attestation. | [`guards/rsi_guard.py`](guards/rsi_guard.py)<br>[`tests/test_rsi_guard.py`](tests/test_rsi_guard.py) |
 
-### Gated Roadmap (Executive Council Charter `CNL-20261208-15A8`)
+### Gated Roadmap (Executive Council Charters `CNL-20261208-15A8` & `CNL-20261208-2E61`)
 
 > [!IMPORTANT]
-> **Autonomous RSI Execution Status: DISABLED (Gate 0 Complete).**
-> Under ratified Executive Council Decision `CNL-20261208-15A8` (`PhysProof/docs/council/CNL-20261208-15A8_physproof_rsi_charter.md`), `physproof-forge` is designed to become the off-kernel proof-search, α-CROWN / SDP-CROWN dual-witness synthesis, and candidate-generation engine for gated Wave 1+ recursive improvement workflows — **strictly outside the kernel TCB** and **only after** Gate 0 anti-Goodhart, Colab cache, edge hardening, and air-gapped post-merge Ed25519 attestation pass. No scheduled autonomous sidecars, `rsi/auto/*` bots, or unattested public `#engine` feeds are active in this repository.
+> **Autonomous RSI Execution Status: DISABLED (Gate 0 Active).**
+> Under ratified Executive Council Decisions [`CNL-20261208-15A8`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/council/CNL-20261208-15A8_physproof_rsi_charter.md) and [`CNL-20261208-2E61`](docs/council/CNL-20261208-2E61_wave2_physproof_forge_charter.md) (grounded in Deep Research Dossier [`DR-20261208-D203`](docs/research/DR-20261208-D203_wave2_physproof_forge_unified_physics.md)), `physproof-forge` is governed strictly outside the kernel TCB. Autonomous Wave 1/Wave 2 candidate PR generation remains disabled until all Pre-Activation Go-Gates (`G0-Sec`, `G0-Data`, `G0-SPDX`, `G1-MVW2`, and air-gapped post-merge Ed25519 attestation) pass. No scheduled autonomous sidecars, `rsi/auto/*` bots, or unattested public `#engine` feeds are active in this repository.
 
-Planned gated expansions once explicitly authorized:
+Planned gated expansions once explicitly authorized (see [`docs/README.md`](docs/README.md) for full Council & Deep Research records):
 - **Wave 1A — Asymmetric α-CROWN & SDP-CROWN Dual-Witness Generators:** Off-kernel Python/GPU optimizers synthesizing optimizable lower-slope $\alpha \in [0, 1]$ vectors and exact rational SDP dual multipliers $\lambda$ for `PhysProof`'s `AlphaCrown.lean` (`PP-0156`) and zero-Mathlib `SDPCrown/RatKernel.lean` (`PP-0036`, `PP-0155`).
 - **Wave 1B — Gated Candidate Synthesis & Air-Gapped Attestation Receipts:** Producing structured `PPLE v1` search-episode traces verified exclusively by `PhysProof`'s Lean 4.36 kernel + `nanoda_lib 0.4.33` Wasm closures and signed post-merge in GitHub's reviewer-gated `engine-attest` Environment (zero signing keys ever present on synthesis or Colab hosts).
+- **Wave 2 (MVW2) — Grammar-Bounded SMEFT/WET Multi-Experiment Falsification Workbench (`CNL-20261208-2E61`):** Pure-MIT native Windows 11 vertical slice (`BasisGen`, `wilson`, 4D/8D `flavio`, `pyhf`, `pdg`, `nautilus-sampler`, `anesthetic`, clean-room MDL) with Two-Repo SPDX Firewall and zero-Mathlib Class A Lean 4.36 certificates (`<5 MiB` `nanoda_lib` Wasm), sharing `CNL-20261208-15A8`'s single global compute/PR cap.
 
 ---
 
@@ -247,7 +249,11 @@ physproof-forge/
 ├── tests/
 │   ├── test_q411_crown.py   # 3-case exact Int.ediv, Aff2 enclosure & Q4.11 quantization tests
 │   └── test_rsi_guard.py    # 5-case fail-closed quarantine, drift & proof-refactor invariance tests
-├── docs/assets/             # OLED × Google Neon hero, social preview, SVG/PNG icon & architecture schematic
+├── docs/
+│   ├── README.md            # Public index of Executive Council records & Deep Research dossiers
+│   ├── council/             # Scrubbed Executive Council Decision Records (CNL-20261208-2E61)
+│   ├── research/            # Scrubbed Primary-Source Deep Research Dossiers (DR-20261208-D203)
+│   └── assets/              # OLED × Google Neon hero, social preview, SVG/PNG icon & architecture schematic
 ├── pyproject.toml           # Package metadata (stdlib core; optional [gpu] & [dev] extras)
 ├── CITATION.cff             # Citation metadata
 ├── CHANGELOG.md             # Keep a Changelog 1.1.0 history

@@ -1,0 +1,29 @@
+# `physproof-forge` — Executive Council Decisions & Deep Research Dossiers
+
+Public archive of adversarial Executive Council deliberations and primary-source Deep Research dossiers governing **`mischa-thisness/physproof-forge`** and its zero-trust synthesis interfaces with [`PhysProof`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md), [`physproof-system`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md), and [`physproof-live`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md).
+
+All documents in this archive have been scrubbed of local workstation paths, hostnames, private endpoints, and personal metadata.
+
+---
+
+## 1. Executive Council Decision Records (`docs/council/`)
+
+| ID / Date | Verdict | Consensus | Paired Dossier | Document |
+| :--- | :--- | :---: | :--- | :--- |
+| `CNL-20261208-2E61` (2026-12-08) | `APPROVE_WITH_GATES` (87%) | 6/7 *(1 `PIVOT`)* | [DR-20261208-D203](research/DR-20261208-D203_wave2_physproof_forge_unified_physics.md) | [Wave 2 `physproof-forge` Architecture, Native Windows 11 Routing, Two-Repo SPDX Firewall & Phased Rollout Charter](council/CNL-20261208-2E61_wave2_physproof_forge_charter.md) |
+
+---
+
+## 2. Deep Research Dossiers (`docs/research/`)
+
+| ID / Date | Grade · Conf | Primary Ratio | Document |
+| :--- | :---: | :---: | :--- |
+| `DR-20261208-D203` (2026-12-08) | `A` · 92% | 99% *(156 URLs)* | [Wave 2 `physproof-forge`: Lagrangian-to-Numbers Compiler, Anti-Epicycle Firewalls, Public Experimental Datasets & Solo-Compute Discovery Architecture](research/DR-20261208-D203_wave2_physproof_forge_unified_physics.md) |
+
+---
+
+## 3. Companion Repository Archives
+
+- **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Upstream RSI Charter (`CNL-20261208-15A8` / `DR-20261208-35C9`), Track 3 E4 Raw-Data Council (`CNL-20261207-D2AB`), Track 5 Neural Control & Symplectic Council (`CNL-20261207-F8B5`), and Lean 4.36 mathematical physics dossiers.
+- **[`physproof-system/docs/`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md)** — Tacit Research Superoptimization Dossier (`DR-20261206-TACIT`), Phase 1 Zero-Churn Council (`CNL-20261207-3370`), and PhysProof-SoC Blueprint.
+- **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — UI/UX OLED Redesign Council (`CNL-20261208-E8E3`), Bare-Metal Wasm/GPU/Cloudflare Benchmark Dossier, and Live Production Audits.
