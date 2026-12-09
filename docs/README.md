@@ -14,11 +14,14 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 ---
 
-## 2. Deep Research Dossiers (`docs/research/`)
+## 2. Deep Research Dossiers & Readiness Audits (`docs/research/` & Verdict Cards)
 
 | ID / Date | Grade · Conf | Primary Ratio | Document |
 | :--- | :---: | :---: | :--- |
 | `DR-20261208-D203` (2026-12-08) | `A` · 92% | 99% *(156 URLs)* | [Wave 2 `physproof-forge`: Lagrangian-to-Numbers Compiler, Anti-Epicycle Firewalls, Public Experimental Datasets & Solo-Compute Discovery Architecture](research/DR-20261208-D203_wave2_physproof_forge_unified_physics.md) |
+| `G2-Phase2` (2026-12-08) | `Audit` · PASS | Live Benchmarks + Primary DOIs | [Gate `G2-Phase2` Readiness Audit: `E4DischargeCore`, Colab Linux `CLASS`/`smelli`/`candl-like`, RTX 5090 `sbi` SBC/TARP & Post-LUNA-2020 BBN](research/G2_phase2_readiness_audit.md) |
+| `G1-MVW2` (2026-12-08) | `Verdict Card` | Live Win11 Pilot | [MVW2 Pilot 1-Screen Verdict Card (`Mvw2Pilot`)](mvw2_pilot_verdict_card.md) |
+| `Cert #2` (2026-12-08) | `Verdict Card` | Live Win11 UV Sweep | [Wave 2 Real UV/BSM Sweep Verdict Card (`UvZPrimeLeptoquark`)](uv_sweep_verdict_card.md) |
 
 ---
 
