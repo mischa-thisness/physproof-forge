@@ -59,3 +59,6 @@ wave2-mvw2 = [
 wave2-smelli-audit = [
   "smelli==2.4.3",
 ]
+
+[tool.setuptools.packages.find]
+include = ["control*", "guards*", "wave2*"]
