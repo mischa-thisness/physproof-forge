@@ -36,6 +36,9 @@ jobs:
       - name: Run zero-dependency stdlib unit tests
         run: python -m unittest discover -s tests -v
 
+      - name: Run Gate 0 guard-mutation verification suite (100% kill rate)
+        run: python -m guards.guard_mutation --repo . --workers 4
+
       - name: Run Gate G0-SPDX pyproject & source firewall audit
         run: python -m guards.spdx_audit --repo . --check-pyproject --check-source
 

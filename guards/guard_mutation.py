@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Pure-stdlib Guard-Mutation CI Gate for `physproof-forge/guards/`.
+
+Adapted from the single-guard mutation verification discipline: positive tests
+alone cannot catch an accidental deletion or weakening of a fail-closed
+anti-Goodhart, SPDX, receipt, or kernel-pinning check.
+
+How it works (never mutates the repository working tree):
+  1. Stages a clean read-only mirror of `guards/`, `tests/`, `control/`,
+     `wave2/`, and `pyproject.toml` into an isolated temporary workspace and
+     verifies every cataloged positive and negative test passes unmodified.
+  2. For each cataloged `GuardMutant`:
+       - verifies `anchor` matches **exactly once** in the target guard file
+         (failing loud on stale or ambiguous anchors);
+       - applies the single weakening replacement inside a fresh temp copy;
+       - compiles the mutated file with `py_compile` (preventing syntax errors
+         from masquerading as mutant kills);
+       - runs `positive_test` and asserts it **STILL PASSES** (proving valid
+         inputs are not broken by an accidental crash/import failure);
+       - runs `negative_test` and asserts it **FAILS** (proving the negative
+         control genuinely kills the weakened guard).
+  3. Exits `0` only on a **100% kill rate** with zero broken positive controls.
+
+Zero third-party dependencies (Python >= 3.10 standard library only).
+"""
+from __future__ import annotations
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import py_compile
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Sequence
+
+
+@dataclass(frozen=True)
+class GuardMutant:
+    mutant_id: str
+    rel_path: str
+    anchor: str
+    replacement: str
+    positive_test: str
+    negative_test: str
+    description: str
+
+
+GUARD_MUTANTS: tuple[GuardMutant, ...] = (
+    # --- guards/rsi_guard.py ---
+    GuardMutant(
+        mutant_id="rsi_immutable_exact_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="    if norm in IMMUTABLE_EXACT_PATHS:\n        return True",
+        replacement="    if False and norm in IMMUTABLE_EXACT_PATHS:\n        return True",
+        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
+        description="Disables exact-path IMMUTABLE_EXACT_PATHS quarantine check",
+    ),
+    GuardMutant(
+        mutant_id="rsi_immutable_prefix_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="    if any(norm.startswith(pref) for pref in IMMUTABLE_PREFIXES):\n        return True",
+        replacement="    if False and any(norm.startswith(pref) for pref in IMMUTABLE_PREFIXES):\n        return True",
+        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
+        description="Disables prefix-based IMMUTABLE_PREFIXES quarantine check",
+    ),
+    GuardMutant(
+        mutant_id="rsi_gap_correctness_re_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="    if GAP_CORRECTNESS_RE.match(norm):\n        return True",
+        replacement="    if False and GAP_CORRECTNESS_RE.match(norm):\n        return True",
+        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
+        description="Disables 10-file GapCorrectness* quarantine regex",
+    ),
+    GuardMutant(
+        mutant_id="rsi_theory_cert_allowlist_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="    return bool(THEORY_CERT_ALLOWLIST_RE.match(norm))",
+        replacement="    return True",
+        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_positive_theory_certs_write_allowlist",
+        description="Weakens positive TheoryCerts/<TheoryId>/ write-allowlist",
+    ),
+    GuardMutant(
+        mutant_id="rsi_anon_instance_cone_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="                + anon_instances_by_ref.get(ref, [])",
+        replacement="                + []",
+        positive_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_proof_body_refactor_preserves_pin",
+        negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_anonymous_instance_mutation_fails_closed",
+        description="Drops anonymous typeclass instances from transitive cone BFS",
+    ),
+    GuardMutant(
+        mutant_id="rsi_syntax_seeding_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor="    for sd in syntax_decls:",
+        replacement="    for sd in ():",
+        positive_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_proof_body_refactor_preserves_pin",
+        negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_macro_notation_elab_mutation_fails_closed",
+        description="Drops macro/notation/elab declarations from transitive cone pin",
+    ),
+    # --- guards/ndjson_pin.py ---
+    GuardMutant(
+        mutant_id="ndjson_axiom_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="    bad_axioms = sorted(a for a in axioms_used if a not in allowed_axioms)",
+        replacement="    bad_axioms = []",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_sorry_and_custom_axiom_rejected",
+        description="Disables unauthorized axiom check in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_unsafe_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='    if unsafe_decls:\n        violations.append(f"unsafe_declarations_reached: {sorted(unsafe_decls)}")',
+        replacement='    if False and unsafe_decls:\n        violations.append(f"unsafe_declarations_reached: {sorted(unsafe_decls)}")',
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_unsafe_and_partial_defs_rejected",
+        description="Disables unsafe declaration check in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_partial_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='    if partial_decls:\n        violations.append(f"partial_definitions_reached: {sorted(partial_decls)}")',
+        replacement='    if False and partial_decls:\n        violations.append(f"partial_definitions_reached: {sorted(partial_decls)}")',
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_unsafe_and_partial_defs_rejected",
+        description="Disables partial definition check in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_opaque_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="    bad_opaques = sorted(o for o in opaques_used if o not in allowed_opaques)",
+        replacement="    bad_opaques = []",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_unauthorized_opaque_rejected",
+        description="Disables unauthorized opaque constant check in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_origin_allowlist_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="    if allowed_statement_prefixes:",
+        replacement="    if False and allowed_statement_prefixes:",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_statement_origin_separation_fails_closed",
+        description="Disables statement-origin allowlist separation on kernel type_cone",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_def_value_hash_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='            vh = hasher.expr_hash(cpayload["value"])\n            ddigest = _sha256_bytes(',
+        replacement='            vh = b"0" * 32\n            ddigest = _sha256_bytes(',
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_upstream_helper_def_body_mutation_fails_closed",
+        description="Drops helper def value digest from kernel type_cone hash",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_rec_rule_hash_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='                        _len_prefixed(b"RS", rule_parts),',
+        replacement='                        _len_prefixed(b"RS", []),',
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_forged_recursor_rule_fails_closed",
+        description="Drops inductive recursor rules from kernel type_cone hash",
+    ),
+    # --- guards/spdx_audit.py ---
+    GuardMutant(
+        mutant_id="spdx_root_deps_check_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="    if root_deps != []:",
+        replacement="    if False and root_deps != []:",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_pyproject_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_nonempty_root_deps_rejected",
+        description="Disables zero-dependency root [project].dependencies check",
+    ),
+    GuardMutant(
+        mutant_id="spdx_banned_pkg_check_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="            if cname in BANNED_PACKAGES:",
+        replacement="            if False and cname in BANNED_PACKAGES:",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_pyproject_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_banned_packages_and_candl_collision_rejected",
+        description="Disables BANNED_PACKAGES / candl naming-collision check",
+    ),
+    GuardMutant(
+        mutant_id="spdx_source_firewall_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="        for label, rx in FORBIDDEN_CODE_PATTERNS:",
+        replacement="        for label, rx in ():",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_forbidden_source_patterns_and_pii_rejected",
+        description="Disables static source-code SPDX/copyleft/supply-chain firewall",
+    ),
+    # --- guards/pple_receipt.py ---
+    GuardMutant(
+        mutant_id="pple_trust_tier_check_disabled",
+        rel_path="guards/pple_receipt.py",
+        anchor='    if receipt.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:',
+        replacement='    if False and receipt.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:',
+        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_null_regime_does_not_require_bsm_promotion_gate",
+        negative_test="tests.test_rsi_guard.TestPpleV1AndClassCReceipt.test_class_c_receipt_requires_immutable_trust_tier_and_zero_pii",
+        description="Disables immutable Class-C trust_tier tag check on Wave 2 receipts",
+    ),
+    GuardMutant(
+        mutant_id="pple_crc32_check_disabled",
+        rel_path="guards/pple_receipt.py",
+        anchor="    if expected_crc != actual_crc:",
+        replacement="    if False and expected_crc != actual_crc:",
+        positive_test="tests.test_guard_mutation.TestGuardMutationPositiveControls.test_pple_v1_valid_roundtrip",
+        negative_test="tests.test_rsi_guard.TestPpleV1AndClassCReceipt.test_pple_v1_roundtrip_and_crc_tamper",
+        description="Disables IEEE CRC32 integrity check on PPLE v1 engine.bin",
+    ),
+    GuardMutant(
+        mutant_id="pple_first_unjustified_disabled",
+        rel_path="guards/pple_receipt.py",
+        anchor="    if not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES:",
+        replacement="    if False and (not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES):",
+        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_null_regime_does_not_require_bsm_promotion_gate",
+        negative_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_receipt_rejects_empty_first_unjustified_step_and_unverified_promotion",
+        description="Disables non-empty first_unjustified_step enforcement on Class-C receipts",
+    ),
+    # --- guards/blind_review.py ---
+    GuardMutant(
+        mutant_id="blind_anti_collusion_disabled",
+        rel_path="guards/blind_review.py",
+        anchor="        elif claimant_id and rev_id == claimant_id:",
+        replacement="        elif False and claimant_id and rev_id == claimant_id:",
+        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_non_null_claim_blocks_until_all_three_blind_audits_and_repro_pass",
+        negative_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_anti_collusion_self_review_and_shared_reviewer_rejected",
+        description="Disables anti-collusion reviewer_id == claimant_id rejection",
+    ),
+    # --- guards/saturation.py ---
+    GuardMutant(
+        mutant_id="saturation_obstruction_halt_disabled",
+        rel_path="guards/saturation.py",
+        anchor="        and consecutive_same_obstruction >= max_consecutive_same_obstruction",
+        replacement="        and False and consecutive_same_obstruction >= max_consecutive_same_obstruction",
+        positive_test="tests.test_epistemic_guards.TestSaturationMonitors.test_wave2_information_plateau_halts_early",
+        negative_test="tests.test_epistemic_guards.TestSaturationMonitors.test_wave2_repeated_irreducible_obstruction_halts",
+        description="Disables repeated irreducible-obstruction early saturation stop",
+    ),
+)
+
+_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2")
+_STAGE_FILES: tuple[str, ...] = ("pyproject.toml",)
+
+
+def _ignore_copy(_src: str, names: list[str]) -> set[str]:
+    return {n for n in names if n in ("__pycache__", ".git", ".pytest_cache", "out") or n.endswith(".pyc")}
+
+
+def _stage_repo_copy(repo: Path, dst: Path) -> None:
+    for d in _STAGE_DIRS:
+        src_d = repo / d
+        if src_d.is_dir():
+            shutil.copytree(src_d, dst / d, ignore=_ignore_copy)
+    for f in _STAGE_FILES:
+        src_f = repo / f
+        if src_f.is_file():
+            shutil.copy2(src_f, dst / f)
+
+
+def _run_unittest(work_dir: Path, test_id: str, timeout_s: int = 30) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(work_dir)
+    env["PYTHONUTF8"] = "1"
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", test_id],
+        cwd=str(work_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout_s,
+    )
+
+
+def _evaluate_single_mutant(
+    base_stage: Path, mutant: GuardMutant, timeout_s: int = 30
+) -> dict[str, Any]:
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix=f"pp-mut-{mutant.mutant_id}-") as td:
+        m_dir = Path(td) / "repo"
+        shutil.copytree(base_stage, m_dir)
+        target_file = m_dir / mutant.rel_path
+        if not target_file.is_file():
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_missing_file",
+                "killed": False,
+                "detail": f"Missing file: {mutant.rel_path}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        src = target_file.read_text(encoding="utf-8")
+        count = src.count(mutant.anchor)
+        if count != 1:
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_anchor_mismatch",
+                "killed": False,
+                "detail": f"Expected anchor to match exactly once in {mutant.rel_path}, matched {count} times",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        mutated_src = src.replace(mutant.anchor, mutant.replacement, 1)
+        target_file.write_text(mutated_src, encoding="utf-8")
+
+        try:
+            py_compile.compile(str(target_file), doraise=True)
+        except py_compile.PyCompileError as exc:
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_syntax",
+                "killed": False,
+                "detail": f"Mutated file failed py_compile: {exc}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        pos = _run_unittest(m_dir, mutant.positive_test, timeout_s=timeout_s)
+        if pos.returncode != 0:
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_positive_control_failed",
+                "killed": False,
+                "detail": (pos.stderr or pos.stdout)[-400:],
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        neg = _run_unittest(m_dir, mutant.negative_test, timeout_s=timeout_s)
+        if neg.returncode == 0:
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "survived",
+                "killed": False,
+                "detail": f"Mutant SURVIVED negative test {mutant.negative_test}",
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        # Distinguish genuine assertion failure from accidental ImportError/SyntaxError
+        neg_out = neg.stderr or neg.stdout
+        if "SyntaxError:" in neg_out or "ModuleNotFoundError:" in neg_out or "ImportError:" in neg_out:
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_negative_import_or_syntax",
+                "killed": False,
+                "detail": neg_out[-400:],
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+
+        return {
+            "mutant_id": mutant.mutant_id,
+            "status": "killed",
+            "killed": True,
+            "detail": mutant.description,
+            "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+        }
+
+
+def run_guard_mutation_suite(
+    repo: Path,
+    mutants: Sequence[GuardMutant] = GUARD_MUTANTS,
+    *,
+    workers: int = 4,
+    timeout_s: int = 30,
+) -> dict[str, Any]:
+    """Execute the full guard-mutation verification suite in isolated temp copies."""
+    repo = repo.resolve()
+    t_start = time.perf_counter()
+
+    with tempfile.TemporaryDirectory(prefix="pp-guard-mut-base-") as base_td:
+        base_stage = Path(base_td) / "base"
+        base_stage.mkdir()
+        _stage_repo_copy(repo, base_stage)
+
+        # Step 0: Verify unmodified baseline passes every referenced positive & negative test
+        baseline_tests = sorted(
+            {m.positive_test for m in mutants} | {m.negative_test for m in mutants}
+        )
+        baseline_failures: list[dict[str, str]] = []
+        for tid in baseline_tests:
+            proc = _run_unittest(base_stage, tid, timeout_s=timeout_s)
+            if proc.returncode != 0:
+                baseline_failures.append(
+                    {"test_id": tid, "detail": (proc.stderr or proc.stdout)[-400:]}
+                )
+
+        if baseline_failures:
+            return {
+                "schema": "physproof-guard-mutation/v1",
+                "ok": False,
+                "baseline_ok": False,
+                "baseline_failures": baseline_failures,
+                "total": len(mutants),
+                "killed": 0,
+                "survived": 0,
+                "errors": len(mutants),
+                "kill_rate": 0.0,
+                "elapsed_ms": round((time.perf_counter() - t_start) * 1000, 1),
+                "results": [],
+            }
+
+        results_by_id: dict[str, dict[str, Any]] = {}
+        max_w = max(1, min(workers, len(mutants)))
+        with ThreadPoolExecutor(max_workers=max_w) as ex:
+            futs = {
+                ex.submit(_evaluate_single_mutant, base_stage, m, timeout_s): m
+                for m in mutants
+            }
+            for fut in as_completed(futs):
+                res = fut.result()
+                results_by_id[res["mutant_id"]] = res
+
+    ordered = [results_by_id[m.mutant_id] for m in mutants]
+    killed = sum(1 for r in ordered if r["status"] == "killed")
+    survived = sum(1 for r in ordered if r["status"] == "survived")
+    errors = len(ordered) - killed - survived
+    kill_rate = (killed / len(ordered)) if ordered else 1.0
+
+    return {
+        "schema": "physproof-guard-mutation/v1",
+        "ok": killed == len(ordered) and len(ordered) > 0,
+        "baseline_ok": True,
+        "baseline_failures": [],
+        "total": len(ordered),
+        "killed": killed,
+        "survived": survived,
+        "errors": errors,
+        "kill_rate": round(kill_rate, 4),
+        "elapsed_ms": round((time.perf_counter() - t_start) * 1000, 1),
+        "results": ordered,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Pure-stdlib single-guard mutation CI gate for physproof-forge/guards/"
+    )
+    parser.add_argument("--repo", default=".", help="Path to physproof-forge repository root")
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        help="Optional mutant_id filter (repeat for multiple)",
+    )
+    parser.add_argument("--workers", type=int, default=4, help="Parallel worker count")
+    parser.add_argument("--json", dest="json_out", default=None, help="Optional JSON report path")
+    args = parser.parse_args(argv)
+
+    selected: Sequence[GuardMutant] = GUARD_MUTANTS
+    if args.only:
+        wanted = set(args.only)
+        selected = tuple(m for m in GUARD_MUTANTS if m.mutant_id in wanted)
+        if not selected:
+            print(f"ERROR: no cataloged mutants matched --only={args.only!r}", file=sys.stderr)
+            return 2
+
+    report = run_guard_mutation_suite(Path(args.repo), selected, workers=args.workers)
+    if args.json_out:
+        out_p = Path(args.json_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+    if not report["baseline_ok"]:
+        print("GUARD MUTATION GATE FAILED AT BASELINE:", file=sys.stderr)
+        for bf in report["baseline_failures"]:
+            print(f"  - {bf['test_id']}: {bf['detail']}", file=sys.stderr)
+        return 1
+
+    for r in report["results"]:
+        tag = "KILLED" if r["killed"] else r["status"].upper()
+        print(f"  [{tag:28s}] {r['mutant_id']} ({r['elapsed_ms']:.0f} ms)")
+        if not r["killed"]:
+            print(f"      -> {r['detail']}", file=sys.stderr)
+
+    print(
+        f"GUARD MUTATION SUMMARY: {report['killed']}/{report['total']} killed "
+        f"(survived={report['survived']}, errors={report['errors']}, "
+        f"elapsed={report['elapsed_ms']:.0f} ms)"
+    )
+    return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
