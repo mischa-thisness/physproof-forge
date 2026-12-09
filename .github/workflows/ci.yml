@@ -62,11 +62,4 @@ jobs:
         run: python -m pip install --prefer-binary ".[wave2-mvw2]"
 
       - name: Run live transitive wheel, binary & bundled-data (pdg.sqlite / flavio YAML) SPDX audit
-        run: |
-          python -m guards.spdx_audit \
-            --repo . \
-            --check-pyproject \
-            --check-source \
-            --check-installed \
-            --audit-bundled-data \
-            --json out/spdx_audit_report.json
+        run: python -m guards.spdx_audit --repo . --check-pyproject --check-source --check-installed --audit-bundled-data --json out/spdx_audit_report.json
