@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Accessible README Technical Explainers (`README.md`):** Added unobtrusive italic conceptual explainers immediately after the header summary, throughout *Why `physproof-forge` Exists*, and alongside operational subsystems, the gated roadmap, 3-zone zero-trust architecture, exact `Q4.11` / `Aff2` / `affReLU` / Duffing–Lyapunov / 16-shard technical specifications, all 4 Gate-0 anti-Goodhart guard specs, CLI reproducibility, and the 4-repository stack table — preserving all verified specs, formulas, and single-line italics.
+
 ### Added
 - **Kernel-Level `lean4export 3.1.0` NDJSON Cone Pinning & Single-Guard Mutation CI Gate (`guards/ndjson_pin.py`, `guards/guard_mutation.py`, `tests/{test_ndjson_pin,test_guard_mutation}.py`, `.github/workflows/ci.yml`, `README.md`):**
   - Added pure-stdlib `guards/ndjson_pin.py` (`physproof-ndjson-pin/v1`, `pin` / `verify` / `audit` CLI) computing linear `O(|V|)`, ID-invariant Merkle-DAG hashes of a target theorem's kernel-elaborated `type` and transitive `type_cone` (including helper `def` values and full inductive recursor rules, closing source-regex loopholes and recursor-rule forgery), auditing full proof-closure reachability (standard axioms `<= {propext, Classical.choice, Quot.sound}`, zero `unsafe`/`partial`/unauthorized `opaque` decls), and enforcing project-scoped/global/forbidden statement-origin separation (`10/10` unit & adversarial negative controls PASS; verified against live `physproof-system` `.ndjson.gz` closures).
