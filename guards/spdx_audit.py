@@ -122,6 +122,12 @@ DUAL_LICENSE_PERMISSIVE_OR_GPL_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Historical CNRI Python 1.6.1 choice-of-law clause embedded in BSD/PSF packages (e.g., pandas manylinux)
+CNRI_PYTHON_HISTORICAL_RE = re.compile(
+    r"previously\s+distributed\s+under\s+the\s+GNU\s+General\s+Public\s+License\s*\(GPL\)",
+    re.IGNORECASE,
+)
+
 
 def _canonical_pkg_name(raw: str) -> str:
     base = re.split(r"[<>=!~;\[\s]", raw.strip(), maxsplit=1)[0]
@@ -238,8 +244,9 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
         status = "FAIL"
         notes.append(f"banned_runtime_binary:{bad_bins}")
 
-    # Check copyleft / NC signals in package metadata
-    has_copyleft_meta = bool(COPYLEFT_OR_RESTRICTED_RE.search(combined_meta))
+    # Check copyleft / NC signals in package metadata (ignoring historical CNRI Python 1.6.1 clause)
+    meta_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", combined_meta)
+    has_copyleft_meta = bool(COPYLEFT_OR_RESTRICTED_RE.search(meta_for_copyleft))
     has_gcc_exc = bool(GCC_RUNTIME_EXCEPTION_RE.search(combined_meta))
     has_dual_perm = bool(DUAL_LICENSE_PERMISSIVE_OR_GPL_RE.search(combined_meta))
     if has_copyleft_meta:
