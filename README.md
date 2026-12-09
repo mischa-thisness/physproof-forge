@@ -156,14 +156,14 @@ Any diff touching a path matching the following rules fails with exit code `1`:
 - **12 locked `PermanentSorryRegistry` frontier modules** (`Sun.lean`, `AwarenessBridge.lean`, `GaiaSimulation.lean`, `ChiangTest.lean`, `CompressionIntelligence.lean`, `GlobalWorkspace.lean`, `HonestGaps.lean`, `LanguageOfThought.lean`, `PvsNPCompiled.lean`, `SheafOfSorries.lean`, `TaoICM.lean`, `TegmarkIPAM.lean`).
 - **TCB, Validation & Build Infrastructure:** `PhysProof/Validation/*`, `PhysProof/Util/*`, `PhysProof/Linter.lean`, `PhysProof/Axioms/LiveAxiomInventory.lean`, `TRUST.md`, `README.md`, `lean-toolchain`, `lakefile.*`, `lake-manifest.json`, `.github/*`.
 
-### 2. Transitive Dependency-Cone Pinning (`statement_and_defs_sha256`)
+### 2. Source-Level Transitive Dependency-Cone Pinning (`statement_and_defs_sha256`)
 
-Hashing only a theorem's type signature is vulnerable to **upstream definition drift** (e.g., changing a helper predicate `def ValidSpec ... := True` in an imported module while leaving the theorem statement verbatim). `compute_statement_and_defs_pin` closes this vector via a deterministic two-hash Merkle transcript (`schema: "physproof-rsi-pin/v1"`):
+Hashing only a theorem's type signature is vulnerable to **upstream definition drift** (e.g., changing a helper predicate `def ValidSpec ... := True` in an imported module while leaving the theorem statement verbatim). `compute_statement_and_defs_pin` closes this vector for zero-Lean PR CI via a deterministic two-hash Merkle transcript (`schema: "physproof-rsi-pin/v2"`):
 
 1. Strip Lean 4 line comments (`--`) and **arbitrarily nested** block comments (`/- ... -/`) while preserving string literals (`strip_lean_comments`).
 2. Follow all local `PhysProof.*` imports transitively (`collect_transitive_modules`) and parse top-level declarations with namespace tracking.
 3. Extract the target theorem's normalized signature up to its top-level `:=` (excluding its proof body) → **`statement_sha256`**.
-4. Run a BFS over every project-local non-theorem helper declaration (`def`, `abbrev`, `structure`, `class`, `inductive`, `opaque`, `axiom`, `instance`) referenced by the target signature and transitively by those helpers.
+4. Run a BFS over every project-local non-theorem helper declaration (`def`, `abbrev`, `structure`, `class`, `inductive`, `opaque`, `axiom`, `instance`), matching anonymous `instance` declarations, and all imported `macro`/`notation`/`elab`/`syntax` declarations.
 5. Hash the canonical sorted transcript:
    ```text
    TARGET\0<file>\0<full_name>\0<normalized_sig>\n
@@ -172,7 +172,22 @@ Hashing only a theorem's type signature is vulnerable to **upstream definition d
    ```
    → **`statement_and_defs_sha256`**.
 
-**Property:** Refactoring or completing a theorem's proof body preserves both hashes; mutating the theorem signature **or** any reachable helper definition in the same file or any imported file fails closed with exact attribution of `mutated` / `removed` helper definitions.
+**Property:** Refactoring or completing a theorem's proof body preserves both hashes; mutating the theorem signature **or** any reachable helper definition, anonymous instance, or syntax extension in the same file or any imported file fails closed with exact attribution of `mutated` / `removed` helper definitions.
+
+### 3. Kernel-Level `lean4export 3.1.0` NDJSON Cone Pinning & Statement-Origin Separation (`guards/ndjson_pin.py`)
+
+Source-text regex scanning enables fast zero-Lean GitHub Actions checks, but can miss subtle elaboration surfaces (`open scoped`, `attribute [instance]`, `mutual`, `variable` binders, namespace shadowing, escaped names). [`guards/ndjson_pin.py`](guards/ndjson_pin.py) (`schema: "physproof-ndjson-pin/v1"`) operates directly on the kernel-elaborated `lean4export 3.1.0` `.ndjson` / `.ndjson.gz` proof closure that `nanoda_lib 0.4.33` typechecks:
+
+- **Linear `O(|V|)` ID-Invariant Merkle-DAG Hashing:** Structurally hashes every `Name`, `Level`, and `Expr` by content (invariant to `in`/`il`/`ie` table renumbering and cosmetic binder alpha-renaming, while preserving de Bruijn indices and `binderInfo`). Proof-body refactors preserve both `kernel_statement_sha256` and `kernel_statement_and_type_cone_sha256`.
+- **Full Type-Cone & Recursor Pinning:** Hashes helper `def` types & bodies and full mutual `inductive` blocks including recursor reduction rules (`recs[].rules[].rhs`), catching forged recursors.
+- **Proof-Trust & Statement-Origin Separation:** Traverses the full proof closure (`type` + `value`) to reject unauthorized axioms (`> {propext, Classical.choice, Quot.sound}`), `unsafe` declarations, `partial` definitions, and non-allowlisted `opaque` constants, and enforces project-scoped (`--project-root` + `--allow-statement-prefix`), global, or negative (`--forbid-statement-prefix`) statement-origin boundaries.
+
+### 4. Single-Guard Mutation CI Gate (`guards/guard_mutation.py`)
+
+Positive unit tests alone cannot catch an accidental deletion or weakening of a fail-closed guard. [`guards/guard_mutation.py`](guards/guard_mutation.py) (`schema: "physproof-guard-mutation/v1"`, blocking on both Ubuntu and Windows 11 in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) mirrors `physproof-system`'s hardware mutant gate for all 6 `guards/*.py` modules:
+
+- Stages an isolated temporary copy (never modifying the working tree) and confirms unmodified baseline tests pass.
+- Applies **21 cataloged single-guard weakening mutants** (`rsi_guard`, `ndjson_pin`, `spdx_audit`, `pple_receipt`, `blind_review`, `saturation`), requiring unique source anchors, clean `py_compile`, **positive control PASS** (prevents crashes/syntax errors masquerading as kills), and **negative control FAIL** (`21/21` `100%` kill rate required).
 
 ---
 
@@ -186,8 +201,9 @@ The exact integer verifier, shard emitter, and anti-Goodhart guards require **on
 git clone https://github.com/mischa-thisness/physproof-forge.git
 cd physproof-forge
 
-# Verify Gate 0 anti-Goodhart guard suite (8/8 unit tests, ~35 ms)
+# Verify Gate 0 anti-Goodhart guard suite (74/74 unit tests + 21/21 guard-mutation CI gate)
 python -m unittest discover -s tests -v
+python -m guards.guard_mutation --repo . --workers 4
 ```
 
 For GPU/CPU PyTorch CEGIS training (`control/cegis_duffing.py`), install the optional `gpu` extra:
