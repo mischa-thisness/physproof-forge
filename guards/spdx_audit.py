@@ -62,11 +62,27 @@ BANNED_PACKAGES: frozenset[str] = frozenset(
         "pypolychord",
         "sagemath",
         "sage",
+        "nocompiler",
+        "nullg-nocompiler",
     }
 )
 
 BANNED_RUNTIME_BINARIES: frozenset[str] = frozenset(
-    {"form", "form.exe", "tform", "tform.exe", "sage", "sage.exe", "libclass.a"}
+    {
+        "form",
+        "form.exe",
+        "tform",
+        "tform.exe",
+        "sage",
+        "sage.exe",
+        "libclass.a",
+        "nocompiler",
+        "nocompiler.exe",
+        "nocompiler-rel",
+        "nocompiler-rel.exe",
+        "nocompiler-typed",
+        "nocompiler-typed.exe",
+    }
 )
 
 # Source-level forbidden patterns (checked on non-guard, non-test production Python files)
@@ -81,6 +97,22 @@ FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_4tu_dataset", re.compile(r"4tu\.nl|InC-NC", re.IGNORECASE)),
     ("banned_nist_srd_bulk", re.compile(r"allascii\.txt", re.IGNORECASE)),
     ("banned_spdx_null_repo", re.compile(r"CobayaSampler/bao_data|spt_candl_data|planck_native_data")),
+    # CNL-20261209-F1FD fail-closed NoCompiler / copyleft / nightly rustc_private firewall
+    ("banned_nocompiler_ref", re.compile(r"\b(?:nullg[-_])?nocompiler\b|h5i-dev/NoCompiler", re.IGNORECASE)),
+    ("banned_specfloat_lgpl", re.compile(r"\bSpecFloat\.lean\b", re.IGNORECASE)),
+    ("banned_rustc_private", re.compile(r"\brustc_private\b")),
+    (
+        "banned_copyleft_spdx_code",
+        re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
+    ),
+)
+
+MANIFEST_DENYLIST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("banned_nocompiler_manifest", re.compile(r"\b(?:nullg[-_])?nocompiler\b|h5i-dev/NoCompiler", re.IGNORECASE)),
+    ("banned_specfloat_lgpl_manifest", re.compile(r"\bSpecFloat\.lean\b", re.IGNORECASE)),
+    ("banned_rustc_private_manifest", re.compile(r"\brustc_private\b")),
+    ("banned_lgpl_manifest", re.compile(r"\bLGPL\b", re.IGNORECASE)),
+    ("banned_gpl_manifest", re.compile(r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?)\b", re.IGNORECASE)),
 )
 
 PERMISSIVE_TOKENS: tuple[str, ...] = (
@@ -197,7 +229,35 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
                 ln = txt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
 
-    return len(errors) == 0, errors, {"python_files_scanned": scanned}
+    # Manifest & submodule firewall (CNL-20261209-F1FD): zero NoCompiler / SpecFloat.lean / rustc_private / LGPL / GPL
+    manifest_names = {
+        ".gitmodules",
+        "pyproject.toml",
+        "Cargo.toml",
+        "Cargo.lock",
+        "lakefile.toml",
+        "lakefile.lean",
+        "lake-manifest.json",
+        "rust-toolchain.toml",
+    }
+    manifests_scanned = 0
+    for p in sorted(repo.rglob("*")):
+        if not p.is_file() or p.name not in manifest_names:
+            continue
+        if any(part in (".git", "__pycache__", "build", "dist", "out", "target", ".lake", "docs", "tests") for part in p.parts):
+            continue
+        manifests_scanned += 1
+        rel = p.relative_to(repo).as_posix()
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for label, rx in MANIFEST_DENYLIST_PATTERNS:
+            for m in rx.finditer(txt):
+                ln = txt.count("\n", 0, m.start()) + 1
+                errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
+
+    return len(errors) == 0, errors, {
+        "python_files_scanned": scanned,
+        "manifests_scanned": manifests_scanned,
+    }
 
 
 def _classify_dist(dist: md.Distribution) -> dict[str, Any]:

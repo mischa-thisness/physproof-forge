@@ -28,5 +28,5 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 ## 3. Companion Repository Archives
 
 - **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Upstream RSI Charter (`CNL-20261208-15A8` / `DR-20261208-35C9`), Track 3 E4 Raw-Data Council (`CNL-20261207-D2AB`), Track 5 Neural Control & Symplectic Council (`CNL-20261207-F8B5`), and Lean 4.36 mathematical physics dossiers.
-- **[`physproof-system/docs/`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md)** — Tacit Research Superoptimization Dossier (`DR-20261206-TACIT`), Phase 1 Zero-Churn Council (`CNL-20261207-3370`), and PhysProof-SoC Blueprint.
+- **[`physproof-system/docs/`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md)** — `nullg-NoCompiler` Integration Audit (`DR-20261209-7728`) & Rejection / Epistemic Gates Council (`CNL-20261209-F1FD`), Tacit Research Superoptimization Dossier (`DR-20261206-TACIT`), Phase 1 Zero-Churn Council (`CNL-20261207-3370`), and PhysProof-SoC Blueprint.
 - **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — UI/UX OLED Redesign Council (`CNL-20261208-E8E3`), Bare-Metal Wasm/GPU/Cloudflare Benchmark Dossier, and Live Production Audits.

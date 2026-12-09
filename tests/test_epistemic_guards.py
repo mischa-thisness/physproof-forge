@@ -333,5 +333,47 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
         self.assertIn("saturated_information_plateau", card)
 
 
+class TestSpdxNoCompilerFirewall(unittest.TestCase):
+    def test_denylist_blocks_nocompiler_specfloat_rustc_private_and_copyleft(self) -> None:
+        from guards.spdx_audit import audit_pyproject, audit_source_tree
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n',
+                encoding="utf-8",
+            )
+            ok, errs, _ = audit_pyproject(root)
+            self.assertTrue(ok, errs)
+            ok_s, errs_s, _ = audit_source_tree(root)
+            self.assertTrue(ok_s, errs_s)
+
+            # Seed forbidden references across Python source and .gitmodules manifest
+            (root / "bad_mod.py").write_text(
+                'SRC = "h5i-dev/NoCompiler"\n'
+                'FILE = "SpecFloat.lean"\n'
+                'FEAT = "rustc_private"\n'
+                'LIC1 = "LGPL-2.1"\n'
+                'LIC2 = "GPL-3.0"\n',
+                encoding="utf-8",
+            )
+            (root / ".gitmodules").write_text(
+                '[submodule "nocompiler"]\n'
+                '  url = https://github.com/mischa-thisness/nullg-NoCompiler.git\n',
+                encoding="utf-8",
+            )
+            ok_bad, errs_bad, _ = audit_source_tree(root)
+            self.assertFalse(ok_bad)
+            joined = "\n".join(errs_bad)
+            for marker in (
+                "banned_nocompiler_ref",
+                "banned_specfloat_lgpl",
+                "banned_rustc_private",
+                "banned_copyleft_spdx_code",
+                "banned_nocompiler_manifest",
+            ):
+                self.assertIn(marker, joined, f"Missing expected firewall hit {marker}: {errs_bad}")
+
+
 if __name__ == "__main__":
     unittest.main()
