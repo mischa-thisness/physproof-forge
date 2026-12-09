@@ -45,3 +45,17 @@ Issues = "https://github.com/mischa-thisness/physproof-forge/issues"
 [project.optional-dependencies]
 gpu = ["torch>=2.2"]
 dev = ["pytest>=8.0"]
+wave2-mvw2 = [
+  "basisgen==1.0.4",
+  "wilson==2.5.2",
+  "flavio==2.8.0",
+  "pyhf==0.8.0",
+  "pdg==2026.0",
+  "nautilus-sampler==1.0.6",
+  "anesthetic==2.16.0",
+  "dynesty==3.2.0",
+  "candl-like==2.2.0",
+]
+wave2-smelli-audit = [
+  "smelli==2.4.3",
+]
