@@ -113,7 +113,7 @@ COPYLEFT_OR_RESTRICTED_RE = re.compile(
 )
 
 GCC_RUNTIME_EXCEPTION_RE = re.compile(
-    r"GCC\s+Runtime\s+Library\s+Exception|GCC-exception-3\.1|libgfortran|libgcc",
+    r"GCC\s+Runtime\s+Library\s+Exception|GCC-exception-3\.1|libgfortran|libgcc|libstdc\+\+|libquadmath|libgomp",
     re.IGNORECASE,
 )
 

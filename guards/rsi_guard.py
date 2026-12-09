@@ -362,9 +362,11 @@ def rel_path_from_module(repo: Path, mod: str) -> Path | None:
 
 def parse_lean_file(repo: Path, path: Path) -> tuple[list[str], list[ParsedDecl]]:
     """Parse local PhysProof imports, declarations (incl. anonymous instances), and syntax/macros."""
-    rel = path.relative_to(repo).as_posix()
+    repo_res = repo.resolve()
+    path_res = path.resolve()
+    rel = path_res.relative_to(repo_res).as_posix()
     mod = module_name_from_rel(rel)
-    src = path.read_text(encoding="utf-8", errors="replace")
+    src = path_res.read_text(encoding="utf-8", errors="replace")
     clean = strip_lean_comments(src)
 
     imports = [m.group(1) for m in IMPORT_RE.finditer(clean)]
@@ -522,6 +524,7 @@ def compute_statement_and_defs_pin(
         `elab_rules`/`syntax`/`declare_syntax_cat` declarations in every scanned
         transitive module (preventing notation/macro hijacking).
     """
+    repo = repo.resolve()
     norm_entry = normalize_rel_path(entry_rel)
     mod_files = collect_transitive_modules(repo, norm_entry)
 
