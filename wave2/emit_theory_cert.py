@@ -404,8 +404,28 @@ def render_human_verdict_card(
     pple_edge_report: dict[str, Any],
     trial_info: dict[str, Any],
     receipt_trust_tier: str,
+    episode_outcome: str = "sm_null_survived",
+    first_unjustified_step: str = (
+        "Off-kernel Class C 4D WET 8-obs leadinglog likelihood (tree-level UV matching; "
+        "unverified by Lean kernel)."
+    ),
+    saturation_state: dict[str, Any] | None = None,
+    blind_review_gate: dict[str, Any] | None = None,
 ) -> str:
     """Render the 1-screen Human Verdict Card mandated by `CNL-20261208-2E61` Gate G1-MVW2."""
+    sat = saturation_state or trial_info.get("saturation_state") or {
+        "status": "active",
+        "saturated": False,
+        "reason": "Within trial & information budget.",
+    }
+    gate = blind_review_gate or {
+        "claims_non_null_discovery": False,
+        "promotion_allowed": False,
+        "gate_status": "not_required_null_or_refutation",
+    }
+    gate_blocked = bool(gate.get("claims_non_null_discovery")) and not bool(
+        gate.get("promotion_allowed")
+    )
     all_pass = (
         planted_controls["passed"] == planted_controls["total"]
         and bool(nanoda_report["gate_g1_wasm_pass"])
@@ -415,10 +435,19 @@ def render_human_verdict_card(
         and null_occam["nautilus_1x"]["log_b10"] < 2.0
     )
     verdict = "PASS — GATE G1-MVW2 CLEARED" if all_pass else "FAIL — KILL CRITERION TRIGGERED"
+    if all_pass and gate_blocked:
+        verdict = "HOLD — AWAITING BLIND REVIEW & CLEAN-ROOM REPRO"
+
+    gate_status_badge = (
+        "HOLD"
+        if gate_blocked
+        else ("PASS" if not gate.get("claims_non_null_discovery") or gate.get("promotion_allowed") else "FAIL")
+    )
+    sat_badge = "HANDOFF" if sat.get("saturated") else "ACTIVE"
 
     card = f"""# Wave 2 MVW2 Human Verdict Card — `{theory_id}`
 
-**Overall Gate Status:** `{verdict}` · **Class-C Trust Tier:** `{receipt_trust_tier}` · **Cumulative Trials:** `{trial_info['cumulative_trials']}` (`-{trial_info['look_elsewhere_penalty_nats']} nats` look-elsewhere penalty)
+**Overall Gate Status:** `{verdict}` · **Outcome:** `{episode_outcome}` · **Class-C Trust Tier:** `{receipt_trust_tier}` · **Cumulative Trials:** `{trial_info['cumulative_trials']}` (`-{trial_info['look_elsewhere_penalty_nats']} nats` look-elsewhere penalty)
 
 | Pillar | Metric | Observed Value | Gate Threshold | Status |
 | :--- | :--- | :--- | :--- | :---: |
@@ -429,8 +458,12 @@ def render_human_verdict_card(
 | **5. Real 8-Obs Data** | Live `flavio`+`pyhf`+`PDG26`+`WP25` (`anesthetic d_G`) | `log B_10 = {real_occam['nautilus_1x']['log_b10']}`, `d_G = {real_occam['nautilus_1x']['d_g_anesthetic']}`, `dChi2 = {real_occam['profile_dchi2']}`, drift `{real_occam['two_sampler_drift_nats']} nats`, prior flip `{real_occam['prior_decade_sweep']['sign_flip_detected']}` | Two-sampler drift `<= 1.5 nats` | `{'PASS' if real_occam['two_sampler_gate_pass'] else 'FAIL'}` |
 | **6. Post-Hoc `smelli`** | Top surviving posterior modes (`fork->spawn`, BLAS=1) | Max `|dChi2_fast - dChi2_smelli_matched| = {smelli_audit['max_abs_dchi2_drift']}` across `{smelli_audit['modes_audited']}` modes (`{smelli_audit['elapsed_s']} s`) | `<= 2.0 dChi2` | `{'PASS' if smelli_audit['gate_k2_pass'] else 'FAIL'}` |
 | **7. Split `PPLE v1`** | `edge.wasm::validate_pple` + Zero-PII Receipt | `validate_pple_rc = {pple_edge_report.get('validate_pple_rc', 'n/a')}` (`{pple_edge_report.get('bytes', 0)} B`), `0` PII findings | `rc == 0`, exact `trust_tier` | `{'PASS' if pple_edge_report.get('validate_pple_rc', 0) == 0 else 'FAIL'}` |
+| **8. Blind Review Gate** | 3-Mode Blind Audit + Clean-Room Repro | `{gate['gate_status']}` (`claims_non_null={gate['claims_non_null_discovery']}`, `promotion_allowed={gate['promotion_allowed']}`) | Required iff non-null discovery claimed | `{gate_status_badge}` |
+| **9. Loop Saturation** | Trial-Adjusted Occam / Budget Monitor | `{sat['status']}` — {sat['reason']} | Halt early on plateau or trial budget | `{sat_badge}` |
 
-> **Epistemic Boundary:** Only Row 2 & Row 3 (`PhysProof/Targets/TheoryCerts/{theory_id}/Cert.lean`) are kernel-verified Class A theorems (`nanoda_lib 0.4.33`). Rows 4–6 are off-kernel Class C empirical diagnostics (`{receipt_trust_tier}`).
+- **First Unjustified Step (Weakest Off-Kernel Assumption):** {first_unjustified_step}
+
+> **Epistemic Boundary:** Only Row 2 & Row 3 (`PhysProof/Targets/TheoryCerts/{theory_id}/Cert.lean`) are kernel-verified Class A theorems (`nanoda_lib 0.4.33`). Rows 4–6 & 8–9 are off-kernel Class C empirical diagnostics (`{receipt_trust_tier}`).
 """
     assert_zero_pii(card, context="human_verdict_card")
     return card

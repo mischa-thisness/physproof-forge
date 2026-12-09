@@ -37,10 +37,15 @@ os.environ["MKL_NUM_THREADS"] = "1"
 
 import numpy as np
 
+from guards.blind_review import (
+    build_blind_review_packet,
+    evaluate_wave2_promotion_gate,
+)
 from guards.pple_receipt import (
     REQUIRED_CLASS_C_TRUST_TIER,
     PpleCell,
     PpleEpisode,
+    assert_zero_pii,
     build_wave2_class_c_receipt,
     encode_pple_v1_index,
     validate_pple_v1_index_bytes,
@@ -208,15 +213,47 @@ def run_pilot(
         f"rss={nanoda_report['node_rss_mb']} MB, axioms={nanoda_report['axioms']}"
     )
 
-    # 6. Trial ledger + split PPLE v1 binary + edge.wasm validation + Class-C receipt + 1-Screen Verdict Card
-    print("[6/6] Encoding split PPLE v1 binary, validating via edge.wasm, and emitting receipt + Verdict Card...")
+    # 6. Trial ledger + saturation check + blind review gate + split PPLE v1 + receipt + Verdict Card
+    print("[6/6] Encoding split PPLE v1 binary, evaluating saturation & blind-review gate, and emitting Verdict Card...")
+    prior_flip_real = bool(real_occam["prior_decade_sweep"]["sign_flip_detected"])
+    first_unjustified_step = (
+        "Off-kernel Class C 4D WET 8-observable leadinglog likelihood (tree-level UV matching; "
+        f"prior +/-1-decade sign flip={'YES' if prior_flip_real else 'NO'}; "
+        f"post-hoc smelli drift={smelli_audit['max_abs_dchi2_drift']} dChi2; "
+        "not formally verified in Lean or global 1-loop SMEFT)."
+    )
+
     trial_info = record_trial_ledger(
         out_dir / "trials_ledger.json",
         theory_id=theory_id,
         run_label="mvw2_native_win11_pilot",
         log_b10_1x=real_occam["nautilus_1x"]["log_b10"],
         profile_dchi2=real_occam["profile_dchi2"],
+        delta_mdl_bsm_minus_sm=real_occam["clean_room_mdl"]["delta_mdl_bsm_minus_sm"],
+        d_g_anesthetic=real_occam["nautilus_1x"]["d_g_anesthetic"],
+        prior_sign_flip=prior_flip_real,
+        first_unjustified_step=first_unjustified_step,
     )
+    saturation_state = trial_info["saturation_state"]
+    trial_adj_log_b10 = float(trial_info["latest_entry"]["log_b10_trial_adjusted"])
+
+    claimant_id = f"forge-wave2-pilot-{theory_id}"
+    blind_review_gate = evaluate_wave2_promotion_gate(
+        claimant_id=claimant_id,
+        real_log_b10_trial_adjusted=trial_adj_log_b10,
+        mdl_prefers=str(real_occam["clean_room_mdl"]["mdl_prefers"]),
+        prior_sign_flip=prior_flip_real,
+    )
+    if saturation_state["saturated"]:
+        episode_outcome = "saturated_handoff"
+    elif blind_review_gate["claims_non_null_discovery"]:
+        episode_outcome = (
+            "candidate_verified_clean_room"
+            if blind_review_gate["promotion_allowed"]
+            else "candidate_survived_pending_blind_review"
+        )
+    else:
+        episode_outcome = "sm_null_survived"
 
     now_ms = int(time.time() * 1000)
     pple_bytes, chain_tip = encode_pple_v1_index(
@@ -258,6 +295,43 @@ def run_pilot(
     null_occam_json = {k: v for k, v in null_occam.items() if k != "modes"}
     real_occam_json = {k: v for k, v in real_occam.items() if k != "modes"}
 
+    # Export narrative-stripped blind review packet whenever non-null discovery is claimed
+    if blind_review_gate["claims_non_null_discovery"]:
+        packet = build_blind_review_packet(
+            theory_id=theory_id,
+            claimant_id=claimant_id,
+            lean_module=f"PhysProof.Targets.TheoryCerts.{theory_id}.Cert",
+            lean_cert_sha256=cert_sha,
+            spec_payload={
+                "theory_id": candidate.theory_id,
+                "muon_delta_amu_1e12": candidate.muon_delta_amu_1e12,
+                "n_nu_1e4": candidate.n_nu_1e4,
+                "positivity": {
+                    "c_hh": candidate.positivity.c_hh,
+                    "c_wwww": candidate.positivity.c_wwww,
+                    "c_ll": candidate.positivity.c_ll,
+                    "c_hq": candidate.positivity.c_hq,
+                },
+                "best_theta": real_occam_json["best_theta"],
+            },
+            empirical_metrics={
+                "real_8obs_flavio_pyhf_occam": real_occam_json,
+                "posthoc_smelli_mode_audit": smelli_audit,
+            },
+            negative_controls=controls_detail,
+            trial_ledger_summary={
+                "cumulative_trials": trial_info["cumulative_trials"],
+                "look_elsewhere_penalty_nats": trial_info["look_elsewhere_penalty_nats"],
+                "latest_entry": trial_info["latest_entry"],
+            },
+            first_unjustified_step=first_unjustified_step,
+        )
+        packet_text = json.dumps(packet, indent=2, sort_keys=True) + "\n"
+        assert_zero_pii(packet_text, context="blind_review_packet")
+        (out_dir / f"{theory_id.lower()}_blind_review_packet.json").write_text(
+            packet_text, encoding="utf-8", newline="\n"
+        )
+
     receipt = build_wave2_class_c_receipt(
         theory_id=theory_id,
         lean_module=f"PhysProof.Targets.TheoryCerts.{theory_id}.Cert",
@@ -276,6 +350,10 @@ def run_pilot(
         pple_chain_tip_sha256=chain_tip,
         trial_count_cumulative=trial_info["cumulative_trials"],
         cu_consumed=0.0,
+        episode_outcome=episode_outcome,
+        first_unjustified_step=first_unjustified_step,
+        saturation_state=saturation_state,
+        blind_review_gate=blind_review_gate,
     )
     receipt_path = out_dir / f"{theory_id.lower()}_receipt.json"
     write_receipt(receipt_path, receipt)
@@ -291,6 +369,10 @@ def run_pilot(
         pple_edge_report=pple_edge,
         trial_info=trial_info,
         receipt_trust_tier=REQUIRED_CLASS_C_TRUST_TIER,
+        episode_outcome=episode_outcome,
+        first_unjustified_step=first_unjustified_step,
+        saturation_state=saturation_state,
+        blind_review_gate=blind_review_gate,
     )
     card_path = out_dir / f"{theory_id.lower()}_verdict_card.md"
     card_path.write_text(card, encoding="utf-8", newline="\n")

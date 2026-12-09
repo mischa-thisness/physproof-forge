@@ -22,7 +22,22 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from guards.blind_review import validate_blind_review_gate
+from guards.saturation import ALLOWED_SATURATION_STATUSES
+
 REQUIRED_CLASS_C_TRUST_TIER = "class_c_empirical_unverified_by_kernel"
+
+ALLOWED_EPISODE_OUTCOMES: tuple[str, ...] = (
+    "sm_null_survived",
+    "candidate_refuted",
+    "candidate_survived_pending_blind_review",
+    "candidate_verified_clean_room",
+    "saturated_handoff",
+)
+
+_INVALID_FIRST_UNJUSTIFIED_VALUES: frozenset[str] = frozenset(
+    {"", "none", "n/a", "na", "null", "nil", "unknown", "tbd", "todo"}
+)
 
 PII_AND_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("windows_home_path", re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s\"']+", re.IGNORECASE)),
@@ -227,12 +242,45 @@ def build_wave2_class_c_receipt(
     pple_chain_tip_sha256: str,
     trial_count_cumulative: int,
     cu_consumed: float = 0.0,
+    episode_outcome: str = "sm_null_survived",
+    first_unjustified_step: str = (
+        "Off-kernel Class C likelihood & EFT truncation (tree-level UV matching; "
+        "8-observable leadinglog WET subset not formally verified in Lean)."
+    ),
+    saturation_state: dict[str, Any] | None = None,
+    blind_review_gate: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Construct a zero-PII Wave 2 receipt with immutable Class-C trust boundary."""
+    sat_state = saturation_state or {
+        "status": "active",
+        "saturated": False,
+        "reason": f"Single-episode evaluation ({trial_count_cumulative} cumulative trial(s)).",
+        "should_handoff_to_human": False,
+        "metrics": {"cumulative_trials": trial_count_cumulative},
+    }
+    review_gate = blind_review_gate or {
+        "claims_non_null_discovery": False,
+        "claim_classification_reason": "Default null/refutation receipt (no non-null BSM promotion claimed).",
+        "claimant_id": f"forge-wave2-{theory_id}",
+        "required_audit_modes": [
+            "look_elsewhere_and_prior",
+            "physics_approximation",
+            "contract_vacuity",
+        ],
+        "blind_audits": [],
+        "clean_room_reproduction": None,
+        "promotion_allowed": False,
+        "gate_status": "not_required_null_or_refutation",
+        "validation_errors": [],
+    }
     receipt: dict[str, Any] = {
         "schema": "physproof-wave2-receipt/v1",
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "trust_tier": REQUIRED_CLASS_C_TRUST_TIER,
+        "episode_outcome": episode_outcome,
+        "first_unjustified_step": first_unjustified_step.strip(),
+        "saturation_state": sat_state,
+        "blind_review_gate": review_gate,
         "epistemic_notice": (
             "Empirical likelihood & nested sampling statistics are off-kernel Class C "
             "computations signed for execution provenance only; only the paired "
@@ -277,6 +325,10 @@ def validate_wave2_class_c_receipt(receipt: dict[str, Any]) -> tuple[bool, list[
         )
     for req_key in (
         "theory_id",
+        "episode_outcome",
+        "first_unjustified_step",
+        "saturation_state",
+        "blind_review_gate",
         "lean_class_a_certificate",
         "empirical_class_c_gauntlet",
         "planted_negative_controls",
@@ -284,6 +336,38 @@ def validate_wave2_class_c_receipt(receipt: dict[str, Any]) -> tuple[bool, list[
     ):
         if req_key not in receipt:
             errs.append(f"missing required key: {req_key}")
+
+    outcome = receipt.get("episode_outcome")
+    if outcome not in ALLOWED_EPISODE_OUTCOMES:
+        errs.append(f"invalid episode_outcome: {outcome!r}")
+
+    fus = receipt.get("first_unjustified_step")
+    if not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES:
+        errs.append(
+            "first_unjustified_step must be a non-empty concrete off-kernel assumption "
+            "(cannot be blank or 'none'/'n/a' on a Class-C receipt)"
+        )
+
+    sat = receipt.get("saturation_state")
+    if not isinstance(sat, dict):
+        errs.append("saturation_state must be an object")
+    else:
+        if sat.get("status") not in ALLOWED_SATURATION_STATUSES:
+            errs.append(f"invalid saturation_state.status: {sat.get('status')!r}")
+        if not isinstance(sat.get("saturated"), bool):
+            errs.append("saturation_state.saturated must be boolean")
+        if not isinstance(sat.get("reason"), str) or not sat["reason"].strip():
+            errs.append("saturation_state.reason must be a non-empty string")
+
+    gate = receipt.get("blind_review_gate")
+    gate_ok, gate_errs = validate_blind_review_gate(gate)
+    if not gate_ok:
+        errs.extend(f"blind_review_gate: {e}" for e in gate_errs)
+    elif outcome == "candidate_verified_clean_room" and not gate.get("promotion_allowed"):
+        errs.append(
+            "episode_outcome='candidate_verified_clean_room' requires blind_review_gate.promotion_allowed=True"
+        )
+
     serialized = json.dumps(receipt, sort_keys=True)
     pii = find_pii_or_local_paths(serialized)
     if pii:

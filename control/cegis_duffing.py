@@ -36,6 +36,7 @@ from control.q411_crown import (
     tree_to_dict,
     verify_tree_exact,
 )
+from guards.saturation import CegisSaturationMonitor
 
 
 class ThrottledControlStreamer:
@@ -89,6 +90,8 @@ def train_and_verify_cegis(
     cegis_rounds: int = 10,
     steps_per_round: int = 1000,
     max_leaves: int = 4096,
+    saturation_patience: int = 3,
+    saturation_out: Optional[dict] = None,
     streamer: Optional[ThrottledControlStreamer] = None,
 ):
     import torch
@@ -166,6 +169,7 @@ def train_and_verify_cegis(
     cegis_pts_v = torch.empty(0, device=device)
     best_spec = best_tree = None
     best_leaves = 10**9
+    sat_monitor = CegisSaturationMonitor(patience=saturation_patience)
 
     for rnd in range(cegis_rounds):
         for _ in range(steps_per_round):
@@ -215,7 +219,27 @@ def train_and_verify_cegis(
         ok, root, failures = build_cert_tree(spec, max_leaves=max_leaves, min_width=256)
         lc = root.leaf_count()
         worst_dv = to_real(failures[0][0]) if failures else -eta_float
-        print(f"[round {rnd+1}/{cegis_rounds}] verified={ok} leaves={lc} depth={root.depth()} open={len(failures)} worst_dv={worst_dv:+.6f}", flush=True)
+        worst_box_desc = None
+        if failures:
+            fb0 = failures[0][1]
+            worst_box_desc = (
+                f"x=[{to_real(fb0.x.lo):+.5f},{to_real(fb0.x.hi):+.5f}], "
+                f"v=[{to_real(fb0.v.lo):+.5f},{to_real(fb0.v.hi):+.5f}], "
+                f"worst_dv={worst_dv:+.6f}"
+            )
+        sat_dec = sat_monitor.observe(
+            round_idx=rnd + 1,
+            verified=ok,
+            leaves=lc,
+            open_boxes=len(failures),
+            worst_dv=worst_dv,
+            worst_box_desc=worst_box_desc,
+        )
+        print(
+            f"[round {rnd+1}/{cegis_rounds}] verified={ok} leaves={lc} depth={root.depth()} "
+            f"open={len(failures)} worst_dv={worst_dv:+.6f} sat={sat_dec.status}",
+            flush=True,
+        )
         if streamer is not None:
             streamer.emit({
                 "room": "control",
@@ -226,6 +250,7 @@ def train_and_verify_cegis(
                 "leaves": lc,
                 "open_boxes": len(failures),
                 "worst_dv": round(worst_dv, 6),
+                "saturation_status": sat_dec.status,
                 "sha256": spec_sha256(spec),
             })
         if ok:
@@ -234,6 +259,9 @@ def train_and_verify_cegis(
                 best_leaves, best_spec, best_tree = lc, spec, root
             if lc <= 800:
                 break
+        if sat_dec.saturated:
+            print(f"[cegis] Early saturation stop: {sat_dec.reason}", flush=True)
+            break
         new_x, new_v = [], []
         for _, fb in failures[:256]:
             for px, pv in [
@@ -251,6 +279,9 @@ def train_and_verify_cegis(
         for pg in opt.param_groups:
             pg["lr"] = max(1e-3, pg["lr"] * 0.78)
 
+    if saturation_out is not None:
+        saturation_out.clear()
+        saturation_out.update(sat_monitor.last_decision.to_dict())
     return best_spec, best_tree
 
 
@@ -260,13 +291,25 @@ def main() -> None:
     ap.add_argument("--width", type=int, default=8, help="Hidden layer ReLU width")
     ap.add_argument("--seed", type=int, default=13, help="RNG seed")
     ap.add_argument("--max-leaves", type=int, default=4096, help="Maximum BaB cell budget")
+    ap.add_argument("--saturation-patience", type=int, default=3, help="Consecutive stagnant rounds before early saturation halt")
     ap.add_argument("--stream-url", default=None, help="Optional opt-in <=0.2 Hz room=control URL")
     args = ap.parse_args()
 
     streamer = ThrottledControlStreamer(args.stream_url, os.environ.get("PHYSPROOF_STREAM_TOKEN"))
-    spec, tree = train_and_verify_cegis(width=args.width, seed=args.seed, max_leaves=args.max_leaves, streamer=streamer)
+    sat_report: dict = {}
+    spec, tree = train_and_verify_cegis(
+        width=args.width,
+        seed=args.seed,
+        max_leaves=args.max_leaves,
+        saturation_patience=args.saturation_patience,
+        saturation_out=sat_report,
+        streamer=streamer,
+    )
     if spec is None or tree is None:
-        print("[cegis] Failed to synthesize a verified certificate within leaf budget.", file=sys.stderr)
+        print(
+            f"[cegis] Failed to synthesize a verified certificate ({sat_report.get('reason', 'leaf budget exhausted')}).",
+            file=sys.stderr,
+        )
         sys.exit(2)
 
     tight = tighten_eta_and_audit(spec, tree)
@@ -283,6 +326,11 @@ def main() -> None:
         **tight,
         "passive_baseline": passive,
         "relu_activity": relu_stats,
+        "saturation_state": sat_report,
+        "first_unjustified_step": (
+            "Off-kernel Python Q4.11 BaB synthesis certificate; requires Lean 4.36 checkCertTree + "
+            "nanoda_lib Wasm replay before trust."
+        ),
     }
     out_p = pathlib.Path(args.out)
     out_p.parent.mkdir(parents=True, exist_ok=True)

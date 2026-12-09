@@ -19,6 +19,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from guards.saturation import evaluate_wave2_saturation
+
 
 def compute_clean_room_mdl(
     *,
@@ -288,8 +290,14 @@ def record_trial_ledger(
     run_label: str,
     log_b10_1x: float,
     profile_dchi2: float,
+    delta_mdl_bsm_minus_sm: float | None = None,
+    d_g_anesthetic: float | None = None,
+    prior_sign_flip: bool | None = None,
+    first_unjustified_step: str | None = None,
+    saturation_patience: int = 3,
+    max_cumulative_trials: int = 32,
 ) -> dict[str, Any]:
-    """Append episode to persistent global trial-factor ledger for look-elsewhere correction."""
+    """Append episode to persistent global trial-factor ledger and evaluate saturation."""
     if ledger_path.is_file():
         doc = json.loads(ledger_path.read_text(encoding="utf-8"))
     else:
@@ -298,7 +306,7 @@ def record_trial_ledger(
     doc["cumulative_trials"] = int(doc.get("cumulative_trials", 0)) + 1
     n_trials = doc["cumulative_trials"]
     look_elsewhere_penalty_nats = math.log(max(1, n_trials))
-    entry = {
+    entry: dict[str, Any] = {
         "trial_index": n_trials,
         "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "theory_id": theory_id,
@@ -307,11 +315,27 @@ def record_trial_ledger(
         "log_b10_trial_adjusted": round(log_b10_1x - look_elsewhere_penalty_nats, 5),
         "profile_dchi2": round(profile_dchi2, 5),
     }
+    if delta_mdl_bsm_minus_sm is not None:
+        entry["delta_mdl_bsm_minus_sm"] = round(float(delta_mdl_bsm_minus_sm), 5)
+    if d_g_anesthetic is not None:
+        entry["d_g_anesthetic"] = round(float(d_g_anesthetic), 5)
+    if prior_sign_flip is not None:
+        entry["prior_sign_flip"] = bool(prior_sign_flip)
+    if first_unjustified_step:
+        entry["first_unjustified_step"] = first_unjustified_step.strip()
+
     doc["entries"].append(entry)
+    saturation = evaluate_wave2_saturation(
+        doc["entries"],
+        patience=saturation_patience,
+        max_cumulative_trials=max_cumulative_trials,
+    ).to_dict()
+    doc["saturation_state"] = saturation
     ledger_path.parent.mkdir(parents=True, exist_ok=True)
     ledger_path.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
     return {
         "cumulative_trials": n_trials,
         "look_elsewhere_penalty_nats": round(look_elsewhere_penalty_nats, 5),
         "latest_entry": entry,
+        "saturation_state": saturation,
     }
