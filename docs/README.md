@@ -22,6 +22,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `G2-Phase2` (2026-12-08) | `Audit` · PASS | Live Benchmarks + Primary DOIs | [Gate `G2-Phase2` Readiness Audit: `E4DischargeCore`, Colab Linux `CLASS`/`smelli`/`candl-like`, RTX 5090 `sbi` SBC/TARP & Post-LUNA-2020 BBN](research/G2_phase2_readiness_audit.md) |
 | `G1-MVW2` (2026-12-08) | `Verdict Card` | Live Win11 Pilot | [MVW2 Pilot 1-Screen Verdict Card (`Mvw2Pilot`)](mvw2_pilot_verdict_card.md) |
 | `Cert #2` (2026-12-08) | `Verdict Card` | Live Win11 UV Sweep | [Wave 2 Real UV/BSM Sweep Verdict Card (`UvZPrimeLeptoquark`)](uv_sweep_verdict_card.md) |
+| `P0-C-Rollout` (2026-12-09) | `Plan` · Ready | Cross-Repo Code Audit | [Autonomous Engine Observatory (`#engine`) 4-Step Activation Plan (`PPLE v1` Stage-2 Rollout)](research/engine_observatory_activation_plan.md) |
 
 ---
 

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+- **Autonomous Engine Observatory (`#engine`) Activation Plan (`docs/research/engine_observatory_activation_plan.md`, `docs/README.md`):** Documented the 4-step cross-repository Stage-2 `PPLE v1` rollout sequence to light up `https://physproof.thisness.us/#engine`, including the root-cause fix for `engine-attest.yml` R2 target-key header derivation (`kind=0` -> `engine/engine.bin`, `kind=1` -> `engine/engine-nodes-<epoch>.bin`) and comma-separated multi-artifact (`engine.bin` + `engine-nodes-1.bin`) Ed25519 attestation.
+
 ### Security & Epistemic Hardening
 - **Full-Stack Adversarial Audit Remediation (`control/{q411_crown,emit_lean_shards,cegis_duffing,verify_cert}.py`, `guards/{rsi_guard,ndjson_pin,guard_mutation,spdx_audit,blind_review,pple_receipt,saturation}.py`, `wave2/{grammar,emit_theory_cert,uv_models,likelihood,occam,run_mvw2_pilot,run_uv_sweep}.py`, `.github/workflows/ci.yml`, `pyproject.toml`, `.gitignore`, `.gitattributes`, `README.md`, `docs/uv_sweep_verdict_card.md`, `tests/*.py`):**
   - **Track 5B `PP-0034` All-Time Cross-Repo Parity (`control/q411_crown.py`, `control/emit_lean_shards.py`, `control/cegis_duffing.py`, `control/verify_cert.py`):** Mirrored `CertTree.lean`'s `checkBallTrap`, `followPath`, and `checkLeafPath` bit-for-bit; enforced MLP layer-width & `neural_lyap` Q4.11 validation; updated `emit_lean_shards.py` to verify negative controls pre-emission, accept both `--cert`/`--out-lean`/`--out-web` flags and positional CLI arguments, and emit byte-for-byte identical `Spec.lean` (`duffing_ball_trap_ok`, `duffing_tightest_leaf_ok`), `Assembly.lean`, and all-time `Theorem.lean` (`zoh_practical_stability_all_time`); guarded empty `active` batches in `cegis_duffing.py`.
