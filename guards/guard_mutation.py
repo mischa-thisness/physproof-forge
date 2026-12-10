@@ -54,22 +54,31 @@ class GuardMutant:
 GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     # --- guards/rsi_guard.py ---
     GuardMutant(
+        mutant_id="rsi_path_traversal_dotdot_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor='    if ".." in norm.split("/"):\n        return True',
+        replacement='    if False and ".." in norm.split("/"):\n        return True',
+        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_path_traversal_and_case_folded_quarantine",
+        description="Disables '..' path-traversal fail-closed quarantine check",
+    ),
+    GuardMutant(
         mutant_id="rsi_immutable_exact_disabled",
         rel_path="guards/rsi_guard.py",
-        anchor="    if norm in IMMUTABLE_EXACT_PATHS:\n        return True",
-        replacement="    if False and norm in IMMUTABLE_EXACT_PATHS:\n        return True",
+        anchor="    if norm_ci in IMMUTABLE_EXACT_PATHS_LOWER:\n        return True",
+        replacement="    if False and norm_ci in IMMUTABLE_EXACT_PATHS_LOWER:\n        return True",
         positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
         negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
-        description="Disables exact-path IMMUTABLE_EXACT_PATHS quarantine check",
+        description="Disables case-insensitive IMMUTABLE_EXACT_PATHS quarantine check",
     ),
     GuardMutant(
         mutant_id="rsi_immutable_prefix_disabled",
         rel_path="guards/rsi_guard.py",
-        anchor="    if any(norm.startswith(pref) for pref in IMMUTABLE_PREFIXES):\n        return True",
-        replacement="    if False and any(norm.startswith(pref) for pref in IMMUTABLE_PREFIXES):\n        return True",
+        anchor="    if any(norm_ci.startswith(pref) for pref in IMMUTABLE_PREFIXES_LOWER):\n        return True",
+        replacement="    if False and any(norm_ci.startswith(pref) for pref in IMMUTABLE_PREFIXES_LOWER):\n        return True",
         positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
         negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
-        description="Disables prefix-based IMMUTABLE_PREFIXES quarantine check",
+        description="Disables case-insensitive prefix-based IMMUTABLE_PREFIXES quarantine check",
     ),
     GuardMutant(
         mutant_id="rsi_gap_correctness_re_disabled",
@@ -106,6 +115,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_proof_body_refactor_preserves_pin",
         negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_macro_notation_elab_mutation_fails_closed",
         description="Drops macro/notation/elab declarations from transitive cone pin",
+    ),
+    GuardMutant(
+        mutant_id="rsi_pin_schema_check_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor='    if pin.get("schema") != PIN_SCHEMA_VERSION:',
+        replacement='    if False and pin.get("schema") != PIN_SCHEMA_VERSION:',
+        positive_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_proof_body_refactor_preserves_pin",
+        negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_pin_schema_mismatch_and_custom_project_prefix",
+        description="Disables pin schema version check in rsi_guard.verify_pin",
     ),
     # --- guards/ndjson_pin.py ---
     GuardMutant(
@@ -171,6 +189,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_forged_recursor_rule_fails_closed",
         description="Drops inductive recursor rules from kernel type_cone hash",
     ),
+    GuardMutant(
+        mutant_id="ndjson_def_target_value_hash_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='        target_val_hash = hasher.expr_hash(target["value"])',
+        replacement='        target_val_hash = b"0" * 32',
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_pinned_def_target_body_mutation_and_mdata_fails_closed",
+        description="Drops target value digest when pinning a computational def target",
+    ),
     # --- guards/spdx_audit.py ---
     GuardMutant(
         mutant_id="spdx_root_deps_check_disabled",
@@ -191,6 +218,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Disables BANNED_PACKAGES / candl naming-collision check",
     ),
     GuardMutant(
+        mutant_id="spdx_dep_groups_banned_pkg_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="                if isinstance(spec, str) and _canonical_pkg_name(spec) in BANNED_PACKAGES:",
+        replacement="                if False and isinstance(spec, str) and _canonical_pkg_name(spec) in BANNED_PACKAGES:",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_pyproject_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_build_requires_dep_groups_and_github_dir_firewall",
+        description="Disables PEP 735 dependency-groups BANNED_PACKAGES check",
+    ),
+    GuardMutant(
         mutant_id="spdx_source_firewall_disabled",
         rel_path="guards/spdx_audit.py",
         anchor="        for label, rx in FORBIDDEN_CODE_PATTERNS:",
@@ -198,6 +234,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_forbidden_source_patterns_and_pii_rejected",
         description="Disables static source-code SPDX/copyleft/supply-chain firewall",
+    ),
+    GuardMutant(
+        mutant_id="spdx_github_dir_pii_scan_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="    if gh_dir.is_dir():",
+        replacement="    if False and gh_dir.is_dir():",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_build_requires_dep_groups_and_github_dir_firewall",
+        description="Disables .github/ workflow YAML zero-PII & local-path scan",
+    ),
+    GuardMutant(
+        mutant_id="spdx_dist_info_copyleft_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="    elif has_copyleft_files:",
+        replacement="    elif False and has_copyleft_files:",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_pyproject_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_classify_dist_rejects_blank_or_lying_gpl_dist_info",
+        description="Disables .dist-info LICENSE copyleft/lying-metadata detection",
     ),
     # --- guards/pple_receipt.py ---
     GuardMutant(
@@ -219,6 +273,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Disables IEEE CRC32 integrity check on PPLE v1 engine.bin",
     ),
     GuardMutant(
+        mutant_id="pple_chain_tip_check_disabled",
+        rel_path="guards/pple_receipt.py",
+        anchor="    if not errs and _tip != chain_acc:",
+        replacement="    if False and not errs and _tip != chain_acc:",
+        positive_test="tests.test_guard_mutation.TestGuardMutationPositiveControls.test_pple_v1_valid_roundtrip",
+        negative_test="tests.test_rsi_guard.TestPpleV1AndClassCReceipt.test_pple_v1_chain_tip_forgery_and_empty_episodes_rejected",
+        description="Disables header chain_tip SHA-256 verification on PPLE v1 engine.bin",
+    ),
+    GuardMutant(
         mutant_id="pple_first_unjustified_disabled",
         rel_path="guards/pple_receipt.py",
         anchor="    if not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES:",
@@ -236,6 +299,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_non_null_claim_blocks_until_all_three_blind_audits_and_repro_pass",
         negative_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_anti_collusion_self_review_and_shared_reviewer_rejected",
         description="Disables anti-collusion reviewer_id == claimant_id rejection",
+    ),
+    GuardMutant(
+        mutant_id="blind_reproducer_overlap_disabled",
+        rel_path="guards/blind_review.py",
+        anchor="        elif rep_id in reviewer_ids:",
+        replacement="        elif False and rep_id in reviewer_ids:",
+        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_blind_review_packet_and_cli_roundtrip",
+        negative_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_reproducer_overlap_and_nan_drift_rejected",
+        description="Disables anti-collusion reproducer_id in reviewer_ids rejection",
     ),
     # --- guards/saturation.py ---
     GuardMutant(

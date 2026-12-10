@@ -16,6 +16,7 @@ Zero third-party dependencies (Python >= 3.10 standard library only).
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+import math
 from typing import Any, Sequence
 
 ALLOWED_SATURATION_STATUSES: tuple[str, ...] = (
@@ -56,6 +57,7 @@ def evaluate_wave2_saturation(
       - `delta_mdl_bsm_minus_sm` (lower is better for BSM vs SM null)
       - `first_unjustified_step` (string describing weakest off-kernel assumption)
       - `prior_sign_flip` (optional bool)
+      - `batch_id` (optional string grouping a simultaneous order-invariant template sweep)
     """
     n_trials = len(entries)
     if n_trials == 0:
@@ -64,8 +66,49 @@ def evaluate_wave2_saturation(
             saturated=False,
             reason="No trials recorded yet; search loop active.",
             should_handoff_to_human=False,
-            metrics={"cumulative_trials": 0, "consecutive_no_gain": 0},
+            metrics={"cumulative_trials": 0, "evaluation_rounds": 0, "consecutive_no_gain": 0},
         )
+
+    # Collapse contiguous or matching `batch_id` groups into order-invariant batch rounds,
+    # while preserving unbatched sequential entries 1-for-1. Apply a uniform global
+    # look-elsewhere penalty `ln(n_trials)` whenever raw `log_b10_1x` is recorded so early
+    # trials do not enjoy an artificially lower penalty than later trials.
+    global_le_penalty = math.log(max(1, n_trials))
+
+    def _effective_b10(e: dict[str, Any]) -> float:
+        if "log_b10_1x" in e and e["log_b10_1x"] is not None:
+            return float(e["log_b10_1x"]) - global_le_penalty
+        return float(e.get("log_b10_trial_adjusted", 0.0))
+
+    rounds: list[dict[str, Any]] = []
+    batch_index_by_id: dict[str, int] = {}
+    for entry in entries:
+        bid_raw = entry.get("batch_id")
+        bid = str(bid_raw).strip() if bid_raw is not None else ""
+        cur_b10 = _effective_b10(entry)
+        cur_mdl_raw = entry.get("delta_mdl_bsm_minus_sm")
+        cur_mdl = float(cur_mdl_raw) if cur_mdl_raw is not None else None
+        obs_str = str(entry.get("first_unjustified_step", "")).strip()
+        if bid:
+            if bid not in batch_index_by_id:
+                batch_index_by_id[bid] = len(rounds)
+                rounds.append(
+                    {
+                        "b10": cur_b10,
+                        "mdl": cur_mdl,
+                        "obstruction": obs_str,
+                    }
+                )
+            else:
+                r = rounds[batch_index_by_id[bid]]
+                if cur_b10 > r["b10"]:
+                    r["b10"] = cur_b10
+                    if obs_str:
+                        r["obstruction"] = obs_str
+                if cur_mdl is not None and (r["mdl"] is None or cur_mdl < r["mdl"]):
+                    r["mdl"] = cur_mdl
+        else:
+            rounds.append({"b10": cur_b10, "mdl": cur_mdl, "obstruction": obs_str})
 
     best_log_b10: float | None = None
     best_delta_mdl: float | None = None
@@ -73,12 +116,9 @@ def evaluate_wave2_saturation(
     consecutive_same_obstruction = 0
     last_obstruction = ""
 
-    for entry in entries:
-        cur_b10 = float(
-            entry.get("log_b10_trial_adjusted", entry.get("log_b10_1x", 0.0))
-        )
-        cur_mdl_raw = entry.get("delta_mdl_bsm_minus_sm")
-        cur_mdl = float(cur_mdl_raw) if cur_mdl_raw is not None else None
+    for rnd in rounds:
+        cur_b10 = float(rnd["b10"])
+        cur_mdl = rnd["mdl"]
 
         improved = False
         if best_log_b10 is None:
@@ -101,7 +141,7 @@ def evaluate_wave2_saturation(
         else:
             consecutive_no_gain += 1
 
-        obstruction = str(entry.get("first_unjustified_step", "")).strip()
+        obstruction = str(rnd["obstruction"]).strip()
         if obstruction:
             if obstruction == last_obstruction:
                 consecutive_same_obstruction += 1
@@ -112,8 +152,10 @@ def evaluate_wave2_saturation(
             last_obstruction = ""
             consecutive_same_obstruction = 0
 
+    n_rounds = len(rounds)
     metrics: dict[str, Any] = {
         "cumulative_trials": n_trials,
+        "evaluation_rounds": n_rounds,
         "max_cumulative_trials": max_cumulative_trials,
         "patience": patience,
         "consecutive_no_gain": consecutive_no_gain,
@@ -134,12 +176,12 @@ def evaluate_wave2_saturation(
             metrics=metrics,
         )
 
-    if n_trials > 1 and consecutive_no_gain >= patience:
+    if n_rounds > 1 and consecutive_no_gain >= patience:
         return SaturationDecision(
             status="saturated_information_plateau",
             saturated=True,
             reason=(
-                f"Information plateau: {consecutive_no_gain} consecutive trials failed to improve "
+                f"Information plateau: {consecutive_no_gain} consecutive rounds failed to improve "
                 f"trial-adjusted log B_10 by >= {min_log_b10_gain_nats} nats or delta MDL by >= "
                 f"{min_mdl_gain_nats} nats; halting and handing off Verdict Card."
             ),
@@ -149,7 +191,7 @@ def evaluate_wave2_saturation(
 
     if (
         last_obstruction
-        and n_trials >= max_consecutive_same_obstruction
+        and n_rounds >= max_consecutive_same_obstruction
         and consecutive_same_obstruction >= max_consecutive_same_obstruction
         and consecutive_no_gain >= max(1, max_consecutive_same_obstruction - 1)
     ):
@@ -168,7 +210,7 @@ def evaluate_wave2_saturation(
         status="active",
         saturated=False,
         reason=(
-            f"Active ({n_trials}/{max_cumulative_trials} trials, "
+            f"Active ({n_trials}/{max_cumulative_trials} trials across {n_rounds} round(s), "
             f"consecutive_no_gain={consecutive_no_gain}/{patience}); within information budget."
         ),
         should_handoff_to_human=False,

@@ -115,26 +115,14 @@ MANIFEST_DENYLIST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_gpl_manifest", re.compile(r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?)\b", re.IGNORECASE)),
 )
 
-PERMISSIVE_TOKENS: tuple[str, ...] = (
-    "mit",
-    "bsd",
-    "apache-2.0",
-    "apache 2.0",
-    "apache software license",
-    "apache license",
-    "psf",
-    "python software foundation",
-    "isc",
-    "0bsd",
-    "cc0",
-    "zlib",
-    "mpl-2.0",
-    "mozilla public license 2.0",
-    "unlicense",
-    "public domain",
-    "permission is hereby granted, free of charge",
-    "redistribution and use in source and binary forms",
-    "license agreement for matplotlib",
+PERMISSIVE_TOKEN_RE = re.compile(
+    r"(?:\b(?:mit|bsd|psf|isc|0bsd|cc0|zlib|mpl-2\.0|unlicense)\b"
+    r"|apache[- ]2\.0|apache software license|apache license"
+    r"|python software foundation|mozilla public license 2\.0|public domain"
+    r"|permission is hereby granted,\s*free of charge"
+    r"|redistribution and use in source and binary forms"
+    r"|license agreement for matplotlib)",
+    re.IGNORECASE,
 )
 
 COPYLEFT_OR_RESTRICTED_RE = re.compile(
@@ -176,12 +164,18 @@ def audit_pyproject(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
     project = data.get("project", {})
     root_deps = project.get("dependencies", [])
     opt_deps = project.get("optional-dependencies", {})
+    build_reqs = data.get("build-system", {}).get("requires", [])
+    dep_groups = data.get("dependency-groups", {})
     errors: list[str] = []
 
     if root_deps != []:
         errors.append(
             f"root [project].dependencies MUST be [] (zero-dep core invariant), found: {root_deps!r}"
         )
+
+    for spec in build_reqs:
+        if isinstance(spec, str) and _canonical_pkg_name(spec) in BANNED_PACKAGES:
+            errors.append(f"banned package in [build-system].requires: {spec!r}")
 
     all_opt_specs: list[tuple[str, str]] = []
     for extra, specs in opt_deps.items():
@@ -190,6 +184,14 @@ def audit_pyproject(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
             cname = _canonical_pkg_name(spec)
             if cname in BANNED_PACKAGES:
                 errors.append(f"banned package in optional extra [{extra}]: {spec!r}")
+
+    if isinstance(dep_groups, dict):
+        for grp, specs in dep_groups.items():
+            if not isinstance(specs, list):
+                continue
+            for spec in specs:
+                if isinstance(spec, str) and _canonical_pkg_name(spec) in BANNED_PACKAGES:
+                    errors.append(f"banned package in dependency-groups [{grp}]: {spec!r}")
 
     mvw2_specs = opt_deps.get("wave2-mvw2", [])
     if mvw2_specs and not any(s.strip() == "candl-like==2.2.0" for s in mvw2_specs):
@@ -208,10 +210,23 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
     errors: list[str] = []
     scanned = 0
     excluded_self = {"guards/spdx_audit.py", "guards/pple_receipt.py"}
+    skip_dirs = {
+        ".git",
+        ".venv",
+        "venv",
+        ".pytest_cache",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".lake",
+        "__pycache__",
+        "build",
+        "dist",
+        "out",
+    }
 
     for p in sorted(repo.rglob("*.py")):
         rel = p.relative_to(repo).as_posix()
-        if any(part.startswith(".") or part in ("__pycache__", "build", "dist", "out") for part in p.parts):
+        if any(part in skip_dirs or part.endswith(".egg-info") for part in p.relative_to(repo).parts):
             continue
         scanned += 1
         txt = p.read_text(encoding="utf-8", errors="replace")
@@ -228,6 +243,15 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
             for m in rx.finditer(txt):
                 ln = txt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
+
+    # Also audit .github/ workflow YAML files for zero-PII / local paths / secret tokens
+    gh_dir = repo / ".github"
+    if gh_dir.is_dir():
+        for p in sorted(list(gh_dir.rglob("*.yml")) + list(gh_dir.rglob("*.yaml"))):
+            rel = p.relative_to(repo).as_posix()
+            txt = p.read_text(encoding="utf-8", errors="replace")
+            for hit in find_pii_or_local_paths(txt):
+                errors.append(f"{rel}: zero-PII violation {hit}")
 
     # Manifest & submodule firewall (CNL-20261209-F1FD): zero NoCompiler / SpecFloat.lean / rustc_private / LGPL / GPL
     manifest_names = {
@@ -278,14 +302,14 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
         if ".dist-info" in f and any(k in f.upper() for k in ("LICENSE", "LICENCE", "COPYING"))
     ]
     lic_file_texts: list[str] = []
-    for lf in lic_files[:3]:
+    for lf in lic_files:
         try:
             lic_file_texts.append(Path(dist.locate_file(lf)).read_text(encoding="utf-8", errors="replace"))
         except OSError:
             pass
 
     combined_meta = "\n".join([lic_expr, lic_hdr, "\n".join(classifiers)])
-    combined_all = combined_meta + "\n" + "\n".join(t[:1200] for t in lic_file_texts)
+    combined_all = combined_meta + "\n" + "\n".join(lic_file_texts)
 
     binaries = [
         f for f in dist_files if f.lower().endswith((".pyd", ".dll", ".exe", ".so", ".a"))
@@ -304,19 +328,26 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
         status = "FAIL"
         notes.append(f"banned_runtime_binary:{bad_bins}")
 
-    # Check copyleft / NC signals in package metadata (ignoring historical CNRI Python 1.6.1 clause)
+    # Check copyleft / NC signals in package metadata AND dist-info license files
+    # (ignoring only the historical CNRI Python 1.6.1 GPL-compatibility clause).
+    meta_header_text = lic_expr + " " + " ".join(classifiers) + " " + lic_hdr[:600]
     meta_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", combined_meta)
+    full_license_corpus = combined_meta + "\n" + "\n".join(lic_file_texts)
+    corpus_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", full_license_corpus)
+
+    primary_is_permissive = bool(PERMISSIVE_TOKEN_RE.search(meta_header_text)) and not bool(
+        COPYLEFT_OR_RESTRICTED_RE.search(CNRI_PYTHON_HISTORICAL_RE.sub("", meta_header_text))
+    )
     has_copyleft_meta = bool(COPYLEFT_OR_RESTRICTED_RE.search(meta_for_copyleft))
-    has_gcc_exc = bool(GCC_RUNTIME_EXCEPTION_RE.search(combined_meta))
-    has_dual_perm = bool(DUAL_LICENSE_PERMISSIVE_OR_GPL_RE.search(combined_meta))
+    has_copyleft_files = bool(COPYLEFT_OR_RESTRICTED_RE.search(corpus_for_copyleft))
+    any_permissive_lic_file = any(PERMISSIVE_TOKEN_RE.search(t) for t in lic_file_texts)
+    has_gcc_exc = bool(GCC_RUNTIME_EXCEPTION_RE.search(full_license_corpus))
+    has_dual_perm = bool(DUAL_LICENSE_PERMISSIVE_OR_GPL_RE.search(full_license_corpus))
+
     if has_copyleft_meta:
         # Distinguish standard GCC Runtime Library Exception (`GCC-exception-3.1`) or
         # explicit permissive-OR-GPL dual licenses (e.g. FreeType `FTL OR GPL-2.0-or-later`
         # inside matplotlib) from true copyleft package licenses.
-        primary_is_permissive = any(
-            tok in (lic_expr.lower() + " " + " ".join(classifiers).lower() + " " + lic_hdr[:600].lower())
-            for tok in ("bsd", "mit", "apache", "psf", "python software foundation")
-        )
         if primary_is_permissive and has_gcc_exc:
             notes.append("permissive_pkg_with_gcc_runtime_exception_dll")
         elif primary_is_permissive and has_dual_perm:
@@ -324,10 +355,21 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
         else:
             status = "FAIL"
             notes.append("copyleft_or_noncommercial_license_detected")
+    elif has_copyleft_files:
+        # Fail closed if metadata lacked a clean permissive primary license OR if the
+        # dist-info license files themselves contain no permissive license grant at all
+        # (catching blank-metadata GPL wheels and lying-metadata pure-GPL wheels, while
+        # allowing verified MIT/BSD wheels like Pillow that append third-party FreeType FTL
+        # or XZ 0BSD build-script notices).
+        if not primary_is_permissive or (lic_file_texts and not any_permissive_lic_file):
+            status = "FAIL"
+            notes.append("copyleft_or_noncommercial_dist_info_license_detected")
+        else:
+            notes.append("permissive_pkg_with_third_party_or_dual_license_notice")
 
-    # Verify permissive evidence exists (metadata OR dist-info license file)
+    # Verify permissive evidence exists via word-bounded SPDX/license tokens (never matching "mit" in "permitted")
     if status == "PASS":
-        if not any(tok in combined_all.lower() for tok in PERMISSIVE_TOKENS):
+        if not PERMISSIVE_TOKEN_RE.search(combined_all):
             status = "FAIL"
             notes.append("missing_verifiable_permissive_spdx_or_license_text")
         elif not spdx_label and lic_file_texts:
@@ -454,6 +496,14 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo).resolve()
     all_errors: list[str] = []
     report: dict[str, Any] = {"schema": "physproof-forge-spdx-audit/v1"}
+
+    if not (args.check_pyproject or args.check_source or args.check_installed or args.check_receipt):
+        print(
+            "ERROR: spdx_audit.py requires at least one of --check-pyproject, --check-source, "
+            "--check-installed, or --check-receipt (refusing no-op pass).",
+            file=sys.stderr,
+        )
+        return 2
 
     if args.check_pyproject:
         ok, errs, summ = audit_pyproject(repo)

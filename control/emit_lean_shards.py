@@ -2,9 +2,21 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import pathlib
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from control.q411_crown import (
+    DyadicMLP,
+    Q_WEIGHT_STEP,
+    check_ball_in_domain,
+    check_ball_trap,
+    check_leaf_path,
+    spec_from_dict,
+    tree_from_dict,
+    verify_tree_exact,
+)
 
 
 def fmt_int(n: int) -> str:
@@ -154,21 +166,79 @@ def fmt_cert_tree(node: dict, indent: int = 2) -> str:
     return f"{sp}.{k} {fmt_int(node['mid'])}\n{' ' * nxt}({l_str})\n{' ' * nxt}({r_str})"
 
 
-def emit_all_lean(data: dict, out_dir: pathlib.Path, target_shards: int = 16) -> dict:
+def _fmt_mlp_defs(prefix: str, mlp: dict) -> Tuple[str, str]:
+    blocks: List[str] = []
+    layer_names: List[str] = []
+    for idx, layer in enumerate(mlp["hidden"]):
+        lname = f"{prefix}Layer{idx}"
+        layer_names.append(lname)
+        rows_str = ",\n".join(fmt_int_list(row, "      ") for row in layer["weights"])
+        bias_str = fmt_int_list(layer["bias"], "    ")
+        blocks.append(
+            f"def {lname} : DyadicLayer where\n"
+            f"  weights := [\n{rows_str}\n  ]\n"
+            f"  bias :=\n{bias_str}"
+        )
+    out_w_str = fmt_int_list(mlp["out_weights"], "    ")
+    hidden_list_str = "[" + ", ".join(layer_names) + "]"
+    blocks.append(
+        f"def {prefix} : DyadicMLP where\n"
+        f"  hidden := {hidden_list_str}\n"
+        f"  outWeights :=\n{out_w_str}\n"
+        f"  outBias := {fmt_int(mlp['out_bias'])}"
+    )
+    return "\n\n".join(blocks), prefix
+
+
+def emit_all_lean(
+    data: dict, out_dir: pathlib.Path, target_shards: int = 16, c_trap: int = 16384
+) -> dict:
     spec, tree, summary = data["spec"], data["tree"], data["summary"]
+    spec_obj = spec_from_dict(spec)
+    tree_obj = tree_from_dict(tree, spec_obj.domain)
+
+    sample_path, sample_box = find_representative_decrease_path(tree, spec["domain"])
+    tightest_path = [(str(k), int(m)) for k, m in summary["tightest_path"]]
+
+    # Fail-closed pre-emission soundness & negative-control verification
+    if not check_ball_in_domain(spec_obj):
+        raise ValueError("Refusing to emit Lean shards: check_ball_in_domain failed")
+    if not check_ball_trap(spec_obj, c_trap):
+        raise ValueError(f"Refusing to emit Lean shards: check_ball_trap(c_trap={c_trap}) failed")
+    if not verify_tree_exact(spec_obj, spec_obj.domain, tree_obj):
+        raise ValueError("Refusing to emit Lean shards: verify_tree_exact failed")
+    if not check_leaf_path(spec_obj, sample_path):
+        raise ValueError("Refusing to emit Lean shards: sample_path failed check_leaf_path")
+    if not check_leaf_path(spec_obj, tightest_path):
+        raise ValueError("Refusing to emit Lean shards: tightest_path failed check_leaf_path")
+
+    tampered_spec = copy.deepcopy(spec_obj)
+    tampered_spec.controller.out_bias -= Q_WEIGHT_STEP
+    if check_leaf_path(tampered_spec, tightest_path):
+        raise ValueError("Refusing to emit Lean shards: 1-LSB bias tamper was NOT rejected on tightest_path")
+
+    passive_spec = copy.deepcopy(spec_obj)
+    passive_spec.controller = DyadicMLP(hidden=[], out_weights=[], out_bias=0)
+    if check_leaf_path(passive_spec, tightest_path):
+        raise ValueError("Refusing to emit Lean shards: passive u=0 was NOT rejected on tightest_path")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("Shard*.lean"):
         old.unlink()
 
     skel, shards = partition_into_shards(tree, spec["domain"], target_shards=target_shards)
-    sample_path, sample_box = find_representative_decrease_path(tree, spec["domain"])
-    tightest_path = [tuple(x) for x in summary["tightest_path"]]
 
     p, c, q = spec["params"], spec["controller"], spec["quad_lyap"]
-    layer0 = c["hidden"][0]
-    rows_str = ",\n".join(fmt_int_list(row, "      ") for row in layer0["weights"])
-    bias_str = fmt_int_list(layer0["bias"], "    ")
-    out_w_str = fmt_int_list(c["out_weights"], "    ")
+    ctrl_defs_str, ctrl_name = _fmt_mlp_defs("duffingController", c)
+    nl = spec.get("neural_lyap")
+    if nl is not None:
+        nl_defs_str, nl_name = _fmt_mlp_defs("duffingNeuralLyap", nl)
+        mlp_defs_section = f"{ctrl_defs_str}\n\n{nl_defs_str}"
+        neural_lyap_field = f"some {nl_name}"
+    else:
+        mlp_defs_section = ctrl_defs_str
+        neural_lyap_field = "none"
+
     path_str = ",\n    ".join(f".{kind} {fmt_int(mid)}" for kind, mid in sample_path)
     tight_str = ",\n    ".join(f".{kind} {fmt_int(mid)}" for kind, mid in tightest_path)
 
@@ -184,28 +254,17 @@ open PhysProof.NeuralControl.KernelReplay
 def duffingSpecSha256 : String :=
   "{summary['sha256']}"
 
-def duffingControllerLayer0 : DyadicLayer where
-  weights := [
-{rows_str}
-  ]
-  bias :=
-{bias_str}
-
-def duffingController : DyadicMLP where
-  hidden := [duffingControllerLayer0]
-  outWeights :=
-{out_w_str}
-  outBias := {c['out_bias']}
+{mlp_defs_section}
 
 def duffingSpec : LyapCertSpec where
-  params := ⟨{p['h']}, {p['h_half']}, {p['gamma']}, {p['u_clamp']}⟩
-  controller := duffingController
-  quadLyap := ⟨{q['p11']}, {q['p12']}, {q['p22']}⟩
-  neuralLyap := none
+  params := ⟨{fmt_int(p['h'])}, {fmt_int(p['h_half'])}, {fmt_int(p['gamma'])}, {fmt_int(p['u_clamp'])}⟩
+  controller := {ctrl_name}
+  quadLyap := ⟨{fmt_int(q['p11'])}, {fmt_int(q['p12'])}, {fmt_int(q['p22'])}⟩
+  neuralLyap := {neural_lyap_field}
   domain := {fmt_qbox2(spec['domain'])}
   ball := {fmt_qbox2(spec['ball'])}
-  sublevelC := {spec['sublevel_c']}
-  eta := {spec['eta']}
+  sublevelC := {fmt_int(spec['sublevel_c'])}
+  eta := {fmt_int(spec['eta'])}
 
 def duffingSamplePath : List SplitStep :=
   [
@@ -219,7 +278,7 @@ def duffingTightestPath : List SplitStep :=
 
 def duffingTampered1LSBSpec : LyapCertSpec :=
   {{ duffingSpec with
-    controller := {{ duffingController with outBias := duffingController.outBias - qWeightStep }} }}
+    controller := {{ {ctrl_name} with outBias := {ctrl_name}.outBias - qWeightStep }} }}
 
 def duffingPassiveSpec : LyapCertSpec :=
   {{ duffingSpec with controller := zeroMLP }}
@@ -227,7 +286,13 @@ def duffingPassiveSpec : LyapCertSpec :=
 theorem duffingSpec_valid : checkBallInDomain duffingSpec = true := by
   decide
 
+theorem duffing_ball_trap_ok : checkBallTrap duffingSpec {fmt_int(c_trap)} = true := by
+  decide
+
 theorem duffing_leaf_spot_check : checkLeafPath duffingSpec duffingSamplePath = true := by
+  decide
+
+theorem duffing_tightest_leaf_ok : checkLeafPath duffingSpec duffingTightestPath = true := by
   decide
 
 theorem duffing_1lsb_tamper_rejected :
@@ -239,7 +304,9 @@ theorem duffing_passive_u0_rejected :
   decide
 
 assert_pure_kernel duffingSpec_valid
+assert_pure_kernel duffing_ball_trap_ok
 assert_pure_kernel duffing_leaf_spot_check
+assert_pure_kernel duffing_tightest_leaf_ok
 assert_pure_kernel duffing_1lsb_tamper_rejected
 assert_pure_kernel duffing_passive_u0_rejected
 
@@ -317,7 +384,7 @@ assert_pure_kernel duffing_cert_leaf_count
 end PhysProof.NeuralControl.DuffingCert
 """, encoding="utf-8")
 
-    (out_dir / "Theorem.lean").write_text("""import PhysProof.Targets.NeuralControl.DuffingCert.Assembly
+    (out_dir / "Theorem.lean").write_text(f"""import PhysProof.Targets.NeuralControl.DuffingCert.Assembly
 import PhysProof.Targets.NeuralControl.RealBridge
 import PhysProof.Util.AssertPureKernel
 
@@ -331,35 +398,47 @@ open PhysProof.NeuralControl.KernelReplay
 theorem duffing_neural_zoh_practical_stability (z0 : ℝ × ℝ)
     (hdom : MemBox2 duffingSpec.domain z0.1 z0.2)
     (hsub : lyapFn duffingSpec z0 ≤ toReal duffingSpec.sublevelC) :
-    ∃ k : ℕ,
-      let zk := (closedLoopStep duffingSpec)^[k] z0
-      MemBox2 duffingSpec.ball zk.1 zk.2 ∧
-      ∀ j ≤ k,
+    (∀ j : ℕ,
+      let zj := (closedLoopStep duffingSpec)^[j] z0
+      MemBox2 duffingSpec.domain zj.1 zj.2 ∧
+        lyapFn duffingSpec zj ≤ toReal duffingSpec.sublevelC) ∧
+    (∃ k : ℕ,
+      MemBox2 duffingSpec.ball ((closedLoopStep duffingSpec)^[k] z0).1
+        ((closedLoopStep duffingSpec)^[k] z0).2 ∧
+      ∀ j ≥ k,
         let zj := (closedLoopStep duffingSpec)^[j] z0
         MemBox2 duffingSpec.domain zj.1 zj.2 ∧
-          lyapFn duffingSpec zj ≤ toReal duffingSpec.sublevelC :=
-  zoh_practical_stability duffingSpec duffingCertTree duffingSpec_valid
-    duffing_cert_tree_ok z0 hdom hsub
+          lyapFn duffingSpec zj ≤ toReal {fmt_int(c_trap)}) :=
+  zoh_practical_stability_all_time duffingSpec duffingCertTree {fmt_int(c_trap)} duffingSpec_valid
+    duffing_cert_tree_ok duffing_ball_trap_ok z0 hdom hsub
 
 assert_pure_kernel duffing_neural_zoh_practical_stability
 
 end PhysProof.NeuralControl.DuffingCert
 """, encoding="utf-8")
 
-    return {"shards": len(shards), "leaves": summary["leaves"], "sample_box": sample_box}
+    return {"shards": len(shards), "leaves": summary["leaves"], "sample_box": sample_box, "c_trap": c_trap}
 
 
-def main() -> None:
+def main(argv: Optional[List[str]] = None) -> None:
     ap = argparse.ArgumentParser(description="Emit sharded Lean 4 files and optional web replay JSON.")
-    ap.add_argument("cert_json", type=pathlib.Path)
-    ap.add_argument("out_dir", type=pathlib.Path)
-    ap.add_argument("--shards", type=int, default=16)
-    ap.add_argument("--web-json", type=pathlib.Path, default=None)
-    args = ap.parse_args()
+    ap.add_argument("cert_json_pos", nargs="?", type=pathlib.Path, default=None, help="Certificate JSON path")
+    ap.add_argument("out_dir_pos", nargs="?", type=pathlib.Path, default=None, help="Output Lean directory")
+    ap.add_argument("--cert", dest="cert_flag", type=pathlib.Path, default=None, help="Certificate JSON path")
+    ap.add_argument("--out-lean", dest="out_lean_flag", type=pathlib.Path, default=None, help="Output Lean directory")
+    ap.add_argument("--shards", type=int, default=16, help="Target shard count (default: 16)")
+    ap.add_argument("--c-trap", type=int, default=16384, help="Origin ball trap sublevel in Q20 (default: 16384 = 1/64)")
+    ap.add_argument("--out-web", "--web-json", dest="web_json", type=pathlib.Path, default=None, help="Optional web replay JSON output path")
+    args = ap.parse_args(argv)
 
-    data = json.loads(args.cert_json.read_text(encoding="utf-8"))
-    info = emit_all_lean(data, args.out_dir, target_shards=args.shards)
-    print(f"[emit] Emitted {info['shards']} shards ({info['leaves']} leaves) into {args.out_dir}")
+    cert_json = args.cert_flag or args.cert_json_pos
+    out_dir = args.out_lean_flag or args.out_dir_pos
+    if cert_json is None or out_dir is None:
+        ap.error("both certificate JSON (--cert or positional) and output directory (--out-lean or positional) are required")
+
+    data = json.loads(cert_json.read_text(encoding="utf-8"))
+    info = emit_all_lean(data, out_dir, target_shards=args.shards, c_trap=args.c_trap)
+    print(f"[emit] Emitted {info['shards']} shards ({info['leaves']} leaves) into {out_dir}")
     if args.web_json is not None:
         leaves_flat = flatten_leaves_for_web(data["tree"], data["spec"]["domain"])
         web_bundle = {
@@ -374,6 +453,7 @@ def main() -> None:
             "domain": data["spec"]["domain"],
             "ball": data["spec"]["ball"],
             "sublevel_c": data["spec"]["sublevel_c"],
+            "c_trap_q20": info["c_trap"],
             "eta": data["spec"]["eta"],
             "sample_box": info["sample_box"],
             "tightest_box": data["summary"]["tightest_box"],

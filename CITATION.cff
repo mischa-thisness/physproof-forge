@@ -19,7 +19,9 @@ keywords:
   - branch-and-bound
   - fixed-point
 abstract: >-
-  Zero-trust off-kernel synthesis, exact Q4.11 CROWN branch-and-bound
-  certificate generation, balanced zero-Mathlib Lean 4 shard emission, and
-  Gate-0 anti-Goodhart guards (IMMUTABLE_PATHS quarantine and transitive
-  dependency-cone statement_and_defs_sha256 pinning) for PhysProof.
+  Zero-trust off-kernel synthesis, exact Q4.11 CROWN / Alpha-CROWN / SDP-CROWN
+  certificate generation, balanced zero-Mathlib Lean 4 shard & Wave 2 Class-A
+  TheoryCert emission, and Gate-0 anti-Goodhart guards (IMMUTABLE_PATHS
+  quarantine, source & kernel NDJSON dependency-cone pinning, 29-mutant guard
+  verification, SPDX firewall, saturation stoppers, and blind-review gates)
+  for PhysProof.

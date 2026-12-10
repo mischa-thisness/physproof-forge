@@ -68,8 +68,8 @@ class TestGuardMutationEngine(unittest.TestCase):
         noop = GuardMutant(
             mutant_id="meta_noop_survivor",
             rel_path="guards/rsi_guard.py",
-            anchor="    if norm in IMMUTABLE_EXACT_PATHS:\n        return True",
-            replacement="    if True and norm in IMMUTABLE_EXACT_PATHS:\n        return True",
+            anchor="    if norm_ci in IMMUTABLE_EXACT_PATHS_LOWER:\n        return True",
+            replacement="    if True and norm_ci in IMMUTABLE_EXACT_PATHS_LOWER:\n        return True",
             positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
             negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",
             description="No-op control that must be reported as SURVIVED",
@@ -84,7 +84,7 @@ class TestGuardMutationEngine(unittest.TestCase):
         breaks_pos = GuardMutant(
             mutant_id="meta_breaks_positive",
             rel_path="guards/rsi_guard.py",
-            anchor="    if norm in IMMUTABLE_EXACT_PATHS:\n        return True",
+            anchor="    if norm_ci in IMMUTABLE_EXACT_PATHS_LOWER:\n        return True",
             replacement="    if True:\n        return True",
             positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
             negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_quarantined_paths_rejected",

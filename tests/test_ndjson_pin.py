@@ -404,6 +404,70 @@ class TestNdjsonKernelPin(unittest.TestCase):
             rc_bad = ndjson_pin_main(["verify", "--ndjson", str(bad_gz), "--pin", str(pin_path)])
             self.assertEqual(rc_bad, 1)
 
+    def test_pinned_def_target_body_mutation_and_mdata_fails_closed(self) -> None:
+        def make_def_stream(val_nat: str, wrap_mdata: bool = False) -> list[str]:
+            recs: list[dict[str, Any]] = [
+                {"meta": {"format": {"version": "3.1.0"}, "lean": {"version": "4.36.0"}}},
+                {"in": 1, "str": {"pre": 0, "str": "Nat"}},
+                {"in": 2, "str": {"pre": 0, "str": "checkSpec"}},
+                {"il": 1, "succ": 0},
+                {"ie": 0, "sort": 1},
+                {"ie": 1, "const": {"name": 1, "us": []}},
+                {"ie": 2, "natVal": val_nat},
+                {"ie": 3, "mdata": {"data": [], "expr": 2}},
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 1,
+                                "levelParams": [],
+                                "type": 0,
+                                "numParams": 0,
+                                "numIndices": 0,
+                                "ctors": [],
+                            }
+                        ],
+                        "ctors": [],
+                        "recs": [],
+                    }
+                },
+                {
+                    "def": {
+                        "name": 2,
+                        "levelParams": [],
+                        "type": 1,
+                        "value": 3 if wrap_mdata else 2,
+                        "hints": "abbrev",
+                        "safety": "safe",
+                    }
+                },
+            ]
+            return [json.dumps(r) for r in recs]
+
+        c_orig = parse_ndjson_lines(make_def_stream("42", wrap_mdata=False))
+        pin_def = compute_ndjson_kernel_pin(c_orig, "checkSpec")
+
+        # Cosmetic mdata wrapper preserves hash
+        c_mdata = parse_ndjson_lines(make_def_stream("42", wrap_mdata=True))
+        ok_m, errs_m = verify_ndjson_kernel_pin(c_mdata, pin_def)
+        self.assertTrue(ok_m, errs_m)
+
+        # Mutating a pinned `def` body (42 -> 0) MUST fail closed!
+        c_mut = parse_ndjson_lines(make_def_stream("0", wrap_mdata=False))
+        ok_bad, errs_bad = verify_ndjson_kernel_pin(c_mut, pin_def)
+        self.assertFalse(ok_bad, "Mutating a pinned def body MUST fail kernel pin verification!")
+        self.assertTrue(any("kernel_statement_sha256" in e for e in errs_bad), errs_bad)
+
+        # Dangling declaration name ID raises ValueError cleanly
+        with self.assertRaises(ValueError):
+            parse_ndjson_lines(
+                [
+                    json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+                    json.dumps({"ie": 0, "sort": 0}),
+                    json.dumps({"axiom": {"name": 999, "levelParams": [], "type": 0}}),
+                ]
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

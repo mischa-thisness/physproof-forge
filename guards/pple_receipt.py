@@ -22,7 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from guards.blind_review import validate_blind_review_gate
+from guards.blind_review import (
+    classify_non_null_discovery_claim,
+    validate_blind_review_gate,
+)
 from guards.saturation import ALLOWED_SATURATION_STATUSES
 
 REQUIRED_CLASS_C_TRUST_TIER = "class_c_empirical_unverified_by_kernel"
@@ -162,7 +165,7 @@ def encode_pple_v1_index(
 
     cell_blob = bytearray()
     for cell, (l_off, l_len) in zip(cells, cell_strs):
-        if episodes and not (0 <= cell.best_episode_idx < len(episodes)):
+        if not episodes or not (0 <= cell.best_episode_idx < len(episodes)):
             raise ValueError("cell.best_episode_idx out of range")
         cell_blob.extend(
             struct.pack(
@@ -210,12 +213,54 @@ def validate_pple_v1_index_bytes(raw: bytes) -> tuple[bool, list[str]]:
         errs.append("code=2: bad magic")
     if ver != 1 or kind != 0:
         errs.append(f"code=3: unsupported version={ver} kind={kind}")
+    if ep_n > 500_000 or cell_n > 250_000:
+        errs.append(f"code=4: episode_count={ep_n} or cell_count={cell_n} exceeds PPLE v1 ceiling")
     if ep_off < 64 or ep_off % 8 != 0 or ep_off + ep_n * 96 > len(raw) - 4:
         errs.append("code=4: episodes table misaligned/OOB")
     if cells_off < ep_off + ep_n * 96 or cells_off % 8 != 0 or cells_off + cell_n * 32 > len(raw) - 4:
         errs.append("code=5: cells table misaligned/OOB")
     if str_off < cells_off + cell_n * 32 or str_off + str_len + 4 != len(raw):
         errs.append("code=6: string pool / trailer length mismatch")
+    if not errs:
+        for gap_label, gap in (
+            ("header_to_episodes", raw[64:ep_off]),
+            ("episodes_to_cells", raw[ep_off + ep_n * 96 : cells_off]),
+            ("cells_to_str_pool", raw[cells_off + cell_n * 32 : str_off]),
+        ):
+            if any(b != 0 for b in gap):
+                errs.append(f"code=6: non-zero padding bytes in {gap_label}")
+    chain_acc = b"\x00" * 32
+    for idx in range(min(ep_n, 500_001)):
+        ebase = ep_off + idx * 96
+        if ebase + 96 > len(raw) - 4:
+            errs.append(f"code=4: episode {idx} truncated")
+            break
+        _eid, _ts, _epoch, t_off, t_len, _flags, cu_val, commit_sha, prev_chain = struct.unpack_from(
+            "<QQIIHHf32s32s", raw, ebase
+        )
+        if t_off + t_len > str_len:
+            errs.append(f"code=7: episode {idx} string slice OOB")
+        if prev_chain != chain_acc:
+            errs.append(f"code=10: episode {idx} prev_chain SHA-256 mismatch")
+        if cu_val != cu_val or cu_val < 0.0:
+            errs.append(f"code=11: episode {idx} invalid cu_consumed")
+        chain_acc = hashlib.sha256(chain_acc + commit_sha).digest()
+    if not errs and _tip != chain_acc:
+        errs.append("code=10: header chain_tip SHA-256 mismatch")
+    for idx in range(min(cell_n, 250_001)):
+        cbase = cells_off + idx * 32
+        if cbase + 32 > len(raw) - 4:
+            errs.append(f"code=5: cell {idx} truncated")
+            break
+        _cid, best_idx, fit_s, nov_s, l_off, l_len, _lmask, _ums = struct.unpack_from(
+            "<IIffIHHQ", raw, cbase
+        )
+        if l_off + l_len > str_len:
+            errs.append(f"code=7: cell {idx} string slice OOB")
+        if ep_n == 0 or best_idx >= ep_n:
+            errs.append(f"code=7: cell {idx} best_episode_idx OOB")
+        if fit_s != fit_s or nov_s != nov_s:
+            errs.append(f"code=11: cell {idx} NaN score")
     expected_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
     actual_crc = struct.unpack_from("<I", raw, len(raw) - 4)[0]
     if expected_crc != actual_crc:
@@ -363,10 +408,31 @@ def validate_wave2_class_c_receipt(receipt: dict[str, Any]) -> tuple[bool, list[
     gate_ok, gate_errs = validate_blind_review_gate(gate)
     if not gate_ok:
         errs.extend(f"blind_review_gate: {e}" for e in gate_errs)
-    elif outcome == "candidate_verified_clean_room" and not gate.get("promotion_allowed"):
-        errs.append(
-            "episode_outcome='candidate_verified_clean_room' requires blind_review_gate.promotion_allowed=True"
-        )
+    else:
+        if outcome == "candidate_verified_clean_room" and not gate.get("promotion_allowed"):
+            errs.append(
+                "episode_outcome='candidate_verified_clean_room' requires blind_review_gate.promotion_allowed=True"
+            )
+        if outcome in ("candidate_survived_pending_blind_review", "candidate_verified_clean_room") and not gate.get(
+            "claims_non_null_discovery"
+        ):
+            errs.append(
+                f"episode_outcome={outcome!r} requires blind_review_gate.claims_non_null_discovery=True"
+            )
+        gauntlet = receipt.get("empirical_class_c_gauntlet")
+        if isinstance(gauntlet, dict) and "real_log_b10_trial_adjusted" in gauntlet:
+            try:
+                derived_non_null, _ = classify_non_null_discovery_claim(
+                    real_log_b10_trial_adjusted=float(gauntlet["real_log_b10_trial_adjusted"]),
+                    mdl_prefers=str(gauntlet.get("mdl_prefers", "SM_NULL")),
+                    prior_sign_flip=bool(gauntlet.get("prior_sign_flip", False)),
+                )
+                if derived_non_null and not gate.get("claims_non_null_discovery"):
+                    errs.append(
+                        "blind_review_gate.claims_non_null_discovery=False contradicts non-null empirical_class_c_gauntlet"
+                    )
+            except (TypeError, ValueError) as exc:
+                errs.append(f"invalid empirical_class_c_gauntlet classification metric: {exc}")
 
     serialized = json.dumps(receipt, sort_keys=True)
     pii = find_pii_or_local_paths(serialized)

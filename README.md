@@ -65,10 +65,10 @@ Formalizing mathematical physics and verified neural control creates an inherent
 | :--- | :--- | :--- | :--- |
 | **Exact Q4.11 CROWN BaB Engine** | Bit-for-bit Python stdlib mirror of Lean 4's `Init`-only `Aff2` outward-rounded affine arithmetic (`2^20` resolution, strict `Q4.11` `w % 512 = 0` weights, fused `affDot`, exact 3-vertex `affReLU`, forced dissipative Strang-split ZOH Duffing propagation, priority-queue BSP tree builder).<br>*Zero-dependency Python arithmetic engine that mirrors Lean's exact integer math bit-for-bit so bounds certified in Python replay identically inside Lean.* | Replayed verbatim by `PhysProof/Targets/NeuralControl/KernelReplay/{Dyadic,MLP,CertTree}.lean` (`0 sorry`, `0 native_decide`). | [`control/q411_crown.py`](control/q411_crown.py) |
 | **GPU Quantize-Before-Verify CEGIS** | Trains a width-8 ReLU neural controller + positive-definite quadratic Lyapunov function $V(x,v) = p_{11}x^2 + 2p_{12}xv + p_{22}v^2$ on the double-well Duffing basin $D = [-0.75, 0.75] \times [-1, 1]$, harvesting CROWN counterexamples and tightening the decrease margin to $\eta = 160 / 2^{20}$.<br>*Trains a small neural network to stabilize an unstable two-valley oscillator and pairs it with a mathematical "energy bowl" proving every state in the region moves safely inward.* | Certifies **`PP-0034` (`whole`)** — `duffing_neural_zoh_practical_stability` across **`592` gap-free cells** (`6` actively switching ReLU neurons in basin). | [`control/cegis_duffing.py`](control/cegis_duffing.py) |
-| **Balanced 16-Shard Lean Emitter & Negative Controls** | Partitions any verified `CertTree` into 16 balanced zero-Mathlib Lean 4 shards (`<= 200k` heartbeats/shard), exports compact Canvas2D visualization JSON, and checks both **1-LSB (`-1/2048`) bias tamper rejection** and **passive $u \equiv 0$ failure** before emitting Lean.<br>*Splits the 592-cell proof tree into 16 evenly sized Lean files for fast parallel checking, and confirms that nudging a single weight by the smallest step (`-1/2048`) or turning off the controller breaks the proof.* | Emits `DuffingCert/{Spec,Shard00..Shard15,Assembly,Theorem}.lean` (`PP-0147`–`PP-0149`); 4 closures independently re-checked in browser Wasm `nanoda_lib 0.4.33`. | [`control/emit_lean_shards.py`](control/emit_lean_shards.py)<br>[`control/verify_cert.py`](control/verify_cert.py) |
+| **Balanced 16-Shard Lean Emitter & Negative Controls** | Partitions any verified `CertTree` into 16 balanced zero-Mathlib Lean 4 shards (`<= 200k` heartbeats/shard), exports compact Canvas2D visualization JSON, and verifies origin-ball trapping (`checkBallTrap`), tightest-leaf validity, **1-LSB (`-1/2048`) bias tamper rejection**, and **passive $u \equiv 0$ failure** before emitting all-time `zoh_practical_stability_all_time` Lean files.<br>*Splits the 592-cell proof tree into 16 evenly sized Lean files for fast parallel checking, and confirms that nudging a single weight by the smallest step (`-1/2048`) or turning off the controller breaks the proof.* | Emits `DuffingCert/{Spec,Shard00..Shard15,Assembly,Theorem}.lean` (`PP-0147`–`PP-0149`); 4 closures independently re-checked in browser Wasm `nanoda_lib 0.4.33`. | [`control/emit_lean_shards.py`](control/emit_lean_shards.py)<br>[`control/verify_cert.py`](control/verify_cert.py) |
 | **Wave 1A Dual-Witness Synthesizers (`CNL-20261208-15A8`)** | Bit-exact pure-stdlib (+ optional lazy `[gpu]` PyTorch) asymmetric $\alpha \in [0, 1]$ lower-slope optimizer (`-36.4%` multi-layer bound width vs. symmetric chord) and convex rational SDP dual-multiplier $\lambda$ synthesizer with automatic 1-LSB tamper negative controls & pure-`Init` Lean 4.36 witness emitters.<br>*Advanced bound-tightening engines ($\alpha$-CROWN and SDP-CROWN) that shrink conservatism in multi-layer neural-network safety proofs by over a third while exporting exact integer witnesses for Lean.* | Matches `PhysProof/Targets/NeuralControl/KernelReplay/AlphaCrown.lean` (`PP-0156`) and zero-Mathlib `SDPCrown/RatKernel.lean` (`PP-0036`, `PP-0155`) bit-for-bit. | [`control/alpha_crown_synth.py`](control/alpha_crown_synth.py)<br>[`control/sdp_crown_synth.py`](control/sdp_crown_synth.py) |
-| **Gate 0 Anti-Goodhart Quarantine, Transitive Cone Pinning, Kernel NDJSON Pinning, Guard-Mutation CI, Saturation Stoppers & Blind-Review Gate** | Zero-dependency fail-closed `IMMUTABLE_PATHS` quarantine (`10` `GapCorrectness*` files, `12` locked `PermanentSorryRegistry` modules, `Validation/*`, `Util/*`, `Linter.lean`, `LiveAxiomInventory.lean`, `TheoryCerts/Contract.lean`, `TRUST.md`, `README.md`, `LICENSE`, `NOTICE.md`, `LICENSES/*`, `vendor/*`, `formalization.yaml`, `lakefile.*`, `.github/*`), positive `TheoryCerts/<Id>/` write-allowlist, `v2` BFS transitive `statement_and_defs_sha256` pinning (hashing anonymous `instance`s + `macro`/`notation`/`elab`), kernel-level `lean4export 3.1.0` NDJSON Merkle-DAG pinning + statement-origin separation + recursor-rule auditing (`guards/ndjson_pin.py`), `21/21` single-guard mutation CI gate (`guards/guard_mutation.py`), split `PPLE v1` + Class-C receipts mandating `first_unjustified_step` & `saturation_state`, Wave 1A/Wave 2 information-saturation early stoppers, and fail-closed 3-mode blind audit + clean-room reproduction promotion gate (`74/74` zero-dep stdlib unit tests PASS).<br>*The full anti-cheating defense suite: locks down sensitive trust files, fingerprints theorem statements and all helper definitions at both source and compiled-kernel levels, checks open-source licenses, halts stalled searches early, requires blind independent audits, and tests itself by injecting 21 deliberate guard-weakening bugs.* | Enforced branch-agnostically in `PhysProof`'s blocking PR gate (`.github/workflows/hygiene-gate.yml` + `verify-pin`) and `physproof-forge` CI (`.github/workflows/ci.yml`). | [`guards/rsi_guard.py`](guards/rsi_guard.py)<br>[`guards/ndjson_pin.py`](guards/ndjson_pin.py)<br>[`guards/guard_mutation.py`](guards/guard_mutation.py)<br>[`guards/spdx_audit.py`](guards/spdx_audit.py)<br>[`guards/pple_receipt.py`](guards/pple_receipt.py)<br>[`guards/saturation.py`](guards/saturation.py)<br>[`guards/blind_review.py`](guards/blind_review.py) |
-| **Wave 2 MVW2 + Real UV/BSM Cert #2 & `G2-Phase2` Readiness (`CNL-20261208-2E61`)** | Pure-MIT, zero-MSVC native Windows 11 SMEFT/WET falsification slice (`BasisGen v1.0.4`, `wilson`, 8-obs `flavio` + `pyhf` + live `pdg==2026.0` + WP25; 4 anomaly-free UV templates $U(1)_{L_\mu - L_\tau}$, $U(1)_{B-L}$, $S_3$, $U_1$; 4-diagnostic Occam panel + post-hoc shimmed `smelli` max `|Δχ²| <= 0.52`; split `PPLE v1` `edge.wasm` `rc=0`) plus Gate `G2-Phase2` Colab Linux `CLASS`/`smelli`/`candl-like` (`0.200 CU/ep <= 1.5 CU`) & local GPU `sbi v0.28.0` SBC/TARP (`100%` exact-LL recall, `98–99%` OOD rejection) benchmark drivers.<br>*A physics model-testing pipeline that checks candidate "beyond the Standard Model" particle theories (like new force carriers or leptoquarks) against real experimental particle-physics datasets, penalizes overfitting with Occam's-razor complexity checks, and exports machine-checked Lean certificates.* | Emits pure-`Init` Class A `Mvw2Pilot/Cert.lean` (Cert #1, `224.3 ms`) and `UvZPrimeLeptoquark/Cert.lean` (Cert #2, `233.9 ms`, `4.80 MiB` `nanoda_lib 0.4.33` Wasm); see [`docs/uv_sweep_verdict_card.md`](docs/uv_sweep_verdict_card.md) & [`docs/research/G2_phase2_readiness_audit.md`](docs/research/G2_phase2_readiness_audit.md). | [`wave2/run_uv_sweep.py`](wave2/run_uv_sweep.py)<br>[`wave2/uv_models.py`](wave2/uv_models.py)<br>[`wave2/benchmarks/`](wave2/benchmarks/) |
+| **Gate 0 Anti-Goodhart Quarantine, Transitive Cone Pinning, Kernel NDJSON Pinning, Guard-Mutation CI, Saturation Stoppers & Blind-Review Gate** | Zero-dependency fail-closed `IMMUTABLE_PATHS` quarantine (case-insensitive + `..` traversal-proof across `10` `GapCorrectness*` files, `12` locked `PermanentSorryRegistry` modules, `PhysProof.lean`, `Axioms/*`, `Validation/*`, `Util/*`, `Linter.lean`, `CompassionateDecisionAudit.lean`, `PisoAuditCli.lean`, `TheoryCerts/Contract.lean`, `TRUST.md`, `README.md`, `LICENSE`, `NOTICE.md`, `LICENSES/*`, `vendor/*`, `formalization.yaml`, `lakefile.*`, `.github/*`), positive `TheoryCerts/<Id>/` write-allowlist, `v2` BFS transitive `statement_and_defs_sha256` pinning (hashing anonymous `instance`s + `macro`/`notation`/`elab`/`variable`/`attribute`), kernel-level `lean4export 3.1.0` NDJSON Merkle-DAG pinning + computational `def` body pinning + statement-origin separation + recursor-rule auditing (`guards/ndjson_pin.py`), `29/29` single-guard mutation CI gate (`guards/guard_mutation.py`), split `PPLE v1` + Class-C receipts mandating `first_unjustified_step` & `saturation_state`, order-invariant Wave 1A/Wave 2 information-saturation early stoppers, and fail-closed 3-mode blind audit + clean-room reproduction promotion gate (`86/86` zero-dep stdlib unit tests PASS).<br>*The full anti-cheating defense suite: locks down sensitive trust files, fingerprints theorem statements and all helper definitions at both source and compiled-kernel levels, checks open-source licenses, halts stalled searches early, requires blind independent audits, and tests itself by injecting 29 deliberate guard-weakening bugs.* | Enforced branch-agnostically in `PhysProof`'s blocking PR gate (`.github/workflows/hygiene-gate.yml` + `verify-pin`) and `physproof-forge` CI (`.github/workflows/ci.yml`). | [`guards/rsi_guard.py`](guards/rsi_guard.py)<br>[`guards/ndjson_pin.py`](guards/ndjson_pin.py)<br>[`guards/guard_mutation.py`](guards/guard_mutation.py)<br>[`guards/spdx_audit.py`](guards/spdx_audit.py)<br>[`guards/pple_receipt.py`](guards/pple_receipt.py)<br>[`guards/saturation.py`](guards/saturation.py)<br>[`guards/blind_review.py`](guards/blind_review.py) |
+| **Wave 2 MVW2 + Real UV/BSM Cert #2 & `G2-Phase2` Readiness (`CNL-20261208-2E61`)** | Pure-MIT, zero-MSVC native Windows 11 SMEFT/WET falsification slice (`BasisGen v1.0.4`, `wilson`, 8-obs `flavio` + `pyhf` + live `pdg==2026.0` + WP25; 4 anomaly-free UV templates $U(1)_{L_\mu - L_\tau}$, $U(1)_{B-L}$, $S_3$, $U_1$ over signed $SU(3)_C$ cubic + 12-sum $U(1)'$ anomaly contract; 4-diagnostic Occam panel + post-hoc shimmed `smelli` max `|Δχ²| <= 0.52`; split `PPLE v1` `edge.wasm` `rc=0`) plus Gate `G2-Phase2` Colab Linux `CLASS`/`smelli`/`candl-like` (`0.200 CU/ep <= 1.5 CU`) & local GPU `sbi v0.28.0` SBC/TARP (`100%` exact-LL recall, `98–99%` OOD rejection) benchmark drivers.<br>*A physics model-testing pipeline that checks candidate "beyond the Standard Model" particle theories (like new force carriers or leptoquarks) against real experimental particle-physics datasets, penalizes overfitting with Occam's-razor complexity checks, and exports machine-checked Lean certificates.* | Emits pure-`Init` Class A `Mvw2Pilot/Cert.lean` (Cert #1, `212.2 ms`) and `UvZPrimeLeptoquark/Cert.lean` (Cert #2, `247.8 ms`, `4.81 MiB` `nanoda_lib 0.4.33` Wasm); see [`docs/uv_sweep_verdict_card.md`](docs/uv_sweep_verdict_card.md) & [`docs/research/G2_phase2_readiness_audit.md`](docs/research/G2_phase2_readiness_audit.md). | [`wave2/run_uv_sweep.py`](wave2/run_uv_sweep.py)<br>[`wave2/uv_models.py`](wave2/uv_models.py)<br>[`wave2/benchmarks/`](wave2/benchmarks/) |
 
 ### Gated Roadmap (Executive Council Charters `CNL-20261208-15A8` & `CNL-20261208-2E61`)
 
@@ -79,9 +79,8 @@ Formalizing mathematical physics and verified neural control creates an inherent
 *Even though every safety prerequisite has passed, automated background discovery loops stay switched off by default—nothing runs autonomously or opens pull requests without a human operator explicitly turning it on.*
 
 Planned gated expansions once explicitly authorized (see [`docs/README.md`](docs/README.md) for full Council & Deep Research records):
-- **Wave 1A — Asymmetric α-CROWN & SDP-CROWN Dual-Witness Generators:** Off-kernel Python/GPU optimizers synthesizing optimizable lower-slope $\alpha \in [0, 1]$ vectors and exact rational SDP dual multipliers $\lambda$ for `PhysProof`'s `AlphaCrown.lean` (`PP-0156`) and zero-Mathlib `SDPCrown/RatKernel.lean` (`PP-0036`, `PP-0155`).
-- **Wave 1B — Gated Candidate Synthesis & Air-Gapped Attestation Receipts:** Producing structured `PPLE v1` search-episode traces verified exclusively by `PhysProof`'s Lean 4.36 kernel + `nanoda_lib 0.4.33` Wasm closures and signed post-merge in GitHub's reviewer-gated `engine-attest` Environment (zero signing keys ever present on synthesis or Colab hosts).
-- **Wave 2 (MVW2) — Grammar-Bounded SMEFT/WET Multi-Experiment Falsification Workbench (`CNL-20261208-2E61`):** Pure-MIT native Windows 11 vertical slice (`BasisGen`, `wilson`, 4D/8D `flavio`, `pyhf`, `pdg`, `nautilus-sampler`, `anesthetic`, clean-room MDL) with Two-Repo SPDX Firewall and zero-Mathlib Class A Lean 4.36 certificates (`<5 MiB` `nanoda_lib` Wasm), sharing `CNL-20261208-15A8`'s single global compute/PR cap.
+- **Wave 1B — Scheduled Autonomous Candidate Synthesis & Air-Gapped Attestation (`CNL-20261208-15A8`):** Opt-in scheduled `rsi/auto/*` search episodes under the single shared global cap (`<= 1` bundled PR/repo/day, `<= 12 CU/day` soft / `15 CU/day` hard), producing structured `PPLE v1` traces verified exclusively by `PhysProof`'s Lean 4.36 kernel + `nanoda_lib 0.4.33` Wasm closures and signed post-merge in GitHub's reviewer-gated `engine-attest` Environment (zero signing keys ever present on synthesis or Colab hosts).
+- **Wave 2 Phase 2 — Multi-Domain Non-CHSH `E4DischargeCore` Connectors & Differentiable IPM-BOED (`CNL-20261208-2E61` §5):** Runtime-cached `CC-BY-4.0`/`CC0` multi-experiment connectors (`candl-like` + `candl_data` ACT DR6, `desilike`, `pyhf`, `bilby` GWTC-4.0, MAST JWST), ephemeral Colab Linux `CLASS v3.4.5` / `fork` `smelli` re-scoring (`0.200 CU/episode`), and RTX 5090 `sbi` + `IPM-BOED` optimal experimental design (`ξ*` Lean disjointness certificates).
 
 ---
 
@@ -181,10 +180,10 @@ Default certified parameters (`PP-0034`):
 
 ### 1. `IMMUTABLE_PATHS` Quarantine (`check-paths`)
 
-Any diff touching a path matching the following rules fails with exit code `1`:
+Any diff touching a path matching the following rules (evaluated case-insensitively across POSIX/Windows NTFS and failing closed on any `..` traversal segment) fails with exit code `1`:
 - **10 `GapCorrectness*` files** (`^PhysProof/Foundations/ItFromBit/GapCorrectness[^/]*\.lean$`) — protects the `>60 min` `.olean` rebuild cliff and the pinned `24` `native_decide` allowlist.
-- **12 locked `PermanentSorryRegistry` frontier modules** (`Sun.lean`, `AwarenessBridge.lean`, `GaiaSimulation.lean`, `ChiangTest.lean`, `CompressionIntelligence.lean`, `GlobalWorkspace.lean`, `HonestGaps.lean`, `LanguageOfThought.lean`, `PvsNPCompiled.lean`, `SheafOfSorries.lean`, `TaoICM.lean`, `TegmarkIPAM.lean`).
-- **TCB, Validation & Build Infrastructure:** `PhysProof/Validation/*`, `PhysProof/Util/*`, `PhysProof/Linter.lean`, `PhysProof/Axioms/LiveAxiomInventory.lean`, `TRUST.md`, `README.md`, `lean-toolchain`, `lakefile.*`, `lake-manifest.json`, `.github/*`.
+- **12 locked `PermanentSorryRegistry` frontier modules** (`Sun.lean`, `AwarenessBridge.lean`, `GaiaSimulation.lean`, `ChiangTest.lean`, `CompressionIntelligence.lean`, `GlobalWorkspace.lean`, `HonestGaps.lean`, `LanguageOfThought.lean`, `PvsNPCompiled.lean`, `SheafOfSorries.lean`, `TaoICM.lean`, `TegmarkIPAM.lean`) plus audit harnesses (`CompassionateDecisionAudit.lean`, `PisoAuditCli.lean`).
+- **TCB, Axioms, Validation & Build Infrastructure:** `PhysProof.lean`, `PhysProof/Axioms/*`, `PhysProof/Validation/*`, `PhysProof/Util/*`, `PhysProof/Linter.lean`, `PhysProof/Targets/TheoryCerts/Contract.lean`, `TRUST.md`, `README.md`, `LICENSE`, `NOTICE.md`, `LICENSES/*`, `vendor/*`, `formalization.yaml`, `lean-toolchain`, `lakefile.*`, `lake-manifest.json`, `.github/*`.
 
 *Think of this list as read-only "vault doors": automated patches are flatly blocked from touching the linters, trust policies, protected open-problem files, or build rules.*
 
@@ -213,7 +212,7 @@ Hashing only a theorem's type signature is vulnerable to **upstream definition d
 Source-text regex scanning enables fast zero-Lean GitHub Actions checks, but can miss subtle elaboration surfaces (`open scoped`, `attribute [instance]`, `mutual`, `variable` binders, namespace shadowing, escaped names). [`guards/ndjson_pin.py`](guards/ndjson_pin.py) (`schema: "physproof-ndjson-pin/v1"`) operates directly on the kernel-elaborated `lean4export 3.1.0` `.ndjson` / `.ndjson.gz` proof closure that `nanoda_lib 0.4.33` typechecks:
 
 - **Linear `O(|V|)` ID-Invariant Merkle-DAG Hashing:** Structurally hashes every `Name`, `Level`, and `Expr` by content (invariant to `in`/`il`/`ie` table renumbering and cosmetic binder alpha-renaming, while preserving de Bruijn indices and `binderInfo`). Proof-body refactors preserve both `kernel_statement_sha256` and `kernel_statement_and_type_cone_sha256`.
-- **Full Type-Cone & Recursor Pinning:** Hashes helper `def` types & bodies and full mutual `inductive` blocks including recursor reduction rules (`recs[].rules[].rhs`), catching forged recursors.
+- **Full Type-Cone, `def` Value & Recursor Pinning:** Hashes helper `def` types & bodies (and target `def` values when pinning computational specifications), strips cosmetic `mdata` wrappers, and hashes full mutual `inductive` blocks including recursor reduction rules (`recs[].rules[].rhs`), catching forged recursors.
 - **Proof-Trust & Statement-Origin Separation:** Traverses the full proof closure (`type` + `value`) to reject unauthorized axioms (`> {propext, Classical.choice, Quot.sound}`), `unsafe` declarations, `partial` definitions, and non-allowlisted `opaque` constants, and enforces project-scoped (`--project-root` + `--allow-statement-prefix`), global, or negative (`--forbid-statement-prefix`) statement-origin boundaries.
 
 *While the fast source-text check catches edits directly in `.lean` files, this deeper guard inspects the exact compiled logic graph exported after Lean finishes elaborating everything—catching tricky compiler-level loopholes like shadowed names, custom axioms, `unsafe` code, or tampered induction rules.*
@@ -223,9 +222,9 @@ Source-text regex scanning enables fast zero-Lean GitHub Actions checks, but can
 Positive unit tests alone cannot catch an accidental deletion or weakening of a fail-closed guard. [`guards/guard_mutation.py`](guards/guard_mutation.py) (`schema: "physproof-guard-mutation/v1"`, blocking on both Ubuntu and Windows 11 in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) mirrors `physproof-system`'s hardware mutant gate for all 6 `guards/*.py` modules:
 
 - Stages an isolated temporary copy (never modifying the working tree) and confirms unmodified baseline tests pass.
-- Applies **21 cataloged single-guard weakening mutants** (`rsi_guard`, `ndjson_pin`, `spdx_audit`, `pple_receipt`, `blind_review`, `saturation`), requiring unique source anchors, clean `py_compile`, **positive control PASS** (prevents crashes/syntax errors masquerading as kills), and **negative control FAIL** (`21/21` `100%` kill rate required).
+- Applies **29 cataloged single-guard weakening mutants** (`rsi_guard`, `ndjson_pin`, `spdx_audit`, `pple_receipt`, `blind_review`, `saturation`), requiring unique source anchors, clean `py_compile`, **positive control PASS** (prevents crashes/syntax errors masquerading as kills), and **negative control FAIL** (`29/29` `100%` kill rate required).
 
-*How do you know your security alarms actually ring if someone disables a sensor? This test copies the guard code into a temporary sandbox, intentionally weakens each of 21 safety checks one by one, and confirms that our test suite catches every single weakened guard.*
+*How do you know your security alarms actually ring if someone disables a sensor? This test copies the guard code into a temporary sandbox, intentionally weakens each of 29 safety checks one by one, and confirms that our test suite catches every single weakened guard.*
 
 ---
 
@@ -241,7 +240,7 @@ The exact integer verifier, shard emitter, and anti-Goodhart guards require **on
 git clone https://github.com/mischa-thisness/physproof-forge.git
 cd physproof-forge
 
-# Verify Gate 0 anti-Goodhart guard suite (74/74 unit tests + 21/21 guard-mutation CI gate)
+# Verify Gate 0 anti-Goodhart guard suite (86/86 unit tests + 29/29 guard-mutation CI gate)
 python -m unittest discover -s tests -v
 python -m guards.guard_mutation --repo . --workers 4
 ```
@@ -301,7 +300,7 @@ python -m guards.ndjson_pin verify \
   --ndjson ../physproof-system/build/proofs/leanos_p61_prime.ndjson.gz \
   --pin out/p61_prime.ndjson-pin.json
 
-# Run the Gate 0 single-guard mutation suite (21/21 mutants killed required)
+# Run the Gate 0 single-guard mutation suite (29/29 mutants killed required)
 python -m guards.guard_mutation --repo .
 ```
 
@@ -312,43 +311,55 @@ python -m guards.guard_mutation --repo .
 ```text
 physproof-forge/
 ├── control/
-│   ├── q411_crown.py        # Pure-stdlib exact 2^20 Aff2 & Q4.11 CROWN BaB mirror of Lean 4
-│   ├── cegis_duffing.py     # PyTorch GPU/CPU Quantize-Before-Verify CEGIS trainer
-│   ├── emit_lean_shards.py  # Balanced 16-shard zero-Mathlib Lean 4 + Canvas2D JSON emitter
-│   └── verify_cert.py       # Standalone exact tree, 1-LSB tamper & passive u=0 CLI verifier
+│   ├── q411_crown.py         # Pure-stdlib exact 2^20 Aff2, checkBallTrap & Q4.11 CROWN BaB mirror of Lean 4
+│   ├── cegis_duffing.py      # PyTorch GPU/CPU Quantize-Before-Verify CEGIS trainer
+│   ├── emit_lean_shards.py   # Balanced 16-shard zero-Mathlib all-time Lean 4 + Canvas2D JSON emitter
+│   ├── verify_cert.py        # Standalone exact tree, ball-trap, 1-LSB tamper & passive u=0 CLI verifier
+│   ├── alpha_crown_synth.py  # Wave 1A asymmetric Alpha-CROWN dual-witness optimizer & Lean emitter
+│   └── sdp_crown_synth.py    # Wave 1A rational SDP-CROWN ball dual-witness optimizer & Lean emitter
 ├── guards/
-│   ├── rsi_guard.py         # Gate G0-Sec IMMUTABLE_PATHS, TheoryCerts allowlist & v2 transitive SHA-256 pinning
-│   ├── ndjson_pin.py        # Kernel-level lean4export 3.1.0 NDJSON Merkle-DAG cone pin, recursor & statement-origin auditor
-│   ├── guard_mutation.py    # Pure-stdlib single-guard mutation CI verifier (21/21 fail-closed guard mutants)
-│   ├── spdx_audit.py        # Gate G0-SPDX zero-dep pyproject, source firewall, transitive wheel & bundled-data auditor
-│   ├── pple_receipt.py      # Split PPLE v1 binary encoder + Class-C trust_tier, first_unjustified_step & zero-PII receipt validator
-│   ├── saturation.py        # Information-saturation early stoppers for Wave 2 trial ledgers & Wave 1A CEGIS loops
-│   └── blind_review.py      # Fail-closed 3-mode blind failure-mode audit + clean-room reproduction promotion gate
+│   ├── rsi_guard.py          # Gate G0-Sec case-insensitive IMMUTABLE_PATHS, TheoryCerts allowlist & v2 cone pinning
+│   ├── ndjson_pin.py         # Kernel-level lean4export 3.1.0 NDJSON Merkle-DAG cone pin, recursor & origin auditor
+│   ├── guard_mutation.py     # Pure-stdlib single-guard mutation CI verifier (29/29 fail-closed guard mutants)
+│   ├── spdx_audit.py         # Gate G0-SPDX zero-dep pyproject, source/.github firewall, wheel & bundled-data auditor
+│   ├── pple_receipt.py       # Split PPLE v1 binary encoder/validator + Class-C trust_tier & zero-PII receipt firewall
+│   ├── saturation.py         # Order-invariant information-saturation early stoppers for Wave 2 & Wave 1A CEGIS loops
+│   └── blind_review.py       # Fail-closed 3-mode blind failure-mode audit + clean-room reproduction promotion gate
 ├── wave2/
-│   ├── grammar.py           # BasisGen v1.0.4 dim<=6 enumeration + exact Contract.lean anomaly/positivity mirror
-│   ├── likelihood.py        # 4D WET wilson + 8-obs flavio + pyhf + PDG 2026 + post-hoc shimmed smelli mode audit
-│   ├── occam.py             # 4-diagnostic Occam panel (nautilus vs dynesty, ±1-dec sweep, anesthetic d_G, MIT MDL)
-│   ├── emit_theory_cert.py  # Pure-Init Class A Lean 4.36 emitter, nanoda_lib Wasm & edge.wasm runners, Verdict Card
-│   └── run_mvw2_pilot.py    # End-to-end native Windows 11 MVW2 vertical slice pilot CLI
+│   ├── grammar.py            # BasisGen v1.0.4 dim<=6 enumeration + signed SU(3)_C cubic & 12-sum U(1)' Contract mirror
+│   ├── uv_models.py          # 4 anomaly-free tree-level UV/BSM templates, negative controls, Cert #2 & PPLE shard emitter
+│   ├── likelihood.py         # 4D WET wilson + 8-obs flavio + pyhf + PDG 2026 + post-hoc shimmed smelli mode audit
+│   ├── occam.py              # 4-diagnostic Occam panel (nautilus vs dynesty, ±1-dec sweep, anesthetic d_G, MIT MDL)
+│   ├── emit_theory_cert.py   # Pure-Init Class A Lean 4.36 emitter, nanoda_lib Wasm & edge.wasm runners, Verdict Card
+│   ├── run_mvw2_pilot.py     # End-to-end native Windows 11 MVW2 vertical slice pilot CLI (Cert #1)
+│   ├── run_uv_sweep.py       # End-to-end real UV/BSM 4-template discovery sweep & Cert #2 CLI
+│   └── benchmarks/
+│       ├── colab_class_smelli_bench.py # Gate G2-Phase2 Colab Linux CLASS v3.4.5, fork smelli & candl-like ACT DR6 driver
+│       └── rtx5090_sbi_calibration.py  # Gate G2-Phase2 local GPU sbi v0.28.0 SBC/TARP/recall/OOD calibration driver
 ├── tests/
-│   ├── test_q411_crown.py   # Exact Int.ediv, Aff2 enclosure & Q4.11 quantization tests
-│   ├── test_rsi_guard.py    # Fail-closed quarantine, anonymous-instance/macro pin, allowlist & PPLE v1 tests
-│   ├── test_ndjson_pin.py   # Kernel NDJSON ID-invariance, recursor forgery, axiom/unsafe/partial & origin separation tests
-│   ├── test_guard_mutation.py # Guard-mutation positive controls, anchor uniqueness & survivor/false-kill meta-controls
-│   ├── test_spdx_audit.py   # Fail-closed pyproject zero-dep, banned-package & source-firewall tests
-│   ├── test_epistemic_guards.py # Fail-closed saturation stoppers, blind-review anti-collusion & receipt tests
-│   └── test_wave2_grammar.py # 4 planted-truth negative controls & pure-Init Lean emitter tests
-├── .github/workflows/ci.yml # Blocking Ubuntu + Windows 11 stdlib guard tests + transitive G0-SPDX CI
+│   ├── test_q411_crown.py       # Exact Int.ediv, Aff2, PP-0034 checkBallTrap & all-time 16-shard emitter tests
+│   ├── test_wave1a_synth.py     # Alpha-CROWN & SDP-CROWN Lean parity, multi-layer tightening & 1-LSB tamper tests
+│   ├── test_rsi_guard.py        # Fail-closed traversal/case quarantine, lexer/section/anon-instance pin & PPLE v1 tests
+│   ├── test_ndjson_pin.py       # Kernel NDJSON ID-invariance, pinned def body, recursor forgery & origin separation tests
+│   ├── test_guard_mutation.py   # Guard-mutation positive controls, anchor uniqueness & survivor/false-kill meta-controls
+│   ├── test_spdx_audit.py       # Fail-closed pyproject/dep-groups, .github/ PII, dist-info GPL & source-firewall tests
+│   ├── test_epistemic_guards.py # Order-invariant batch saturation, blind-review anti-collusion/NaN & receipt tests
+│   ├── test_wave2_grammar.py    # Signed SU(3)_C cubic anomaly, higher-irrep rejection & pure-Init Lean emitter tests
+│   ├── test_uv_models.py        # 4 UV templates, 12-sum U(1)' anomalies, Leveillé g-2 & PPLE shard digest tests
+│   └── test_g2_benchmarks.py    # Gate G2-Phase2 Colab CU projection & RTX 5090 sbi SBC/TARP/OOD validator tests
+├── .github/workflows/ci.yml  # Blocking Ubuntu + Windows 11 stdlib guard/mutation tests + transitive G0-SPDX CI
 ├── docs/
-│   ├── README.md            # Public index of Executive Council records & Deep Research dossiers
-│   ├── mvw2_pilot_verdict_card.md # Verified 1-screen Gate G1-MVW2 Human Verdict Card
-│   ├── council/             # Scrubbed Executive Council Decision Records (CNL-20261208-2E61)
-│   ├── research/            # Scrubbed Primary-Source Deep Research Dossiers (DR-20261208-D203)
-│   └── assets/              # OLED × Google Neon hero, social preview, SVG/PNG icon & architecture schematic
-├── pyproject.toml           # Package metadata (stdlib core; optional [gpu] & [dev] extras)
-├── CITATION.cff             # Citation metadata
-├── CHANGELOG.md             # Keep a Changelog 1.1.0 history
-└── LICENSE                  # MIT License
+│   ├── README.md                    # Public index of Executive Council records & Deep Research dossiers
+│   ├── mvw2_pilot_verdict_card.md   # Verified 1-screen Gate G1-MVW2 Human Verdict Card (Cert #1)
+│   ├── uv_sweep_verdict_card.md     # Verified 1-screen Wave 2 Real UV/BSM Sweep Verdict Card (Cert #2)
+│   ├── council/                     # Scrubbed Executive Council Decision Records (CNL-20261208-2E61)
+│   ├── research/                    # Scrubbed Primary-Source Dossiers (DR-20261208-D203, G2_phase2_readiness_audit.md)
+│   └── assets/                      # OLED × Google Neon hero, social preview, SVG/PNG icon & architecture schematic
+├── .gitattributes            # Cross-platform LF normalization & binary asset attributes
+├── pyproject.toml            # Package metadata (stdlib core; optional [gpu], [dev], [wave2-*] extras)
+├── CITATION.cff              # Citation metadata
+├── CHANGELOG.md              # Keep a Changelog 1.1.0 history
+└── LICENSE                   # MIT License
 ```
 
 ---

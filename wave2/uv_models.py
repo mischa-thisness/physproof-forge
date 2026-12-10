@@ -39,11 +39,14 @@ from wave2.grammar import (
     WP25_MUON_RESIDUAL_1E12,
     PositivitySpec,
     TheoryCertSpec,
+    VectorZPrimeUvParams,
     WeylFermionSpec,
     check_anomalies,
     check_contract,
     check_positivity,
+    check_vector_zprime_uv_matching,
     refuted_outside_nsigma,
+    su3_dim_of,
 )
 
 # ---------------------------------------------------------------------------
@@ -73,16 +76,33 @@ PDG2026_NNU_ERR: float = 0.0074
 
 @dataclass(frozen=True)
 class ExtendedWeylFermion:
-    """Left-handed Weyl multiplet with exact integer scaled charges (6*Y, 6*Q')."""
+    """Left-handed Weyl multiplet with signed SU(3)_C rep (1, +3, -3) and scaled charges (6*Y, 6*Q')."""
 
     label: str
-    su3_dim: int
-    su2_dim: int
-    y6: int       # 6 * Y exact integer
+    su3_rep: int    # 1 = singlet, +3 = fundamental 3, -3 = antifundamental 3bar
+    su2_dim: int    # 1 = singlet, 2 = doublet
+    y6: int         # 6 * Y exact integer
     q_prime_6: int  # 6 * Q' exact integer (0 for SM-only / leptoquark bosons)
 
+    @property
+    def su3_dim(self) -> int:
+        return su3_dim_of(self.su3_rep)
+
     def to_sm_spec(self) -> WeylFermionSpec:
-        return WeylFermionSpec(su3_dim=self.su3_dim, su2_dim=self.su2_dim, y6=self.y6)
+        return WeylFermionSpec(
+            su3_rep=self.su3_rep,
+            su2_dim=self.su2_dim,
+            y6=self.y6,
+            q_prime_6=0,
+        )
+
+    def to_full_spec(self) -> WeylFermionSpec:
+        return WeylFermionSpec(
+            su3_rep=self.su3_rep,
+            su2_dim=self.su2_dim,
+            y6=self.y6,
+            q_prime_6=self.q_prime_6,
+        )
 
 
 @dataclass(frozen=True)
@@ -211,9 +231,10 @@ class UvModelTemplate:
     ) -> TheoryCertSpec:
         """Convert an evaluated UV parameter point into an exact integer Lean TheoryCertSpec."""
         pred = self.eval_point(g_eff, m_tev)
+        full_fermions = tuple(f.to_full_spec() for f in self.fermion_spectrum)
         return TheoryCertSpec(
             theory_id=theory_id,
-            fermions=self.contract_fermions,
+            fermions=full_fermions,
             positivity=pred.positivity,
             muon_delta_amu_1e12=pred.muon_delta_amu_1e12,
             n_nu_1e4=pred.n_nu_1e4,
@@ -265,11 +286,11 @@ def vector_zprime_delta_amu(g_mu: float, m_zprime_gev: float) -> float:
 # Exact chiral fermion spectra & U(1)' gauge/gravitational anomaly checks
 # ---------------------------------------------------------------------------
 def _sm_gen_extended(gen: int, q_q6: int, q_l6: int, include_nur: bool = True) -> tuple[ExtendedWeylFermion, ...]:
-    """Build one generation of left-handed Weyl fermions with exact 6*Y and 6*Q'."""
+    """Build one generation of left-handed Weyl fermions with signed SU(3)_C rep and exact 6*Y, 6*Q'."""
     base: list[ExtendedWeylFermion] = [
         ExtendedWeylFermion(f"Q_L{gen}", 3, 2, 1, q_q6),
-        ExtendedWeylFermion(f"u_Rc{gen}", 3, 1, -4, -q_q6),
-        ExtendedWeylFermion(f"d_Rc{gen}", 3, 1, 2, -q_q6),
+        ExtendedWeylFermion(f"u_Rc{gen}", -3, 1, -4, -q_q6),
+        ExtendedWeylFermion(f"d_Rc{gen}", -3, 1, 2, -q_q6),
         ExtendedWeylFermion(f"L_L{gen}", 1, 2, -3, q_l6),
         ExtendedWeylFermion(f"e_Rc{gen}", 1, 1, 6, -q_l6),
     ]
@@ -279,7 +300,7 @@ def _sm_gen_extended(gen: int, q_q6: int, q_l6: int, include_nur: bool = True) -
 
 
 SM_ONE_GEN_PLUS_NUR: tuple[WeylFermionSpec, ...] = SM_ONE_GEN_FERMIONS + (
-    WeylFermionSpec(su3_dim=1, su2_dim=1, y6=0),  # nu_R^c (1, 1, Y=0)
+    WeylFermionSpec(su3_rep=1, su2_dim=1, y6=0),  # nu_R^c (1, 1, Y=0)
 )
 
 U1_LMU_LTAU_SPECTRUM: tuple[ExtendedWeylFermion, ...] = (
@@ -525,10 +546,9 @@ def build_uv_cert_controls(
     if not check_contract(candidate):
         raise ValueError(f"Selected UV candidate ({candidate_template.model_id}) failed check_contract")
 
-    # Control M1: Anomalous chiral fermion spectrum (broken e_R^c hypercharge y6: 6 -> 5)
-    anomalous_fermions = SM_ONE_GEN_FERMIONS[:-1] + (
-        WeylFermionSpec(su3_dim=1, su2_dim=1, y6=5),
-    )
+    # Control M1: 3-generation gauged U(1)_{B-L} WITHOUT right-handed neutrinos nu_R
+    # (SM anomalies all vanish == 0, rejected in Lean kernel via [U(1)']^3 = -648 & [grav^2 U(1)'] = -18!)
+    anomalous_fermions = tuple(f.to_full_spec() for f in ANOMALOUS_U1_BL_NO_NUR_SPECTRUM)
     m_anomalous = TheoryCertSpec(
         theory_id=f"{theory_id}_AnomalousU1Gauge",
         fermions=anomalous_fermions,
@@ -540,7 +560,7 @@ def build_uv_cert_controls(
     # Control M2: Positivity-violating negative-coupling mutant (c_ll = -4 < 0 violates dispersion bound)
     m_positivity = TheoryCertSpec(
         theory_id=f"{theory_id}_PositivityNegativeCoupling",
-        fermions=candidate_template.contract_fermions,
+        fermions=candidate.fermions,
         positivity=PositivitySpec(c_hh=2, c_wwww=1, c_ll=-4, c_hq=0),
         muon_delta_amu_1e12=1,
         n_nu_1e4=30000,
@@ -616,11 +636,19 @@ def _fmt_lean_int(v: int) -> str:
     return f"({v})" if v < 0 else str(v)
 
 
+def _fmt_lean_fermion_item(f: WeylFermionSpec) -> str:
+    base = (
+        f"su3Rep := {_fmt_lean_int(f.su3_rep)}, "
+        f"su2Dim := {_fmt_lean_int(f.su2_dim)}, "
+        f"y6 := {_fmt_lean_int(f.y6)}"
+    )
+    if f.q_prime_6 != 0:
+        base += f", qPrime6 := {_fmt_lean_int(f.q_prime_6)}"
+    return "{ " + base + " }"
+
+
 def _fmt_lean_fermions(fs: tuple[WeylFermionSpec, ...]) -> str:
-    items = [
-        f"{{ su3Dim := {_fmt_lean_int(f.su3_dim)}, su2Dim := {_fmt_lean_int(f.su2_dim)}, y6 := {_fmt_lean_int(f.y6)} }}"
-        for f in fs
-    ]
+    items = [_fmt_lean_fermion_item(f) for f in fs]
     return "[\n    " + ",\n    ".join(items) + " ]"
 
 
@@ -642,12 +670,15 @@ def render_uv_theory_cert_lean(
     mutants: list[tuple[str, TheoryCertSpec]],
     *,
     header_summary: str | None = None,
+    uv_params: VectorZPrimeUvParams | None = None,
 ) -> str:
     """Render pure-Init Class A Lean 4.36 certificate (0 Mathlib, 0 sorry, decide-only)."""
     if not _THEORY_ID_RE.match(theory_id):
         raise ValueError(f"Invalid theory_id: {theory_id!r}")
     if not check_contract(candidate):
         raise ValueError("Refusing to emit Lean certificate for candidate failing check_contract")
+    if uv_params is not None and not check_vector_zprime_uv_matching(uv_params, candidate):
+        raise ValueError("Refusing to emit Lean certificate failing check_vector_zprime_uv_matching")
     if len(mutants) < 2:
         raise ValueError("At least 2 failing negative-control mutants are required")
     for m_name, m_spec in mutants:
@@ -667,9 +698,24 @@ def render_uv_theory_cert_lean(
     mutant_defs = "\n".join(_fmt_lean_contract_def(m_name, m_spec) for m_name, m_spec in mutants)
     mutant_names = ", ".join(m_name for m_name, _ in mutants)
 
+    uv_def_block = ""
     mutant_theorems: list[str] = []
     extra_theorems: list[str] = []
     assert_lines: list[str] = ["assert_pure_kernel candidate_contract_ok"]
+
+    if uv_params is not None:
+        uv_def_block = (
+            "def candidateUvParams : VectorZPrimeUvParams :=\n"
+            f"  {{ g1e4 := {_fmt_lean_int(uv_params.g_1e4)}, "
+            f"mGeV := {_fmt_lean_int(uv_params.m_gev)}, "
+            f"scale1e4 := {_fmt_lean_int(uv_params.scale_1e4)} }}\n\n"
+        )
+        extra_theorems.append(
+            "theorem candidate_uv_matching_ok :\n"
+            "    checkVectorZPrimeUvMatching candidateUvParams candidateSpec = true := by\n"
+            "  decide\n"
+        )
+        assert_lines.append("assert_pure_kernel candidate_uv_matching_ok")
 
     for m_name, m_spec in mutants:
         thm_name = f"{m_name}_rejected"
@@ -707,6 +753,7 @@ def render_uv_theory_cert_lean(
         f"namespace PhysProof.TheoryCerts.{theory_id}\n"
         "\n"
         f"{_fmt_lean_contract_def('candidateSpec', candidate)}\n"
+        f"{uv_def_block}"
         f"{mutant_defs}\n"
         "theorem candidate_contract_ok : checkContract candidateSpec = true := by\n"
         "  decide\n\n"
@@ -826,11 +873,20 @@ def validate_pple_v1_shard_bytes(raw: bytes) -> tuple[bool, list[str]]:
         errs.append("code=2: bad magic")
     if ver != 1 or kind != 1 or reserved != 0:
         errs.append(f"code=3: unsupported version={ver} kind={kind} reserved={reserved}")
+    if node_n > 1_000_000:
+        errs.append(f"code=4: node_count={node_n} exceeds PPLE v1 shard ceiling")
     if nodes_off < 64 or nodes_off % 8 != 0 or nodes_off + node_n * 48 > len(raw) - 4:
         errs.append("code=4: nodes table misaligned/OOB")
     if str_off < nodes_off + node_n * 48 or str_off + str_len + 4 != len(raw):
         errs.append("code=6: string pool / trailer length mismatch")
-    for idx in range(node_n):
+    if not errs:
+        for gap_label, gap in (
+            ("header_to_nodes", raw[64:nodes_off]),
+            ("nodes_to_str_pool", raw[nodes_off + node_n * 48 : str_off]),
+        ):
+            if any(b != 0 for b in gap):
+                errs.append(f"code=6: non-zero padding bytes in {gap_label}")
+    for idx in range(min(node_n, 1_000_001)):
         base = nodes_off + idx * 48
         if base + 48 > len(raw) - 4:
             errs.append(f"code=4: node {idx} truncated")
@@ -840,6 +896,14 @@ def validate_pple_v1_shard_bytes(raw: bytes) -> tuple[bool, list[str]]:
         )
         if s_off + s_len > str_len:
             errs.append(f"code=7: node {idx} string slice OOB")
+        if _score != _score:
+            errs.append(f"code=11: node {idx} NaN score")
+    if not errs:
+        expected_digest = hashlib.sha256(
+            raw[nodes_off : nodes_off + node_n * 48] + raw[str_off : str_off + str_len]
+        ).digest()
+        if _digest != expected_digest:
+            errs.append("code=10: header shard_sha256 mismatch")
     expected_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
     actual_crc = struct.unpack_from("<I", raw, len(raw) - 4)[0]
     if expected_crc != actual_crc:

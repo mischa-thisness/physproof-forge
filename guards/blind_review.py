@@ -20,9 +20,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Sequence
+
+MAX_ALLOWED_DRIFT_NATS: float = 1.5
+MAX_ALLOWED_MODE_L2_DISTANCE: float = 0.25
 
 REQUIRED_WAVE2_AUDIT_MODES: tuple[str, ...] = (
     "look_elsewhere_and_prior",
@@ -46,8 +50,15 @@ def classify_non_null_discovery_claim(
     log_b10_threshold_nats: float = 2.0,
 ) -> tuple[bool, str]:
     """Return `(claims_non_null_discovery, reason)` for a Wave 2 empirical episode."""
+    b10_val = float(real_log_b10_trial_adjusted)
+    thresh_val = float(log_b10_threshold_nats)
+    if not (math.isfinite(b10_val) and math.isfinite(thresh_val)):
+        raise ValueError(
+            f"Non-finite log B_10 or threshold forbidden in classify_non_null_discovery_claim: "
+            f"b10={real_log_b10_trial_adjusted!r}, threshold={log_b10_threshold_nats!r}"
+        )
     prefers_bsm = mdl_prefers != "SM_NULL"
-    strong_b10 = float(real_log_b10_trial_adjusted) >= float(log_b10_threshold_nats)
+    strong_b10 = b10_val >= thresh_val
     if strong_b10 or prefers_bsm:
         reasons: list[str] = []
         if strong_b10:
@@ -209,6 +220,8 @@ def validate_blind_review_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
             errs.append("clean_room_reproduction missing reproducer_id")
         elif claimant_id and rep_id == claimant_id:
             errs.append(f"anti-collusion violation: reproducer_id == claimant_id ({rep_id!r})")
+        elif rep_id in reviewer_ids:
+            errs.append(f"anti-collusion violation: reproducer_id overlaps blind reviewer ({rep_id!r})")
         if repro.get("from_spec_only") is not True:
             errs.append("clean_room_reproduction must set from_spec_only=True")
         if not str(repro.get("spec_sha256", "")).strip():
@@ -220,8 +233,14 @@ def validate_blind_review_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
         try:
             c_b10 = float(repro["claimant_log_b10"])
             r_b10 = float(repro["reproduced_log_b10"])
-            max_drift = float(repro.get("max_drift_nats", 1.5))
-            if abs(r_b10 - c_b10) > max_drift:
+            max_drift = float(repro.get("max_drift_nats", MAX_ALLOWED_DRIFT_NATS))
+            if not (math.isfinite(c_b10) and math.isfinite(r_b10) and math.isfinite(max_drift)):
+                errs.append("clean_room_reproduction non-finite log_b10 or max_drift_nats")
+            elif max_drift <= 0.0 or max_drift > MAX_ALLOWED_DRIFT_NATS:
+                errs.append(
+                    f"clean_room_reproduction max_drift_nats {max_drift:.4f} exceeds cap {MAX_ALLOWED_DRIFT_NATS:.2f}"
+                )
+            elif abs(r_b10 - c_b10) > max_drift:
                 errs.append(
                     f"clean_room_reproduction log_b10 drift {abs(r_b10 - c_b10):.4f} > {max_drift:.4f} nats"
                 )
@@ -229,8 +248,16 @@ def validate_blind_review_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
             errs.append("clean_room_reproduction missing numeric claimant_log_b10 / reproduced_log_b10")
         try:
             mode_dist = float(repro["mode_l2_distance"])
-            max_mode = float(repro.get("max_mode_l2_distance", 0.25))
-            if mode_dist > max_mode:
+            max_mode = float(repro.get("max_mode_l2_distance", MAX_ALLOWED_MODE_L2_DISTANCE))
+            if not (math.isfinite(mode_dist) and math.isfinite(max_mode)):
+                errs.append("clean_room_reproduction non-finite mode_l2_distance or max_mode_l2_distance")
+            elif mode_dist < 0.0:
+                errs.append(f"clean_room_reproduction negative mode_l2_distance {mode_dist:.4f}")
+            elif max_mode <= 0.0 or max_mode > MAX_ALLOWED_MODE_L2_DISTANCE:
+                errs.append(
+                    f"clean_room_reproduction max_mode_l2_distance {max_mode:.4f} exceeds cap {MAX_ALLOWED_MODE_L2_DISTANCE:.2f}"
+                )
+            elif mode_dist > max_mode:
                 errs.append(
                     f"clean_room_reproduction mode_l2_distance {mode_dist:.4f} > {max_mode:.4f}"
                 )

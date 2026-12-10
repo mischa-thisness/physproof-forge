@@ -1,6 +1,6 @@
 # Wave 2 Real UV/BSM Candidate Discovery Verdict Card — `UvZPrimeLeptoquark`
 
-**Overall Gate Status:** `PASS (TECH GATES) / HOLD (NON-NULL CLAIM PENDING BLIND REVIEW)` · **Outcome:** `saturated_handoff` · **Class-C Trust Tier:** `class_c_empirical_unverified_by_kernel` · **Cumulative Trials:** `4` (`-1.38629 nats` look-elsewhere penalty)
+**Overall Gate Status:** `PASS (TECH GATES) / HOLD (NON-NULL CLAIM PENDING BLIND REVIEW)` · **Outcome:** `candidate_survived_pending_blind_review` · **Class-C Trust Tier:** `class_c_empirical_unverified_by_kernel` · **Cumulative Trials:** `4` (`-1.38629 nats` look-elsewhere penalty)
 
 ## 1. Real UV/BSM 4-Diagnostic Occam Panel (12 Observables: 8 `flavio` + 2 `pyhf` + WP25 `g-2` + PDG 2026 `N_nu`)
 
@@ -30,14 +30,14 @@
 
 | Gate Pillar | Observed Telemetry | Threshold | Status |
 | :--- | :--- | :--- | :---: |
-| **Stage 1 Grammar** | `BasisGen v1.0.4` SMEFT dim<=6 (`88` classes in `453.25 ms`); 4/4 UV spectra SM+`U(1)'` anomaly-free | Zero MSVC, 0 GPL | `PASS` |
-| **Cert #1 (`Mvw2Pilot`) Wasm** | `224.31 ms`, `4.7962 MiB` raw (`801529 B` gz), `1910` decls, `axioms=['Classical.choice', 'Quot.sound', 'propext']` | `< 5000 ms`, `< 5 MiB`, std axioms | `PASS` |
-| **Cert #2 (`UvZPrimeLeptoquark`) Wasm** | `233.92 ms`, `4.7975 MiB` raw (`801779 B` gz), `1911` decls, `axioms=['Classical.choice', 'Quot.sound', 'propext']` | `< 5000 ms`, `< 5 MiB`, std axioms | `PASS` |
-| **Cert #2 `v2` Pin** | `cone=17` decls, `statement_and_defs_sha256=90caa35ee7357093...` | `rsi_guard verify-pin` exit 0 | `PASS` |
+| **Stage 1 Grammar** | `BasisGen v1.0.4` SMEFT dim<=6 (`88` classes in `453.25 ms`); 4/4 UV spectra signed `$SU(3)_C$` cubic + 12-sum `$U(1)'$` anomaly-free | Zero MSVC, 0 GPL | `PASS` |
+| **Cert #1 (`Mvw2Pilot`) Wasm** | `212.17 ms`, `4.8053 MiB` raw (`1921` decls), `axioms=['Classical.choice', 'Quot.sound', 'propext']` | `< 5000 ms`, `< 5 MiB`, std axioms | `PASS` |
+| **Cert #2 (`UvZPrimeLeptoquark`) Wasm** | `247.78 ms`, `4.8084 MiB` raw (`1922` decls), `axioms=['Classical.choice', 'Quot.sound', 'propext']` | `< 5000 ms`, `< 5 MiB`, std axioms | `PASS` |
+| **Cert #2 `v2` Pin** | `cone=35` decls, `statement_and_defs_sha256=26389bfd68d6bfe1...` | `rsi_guard verify-pin` exit 0 | `PASS` |
 | **Negative Controls (5/5)** | `U(1)_{B-L}` w/o `nu_R` rejected (`[U(1)']^3=-648`), broken `Y` rejected, `c_ll=-4` rejected, light WP20 `Z'` refuted (`+3.306 sigma`), light Dirac `nu_R` refuted (`+34.2838 sigma`) | 100% mutant rejection | `PASS` |
 | **Split `PPLE v1` + `engine-attest`** | `engine.bin` (`1119 B`, `rc=0`), `engine-nodes-1.bin` (`978 B`, `rc=0`); `engine-attest` Node `DRY_RUN=true` (`2/2` closures + `2/2` binaries, zero keys) | `validate_pple == 0`, exit 0 | `PASS` |
-| **Blind Review & Saturation** | `blind_review_gate=blocked_awaiting_blind_review_and_clean_room_repro` (`claims_non_null=True`, `promotion_allowed=False`); `saturation=saturated_information_plateau` | Route around claimant on non-null | `HOLD` |
+| **Blind Review & Saturation** | `blind_review_gate=blocked_awaiting_blind_review_and_clean_room_repro` (`claims_non_null=True`, `promotion_allowed=False`); `saturation=active` (`1` order-invariant 4-template batch round) | Route around claimant on non-null | `HOLD` |
 
-- **First Unjustified Step (Weakest Off-Kernel Assumption):** Off-kernel Class C tree-level UV matching (u1_lmu_ltau: g_eff=-0.3500, M=1.99 TeV) onto 8-observable quadratic WET + 2-bin pyhf + WP25 g-2 + PDG26 N_nu (prior +/-1-dec sign flip=NO, post-hoc smelli max drift=0.519711 dChi2; omits 1-loop SMEFT RGE running, hadronic charm-loop non-local form-factor uncertainties, and direct collider resonance shapes).
+- **First Unjustified Step (Weakest Off-Kernel Assumption):** Off-kernel Class C tree-level UV matching (u1_lmu_ltau: g_eff=-0.3500, M=1.99 TeV) onto 8-observable quadratic WET + 2-bin pyhf (fixed nominal background nuisances gamma=1.0) + WP25 g-2 + PDG26 N_nu (prior +/-1-dec sign flip=NO, post-hoc smelli max drift=0.519711 dChi2; omits 1-loop SMEFT RGE running, hadronic charm-loop non-local form-factor uncertainties, and direct collider resonance shapes).
 
 > **Epistemic Boundary:** Only Cert #1 (`Mvw2Pilot/Cert.lean`) and Cert #2 (`UvZPrimeLeptoquark/Cert.lean`) algebraic/anomaly/positivity/baseline refutation bundles are kernel-verified Class A theorems (`nanoda_lib 0.4.33`). All nested-sampling Bayes factors, `pyhf` yields, `d_G`, MDL, and `smelli` diagnostics are off-kernel Class C empirical computations (`class_c_empirical_unverified_by_kernel`).

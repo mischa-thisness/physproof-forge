@@ -27,6 +27,7 @@ from control.q411_crown import (
     QuadLyap,
     build_cert_tree,
     check_ball_in_domain,
+    check_ball_trap,
     check_nonlinear_relu_activity,
     quantize_q4_11,
     spec_sha256,
@@ -189,10 +190,15 @@ def train_and_verify_cegis(
 
             target_dec = torch.clamp(0.06 * v_cur, min=2.5 * eta_float)
             dec_viol = torch.relu(dv[active] + target_dec[active])
-            loss_dec = 80.0 * (dec_viol ** 2).mean() + 8.0 * dec_viol.max()
-
-            inv_viol = torch.relu(xn[active].abs() - (domain_x - 0.04)) + torch.relu(vn[active].abs() - (domain_v - 0.04))
-            loss_inv = 40.0 * (inv_viol ** 2).mean()
+            if dec_viol.numel() > 0:
+                loss_dec = 80.0 * (dec_viol ** 2).mean() + 8.0 * dec_viol.max()
+                inv_viol = torch.relu(xn[active].abs() - (domain_x - 0.04)) + torch.relu(
+                    vn[active].abs() - (domain_v - 0.04)
+                )
+                loss_inv = 40.0 * (inv_viol ** 2).mean()
+            else:
+                loss_dec = torch.zeros((), device=device)
+                loss_inv = torch.zeros((), device=device)
             loss_bnd = 40.0 * (torch.relu((sublevel_c_float + 0.08) - model.lyap(bnd_x, bnd_v)) ** 2).mean()
 
             probe_x = torch.tensor([-0.52, 0.52, 0.0, 0.0, -0.40, 0.40], device=device)
@@ -313,7 +319,17 @@ def main() -> None:
         sys.exit(2)
 
     tight = tighten_eta_and_audit(spec, tree)
+    if not tight["bias_1lsb_minus_rejected"]:
+        print("[cegis] 1-LSB (-1/2048) bias tamper negative control failed to reject!", file=sys.stderr)
+        sys.exit(2)
+    ball_trap_ok = check_ball_trap(spec, 16384)
+    if not ball_trap_ok:
+        print("[cegis] check_ball_trap(c_trap=16384) failed on synthesized certificate!", file=sys.stderr)
+        sys.exit(2)
     passive = test_passive_baseline_fails(spec)
+    if passive["passive_verified"]:
+        print("[cegis] Passive u=0 negative control unexpectedly passed!", file=sys.stderr)
+        sys.exit(2)
     relu_stats = check_nonlinear_relu_activity(spec)
     digest = spec_sha256(spec)
     summary = {
@@ -323,6 +339,8 @@ def main() -> None:
         "depth": tree.depth(),
         "counts": tree.counts_by_kind(),
         "sha256": digest,
+        "c_trap_q20": 16384,
+        "ball_trap_ok": ball_trap_ok,
         **tight,
         "passive_baseline": passive,
         "relu_activity": relu_stats,

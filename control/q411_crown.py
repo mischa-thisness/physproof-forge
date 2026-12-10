@@ -314,12 +314,22 @@ def is_q4_11_int(w: int) -> bool:
 
 
 def is_q4_11_mlp(net: DyadicMLP) -> bool:
+    if not net.hidden:
+        if len(net.out_weights) not in (0, 2):
+            return False
+        return all(is_q4_11_int(w) for w in net.out_weights) and is_q4_11_int(net.out_bias)
+    cur_dim = 2
     for l in net.hidden:
+        if not l.bias or len(l.weights) != len(l.bias):
+            return False
         for row in l.weights:
-            if not all(is_q4_11_int(w) for w in row):
+            if len(row) != cur_dim or not all(is_q4_11_int(w) for w in row):
                 return False
         if not all(is_q4_11_int(b) for b in l.bias):
             return False
+        cur_dim = len(l.bias)
+    if len(net.out_weights) != cur_dim:
+        return False
     return all(is_q4_11_int(w) for w in net.out_weights) and is_q4_11_int(net.out_bias)
 
 
@@ -334,7 +344,71 @@ def check_ball_in_domain(spec: LyapCertSpec) -> bool:
         and 0 < q.p11
         and 0 < q.p11 * q.p22 - q.p12 * q.p12
         and is_q4_11_mlp(spec.controller)
+        and (spec.neural_lyap is None or is_q4_11_mlp(spec.neural_lyap))
     )
+
+
+def check_ball_trap(spec: LyapCertSpec, c_trap: int = 16384) -> bool:
+    """Bit-for-bit mirror of `CertTree.lean::checkBallTrap`."""
+    b = spec.ball
+    if not b.nonempty():
+        return False
+    rx = b.x.radius()
+    rv = b.v.radius()
+    x_aff = aff_x(b)
+    v_aff = aff_v(b)
+    u_raw = eval_mlp_aff(rx, rv, spec.controller, x_aff, v_aff)
+    u_aff = aff_clamp(rx, rv, spec.params.u_clamp, u_raw) if spec.params.u_clamp > 0 else u_raw
+    x_next, v_next = duffing_zoh_step_aff(rx, rv, spec.params, x_aff, v_aff, u_aff)
+    v_cur = eval_hybrid_lyap_aff(rx, rv, spec.quad_lyap, spec.neural_lyap, x_aff, v_aff)
+    v_nxt = eval_hybrid_lyap_aff(rx, rv, spec.quad_lyap, spec.neural_lyap, x_next, v_next)
+    x_next_lo = aff_lower(rx, rv, x_next)
+    x_next_hi = aff_upper(rx, rv, x_next)
+    v_next_lo = aff_lower(rx, rv, v_next)
+    v_next_hi = aff_upper(rx, rv, v_next)
+    return (
+        c_trap <= spec.sublevel_c
+        and aff_upper(rx, rv, v_cur) <= c_trap
+        and aff_upper(rx, rv, v_nxt) <= c_trap
+        and spec.domain.x.lo <= x_next_lo
+        and x_next_hi <= spec.domain.x.hi
+        and spec.domain.v.lo <= v_next_lo
+        and v_next_hi <= spec.domain.v.hi
+    )
+
+
+def follow_path(b: QBox2, path: List[Tuple[str, int]]) -> Optional[QBox2]:
+    """Bit-for-bit mirror of `CertTree.lean::followPath`."""
+    cur = b
+    for step, mid in path:
+        if step == "xLeft":
+            if not (cur.x.lo <= mid <= cur.x.hi):
+                return None
+            cur = QBox2(QBox1(cur.x.lo, mid), cur.v)
+        elif step == "xRight":
+            if not (cur.x.lo <= mid <= cur.x.hi):
+                return None
+            cur = QBox2(QBox1(mid, cur.x.hi), cur.v)
+        elif step == "vLeft":
+            if not (cur.v.lo <= mid <= cur.v.hi):
+                return None
+            cur = QBox2(cur.x, QBox1(cur.v.lo, mid))
+        elif step == "vRight":
+            if not (cur.v.lo <= mid <= cur.v.hi):
+                return None
+            cur = QBox2(cur.x, QBox1(mid, cur.v.hi))
+        else:
+            return None
+    return cur
+
+
+def check_leaf_path(spec: LyapCertSpec, path: List[Tuple[str, int]]) -> bool:
+    """Bit-for-bit mirror of `CertTree.lean::checkLeafPath`."""
+    leaf_box = follow_path(spec.domain, path)
+    if leaf_box is None:
+        return False
+    _, ok, _, _ = eval_box_diagnostics(spec, leaf_box)
+    return ok
 
 
 class TreeNode:
@@ -555,15 +629,25 @@ def test_passive_baseline_fails(spec: LyapCertSpec) -> dict:
 
 
 def check_nonlinear_relu_activity(spec: LyapCertSpec) -> dict:
-    layer = spec.controller.hidden[0]
-    w_count = len(layer.bias)
-    pos_hits = [0] * w_count
-    neg_hits = [0] * w_count
+    if not spec.controller.hidden:
+        return {
+            "width": 0,
+            "switching_neurons_in_basin": 0,
+            "always_on": 0,
+            "always_off": 0,
+            "u_min": to_real(spec.controller.out_bias),
+            "u_max": to_real(spec.controller.out_bias),
+        }
+    total_neurons = sum(len(l.bias) for l in spec.controller.hidden)
+    pos_hits = [0] * total_neurons
+    neg_hits = [0] * total_neurons
     u_vals = []
+    dx_span = spec.domain.x.hi - spec.domain.x.lo
+    dv_span = spec.domain.v.hi - spec.domain.v.lo
     for ix in range(-20, 21):
-        x = (spec.domain.x.hi * ix) // 20
+        x = spec.domain.x.lo + (dx_span * (ix + 20)) // 40
         for iv in range(-20, 21):
-            v = (spec.domain.v.hi * iv) // 20
+            v = spec.domain.v.lo + (dv_span * (iv + 20)) // 40
             xr, vr = to_real(x), to_real(v)
             vv = (
                 to_real(spec.quad_lyap.p11) * xr * xr
@@ -572,17 +656,22 @@ def check_nonlinear_relu_activity(spec: LyapCertSpec) -> dict:
             )
             if vv > to_real(spec.sublevel_c):
                 continue
-            if abs(x) <= spec.ball.x.hi and abs(v) <= spec.ball.v.hi:
+            if spec.ball.x.lo <= x <= spec.ball.x.hi and spec.ball.v.lo <= v <= spec.ball.v.hi:
                 continue
-            h_out = []
-            for j, (row, b) in enumerate(zip(layer.weights, layer.bias)):
-                pre = to_real(row[0]) * xr + to_real(row[1]) * vr + to_real(b)
-                if pre > 1e-6:
-                    pos_hits[j] += 1
-                elif pre < -1e-6:
-                    neg_hits[j] += 1
-                h_out.append(max(0.0, pre))
-            u = sum(to_real(w) * h for w, h in zip(spec.controller.out_weights, h_out)) + to_real(
+            cur = [xr, vr]
+            offset = 0
+            for layer in spec.controller.hidden:
+                nxt = []
+                for j, (row, b) in enumerate(zip(layer.weights, layer.bias)):
+                    pre = sum(to_real(w) * inp for w, inp in zip(row, cur)) + to_real(b)
+                    if pre > 1e-6:
+                        pos_hits[offset + j] += 1
+                    elif pre < -1e-6:
+                        neg_hits[offset + j] += 1
+                    nxt.append(max(0.0, pre))
+                offset += len(layer.bias)
+                cur = nxt
+            u = sum(to_real(w) * h for w, h in zip(spec.controller.out_weights, cur)) + to_real(
                 spec.controller.out_bias
             )
             u_vals.append(u)
@@ -590,7 +679,7 @@ def check_nonlinear_relu_activity(spec: LyapCertSpec) -> dict:
     always_on = sum(1 for p, n in zip(pos_hits, neg_hits) if p > 0 and n == 0)
     always_off = sum(1 for p, n in zip(pos_hits, neg_hits) if p == 0 and n > 0)
     return {
-        "width": w_count,
+        "width": total_neurons,
         "switching_neurons_in_basin": switching,
         "always_on": always_on,
         "always_off": always_off,

@@ -1105,7 +1105,8 @@ def run_uv_sweep(
         )
         fus_model = (
             f"Off-kernel Class C tree-level {tmpl.model_id} matching onto 8-obs quadratic WET + "
-            f"2-bin pyhf + WP25 g-2 + PDG26 N_nu (prior_flip={res['prior_decade_sweep']['sign_flip_detected']})."
+            f"2-bin pyhf (fixed nominal background nuisances gamma=1.0) + WP25 g-2 + PDG26 N_nu "
+            f"(prior_flip={res['prior_decade_sweep']['sign_flip_detected']})."
         )
         t_info = record_trial_ledger(
             ledger_path,
@@ -1117,6 +1118,7 @@ def run_uv_sweep(
             d_g_anesthetic=res["nautilus_1x"]["d_g_anesthetic"],
             prior_sign_flip=res["prior_decade_sweep"]["sign_flip_detected"],
             first_unjustified_step=fus_model,
+            batch_id="uv_sweep_4template_bank",
         )
         res["trial_ledger"] = t_info
         uv_results.append(res)
@@ -1419,7 +1421,8 @@ def run_uv_sweep(
 
     first_unjustified_step = (
         f"Off-kernel Class C tree-level UV matching ({best_model_id}: g_eff={best_g:.4f}, "
-        f"M={best_m_tev:.2f} TeV) onto 8-observable quadratic WET + 2-bin pyhf + WP25 g-2 + "
+        f"M={best_m_tev:.2f} TeV) onto 8-observable quadratic WET + 2-bin pyhf (fixed nominal "
+        f"background nuisances gamma=1.0) + WP25 g-2 + "
         f"PDG26 N_nu (prior +/-1-dec sign flip={'YES' if best_prior_flip else 'NO'}, "
         f"post-hoc smelli max drift={smelli_audit['max_abs_dchi2_drift']} dChi2; "
         "omits 1-loop SMEFT RGE running, hadronic charm-loop non-local form-factor "

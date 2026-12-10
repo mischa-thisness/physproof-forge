@@ -194,6 +194,16 @@ class TestUvModelTemplates(unittest.TestCase):
         ok_k, _ = validate_pple_v1_shard_bytes(bytes(bad_kind))
         self.assertFalse(ok_k)
 
+        # Forged header shard_sha256 with recomputed CRC32 must fail closed with code=10
+        import zlib
+
+        forged_shard = bytearray(raw[:-4])
+        forged_shard[32:64] = b"\xbb" * 32
+        forged_shard.extend(struct.pack("<I", zlib.crc32(bytes(forged_shard)) & 0xFFFFFFFF))
+        ok_sd, errs_sd = validate_pple_v1_shard_bytes(bytes(forged_shard))
+        self.assertFalse(ok_sd)
+        self.assertTrue(any("code=10" in e for e in errs_sd), errs_sd)
+
         # PII in summary must be blocked at encode time
         pii_node = PpleShardNode(
             episode_id=1,

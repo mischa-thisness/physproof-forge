@@ -9,4 +9,5 @@ build/
 *.pt
 *.ckpt
 *.log
+out/
 duffing_cert.json

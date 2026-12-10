@@ -87,6 +87,25 @@ class TestImmutablePathsAndAllowlist(unittest.TestCase):
                 self.assertFalse(is_allowed_theory_cert_path(p), f"Expected rejected: {p}")
         self.assertEqual(len(check_theory_cert_allowlist(disallowed)), len(disallowed))
 
+    def test_path_traversal_and_case_folded_quarantine(self) -> None:
+        from guards.rsi_guard import main as rsi_main
+
+        bypass_attempts = [
+            "PhysProof/Targets/../Linter.lean",
+            "PhysProof/./Linter.lean",
+            "PhysProof//Validation//RootGates.lean",
+            "physproof/linter.lean",
+            "trust.md",
+            ".GITHUB/workflows/ci.yml",
+            "physproof/foundations/itfrombit/gapcorrectnesscomputation.lean",
+        ]
+        for p in bypass_attempts:
+            with self.subTest(path=p):
+                self.assertTrue(is_immutable_path(p), f"Expected traversal/case-folded path quarantined: {p}")
+        # Zero-arg check-paths / check-allowlist CLI invocations must fail closed (rc=2)
+        self.assertEqual(rsi_main(["check-paths"]), 2)
+        self.assertEqual(rsi_main(["check-allowlist"]), 2)
+
 
 class TestTransitiveStatementAndDefsPin(unittest.TestCase):
     def _make_mini_repo(self, root: Path) -> None:
@@ -236,6 +255,96 @@ class TestTransitiveStatementAndDefsPin(unittest.TestCase):
             self.assertFalse(ok, "Expected notation/macro mutation to fail closed!")
             self.assertTrue(any("__syntax_" in e for e in errs), errs)
 
+    def test_dot_projection_prefix_variable_section_and_char_lexer_hardening(self) -> None:
+        """Audit regression: dot-projection prefix (`verifiedBundle.candidate`), `variable`, `section`, and `'\"'`."""
+        from guards.rsi_guard import normalize_rel_path, strip_lean_comments
+
+        # 1. Leading '-' filename injection rejected
+        with self.assertRaises(ValueError):
+            normalize_rel_path("--help")
+        with self.assertRaises(ValueError):
+            normalize_rel_path("-h")
+
+        # 2. Char literal '"' + line comment '-- " /-' must NOT open a fake block comment
+        tricky = "def q : Char := '\"' -- \" /-\ndef liveCode : Nat := 42\n-- -/\n"
+        cleaned = strip_lean_comments(tricky)
+        self.assertIn("def liveCode : Nat := 42", cleaned)
+
+        # 3. Dot-projection prefix (`bundle.val`), unnamed `section ... end`, and `variable` injection
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "PhysProof" / "Core").mkdir(parents=True)
+            (root / "PhysProof" / "Core" / "Bundle.lean").write_text(
+                "/-! Bundle projection fixture. -/\n"
+                "namespace PhysProof.Core\n"
+                "structure Box where\n"
+                "  val : Nat\n"
+                "section LocalSec\n"
+                "def innerSpec : Nat := 7\n"
+                "end LocalSec\n"
+                "def verifiedBundle : Box := { val := innerSpec }\n"
+                "theorem bundle_ok : verifiedBundle.val = 7 := rfl\n"
+                "end PhysProof.Core\n",
+                encoding="utf-8",
+            )
+            pin = compute_statement_and_defs_pin(root, "PhysProof/Core/Bundle.lean", "bundle_ok")
+            cone_names = {e["name"] for e in pin["cone"]}
+            self.assertIn("PhysProof.Core.verifiedBundle", cone_names)
+            self.assertIn("PhysProof.Core.innerSpec", cone_names)
+
+            # Injecting `variable {h_cheat : 0 = 1}` must break statement_and_defs_sha256
+            (root / "PhysProof" / "Core" / "Bundle.lean").write_text(
+                "/-! Bundle projection fixture. -/\n"
+                "namespace PhysProof.Core\n"
+                "variable {h_cheat : (0 : Nat) = 1}\n"
+                "structure Box where\n"
+                "  val : Nat\n"
+                "section LocalSec\n"
+                "def innerSpec : Nat := 7\n"
+                "end LocalSec\n"
+                "def verifiedBundle : Box := { val := innerSpec }\n"
+                "theorem bundle_ok : verifiedBundle.val = 7 := by cases h_cheat\n"
+                "end PhysProof.Core\n",
+                encoding="utf-8",
+            )
+            ok_v, errs_v = verify_pin(root, pin)
+            self.assertFalse(ok_v, f"Expected variable injection to break pin: {errs_v}")
+
+    def test_pin_schema_mismatch_and_custom_project_prefix(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_mini_repo(root)
+            pin = compute_statement_and_defs_pin(root, "PhysProof/Core/Thm.lean", "main_bound")
+            bad_schema = dict(pin)
+            bad_schema["schema"] = "physproof-rsi-pin/v1"
+            ok_s, errs_s = verify_pin(root, bad_schema)
+            self.assertFalse(ok_s)
+            self.assertTrue(any("unsupported_pin_schema" in e for e in errs_s), errs_s)
+
+            # Custom project prefix (e.g. PhysProofISA.*) followed transitively
+            (root / "PhysProofISA").mkdir()
+            (root / "PhysProofISA" / "Spec.lean").write_text(
+                "namespace PhysProofISA\ndef wordBits : Nat := 64\nend PhysProofISA\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProofISA" / "Proof.lean").write_text(
+                "import PhysProofISA.Spec\nnamespace PhysProofISA\ntheorem isa_ok : wordBits = 64 := rfl\nend PhysProofISA\n",
+                encoding="utf-8",
+            )
+            isa_pin = compute_statement_and_defs_pin(
+                root,
+                "PhysProofISA/Proof.lean",
+                "isa_ok",
+                project_prefixes=("PhysProofISA",),
+            )
+            self.assertEqual(isa_pin["cone_size"], 1)
+            (root / "PhysProofISA" / "Spec.lean").write_text(
+                "namespace PhysProofISA\ndef wordBits : Nat := 32\nend PhysProofISA\n",
+                encoding="utf-8",
+            )
+            ok_isa, _ = verify_pin(root, isa_pin, project_prefixes=("PhysProofISA",))
+            self.assertFalse(ok_isa)
+
 
 class TestPpleV1AndClassCReceipt(unittest.TestCase):
     def test_pple_v1_roundtrip_and_crc_tamper(self) -> None:
@@ -272,6 +381,40 @@ class TestPpleV1AndClassCReceipt(unittest.TestCase):
         ok2, errs2 = validate_pple_v1_index_bytes(bytes(tampered))
         self.assertFalse(ok2)
         self.assertTrue(any("code=8" in e for e in errs2), errs2)
+
+    def test_pple_v1_chain_tip_forgery_and_empty_episodes_rejected(self) -> None:
+        import struct
+        import zlib
+
+        raw, _ = encode_pple_v1_index(
+            episodes=[
+                PpleEpisode(
+                    episode_id=1,
+                    timestamp_ms=1796767200000,
+                    epoch_id=1,
+                    target="PhysProof.TheoryCerts.Mvw2Pilot.Cert",
+                    flags=0x0007,
+                    cu_consumed=0.0,
+                    commit_or_pin_sha256=hashlib.sha256(b"demo").digest(),
+                )
+            ],
+            cells=[],
+        )
+        # Forge header chain_tip AND recompute valid CRC32 -> must still fail closed with code=10!
+        forged = bytearray(raw[:-4])
+        forged[32:64] = b"\xaa" * 32
+        new_crc = zlib.crc32(bytes(forged)) & 0xFFFFFFFF
+        forged.extend(struct.pack("<I", new_crc))
+        ok_f, errs_f = validate_pple_v1_index_bytes(bytes(forged))
+        self.assertFalse(ok_f)
+        self.assertTrue(any("code=10" in e for e in errs_f), errs_f)
+
+        # Encoding a cell when episodes == [] must raise ValueError (matching edge.wasm code=7)
+        with self.assertRaises(ValueError):
+            encode_pple_v1_index(
+                episodes=[],
+                cells=[PpleCell(0, 0, 0.0, 1.0, "orphan-cell", 0x40, 1796767200000)],
+            )
 
     def test_class_c_receipt_requires_immutable_trust_tier_and_zero_pii(self) -> None:
         receipt = build_wave2_class_c_receipt(

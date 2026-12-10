@@ -46,6 +46,18 @@ class TestWave2GrammarAndEmitter(unittest.TestCase):
         self.assertEqual(len(doc_lines), 1)
         self.assertLessEqual(len(doc_lines[0]), 100)
 
+    def test_su3_cubic_anomaly_and_higher_irrep_rejected(self) -> None:
+        from wave2.grammar import SM_ONE_GEN_FERMIONS, WeylFermionSpec, su3_cubic_anomaly_sum
+
+        self.assertEqual(su3_cubic_anomaly_sum(SM_ONE_GEN_FERMIONS), 0)
+        # Lone chiral color triplet (3, 1, Y=0) breaks [SU(3)_C]^3 (+1 != 0)
+        chiral_triplet = SM_ONE_GEN_FERMIONS + (WeylFermionSpec(su3_rep=3, su2_dim=1, y6=0),)
+        self.assertEqual(su3_cubic_anomaly_sum(chiral_triplet), 1)
+        self.assertFalse(check_anomalies(chiral_triplet))
+        # Unsupported higher irreps (su2_dim=3 or su3_rep=6) fail closed rather than contributing 0
+        weak_triplet = SM_ONE_GEN_FERMIONS + (WeylFermionSpec(su3_rep=1, su2_dim=3, y6=6),)
+        self.assertFalse(check_anomalies(weak_triplet))
+
 
 if __name__ == "__main__":
     unittest.main()

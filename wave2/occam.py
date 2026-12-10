@@ -294,6 +294,7 @@ def record_trial_ledger(
     d_g_anesthetic: float | None = None,
     prior_sign_flip: bool | None = None,
     first_unjustified_step: str | None = None,
+    batch_id: str | None = None,
     saturation_patience: int = 3,
     max_cumulative_trials: int = 32,
 ) -> dict[str, Any]:
@@ -323,8 +324,16 @@ def record_trial_ledger(
         entry["prior_sign_flip"] = bool(prior_sign_flip)
     if first_unjustified_step:
         entry["first_unjustified_step"] = first_unjustified_step.strip()
+    if batch_id:
+        entry["batch_id"] = batch_id.strip()
 
     doc["entries"].append(entry)
+    # Retroactively update uniform global look-elsewhere adjusted log B_10 across all ledger entries
+    for past in doc["entries"]:
+        if "log_b10_1x" in past:
+            past["log_b10_trial_adjusted"] = round(
+                float(past["log_b10_1x"]) - look_elsewhere_penalty_nats, 5
+            )
     saturation = evaluate_wave2_saturation(
         doc["entries"],
         patience=saturation_patience,

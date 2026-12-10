@@ -105,6 +105,20 @@ class TestSaturationMonitors(unittest.TestCase):
         self.assertTrue(dec.saturated)
         self.assertEqual(dec.status, "saturated_irreducible_gap")
 
+    def test_wave2_batch_id_sweep_is_order_invariant(self) -> None:
+        templates = [
+            {"batch_id": "b1", "log_b10_1x": 2.8016, "delta_mdl_bsm_minus_sm": -2.829, "first_unjustified_step": "u1_lmu_ltau"},
+            {"batch_id": "b1", "log_b10_1x": -0.0063, "delta_mdl_bsm_minus_sm": 3.837, "first_unjustified_step": "u1_b_minus_l"},
+            {"batch_id": "b1", "log_b10_1x": 0.4416, "delta_mdl_bsm_minus_sm": 1.586, "first_unjustified_step": "scalar_lq_s3"},
+            {"batch_id": "b1", "log_b10_1x": 0.4168, "delta_mdl_bsm_minus_sm": 2.294, "first_unjustified_step": "vector_lq_u1"},
+        ]
+        d_fwd = evaluate_wave2_saturation(templates, patience=3)
+        d_rev = evaluate_wave2_saturation(list(reversed(templates)), patience=3)
+        self.assertFalse(d_fwd.saturated)
+        self.assertEqual(d_fwd.status, "active")
+        self.assertEqual(d_fwd.status, d_rev.status)
+        self.assertEqual(d_fwd.metrics["best_trial_adjusted_log_b10"], d_rev.metrics["best_trial_adjusted_log_b10"])
+
     def test_cegis_unverified_plateau_halts_with_worst_box(self) -> None:
         mon = CegisSaturationMonitor(patience=2, min_dv_improvement=1e-4, min_open_box_drop_frac=0.05)
         d1 = mon.observe(round_idx=1, verified=False, leaves=1200, open_boxes=40, worst_dv=0.012, worst_box_desc="box-1")
@@ -214,6 +228,59 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
         )
         self.assertFalse(gate_drift["promotion_allowed"])
         self.assertTrue(any("log_b10 drift" in e for e in gate_drift["validation_errors"]))
+
+        # NaN drift, excessive max_drift_nats ceiling, or reproducer overlapping blind reviewer must fail closed
+        nan_repro = _passing_repro("proposer-alpha")
+        nan_repro["reproduced_log_b10"] = float("nan")
+        gate_nan = evaluate_wave2_promotion_gate(
+            claimant_id="proposer-alpha",
+            real_log_b10_trial_adjusted=3.4,
+            mdl_prefers="BSM_4D_WET",
+            prior_sign_flip=False,
+            blind_audits=_passing_audits("proposer-alpha"),
+            clean_room_reproduction=nan_repro,
+        )
+        self.assertFalse(gate_nan["promotion_allowed"])
+
+        cap_repro = _passing_repro("proposer-alpha")
+        cap_repro["max_drift_nats"] = 999.0
+        gate_cap = evaluate_wave2_promotion_gate(
+            claimant_id="proposer-alpha",
+            real_log_b10_trial_adjusted=3.4,
+            mdl_prefers="BSM_4D_WET",
+            prior_sign_flip=False,
+            blind_audits=_passing_audits("proposer-alpha"),
+            clean_room_reproduction=cap_repro,
+        )
+        self.assertFalse(gate_cap["promotion_allowed"])
+
+        overlap_audits = _passing_audits("proposer-alpha")
+        overlap_repro = _passing_repro("proposer-alpha")
+        overlap_repro["reproducer_id"] = overlap_audits[0]["reviewer_id"]
+        gate_overlap = evaluate_wave2_promotion_gate(
+            claimant_id="proposer-alpha",
+            real_log_b10_trial_adjusted=3.4,
+            mdl_prefers="BSM_4D_WET",
+            prior_sign_flip=False,
+            blind_audits=overlap_audits,
+            clean_room_reproduction=overlap_repro,
+        )
+        self.assertFalse(gate_overlap["promotion_allowed"])
+
+    def test_reproducer_overlap_and_nan_drift_rejected(self) -> None:
+        overlap_audits = _passing_audits("proposer-alpha")
+        overlap_repro = _passing_repro("proposer-alpha")
+        overlap_repro["reproducer_id"] = overlap_audits[1]["reviewer_id"]
+        gate_overlap = evaluate_wave2_promotion_gate(
+            claimant_id="proposer-alpha",
+            real_log_b10_trial_adjusted=3.4,
+            mdl_prefers="BSM_4D_WET",
+            prior_sign_flip=False,
+            blind_audits=overlap_audits,
+            clean_room_reproduction=overlap_repro,
+        )
+        self.assertFalse(gate_overlap["promotion_allowed"])
+        self.assertTrue(any("overlaps blind reviewer" in e for e in gate_overlap["validation_errors"]))
 
     def test_receipt_rejects_empty_first_unjustified_step_and_unverified_promotion(self) -> None:
         receipt = build_wave2_class_c_receipt(

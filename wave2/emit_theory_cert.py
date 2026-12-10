@@ -40,11 +40,15 @@ def _fmt_int(v: int) -> str:
     return f"({v})" if v < 0 else str(v)
 
 
+def _fmt_fermion_item(f: WeylFermionSpec) -> str:
+    base = f"su3Rep := {_fmt_int(f.su3_rep)}, su2Dim := {_fmt_int(f.su2_dim)}, y6 := {_fmt_int(f.y6)}"
+    if f.q_prime_6 != 0:
+        base += f", qPrime6 := {_fmt_int(f.q_prime_6)}"
+    return "{ " + base + " }"
+
+
 def _fmt_fermions(fs: tuple[WeylFermionSpec, ...]) -> str:
-    items = [
-        f"{{ su3Dim := {_fmt_int(f.su3_dim)}, su2Dim := {_fmt_int(f.su2_dim)}, y6 := {_fmt_int(f.y6)} }}"
-        for f in fs
-    ]
+    items = [_fmt_fermion_item(f) for f in fs]
     return "[\n    " + ",\n    ".join(items) + " ]"
 
 
@@ -73,7 +77,7 @@ def default_mvw2_planted_controls(theory_id: str = "Mvw2Pilot") -> tuple[TheoryC
 
     # Control 2 (FAIL): Anomalous hypercharge mutant (e_R^c y6: 6 -> 5 breaks Tr(Y)=0 & Tr(Y^3)=0)
     anomalous_fermions = SM_ONE_GEN_FERMIONS[:-1] + (
-        WeylFermionSpec(su3_dim=1, su2_dim=1, y6=5),
+        WeylFermionSpec(su3_rep=1, su2_dim=1, y6=5),
     )
     mutant_anomaly = TheoryCertSpec(
         theory_id=f"{theory_id}_AnomalousHypercharge",

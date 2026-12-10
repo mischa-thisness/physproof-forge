@@ -124,6 +124,11 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     decls: dict[str, tuple[str, dict[str, Any]]] = {}
     inductive_blocks: dict[str, dict[str, Any]] = {}
 
+    def resolve_decl_name(nid: Any, kind: str, lineno: int) -> str:
+        if not isinstance(nid, int) or nid not in names:
+            raise ValueError(f"Dangling or invalid name id {nid!r} for {kind!r} at line {lineno}")
+        return names[nid]
+
     def register_decl(decl_name: str, kind: str, payload: dict[str, Any]) -> None:
         if not decl_name:
             raise ValueError(f"Empty declaration name for kind={kind!r}")
@@ -204,27 +209,27 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
 
         if "thm" in obj:
             payload = obj["thm"]
-            register_decl(names[payload["name"]], "thm", payload)
+            register_decl(resolve_decl_name(payload.get("name"), "thm", lineno), "thm", payload)
             continue
 
         if "def" in obj:
             payload = obj["def"]
-            register_decl(names[payload["name"]], "def", payload)
+            register_decl(resolve_decl_name(payload.get("name"), "def", lineno), "def", payload)
             continue
 
         if "axiom" in obj:
             payload = obj["axiom"]
-            register_decl(names[payload["name"]], "axiom", payload)
+            register_decl(resolve_decl_name(payload.get("name"), "axiom", lineno), "axiom", payload)
             continue
 
         if "opaque" in obj:
             payload = obj["opaque"]
-            register_decl(names[payload["name"]], "opaque", payload)
+            register_decl(resolve_decl_name(payload.get("name"), "opaque", lineno), "opaque", payload)
             continue
 
         if "quot" in obj:
             payload = obj["quot"]
-            register_decl(names[payload["name"]], "quot", payload)
+            register_decl(resolve_decl_name(payload.get("name"), "quot", lineno), "quot", payload)
             continue
 
         if "inductive" in obj:
@@ -235,15 +240,15 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
             if not block_types:
                 raise ValueError(f"Inductive block with empty types at line {lineno}")
             for t in block_types:
-                tname = names[t["name"]]
+                tname = resolve_decl_name(t.get("name"), "inductive", lineno)
                 register_decl(tname, "inductive", t)
                 inductive_blocks[tname] = block
             for c in block_ctors:
-                cname = names[c["name"]]
+                cname = resolve_decl_name(c.get("name"), "ctor", lineno)
                 register_decl(cname, "ctor", c)
                 inductive_blocks[cname] = block
             for r in block_recs:
-                rname = names[r["name"]]
+                rname = resolve_decl_name(r.get("name"), "rec", lineno)
                 register_decl(rname, "rec", r)
                 inductive_blocks[rname] = block
             continue
@@ -391,6 +396,10 @@ class _KernelHasher:
                     st = rec["proj"]["struct"]
                     if st not in cache:
                         stack.append((st, False))
+                elif "mdata" in rec:
+                    inner = rec["mdata"]["expr"]
+                    if inner not in cache:
+                        stack.append((inner, False))
                 elif any(k in rec for k in ("bvar", "sort", "const", "natVal", "strVal")):
                     pass
                 else:
@@ -443,6 +452,8 @@ class _KernelHasher:
                             ],
                         )
                     )
+                elif "mdata" in rec:
+                    h = cache[rec["mdata"]["expr"]]
                 elif "natVal" in rec:
                     h = _sha256_bytes(_len_prefixed(b"NV", [str(rec["natVal"]).encode("ascii")]))
                 elif "strVal" in rec:
@@ -497,6 +508,8 @@ class _KernelHasher:
                     raise ValueError(f"Dangling proj typeName id: {tnid}")
                 found.add(names[tnid])
                 stack.append(pobj["struct"])
+            elif "mdata" in rec:
+                stack.append(rec["mdata"]["expr"])
             elif any(k in rec for k in ("bvar", "sort", "natVal", "strVal")):
                 pass
             else:
@@ -706,24 +719,44 @@ def compute_ndjson_kernel_pin(
         )
 
     hasher = _KernelHasher(closure)
-    stmt_digest = _sha256_bytes(
-        _len_prefixed(
-            b"STMT",
-            [
-                hasher.name_digest(target["name"]),
-                hasher.level_params_bytes(target.get("levelParams") or []),
-                hasher.expr_hash(target["type"]),
-            ],
+    if kind == "def":
+        target_val_hash = hasher.expr_hash(target["value"])
+        stmt_digest = _sha256_bytes(
+            _len_prefixed(
+                b"DEF_STMT",
+                [
+                    hasher.name_digest(target["name"]),
+                    hasher.level_params_bytes(target.get("levelParams") or []),
+                    str(target.get("safety", "safe")).encode("ascii"),
+                    _canonical_hints(target.get("hints")),
+                    hasher.expr_hash(target["type"]),
+                    target_val_hash,
+                ],
+            )
         )
-    )
+    else:
+        stmt_digest = _sha256_bytes(
+            _len_prefixed(
+                b"STMT",
+                [
+                    hasher.name_digest(target["name"]),
+                    hasher.level_params_bytes(target.get("levelParams") or []),
+                    hasher.expr_hash(target["type"]),
+                ],
+            )
+        )
     kernel_statement_sha256 = stmt_digest.hex()
 
-    # 1. Linear BFS across the target statement's transitive type/definition cone (excludes target.value!)
+    # 1. Linear BFS across the target statement's transitive type/definition cone
+    #    (excludes target.value for proof-irrelevant `thm`, includes target.value for `def`!)
     type_cone_entries: dict[str, tuple[str, str]] = {}
     type_cone_names: set[str] = set()
     seen_ind_blocks: set[int] = set()
     seen_type_exprs: set[int] = set()
-    queue: list[str] = sorted(hasher.collect_expr_consts(target["type"], seen_type_exprs))
+    seed_consts = set(hasher.collect_expr_consts(target["type"], seen_type_exprs))
+    if kind == "def":
+        seed_consts |= hasher.collect_expr_consts(target["value"], seen_type_exprs)
+    queue: list[str] = sorted(seed_consts)
     visited_type: set[str] = {target_decl}
 
     while queue:
