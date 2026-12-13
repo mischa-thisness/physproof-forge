@@ -319,6 +319,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_epistemic_guards.TestSaturationMonitors.test_wave2_repeated_irreducible_obstruction_halts",
         description="Disables repeated irreducible-obstruction early saturation stop",
     ),
+    # --- guards/spec_amendment_critic.py ---
+    GuardMutant(
+        mutant_id="amend_proof_blind_leak_disabled",
+        rel_path="guards/spec_amendment_critic.py",
+        anchor="            if raw_key in FORBIDDEN_PROOF_LEAK_KEYS:",
+        replacement="            if False and raw_key in FORBIDDEN_PROOF_LEAK_KEYS:",
+        positive_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_valid_neutral_amendment_accepted",
+        negative_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_proof_attempt_leak_rejected_fail_closed",
+        description="Disables proof-blind leaked prover-transcript key firewall",
+    ),
+    GuardMutant(
+        mutant_id="amend_anti_collusion_disabled",
+        rel_path="guards/spec_amendment_critic.py",
+        anchor="    elif proposer_id and critic_id == proposer_id:",
+        replacement="    elif False and proposer_id and critic_id == proposer_id:",
+        positive_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_valid_neutral_amendment_accepted",
+        negative_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_anti_collusion_self_approval_rejected",
+        description="Disables anti-collusion critic_id == proposer_id self-approval check",
+    ),
+    GuardMutant(
+        mutant_id="amend_weakening_escalation_disabled",
+        rel_path="guards/spec_amendment_critic.py",
+        anchor='    is_weakening = change_class == "weakening" or weakens_flag is True',
+        replacement="    is_weakening = False",
+        positive_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_valid_neutral_amendment_accepted",
+        negative_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_security_weakening_escalates_as_bug_candidate",
+        description="Disables unconditional weakening rejection & bug_candidate escalation",
+    ),
+    GuardMutant(
+        mutant_id="amend_trusted_approval_disabled",
+        rel_path="guards/spec_amendment_critic.py",
+        anchor="    elif touches_trusted:",
+        replacement="    elif False and touches_trusted:",
+        positive_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_valid_trusted_assumption_amendment_with_distinct_principal_approval_accepted",
+        negative_test="tests.test_spec_amendment_critic.TestSpecAmendmentCritic.test_trusted_assumption_change_requires_distinct_principal_approval",
+        description="Disables principal approval gate on trusted-assumption amendments",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2")

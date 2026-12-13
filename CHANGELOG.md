@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security & Epistemic Hardening
+- **Phase 0 Proof-Blind Spec Amendment Critic (`CNL-20261209-2612` — `guards/spec_amendment_critic.py`, `tests/test_spec_amendment_critic.py`, `guards/guard_mutation.py`):**
+  - Added standalone zero-dependency sibling guard `guards/spec_amendment_critic.py` (`physproof-spec-amendment/v1`) enforcing the 3-rule Proof-Blind Spec Amendment Protocol (proof-blindness & anti-collusion firewall, concrete necessity evidence, unconditional `weakening` → `ESCALATE_BUG_CANDIDATE` rejection + non-vacuity witness preservation, bounded diff minimality, distinct principal approval for trusted-assumption edits, and SHA-256 hash-chained `amendments.jsonl` audit log verification) with **zero modifications to `guards/blind_review.py` or `REQUIRED_WAVE2_AUDIT_MODES`**.
+  - Added 4 fail-closed weakening mutants to `guards/guard_mutation.py` (expanding the single-guard mutation CI gate from `29/29` to `33/33` killed, `100%`) and 8 unit tests in `tests/test_spec_amendment_critic.py` (`94/94` zero-dep stdlib unit tests passing).
+
 ### Added
 - **Autonomous Engine Observatory (`#engine`) Activation Plan (`docs/research/engine_observatory_activation_plan.md`, `docs/README.md`):** Documented the 4-step cross-repository Stage-2 `PPLE v1` rollout sequence to light up `https://physproof.thisness.us/#engine`, including the root-cause fix for `engine-attest.yml` R2 target-key header derivation (`kind=0` -> `engine/engine.bin`, `kind=1` -> `engine/engine-nodes-<epoch>.bin`) and comma-separated multi-artifact (`engine.bin` + `engine-nodes-1.bin`) Ed25519 attestation.
 
