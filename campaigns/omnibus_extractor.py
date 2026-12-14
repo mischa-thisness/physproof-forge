@@ -1084,6 +1084,10 @@ def _mark_planned_status(
             c["status"] = f"planned_{wave_slug}"
             c["display_label"] = f"TARGET etier={target} · PLANNED {c['wave']} (no run receipt yet)"
         for opt_k in (
+            "sku",
+            "fp64_hardware",
+            "gpu_fallback_reason",
+            "off_kernel_scope",
             "merkle_root",
             "cu_spent",
             "lean_module",
@@ -1279,7 +1283,18 @@ def build_three_lab_v2_shards(
                 "gate": c["gate"],
                 **{
                     k: c[k]
-                    for k in ("merkle_root", "cu_spent", "lean_module", "lean_modules", "proof_key", "proof_keys", "wasm_proofs")
+                    for k in (
+                        "sku",
+                        "fp64_hardware",
+                        "gpu_fallback_reason",
+                        "merkle_root",
+                        "cu_spent",
+                        "lean_module",
+                        "lean_modules",
+                        "proof_key",
+                        "proof_keys",
+                        "wasm_proofs",
+                    )
                     if k in c
                 },
             }
