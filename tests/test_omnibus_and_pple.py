@@ -220,6 +220,58 @@ class TestOmnibusExtractor(unittest.TestCase):
             self.assertEqual(omn["raw_discharges"][0]["n_trials"], 245)
             self.assertEqual(omn["raw_discharges"][0]["etier"], 4)
 
+            v2 = json.loads((out_dir / "lab-v2.json").read_text(encoding="utf-8"))
+            camp = json.loads((out_dir / "lab-campaigns.json").read_text(encoding="utf-8"))
+            for card in v2["campaign_cards"]:
+                self.assertIn(card["etier"], (4, 5), card["id"])
+                self.assertEqual(card["target_etier"], card["etier"], card["id"])
+                self.assertIsNone(card["achieved_etier"], card["id"])
+                self.assertIsNone(card["run_receipt"])
+                self.assertIsNone(card["attestation_receipt"])
+                self.assertTrue(card["status"].startswith("planned_"), card["id"])
+                self.assertTrue(card["display_label"].startswith("TARGET etier="), card["id"])
+            for card in v2["bridge_cards"]:
+                self.assertEqual(card["etier"], 3, card["id"])
+                self.assertEqual(card["target_etier"], 3, card["id"])
+                self.assertIsNone(card["achieved_etier"], card["id"])
+                self.assertFalse(card["kernel_checked"])
+                self.assertEqual(card["lean_status"], "pending")
+                self.assertEqual(card["lean_modules"], [])
+                self.assertEqual(card["theorems"], [])
+                self.assertEqual(card["status"], "planned_w1")
+                self.assertEqual(card["negative_controls_status"], "planned")
+                self.assertIn("LEAN PENDING", card["display_label"])
+            for b in camp["bridges"]:
+                self.assertTrue(b["kernel_scope"].startswith("PLANNED: "), b["id"])
+            b3 = next(b for b in v2["bridge_cards"] if b["id"] == "B3")
+            self.assertIn("8.02 Mass / 16 Curvature Decades", b3["title"])
+            self.assertNotIn("9 Mass", b3["title"])
+            b4 = next(b for b in v2["bridge_cards"] if b["id"] == "B4")
+            self.assertIn("4.29 sigma P-ACT-LB2", b4["headline"])
+
+            landed_dir = Path(td) / "landed"
+            emit_three_lab_v2_shards(
+                physproof_repo=repo,
+                out_dir=landed_dir,
+                physproof_sha="f201518322ee8a034ebd7d8d2ac0b67d246d92c7",
+                run_receipts={"C1": "receipt-sha256-abc"},
+                landed_bridges={"B2": ["PhysProof.Validation.ParticlePhysics.VudNeutronSuperallowedRatio"]},
+            )
+            v2l = json.loads((landed_dir / "lab-v2.json").read_text(encoding="utf-8"))
+            c1 = next(c for c in v2l["campaign_cards"] if c["id"] == "C1")
+            self.assertEqual((c1["etier"], c1["achieved_etier"], c1["status"]), (4, 4, "VERIFIED"))
+            c3a = next(c for c in v2l["campaign_cards"] if c["id"] == "C3a")
+            self.assertIsNone(c3a["achieved_etier"])
+            b2 = next(b for b in v2l["bridge_cards"] if b["id"] == "B2")
+            self.assertEqual(
+                (b2["etier"], b2["achieved_etier"], b2["kernel_checked"], b2["lean_status"], b2["status"]),
+                (3, 3, True, "merged", "merged_w1"),
+            )
+            self.assertTrue(len(b2["theorems"]) >= 1)
+            b1 = next(b for b in v2l["bridge_cards"] if b["id"] == "B1")
+            self.assertIsNone(b1["achieved_etier"])
+            self.assertEqual(b1["lean_status"], "pending")
+
             for fname, limit in (
                 ("lab-v2.json", MAX_LAB_V2_GZ_BYTES),
                 ("lab-omnibus.json", MAX_LAB_OMNIBUS_GZ_BYTES),

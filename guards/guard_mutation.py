@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Pure-stdlib Guard-Mutation CI Gate for `physproof-forge/guards/`.
 
 Adapted from the single-guard mutation verification discipline: positive tests
@@ -325,6 +325,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_quest_publisher.TestQuestPublisher.test_valid_quest_doc_and_append_only_merge",
         negative_test="tests.test_quest_publisher.TestQuestPublisher.test_truncation_or_reordering_rejected_fail_closed",
         description="Disables append-only shrinkage guard on #lab/quest history arrays",
+    ),
+    GuardMutant(
+        mutant_id="lab_v2_unrun_campaign_tier_claimed",
+        rel_path="campaigns/omnibus_extractor.py",
+        anchor='        c["achieved_etier"] = target if receipt else None',
+        replacement='        c["achieved_etier"] = target',
+        positive_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_numeric_interval_and_containment_classification",
+        negative_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_synthetic_omnibus_three_shard_emission_and_budgets",
+        description="Renders a campaign's target evidence tier as achieved without a run receipt",
+    ),
+    GuardMutant(
+        mutant_id="lab_v2_unmerged_bridge_tier_claimed",
+        rel_path="campaigns/omnibus_extractor.py",
+        anchor='        b["kernel_checked"] = merged',
+        replacement='        b["kernel_checked"] = True',
+        positive_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_numeric_interval_and_containment_classification",
+        negative_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_synthetic_omnibus_three_shard_emission_and_budgets",
+        description="Labels a measure bridge kernel-checked before its Lean module merges",
     ),
     # --- guards/pple_receipt.py ---
     GuardMutant(

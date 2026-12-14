@@ -915,46 +915,198 @@ def _build_bridges_catalog() -> list[dict[str, Any]]:
             "wave": "W1",
             "gate": "G8",
             "title": "Fine-Structure Constant (alpha) 4-Way Bridge",
-            "headline": "5.49 sigma Rb-87 vs Cs-133 recoil split; 0.41 sigma AKN vs Volkov 5-loop QED dual branch",
-            "etier": 5,
+            "headline": "5.49 sigma Rb-87 vs Cs-133 recoil clash; <0.44 sigma AKN19/24 vs Volkov24 5-loop QED dual branch; 24 ppb NIST QHE & PSI Mu-MASS 2S-2P",
+            "etier": BRIDGE_TARGET_ETIER,
             "causal_status": "RetrospectiveCanonical",
-            "kernel_scope": "AlphaFromElectronGMinus2 dual-branch 5-loop QED polynomial inversion + PSI Mu-MASS + 18-24 ppb QHE R_K",
-            "off_kernel_scope": "Published recoil, Penning trap & calculable-capacitor experimental inputs",
+            "kernel_scope": "AlphaFourWayBridge dual-branch 5-loop QED (AHKN19/Volkov24/AHKN24 Set V) + 24 ppb NIST-1998 QHE + PSI Mu-MASS 2S-2P Lamb shift",
+            "off_kernel_scope": "Published Morel Rb-87, Parker Cs-133, Fan electron g-2, NIST calculable-capacitor QHE & PSI Mu-MASS measurements",
         },
         {
             "id": "B2",
             "wave": "W1",
             "gate": "G8",
             "title": "CKM First-Row Unitarity & Neutron Lifetime Bridge",
-            "headline": "4.4-5.1 sigma UCN bottle vs beam tau_n tension; exact Delta_R^V-cancelling ratio theorem",
-            "etier": 5,
+            "headline": ">4.3 sigma UCNtau bottle (877.75 s) vs NIST beam (887.7 s) tau_n tension; exact Delta_R^V-cancelling superallowed ratio",
+            "etier": BRIDGE_TARGET_ETIER,
             "causal_status": "RetrospectiveCanonical",
-            "kernel_scope": "Exact Delta_R^V-cancelling neutron-to-0+ superallowed ratio identity enforcing ln(2) lifetime convention",
-            "off_kernel_scope": "Published UCNtau, PERKEO III, NIST beam, Hardy-Towner 2020 & kaon decay measurements",
+            "kernel_scope": "Exact Delta_R^V/G_F/K-cancelling neutron-to-0+ superallowed ratio identity enforcing ln(2) lifetime convention & beam refutation",
+            "off_kernel_scope": "Published UCNtau, PERKEO III, NIST beam, Hardy-Towner 2020 & Ma et al. Lattice QCD inner-RC measurements",
         },
         {
             "id": "B3",
             "wave": "W1",
             "gate": "GW0",
-            "title": "Kerr Black-Hole Horizon, Ringdown & Shadow Bridge (9 Mass Decades)",
+            "title": "Kerr Black-Hole Horizon, Ringdown & Shadow Bridge (8.02 Mass / 16 Curvature Decades)",
             "headline": "GW250114 (62.7 M_sun) to Sgr A* & M87* (6.5e9 M_sun) with Leaver l=m=2 QNM & GRMHD alpha_1 in [1.06, 1.15]",
-            "etier": 5,
+            "etier": BRIDGE_TARGET_ETIER,
             "causal_status": "RetrospectiveCanonical",
-            "kernel_scope": "Rational Leaver Teukolsky l=m=2 QNM enclosures + explicit GRMHD alpha_1 calibration interval on KerrPoleOnShadow",
-            "off_kernel_scope": "LVK GW250114 & EHT Sgr A* / M87* 230 GHz published rings/shadows",
+            "kernel_scope": "Exact 8.02 mass / 16 curvature decades + Leaver 1985 QNM enclosures + GW250114 Schwarzschild refutation + GRMHD alpha_1 calibration",
+            "off_kernel_scope": "LVK GW250114 & EHT Sgr A* / M87* 230 GHz published ringdown & shadow measurements",
         },
         {
             "id": "B4",
             "wave": "W1+W3",
             "gate": "G6",
             "title": "Early- vs. Late-Universe Expansion & Growth Bridge",
-            "headline": "4.8-4.9 sigma H_0 tension & Delta M_zp-conditioned (w_0, w_a) rational LDL^T ellipsoid separation",
-            "etier": 5,
+            "headline": "4.29 sigma P-ACT-LB2 (68.43+/-0.27) vs SH0ES (73.04+/-1.04) H_0; KiDS-Legacy S_8 concordance; Efstathiou -0.0360+/-0.0080 mag & DESI DR2 LDL^T",
+            "etier": BRIDGE_TARGET_ETIER,
             "causal_status": "RetrospectiveCanonical",
-            "kernel_scope": "FLRW E(z)>0, Etherington duality d_L=(1+z)^2 d_A, BAO (H_0,r_d) invariance & rational LDL^T ellipsoid verifier",
-            "off_kernel_scope": "BlackJAX NSS posterior covariance & photometric zero-point sweeps",
+            "kernel_scope": "FLRW E(z)^2>0, physical Etherington reciprocity, BAO (H_0,r_d) invariance, DESI DR2 Lya swap guard, KiDS S_8 concordance & rational LDL^T bounds",
+            "off_kernel_scope": "ACT DR6 P-ACT-LB2, CCHP JWST 2024, KiDS-Legacy, DESI DR2, Efstathiou SNe & Wave 3 BlackJAX NSS posterior covariance",
         },
     ]
+
+
+BRIDGE_PENDING_LABEL = "W1 · LEAN PENDING · ILLUSTRATIVE UI PREVIEW (not kernel-checked)"
+BRIDGE_MERGED_LABEL = "etier=3 (E3 · FORMAL BRIDGE)"
+BRIDGE_TARGET_ETIER = 3
+
+# Canonical Wave 1 Measure Bridge Lean specifications verified directly against PhysProof source.
+_BRIDGE_LEAN_SPECS: dict[str, dict[str, Any]] = {
+    "B1": {
+        "rel_path": "PhysProof/Validation/ParticlePhysics/AlphaFourWayBridge.lean",
+        "module": "PhysProof.Validation.ParticlePhysics.AlphaFourWayBridge",
+        "verdict": "alpha_four_way_bridge_verdict",
+        "theorems": [
+            "PhysProof.AlphaFourWayBridge.alpha_four_way_bridge_verdict",
+            "PhysProof.AlphaFourWayBridge.five_loop_branch_resolves_recoil_clash_refuted",
+            "PhysProof.AlphaFourWayBridge.qheCalculableCapacitorAlphaTest_consistent",
+            "PhysProof.AlphaFourWayBridge.muoniumLambShiftTest_consistent",
+            "PhysProof.AlphaFourWayBridge.muonium_lamb_inconsistent_with_hydrogen_band",
+        ],
+    },
+    "B2": {
+        "rel_path": "PhysProof/Validation/ParticlePhysics/VudNeutronSuperallowedRatio.lean",
+        "module": "PhysProof.Validation.ParticlePhysics.VudNeutronSuperallowedRatio",
+        "verdict": "vud_neutron_superallowed_bridge_verdict",
+        "theorems": [
+            "PhysProof.VudNeutronSuperallowedRatio.vud_neutron_superallowed_bridge_verdict",
+            "PhysProof.VudNeutronSuperallowedRatio.vud_ratio_cancels_inner_rc",
+            "PhysProof.VudNeutronSuperallowedRatio.bottle_restores_superallowed_vud_beam_does_not",
+            "PhysProof.VudNeutronSuperallowedRatio.beam_lifetime_restores_superallowed_vud_refuted",
+            "PhysProof.VudNeutronSuperallowedRatio.ucnTauBottleLifetimeTest_consistent",
+        ],
+    },
+    "B3": {
+        "rel_path": "PhysProof/Validation/CosmologyGravity/KerrRingdownShadowBridge.lean",
+        "module": "PhysProof.Validation.CosmologyGravity.KerrRingdownShadowBridge",
+        "verdict": "kerr_ringdown_shadow_bridge_verdict",
+        "theorems": [
+            "PhysProof.KerrRingdownShadowBridge.kerr_ringdown_shadow_bridge_verdict",
+            "PhysProof.KerrRingdownShadowBridge.m87_to_gw250114_mass_ratio_eight_decades",
+            "PhysProof.KerrRingdownShadowBridge.nine_mass_decade_bridge_refuted",
+            "PhysProof.KerrRingdownShadowBridge.gw250114_tau_refutes_schwarzschild_band",
+            "PhysProof.KerrRingdownShadowBridge.sgra_shadow_resolves_kerr_spin_refuted",
+        ],
+    },
+    "B4": {
+        "rel_path": "PhysProof/Validation/CosmologyGravity/ExpansionGrowthBridge.lean",
+        "module": "PhysProof.Validation.CosmologyGravity.ExpansionGrowthBridge",
+        "verdict": "expansion_growth_bridge_verdict",
+        "theorems": [
+            "PhysProof.ExpansionGrowthBridge.expansion_growth_bridge_verdict",
+            "PhysProof.ExpansionGrowthBridge.etherington_duality",
+            "PhysProof.ExpansionGrowthBridge.desi_dr2_lya_dm_dh_swap_refuted",
+            "PhysProof.ExpansionGrowthBridge.desi_desy5_w0wa_excludes_lcdm_for_any_pd_correlation",
+            "PhysProof.ExpansionGrowthBridge.s8_act_kids_concordance",
+            "PhysProof.ExpansionGrowthBridge.efstathiou_des5y_lowz_offset_dark_energy_systematics",
+        ],
+    },
+}
+
+
+def _detect_landed_bridges(physproof_repo: Path) -> dict[str, dict[str, Any]]:
+    """Inspect `physproof_repo` to discover genuinely merged B1-B4 Lean modules and theorems."""
+    all_lean_path = physproof_repo / "PhysProof" / "All.lean"
+    all_lean_text = (
+        all_lean_path.read_text(encoding="utf-8", errors="replace")
+        if all_lean_path.is_file()
+        else None
+    )
+    detected: dict[str, dict[str, Any]] = {}
+    for bid, spec in _BRIDGE_LEAN_SPECS.items():
+        lean_file = physproof_repo / spec["rel_path"]
+        if not lean_file.is_file():
+            continue
+        if all_lean_text is not None and f"import {spec['module']}" not in all_lean_text:
+            continue
+        src = lean_file.read_text(encoding="utf-8", errors="replace")
+        declared = set(re.findall(r"^theorem\s+([A-Za-z0-9_]+)", src, re.M))
+        if spec["verdict"] not in declared:
+            continue
+        if f"assert_pure_kernel" not in src:
+            continue
+        present_thms = [
+            fq for fq in spec["theorems"] if fq.rsplit(".", 1)[-1] in declared
+        ]
+        if not present_thms:
+            continue
+        detected[bid] = {
+            "lean_modules": [spec["module"]],
+            "theorems": present_thms,
+            "theorem_count": len(declared),
+        }
+    return detected
+
+
+def _mark_planned_status(
+    campaigns: list[dict[str, Any]],
+    bridges: list[dict[str, Any]],
+    *,
+    run_receipts: dict[str, str] | None = None,
+    landed_bridges: dict[str, list[str]] | None = None,
+    detected_bridges: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    """Separate target tiers from achieved tiers so nothing un-run or un-merged renders as achieved."""
+    receipts = run_receipts or {}
+    manual_landed = landed_bridges or {}
+    auto_landed = detected_bridges or {}
+    for c in campaigns:
+        target = int(c["etier"])
+        receipt = receipts.get(c["id"])
+        wave_slug = str(c["wave"]).lower().replace("+", "_")
+        c["etier"] = target
+        c["target_etier"] = target
+        c["achieved_etier"] = target if receipt else None
+        c["run_receipt"] = receipt
+        c["attestation_receipt"] = receipt
+        c["status"] = "VERIFIED" if receipt else f"planned_{wave_slug}"
+        c["display_label"] = (
+            f"etier={target}"
+            if receipt
+            else f"TARGET etier={target} · PLANNED {c['wave']} (no run receipt yet)"
+        )
+        if not receipt:
+            c["kernel_scope"] = "PLANNED: " + c["kernel_scope"]
+    for b in bridges:
+        auto = auto_landed.get(b["id"])
+        manual_mods = manual_landed.get(b["id"])
+        if manual_mods:
+            modules = list(manual_mods)
+            theorems = list((auto or {}).get("theorems") or [f"{m}.verdict" for m in modules])
+            thm_count = int((auto or {}).get("theorem_count") or len(theorems))
+        elif auto:
+            modules = list(auto["lean_modules"])
+            theorems = list(auto["theorems"])
+            thm_count = int(auto["theorem_count"])
+        else:
+            modules = []
+            theorems = []
+            thm_count = 0
+        merged = bool(modules and theorems)
+        b["etier"] = BRIDGE_TARGET_ETIER
+        b["target_etier"] = BRIDGE_TARGET_ETIER
+        b["achieved_etier"] = BRIDGE_TARGET_ETIER if merged else None
+        b["kernel_checked"] = merged
+        b["lean_status"] = "merged" if merged else "pending"
+        b["lean_modules"] = modules
+        b["theorems"] = theorems
+        b["theorem_count"] = thm_count
+        b["status"] = "merged_w1" if merged else "planned_w1"
+        b["display_label"] = BRIDGE_MERGED_LABEL if merged else BRIDGE_PENDING_LABEL
+        b["negative_controls_status"] = "landed" if merged else "planned"
+        if not merged:
+            b["kernel_scope"] = "PLANNED: " + b["kernel_scope"]
 
 
 def build_three_lab_v2_shards(
@@ -962,6 +1114,8 @@ def build_three_lab_v2_shards(
     *,
     physproof_sha: str | None = None,
     generated_utc: str = "2026-12-14T03:00:00Z",
+    run_receipts: dict[str, str] | None = None,
+    landed_bridges: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Build and budget-validate `lab-v2.json`, `lab-omnibus.json`, and `lab-campaigns.json`."""
     extracted = extract_omnibus_data(physproof_repo)
@@ -985,6 +1139,14 @@ def build_three_lab_v2_shards(
 
     campaigns = _build_campaigns_catalog(raws)
     bridges = _build_bridges_catalog()
+    detected_bridges = _detect_landed_bridges(physproof_repo)
+    _mark_planned_status(
+        campaigns,
+        bridges,
+        run_receipts=run_receipts,
+        landed_bridges=landed_bridges,
+        detected_bridges=detected_bridges,
+    )
 
     # Shard 2: /data/lab-omnibus.json (<= 65 KB gz)
     lab_omnibus: dict[str, Any] = {
@@ -1086,6 +1248,12 @@ def build_three_lab_v2_shards(
                 "sku": c["sku"],
                 "cu_budget": c["cu_budget"],
                 "etier": c["etier"],
+                "target_etier": c["target_etier"],
+                "achieved_etier": c["achieved_etier"],
+                "status": c["status"],
+                "display_label": c["display_label"],
+                "run_receipt": c["run_receipt"],
+                "attestation_receipt": c["attestation_receipt"],
                 "causal_status": c["causal_status"],
                 "gate": c["gate"],
             }
@@ -1098,6 +1266,16 @@ def build_three_lab_v2_shards(
                 "title": b["title"],
                 "headline": b["headline"],
                 "etier": b["etier"],
+                "target_etier": b["target_etier"],
+                "achieved_etier": b["achieved_etier"],
+                "status": b["status"],
+                "lean_status": b["lean_status"],
+                "display_label": b["display_label"],
+                "kernel_checked": b["kernel_checked"],
+                "lean_modules": b["lean_modules"],
+                "theorems": b["theorems"],
+                "theorem_count": b["theorem_count"],
+                "negative_controls_status": b["negative_controls_status"],
                 "causal_status": b["causal_status"],
                 "gate": b["gate"],
             }
@@ -1136,12 +1314,16 @@ def emit_three_lab_v2_shards(
     out_dir: Path,
     physproof_sha: str | None = None,
     generated_utc: str = "2026-12-14T03:00:00Z",
+    run_receipts: dict[str, str] | None = None,
+    landed_bridges: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Extract and write `lab-v2.json`, `lab-omnibus.json`, and `lab-campaigns.json`."""
     bundle = build_three_lab_v2_shards(
         physproof_repo,
         physproof_sha=physproof_sha,
         generated_utc=generated_utc,
+        run_receipts=run_receipts,
+        landed_bridges=landed_bridges,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     for fname, key in (
@@ -1163,13 +1345,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", required=True, help="Directory to write lab-{v2,omnibus,campaigns}.json")
     parser.add_argument("--physproof-sha", default=None, help="Optional 40-char PhysProof commit SHA")
     parser.add_argument("--generated-utc", default="2026-12-14T03:00:00Z")
+    parser.add_argument(
+        "--run-receipt",
+        action="append",
+        default=[],
+        metavar="CAMPAIGN=RECEIPT",
+        help="Mark a campaign achieved only with a real run receipt (repeatable)",
+    )
+    parser.add_argument(
+        "--landed-bridge",
+        action="append",
+        default=[],
+        metavar="BRIDGE=LEAN_MODULE",
+        help="Mark a bridge kernel-checked only with a merged Lean module (repeatable)",
+    )
     args = parser.parse_args(argv)
+
+    receipts: dict[str, str] = {}
+    for item in args.run_receipt:
+        key, sep, val = item.partition("=")
+        if not sep or not key.strip() or not val.strip():
+            parser.error(f"--run-receipt expects CAMPAIGN=RECEIPT, got {item!r}")
+        receipts[key.strip()] = val.strip()
+    landed: dict[str, list[str]] = {}
+    for item in args.landed_bridge:
+        key, sep, val = item.partition("=")
+        if not sep or not key.strip() or not val.strip():
+            parser.error(f"--landed-bridge expects BRIDGE=LEAN_MODULE, got {item!r}")
+        landed.setdefault(key.strip(), []).append(val.strip())
 
     metrics = emit_three_lab_v2_shards(
         physproof_repo=Path(args.physproof_repo).resolve(),
         out_dir=Path(args.out_dir).resolve(),
         physproof_sha=args.physproof_sha,
         generated_utc=args.generated_utc,
+        run_receipts=receipts,
+        landed_bridges=landed,
     )
     print(json.dumps(metrics, indent=2, sort_keys=True))
     return 0 if metrics["all_budgets_pass"] else 1
