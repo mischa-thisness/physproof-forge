@@ -1,0 +1,156 @@
+{
+  "campaign_id": "C4",
+  "ephemeral_tmp_only_inputs": [
+    {
+      "ephemeral_slot": "ephemeral_desi_bao_cov",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 2547,
+      "verified_sha256": "252a143274c8a07c78694c119617d36594f6d7965d00319ca611c6ffb886e509",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_desi_bao_mean",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 472,
+      "verified_sha256": "9ac154ab583ce759c0f7eef3c978c7c70a6ead2d18774caceadf1a350a640585",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_a_cov",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 33284960,
+      "verified_sha256": "abf806d966485e64afdb359c87bffc0ecc00d05eff0a31ced66f247385df0fdc",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_a_data",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 579283,
+      "verified_sha256": "1cb0fc379ef066afdc2ffd1857681cc478024570d8a3eba284fb645775198cf8",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_b_cov",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 16284316,
+      "verified_sha256": "20bc94a881893235a94fc5a1b1c995f4b35bfae333996c2a0ce2696cb05381f2",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_b_data",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 91860,
+      "verified_sha256": "95ab1e9f5460a056de37d2b4e28df73ce0c7fd471baba9fb37f1667f41b7901c",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_c_cov",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 6244951,
+      "verified_sha256": "ffd3124b32148b1372bd95fda9299269f0352a9f8eee02d416c610e38495463b",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "ephemeral_slot": "ephemeral_sn_c_data",
+      "spdx_tier": "SPDX_NULL_EPHEMERAL_TMP_ONLY",
+      "verified_bytes": 148002,
+      "verified_sha256": "2f57019d783eaa976df80a41b0054171a2d994ee9808d715ce850c2df5720aaf",
+      "wiped_after_run": true,
+      "zero_bytes_in_physproof_or_r2": true
+    }
+  ],
+  "generated_utc": "2026-12-14T12:44:41Z",
+  "primary_datasets": [
+    {
+      "arxiv_id": "",
+      "dataset_id": "act_dr6_zenodo_19771461",
+      "doi": "10.5281/zenodo.19771461",
+      "license_spdx": "CC-BY-4.0",
+      "role": "ACT DR6 primary data release (runtime /tmp only, ATTRIBUTION.json)",
+      "source_ref": "https://zenodo.org/records/19771461",
+      "spdx_tier": "CC_BY_4_RUNTIME_ONLY",
+      "verified_bytes": 50298680,
+      "verified_md5": "d8ef79e493def9d2f34d3b3d8894580a",
+      "verified_sha256": "",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "arxiv_id": "",
+      "dataset_id": "candl_data",
+      "doi": "",
+      "license_spdx": "MIT",
+      "role": "ACT DR6 CMB-only v0 + ACT DR6 Lensing v1 JAX likelihoods",
+      "source_ref": "https://github.com/Lbalkenhol/candl_data",
+      "spdx_tier": "PERMISSIVE_RUNTIME",
+      "verified_bytes": 31290954,
+      "verified_md5": "",
+      "verified_sha256": "aecd6dfb6445489489fe5a4c015bbc86ba51cc2d4107d6c93d3c0a52599e5da8",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "arxiv_id": "2503.14738",
+      "dataset_id": "desi_dr2_bao",
+      "doi": "",
+      "license_spdx": "CC-BY-4.0",
+      "role": "DESI DR2 13-point BAO distance ratios (tab:alphas primary TeX verified)",
+      "source_ref": "https://data.desi.lbl.gov/public/dr1/LICENSE.md",
+      "spdx_tier": "CC_BY_4_RUNTIME_ONLY",
+      "verified_bytes": 0,
+      "verified_md5": "",
+      "verified_sha256": "",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "arxiv_id": "",
+      "dataset_id": "union3_v1_0_1",
+      "doi": "10.5281/zenodo.15825522",
+      "license_spdx": "MIT",
+      "role": "Union3 / UNITY1.5 v1.0.1 (2,087 SNe Ia, arXiv:2311.12098)",
+      "source_ref": "https://zenodo.org/records/15825522",
+      "spdx_tier": "PERMISSIVE_RUNTIME",
+      "verified_bytes": 172809535,
+      "verified_md5": "147f597494c7869468a192d168679afd",
+      "verified_sha256": "99de016dcd027a6cbf4d9b3ceac874ae953984ad5a308f398538728e794a6fa5",
+      "zero_bytes_in_physproof_or_r2": true
+    }
+  ],
+  "runtime_packages": {
+    "anesthetic": {
+      "pinned": "anesthetic==2.16.0",
+      "spdx": "MIT"
+    },
+    "blackjax": {
+      "pinned": "blackjax==1.7.1",
+      "spdx": "Apache-2.0"
+    },
+    "candl-like": {
+      "pinned": "candl-like==2.2.0",
+      "spdx": "MIT"
+    },
+    "jax": {
+      "pinned": "jax",
+      "spdx": "Apache-2.0"
+    },
+    "jaxlib": {
+      "pinned": "jaxlib",
+      "spdx": "Apache-2.0"
+    },
+    "numpy": {
+      "pinned": "numpy",
+      "spdx": "BSD-3-Clause"
+    },
+    "scipy": {
+      "pinned": "scipy",
+      "spdx": "BSD-3-Clause"
+    }
+  },
+  "schema": "physproof-c4-attribution-v1",
+  "zero_bundled_raw_data": true
+}

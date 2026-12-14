@@ -10,10 +10,13 @@ from campaigns.c2_lvk_kerr_area import (
     C2_LVK_ARCHIVES,
     DisjointInspiralRingdownGate,
     O4B_GR_CONCORDANCE_DISCLOSURE,
+    assemble_c2_witness,
+    assert_consistent_source_frame,
     build_c2_attribution_manifest,
     build_c2_cpu_staging_script,
     build_c2_gpu_fp64_script,
     compute_malmquist_weights,
+    convert_detector_to_source_mass,
     evaluate_kerr_area_posterior,
     kerr_area_delta_km2,
     kerr_area_dimensionless_factor_rat_bracket,
@@ -25,6 +28,8 @@ from campaigns.c2_lvk_kerr_area import (
 from campaigns.c4_jax_cosmology import (
     C4_ALLOWED_RUNTIME_PACKAGES,
     DESI_DR2_G6_CANONICAL_BAO,
+    assemble_c4_witness,
+    build_c4_attribution_manifest,
     build_c4_cpu_staging_script,
     build_c4_gpu_fp64_script,
     build_desi_dr2_canonical_covariance,
@@ -40,6 +45,7 @@ from campaigns.c4_jax_cosmology import (
     validate_c4_package,
     verify_c4_embedded_syntax,
 )
+from campaigns.colab_runner import CliColabBackend, SiblingSessionProtectionError
 
 
 class TestC4JaxCosmology(unittest.TestCase):
@@ -289,6 +295,76 @@ class TestC2LvkKerrArea(unittest.TestCase):
         self.assertEqual(len(attr["archives"]), 4)
         verify_c2_embedded_syntax(build_c2_cpu_staging_script())
         verify_c2_embedded_syntax(build_c2_gpu_fp64_script())
+
+    def test_wave3_witness_assemblers_and_transfer_sibling_guards(self) -> None:
+        # C4 attribution & witness assembly (zero PII, planted transpose mutant verified caught)
+        attr4 = build_c4_attribution_manifest({"union3_v1_0_1": {"sha256": "a" * 64, "bytes": 123}})
+        self.assertTrue(attr4["zero_bundled_raw_data"])
+        self.assertEqual(len(attr4["primary_datasets"]), 4)
+
+        w4 = assemble_c4_witness(
+            stage_manifest={"packages": {"blackjax": "1.7.1"}, "checks": {"desi_dr2_live_bao": {"n_points": 13}}},
+            gpu_results={"device": "NVIDIA A100-SXM4-80GB", "dtype": "float64", "nss_runs": []},
+            stage_run_meta={"sku": "cpu-highram", "cu_spent": 0.01},
+            gpu_run_meta={"sku": "a100", "cu_spent": 0.50},
+        )
+        self.assertTrue(w4["desi_dr2_typed_bao_audit"]["planted_z233_transpose_mutant_rejected"])
+        self.assertEqual(w4["desi_dr3_precommitment"]["causal_status"], "ProspectivePreCommitted")
+
+        # C2 witness assembly verifies all 4 negative controls + O4b disclosure
+        w2 = assemble_c2_witness(
+            stage_manifest={},
+            gpu_results={"device": "NVIDIA A100-SXM4-80GB", "dtype": "float64", "t0_sweeps": []},
+            stage_run_meta={"sku": "cpu-highram", "cu_spent": 0.01},
+            gpu_run_meta={"sku": "a100", "cu_spent": 0.25},
+        )
+        self.assertTrue(all(w2["negative_controls"].values()))
+        self.assertEqual(w2["o4b_gr_concordance_disclosure"]["zenodo_id"], 24860081)
+
+        # CliColabBackend upload/download MUST refuse sibling sessions fail-closed!
+        be = CliColabBackend()
+        with self.assertRaises(SiblingSessionProtectionError):
+            be.upload_file("physproof", "x", "/tmp/x")
+        with self.assertRaises(SiblingSessionProtectionError):
+            be.download_file("rung2-pi-audit", "/tmp/x", "x")
+        with self.assertRaises(SiblingSessionProtectionError):
+            be.stop_session("pi-lab-num")
+
+    def test_c2_unconditional_detector_to_source_frame_guard(self) -> None:
+        # Unconditional detector->source conversion handles late-t0 masses < 65 Msun without a threshold jump
+        self.assertAlmostEqual(convert_detector_to_source_mass(64.331, 0.08558), 59.259566, places=5)
+        with self.assertRaisesRegex(ValueError, "c2_invalid_redshift"):
+            convert_detector_to_source_mass(64.331, -0.01)
+        with self.assertRaisesRegex(ValueError, "c2_invalid_bh_mass"):
+            convert_detector_to_source_mass(0.0, 0.08558)
+
+        # Uniform converted source frame passes; mixed detector/source frames fail closed!
+        assert_consistent_source_frame([
+            {"t0_tag": "rd220_t0_12M", "frame": "detector_converted_to_source"},
+            {"t0_tag": "rd220_t0_15M", "frame": "detector_converted_to_source"},
+        ])
+        with self.assertRaisesRegex(ValueError, "c2_mixed_mass_frame_violation"):
+            assert_consistent_source_frame([
+                {"t0_tag": "rd220_t0_12M", "frame": "detector_converted_to_source"},
+                {"t0_tag": "rd220_t0_15M", "frame": "source"},
+            ])
+        with self.assertRaisesRegex(ValueError, "c2_mixed_mass_frame_violation"):
+            assemble_c2_witness(
+                stage_manifest={
+                    "disjoint_posteriors_extracted": {
+                        "ringdown_files": [
+                            {"t0_tag": "rd220_t0_12M", "frame": "detector_converted_to_source"},
+                            {"t0_tag": "rd220_t0_15M", "frame": "source"},
+                        ]
+                    }
+                },
+                gpu_results={"device": "cpu", "dtype": "float64", "t0_sweeps": []},
+                stage_run_meta={"sku": "cpu-highram", "cu_spent": 0.05},
+                gpu_run_meta={"sku": "cpu-highram", "cu_spent": 0.001},
+            )
+        # Ensure retired > 65.0 detector-frame heuristic never returns in staging script!
+        s1 = build_c2_cpu_staging_script()
+        self.assertNotIn("> 65.0", s1)
 
 
 if __name__ == "__main__":

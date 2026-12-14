@@ -508,6 +508,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_malmquist_reweighting_and_planted_delta_a_negative_mutant",
         description="Disables fail-closed Hawking area-law violation detector on Delta A < 0 mutants",
     ),
+    GuardMutant(
+        mutant_id="c2_mixed_mass_frame_guard_disabled",
+        rel_path="campaigns/c2_lvk_kerr_area.py",
+        anchor='    if len(frames) > 1 or any(f == "detector" or f == "" for f in frames):',
+        replacement='    if False and (len(frames) > 1 or any(f == "detector" or f == "" for f in frames)):',
+        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_unconditional_detector_to_source_frame_guard",
+        description="Allows mixed detector/source mass frames across LVK ringdown t0 sweeps",
+    ),
+    GuardMutant(
+        mutant_id="c2_super_extremal_spin_disabled",
+        rel_path="campaigns/c2_lvk_kerr_area.py",
+        anchor="    if not math.isfinite(spin_chi) or abs(spin_chi) > 1.0:",
+        replacement="    if False and (not math.isfinite(spin_chi) or abs(spin_chi) > 1.0):",
+        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_kerr_area_spin_anti_monotonicity_and_schwarzschild_proxy_counterexample",
+        description="Allows super-extremal |chi| > 1 black hole spin past Kerr bound",
+    ),
     # --- guards/pple_receipt.py ---
     GuardMutant(
         mutant_id="pple_trust_tier_check_disabled",

@@ -1,0 +1,71 @@
+{
+  "archives": [
+    {
+      "archive_id": "gw250114_gwosc_strain",
+      "doi": "",
+      "etier": 4,
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "CC0-1.0",
+      "source_ref": "https://gwosc.org/api/v2/event-versions/GW250114_082203-v1",
+      "spdx_tier": "CC0_PUBLIC_DOMAIN",
+      "verified_bytes": 81639827,
+      "verified_sha256": "0d5b4d04cbba860ec368cc18f907a921d47ba4599b2f61d5f2dad011319ea4c6",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "archive_id": "zenodo_16740117",
+      "doi": "10.5281/zenodo.16740117",
+      "etier": 5,
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "CC-BY-4.0",
+      "source_ref": "https://zenodo.org/records/16740117",
+      "spdx_tier": "CC_BY_4_RUNTIME_ONLY",
+      "verified_bytes": 1442289200,
+      "verified_sha256": "c82709bb7cac8c8bdfaa887c471e13fd0095006ca61f24880d5d2d564995e081",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "archive_id": "zenodo_17018009",
+      "doi": "10.5281/zenodo.17018009",
+      "etier": 5,
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "MIT",
+      "source_ref": "https://zenodo.org/records/17018009",
+      "spdx_tier": "PERMISSIVE_RUNTIME",
+      "verified_bytes": 1671496586,
+      "verified_sha256": "18d740c816285451532892466d05de603568dc38169f18057bddf78d01eced36",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "archive_id": "zenodo_17602505",
+      "doi": "10.5281/zenodo.17602505",
+      "etier": 5,
+      "fetch_status": "registered_not_fetched_in_run",
+      "license_spdx": "CC-BY-4.0",
+      "source_ref": "https://zenodo.org/records/17602505",
+      "spdx_tier": "CC_BY_4_RUNTIME_ONLY",
+      "verified_bytes": 0,
+      "verified_sha256": "",
+      "zero_bytes_in_physproof_or_r2": true
+    }
+  ],
+  "campaign_id": "C2",
+  "generated_utc": "2026-12-14T13:34:11Z",
+  "o4b_gr_concordance_disclosure": {
+    "companion_zenodo_id": 20918160,
+    "delta_f220_ci90": [
+      -0.043,
+      0.122
+    ],
+    "doi": "10.5281/zenodo.24860081",
+    "gr_quantile_range_pct": [
+      76.9,
+      79.8
+    ],
+    "n_o4b_events": 14,
+    "summary": "Chronological O4b pSEOBNR ringdown population test (14 events) agrees with General Relativity at the 76.9%-79.8% quantile (90% CI [-0.043, +0.122]); C2 tests Kerr area consistency strictly on disjoint windows without claiming GR deviations.",
+    "zenodo_id": 24860081
+  },
+  "schema": "physproof-c2-attribution-v1",
+  "zero_bundled_raw_data": true
+}

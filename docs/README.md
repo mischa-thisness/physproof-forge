@@ -25,6 +25,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `P0-C-Rollout` (2026-12-09) | `Plan` · Ready | Cross-Repo Code Audit | [Autonomous Engine Observatory (`#engine`) 4-Step Activation Plan (`PPLE v1` Stage-2 Rollout)](research/engine_observatory_activation_plan.md) |
 | `G6-Cosmo-TeX` (2026-12-14) | `Audit` · Primary TeX | 5/5 arXiv e-prints | [Gate `G6` Primary arXiv TeX Parameter & Zero-Point Extraction Dossier (ACT DR6, DESI DR2, CCHP JWST, KiDS-Legacy, Efstathiou)](research/G6_cosmology_tex_tables.md) |
 | `W2-Receipts` (2026-12-14) | `Campaign` · Executed | Colab Lane-B (`~0.58 CU`) | [Wave 2 Empirical Campaign Execution Receipts (`C1` NIST Bell, `C5` 6× QPU Archives, `C3a` 88.25 GB CERN CMS, `C3b` `G1-Human`)](research/W2_campaign_receipts.md) |
+| `W3-Receipts` (2026-12-14) | `Campaign` · Executed | Colab Lane-B FP64 (`0.159 CU`) | [Wave 3 Empirical Campaign Execution Receipts (`C4+B4` FP64 JAX Cosmology & Efstathiou $\Delta M_{\text{zp}}$ Ablation, `C2` LVK `GW250114` Kerr Area & O4a Malmquist)](research/W3_campaign_receipts.md) |
 
 ---
 

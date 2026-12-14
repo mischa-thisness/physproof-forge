@@ -907,6 +907,7 @@ class CliColabBackend:
         self.event_sink = event_sink
         self.timeout_s = timeout_s
         self._runner_fn = runner_fn
+        self._session_endpoints: dict[str, str] = {}
 
     def _run(self, args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         return self._runner_fn(
@@ -935,8 +936,32 @@ class CliColabBackend:
     def start_session(self, session_name: str, sku: str) -> None:
         args = build_colab_start_args(session_name, sku)
         proc = self._run(args)
+        if proc.returncode != 0 and "--high-mem" in args and normalize_sku(sku) in FP64_ALLOWED_GPU_SKUS:
+            # Some Colab GPU backends reject --high-mem when standard high-VRAM shape is default
+            fallback_args = [a for a in args if a != "--high-mem"]
+            proc = self._run(fallback_args)
         if proc.returncode != 0:
-            raise LaneBError(f"colab start failed for {session_name} (rc={proc.returncode})")
+            detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-400:]
+            raise LaneBError(
+                f"colab start failed for {session_name} sku={sku} (rc={proc.returncode}): {detail}"
+            )
+        if self._runner_fn is subprocess.run:
+            # Record created endpoint ID so stop_session can still terminate it if exec prunes local name
+            combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+            m_ep = re.search(r"\b(m-[a-z0-9-]+)\b", combined)
+            if m_ep:
+                self._session_endpoints[session_name] = m_ep.group(1)
+            else:
+                sess_p = self._run(["sessions"])
+                if sess_p.returncode == 0:
+                    for ln in (sess_p.stdout or "").splitlines():
+                        if ln.strip().startswith(f"[{session_name}]"):
+                            m2 = re.search(r"\b(m-[a-z0-9-]+)\b", ln)
+                            if m2:
+                                self._session_endpoints[session_name] = m2.group(1)
+                                break
+            # Wait briefly for fresh Colab kernel websocket readiness
+            time.sleep(3.0)
 
     def exec_script(self, session_name: str, script: str) -> tuple[int, str]:
         ok_name, err = validate_expedition_session_name(session_name)
@@ -949,6 +974,28 @@ class CliColabBackend:
         )
         return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
 
+    def upload_file(self, session_name: str, local_path: str | Path, remote_path: str) -> None:
+        ok_name, err = validate_expedition_session_name(session_name)
+        if not ok_name:
+            raise SiblingSessionProtectionError(f"Refusing to upload to invalid session: {err}")
+        proc = self._run(["upload", "-s", session_name, str(local_path), remote_path])
+        if proc.returncode != 0:
+            detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-300:]
+            raise LaneBError(
+                f"colab upload failed for {session_name} -> {remote_path} (rc={proc.returncode}): {detail}"
+            )
+
+    def download_file(self, session_name: str, remote_path: str, local_path: str | Path) -> None:
+        ok_name, err = validate_expedition_session_name(session_name)
+        if not ok_name:
+            raise SiblingSessionProtectionError(f"Refusing to download from invalid session: {err}")
+        proc = self._run(["download", "-s", session_name, remote_path, str(local_path)])
+        if proc.returncode != 0:
+            detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-300:]
+            raise LaneBError(
+                f"colab download failed for {session_name}:{remote_path} (rc={proc.returncode}): {detail}"
+            )
+
     def stop_session(self, session_name: str) -> None:
         # Defense-in-depth sibling check even inside backend
         if is_protected_sibling_session(session_name):
@@ -956,8 +1003,12 @@ class CliColabBackend:
                 f"Backend refused to stop protected sibling session {session_name!r}"
             )
         proc = self._run(["stop", "-s", session_name])
+        ep = self._session_endpoints.pop(session_name, None)
+        if proc.returncode != 0 and ep:
+            proc = self._run(["stop", "-s", ep])
         if proc.returncode != 0:
-            raise LaneBError(f"colab stop failed for {session_name} (rc={proc.returncode})")
+            detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-300:]
+            raise LaneBError(f"colab stop failed for {session_name} (rc={proc.returncode}): {detail}")
 
     def emit_event(self, event_type: str, payload: dict[str, Any]) -> None:
         if self.event_sink is not None:
