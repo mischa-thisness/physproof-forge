@@ -15,7 +15,7 @@ All five primary arXiv sources mandated by Gate `G6` were extracted verbatim fro
    - `JWST`-only TRGB (11 SNe): $H_0 = 68.81 \pm 1.79\,(\text{stat}) \pm 1.32\,(\text{sys})$.
    - `JWST`-only JAGB (8 SNe): $H_0 = 67.80 \pm 2.17\,(\text{stat, }\times 1.45) \pm 1.64\,(\text{sys})$.
 2. **DESI DR2 `arXiv:2503.14738` 13-Point Vector Ordering Guard:** Table `tab:alphas` (`main.tex:566-591`) lists all 7 cosmological BAO tracers (`BGS`, `LRG1`, `LRG2`, `LRG3+ELG1`, `ELG2`, `QSO`, `Lya`) with $D_M/r_d$ before $D_H/r_d$, whereas the public `spdx=null` runtime data file (`desi_gaussian_bao_ALL_GCcomb_mean.txt`, `/tmp`-only at Colab runtime) lists `Lya` ($z_{\text{eff}} = 2.330$) as `(DH_over_rs, DM_over_rs)`. Any `C4` likelihood loader **must** map rows by explicit `(z_eff, quantity)` keys rather than positional offsets.
-3. **Efstathiou `arXiv:2408.07175` Low-$z$ vs. High-$z$ Photometric Offset (`SNpaper.tex:501-531`):** Common SNe between Pantheon+ and DES5Y exhibit $\langle m_{\text{Pan}} - m_{\text{DES}}\rangle = -0.0122 \pm 0.0006\ \text{mag}$ at high redshift (`DES5Y`, $N=145$, $z_{\text{med}}=0.329$) versus $-0.0482 \pm 0.0057\ \text{mag}$ across all low-$z$ common SNe ($N=187$, $z_{\text{med}}=0.038$; Foundation alone $-0.0508 \pm 0.0007\ \text{mag}$, $N=118$), a differential shift of $-0.0360 \pm 0.0057\ \text{mag}$ (DES V25 inventory: $\Delta\mu_{\text{offset}} = -0.042\ \text{mag}$). Subtracting $0.04\ \text{mag}$ from DES5Y $z<0.1$ SNe collapses DES5Y's $w_0 w_a$CDM preference from $\Delta\chi^2 = 12.5$ (vs. Planck $\Lambda$CDM) / $7.4$ (vs. DES5Y $\Lambda$CDM) down to $\Delta\chi^2 = 2.5$ (`SNpaper.tex:279-290, 414-421`). Therefore, `C4` must report DES5Y with and without the $\pm 0.04\ \text{mag}$ low-$z$ zero-point nuisance marginalization alongside Pantheon+ and Union3.
+3. **Efstathiou `arXiv:2408.07175` Low-$z$ vs. High-$z$ Photometric Offset (`SNpaper.tex:353, 391, 501-531`):** Common SNe between Pantheon+ and DES5Y exhibit $\langle m_{\text{Pan}} - m_{\text{DES}}\rangle = -0.0122 \pm 0.0006\ \text{mag}$ printed in `tab:magfits` at high redshift (`DES5Y`, $N=145$, $z_{\text{med}}=0.329$) versus $-0.0482 \pm 0.0057\ \text{mag}$ across all low-$z$ common SNe ($N=187$, $z_{\text{med}}=0.038$; Foundation printed $-0.0508 \pm 0.0007\ \text{mag}$, $N=118$), giving a mean differential shift of $-0.0360\ \text{mag}$ (DES V25 inventory: $\Delta\mu_{\text{offset}} = -0.042\ \text{mag}$). **Upstream Paper Typo Guard (`G6` Audit Catch):** `tab:magfits` (`L521-522`) has a $10\times$ decimal typo on `DES5Y` (`0.0006`) and `FOUND` (`0.0007`), whereas the paper's prose (`L353`, `L391`) states `DES5Y` dispersion $0.067\ \text{mag}$ ($\text{SE} \approx 0.067/\sqrt{145} \approx 0.0056\ \text{mag}$) and `FOUND` $= -0.051 \pm 0.007\ \text{mag}$. Therefore, `B4` and `C4` must use the conservative quadrature error $-0.0360 \pm 0.0080\ \text{mag}$ ($\sqrt{0.0057^2 + 0.0056^2}$) or the nominal $\pm 0.04\ \text{mag}$ zero-point nuisance — never the table-typo $\pm 0.0009\ \text{mag}$. Subtracting $0.04\ \text{mag}$ from DES5Y $z<0.1$ SNe collapses DES5Y's $w_0 w_a$CDM preference from $\Delta\chi^2 = 12.5$ (vs. Planck $\Lambda$CDM) / $7.4$ (vs. DES5Y $\Lambda$CDM) down to $\Delta\chi^2 = 2.5$ (`SNpaper.tex:279-290, 414-421`). Therefore, `C4` must report DES5Y with and without the $\pm 0.04\ \text{mag}$ low-$z$ zero-point nuisance marginalization alongside Pantheon+ and Union3.
 
 ---
 
@@ -208,9 +208,10 @@ The top 7 rows (`BGS` through `Lya`) constitute the 13-element cosmological infe
 
 ### 5.2 Derived Differential Offset & Cosmological Impact (`SNpaper.tex:259-290, 414-426, 469-479`)
 
-- **Low-$z$ minus High-$z$ Shift:**
-  - `All low z` minus `DES5Y`: $(-0.0482) - (-0.0122) = -0.0360 \pm 0.0057\ \text{mag}$.
-  - `FOUND` minus `DES5Y`: $(-0.0508) - (-0.0122) = -0.0386 \pm 0.0009\ \text{mag}$.
+- **Low-$z$ minus High-$z$ Shift & Upstream `tab:magfits` $10\times$ Typo Guard (`SNpaper.tex:353, 391, 521-522`):**
+  - **Upstream Paper Caution:** `tab:magfits` (`L521-522`) prints `DES5Y` as `± 0.0006` and `FOUND` as `± 0.0007` (a $10\times$ decimal typo in the paper's table), contradicting the paper's own prose: `L353` gives `DES5Y` dispersion `0.067 mag` ($N = 145 \Rightarrow \text{SE} \approx 0.0056\ \text{mag}$), and `L391` gives `FOUND` $= -0.051 \pm 0.007\ \text{mag}$.
+  - **Conservative `All low z` minus `DES5Y` (recommended for `B4` & `C4`):** $(-0.0482) - (-0.0122) = -0.0360 \pm 0.0080\ \text{mag}$ (quadrature $\sqrt{0.0057^2 + 0.0056^2}$).
+  - **Conservative `FOUND` minus `DES5Y`:** $(-0.0508) - (-0.0122) = -0.0386 \pm 0.0090\ \text{mag}$ (using prose `± 0.007` and `± 0.0056`; **do not** use the `± 0.0009 mag` artifact of the table typo).
   - DES V25 decomposition quoted in `SNpaper.tex:471-479`: $\Delta\mu_{\text{offset}} = -0.042\ \text{mag}$ = $-0.016\ \text{mag}$ (selection function / BBC bias) + $-0.026\ \text{mag}$ (intrinsic scatter & $-0.010\ \text{mag}$ host stellar mass step) + $-0.008\ \text{mag}$ residual unexplained.
 - **Unshifted SN-Only Fits (`SNpaper.tex:259-290`):**
   - Pantheon+ ($N = 1417$ retained): $\Lambda$CDM $\Omega_m = 0.333 \pm 0.018$, $\Delta\chi^2 = 1.2$ vs. Planck $\Lambda$CDM; zero improvement when freeing $(w_0, w_a)$.
@@ -232,7 +233,7 @@ The top 7 rows (`BGS` through `Lya`) constitute the 13-element cosmological infe
 | $S_8$ | KiDS-Legacy COSEBIs $E_n$ (`2503.19441`, Mode+HPDI) | $[0.794,\ 0.831]$ | $815/1000\ (+16/1000,\ -21/1000)$ |
 | $(w_0, w_a)$ | DESI DR2 + CMB + Pantheon+ (`2503.14738`) | $w_0 \in [-0.893, -0.783]$, $w_a \in [-0.81, -0.40]$ | $(-838/1000 \pm 55/1000,\ -62/100\ [+22,-19]/100)$ |
 | $(w_0, w_a)$ | DESI DR2 + CMB + DESY5 (`2503.14738`) | $w_0 \in [-0.809, -0.695]$, $w_a \in [-1.06, -0.63]$ | $(-752/1000 \pm 57/1000,\ -86/100\ [+23,-20]/100)$ |
-| $\Delta M_{\text{zp}}$ [mag] | Efstathiou low-$z$ minus high-$z$ (`2408.07175`) | $[-0.0417,\ -0.0303]$ | $-360/10000 \pm 57/10000$ *(nominal ablation $\pm 4/100$)* |
+| $\Delta M_{\text{zp}}$ [mag] | Efstathiou low-$z$ minus high-$z$ (`2408.07175`, conservative SE) | $[-0.0440,\ -0.0280]$ | $-360/10000 \pm 80/10000$ *(prose SE quadrature; nominal ablation $\pm 4/100$)* |
 
 ---
 
