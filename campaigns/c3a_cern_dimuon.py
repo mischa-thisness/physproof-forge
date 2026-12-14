@@ -57,14 +57,31 @@ def validate_c3a_transport(transport: str) -> None:
         raise ValueError(f"c3a_unknown_transport: {transport!r} != {C3A_ALLOWED_TRANSPORT!r}")
 
 
-def validate_c3a_uv_model_scope(model_id: str) -> str:
-    """Enforce honest UV physics boundary: `u1_lmu_ltau` stays HOLD (0 quark charges); `u1_b_minus_l` allowed."""
+def validate_c3a_uv_model_scope(model_id: str, *, background_free: bool = True) -> str:
+    """Enforce honest UV physics & E4 vs E3.5 scope boundaries.
+
+    - `u1_lmu_ltau` stays strictly `HOLD` (zero valence-quark charges).
+    - `u1_b_minus_l` with `background_free=True` -> `TESTABLE_E4` (zero-fit `b >= 0` Poisson).
+    - `u1_b_minus_l` with `background_free=False` -> `TESTABLE_E35_OFFKERNEL_BG_FIT` (float64 DY fit).
+    """
     m = model_id.strip().lower()
     if m in C3A_HELD_MODELS:
         return "HOLD"
     if m in C3A_EXCLUDABLE_MODELS:
-        return "TESTABLE_E4"
+        return "TESTABLE_E4" if background_free else "TESTABLE_E35_OFFKERNEL_BG_FIT"
     raise ValueError(f"Unknown C3a UV model {model_id!r}")
+
+
+def conservative_poisson_lambda_rat(lam_tot: float, *, den: int = 100) -> tuple[int, int]:
+    """Conservative rational floor `floor(lam_tot * den) / den <= lam_tot` for Poisson lower tails.
+
+    Because `P(N <= n_obs | lambda)` is strictly decreasing in `lambda > 0`, flooring `lambda`
+    guarantees `P(N <= n_obs | num/den) >= P(N <= n_obs | lam_tot)` (never anti-conservative).
+    """
+    if not math.isfinite(lam_tot) or lam_tot <= 0.0 or den <= 0:
+        raise ValueError(f"c3a_invalid_poisson_mean: lam_tot={lam_tot}, den={den}")
+    num = max(1, math.floor(lam_tot * den))
+    return (num, den)
 
 
 def count_gross_vitells_upcrossings(q_profile: Sequence[float], u0: float = 1.0) -> int:
@@ -267,7 +284,9 @@ def analyze_dimuon_histogram_for_c3a(
         {
             "window_gev": [2000.0, 3000.0],
             "model_id": "u1_b_minus_l",
-            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l"),
+            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=True),
+            "etier": 4,
+            "kernel_replayable": True,
             "assumption": "Zero-background conservative upper bound (b >= 0 => lambda = b + s >= s)",
             "n_obs": n_obs_2000_3000,
             "s_min_95cl": poisson_upper_tail_exact_rat(n_obs_2000_3000, 300, 100),
@@ -276,14 +295,17 @@ def analyze_dimuon_histogram_for_c3a(
         {
             "window_gev": [1800.0, 2000.0],
             "model_id": "u1_b_minus_l",
-            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l"),
+            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=True),
+            "etier": 4,
+            "kernel_replayable": True,
             "assumption": "Zero-background conservative upper bound (b >= 0 => lambda = b + s >= s)",
             "n_obs": n_obs_1800_2000,
             "s_min_95cl": poisson_upper_tail_exact_rat(n_obs_1800_2000, 700, 100),
         },
     ]
 
-    # 2. Drell-Yan continuum-backgrounded exclusions for benchmark valence-quark U(1)_{B-L} Z'
+    # 2. Off-kernel Drell-Yan continuum-backgrounded exclusions for benchmark valence-quark U(1)_{B-L} Z'
+    #    (strictly separated from E4 background-free Poisson bounds as etier=5 / TESTABLE_E35_OFFKERNEL_BG_FIT)
     b_minus_l_benchmarks = [
         {"mass_gev": 500.0, "window": (440.0, 560.0), "g_bl": 0.20, "xsec_acc_fb": 18.0},
         {"mass_gev": 1000.0, "window": (900.0, 1100.0), "g_bl": 0.20, "xsec_acc_fb": 2.4},
@@ -302,15 +324,16 @@ def analyze_dimuon_histogram_for_c3a(
         )
         s_exp = bm["xsec_acc_fb"] * lumi_fb_inv
         lam_tot = max(0.5, b_win + s_exp)
-        lam_num = max(1, int(round(lam_tot * 100)))
-        lam_den = 100
+        # Strictly conservative floor: P(N <= n_win | lam_lb) >= P(N <= n_win | lam_tot)
+        lam_num, lam_den = conservative_poisson_lambda_rat(lam_tot, den=100)
+        lam_lb = lam_num / float(lam_den)
         if n_win <= 80:
             pois = poisson_upper_tail_exact_rat(n_win, lam_num, lam_den)
             p_sb_ub = pois["p_le_n_obs_upper"]
             rat_ub = pois["p_le_n_obs_rat_upper"]
         else:
-            if n_win < lam_tot:
-                log_ub = -(lam_tot - n_win) + n_win * math.log(lam_tot / n_win)
+            if n_win < lam_lb:
+                log_ub = -(lam_lb - n_win) + n_win * math.log(lam_lb / n_win)
                 p_sb_ub = math.exp(max(-700.0, log_ub))
             else:
                 p_sb_ub = 1.0
@@ -320,7 +343,10 @@ def analyze_dimuon_histogram_for_c3a(
         cl_s_ub = min(1.0, p_sb_ub / cl_b)
         u1_bl_results.append({
             "model_id": "u1_b_minus_l",
-            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l"),
+            "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=False),
+            "etier": 5,
+            "kernel_replayable": False,
+            "scope_note": "Off-kernel float64 Drell-Yan continuum fit (b_est) and acceptance*xsec (xsec_acc_fb); NOT E4 kernel-replayed",
             "mass_gev": bm["mass_gev"],
             "window_gev": [w_lo, w_hi],
             "g_bl": bm["g_bl"],
@@ -597,7 +623,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run.add_argument("--max-files", type=int, default=0, help="Optional cap (0 = all 57 files)")
     p_run.add_argument("--ttl-minutes", type=int, default=120)
 
+    p_re = sub.add_parser("reanalyze", help="Re-analyze existing raw dimuon histogram JSON offline")
+    p_re.add_argument("--in-raw", required=True)
+    p_re.add_argument("--out-cert", required=True)
+
     args = parser.parse_args(argv)
+    if args.cmd == "reanalyze":
+        raw = json.loads(Path(args.in_raw).read_text(encoding="utf-8"))
+        cert = analyze_dimuon_histogram_for_c3a(
+            mass_edges_gev=raw["mass_edges_gev"],
+            counts=raw["counts"],
+            total_events_scanned=raw["total_events_scanned"],
+            total_dimuon_pairs=raw["total_dimuon_pairs"],
+            files_processed=raw["files_processed"],
+            total_bytes_streamed=raw["total_bytes_streamed"],
+        )
+        Path(args.out_cert).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out_cert).write_text(json.dumps(cert, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps({"background_free": cert["background_free_u1_b_minus_l_exclusions"], "dy_bg_fit": cert["u1_b_minus_l_exclusions"]}, indent=2))
+        return 0
     meta = json.loads(Path(args.meta_json).read_text(encoding="utf-8"))
     file_entries: list[dict[str, Any]] = []
     for recid in C3A_CERN_RECIDS:

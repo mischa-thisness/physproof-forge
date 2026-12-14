@@ -9,12 +9,16 @@ import unittest
 from pathlib import Path
 
 from campaigns.c1_nist_bell import (
+    DEFAULT_NIST_TAU_DEN,
+    DEFAULT_NIST_TAU_NUM,
     MERKLE_CHUNK_BYTES,
     all_lhv_vertices,
     bell16_index,
+    biased_setting_corners,
     build_c1_reduction_shell_script,
     compute_sha256_merkle_root,
     evaluate_k1_ville_holdout,
+    make_biased_lhv_negative_control_counts,
     make_fair_coin_negative_control_counts,
     optimize_lhv_pef_exact,
     stream_file_sha256_merkle,
@@ -27,6 +31,7 @@ from campaigns.c3a_cern_dimuon import (
     DIMUON_MASS_EDGES_GEV,
     analyze_dimuon_histogram_for_c3a,
     build_c3a_colab_shell_script,
+    conservative_poisson_lambda_rat,
     count_gross_vitells_upcrossings,
     gross_vitells_global_p_bound,
     poisson_upper_tail_exact_rat,
@@ -45,8 +50,12 @@ from campaigns.c5_qpu_shots import (
     C5_QPU_ARCHIVES,
     build_c5_attribution_manifest,
     build_c5_colab_shell_script,
+    deduplicate_osiris_job_shots,
+    hoeffding_3basis_bell_fidelity_slack,
     hoeffding_slack,
     matrix_bernstein_shadow_slack,
+    validate_arm_shot_budget,
+    validate_c5_archive_metrics,
     validate_c5_zenodo_record,
     verify_c5_embedded_syntax,
     verify_pauli_diamond_dual_witness,
@@ -115,30 +124,82 @@ class TestC1NistBell(unittest.TestCase):
         cal_counts[bell16_index(1, 1, 1, 0)] = 2500
         cal_counts[bell16_index(1, 1, 1, 1)] = 80
 
-        pef = optimize_lhv_pef_exact(cal_counts, denom=1_000_000_000)
+        pef = optimize_lhv_pef_exact(
+            cal_counts, denom=1_000_000_000, tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
         self.assertTrue(pef["admissible"])
+        self.assertEqual(pef["n_corners_checked"], 160)
         self.assertEqual(len(all_lhv_vertices()), 16)
-        ok, max_s, lim = verify_lhv_admissible_pef(pef["numerators"], pef["denom"])
+        ok, max_s, lim = verify_lhv_admissible_pef(
+            pef["numerators"], pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
         self.assertTrue(ok)
         self.assertLessEqual(max_s, lim)
 
         # Holdout with same quantum statistics violates LHV strongly
-        ev = evaluate_k1_ville_holdout(cal_counts, pef["numerators"], pef["denom"])
+        ev = evaluate_k1_ville_holdout(
+            cal_counts, pef["numerators"], pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
         self.assertTrue(ev["violates_lhv_1e6"])
         self.assertGreater(ev["log10_wealth_lb"], 20.0)
 
         # Fair-coin / deterministic LHV negative control MUST NOT violate LHV
         nc = make_fair_coin_negative_control_counts(100_000_000)
-        ev_nc = evaluate_k1_ville_holdout(nc, pef["numerators"], pef["denom"])
+        ev_nc = evaluate_k1_ville_holdout(
+            nc, pef["numerators"], pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
         self.assertFalse(ev_nc["violates_lhv_1e3"])
         self.assertLessEqual(ev_nc["log10_wealth_lb"], 0.0)
 
+        # Adversarial biased-setting LHV negative control AT tau=1/2000 MUST NOT gain wealth
+        bc = make_biased_lhv_negative_control_counts(
+            100_000_000, tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN, corner_idx=4, vertex=(1, 1, 1, 1)
+        )
+        ev_bc = evaluate_k1_ville_holdout(
+            bc, pef["numerators"], pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
+        self.assertLessEqual(ev_bc["log10_wealth_lb"], 0.0)
+
         # Tampered inadmissible PEF (+10% on all entries) MUST be rejected fail-closed
         bad_nums = [int(n * 1.10) + 1 for n in pef["numerators"]]
-        ok_bad, _, _ = verify_lhv_admissible_pef(bad_nums, pef["denom"])
+        ok_bad, _, _ = verify_lhv_admissible_pef(
+            bad_nums, pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+        )
         self.assertFalse(ok_bad)
         with self.assertRaises(ValueError):
-            evaluate_k1_ville_holdout(cal_counts, bad_nums, pef["denom"])
+            evaluate_k1_ville_holdout(
+                cal_counts, bad_nums, pef["denom"], tau_num=DEFAULT_NIST_TAU_NUM, tau_den=DEFAULT_NIST_TAU_DEN
+            )
+
+    def test_biased_tau_rejects_tau0_only_pef_and_setting_bias_overflow(self) -> None:
+        # Planted tau=0-only PEF: uniform sum = 4*1e9 (passes tau=0), but R(1,0,0,0) > 1e9 fails tau=1/2000!
+        tau0_only = [
+            999_999_689, 994_048_072, 997_129_622, 1_004_952_632,
+            999_999_926, 1_000_466_027, 989_095_367, 1_003_336_095,
+            1_000_001_887, 992_178_877, 998_610_561, 1_004_562_178,
+            999_998_495, 999_532_394, 1_001_389_821, 987_149_093,
+        ]
+        ok_u, _, _ = verify_lhv_admissible_pef(tau0_only, 1_000_000_000, tau_num=0, tau_den=1)
+        self.assertTrue(ok_u)
+        ok_b, mx_b, lim_b = verify_lhv_admissible_pef(tau0_only, 1_000_000_000, tau_num=1, tau_den=2000)
+        self.assertFalse(ok_b)
+        self.assertGreater(mx_b, lim_b)
+
+        corners, q_den = biased_setting_corners(1, 2000)
+        self.assertEqual(len(corners), 10)
+        self.assertEqual(q_den, 16_000_000)
+
+        # Empirical setting bias exceeding tau (e.g. 2e-3 > 5e-4) MUST fail closed!
+        unit_pef = [1_000_000_000] * 16
+        overflow_counts = [0] * 16
+        overflow_counts[bell16_index(0, 0, 0, 0)] = 252_000
+        overflow_counts[bell16_index(0, 1, 0, 0)] = 252_000
+        overflow_counts[bell16_index(1, 0, 0, 0)] = 248_000
+        overflow_counts[bell16_index(1, 1, 0, 0)] = 248_000
+        with self.assertRaisesRegex(ValueError, "c1_setting_bias_exceeds_tau"):
+            evaluate_k1_ville_holdout(
+                overflow_counts, unit_pef, 1_000_000_000, tau_num=1, tau_den=2000
+            )
 
     def test_c1_embedded_script_compiles(self) -> None:
         verify_embedded_script_syntax(build_c1_reduction_shell_script())
@@ -178,6 +239,64 @@ class TestC5QpuShots(unittest.TestCase):
         self.assertTrue(attr["zero_bundled_raw_data"])
         self.assertEqual(len(attr["archives"]), 6)
 
+    def test_shot_deduplication_and_zero_sample_vacuity_fail_closed(self) -> None:
+        # Exact 3-basis Bell-fidelity Hoeffding slack for M=6144 shots/basis (18,432 Arm A shots)
+        eps_3b = hoeffding_3basis_bell_fidelity_slack(6144, delta=1e-4)
+        self.assertGreater(eps_3b, 0.0245)
+        self.assertLess(eps_3b, 0.0247)
+
+        # Duplicate receipt/ledger/results files sharing job_id MUST deduplicate strictly
+        dedup = deduplicate_osiris_job_shots([
+            {"job_id": "job_hp002", "file": "block_44_ledger_receipt.json", "total_physical_shots": 73728},
+            {"job_id": "job_hp002", "file": "job_receipt_hp002.json", "total_physical_shots": 73728},
+            {"job_id": "job_hp002", "file": "physical_hp002_results.json", "total_physical_shots": 73728},
+        ])
+        self.assertEqual(dedup["unique_job_count"], 1)
+        self.assertEqual(dedup["unique_total_physical_shots"], 73728)
+        self.assertEqual(len(dedup["duplicate_receipt_files_excluded"]), 2)
+
+        # Valid Arm A budget passes; inflated cross-receipt pooled shots MUST fail closed!
+        validate_arm_shot_budget(
+            claimed_arm_shots=18432, shots_per_basis=6144, n_bases=3, parent_job_total_shots=73728
+        )
+        with self.assertRaisesRegex(ValueError, "c5_duplicate_job_shot_pooling"):
+            validate_arm_shot_budget(
+                claimed_arm_shots=632832, shots_per_basis=210944, n_bases=3, parent_job_total_shots=73728
+            )
+
+        # Zero-sample vacuity on 23683180 (min_eig=1.0 / choi_psd=True from 0 shots) MUST fail closed!
+        with self.assertRaisesRegex(ValueError, "c5_zero_sample_choi_psd_vacuity"):
+            validate_c5_archive_metrics(
+                23683180,
+                {
+                    "status": "checksum_verified_only",
+                    "n_shots_sampled": 0,
+                    "min_eig_observed": 1.0,
+                    "choi_psd_within_slack": True,
+                },
+            )
+        # Honest checksum_verified_only with null metrics passes!
+        validate_c5_archive_metrics(
+            23683180,
+            {
+                "status": "checksum_verified_only",
+                "n_shots_sampled": 0,
+                "min_eig_observed": None,
+                "choi_psd_within_slack": None,
+            },
+        )
+        # Zero-syndrome vacuity on 20768087 MUST fail closed!
+        with self.assertRaisesRegex(ValueError, "c5_zero_sample_syndrome_vacuity"):
+            validate_c5_archive_metrics(
+                20768087,
+                {
+                    "status": "checksum_verified_only",
+                    "n_syndrome_bits": 0,
+                    "mean_defect_rate": 0.0,
+                    "diamond_upper_with_slack": 0.098343,
+                },
+            )
+
 
 class TestC3aAndC3bCollider(unittest.TestCase):
     def test_c3a_transport_and_uv_model_boundaries(self) -> None:
@@ -186,8 +305,43 @@ class TestC3aAndC3bCollider(unittest.TestCase):
             validate_c3a_transport("uproot_http_range")
         with self.assertRaisesRegex(ValueError, "c3a_http_range_banned"):
             validate_c3a_transport("https_range")
-        self.assertEqual(validate_c3a_uv_model_scope("u1_b_minus_l"), "TESTABLE_E4")
+        self.assertEqual(validate_c3a_uv_model_scope("u1_b_minus_l", background_free=True), "TESTABLE_E4")
+        self.assertEqual(
+            validate_c3a_uv_model_scope("u1_b_minus_l", background_free=False),
+            "TESTABLE_E35_OFFKERNEL_BG_FIT",
+        )
         self.assertEqual(validate_c3a_uv_model_scope("u1_lmu_ltau"), "HOLD")
+
+    def test_c3a_conservative_floor_and_e4_vs_e35_scope_split(self) -> None:
+        # 23.789 MUST floor to 2378/100 (NEVER round up to 2379/100, which is anti-conservative!)
+        num_f, den_f = conservative_poisson_lambda_rat(23.789, den=100)
+        self.assertEqual((num_f, den_f), (2378, 100))
+        self.assertLessEqual(num_f / den_f, 23.789)
+        p_floor = poisson_upper_tail_exact_rat(18, 2378, 100)["p_le_n_obs_upper"]
+        p_round = poisson_upper_tail_exact_rat(18, 2379, 100)["p_le_n_obs_upper"]
+        self.assertGreater(p_floor, p_round)
+
+        n_bins = len(DIMUON_MASS_EDGES_GEV) - 1
+        synthetic_counts = [
+            10_000 if DIMUON_MASS_EDGES_GEV[i] < 120 else max(0, int(5000 / ((DIMUON_MASS_EDGES_GEV[i] / 150.0) ** 3)))
+            for i in range(n_bins)
+        ]
+        cert = analyze_dimuon_histogram_for_c3a(
+            mass_edges_gev=DIMUON_MASS_EDGES_GEV,
+            counts=synthetic_counts,
+            total_events_scanned=1_000_000,
+            total_dimuon_pairs=sum(synthetic_counts),
+            files_processed=57,
+            total_bytes_streamed=88_250_000_000,
+        )
+        for bg_free in cert["background_free_u1_b_minus_l_exclusions"]:
+            self.assertEqual(bg_free["scope_status"], "TESTABLE_E4")
+            self.assertEqual(bg_free["etier"], 4)
+            self.assertTrue(bg_free["kernel_replayable"])
+        for dy_fit in cert["u1_b_minus_l_exclusions"]:
+            self.assertEqual(dy_fit["scope_status"], "TESTABLE_E35_OFFKERNEL_BG_FIT")
+            self.assertEqual(dy_fit["etier"], 5)
+            self.assertFalse(dy_fit["kernel_replayable"])
 
     def test_c3a_gross_vitells_and_poisson_rational_tail(self) -> None:
         profile = [0.1, 1.5, 0.2, 2.3, 0.4, 3.8, 0.1]
@@ -267,6 +421,29 @@ class TestC3aAndC3bCollider(unittest.TestCase):
                     background=[10.0],
                     signal=[5.0],
                 )
+
+            # Cowan eq. (16)/(62)/(66) one-sided profile LLR across all 3 n_i regimes:
+            # 1) b < n < b+s (0 < mu_hat < 1): exact 2*(b + s - n + n*ln(n/(b+s)))
+            r_mid = evaluate_histfactory_poisson_cls(
+                model_id="vector_lq_u1", observed=[13], background=[10.0], signal=[6.0]
+            )
+            import math
+            expected_q_mid = 2.0 * (16.0 - 13.0 + 13.0 * math.log(13.0 / 16.0))
+            self.assertAlmostEqual(r_mid["q_obs"], expected_q_mid, places=5)
+            self.assertAlmostEqual(r_mid["mu_hat_clamped"], 0.5, places=5)
+            # 2) n >= b + s (mu_hat >= 1): q_obs == 0
+            r_up = evaluate_histfactory_poisson_cls(
+                model_id="vector_lq_u1", observed=[20], background=[10.0], signal=[6.0]
+            )
+            self.assertEqual(r_up["q_obs"], 0.0)
+            self.assertFalse(r_up["excluded_95cl"])
+            # 3) n < b (downward fluctuation, mu_hat clamped at 0 -> Cowan eq. 66 branch)
+            r_down = evaluate_histfactory_poisson_cls(
+                model_id="vector_lq_u1", observed=[4], background=[10.0], signal=[6.0]
+            )
+            self.assertEqual(r_down["mu_hat_clamped"], 0.0)
+            self.assertGreater(r_down["q_obs"], r_down["q_asimov"])
+            self.assertTrue(r_down["excluded_95cl"])
 
 
 if __name__ == "__main__":

@@ -89,11 +89,16 @@ def evaluate_histfactory_poisson_cls(
     signal: Sequence[float],
     mass_tev: float = 5.0,
 ) -> dict[str, Any]:
-    """Pure-stdlib exact Poisson asymptotic CL_s & profile-likelihood exclusion evaluator.
+    """Pure-stdlib exact one-sided Poisson profile-likelihood CL_s evaluator (Cowan et al. 2011).
 
     Rejects `u1_lmu_ltau` fail-closed (keeps `u1_lmu_ltau` strictly on HOLD due to zero quark charges).
-    Computes exact Poisson log-likelihood ratio `q_mu = 2 * sum_i [mu*s_i - n_i * ln(1 + mu*s_i/b_i)]`
-    at `mu = 1` vs Asimov expected `q_mu,A` and conservative Gaussian CL_s upper bound.
+    Computes the exact one-sided bounded profile likelihood ratio `q_tilde_1` (Cowan et al. 2011
+    EPJC 71, 1554, eqs. (16), (62), (66)) by maximizing `L(mu)` over `mu >= 0` (bisecting the
+    monotone score `g(mu) = sum_i s_i * (n_i / (b_i + mu*s_i) - 1) = 0` on `[0, 1]`):
+      - `mu_hat >= 1`: `q_tilde_1 = 0`
+      - `0 < mu_hat < 1`: `q_tilde_1 = -2 ln(L(1) / L(mu_hat))`
+      - `mu_hat <= 0`: `q_tilde_1 = -2 ln(L(1) / L(0)) = 2 * sum_i [s_i - n_i ln((b_i + s_i)/b_i)]`
+    and applies exact eq. (66) asymptotic `CL_{s+b}` / `CL_b` across both `q_obs <= q_A` and `q_obs > q_A`.
     """
     if model_id in C3B_HELD_MODELS:
         raise ValueError(
@@ -104,34 +109,72 @@ def evaluate_histfactory_poisson_cls(
     if not (len(observed) == len(background) == len(signal) and len(observed) > 0):
         raise ValueError("observed, background, and signal must be non-empty equal-length sequences")
 
-    q_obs = 0.0
-    q_asimov = 0.0
-    total_obs = 0
-    total_bkg = 0.0
-    total_sig = 0.0
+    obs_f: list[float] = []
+    bkg_f: list[float] = []
+    sig_f: list[float] = []
     for n_i, b_i, s_i in zip(observed, background, signal):
         if n_i < 0 or b_i <= 0.0 or s_i < 0.0:
             raise ValueError(f"Invalid bin counts (n={n_i}, b={b_i}, s={s_i})")
-        total_obs += int(n_i)
-        total_bkg += float(b_i)
-        total_sig += float(s_i)
-        # -2 ln(L(mu=1) / L(mu=0)) = 2 * [s_i - n_i * ln((b_i + s_i) / b_i)]
-        ratio = (b_i + s_i) / b_i
-        q_obs += 2.0 * (s_i - n_i * math.log(ratio))
-        # Expected under background-only Asimov (n_i = b_i)
-        q_asimov += 2.0 * (s_i - b_i * math.log(ratio))
+        obs_f.append(float(n_i))
+        bkg_f.append(float(b_i))
+        sig_f.append(float(s_i))
 
-    # Clamp negative test statistic (upward fluctuation -> q_tilde = 0)
-    q_obs_clamped = max(0.0, q_obs)
+    total_obs = int(sum(observed))
+    total_bkg = sum(bkg_f)
+    total_sig = sum(sig_f)
+
+    def _score(mu: float) -> float:
+        return sum(s * (n / (b + mu * s) - 1.0) for n, b, s in zip(obs_f, bkg_f, sig_f) if s > 0.0)
+
+    def _neg2_log_ratio(mu_num: float, mu_den: float) -> float:
+        val = 0.0
+        for n, b, s in zip(obs_f, bkg_f, sig_f):
+            nu_num = b + mu_num * s
+            nu_den = b + mu_den * s
+            term = nu_num - nu_den
+            if n > 0.0:
+                term += n * math.log(nu_den / nu_num)
+            val += 2.0 * term
+        return max(0.0, val)
+
+    # Exact bounded MLE mu_hat in [0, 1] for Cowan eq. (16) one-sided q_tilde_1
+    if total_sig <= 0.0 or _score(1.0) >= 0.0:
+        mu_hat_clamped = 1.0
+        q_obs_clamped = 0.0
+    elif _score(0.0) <= 0.0:
+        mu_hat_clamped = 0.0
+        q_obs_clamped = _neg2_log_ratio(1.0, 0.0)
+    else:
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if _score(mid) > 0.0:
+                lo = mid
+            else:
+                hi = mid
+        mu_hat_clamped = 0.5 * (lo + hi)
+        q_obs_clamped = _neg2_log_ratio(1.0, mu_hat_clamped)
+
+    # Expected under background-only Asimov (n_i = b_i -> mu_hat_A = 0)
+    q_asimov = sum(
+        2.0 * (s - b * math.log((b + s) / b))
+        for b, s in zip(bkg_f, sig_f)
+        if s > 0.0
+    )
     q_asimov_clamped = max(1e-12, q_asimov)
     sigma_a = math.sqrt(q_asimov_clamped)
-    # Asymptotic CL_{s+b} = 1 - Phi(sqrt(q_obs)) and CL_b = Phi(sigma_a - sqrt(q_obs)) (Cowan et al. 2011)
+
     def phi(x: float) -> float:
         return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
-    sq_obs = math.sqrt(q_obs_clamped)
-    cl_sb = max(0.0, 1.0 - phi(sq_obs))
-    cl_b = max(1e-12, phi(sigma_a - sq_obs))
+    # Cowan et al. (2011) eq. (66) asymptotic distributions for q_tilde_mu
+    if q_obs_clamped <= q_asimov_clamped:
+        sq_obs = math.sqrt(q_obs_clamped)
+        cl_sb = max(0.0, 1.0 - phi(sq_obs))
+        cl_b = max(1e-12, phi(sigma_a - sq_obs))
+    else:
+        cl_sb = max(0.0, 1.0 - phi((q_obs_clamped + q_asimov_clamped) / (2.0 * sigma_a)))
+        cl_b = max(1e-12, 1.0 - phi((q_obs_clamped - q_asimov_clamped) / (2.0 * sigma_a)))
     cl_s = min(1.0, cl_sb / cl_b)
     return {
         "schema": "physproof-c3b-cls-v1",
@@ -144,6 +187,7 @@ def evaluate_histfactory_poisson_cls(
         "total_observed": total_obs,
         "total_background": round(total_bkg, 4),
         "total_signal": round(total_sig, 4),
+        "mu_hat_clamped": round(mu_hat_clamped, 6),
         "q_obs": round(q_obs_clamped, 6),
         "q_asimov": round(q_asimov_clamped, 6),
         "cl_sb": round(cl_sb, 6),

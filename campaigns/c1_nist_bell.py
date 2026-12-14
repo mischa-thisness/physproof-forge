@@ -32,6 +32,11 @@ MAX_MERKLE_CHUNK_BYTES = 16 * 1024 * 1024
 
 CALIBRATION_RUN_ID = "01_11"
 BLOCKED_RUN_IDS: frozenset[str] = frozenset({"03_31"})
+# Default biased-setting LHV bound tau = 1/2000 = 5/10000 (5.0e-4), matching
+# MicroKernel.biasedSettingCorners(1, 2000) and covering all 4 holdouts'
+# empirical setting imbalance (3.88e-5 to 1.29e-4) with >= 3.88x margin.
+DEFAULT_NIST_TAU_NUM = 1
+DEFAULT_NIST_TAU_DEN = 2000
 
 NIST_C1_RUNS: dict[str, dict[str, Any]] = {
     "01_11": {
@@ -170,16 +175,70 @@ def all_lhv_vertices() -> list[tuple[int, int, int, int]]:
     ]
 
 
+def biased_setting_corners(tau_num: int, tau_den: int) -> tuple[list[tuple[int, int, int, int]], int]:
+    """Exact mirror of `MicroKernel.biasedSettingCorners` & `settingCornerDen`.
+
+    Returns `(corners, q_den)` where `q_den = 4 * tau_den * tau_den` and `corners`
+    lists all 10 extreme points (4 product + 6 simplex corners) of the biased-setting
+    polytope `|P(x, y) - 1/4| <= tau_num / tau_den` (with `4 * tau_num < tau_den`).
+    """
+    if tau_num < 0 or tau_den <= 0:
+        raise ValueError(f"c1_invalid_tau: tau_num={tau_num}, tau_den={tau_den}")
+    if 4 * tau_num >= tau_den:
+        raise ValueError(
+            f"c1_invalid_tau_range: require 4 * tau_num < tau_den, got {tau_num}/{tau_den}"
+        )
+    q_den = 4 * tau_den * tau_den
+    corners: list[tuple[int, int, int, int]] = []
+    for bias_a in (False, True):
+        for bias_b in (False, True):
+            wa0 = (tau_den + 2 * tau_num) if not bias_a else (tau_den - 2 * tau_num)
+            wa1 = (tau_den + 2 * tau_num) if bias_a else (tau_den - 2 * tau_num)
+            wb0 = (tau_den + 2 * tau_num) if not bias_b else (tau_den - 2 * tau_num)
+            wb1 = (tau_den + 2 * tau_num) if bias_b else (tau_den - 2 * tau_num)
+            corners.append((wa0 * wb0, wa0 * wb1, wa1 * wb0, wa1 * wb1))
+    hi = tau_den * (tau_den + 4 * tau_num)
+    lo = tau_den * (tau_den - 4 * tau_num)
+    corners.extend([
+        (hi, hi, lo, lo),
+        (hi, lo, hi, lo),
+        (hi, lo, lo, hi),
+        (lo, hi, hi, lo),
+        (lo, hi, lo, hi),
+        (lo, lo, hi, hi),
+    ])
+    return corners, q_den
+
+
+def empirical_setting_bias(counts: Sequence[int]) -> dict[str, Any]:
+    """Compute empirical setting probabilities `P(x, y)` and `max |P(x, y) - 0.25|`."""
+    if len(counts) != 16 or any(c < 0 for c in counts):
+        raise ValueError("counts must be 16 non-negative integers")
+    total = sum(counts)
+    if total <= 0:
+        raise ValueError("counts must have positive total")
+    pxy = [sum(counts[4 * xy : 4 * xy + 4]) / float(total) for xy in range(4)]
+    max_bias = max(abs(p - 0.25) for p in pxy)
+    return {
+        "p_xy": [round(p, 8) for p in pxy],
+        "max_abs_bias_from_quarter": max_bias,
+    }
+
+
 def verify_lhv_admissible_pef(
     numerators: Sequence[int],
     denom: int,
     *,
     setting_weights: tuple[int, int, int, int] = (1, 1, 1, 1),
+    tau_num: int = 0,
+    tau_den: int = 1,
 ) -> tuple[bool, int, int]:
-    """Verify exact integer LHV supermartingale admissibility across all 16 deterministic vertices.
+    """Verify exact integer LHV supermartingale admissibility across all `(corner, vertex)` pairs.
 
-    Checks `sum_{x,y} K(x,y) * R(x,y,a_x,b_y) <= Q * D` for all 16 vertices `(a0,a1,b0,b1)`,
-    where `Q = sum(setting_weights)` and `setting_weights = (K00, K01, K10, K11)`.
+    When `tau_num > 0`, checks ALL `10 * 16 = 160` biased-setting LHV corners mirroring
+    `MicroKernel.IsLhv16VertexAdmissible bet tauNum tauDen`:
+      `sum_{x,y} q(x,y) * R(x,y,a_x,b_y) <= (4 * tau_den^2) * D`.
+    When `tau_num == 0`, checks all 16 vertices at `setting_weights` (`<= sum(setting_weights) * D`).
     Returns `(ok, max_vertex_sum, limit_QD)`.
     """
     if len(numerators) != 16:
@@ -190,20 +249,48 @@ def verify_lhv_admissible_pef(
         raise ValueError("All PEF numerators must be non-negative integers")
     if len(setting_weights) != 4 or any(w <= 0 for w in setting_weights):
         raise ValueError(f"setting_weights must be 4 positive ints, got {setting_weights!r}")
-    q_sum = sum(setting_weights)
-    limit = q_sum * denom
-    k00, k01, k10, k11 = setting_weights
+
+    if tau_num > 0:
+        corners, q_den = biased_setting_corners(tau_num, tau_den)
+    else:
+        corners = [setting_weights]
+        q_den = sum(setting_weights)
+
+    limit = q_den * denom
     max_sum = 0
-    for a0, a1, b0, b1 in all_lhv_vertices():
-        s = (
-            k00 * numerators[bell16_index(0, 0, a0, b0)]
-            + k01 * numerators[bell16_index(0, 1, a0, b1)]
-            + k10 * numerators[bell16_index(1, 0, a1, b0)]
-            + k11 * numerators[bell16_index(1, 1, a1, b1)]
-        )
-        if s > max_sum:
-            max_sum = s
+    verts = all_lhv_vertices()
+    for k00, k01, k10, k11 in corners:
+        for a0, a1, b0, b1 in verts:
+            s = (
+                k00 * numerators[bell16_index(0, 0, a0, b0)]
+                + k01 * numerators[bell16_index(0, 1, a0, b1)]
+                + k10 * numerators[bell16_index(1, 0, a1, b0)]
+                + k11 * numerators[bell16_index(1, 1, a1, b1)]
+            )
+            if s > max_sum:
+                max_sum = s
     return (max_sum <= limit, max_sum, limit)
+
+
+def _solve_linear_system(a_mat: list[list[float]], rhs: list[float]) -> list[float]:
+    """Pure-stdlib Gaussian elimination with partial pivoting for small positive-definite systems."""
+    n = len(rhs)
+    aug = [a_mat[i][:] + [rhs[i]] for i in range(n)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(aug[r][col]))
+        aug[col], aug[piv] = aug[piv], aug[col]
+        diag = aug[col][col]
+        if abs(diag) < 1e-30:
+            diag = 1e-30 if diag >= 0.0 else -1e-30
+        for r in range(col + 1, n):
+            fac = aug[r][col] / diag
+            for k in range(col, n + 1):
+                aug[r][k] -= fac * aug[col][k]
+    sol = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        diag = aug[r][r] if abs(aug[r][r]) >= 1e-30 else 1e-30
+        sol[r] = (aug[r][n] - sum(aug[r][k] * sol[k] for k in range(r + 1, n))) / diag
+    return sol
 
 
 def optimize_lhv_pef_exact(
@@ -211,16 +298,21 @@ def optimize_lhv_pef_exact(
     *,
     denom: int = 1_000_000_000,
     setting_weights: tuple[int, int, int, int] = (1, 1, 1, 1),
+    tau_num: int = DEFAULT_NIST_TAU_NUM,
+    tau_den: int = DEFAULT_NIST_TAU_DEN,
     eta_step: float = 0.25,
     max_iters: int = 4000,
 ) -> dict[str, Any]:
     """Compute an exact LHV-admissible integer rational PEF `R[0..15] / denom` from calibration counts.
 
-    Uses pure-stdlib multiplicative-weights / primal-dual saddle-point iteration to find
-    the optimal convex log-wealth PEF `F >= 0` satisfying `max_{v in Fin 16} E_v[F] <= 1`,
-    then conservatively floors `R[i] = floor(F[i] * denom)` and verifies strict integer
-    LHV admissibility across all 16 deterministic vertices (`max_sum <= Q * denom`).
+    Solves the exact 16-variable strictly concave log-wealth optimization problem:
+      `max_{f > 0} sum_o p_hat[o] ln(f[o])` subject to `sum_{x,y} q(x,y) f(x,y,a_x,b_y) <= 1`
+    across ALL `10 * 16 = 160` biased-setting LHV corners (`tau_num > 0`, matching
+    `MicroKernel.biasedSettingCorners`) or all `16` uniform corners (`tau_num == 0`),
+    using a pure-stdlib damped Newton log-barrier solver (`~1e-15` accuracy), then rounds
+    and certifies strict integer cross-multiplication admissibility via `verify_lhv_admissible_pef`.
     """
+    del eta_step, max_iters  # kept for backward-compatible signature
     if len(cal_counts) != 16 or any(c < 0 for c in cal_counts):
         raise ValueError("cal_counts must be 16 non-negative integers")
     total = sum(cal_counts)
@@ -229,9 +321,9 @@ def optimize_lhv_pef_exact(
     if denom <= 0:
         raise ValueError("denom must be positive")
 
-    # Compute conditional outcome distribution P(a,b | x,y) * K(x,y)/Q strictly on calibration counts!
-    # Conditioning on each (x, y) setting block removes calibration-run RNG setting bias (e.g. 01_11's 0.91%
-    # Alice setting bias) so the PEF bets purely on quantum correlations rather than setting imbalance!
+    # Conditional outcome distribution P(a,b | x,y) * K(x,y)/Q strictly on calibration counts
+    # removes calibration-run RNG setting bias (e.g. 01_11's 0.91% Alice setting bias) so the
+    # PEF bets purely on quantum correlations rather than setting imbalance.
     eps_smooth = 1e-12
     q_sum = float(sum(setting_weights))
     k_xy = [w / q_sum for w in setting_weights]
@@ -247,78 +339,105 @@ def optimize_lhv_pef_exact(
                 p_ab_given_xy = (cal_counts[o] + eps_smooth) / (n_xy + 4.0 * eps_smooth)
                 p_hat[o] = k_xy[xy_idx] * p_ab_given_xy
 
-    # Build vertex-to-cell matrix A[v][o] = P_v(o)
     verts = all_lhv_vertices()
-    v_cells: list[list[tuple[int, float]]] = []
-    a_mat = [[0.0] * 16 for _ in range(16)]
-    for v_idx, (a0, a1, b0, b1) in enumerate(verts):
-        cells = [
-            (bell16_index(0, 0, a0, b0), k_xy[0]),
-            (bell16_index(0, 1, a0, b1), k_xy[1]),
-            (bell16_index(1, 0, a1, b0), k_xy[2]),
-            (bell16_index(1, 1, a1, b1), k_xy[3]),
-        ]
-        v_cells.append(cells)
-        for o, prob in cells:
-            a_mat[v_idx][o] = prob
+    if tau_num > 0:
+        corners, q_den = biased_setting_corners(tau_num, tau_den)
+    else:
+        corners = [setting_weights]
+        q_den = sum(setting_weights)
 
-    # Dual convex problem: minimize_{lam in Delta^15} -sum_o p_hat[o] * ln((A^T lam)[o]).
-    # Pairwise Frank-Wolfe with exact 1D bisection line search converges to ~1e-13 even when
-    # 99.98% of photonic trials are no-click (0,0), where naive EM stalls at 1e-4!
-    lam = [0.999 if i == 0 else (0.001 / 15.0) for i in range(16)]
-    q_star = [sum(lam[v] * a_mat[v][o] for v in range(16)) for o in range(16)]
+    rows: list[tuple[tuple[int, float], ...]] = []
+    for q in corners:
+        q_probs = [w / float(q_den) for w in q]
+        for a0, a1, b0, b1 in verts:
+            rows.append((
+                (bell16_index(0, 0, a0, b0), q_probs[0]),
+                (bell16_index(0, 1, a0, b1), q_probs[1]),
+                (bell16_index(1, 0, a1, b0), q_probs[2]),
+                (bell16_index(1, 1, a1, b1), q_probs[3]),
+            ))
 
-    for _ in range(max_iters):
-        ratios = [
-            sum(prob * (p_hat[o] / max(q_star[o], 1e-300)) for o, prob in cells)
-            for cells in v_cells
-        ]
-        v_in = max(range(16), key=lambda v: ratios[v])
-        if ratios[v_in] <= 1.0 + 1e-13:
-            break
-        active = [v for v in range(16) if lam[v] > 1e-15]
-        v_out = min(active, key=lambda v: ratios[v])
-        if v_in == v_out:
-            break
-        dq = [a_mat[v_in][o] - a_mat[v_out][o] for o in range(16)]
-        lo, hi = 0.0, lam[v_out]
-
-        def _deriv(al: float) -> float:
-            s = 0.0
+    # Damped Newton interior-point log-barrier over strictly feasible f > 0, A f < 1
+    f = [0.99] * 16
+    for mu in (1e-2, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12, 1e-14, 1e-16):
+        for _ in range(30):
+            slacks = [1.0 - sum(pr * f[o] for o, pr in r) for r in rows]
+            grad = [-(p_hat[o] + mu) / f[o] for o in range(16)]
+            hess = [[0.0] * 16 for _ in range(16)]
             for o in range(16):
-                if dq[o] != 0.0:
-                    s += p_hat[o] * dq[o] / max(q_star[o] + al * dq[o], 1e-300)
-            return s
+                hess[o][o] = (p_hat[o] + mu) / (f[o] * f[o]) + 1e-15
+            for r, sk in zip(rows, slacks):
+                inv_s = mu / sk
+                inv_s2 = mu / (sk * sk)
+                for o1, p1 in r:
+                    grad[o1] += inv_s * p1
+                    for o2, p2 in r:
+                        hess[o1][o2] += inv_s2 * p1 * p2
+            step = _solve_linear_system(hess, [-g for g in grad])
+            ndec = sum(-grad[o] * step[o] for o in range(16))
+            obj_old = (
+                -sum((p_hat[o] + mu) * math.log(f[o]) for o in range(16))
+                - mu * sum(math.log(sv) for sv in slacks)
+            )
+            alpha = 1.0
+            accepted = False
+            while alpha > 1e-12:
+                f_new = [f[o] + alpha * step[o] for o in range(16)]
+                if all(v > 1e-12 for v in f_new):
+                    s_new = [1.0 - sum(pr * f_new[o] for o, pr in r) for r in rows]
+                    if all(sv > 0.0 for sv in s_new):
+                        obj_new = (
+                            -sum((p_hat[o] + mu) * math.log(f_new[o]) for o in range(16))
+                            - mu * sum(math.log(sv) for sv in s_new)
+                        )
+                        if obj_new <= obj_old + 1e-15:
+                            f = f_new
+                            accepted = True
+                            break
+                alpha *= 0.5
+            if ndec < 1e-16 or not accepted:
+                break
 
-        if _deriv(hi) >= 0.0:
-            alpha = hi
-        else:
-            for _ in range(44):
-                mid = 0.5 * (lo + hi)
-                if _deriv(mid) > 0.0:
-                    lo = mid
-                else:
-                    hi = mid
-            alpha = 0.5 * (lo + hi)
-        lam[v_in] += alpha
-        lam[v_out] -= alpha
-        for o in range(16):
-            q_star[o] += alpha * dq[o]
+    max_ev = max(sum(pr * f[o] for o, pr in r) for r in rows)
+    f_safe = [v / max(1.0, max_ev) for v in f]
 
-    # Guard against any zero-support cell and normalize strictly by max over all 16 vertices
-    q_star = [max(x, 1e-300) for x in q_star]
-    f_raw = [p_hat[o] / q_star[o] for o in range(16)]
-    max_ev = max(sum(prob * f_raw[o] for o, prob in cells) for cells in v_cells)
-    safety = max_ev * (1.0 + 1e-11)
-    f_safe = [x / safety for x in f_raw]
+    # Round to exact integer numerators and tighten strictly on any violating corner
+    nums = [max(1, math.floor(v * denom + 0.5)) for v in f_safe]
+    limit = q_den * denom
+    max_q_weight = max(max(q) for q in corners)
+    while True:
+        worst_val = -1
+        worst_cells: tuple[int, int, int, int] = (0, 4, 8, 12)
+        for q in corners:
+            for a0, a1, b0, b1 in verts:
+                idxs = (
+                    bell16_index(0, 0, a0, b0),
+                    bell16_index(0, 1, a0, b1),
+                    bell16_index(1, 0, a1, b0),
+                    bell16_index(1, 1, a1, b1),
+                )
+                val = (
+                    q[0] * nums[idxs[0]]
+                    + q[1] * nums[idxs[1]]
+                    + q[2] * nums[idxs[2]]
+                    + q[3] * nums[idxs[3]]
+                )
+                if val > worst_val:
+                    worst_val = val
+                    worst_cells = idxs
+        if worst_val <= limit:
+            break
+        excess = worst_val - limit
+        # Prefer decrementing entries > denom or click cells so no-click cells stay exact at denom
+        target_o = max(worst_cells, key=lambda o: (nums[o] > denom, (o % 4) != 0, nums[o]))
+        step_dec = max(1, math.ceil(excess / float(max(1, max_q_weight))))
+        nums[target_o] = max(1, nums[target_o] - step_dec)
 
-    # Conservative floor to exact integers in [1, ...] / denom
-    nums = [max(1, math.floor(x * denom)) for x in f_safe]
-    ok, max_sum, limit = verify_lhv_admissible_pef(nums, denom, setting_weights=setting_weights)
-    while not ok:
-        scale = limit / float(max_sum + 16)
-        nums = [max(0, math.floor(n * scale)) for n in nums]
-        ok, max_sum, limit = verify_lhv_admissible_pef(nums, denom, setting_weights=setting_weights)
+    ok, max_sum, verified_limit = verify_lhv_admissible_pef(
+        nums, denom, setting_weights=setting_weights, tau_num=tau_num, tau_den=tau_den
+    )
+    if not ok:
+        raise RuntimeError(f"Internal error: PEF failed verification ({max_sum} > {verified_limit})")
 
     # Expected log2 wealth gain per trial on calibration data (diagnostic only — never a p-value!)
     cal_log2_gain = sum(
@@ -326,12 +445,22 @@ def optimize_lhv_pef_exact(
         for o in range(16)
         if cal_counts[o] > 0 and nums[o] > 0
     )
+    dyadic_128 = [
+        [str(dyadic_lb_from_rat(n, denom, prec_bits=128).mant), dyadic_lb_from_rat(n, denom, prec_bits=128).exp]
+        for n in nums
+    ]
     return {
         "denom": denom,
         "numerators": nums,
+        "dyadic_factors_128": dyadic_128,
+        "tau_num": tau_num,
+        "tau_den": tau_den,
+        "tau_float": tau_num / float(tau_den),
+        "setting_corner_den": q_den,
+        "n_corners_checked": len(corners) * len(verts),
         "setting_weights": list(setting_weights),
         "max_vertex_sum": max_sum,
-        "vertex_limit": limit,
+        "vertex_limit": verified_limit,
         "admissible": ok,
         "cal_total_trials": total,
         "cal_log2_wealth_diagnostic": round(cal_log2_gain, 6),
@@ -411,16 +540,29 @@ def evaluate_k1_ville_holdout(
     denom: int,
     *,
     setting_weights: tuple[int, int, int, int] = (1, 1, 1, 1),
+    tau_num: int = 0,
+    tau_den: int = 1,
+    enforce_setting_bias_envelope: bool = True,
     prec_bits: int = 128,
 ) -> dict[str, Any]:
     """Evaluate exact `K=1` cross-run Ville e-process lower bound over 16 cell counts."""
     if len(counts) != 16 or any(c < 0 for c in counts):
         raise ValueError("counts must be 16 non-negative integers")
     ok, max_sum, limit = verify_lhv_admissible_pef(
-        numerators, denom, setting_weights=setting_weights
+        numerators, denom, setting_weights=setting_weights, tau_num=tau_num, tau_den=tau_den
     )
     if not ok:
         raise ValueError(f"PEF failed LHV admissibility: max_sum={max_sum} > limit={limit}")
+
+    emp_bias = empirical_setting_bias(counts)
+    tau_float = tau_num / float(tau_den) if tau_den > 0 else 0.0
+    # Exact convex-hull max deviation of biasedSettingCorners (product corners reach 1/4 + tau + tau^2)
+    max_allowed_bias = tau_float + (tau_float * tau_float)
+    if enforce_setting_bias_envelope and tau_num > 0 and emp_bias["max_abs_bias_from_quarter"] > max_allowed_bias + 1e-12:
+        raise ValueError(
+            f"c1_setting_bias_exceeds_tau: empirical max|P(x,y)-0.25|={emp_bias['max_abs_bias_from_quarter']:.6e} "
+            f"> tau+tau^2={max_allowed_bias:.6e} (tau={tau_num}/{tau_den})"
+        )
 
     wealth = DyadicLB128(1, 0)
     exact_log2_float = 0.0
@@ -445,6 +587,10 @@ def evaluate_k1_ville_holdout(
     return {
         "n_trials": sum(counts),
         "counts_16": [int(c) for c in counts],
+        "tau_num": tau_num,
+        "tau_den": tau_den,
+        "empirical_p_xy": emp_bias["p_xy"],
+        "empirical_max_setting_bias": round(emp_bias["max_abs_bias_from_quarter"], 8),
         "dyadic_mant": str(wealth.mant),
         "dyadic_exp": int(wealth.exp),
         "log2_wealth_lb": round(log2_w, 6),
@@ -467,6 +613,40 @@ def make_fair_coin_negative_control_counts(n_trials: int) -> list[int]:
     for x in (0, 1):
         for y in (0, 1):
             counts[bell16_index(x, y, 0, 0)] = per_xy
+    return counts
+
+
+def make_biased_lhv_negative_control_counts(
+    n_trials: int,
+    *,
+    tau_num: int,
+    tau_den: int,
+    corner_idx: int = 4,
+    vertex: tuple[int, int, int, int] = (1, 1, 1, 1),
+) -> list[int]:
+    """Construct an adversarial biased-setting LHV control AT corner `|P(x,y) - 0.25| = tau`.
+
+    For ANY `tau`-admissible PEF, `W_exact <= 1` (`log10_W <= 0`) MUST hold across ALL 160
+    `(corner, vertex)` pairs, including maximally biased simplex corners `(1/4+tau, 1/4+tau, 1/4-tau, 1/4-tau)`!
+    """
+    corners, q_den = biased_setting_corners(tau_num, tau_den)
+    if not (0 <= corner_idx < len(corners)):
+        raise ValueError(f"corner_idx {corner_idx} out of range 0..{len(corners)-1}")
+    q = corners[corner_idx]
+    a0, a1, b0, b1 = vertex
+    counts = [0] * 16
+    alloc = [(n_trials * q[i]) // q_den for i in range(4)]
+    rem = n_trials - sum(alloc)
+    for i in range(rem):
+        alloc[i] += 1
+    cells = [
+        bell16_index(0, 0, a0, b0),
+        bell16_index(0, 1, a0, b1),
+        bell16_index(1, 0, a1, b0),
+        bell16_index(1, 1, a1, b1),
+    ]
+    for c_idx, n_c in zip(cells, alloc):
+        counts[c_idx] = n_c
     return counts
 
 
@@ -801,26 +981,47 @@ def verify_embedded_script_syntax(shell_script: str) -> None:
     compile(py_body, "<c1_colab_remote>", "exec")
 
 
-def synthesize_c1_certificate_bundle(raw_reduction: dict[str, Any], *, denom: int = 1_000_000_000) -> dict[str, Any]:
-    """Derive calibration-fixed rational PEF on `01_11` (`W_0=1` excluded) and evaluate `K=1` holdouts."""
+def synthesize_c1_certificate_bundle(
+    raw_reduction: dict[str, Any],
+    *,
+    denom: int = 1_000_000_000,
+    tau_num: int = DEFAULT_NIST_TAU_NUM,
+    tau_den: int = DEFAULT_NIST_TAU_DEN,
+) -> dict[str, Any]:
+    """Derive calibration-fixed biased-setting rational PEF (`tau > 0`) on `01_11` (`W_0=1` excluded)
+    and evaluate `K=1` holdouts + combined product + biased-corner LHV negative controls."""
     runs = raw_reduction.get("runs", {})
     if CALIBRATION_RUN_ID not in runs:
         raise ValueError(f"Missing quarantined calibration run {CALIBRATION_RUN_ID!r}")
     cal_red = runs[CALIBRATION_RUN_ID]["reduction"]
 
-    # Optimize exact LHV-admissible rational PEFs strictly on 01_11 for both full16 and win5 masks
-    pef_full = optimize_lhv_pef_exact(cal_red["counts_16_full"], denom=denom)
-    pef_win5 = optimize_lhv_pef_exact(cal_red["counts_16_win5"], denom=denom)
+    # Optimize exact biased-setting LHV-admissible rational PEFs strictly on 01_11
+    pef_full = optimize_lhv_pef_exact(
+        cal_red["counts_16_full"], denom=denom, tau_num=tau_num, tau_den=tau_den
+    )
+    pef_win5 = optimize_lhv_pef_exact(
+        cal_red["counts_16_win5"], denom=denom, tau_num=tau_num, tau_den=tau_den
+    )
 
     holdouts: dict[str, Any] = {}
+    comb_full_w = DyadicLB128(1, 0)
+    comb_win5_w = DyadicLB128(1, 0)
+    comb_trials = 0
     for rid in ("02_54", "03_43_afterfixingModeLocking", "19_45_nolightconeshift", "17_04_completeblind"):
         if rid not in runs:
             continue
         validate_c1_run_role(rid, for_bell_claim=True)
         r = runs[rid]
         red = r["reduction"]
-        eval_full = evaluate_k1_ville_holdout(red["counts_16_full"], pef_full["numerators"], denom)
-        eval_win5 = evaluate_k1_ville_holdout(red["counts_16_win5"], pef_win5["numerators"], denom)
+        eval_full = evaluate_k1_ville_holdout(
+            red["counts_16_full"], pef_full["numerators"], denom, tau_num=tau_num, tau_den=tau_den
+        )
+        eval_win5 = evaluate_k1_ville_holdout(
+            red["counts_16_win5"], pef_win5["numerators"], denom, tau_num=tau_num, tau_den=tau_den
+        )
+        comb_full_w = comb_full_w.mul_lb(DyadicLB128(int(eval_full["dyadic_mant"]), int(eval_full["dyadic_exp"])))
+        comb_win5_w = comb_win5_w.mul_lb(DyadicLB128(int(eval_win5["dyadic_mant"]), int(eval_win5["dyadic_exp"])))
+        comb_trials += int(red["valid_trials"])
         holdouts[rid] = {
             "run_id": rid,
             "role": "holdout_test",
@@ -835,18 +1036,95 @@ def synthesize_c1_certificate_bundle(raw_reduction: dict[str, Any], *, denom: in
             "k1_win5": eval_win5,
         }
 
-    # Mandatory fair-coin / deterministic-LHV negative control (MUST satisfy log10_W <= 0)
+    comb_full_l10 = comb_full_w.log10_lower_bound()
+    comb_win5_l10 = comb_win5_w.log10_lower_bound()
+
+    # Mandatory uniform AND worst-case biased-corner LHV negative controls (MUST satisfy log10_W <= 0)
     nc_counts = make_fair_coin_negative_control_counts(100_000_000)
-    nc_full = evaluate_k1_ville_holdout(nc_counts, pef_full["numerators"], denom)
-    nc_win5 = evaluate_k1_ville_holdout(nc_counts, pef_win5["numerators"], denom)
+    nc_full = evaluate_k1_ville_holdout(
+        nc_counts, pef_full["numerators"], denom, tau_num=tau_num, tau_den=tau_den
+    )
+    nc_win5 = evaluate_k1_ville_holdout(
+        nc_counts, pef_win5["numerators"], denom, tau_num=tau_num, tau_den=tau_den
+    )
+    # Check ALL 160 biased-setting LHV corners on 100M synthetic trials and record the maximum wealth
+    corners, _ = biased_setting_corners(tau_num, tau_den) if tau_num > 0 else ([(1, 1, 1, 1)], 4)
+    worst_biased_log10_full = float("-inf")
+    worst_biased_log10_win5 = float("-inf")
+    worst_corner_vertex: dict[str, Any] = {}
+    if tau_num > 0:
+        for c_idx in range(len(corners)):
+            for vert in all_lhv_vertices():
+                bc = make_biased_lhv_negative_control_counts(
+                    100_000_000, tau_num=tau_num, tau_den=tau_den, corner_idx=c_idx, vertex=vert
+                )
+                l10_f = sum(
+                    bc[o] * math.log10(pef_full["numerators"][o] / denom)
+                    for o in range(16)
+                    if bc[o] > 0
+                )
+                l10_w = sum(
+                    bc[o] * math.log10(pef_win5["numerators"][o] / denom)
+                    for o in range(16)
+                    if bc[o] > 0
+                )
+                if l10_f > worst_biased_log10_full:
+                    worst_biased_log10_full = l10_f
+                    worst_corner_vertex = {"corner_idx": c_idx, "vertex": list(vert), "counts_16": bc}
+                if l10_w > worst_biased_log10_win5:
+                    worst_biased_log10_win5 = l10_w
+    worst_biased_eval = (
+        evaluate_k1_ville_holdout(
+            worst_corner_vertex["counts_16"],
+            pef_full["numerators"],
+            denom,
+            tau_num=tau_num,
+            tau_den=tau_den,
+        )
+        if worst_corner_vertex
+        else nc_full
+    )
+
+    # Sensitivity audit at ultra-conservative tau = 1/1000 (1e-3, ~7.8x worst holdout empirical bias)
+    sens_1e3: dict[str, Any] = {}
+    if (tau_num, tau_den) != (1, 1000):
+        pef_f_1e3 = optimize_lhv_pef_exact(
+            cal_red["counts_16_full"], denom=denom, tau_num=1, tau_den=1000
+        )
+        sens_runs = {}
+        sens_comb_l10 = 0.0
+        for rid, h in holdouts.items():
+            ev_s = evaluate_k1_ville_holdout(
+                h["k1_full16"]["counts_16"], pef_f_1e3["numerators"], denom, tau_num=1, tau_den=1000
+            )
+            sens_runs[rid] = {
+                "log10_wealth_lb": ev_s["log10_wealth_lb"],
+                "ville_p_upper": ev_s["ville_p_upper"],
+            }
+            sens_comb_l10 += ev_s["log10_wealth_lb"]
+        sens_1e3 = {
+            "tau_num": 1,
+            "tau_den": 1000,
+            "pef_full16_numerators": pef_f_1e3["numerators"],
+            "holdouts_full16": sens_runs,
+            "combined_log10_wealth_lb": round(sens_comb_l10, 6),
+            "combined_ville_p_upper": 10.0 ** (-sens_comb_l10) if sens_comb_l10 > 0 else 1.0,
+        }
 
     return {
-        "schema": "physproof-c1-nist-bell-v1",
+        "schema": "physproof-c1-nist-bell-v2",
         "campaign_id": "C1",
         "etier": 4,
         "causal_status": "RetrospectiveCanonical",
         "spdx_tier": SPDX_TIER_CC0,
         "zero_bundled_raw_data": True,
+        "setting_bias_bound": {
+            "tau_num": tau_num,
+            "tau_den": tau_den,
+            "tau_float": tau_num / float(tau_den),
+            "n_corners_checked": pef_full["n_corners_checked"],
+            "lean_microkernel_predicate": f"IsLhv16VertexAdmissible nistCal0111Bet {tau_num} {tau_den}",
+        },
         "calibration_run": {
             "run_id": CALIBRATION_RUN_ID,
             "role": "calibration_only",
@@ -862,11 +1140,43 @@ def synthesize_c1_certificate_bundle(raw_reduction: dict[str, Any], *, denom: in
         },
         "blocked_runs_enforced": sorted(BLOCKED_RUN_IDS),
         "holdouts": holdouts,
+        "combined_holdouts": {
+            "n_trials": comb_trials,
+            "full16": {
+                "dyadic_mant": str(comb_full_w.mant),
+                "dyadic_exp": int(comb_full_w.exp),
+                "log10_wealth_lb": round(comb_full_l10, 6),
+                "ville_p_upper": 10.0 ** (-comb_full_l10) if comb_full_l10 > 0 else 1.0,
+            },
+            "win5": {
+                "dyadic_mant": str(comb_win5_w.mant),
+                "dyadic_exp": int(comb_win5_w.exp),
+                "log10_wealth_lb": round(comb_win5_l10, 6),
+                "ville_p_upper": 10.0 ** (-comb_win5_l10) if comb_win5_l10 > 0 else 1.0,
+            },
+        },
+        "tau_sensitivity_1e3": sens_1e3,
         "negative_control_lhv_uniform": {
             "n_trials": 100_000_000,
             "full16": nc_full,
             "win5": nc_win5,
-            "pass_no_false_violation": (not nc_full["violates_lhv_1e3"]) and (not nc_win5["violates_lhv_1e3"]),
+            "pass_no_false_violation": (nc_full["log10_wealth_lb"] <= 0.0) and (nc_win5["log10_wealth_lb"] <= 0.0),
+        },
+        "negative_control_lhv_biased_worst_corner": {
+            "n_trials": 100_000_000,
+            "tau_num": tau_num,
+            "tau_den": tau_den,
+            "n_corners_tested": len(corners) * 16,
+            "worst_corner_idx": worst_corner_vertex.get("corner_idx", 0),
+            "worst_vertex": worst_corner_vertex.get("vertex", [0, 0, 0, 0]),
+            "max_log10_wealth_full16": round(worst_biased_log10_full, 6) if math.isfinite(worst_biased_log10_full) else 0.0,
+            "max_log10_wealth_win5": round(worst_biased_log10_win5, 6) if math.isfinite(worst_biased_log10_win5) else 0.0,
+            "dyadic_eval_full16": worst_biased_eval,
+            "pass_no_false_violation": (
+                worst_biased_eval["log10_wealth_lb"] <= 0.0
+                and worst_biased_log10_full <= 1e-12
+                and worst_biased_log10_win5 <= 1e-12
+            ),
         },
     }
 

@@ -170,6 +170,127 @@ def hoeffding_slack(n_shots: int, delta: float = 1e-4) -> float:
     return math.sqrt(math.log(2.0 / delta) / (2.0 * float(n_shots)))
 
 
+def hoeffding_3basis_bell_fidelity_slack(shots_per_basis: int, delta: float = 1e-4) -> float:
+    """Exact non-asymptotic Hoeffding radius for 3-basis Bell fidelity `F = (1 + <XX> - <YY> + <ZZ>)/4`.
+
+    Each of the `3 * M` independent `+-1` Pauli parity shots (`M = shots_per_basis` per basis)
+    contributes a bounded summand of range `2 / (4*M) = 1 / (2*M)`, so `sum_j (b_j - a_j)^2 = 3 / (4*M)`.
+    By Hoeffding's inequality:
+      `P(|F_hat - E[F]| >= eps) <= 2 * exp(-8 * M * eps^2 / 3) <= delta`
+    yielding `eps = sqrt((3 / (8 * M)) * ln(2 / delta))`.
+    """
+    if shots_per_basis <= 0:
+        raise ValueError(f"shots_per_basis must be positive, got {shots_per_basis}")
+    if not (0.0 < delta < 1.0):
+        raise ValueError(f"delta must lie in (0, 1), got {delta}")
+    return math.sqrt((3.0 * math.log(2.0 / delta)) / (8.0 * float(shots_per_basis)))
+
+
+def deduplicate_osiris_job_shots(receipts: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Deduplicate QPU shot receipts strictly by `job_id` so overlapping ledger/result JSONs never pool."""
+    by_job: dict[str, dict[str, Any]] = {}
+    duplicate_files: list[str] = []
+    for rec in receipts:
+        jid = str(rec.get("job_id") or "").strip()
+        shots = int(rec.get("total_physical_shots") or 0)
+        fname = str(rec.get("file") or "<unknown>")
+        if not jid:
+            raise ValueError(f"c5_missing_job_id: receipt {fname!r} missing job_id for deduplication")
+        if shots <= 0:
+            raise ValueError(f"c5_invalid_receipt_shots: receipt {fname!r} has shots={shots}")
+        if jid in by_job:
+            prev_shots = by_job[jid]["total_physical_shots"]
+            if prev_shots != shots:
+                raise ValueError(
+                    f"c5_conflicting_job_shots: job_id={jid!r} has {prev_shots} vs {shots} in {fname!r}"
+                )
+            duplicate_files.append(fname)
+            by_job[jid]["duplicate_files"].append(fname)
+        else:
+            by_job[jid] = {
+                "job_id": jid,
+                "canonical_file": fname,
+                "total_physical_shots": shots,
+                "circuit_count": rec.get("circuit_count"),
+                "duplicate_files": [],
+            }
+    unique_total = sum(v["total_physical_shots"] for v in by_job.values())
+    return {
+        "unique_jobs": by_job,
+        "unique_job_count": len(by_job),
+        "unique_total_physical_shots": unique_total,
+        "duplicate_receipt_files_excluded": sorted(duplicate_files),
+    }
+
+
+def validate_arm_shot_budget(
+    *,
+    claimed_arm_shots: int,
+    shots_per_basis: int,
+    n_bases: int,
+    parent_job_total_shots: int,
+) -> None:
+    """Fail-closed guard preventing cross-arm or duplicate-receipt shot inflation."""
+    if claimed_arm_shots <= 0 or shots_per_basis <= 0 or n_bases <= 0 or parent_job_total_shots <= 0:
+        raise ValueError("c5_invalid_arm_shot_budget: shot counts and basis count must be positive")
+    if claimed_arm_shots != shots_per_basis * n_bases:
+        raise ValueError(
+            f"c5_arm_shot_mismatch: claimed_arm_shots={claimed_arm_shots} != "
+            f"shots_per_basis({shots_per_basis}) * n_bases({n_bases})"
+        )
+    if claimed_arm_shots > parent_job_total_shots:
+        raise ValueError(
+            f"c5_duplicate_job_shot_pooling: claimed_arm_shots={claimed_arm_shots} "
+            f"exceeds unique parent_job_total_shots={parent_job_total_shots}"
+        )
+
+
+def validate_c5_archive_metrics(zenodo_id: int, metrics: dict[str, Any]) -> None:
+    """Fail-closed zero-sample vacuity guard across all 6 C5 QPU archives."""
+    status = str(metrics.get("status") or "empirical_parsed")
+    if zenodo_id == 23683180:
+        n_shots = int(metrics.get("n_shots_sampled") or 0)
+        if n_shots <= 0:
+            if metrics.get("choi_psd_within_slack") is not None or metrics.get("min_eig_observed") is not None:
+                raise ValueError(
+                    "c5_zero_sample_choi_psd_vacuity: Zenodo 23683180 has n_shots_sampled=0 "
+                    "and MUST NOT emit non-null choi_psd_within_slack or min_eig_observed"
+                )
+            if status != "checksum_verified_only":
+                raise ValueError(
+                    f"c5_zero_sample_status_mismatch: Zenodo 23683180 with n_shots_sampled=0 "
+                    f"must have status='checksum_verified_only', got {status!r}"
+                )
+    elif zenodo_id == 20768087:
+        n_bits = int(metrics.get("n_syndrome_bits") or 0)
+        if n_bits <= 0:
+            if metrics.get("mean_defect_rate") is not None or metrics.get("diamond_upper_with_slack") is not None:
+                raise ValueError(
+                    "c5_zero_sample_syndrome_vacuity: Zenodo 20768087 has n_syndrome_bits=0 "
+                    "and MUST NOT emit non-null mean_defect_rate or diamond_upper_with_slack"
+                )
+            if status != "checksum_verified_only":
+                raise ValueError(
+                    f"c5_zero_sample_status_mismatch: Zenodo 20768087 with n_syndrome_bits=0 "
+                    f"must have status='checksum_verified_only', got {status!r}"
+                )
+    elif zenodo_id == 24031814:
+        arm_shots = int(metrics.get("arm_a_unduplicated_shots") or 0)
+        job_shots = int(metrics.get("hp002_unique_job_shots") or 0)
+        spb = int(metrics.get("arm_a_shots_per_basis") or 0)
+        if arm_shots <= 0 or spb <= 0 or job_shots <= 0:
+            raise ValueError(
+                "c5_osiris_missing_deduplicated_arm_shots: Zenodo 24031814 requires explicit "
+                "arm_a_unduplicated_shots, arm_a_shots_per_basis, and hp002_unique_job_shots"
+            )
+        validate_arm_shot_budget(
+            claimed_arm_shots=arm_shots,
+            shots_per_basis=spb,
+            n_bases=3,
+            parent_job_total_shots=job_shots,
+        )
+
+
 def matrix_bernstein_shadow_slack(n_shots: int, dim: int = 2, delta: float = 1e-4) -> float:
     """Conservative operator-norm concentration radius for single/few-qubit classical shadow tomography.
 
@@ -344,54 +465,74 @@ def binary_entropy_bits(p):
     return -(p * math.log2(p) + (1.0 - p) * math.log2(1.0 - p))
 
 def analyze_20768087(tar_path):
-    # IBM Heron repetition-code bitstrings (ibm_fez.tar.gz)
+    # IBM Heron repetition-code bitstrings (ibm_fez.tar.gz: bitstrings.json per_shot_cregs)
     extract_dir = WORK / 'ex_20768087'
     extract_dir.mkdir(exist_ok=True)
     with tarfile.open(tar_path, 'r:gz') as tf:
         tf.extractall(extract_dir)
     files = sorted([p for p in extract_dir.rglob('*') if p.is_file()])
+    bs_files = sorted([p for p in extract_dir.rglob('bitstrings.json') if p.is_file()])
+    n_circuits = 0
     n_shots_total = 0
-    n_bits_total = 0
-    n_ones_total = 0
+    n_syndrome_bits = 0
+    n_syndrome_ones = 0
     sample_files = []
-    for p in files:
-        suf = p.suffix.lower()
-        arr = None
-        if suf == '.npy':
-            arr = np.load(p, allow_pickle=False)
-        elif suf == '.npz':
-            z = np.load(p, allow_pickle=False)
-            for k in z.files:
-                cand = z[k]
-                if cand.ndim >= 2 and cand.size > 0 and np.issubdtype(cand.dtype, np.integer):
-                    arr = cand
-                    break
-        elif suf in ('.h5', '.hdf5'):
-            with h5py.File(p, 'r') as f:
-                def find_ds(name, obj):
-                    nonlocal arr
-                    if arr is None and isinstance(obj, h5py.Dataset) and obj.ndim >= 2 and obj.size > 100:
-                        arr = np.asarray(obj)
-                f.visititems(find_ds)
-        if arr is not None and arr.ndim >= 2:
-            # Handle binary detector/syndrome events (values 0/1)
-            uniq = np.unique(arr[:min(1000, arr.shape[0])])
-            if set(uniq.tolist()).issubset({{0, 1}}):
-                n_shots_total += int(arr.shape[0])
-                n_bits_total += int(arr.size)
-                n_ones_total += int(np.sum(arr != 0))
-                if len(sample_files) < 5:
-                    sample_files.append({{'name': p.name, 'shape': list(arr.shape), 'defect_rate': round(float(np.mean(arr != 0)), 6)}})
+    for bsp in bs_files:
+        arr = json.loads(bsp.read_text(encoding='utf-8'))
+        if not isinstance(arr, list):
+            continue
+        for rec in arr:
+            if not isinstance(rec, dict):
+                continue
+            cregs = rec.get('per_shot_cregs', {{}})
+            if not isinstance(cregs, dict):
+                continue
+            n_circuits += 1
+            circ_shots = 0
+            for rname, shots_list in cregs.items():
+                if not isinstance(shots_list, list) or not shots_list:
+                    continue
+                if circ_shots == 0:
+                    circ_shots = len(shots_list)
+                if 'syndrome' in rname.lower():
+                    for shot in shots_list:
+                        if isinstance(shot, list):
+                            n_syndrome_bits += len(shot)
+                            n_syndrome_ones += sum(1 for b in shot if int(b) != 0)
+                        elif isinstance(shot, str):
+                            clean = shot.replace(' ', '')
+                            n_syndrome_bits += len(clean)
+                            n_syndrome_ones += clean.count('1')
+            n_shots_total += circ_shots
+            if len(sample_files) < 4:
+                sample_files.append({{'file': str(bsp.relative_to(extract_dir)), 'circuit': rec.get('circuit_name'), 'shots': circ_shots}})
     shutil.rmtree(extract_dir, ignore_errors=True)
-    defect_rate = (n_ones_total / n_bits_total) if n_bits_total > 0 else 0.0
-    eps = hoeffding_eps(max(1, n_shots_total))
+    if n_syndrome_bits <= 0 or n_shots_total <= 0:
+        return {{
+            'status': 'checksum_verified_only',
+            'n_files_scanned': len(files),
+            'n_bitstring_files': len(bs_files),
+            'n_circuits': n_circuits,
+            'n_shots': n_shots_total,
+            'n_syndrome_bits': 0,
+            'mean_defect_rate': None,
+            'hoeffding_eps_1e4': None,
+            'diamond_upper_with_slack': None,
+            'sample_files': sample_files,
+        }}
+    defect_rate = n_syndrome_ones / float(n_syndrome_bits)
+    eps_pooled = hoeffding_eps(n_shots_total)
     return {{
+        'status': 'empirical_parsed',
         'n_files_scanned': len(files),
+        'n_bitstring_files': len(bs_files),
+        'n_circuits': n_circuits,
         'n_shots': n_shots_total,
-        'n_syndrome_bits': n_bits_total,
-        'mean_defect_rate': round(defect_rate, 6),
-        'hoeffding_eps_1e4': round(eps, 6),
-        'diamond_upper_with_slack': round(min(2.0, 2.0 * (defect_rate + eps)), 6),
+        'n_syndrome_bits': n_syndrome_bits,
+        'n_syndrome_ones': n_syndrome_ones,
+        'mean_syndrome_bit_rate': round(defect_rate, 6),
+        'hoeffding_eps_pooled_shots_1e4': round(eps_pooled, 6),
+        'hoeffding_eps_per_circuit_2048_1e4': round(hoeffding_eps(2048), 6),
         'sample_files': sample_files,
     }}
 
@@ -441,12 +582,11 @@ def analyze_17817109(zip_path):
     }}
 
 def analyze_23683180(tar_path):
-    # Quantum cooling by classical shadows (1.05 GB tar.gz — stream member by member without full disk blowup)
+    # Quantum cooling by classical shadows (1.05 GB tar.gz — stream member by member, fail closed on zero safe arrays)
     n_members = 0
     n_arrays = 0
     n_shots_total = 0
-    min_eig_observed = 1.0
-    max_shadow_norm = 0.0
+    min_eig_observed = None
     sample_names = []
     with tarfile.open(tar_path, 'r:gz') as tf:
         for m in tf:
@@ -463,12 +603,6 @@ def analyze_23683180(tar_path):
                 n_arrays += 1
                 if arr.ndim >= 2 and arr.shape[0] >= 100:
                     n_shots_total += int(arr.shape[0])
-                    # Estimate single-qubit Pauli shadow Bloch radius on first qubit if integer/spin outcomes
-                    if arr.ndim == 2 and arr.shape[1] >= 1 and np.issubdtype(arr.dtype, np.number):
-                        col = np.asarray(arr[:, 0], dtype=np.float64)
-                        if np.all(np.isfinite(col)):
-                            r_val = abs(float(np.mean(col)))
-                            max_shadow_norm = max(max_shadow_norm, r_val)
             elif m.name.endswith('.npz') and m.size <= 64 * 1024 * 1024 and n_arrays < 24:
                 fh = tf.extractfile(m)
                 if fh is None:
@@ -481,18 +615,30 @@ def analyze_23683180(tar_path):
                     arr = z[k]
                     if arr.ndim >= 2 and arr.shape[0] >= 100:
                         n_shots_total += int(arr.shape[0])
-                        # Check if 2x2 or 4x4 Hermitian density matrix
                         if arr.ndim == 3 and arr.shape[1] == arr.shape[2] and arr.shape[1] in (2, 4):
                             rho_mean = np.mean(arr, axis=0)
                             eigs = np.linalg.eigvalsh(0.5 * (rho_mean + rho_mean.conj().T))
-                            min_eig_observed = min(min_eig_observed, float(np.min(eigs)))
+                            cur = float(np.min(eigs))
+                            min_eig_observed = cur if min_eig_observed is None else min(min_eig_observed, cur)
                         break
-    # Conservative single-qubit matrix-Bernstein radius
-    n_eff = max(1000, n_shots_total)
+    # Fail closed: NEVER fabricate min_eig=1.0, choi_psd_within_slack=True, or max(1000, 0) from 0 shots!
+    if n_shots_total <= 0 or min_eig_observed is None:
+        return {{
+            'status': 'checksum_verified_only',
+            'reason': 'Nested model archives store untrusted .pkl binaries (unpickling blocked by security policy; zero raw shot arrays parsed)',
+            'n_archive_members': n_members,
+            'n_arrays_sampled': n_arrays,
+            'n_shots_sampled': n_shots_total,
+            'min_eig_observed': None,
+            'matrix_bernstein_eps_1e4': None,
+            'choi_psd_within_slack': None,
+            'sample_members': sample_names,
+        }}
     b = 4.0
     log_t = math.log(4.0 / 1e-4)
-    mb_eps = math.sqrt((2.0 * b * b * log_t) / n_eff) + (2.0 * b * log_t) / (3.0 * n_eff)
+    mb_eps = math.sqrt((2.0 * b * b * log_t) / n_shots_total) + (2.0 * b * log_t) / (3.0 * n_shots_total)
     return {{
+        'status': 'empirical_parsed',
         'n_archive_members': n_members,
         'n_arrays_sampled': n_arrays,
         'n_shots_sampled': n_shots_total,
@@ -603,30 +749,60 @@ def analyze_23339851(tgz_path):
     }}
 
 def analyze_24031814(tgz_path):
-    # OSIRIS Hayden-Preskill capacity-bound hardware evidence package v2.0
+    # OSIRIS Hayden-Preskill capacity-bound hardware evidence package v2.0 (deduplicated strictly by job_id)
     extract_dir = WORK / 'ex_24031814'
     extract_dir.mkdir(exist_ok=True)
     with tarfile.open(tgz_path, 'r:gz') as tf:
         tf.extractall(extract_dir)
     all_files = sorted([p for p in extract_dir.rglob('*') if p.is_file()])
-    json_summaries = []
-    csv_rows = 0
+    unique_jobs = {{}}
+    hp002_arm_a_fid = None
+    hp002_arm_a_shots = 0
+    hp002_arm_a_basis_shots = {{}}
+    hp002_job_id = None
+    hp002_total_shots = 0
     for p in all_files:
-        if p.suffix.lower() == '.json' and p.stat().st_size <= 2 * 1024 * 1024:
-            try:
-                obj = json.loads(p.read_text(encoding='utf-8'))
-                keys = sorted(obj.keys())[:10] if isinstance(obj, dict) else [f'list_len={{len(obj)}}']
-                json_summaries.append({{'file': p.name, 'keys': keys}})
-            except Exception:
-                pass
-        elif p.suffix.lower() == '.csv':
-            csv_rows += max(0, len(p.read_text(encoding='utf-8', errors='replace').splitlines()) - 1)
+        if p.suffix.lower() != '.json' or p.stat().st_size > 2 * 1024 * 1024:
+            continue
+        try:
+            obj = json.loads(p.read_text(encoding='utf-8'))
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        jid = obj.get('job_id')
+        tshots = obj.get('total_physical_shots')
+        if isinstance(jid, str) and jid and isinstance(tshots, int) and tshots > 0:
+            if jid not in unique_jobs:
+                unique_jobs[jid] = {{'file': p.name, 'total_physical_shots': tshots, 'total_circuits': obj.get('total_circuits')}}
+        if p.name == 'physical_hp002_results.json':
+            hp002_job_id = str(jid or '')
+            hp002_total_shots = int(tshots or 0)
+            arm_syn = obj.get('arm_synthesis', {{}})
+            for aname, ainfo in arm_syn.items():
+                if aname.startswith('Arm A') and isinstance(ainfo, dict):
+                    hp002_arm_a_fid = float(ainfo.get('mean_fidelity', 0.0))
+            for cr in obj.get('circuit_records', []):
+                if isinstance(cr, dict) and str(cr.get('arm', '')).startswith('Arm A'):
+                    sh = int(cr.get('shots', 0))
+                    bs = str(cr.get('basis', ''))
+                    hp002_arm_a_shots += sh
+                    hp002_arm_a_basis_shots[bs] = hp002_arm_a_basis_shots.get(bs, 0) + sh
     shutil.rmtree(extract_dir, ignore_errors=True)
-    # Holevo capacity ceiling for 1-qubit encoding is 1.0 bit; verify finite-shot slack & phase-aliasing MSE floor pi^2/16
+    spb = min(hp002_arm_a_basis_shots.values()) if hp002_arm_a_basis_shots else 0
+    eps_3b = math.sqrt((3.0 * math.log(2.0 / 1e-4)) / (8.0 * float(spb))) if spb > 0 else None
     return {{
+        'status': 'empirical_parsed' if (hp002_arm_a_fid and spb > 0) else 'checksum_verified_only',
         'n_files': len(all_files),
-        'n_csv_rows': csv_rows,
-        'json_summaries': json_summaries[:8],
+        'unique_jobs_by_id': unique_jobs,
+        'unique_total_physical_shots': sum(v['total_physical_shots'] for v in unique_jobs.values()),
+        'hp002_job_id': hp002_job_id,
+        'hp002_unique_job_shots': hp002_total_shots,
+        'arm_a_fidelity': round(hp002_arm_a_fid, 6) if hp002_arm_a_fid is not None else None,
+        'arm_a_unduplicated_shots': hp002_arm_a_shots,
+        'arm_a_shots_per_basis': spb,
+        'arm_a_basis_shots': hp002_arm_a_basis_shots,
+        'hoeffding_3basis_eps_1e4': round(eps_3b, 6) if eps_3b is not None else None,
         'holevo_1qubit_ceiling_bits': 1.0,
         'phase_aliasing_mse_floor': round((math.pi ** 2) / 16.0, 6),
     }}
@@ -672,38 +848,60 @@ def verify_c5_embedded_syntax(shell_script: str) -> None:
 
 
 def synthesize_c5_witness_bundle(raw_summary: dict[str, Any]) -> dict[str, Any]:
-    """Synthesize rational dual-SDP witnesses, finite-shot slacks, and `ATTRIBUTION.json`."""
+    """Synthesize rational dual-SDP witnesses, deduplicated finite-shot slacks, and `ATTRIBUTION.json`."""
     archives = raw_summary.get("archives", {})
-    # Prefer real non-zero ibm_fez hardware infidelity from OSIRIS (24031814: 1 - F_arm_a across 632,832 shots)
-    # or IBM Heron repetition-code defect rate (20768087) if non-zero.
-    ibm = archives.get("20768087", {}).get("metrics", {})
+    # Fail-closed validation on every archive (kills zero-sample vacuity and shot double-counting!)
+    for zid_str, entry in archives.items():
+        if isinstance(entry, dict) and isinstance(entry.get("metrics"), dict):
+            validate_c5_archive_metrics(int(zid_str), entry["metrics"])
+
     osiris = archives.get("24031814", {}).get("metrics", {})
-    defect_ibm = float(ibm.get("mean_defect_rate", 0.0))
-    max_fid_osiris = float(osiris.get("max_observed_fidelity", 0.0))
-    if defect_ibm > 0.0:
-        err_rate = defect_ibm
-        eps_rate = float(ibm.get("hoeffding_eps_1e4", 0.01))
-        source_archive = "Zenodo-20768087 (ibm_fez repetition-code)"
-    elif 0.0 < max_fid_osiris < 1.0:
-        err_rate = 1.0 - max_fid_osiris
-        eps_rate = float(osiris.get("hoeffding_eps_1e4", 0.0028))
-        source_archive = "Zenodo-24031814 (ibm_fez OSIRIS arm_a infidelity 1 - F)"
-    else:
-        err_rate = 0.01
-        eps_rate = 0.01
-        source_archive = "fallback"
+    max_fid_osiris = float(osiris.get("arm_a_fidelity") or osiris.get("max_observed_fidelity") or 0.0)
+    if not (0.0 < max_fid_osiris < 1.0):
+        raise ValueError(f"c5_missing_osiris_fidelity: expected arm_a_fidelity in (0, 1), got {max_fid_osiris}")
+
+    arm_a_shots = int(osiris["arm_a_unduplicated_shots"])
+    shots_per_basis = int(osiris["arm_a_shots_per_basis"])
+    hp002_unique_shots = int(osiris["hp002_unique_job_shots"])
+    validate_arm_shot_budget(
+        claimed_arm_shots=arm_a_shots,
+        shots_per_basis=shots_per_basis,
+        n_bases=3,
+        parent_job_total_shots=hp002_unique_shots,
+    )
+
+    err_rate = 1.0 - max_fid_osiris
+    # Exact 3-basis Bell-fidelity Hoeffding radius (F = (1 + <XX> - <YY> + <ZZ>)/4, M = shots_per_basis)
+    eps_rate = hoeffding_3basis_bell_fidelity_slack(shots_per_basis, delta=1e-4)
 
     p_num, p_den = rational_upper_bound(min(0.5, err_rate), denom=10_000)
     z_num, z_den = rational_upper_bound(min(0.5, err_rate + eps_rate), denom=10_000)
     dual_witness = verify_pauli_diamond_dual_witness(p_num, p_den, z_num, z_den)
-    dual_witness["source_archive"] = source_archive
+    dual_witness["source_archive"] = "Zenodo-24031814 (ibm_fez OSIRIS HP-002 Arm A infidelity 1 - F_arm_a)"
+    dual_witness["noise_model_scope"] = (
+        "Effective 1-qubit Pauli-noise channel Phi_p parameterized strictly by p_err = 1 - F_arm_a "
+        "(2*p_err diamond bound applies to this effective Pauli-noise model, NOT full process tomography)"
+    )
+    dual_witness["arm_a_shot_budget"] = {
+        "job_id": osiris.get("hp002_job_id", "dbnchbgqtr0c73acppe0"),
+        "arm": "Arm A (Full-Access Inverse)",
+        "n_blocks": 3,
+        "tomography_bases": ["XX", "YY", "ZZ"],
+        "n_circuits_arm_a": 9,
+        "shots_per_circuit": 2048,
+        "shots_per_basis": shots_per_basis,
+        "n_shots_arm_a_unduplicated": arm_a_shots,
+        "hp002_all_4_arms_unique_shots": hp002_unique_shots,
+        "duplicate_receipt_pooling_excluded": True,
+    }
     dual_witness["finite_shot_eps_1e4"] = round(eps_rate, 6)
+    dual_witness["finite_shot_bound_formula"] = "sqrt(3 * ln(2 / 1e-4) / (8 * shots_per_basis))"
     # Planted negative control: zero-slack infeasible dual witness `z_diag < p_err` MUST fail!
     neg_ctrl = verify_pauli_diamond_dual_witness(max(2, p_num), p_den, max(0, p_num - 1), p_den)
 
     attribution = build_c5_attribution_manifest(archives)
     return {
-        "schema": "physproof-c5-qpu-witness-v1",
+        "schema": "physproof-c5-qpu-witness-v2",
         "campaign_id": "C5",
         "etier": 5,
         "trust_tier": "class_c_empirical_unverified_by_kernel",
@@ -711,6 +909,11 @@ def synthesize_c5_witness_bundle(raw_summary: dict[str, Any]) -> dict[str, Any]:
         "spdx_tier": SPDX_TIER_CC_BY_4,
         "zero_bundled_raw_data": True,
         "archives_verified_count": len(archives),
+        "archives_empirically_parsed_count": sum(
+            1
+            for e in archives.values()
+            if isinstance(e, dict) and e.get("metrics", {}).get("status", "empirical_parsed") == "empirical_parsed"
+        ),
         "archives": archives,
         "ibm_pauli_diamond_dual_witness": dual_witness,
         "negative_control_infeasible_dual": {
@@ -743,7 +946,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run.add_argument("--sku", default="l4", choices=("cpu-highram", "l4"))
     p_run.add_argument("--ttl-minutes", type=int, default=90)
 
+    p_resyn = sub.add_parser("resynthesize", help="Re-synthesize C5 witness bundle from raw summary JSON offline")
+    p_resyn.add_argument("--in-raw", required=True)
+    p_resyn.add_argument("--out-witness", required=True)
+    p_resyn.add_argument("--out-attribution", required=True)
+
     args = parser.parse_args(argv)
+    if args.cmd == "resynthesize":
+        raw = json.loads(Path(args.in_raw).read_text(encoding="utf-8"))
+        bundle = synthesize_c5_witness_bundle(raw)
+        Path(args.out_witness).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out_witness).write_text(json.dumps(bundle, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        Path(args.out_attribution).parent.mkdir(parents=True, exist_ok=True)
+        Path(args.out_attribution).write_text(
+            json.dumps(bundle["attribution_manifest"], indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        print("C5_DUAL_WITNESS=", json.dumps(bundle["ibm_pauli_diamond_dual_witness"], sort_keys=True))
+        print("C5_NEG_CTRL_REJECTED=", bundle["negative_control_infeasible_dual"]["rejected_as_expected"])
+        return 0
     script = build_c5_colab_shell_script()
     verify_c5_embedded_syntax(script)
 
