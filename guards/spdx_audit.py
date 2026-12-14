@@ -64,6 +64,8 @@ BANNED_PACKAGES: frozenset[str] = frozenset(
         "sage",
         "nocompiler",
         "nullg-nocompiler",
+        "cosmopower",
+        "cosmopower-jax",
     }
 )
 
@@ -96,7 +98,9 @@ FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_jax_pure_callback", re.compile(r"\bjax\.pure_callback\b|\bpure_callback\s*\(")),
     ("banned_4tu_dataset", re.compile(r"4tu\.nl|InC-NC", re.IGNORECASE)),
     ("banned_nist_srd_bulk", re.compile(r"allascii\.txt", re.IGNORECASE)),
-    ("banned_spdx_null_repo", re.compile(r"CobayaSampler/bao_data|spt_candl_data|planck_native_data")),
+    ("banned_spdx_null_repo", re.compile(r"CobayaSampler/bao_data|spt_candl_data|planck_native_data|PantheonPlusSH0ES|DES-SN5YR|DR6-ACT-lite|act_dr6_mflike")),
+    ("banned_zenodo_11399276_nc_nd", re.compile(r"\b11399276\b|CC-BY-NC-ND", re.IGNORECASE)),
+    ("banned_cosmopower_gpl", re.compile(r"\bcosmopower(?:[-_]jax)?\b", re.IGNORECASE)),
     # CNL-20261209-F1FD fail-closed NoCompiler / copyleft / nightly rustc_private firewall
     ("banned_nocompiler_ref", re.compile(r"\b(?:nullg[-_])?nocompiler\b|h5i-dev/NoCompiler", re.IGNORECASE)),
     ("banned_specfloat_lgpl", re.compile(r"\bSpecFloat\.lean\b", re.IGNORECASE)),
@@ -147,6 +151,365 @@ CNRI_PYTHON_HISTORICAL_RE = re.compile(
     r"previously\s+distributed\s+under\s+the\s+GNU\s+General\s+Public\s+License\s*\(GPL\)",
     re.IGNORECASE,
 )
+
+# ---------------------------------------------------------------------------
+# Gate G0-SPDX Zero-Byte Non-CC0 Dataset & Surface Firewall (`CNL-20261214-15F6`)
+# ---------------------------------------------------------------------------
+SPDX_SURFACES: frozenset[str] = frozenset(
+    {"physproof_cc0", "r2_public", "forge_runtime", "ephemeral_tmp"}
+)
+
+SPDX_TIER_CC0 = "CC0_PUBLIC_DOMAIN"
+SPDX_TIER_PERMISSIVE = "PERMISSIVE_RUNTIME"
+SPDX_TIER_CC_BY_4 = "CC_BY_4_RUNTIME_ONLY"
+SPDX_TIER_SPDX_NULL = "SPDX_NULL_EPHEMERAL_TMP_ONLY"
+SPDX_TIER_HARD_BLOCKED = "HARD_BLOCKED"
+
+_CC0_TOKENS_NORM: frozenset[str] = frozenset(
+    {"cc0-1.0", "cc0", "cc-zero", "17 u.s.c. § 105", "17 u.s.c. 105", "17-usc-105", "us-pd-17usc105"}
+)
+_PERMISSIVE_EXACT_NORM: frozenset[str] = frozenset(
+    {"mit", "mit-license", "apache-2.0", "bsd-3-clause", "bsd-2-clause", "isc", "0bsd", "unlicense"}
+)
+_CC_BY_4_NORM: frozenset[str] = frozenset({"cc-by-4.0", "cc by 4.0", "cc-by-4"})
+_SPDX_NULL_NORM: frozenset[str] = frozenset({"", "null", "none", "spdx=null", "noassertion", "unlicensed"})
+
+HARD_BLOCKED_DATASET_RE = re.compile(
+    r"(?:4tu\.nl|InC-NC|CC-BY-NC-ND|CC-BY-NC|NonCommercial|allascii\.txt|NIST\s+SRD|"
+    r"\b11399276\b|\b23298119\b|\bcosmopower(?:[-_]jax)?\b|"
+    r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?|LGPL(?:-[23](?:\.\d)?)?)\b)",
+    re.IGNORECASE,
+)
+
+SPDX_NULL_REPO_RE = re.compile(
+    r"(?:PantheonPlusSH0ES|DES-SN5YR|CobayaSampler/bao_data|bao_data|DR6-ACT-lite|"
+    r"act_dr6_mflike|spt_candl_data|planck_native_data)",
+    re.IGNORECASE,
+)
+
+CC_BY_4_SURFACE_RE = re.compile(r"\bCC[- ]BY[- ]4\.0\b", re.IGNORECASE)
+
+RAW_ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
+    {
+        ".hdf5",
+        ".h5",
+        ".root",
+        ".gwf",
+        ".sqlite",
+        ".sqlite3",
+        ".parquet",
+        ".npz",
+        ".fits",
+        ".tgz",
+    }
+)
+
+DATASET_POLICY_REGISTRY: dict[str, dict[str, str]] = {
+    # Public-domain / CC0-1.0 archives (still zeroBundledRawData=true in CC0 PhysProof git!)
+    "nist-shalm-2015": {"spdx": "17 U.S.C. § 105", "tier": SPDX_TIER_CC0},
+    "nist-bierhorst-2018": {"spdx": "17 U.S.C. § 105", "tier": SPDX_TIER_CC0},
+    "cern-cms-30522": {"spdx": "CC0-1.0", "tier": SPDX_TIER_CC0},
+    "cern-cms-30555": {"spdx": "CC0-1.0", "tier": SPDX_TIER_CC0},
+    "cern-atlas-160011": {"spdx": "CC0-1.0", "tier": SPDX_TIER_CC0},
+    "gwosc-strain-cc0": {"spdx": "CC0-1.0", "tier": SPDX_TIER_CC0},
+    "lvk-bayeswave-glitches": {"spdx": "CC0-1.0", "tier": SPDX_TIER_CC0},
+    # Permissive runtime libraries & datasets (MIT / Apache-2.0 / BSD-3-Clause)
+    "candl-data": {"spdx": "MIT", "tier": SPDX_TIER_PERMISSIVE},
+    "union3-v1.0.1": {"spdx": "MIT", "tier": SPDX_TIER_PERMISSIVE},
+    "zenodo-17018009-gw250114-tgr": {"spdx": "MIT", "tier": SPDX_TIER_PERMISSIVE},
+    "blackjax": {"spdx": "Apache-2.0", "tier": SPDX_TIER_PERMISSIVE},
+    "desilike": {"spdx": "BSD-3-Clause", "tier": SPDX_TIER_PERMISSIVE},
+    # Runtime-only CC-BY-4.0 archives (0 B in PhysProof & public R2; ATTRIBUTION.json + hash required)
+    "zenodo-17602505-gwtc4-pe": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-16740117-o4a-sens": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-19771461-act-dr6": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "desi-dr1-dr2-bao": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-20768087-ibm-qpu": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-17817109-ion-qpu": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-23683180-shadows": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-14641262-quera": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-23339851-geopump": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "zenodo-24031814-osiris": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    "pdg-sqlite": {"spdx": "CC-BY-4.0", "tier": SPDX_TIER_CC_BY_4},
+    # spdx=null repos strictly confined to ephemeral wiped /tmp
+    "pantheonplus-shoes": {"spdx": "spdx=null", "tier": SPDX_TIER_SPDX_NULL},
+    "des-sn5yr": {"spdx": "spdx=null", "tier": SPDX_TIER_SPDX_NULL},
+    "cobaya-bao-data": {"spdx": "spdx=null", "tier": SPDX_TIER_SPDX_NULL},
+    "dr6-act-lite": {"spdx": "spdx=null", "tier": SPDX_TIER_SPDX_NULL},
+    "act-dr6-mflike": {"spdx": "spdx=null", "tier": SPDX_TIER_SPDX_NULL},
+    # Hard-blocked everywhere (NC-ND / GPLv3 / 4TU / InC-NC / NIST SRD / PDF-only trap)
+    "zenodo-11399276": {"spdx": "CC-BY-NC-ND-4.0", "tier": SPDX_TIER_HARD_BLOCKED},
+    "zenodo-23298119": {"spdx": "PDF-ONLY-NO-SHOTS", "tier": SPDX_TIER_HARD_BLOCKED},
+    "cosmopower-jax": {"spdx": "GPL-3.0", "tier": SPDX_TIER_HARD_BLOCKED},
+    "4tu-bell": {"spdx": "InC-NC", "tier": SPDX_TIER_HARD_BLOCKED},
+    "nist-srd-allascii": {"spdx": "NIST-SRD", "tier": SPDX_TIER_HARD_BLOCKED},
+}
+
+_SHA256_OR_MD5_RE = re.compile(r"^(?:[0-9a-f]{64}|[0-9a-f]{32})$", re.IGNORECASE)
+_LOCAL_HOSTNAME_RE = re.compile(
+    r"\b[A-Za-z0-9-]+\.(?:local|lan|home\.arpa|internal)\b",
+    re.IGNORECASE,
+)
+
+_SPDX_TIER_STRICTNESS: dict[str, int] = {
+    SPDX_TIER_CC0: 0,
+    SPDX_TIER_PERMISSIVE: 1,
+    SPDX_TIER_CC_BY_4: 2,
+    SPDX_TIER_SPDX_NULL: 3,
+    SPDX_TIER_HARD_BLOCKED: 4,
+}
+
+CC_BY_4_KNOWN_ARCHIVE_RE = re.compile(
+    r"(?:\b(?:17602505|16740117|19771461|20768087|17817109|23683180|14641262|23339851|24031814)\b|"
+    r"data\.desi\.lbl\.gov|pdg\.sqlite)",
+    re.IGNORECASE,
+)
+
+PERMISSIVE_KNOWN_ARCHIVE_RE = re.compile(
+    r"(?:\b(?:15825522|17018009)\b|candl_data|union3_release)",
+    re.IGNORECASE,
+)
+
+
+def _classify_declared_spdx(spdx: str | None) -> str:
+    if spdx is None:
+        return SPDX_TIER_SPDX_NULL
+    if HARD_BLOCKED_DATASET_RE.search(spdx):
+        return SPDX_TIER_HARD_BLOCKED
+    norm = re.sub(r"\s+", " ", spdx.strip()).lower()
+    if norm in _SPDX_NULL_NORM:
+        return SPDX_TIER_SPDX_NULL
+    if norm in _CC0_TOKENS_NORM:
+        return SPDX_TIER_CC0
+    if norm in _CC_BY_4_NORM:
+        return SPDX_TIER_CC_BY_4
+    if norm in _PERMISSIVE_EXACT_NORM:
+        return SPDX_TIER_PERMISSIVE
+    return SPDX_TIER_HARD_BLOCKED
+
+
+def _lookup_known_dataset_tier(dataset_id: str, source_ref: str) -> str | None:
+    did_norm = dataset_id.strip().lower()
+    tiers: list[str] = []
+    if did_norm in DATASET_POLICY_REGISTRY:
+        tiers.append(DATASET_POLICY_REGISTRY[did_norm]["tier"])
+    ref_text = f"{dataset_id} {source_ref}"
+    if HARD_BLOCKED_DATASET_RE.search(ref_text):
+        tiers.append(SPDX_TIER_HARD_BLOCKED)
+    if SPDX_NULL_REPO_RE.search(ref_text):
+        tiers.append(SPDX_TIER_SPDX_NULL)
+    if CC_BY_4_KNOWN_ARCHIVE_RE.search(ref_text):
+        tiers.append(SPDX_TIER_CC_BY_4)
+    if PERMISSIVE_KNOWN_ARCHIVE_RE.search(ref_text):
+        tiers.append(SPDX_TIER_PERMISSIVE)
+    if not tiers:
+        return None
+    return max(tiers, key=lambda t: _SPDX_TIER_STRICTNESS[t])
+
+
+def classify_spdx_policy(
+    spdx: str | None,
+    *,
+    dataset_id: str = "",
+    source_ref: str = "",
+) -> str:
+    """Fail-closed SPDX tier classifier (always enforces the stricter of registry vs declared)."""
+    declared_tier = _classify_declared_spdx(spdx)
+    known_tier = _lookup_known_dataset_tier(dataset_id, source_ref)
+    if known_tier is not None and _SPDX_TIER_STRICTNESS[known_tier] > _SPDX_TIER_STRICTNESS[declared_tier]:
+        return known_tier
+    return declared_tier
+
+
+def validate_dataset_provenance_entry(
+    entry: dict[str, Any],
+    *,
+    extra_pii_terms: list[str] | None = None,
+) -> tuple[bool, list[str], str]:
+    """Enforce zero-byte non-CC0, `/tmp`-only `spdx=null`, and hard-block firewall rules."""
+    errs: list[str] = []
+    dataset_id = str(entry.get("dataset_id", "")).strip()
+    source_ref = str(entry.get("source_ref", "")).strip()
+    spdx_raw = entry.get("spdx")
+    spdx_val = None if spdx_raw is None else str(spdx_raw)
+    surface = str(entry.get("target_surface", "")).strip()
+    raw_bytes = entry.get("raw_bytes_in_target", 0)
+    zero_bundled = entry.get("zero_bundled_raw_data")
+    storage_path = str(entry.get("storage_path", "")).strip()
+    wiped_on_exit = entry.get("wiped_on_exit")
+    attribution_present = bool(entry.get("attribution_json_present", False))
+    checksum = str(entry.get("checksum", "")).strip()
+
+    tier = classify_spdx_policy(spdx_val, dataset_id=dataset_id, source_ref=source_ref)
+    declared_tier = _classify_declared_spdx(spdx_val)
+    known_tier = _lookup_known_dataset_tier(dataset_id, source_ref)
+    if known_tier is not None and _SPDX_TIER_STRICTNESS[declared_tier] < _SPDX_TIER_STRICTNESS[known_tier]:
+        errs.append(
+            f"spdx_tier_laundering_mismatch: dataset_id={dataset_id!r} declared {spdx_val!r} "
+            f"({declared_tier}) weaker than known registry tier {known_tier}"
+        )
+
+    if not dataset_id:
+        errs.append("missing dataset_id")
+    if surface not in SPDX_SURFACES:
+        errs.append(f"invalid target_surface: {surface!r} (expected one of {sorted(SPDX_SURFACES)})")
+    if not isinstance(raw_bytes, int) or isinstance(raw_bytes, bool) or raw_bytes < 0:
+        errs.append(f"raw_bytes_in_target must be non-negative int, got {raw_bytes!r}")
+        raw_bytes = 0
+
+    if tier == SPDX_TIER_HARD_BLOCKED:
+        errs.append(
+            f"hard_blocked_license_or_dataset: dataset_id={dataset_id!r} spdx={spdx_val!r} "
+            f"source_ref={source_ref!r} is forbidden on ALL surfaces"
+        )
+    elif tier == SPDX_TIER_SPDX_NULL:
+        if surface != "ephemeral_tmp":
+            errs.append(
+                f"spdx_null_surface_violation: dataset_id={dataset_id!r} (spdx=null) is strictly "
+                f"confined to ephemeral wiped /tmp, forbidden on surface={surface!r}"
+            )
+        if not storage_path.startswith("/tmp/") or ".." in storage_path.split("/"):
+            errs.append(
+                f"spdx_null_path_violation: storage_path={storage_path!r} must reside strictly under /tmp/"
+            )
+        if wiped_on_exit is not True:
+            errs.append(
+                f"spdx_null_wipe_violation: dataset_id={dataset_id!r} must set wiped_on_exit=True"
+            )
+    elif tier == SPDX_TIER_CC_BY_4:
+        if surface in ("physproof_cc0", "r2_public"):
+            errs.append(
+                f"non_cc0_zero_byte_violation: CC-BY-4.0 dataset {dataset_id!r} forbidden on {surface!r} "
+                f"(0 B non-CC0 in PhysProof & public R2)"
+            )
+        if not attribution_present:
+            errs.append(
+                f"cc_by_4_missing_attribution: dataset_id={dataset_id!r} requires attribution_json_present=True"
+            )
+        if not _SHA256_OR_MD5_RE.match(checksum):
+            errs.append(
+                f"cc_by_4_missing_checksum: dataset_id={dataset_id!r} requires valid SHA-256 or MD5 pin"
+            )
+    elif tier == SPDX_TIER_PERMISSIVE:
+        if surface in ("physproof_cc0", "r2_public") and raw_bytes > 0:
+            errs.append(
+                f"non_cc0_zero_byte_violation: permissive dataset {dataset_id!r} ({spdx_val!r}) "
+                f"has {raw_bytes} B > 0 on {surface!r}"
+            )
+    elif tier == SPDX_TIER_CC0:
+        if surface == "physproof_cc0":
+            if zero_bundled is not True:
+                errs.append(
+                    f"cc0_zero_bundled_raw_violation: dataset_id={dataset_id!r} must enforce zero_bundled_raw_data=True"
+                )
+            if raw_bytes > 0:
+                errs.append(
+                    f"cc0_raw_bytes_in_git_violation: dataset_id={dataset_id!r} has {raw_bytes} B raw data in git"
+                )
+
+    serialized = json.dumps(entry, sort_keys=True)
+    for hit in find_pii_or_local_paths(serialized):
+        errs.append(f"zero_pii_violation: {hit}")
+    if _LOCAL_HOSTNAME_RE.search(serialized):
+        errs.append("zero_pii_violation: local_hostname_detected")
+    if extra_pii_terms:
+        for term in extra_pii_terms:
+            t = term.strip()
+            if t and re.search(rf"\b{re.escape(t)}\b", serialized, re.IGNORECASE):
+                errs.append("zero_pii_violation: redacted_term_detected")
+
+    return len(errs) == 0, errs, tier
+
+
+def audit_zero_byte_surface(
+    target_dir: Path,
+    *,
+    surface: str = "physproof_cc0",
+    manifest_allowlist_relpaths: set[str] | None = None,
+    extra_pii_terms: list[str] | None = None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """Scan a directory tree (`physproof_cc0`, `r2_public`, or `forge_runtime`) for G0-SPDX & PII.
+
+    Fails closed on:
+      - bundled raw archive files (`.hdf5`, `.h5`, `.root`, `.gwf`, `.sqlite`, `.parquet`, `.npz`, `.tar.gz`);
+      - hard-blocked licenses/datasets (`CC-BY-NC-ND`, `CC-BY-NC`, `InC-NC`, `4tu.nl`, `11399276`,
+        `cosmopower-jax`, `GPL`/`AGPL`/`LGPL`, `allascii.txt`);
+      - `spdx=null` repos (`PantheonPlusSH0ES`, `DES-SN5YR`, `CobayaSampler/bao_data`, `DR6-ACT-lite`);
+      - `CC-BY-4.0` content on `physproof_cc0` or `r2_public`;
+      - PII, local home paths, private IPs, Tailscale FQDNs, workstation hostnames, secrets,
+        or caller-provided `extra_pii_terms`.
+    """
+    if surface not in ("physproof_cc0", "r2_public", "forge_runtime"):
+        return False, [f"unsupported surface for directory audit: {surface!r}"], {}
+    if not target_dir.is_dir():
+        return False, [f"surface directory does not exist: {target_dir.name}"], {}
+
+    allow_rel = {p.replace("\\", "/").lstrip("./") for p in (manifest_allowlist_relpaths or set())}
+    skip_dirs = {".git", ".lake", "__pycache__", "node_modules", ".venv", "venv", "target"}
+    errors: list[str] = []
+    files_scanned = 0
+
+    for p in sorted(target_dir.rglob("*")):
+        if not p.is_file():
+            continue
+        rel_parts = p.relative_to(target_dir).parts
+        if any(part in skip_dirs for part in rel_parts):
+            continue
+        rel = p.relative_to(target_dir).as_posix()
+        files_scanned += 1
+        lower_name = p.name.lower()
+
+        # 1. Raw archive extension block on CC0 & public R2 surfaces
+        if surface in ("physproof_cc0", "r2_public"):
+            if p.suffix.lower() in RAW_ARCHIVE_EXTENSIONS or lower_name.endswith(".tar.gz"):
+                errors.append(f"{rel}: [bundled_raw_archive_forbidden] raw archive forbidden on {surface}")
+                continue
+
+        if rel in allow_rel:
+            continue
+
+        # 2. Text content license-firewall & zero-PII scan
+        try:
+            raw = p.read_bytes()
+        except OSError as exc:
+            errors.append(f"{rel}: unreadable file ({exc.__class__.__name__})")
+            continue
+        # Skip binary files for regex scanning after extension checks
+        if b"\x00" in raw[:4096]:
+            continue
+        txt = raw.decode("utf-8", errors="replace")
+
+        for hit in find_pii_or_local_paths(txt):
+            errors.append(f"{rel}: [zero_pii] {hit}")
+        if _LOCAL_HOSTNAME_RE.search(txt):
+            errors.append(f"{rel}: [zero_pii] local_hostname_detected")
+        if extra_pii_terms:
+            for term in extra_pii_terms:
+                t = term.strip()
+                if t and re.search(rf"\b{re.escape(t)}\b", txt, re.IGNORECASE):
+                    errors.append(f"{rel}: [zero_pii] redacted_term_detected")
+
+        m_hard = HARD_BLOCKED_DATASET_RE.search(txt)
+        if m_hard:
+            ln = txt.count("\n", 0, m_hard.start()) + 1
+            errors.append(f"{rel}:{ln}: [hard_blocked_spdx] `{m_hard.group(0).strip()}`")
+
+        m_null = SPDX_NULL_REPO_RE.search(txt)
+        if m_null:
+            ln = txt.count("\n", 0, m_null.start()) + 1
+            errors.append(
+                f"{rel}:{ln}: [spdx_null_outside_tmp] `{m_null.group(0).strip()}` forbidden on {surface}"
+            )
+
+        if surface in ("physproof_cc0", "r2_public"):
+            m_ccby = CC_BY_4_SURFACE_RE.search(txt)
+            if m_ccby:
+                ln = txt.count("\n", 0, m_ccby.start()) + 1
+                errors.append(
+                    f"{rel}:{ln}: [non_cc0_cc_by_4_forbidden] `{m_ccby.group(0).strip()}` forbidden on {surface}"
+                )
+
+    return len(errors) == 0, errors, {"surface": surface, "files_scanned": files_scanned}
 
 
 def _canonical_pkg_name(raw: str) -> str:
@@ -490,6 +853,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check-installed", action="store_true", help="Audit all installed transitive wheels & binaries")
     parser.add_argument("--audit-bundled-data", action="store_true", help="Audit pdg.sqlite & flavio YAMLs")
     parser.add_argument("--check-receipt", nargs="*", default=[], help="Validate Wave 2 Class-C JSON receipt(s)")
+    parser.add_argument(
+        "--check-dataset-manifest",
+        default=None,
+        help="Validate a JSON dataset provenance manifest against G0-SPDX 4-tier rules",
+    )
+    parser.add_argument(
+        "--check-surface",
+        default=None,
+        help="Audit a target directory for 0 B non-CC0 / spdx=null / blocked licenses & PII",
+    )
+    parser.add_argument(
+        "--surface-kind",
+        default="physproof_cc0",
+        choices=("physproof_cc0", "r2_public", "forge_runtime"),
+        help="Target surface policy for --check-surface (default: physproof_cc0)",
+    )
     parser.add_argument("--json", dest="json_out", default=None, help="Optional JSON audit report path")
     args = parser.parse_args(argv)
 
@@ -497,10 +876,18 @@ def main(argv: list[str] | None = None) -> int:
     all_errors: list[str] = []
     report: dict[str, Any] = {"schema": "physproof-forge-spdx-audit/v1"}
 
-    if not (args.check_pyproject or args.check_source or args.check_installed or args.check_receipt):
+    if not (
+        args.check_pyproject
+        or args.check_source
+        or args.check_installed
+        or args.check_receipt
+        or args.check_dataset_manifest
+        or args.check_surface
+    ):
         print(
             "ERROR: spdx_audit.py requires at least one of --check-pyproject, --check-source, "
-            "--check-installed, or --check-receipt (refusing no-op pass).",
+            "--check-installed, --check-receipt, --check-dataset-manifest, or --check-surface "
+            "(refusing no-op pass).",
             file=sys.stderr,
         )
         return 2
@@ -528,6 +915,37 @@ def main(argv: list[str] | None = None) -> int:
             rec_results.append({"file": Path(rp).name, "ok": ok, "errors": errs})
             all_errors.extend(f"[receipt:{Path(rp).name}] {e}" for e in errs)
         report["receipts"] = rec_results
+
+    if args.check_dataset_manifest:
+        m_doc = json.loads(Path(args.check_dataset_manifest).read_text(encoding="utf-8"))
+        entries = m_doc if isinstance(m_doc, list) else m_doc.get("datasets", [])
+        if not isinstance(entries, list) or not entries:
+            all_errors.append("[dataset_manifest] manifest must contain a non-empty 'datasets' list")
+            report["dataset_manifest"] = {"ok": False, "checked": 0}
+        else:
+            dm_results = []
+            for idx, entry in enumerate(entries):
+                if not isinstance(entry, dict):
+                    all_errors.append(f"[dataset_manifest:{idx}] entry must be a JSON object")
+                    continue
+                ok, errs, tier = validate_dataset_provenance_entry(entry)
+                dm_results.append(
+                    {"dataset_id": entry.get("dataset_id"), "tier": tier, "ok": ok, "errors": errs}
+                )
+                all_errors.extend(f"[dataset:{entry.get('dataset_id', idx)}] {e}" for e in errs)
+            report["dataset_manifest"] = {
+                "ok": all(r["ok"] for r in dm_results) and len(dm_results) == len(entries),
+                "checked": len(dm_results),
+                "entries": dm_results,
+            }
+
+    if args.check_surface:
+        ok, errs, summ = audit_zero_byte_surface(
+            Path(args.check_surface).resolve(),
+            surface=args.surface_kind,
+        )
+        report["surface"] = {"ok": ok, **summ}
+        all_errors.extend(f"[surface:{args.surface_kind}] {e}" for e in errs)
 
     report["ok"] = len(all_errors) == 0
     report["error_count"] = len(all_errors)

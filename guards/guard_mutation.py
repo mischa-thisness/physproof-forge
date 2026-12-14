@@ -253,6 +253,79 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_classify_dist_rejects_blank_or_lying_gpl_dist_info",
         description="Disables .dist-info LICENSE copyleft/lying-metadata detection",
     ),
+    GuardMutant(
+        mutant_id="spdx_dataset_hard_block_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="    if HARD_BLOCKED_DATASET_RE.search(ref_text):\n        tiers.append(SPDX_TIER_HARD_BLOCKED)",
+        replacement="    if False and HARD_BLOCKED_DATASET_RE.search(ref_text):\n        tiers.append(SPDX_TIER_HARD_BLOCKED)",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_g0_spdx_dataset_firewall_allows_clean_lanes_and_blocks_mutants",
+        description="Disables hard-blocked non-permissive dataset classifier",
+    ),
+    GuardMutant(
+        mutant_id="spdx_registry_tier_downgrade_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="    if known_tier is not None and _SPDX_TIER_STRICTNESS[known_tier] > _SPDX_TIER_STRICTNESS[declared_tier]:\n        return known_tier",
+        replacement="    if False and known_tier is not None and _SPDX_TIER_STRICTNESS[known_tier] > _SPDX_TIER_STRICTNESS[declared_tier]:\n        return known_tier",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_lying_cc0_laundering_of_known_cc_by_4_or_mit_dataset_rejected",
+        description="Allows lying CC0 declaration to downgrade known registry dataset tier",
+    ),
+    GuardMutant(
+        mutant_id="spdx_surface_raw_archive_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor='            if p.suffix.lower() in RAW_ARCHIVE_EXTENSIONS or lower_name.endswith(".tar.gz"):',
+        replacement='            if False and (p.suffix.lower() in RAW_ARCHIVE_EXTENSIONS or lower_name.endswith(".tar.gz")):',
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_zero_byte_surface_scanner_kills_planted_license_archive_and_pii_mutants",
+        description="Disables raw archive extension block on CC0/R2 surfaces",
+    ),
+    # --- campaigns/colab_runner.py ---
+    GuardMutant(
+        mutant_id="lane_b_sibling_stop_guard_disabled",
+        rel_path="campaigns/colab_runner.py",
+        anchor="    if is_protected_sibling_session(clean):",
+        replacement="    if False and is_protected_sibling_session(clean):",
+        positive_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_valid_preflight_passes_cpu_l4_and_fp64_a100_h100",
+        negative_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_sibling_session_preservation_fail_closed",
+        description="Disables fail-closed protected sibling Colab session stop guard",
+    ),
+    GuardMutant(
+        mutant_id="lane_b_fp64_sku_lock_disabled",
+        rel_path="campaigns/colab_runner.py",
+        anchor="        if sku_spec.is_accelerator and not sku_spec.fp64_allowed:",
+        replacement="        if False and sku_spec.is_accelerator and not sku_spec.fp64_allowed:",
+        positive_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_valid_preflight_passes_cpu_l4_and_fp64_a100_h100",
+        negative_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_fp64_misroute_rejects_t4_l4_g4_tpu_and_non_x64",
+        description="Disables FP64 A100/H100-only SKU lock",
+    ),
+    GuardMutant(
+        mutant_id="lane_b_reserve_floor_disabled",
+        rel_path="campaigns/colab_runner.py",
+        anchor="    if treasury < TREASURY_HARD_RESERVE_FLOOR_CU or proj_treasury < TREASURY_HARD_RESERVE_FLOOR_CU:",
+        replacement="    if False and (treasury < TREASURY_HARD_RESERVE_FLOOR_CU or proj_treasury < TREASURY_HARD_RESERVE_FLOOR_CU):",
+        positive_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_valid_preflight_passes_cpu_l4_and_fp64_a100_h100",
+        negative_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_cu_circuit_breakers_per_run_daily_program_and_reserve_floor",
+        description="Disables 3,500.00 CU hard treasury reserve floor breaker",
+    ),
+    GuardMutant(
+        mutant_id="lane_b_runtime_nan_treasury_disabled",
+        rel_path="campaigns/colab_runner.py",
+        anchor="    if not isinstance(treasury_start_cu, (int, float)) or isinstance(treasury_start_cu, bool) or not math.isfinite(treasury_start_cu) or treasury_start_cu < 0.0:",
+        replacement="    if False and (not isinstance(treasury_start_cu, (int, float)) or isinstance(treasury_start_cu, bool) or not math.isfinite(treasury_start_cu) or treasury_start_cu < 0.0):",
+        positive_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_runner_dual_layer_teardown_and_runtime_breaker_preserve_siblings",
+        negative_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_runtime_breaker_rejects_nan_inf_and_negative_inputs_fail_closed",
+        description="Disables fail-closed NaN/inf/negative treasury_start_cu check in check_runtime_budget",
+    ),
+    GuardMutant(
+        mutant_id="quest_append_only_shrink_disabled",
+        rel_path="campaigns/quest_publisher.py",
+        anchor="        if len(cand_arr) < len(prev_arr):",
+        replacement="        if False and len(cand_arr) < len(prev_arr):",
+        positive_test="tests.test_quest_publisher.TestQuestPublisher.test_valid_quest_doc_and_append_only_merge",
+        negative_test="tests.test_quest_publisher.TestQuestPublisher.test_truncation_or_reordering_rejected_fail_closed",
+        description="Disables append-only shrinkage guard on #lab/quest history arrays",
+    ),
     # --- guards/pple_receipt.py ---
     GuardMutant(
         mutant_id="pple_trust_tier_check_disabled",
@@ -358,7 +431,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     ),
 )
 
-_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2")
+_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns")
 _STAGE_FILES: tuple[str, ...] = ("pyproject.toml",)
 
 

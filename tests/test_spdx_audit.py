@@ -147,6 +147,258 @@ class TestSpdxAudit(unittest.TestCase):
             )
             self.assertEqual(res_ok["status"], "PASS")
 
+    def test_g0_spdx_dataset_firewall_allows_clean_lanes_and_blocks_mutants(self) -> None:
+        from guards.spdx_audit import (
+            SPDX_TIER_CC0,
+            SPDX_TIER_CC_BY_4,
+            SPDX_TIER_HARD_BLOCKED,
+            SPDX_TIER_PERMISSIVE,
+            SPDX_TIER_SPDX_NULL,
+            classify_spdx_policy,
+            validate_dataset_provenance_entry,
+        )
+
+        # Positive controls across all 4 permitted lanes
+        ok_cc0, errs_cc0, t_cc0 = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "nist-shalm-2015",
+                "spdx": "17 U.S.C. § 105",
+                "source_ref": "https://s3.amazonaws.com/nist-belltestdata/belldata/",
+                "target_surface": "physproof_cc0",
+                "raw_bytes_in_target": 0,
+                "zero_bundled_raw_data": True,
+            }
+        )
+        self.assertTrue(ok_cc0, errs_cc0)
+        self.assertEqual(t_cc0, SPDX_TIER_CC0)
+
+        ok_ccby, errs_ccby, t_ccby = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "zenodo-20768087-ibm-qpu",
+                "spdx": "CC-BY-4.0",
+                "source_ref": "https://zenodo.org/api/records/20768087",
+                "target_surface": "forge_runtime",
+                "raw_bytes_in_target": 0,
+                "attribution_json_present": True,
+                "checksum": "a" * 64,
+            }
+        )
+        self.assertTrue(ok_ccby, errs_ccby)
+        self.assertEqual(t_ccby, SPDX_TIER_CC_BY_4)
+
+        ok_null, errs_null, t_null = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "pantheonplus-shoes",
+                "spdx": None,
+                "source_ref": "https://github.com/PantheonPlusSH0ES/DataRelease",
+                "target_surface": "ephemeral_tmp",
+                "storage_path": "/tmp/exp-c4-pantheon",
+                "wiped_on_exit": True,
+            }
+        )
+        self.assertTrue(ok_null, errs_null)
+        self.assertEqual(t_null, SPDX_TIER_SPDX_NULL)
+
+        ok_mit, errs_mit, t_mit = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "union3-v1.0.1",
+                "spdx": "MIT",
+                "source_ref": "https://zenodo.org/records/15825522",
+                "target_surface": "forge_runtime",
+                "raw_bytes_in_target": 0,
+            }
+        )
+        self.assertTrue(ok_mit, errs_mit)
+        self.assertEqual(t_mit, SPDX_TIER_PERMISSIVE)
+
+        # Planted negative-control mutants: hard-blocked NC-ND, GPLv3, 4TU, InC-NC
+        for mutant in (
+            {
+                "dataset_id": "zenodo-11399276",
+                "spdx": "CC-BY-NC-ND-4.0",
+                "source_ref": "https://zenodo.org/records/11399276",
+                "target_surface": "ephemeral_tmp",
+                "storage_path": "/tmp/x",
+                "wiped_on_exit": True,
+            },
+            {
+                "dataset_id": "cosmopower-jax",
+                "spdx": "GPL-3.0",
+                "source_ref": "https://pypi.org/project/cosmopower-jax/",
+                "target_surface": "forge_runtime",
+            },
+            {
+                "dataset_id": "4tu-bell",
+                "spdx": "InC-NC",
+                "source_ref": "https://data.4tu.nl/articles/123",
+                "target_surface": "ephemeral_tmp",
+                "storage_path": "/tmp/y",
+                "wiped_on_exit": True,
+            },
+            # Lying metadata mutant: claims MIT/CC0-1.0 while pointing at Zenodo 11399276 or 4tu.nl!
+            {
+                "dataset_id": "sneaky-alias-nc-nd",
+                "spdx": "MIT",
+                "source_ref": "https://zenodo.org/records/11399276",
+                "target_surface": "forge_runtime",
+            },
+            {
+                "dataset_id": "sneaky-alias-4tu",
+                "spdx": "CC0-1.0",
+                "source_ref": "https://data.4tu.nl/articles/999999",
+                "target_surface": "physproof_cc0",
+                "raw_bytes_in_target": 0,
+                "zero_bundled_raw_data": True,
+            },
+        ):
+            ok_m, errs_m, t_m = validate_dataset_provenance_entry(mutant)
+            self.assertFalse(ok_m)
+            self.assertEqual(t_m, SPDX_TIER_HARD_BLOCKED)
+            self.assertTrue(any("hard_blocked_license_or_dataset" in e for e in errs_m), errs_m)
+
+        # Planted mutant: CC-BY-4.0 leaking onto CC0 PhysProof or public R2
+        for bad_surface in ("physproof_cc0", "r2_public"):
+            ok_leak, errs_leak, _ = validate_dataset_provenance_entry(
+                {
+                    "dataset_id": "desi-dr1-dr2-bao",
+                    "spdx": "CC-BY-4.0",
+                    "source_ref": "https://data.desi.lbl.gov/public/dr1/LICENSE.md",
+                    "target_surface": bad_surface,
+                    "attribution_json_present": True,
+                    "checksum": "b" * 64,
+                }
+            )
+            self.assertFalse(ok_leak)
+            self.assertTrue(any("non_cc0_zero_byte_violation" in e for e in errs_leak), errs_leak)
+
+        # Planted mutant: spdx=null (DES-SN5YR / DR6-ACT-lite / bao_data) outside /tmp or unwiped
+        ok_sn, errs_sn, _ = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "des-sn5yr",
+                "spdx": "spdx=null",
+                "source_ref": "https://github.com/des-science/DES-SN5YR",
+                "target_surface": "r2_public",
+                "storage_path": "/var/data/sn5yr",
+                "wiped_on_exit": False,
+            }
+        )
+        self.assertFalse(ok_sn)
+        self.assertTrue(any("spdx_null_surface_violation" in e for e in errs_sn), errs_sn)
+        self.assertTrue(any("spdx_null_path_violation" in e for e in errs_sn), errs_sn)
+        self.assertTrue(any("spdx_null_wipe_violation" in e for e in errs_sn), errs_sn)
+
+        # Unknown/unrecognized license fails closed to HARD_BLOCKED
+        self.assertEqual(classify_spdx_policy("Proprietary-Custom-1.0"), SPDX_TIER_HARD_BLOCKED)
+
+    def test_lying_cc0_laundering_of_known_cc_by_4_or_mit_dataset_rejected(self) -> None:
+        from guards.spdx_audit import (
+            SPDX_TIER_CC_BY_4,
+            SPDX_TIER_PERMISSIVE,
+            validate_dataset_provenance_entry,
+        )
+
+        # Exact repro from GW0 audit: known CC-BY-4.0 dataset declared as CC0-1.0 on physproof_cc0
+        ok_ccby, errs_ccby, t_ccby = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "zenodo-20768087-ibm-qpu",
+                "spdx": "CC0-1.0",
+                "source_ref": "https://zenodo.org/api/records/20768087",
+                "target_surface": "physproof_cc0",
+                "raw_bytes_in_target": 0,
+                "zero_bundled_raw_data": True,
+            }
+        )
+        self.assertFalse(ok_ccby)
+        self.assertEqual(t_ccby, SPDX_TIER_CC_BY_4)
+        self.assertTrue(any("non_cc0_zero_byte_violation" in e for e in errs_ccby), errs_ccby)
+        self.assertTrue(any("spdx_tier_laundering_mismatch" in e for e in errs_ccby), errs_ccby)
+
+        # Unknown alias pointing at a known CC-BY-4.0 Zenodo archive URL cannot launder as CC0-1.0
+        ok_alias, errs_alias, t_alias = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "renamed-qpu-shots",
+                "spdx": "CC0-1.0",
+                "source_ref": "https://zenodo.org/records/20768087",
+                "target_surface": "r2_public",
+                "raw_bytes_in_target": 0,
+            }
+        )
+        self.assertFalse(ok_alias)
+        self.assertEqual(t_alias, SPDX_TIER_CC_BY_4)
+        self.assertTrue(any("non_cc0_zero_byte_violation" in e for e in errs_alias), errs_alias)
+
+        # Known MIT dataset declared as CC0-1.0 fails closed even with 0 raw bytes
+        ok_mit, errs_mit, t_mit = validate_dataset_provenance_entry(
+            {
+                "dataset_id": "union3-v1.0.1",
+                "spdx": "CC0-1.0",
+                "source_ref": "https://zenodo.org/records/15825522",
+                "target_surface": "physproof_cc0",
+                "raw_bytes_in_target": 0,
+                "zero_bundled_raw_data": True,
+            }
+        )
+        self.assertFalse(ok_mit)
+        self.assertEqual(t_mit, SPDX_TIER_PERMISSIVE)
+        self.assertTrue(any("spdx_tier_laundering_mismatch" in e for e in errs_mit), errs_mit)
+
+    def test_zero_byte_surface_scanner_kills_planted_license_archive_and_pii_mutants(self) -> None:
+        from guards.spdx_audit import audit_zero_byte_surface
+
+        with tempfile.TemporaryDirectory() as td:
+            clean_dir = Path(td) / "clean_cc0"
+            clean_dir.mkdir()
+            (clean_dir / "Summary.lean").write_text(
+                "/-! Clean CC0-1.0 summary with zero raw bytes and zero PII. -/\n"
+                "def count : Nat := 11892\n",
+                encoding="utf-8",
+            )
+            ok_clean, errs_clean, summ_clean = audit_zero_byte_surface(
+                clean_dir, surface="physproof_cc0"
+            )
+            self.assertTrue(ok_clean, errs_clean)
+            self.assertEqual(summ_clean["files_scanned"], 1)
+
+            # Planted mutants: CC-BY-4.0 text, NC-ND Zenodo 11399276, raw .hdf5, spdx=null repo, PII & hostname
+            bad_dir = Path(td) / "tainted_cc0"
+            bad_dir.mkdir()
+            (bad_dir / "raw_leak.hdf5").write_bytes(b"\x89HDF\r\n\x1a\n")
+            (bad_dir / "license_leak.txt").write_text(
+                "License: CC-BY-4.0\n"
+                "Mirror: https://zenodo.org/records/11399276\n"
+                "Dataset: PantheonPlusSH0ES\n"
+                "Contact: researcher@gmail.com\n"
+                "Path: C:\\Users\\alice\\secrets\n"
+                "Host: workstation-01.local\n",
+                encoding="utf-8",
+            )
+            ok_bad, errs_bad, _ = audit_zero_byte_surface(
+                bad_dir,
+                surface="physproof_cc0",
+                extra_pii_terms=["ExampleRedactedSurname"],
+            )
+            self.assertFalse(ok_bad)
+            joined = "\n".join(errs_bad)
+            self.assertIn("bundled_raw_archive_forbidden", joined)
+            self.assertIn("non_cc0_cc_by_4_forbidden", joined)
+            self.assertIn("hard_blocked_spdx", joined)
+            self.assertIn("spdx_null_outside_tmp", joined)
+            self.assertIn("personal_email", joined)
+            self.assertIn("windows_home_path", joined)
+            self.assertIn("local_hostname_detected", joined)
+
+            # Planted extra PII term (e.g. caller-supplied surname redaction)
+            pii_dir = Path(td) / "pii_only"
+            pii_dir.mkdir()
+            (pii_dir / "note.md").write_text("Author: ExampleRedactedSurname\n", encoding="utf-8")
+            ok_pii, errs_pii, _ = audit_zero_byte_surface(
+                pii_dir,
+                surface="r2_public",
+                extra_pii_terms=["ExampleRedactedSurname"],
+            )
+            self.assertFalse(ok_pii)
+            self.assertTrue(any("redacted_term_detected" in e for e in errs_pii), errs_pii)
+
 
 if __name__ == "__main__":
     unittest.main()
