@@ -1056,26 +1056,45 @@ def _mark_planned_status(
     run_receipts: dict[str, str] | None = None,
     landed_bridges: dict[str, list[str]] | None = None,
     detected_bridges: dict[str, dict[str, Any]] | None = None,
+    campaign_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Separate target tiers from achieved tiers so nothing un-run or un-merged renders as achieved."""
     receipts = run_receipts or {}
     manual_landed = landed_bridges or {}
     auto_landed = detected_bridges or {}
+    meta_by_id = campaign_metadata or {}
     for c in campaigns:
         target = int(c["etier"])
         receipt = receipts.get(c["id"])
+        meta = meta_by_id.get(c["id"]) or {}
         wave_slug = str(c["wave"]).lower().replace("+", "_")
         c["etier"] = target
         c["target_etier"] = target
         c["achieved_etier"] = target if receipt else None
         c["run_receipt"] = receipt
-        c["attestation_receipt"] = receipt
-        c["status"] = "VERIFIED" if receipt else f"planned_{wave_slug}"
-        c["display_label"] = (
-            f"etier={target}"
-            if receipt
-            else f"TARGET etier={target} · PLANNED {c['wave']} (no run receipt yet)"
-        )
+        # Only populate attestation_receipt when an actual Ed25519 signature is supplied
+        c["attestation_receipt"] = meta.get("ed25519_attestation_receipt") if receipt else None
+        if receipt:
+            c["status"] = "VERIFIED"
+            c["display_label"] = f"etier={target}"
+        elif meta.get("gated_status"):
+            c["status"] = str(meta["gated_status"])
+            c["display_label"] = f"TARGET etier={target} · {c['status']} (no run receipt yet)"
+        else:
+            c["status"] = f"planned_{wave_slug}"
+            c["display_label"] = f"TARGET etier={target} · PLANNED {c['wave']} (no run receipt yet)"
+        for opt_k in (
+            "merkle_root",
+            "cu_spent",
+            "lean_module",
+            "lean_modules",
+            "proof_key",
+            "proof_keys",
+            "wasm_proofs",
+            "headline_metrics",
+        ):
+            if opt_k in meta and meta[opt_k] is not None:
+                c[opt_k] = meta[opt_k]
         if not receipt:
             c["kernel_scope"] = "PLANNED: " + c["kernel_scope"]
     for b in bridges:
@@ -1116,6 +1135,7 @@ def build_three_lab_v2_shards(
     generated_utc: str = "2026-12-14T03:00:00Z",
     run_receipts: dict[str, str] | None = None,
     landed_bridges: dict[str, list[str]] | None = None,
+    campaign_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build and budget-validate `lab-v2.json`, `lab-omnibus.json`, and `lab-campaigns.json`."""
     extracted = extract_omnibus_data(physproof_repo)
@@ -1146,6 +1166,7 @@ def build_three_lab_v2_shards(
         run_receipts=run_receipts,
         landed_bridges=landed_bridges,
         detected_bridges=detected_bridges,
+        campaign_metadata=campaign_metadata,
     )
 
     # Shard 2: /data/lab-omnibus.json (<= 65 KB gz)
@@ -1256,6 +1277,11 @@ def build_three_lab_v2_shards(
                 "attestation_receipt": c["attestation_receipt"],
                 "causal_status": c["causal_status"],
                 "gate": c["gate"],
+                **{
+                    k: c[k]
+                    for k in ("merkle_root", "cu_spent", "lean_module", "lean_modules", "proof_key", "proof_keys", "wasm_proofs")
+                    if k in c
+                },
             }
             for c in campaigns
         ],
@@ -1316,6 +1342,7 @@ def emit_three_lab_v2_shards(
     generated_utc: str = "2026-12-14T03:00:00Z",
     run_receipts: dict[str, str] | None = None,
     landed_bridges: dict[str, list[str]] | None = None,
+    campaign_metadata: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Extract and write `lab-v2.json`, `lab-omnibus.json`, and `lab-campaigns.json`."""
     bundle = build_three_lab_v2_shards(
@@ -1324,6 +1351,7 @@ def emit_three_lab_v2_shards(
         generated_utc=generated_utc,
         run_receipts=run_receipts,
         landed_bridges=landed_bridges,
+        campaign_metadata=campaign_metadata,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     for fname, key in (
@@ -1359,6 +1387,11 @@ def main(argv: list[str] | None = None) -> int:
         metavar="BRIDGE=LEAN_MODULE",
         help="Mark a bridge kernel-checked only with a merged Lean module (repeatable)",
     )
+    parser.add_argument(
+        "--campaign-meta-json",
+        default=None,
+        help="Optional JSON file mapping campaign IDs to verified merkle_root, cu_spent, lean_module, proof_key, gated_status",
+    )
     args = parser.parse_args(argv)
 
     receipts: dict[str, str] = {}
@@ -1373,6 +1406,9 @@ def main(argv: list[str] | None = None) -> int:
         if not sep or not key.strip() or not val.strip():
             parser.error(f"--landed-bridge expects BRIDGE=LEAN_MODULE, got {item!r}")
         landed.setdefault(key.strip(), []).append(val.strip())
+    camp_meta: dict[str, dict[str, Any]] | None = None
+    if args.campaign_meta_json:
+        camp_meta = json.loads(Path(args.campaign_meta_json).read_text(encoding="utf-8"))
 
     metrics = emit_three_lab_v2_shards(
         physproof_repo=Path(args.physproof_repo).resolve(),
@@ -1381,6 +1417,7 @@ def main(argv: list[str] | None = None) -> int:
         generated_utc=args.generated_utc,
         run_receipts=receipts,
         landed_bridges=landed,
+        campaign_metadata=camp_meta,
     )
     print(json.dumps(metrics, indent=2, sort_keys=True))
     return 0 if metrics["all_budgets_pass"] else 1
