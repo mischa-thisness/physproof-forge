@@ -125,6 +125,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_pin_schema_mismatch_and_custom_project_prefix",
         description="Disables pin schema version check in rsi_guard.verify_pin",
     ),
+    GuardMutant(
+        mutant_id="rsi_prelude_header_check_disabled",
+        rel_path="guards/rsi_guard.py",
+        anchor='    if PRELUDE_HEADER_RE.search(clean.replace("«", "").replace("»", "")):',
+        replacement='    if False and PRELUDE_HEADER_RE.search(clean.replace("«", "").replace("»", "")):',
+        positive_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_proof_body_refactor_preserves_pin",
+        negative_test="tests.test_rsi_guard.TestTransitiveStatementAndDefsPin.test_prelude_header_injection_fails_closed",
+        description="Disables fail-closed empty-environment prelude header rejection (lean4#17202) in rsi_guard",
+    ),
     # --- guards/ndjson_pin.py ---
     GuardMutant(
         mutant_id="ndjson_axiom_check_disabled",

@@ -310,6 +310,70 @@ class TestTransitiveStatementAndDefsPin(unittest.TestCase):
             ok_v, errs_v = verify_pin(root, pin)
             self.assertFalse(ok_v, f"Expected variable injection to break pin: {errs_v}")
 
+    def test_prelude_header_injection_fails_closed(self) -> None:
+        """lean4#17202 negative control: injecting `prelude` or `module prelude` MUST fail closed."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            self._make_mini_repo(root)
+            # Benign identifier named `prelude` after `import` must NOT trip pin
+            (root / "PhysProof" / "Core" / "Defs.lean").write_text(
+                "import Init\n"
+                "/-! Helper definitions with benign prelude ident. -/\n"
+                "namespace PhysProof.Core\n"
+                "def prelude : Nat := 1\n"
+                "def energyFloor (n : Nat) : Nat := n + prelude\n"
+                "def energyBound (n : Nat) : Prop := 0 < energyFloor n\n"
+                "end PhysProof.Core\n",
+                encoding="utf-8",
+            )
+            pin = compute_statement_and_defs_pin(root, "PhysProof/Core/Thm.lean", "main_bound")
+            ok_clean, errs_clean = verify_pin(root, pin)
+            self.assertTrue(ok_clean, f"False positive on benign `def prelude`: {errs_clean}")
+
+            # 1. Injecting bare `prelude`, `module prelude`, or BOM+`prelude` into target file MUST fail closed
+            for header in (
+                "prelude\n",
+                "/-! Leading doc. -/\nprelude\n",
+                "module prelude\n",
+                "\ufeffprelude\n",
+            ):
+                with self.subTest(header=header):
+                    (root / "PhysProof" / "Core" / "Thm.lean").write_text(
+                        header
+                        + "import PhysProof.Core.Defs\n"
+                        "/-! Target theorem. -/\n"
+                        "namespace PhysProof.Core\n"
+                        "inductive Bool.true.{u} : Type (u + 1)\n"
+                        "theorem main_bound (n : Nat) : energyBound n := Nat.succ_pos n\n"
+                        "end PhysProof.Core\n",
+                        encoding="utf-8",
+                    )
+                    ok_bad, errs_bad = verify_pin(root, pin)
+                    self.assertFalse(ok_bad, f"Expected `{header.strip()}` injection to fail closed!")
+                    self.assertTrue(any("forbidden_prelude_header" in e for e in errs_bad), errs_bad)
+
+            # 2. Restoring target and injecting `prelude` into an imported transitive module MUST also fail closed
+            (root / "PhysProof" / "Core" / "Thm.lean").write_text(
+                "import PhysProof.Core.Defs\n"
+                "/-! Target theorem. -/\n"
+                "namespace PhysProof.Core\n"
+                "theorem main_bound (n : Nat) : energyBound n := Nat.succ_pos n\n"
+                "end PhysProof.Core\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Core" / "Defs.lean").write_text(
+                "prelude\n"
+                "/-! Poisoned transitive import. -/\n"
+                "namespace PhysProof.Core\n"
+                "def energyFloor (n : Nat) : Nat := n + 1\n"
+                "def energyBound (n : Nat) : Prop := 0 < energyFloor n\n"
+                "end PhysProof.Core\n",
+                encoding="utf-8",
+            )
+            ok_dep, errs_dep = verify_pin(root, pin)
+            self.assertFalse(ok_dep, "Expected transitive `prelude` import injection to fail closed!")
+            self.assertTrue(any("forbidden_prelude_header" in e for e in errs_dep), errs_dep)
+
     def test_pin_schema_mismatch_and_custom_project_prefix(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

@@ -103,6 +103,10 @@ IMPORT_RE = re.compile(
     re.MULTILINE,
 )
 
+PRELUDE_HEADER_RE = re.compile(
+    r"\A\ufeff?\s*(?:module\s+)?(?P<kw>prelude)(?![A-Za-z0-9_'₀-₉ₐ-ₓ])"
+)
+
 DECL_HEAD_RE = re.compile(
     r"^[ \t]*(?P<attrs>(?:@\[[^\]]*\]\s*)*)"
     r"(?P<mods>(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local|meta)\s+)*)"
@@ -486,6 +490,11 @@ def parse_lean_file(repo: Path, path: Path) -> tuple[list[str], list[ParsedDecl]
     mod = module_name_from_rel(rel)
     src = path_res.read_text(encoding="utf-8", errors="replace")
     clean = strip_lean_comments(src)
+
+    if PRELUDE_HEADER_RE.search(clean.replace("«", "").replace("»", "")):
+        raise ValueError(
+            f"forbidden_prelude_header: {rel} declares empty-environment `prelude` header (lean4#17202)"
+        )
 
     imports = [m.group(1).replace("«", "").replace("»", "") for m in IMPORT_RE.finditer(clean)]
     boundaries = sorted({m.start() for m in TOP_BOUNDARY_RE.finditer(clean)})

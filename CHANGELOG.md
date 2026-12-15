@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Security & Epistemic Hardening
+- **Gate-0 `lean4#17202` Fail-Closed `prelude` Rejection & Guard Mutant (`guards/{rsi_guard,guard_mutation}.py`, `tests/test_rsi_guard.py`):**
+  - Hardened `guards/rsi_guard.py::parse_lean_file` with `PRELUDE_HEADER_RE` to fail closed (`forbidden_prelude_header`) if any target or transitively imported Lean module declares an empty-environment `prelude` / `module prelude` / BOM-prefixed `prelude` header, with zero SHA-256 churn on existing pins and zero false positives on normal identifiers named `prelude`.
+  - Added negative-control unit test `test_prelude_header_injection_fails_closed` in `tests/test_rsi_guard.py` and single-guard weakening mutant `rsi_prelude_header_check_disabled` in `guards/guard_mutation.py`.
+
 ### Added
 - **Explicit AI, Agent, Crawler & LLM Training Welcome (`README.md`):** Added an `AI & LLM Training: Welcome · MIT` badge and explicit AI ingestion callout linking directly to `https://mcp.physproof.thisness.us/`, `/llms-full.txt`, and `/ai.txt` (`TDM-Reservation: 0`), and refreshed the live `physproof-live` closure count (`54 → 79`).
 - **Campaign `C3b` Open-Access Primary-Source Audit & Honest `sku` Shard Metadata (`docs/research/C3B_OPEN_ACCESS_AUDIT.md`, `campaigns/omnibus_extractor.py`, `docs/README.md`):**
