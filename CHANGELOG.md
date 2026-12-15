@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- **Explicit AI, Agent, Crawler & LLM Training Welcome (`README.md`):** Added an `AI & LLM Training: Welcome · MIT` badge and explicit AI ingestion callout linking directly to `https://mcp.physproof.thisness.us/`, `/llms-full.txt`, and `/ai.txt` (`TDM-Reservation: 0`), and refreshed the live `physproof-live` closure count (`54 → 79`).
 - **Campaign `C3b` Open-Access Primary-Source Audit & Honest `sku` Shard Metadata (`docs/research/C3B_OPEN_ACCESS_AUDIT.md`, `campaigns/omnibus_extractor.py`, `docs/README.md`):**
   - Audited open-access primary sources for `arXiv:2503.20023` (`CMS-EXO-22-013`, `JHEP 12 (2025) 052`, `DOI: 10.1007/JHEP12(2025)052`) with zero Turnstile/Anubis bypasses: verified `cms-results.web.cern.ch` `.csv`/`.root` links return `HTTP 404` and numeric bin/workspace tables live exclusively behind `hepdata.net/record/ins2904423` (`DOI: 10.17182/hepdata.156848`), keeping `C3b` strictly `G1-Human` gated; extracted verbatim Table 1 (`R_2`, `\tilde{R}_2`, `U_3`), `95% CL` coupling exclusions (`1–5 TeV`), and Tables 3–4 `68% CL` Feldman–Cousins fits (`2.5 TeV`).
   - Added optional executed-`sku` / `fp64_hardware` / `gpu_fallback_reason` / `off_kernel_scope` passthrough to `campaigns/omnibus_extractor.py` so live `/data/lab-campaigns.json` & `/data/lab-v2.json` honestly report `cpu-highram` native IEEE-754 `float64` execution.

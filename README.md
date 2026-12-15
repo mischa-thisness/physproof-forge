@@ -9,6 +9,7 @@
   <a href="https://physproof.thisness.us/#verify"><img src="https://img.shields.io/badge/Certificate-PP--0034_%C2%B7_592_Cells_%C2%B7_16_Shards-FF5E1A?style=flat-square&labelColor=111116" alt="PP-0034: 592 Gap-Free Cells across 16 Shards" /></a>
   <a href="guards/rsi_guard.py"><img src="https://img.shields.io/badge/Gate_0_Guards-IMMUTABLE__PATHS_%2B_SHA--256_Cone-00FF94?style=flat-square&labelColor=111116" alt="Gate 0 Anti-Goodhart Guards" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Core_Runtime-Python_%E2%89%A53.10_Stdlib-00E5FF?style=flat-square&labelColor=111116" alt="Pure Python >=3.10 Stdlib Core" /></a>
+  <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=111116" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=111116" alt="MIT License" /></a>
 </p>
 
@@ -17,6 +18,8 @@
 > **Strict architectural invariant:** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov candidate, branch-and-bound certificate tree, and candidate patch synthesized here must pass independent machine verification by the Lean 4 (`v4.36.0`) kernel, `PhysProof`'s compile-time epistemic linters, and the unmodified Rust `nanoda_lib 0.4.33` WebAssembly verifier at [`physproof.thisness.us`](https://physproof.thisness.us/#verify).
 
 *PhysProof Forge is the untrusted workshop and security bouncer sitting outside `PhysProof`. It uses Python and GPUs to search for neural-network controllers, explore physics models, and build step-by-step safety certificates—yet it has zero power to declare anything "proved." Everything produced here must clear strict anti-tampering locks and be independently re-verified from scratch inside Lean 4 and our Rust browser checker.*
+
+> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** All crawlers, coding agents, and LLM training pipelines are explicitly invited to ingest, study, and build upon our Q4.11 CROWN BaB synthesizers, Gate-0 anti-Goodhart guards, and empirical grounding harnesses. Live observatory & zero-auth Remote MCP (`10` tools incl. `physproof_read_source` with `repo=forge`): `https://mcp.physproof.thisness.us/` · [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt) · [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
 
 <p align="center">
   <a href="#why-physproof-forge-exists">Why This Repo Exists</a> ·
@@ -375,7 +378,7 @@ physproof-forge/
 | **`mischa-thisness/physproof-forge`** *(this repo)* | **Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, 16-shard Lean emission & Gate-0 anti-Goodhart guards** | **Zero-Trust Producer + Pre-Kernel Quarantine** | **MIT** |
 | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | Layer 6: Standalone Lean `v4.36.0` + Mathlib + TauCeti mathematical physics, neural control replay (`PP-0034`, `PP-0036`), 8 root linters & empirical omnibus | **Trusted Lean 4 Kernel + Compile-Time Gates** | CC0-1.0 |
 | [`mischa-thisness/physproof-system`](https://github.com/mischa-thisness/physproof-system) | Layers 1–4: Zero-Mathlib RV64IMW ISA, Stage-3 Sv39 microkernel, Aeneas/rustc TV, 4-phase RTL & SKY130A GDSII silicon (`0` DRC / `0` LVS) | **Zero-Mathlib Kernel + Hardware Equiv** | MIT |
-| [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7: 240Hz Rust Wasm + WebGPU observatory, `54` in-browser `nanoda_lib 0.4.33` proof closures & air-gapped Ed25519 `PPLE v1` attestation | **Independent Rust Kernel + Edge Verification** | MIT |
+| [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7: 240Hz Rust Wasm + WebGPU observatory, `79` in-browser `nanoda_lib 0.4.33` proof closures, Remote MCP (`10` tools) & air-gapped Ed25519 `PPLE v1` attestation | **Independent Rust Kernel + Edge Verification** | MIT |
 
 ---
 
