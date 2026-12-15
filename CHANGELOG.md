@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Security & Epistemic Hardening
+- **Gate-0 Intensional `CIC_0` (`--tier zero_axiom`) NDJSON Pinning & 3 New Guard Mutants (`CNL-20261214-7FEF` — `guards/{ndjson_pin,guard_mutation}.py`, `tests/test_ndjson_pin_zero_axiom.py`):**
+  - Added `--tier {kernel_pure,zero_axiom}` (default `kernel_pure`) and `audit_closure` API to `guards/ndjson_pin.py`, enforcing `allowed_axioms = frozenset()`, `allowed_opaques = frozenset()`, `max_quots = 0`, `max_opaques = 0`, and `require_target_is_proof = True` (rejecting non-`thm` targets, any axiom/quot/opaque, and any relaxing override) while tracking `quots_used` and `target_is_proof`.
+  - Added `tests/test_ndjson_pin_zero_axiom.py` (`22/22` tests PASS covering positive `CIC_0`, corrupt NDJSON, `def` target, `Quot`-only, `String.Internal.append` opaque, `propext`, and override rejection) and 3 single-guard weakening mutants (`ndjson_zero_axiom_quot_check_disabled`, `ndjson_zero_axiom_opaque_check_disabled`, `ndjson_zero_axiom_target_proof_disabled`) bringing `guards.guard_mutation` to **`66/66` killed (`100%`, `0` survived)**.
 - **Gate-0 `lean4#17202` Fail-Closed `prelude` Rejection & Guard Mutant (`guards/{rsi_guard,guard_mutation}.py`, `tests/test_rsi_guard.py`):**
   - Hardened `guards/rsi_guard.py::parse_lean_file` with `PRELUDE_HEADER_RE` to fail closed (`forbidden_prelude_header`) if any target or transitively imported Lean module declares an empty-environment `prelude` / `module prelude` / BOM-prefixed `prelude` header, with zero SHA-256 churn on existing pins and zero false positives on normal identifiers named `prelude`.
   - Added negative-control unit test `test_prelude_header_injection_fails_closed` in `tests/test_rsi_guard.py` and single-guard weakening mutant `rsi_prelude_header_check_disabled` in `guards/guard_mutation.py`.

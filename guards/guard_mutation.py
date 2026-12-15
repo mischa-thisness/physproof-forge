@@ -207,6 +207,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_pinned_def_target_body_mutation_and_mdata_fails_closed",
         description="Drops target value digest when pinning a computational def target",
     ),
+    GuardMutant(
+        mutant_id="ndjson_zero_axiom_quot_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='    if max_quots is not None and len(quots_used) > max_quots:\n        violations.append(f"quot_declarations_reached: {sorted(quots_used)}")',
+        replacement='    if False and max_quots is not None and len(quots_used) > max_quots:\n        violations.append(f"quot_declarations_reached: {sorted(quots_used)}")',
+        positive_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_positive_cic0_pure_control",
+        negative_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_negative_3_quot_only_closure_rejected_in_zero_axiom",
+        description="Disables zero_axiom max_quots == 0 gate in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_zero_axiom_opaque_check_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='    if max_opaques is not None and len(opaques_used) > max_opaques:\n        violations.append(\n            f"opaque_count_exceeds_limit: {sorted(opaques_used)} (max_opaques={max_opaques})"\n        )',
+        replacement='    if False and max_opaques is not None and len(opaques_used) > max_opaques:\n        violations.append(\n            f"opaque_count_exceeds_limit: {sorted(opaques_used)} (max_opaques={max_opaques})"\n        )',
+        positive_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_positive_cic0_pure_control",
+        negative_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_negative_4_string_internal_append_opaque_rejected_in_zero_axiom",
+        description="Disables zero_axiom max_opaques == 0 gate in kernel NDJSON closure",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_zero_axiom_target_proof_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor='    if require_target_is_proof and target_kind != "thm":\n        violations.append(f"target_not_proof: kind={target_kind!r} (expected \'thm\')")',
+        replacement='    if False and require_target_is_proof and target_kind != "thm":\n        violations.append(f"target_not_proof: kind={target_kind!r} (expected \'thm\')")',
+        positive_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_positive_cic0_pure_control",
+        negative_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_negative_2_def_non_proof_target_rejected_in_zero_axiom",
+        description="Disables zero_axiom require_target_is_proof (thm-only) gate in kernel NDJSON closure",
+    ),
     # --- guards/spdx_audit.py ---
     GuardMutant(
         mutant_id="spdx_root_deps_check_disabled",

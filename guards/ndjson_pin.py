@@ -45,6 +45,8 @@ from typing import Any, Iterable, Sequence
 
 SCHEMA_VERSION = "physproof-ndjson-pin/v1"
 SUPPORTED_EXPORT_FORMAT_VERSIONS: frozenset[str] = frozenset({"3.1.0"})
+SUPPORTED_TIERS: frozenset[str] = frozenset({"kernel_pure", "zero_axiom"})
+DEFAULT_TIER = "kernel_pure"
 
 DEFAULT_ALLOWED_AXIOMS: frozenset[str] = frozenset(
     {
@@ -629,15 +631,55 @@ def _audit_block_safety(
                 unsafe_out.add(closure.names[item["name"]])
 
 
+def _resolve_tier_policy(
+    *,
+    tier: str,
+    allowed_axioms: frozenset[str] | None,
+    allowed_opaques: frozenset[str] | None,
+    max_quots: int | None,
+    max_opaques: int | None,
+    require_target_is_proof: bool | None,
+) -> tuple[frozenset[str], frozenset[str], int | None, int | None, bool]:
+    """Resolve fail-closed policy parameters for a verification tier."""
+    if tier not in SUPPORTED_TIERS:
+        raise ValueError(
+            f"Unsupported tier {tier!r} (supported={sorted(SUPPORTED_TIERS)})"
+        )
+    if tier == "zero_axiom":
+        if allowed_axioms:
+            raise ValueError("tier='zero_axiom' forbids non-empty allowed_axioms")
+        if allowed_opaques:
+            raise ValueError("tier='zero_axiom' forbids non-empty allowed_opaques")
+        if max_quots is not None and max_quots != 0:
+            raise ValueError("tier='zero_axiom' requires max_quots == 0")
+        if max_opaques is not None and max_opaques != 0:
+            raise ValueError("tier='zero_axiom' requires max_opaques == 0")
+        if require_target_is_proof is False:
+            raise ValueError("tier='zero_axiom' requires require_target_is_proof == True")
+        return frozenset(), frozenset(), 0, 0, True
+    return (
+        DEFAULT_ALLOWED_AXIOMS if allowed_axioms is None else frozenset(allowed_axioms),
+        DEFAULT_ALLOWED_OPAQUES if allowed_opaques is None else frozenset(allowed_opaques),
+        max_quots,
+        max_opaques,
+        bool(require_target_is_proof) if require_target_is_proof is not None else False,
+    )
+
+
 def _audit_ndjson_policy(
     *,
     axioms_used: Sequence[str],
     unsafe_decls: Sequence[str],
     partial_decls: Sequence[str],
     opaques_used: Sequence[str],
+    quots_used: Sequence[str] = (),
+    target_kind: str = "thm",
     type_cone_names: Sequence[str],
     allowed_axioms: frozenset[str],
     allowed_opaques: frozenset[str],
+    max_quots: int | None = None,
+    max_opaques: int | None = None,
+    require_target_is_proof: bool = False,
     origin_project_roots: Sequence[str],
     allowed_statement_prefixes: Sequence[str],
     foundation_constants: frozenset[str],
@@ -645,6 +687,9 @@ def _audit_ndjson_policy(
 ) -> list[str]:
     """Fail-closed policy check over extracted kernel proof-trust and origin facts."""
     violations: list[str] = []
+
+    if require_target_is_proof and target_kind != "thm":
+        violations.append(f"target_not_proof: kind={target_kind!r} (expected 'thm')")
 
     bad_axioms = sorted(a for a in axioms_used if a not in allowed_axioms)
     if bad_axioms:
@@ -659,6 +704,14 @@ def _audit_ndjson_policy(
     bad_opaques = sorted(o for o in opaques_used if o not in allowed_opaques)
     if bad_opaques:
         violations.append(f"unauthorized_opaque_declarations: {bad_opaques}")
+
+    if max_quots is not None and len(quots_used) > max_quots:
+        violations.append(f"quot_declarations_reached: {sorted(quots_used)}")
+
+    if max_opaques is not None and len(opaques_used) > max_opaques:
+        violations.append(
+            f"opaque_count_exceeds_limit: {sorted(opaques_used)} (max_opaques={max_opaques})"
+        )
 
     if forbidden_statement_prefixes:
         bad_forb = sorted(
@@ -702,14 +755,32 @@ def compute_ndjson_kernel_pin(
     closure: NdjsonClosure,
     target_decl: str,
     *,
-    allowed_axioms: frozenset[str] = DEFAULT_ALLOWED_AXIOMS,
-    allowed_opaques: frozenset[str] = DEFAULT_ALLOWED_OPAQUES,
+    tier: str = DEFAULT_TIER,
+    allowed_axioms: frozenset[str] | None = None,
+    allowed_opaques: frozenset[str] | None = None,
+    max_quots: int | None = None,
+    max_opaques: int | None = None,
+    require_target_is_proof: bool | None = None,
     origin_project_roots: Sequence[str] = (),
     allowed_statement_prefixes: Sequence[str] = (),
     foundation_constants: frozenset[str] = frozenset(),
     forbidden_statement_prefixes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Compute a kernel-level Merkle-DAG statement & type-cone pin plus trust audit."""
+    (
+        eff_allowed_axioms,
+        eff_allowed_opaques,
+        eff_max_quots,
+        eff_max_opaques,
+        eff_require_target_is_proof,
+    ) = _resolve_tier_policy(
+        tier=tier,
+        allowed_axioms=allowed_axioms,
+        allowed_opaques=allowed_opaques,
+        max_quots=max_quots,
+        max_opaques=max_opaques,
+        require_target_is_proof=require_target_is_proof,
+    )
     if target_decl not in closure.decls:
         raise KeyError(f"Declaration {target_decl!r} not found in NDJSON closure")
     kind, target = closure.decls[target_decl]
@@ -893,6 +964,7 @@ def compute_ndjson_kernel_pin(
     unsafe_decls: set[str] = set()
     partial_decls: set[str] = set()
     opaques_used: set[str] = set()
+    quots_used: set[str] = set()
     proof_visited: set[str] = set()
     seen_proof_exprs: set[int] = set()
     proof_queue: list[str] = [target_decl]
@@ -940,6 +1012,7 @@ def compute_ndjson_kernel_pin(
                 if r not in proof_visited:
                     proof_queue.append(r)
         elif ckind == "quot":
+            quots_used.add(cname)
             for r in hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs):
                 if r not in proof_visited:
                     proof_queue.append(r)
@@ -962,15 +1035,21 @@ def compute_ndjson_kernel_pin(
     sorted_unsafe = sorted(unsafe_decls)
     sorted_partial = sorted(partial_decls)
     sorted_opaques = sorted(opaques_used)
+    sorted_quots = sorted(quots_used)
 
     violations = _audit_ndjson_policy(
         axioms_used=sorted_axioms,
         unsafe_decls=sorted_unsafe,
         partial_decls=sorted_partial,
         opaques_used=sorted_opaques,
+        quots_used=sorted_quots,
+        target_kind=kind,
         type_cone_names=sorted(type_cone_names),
-        allowed_axioms=allowed_axioms,
-        allowed_opaques=allowed_opaques,
+        allowed_axioms=eff_allowed_axioms,
+        allowed_opaques=eff_allowed_opaques,
+        max_quots=eff_max_quots,
+        max_opaques=eff_max_opaques,
+        require_target_is_proof=eff_require_target_is_proof,
         origin_project_roots=origin_project_roots,
         allowed_statement_prefixes=allowed_statement_prefixes,
         foundation_constants=foundation_constants,
@@ -981,6 +1060,8 @@ def compute_ndjson_kernel_pin(
         "schema": SCHEMA_VERSION,
         "decl": target_decl,
         "kind": kind,
+        "tier": tier,
+        "target_is_proof": kind == "thm",
         "export_format_version": (closure.meta.get("format") or {}).get("version"),
         "lean_version": (closure.meta.get("lean") or {}).get("version"),
         "kernel_statement_sha256": kernel_statement_sha256,
@@ -988,12 +1069,17 @@ def compute_ndjson_kernel_pin(
         "type_cone_size": len(cone_list),
         "proof_closure_size": len(proof_visited),
         "axioms_used": sorted_axioms,
+        "quots_used": sorted_quots,
         "unsafe_decls": sorted_unsafe,
         "partial_decls": sorted_partial,
         "opaques_used": sorted_opaques,
         "policy": {
-            "allowed_axioms": sorted(allowed_axioms),
-            "allowed_opaques": sorted(allowed_opaques),
+            "tier": tier,
+            "allowed_axioms": sorted(eff_allowed_axioms),
+            "allowed_opaques": sorted(eff_allowed_opaques),
+            "max_quots": eff_max_quots,
+            "max_opaques": eff_max_opaques,
+            "require_target_is_proof": eff_require_target_is_proof,
             "origin_project_roots": list(origin_project_roots),
             "allowed_statement_prefixes": list(allowed_statement_prefixes),
             "foundation_constants": sorted(foundation_constants),
@@ -1003,6 +1089,44 @@ def compute_ndjson_kernel_pin(
         "policy_violations": violations,
         "type_cone": cone_list,
     }
+
+
+def audit_closure(
+    closure: NdjsonClosure | Path | str | Iterable[str],
+    target_decl: str,
+    *,
+    tier: str = DEFAULT_TIER,
+    allowed_axioms: frozenset[str] | None = None,
+    allowed_opaques: frozenset[str] | None = None,
+    max_quots: int | None = None,
+    max_opaques: int | None = None,
+    require_target_is_proof: bool | None = None,
+    origin_project_roots: Sequence[str] = (),
+    allowed_statement_prefixes: Sequence[str] = (),
+    foundation_constants: frozenset[str] = frozenset(),
+    forbidden_statement_prefixes: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Audit an NDJSON closure (parsed object, path, or line stream) under a verification tier."""
+    if isinstance(closure, NdjsonClosure):
+        parsed = closure
+    elif isinstance(closure, (Path, str)):
+        parsed = parse_ndjson_file(Path(closure))
+    else:
+        parsed = parse_ndjson_lines(closure)
+    return compute_ndjson_kernel_pin(
+        parsed,
+        target_decl,
+        tier=tier,
+        allowed_axioms=allowed_axioms,
+        allowed_opaques=allowed_opaques,
+        max_quots=max_quots,
+        max_opaques=max_opaques,
+        require_target_is_proof=require_target_is_proof,
+        origin_project_roots=origin_project_roots,
+        allowed_statement_prefixes=allowed_statement_prefixes,
+        foundation_constants=foundation_constants,
+        forbidden_statement_prefixes=forbidden_statement_prefixes,
+    )
 
 
 def verify_ndjson_kernel_pin(
@@ -1018,12 +1142,25 @@ def verify_ndjson_kernel_pin(
         return False, [f"unsupported_pin_schema: {pin.get('schema')!r}"]
 
     policy = pin.get("policy") or {}
+    tier = policy.get("tier", DEFAULT_TIER)
     try:
         fresh = compute_ndjson_kernel_pin(
             closure,
             pin["decl"],
-            allowed_axioms=frozenset(policy.get("allowed_axioms", DEFAULT_ALLOWED_AXIOMS)),
-            allowed_opaques=frozenset(policy.get("allowed_opaques", DEFAULT_ALLOWED_OPAQUES)),
+            tier=tier,
+            allowed_axioms=(
+                frozenset(policy["allowed_axioms"])
+                if "allowed_axioms" in policy
+                else None
+            ),
+            allowed_opaques=(
+                frozenset(policy["allowed_opaques"])
+                if "allowed_opaques" in policy
+                else None
+            ),
+            max_quots=policy.get("max_quots"),
+            max_opaques=policy.get("max_opaques"),
+            require_target_is_proof=policy.get("require_target_is_proof"),
             origin_project_roots=tuple(policy.get("origin_project_roots", ())),
             allowed_statement_prefixes=tuple(policy.get("allowed_statement_prefixes", ())),
             foundation_constants=frozenset(policy.get("foundation_constants", ())),
@@ -1061,6 +1198,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     def add_policy_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument(
+            "--tier",
+            choices=("kernel_pure", "zero_axiom"),
+            default=DEFAULT_TIER,
+            help="Verification trust tier (default: kernel_pure; zero_axiom enforces CIC_0)",
+        )
         p.add_argument(
             "--allow-axiom",
             action="append",
@@ -1108,28 +1251,37 @@ def main(argv: list[str] | None = None) -> int:
     add_policy_args(p_aud)
 
     args = parser.parse_args(argv)
-    closure = parse_ndjson_file(Path(args.ndjson))
+    try:
+        closure = parse_ndjson_file(Path(args.ndjson))
+    except (ValueError, OSError, gzip.BadGzipFile, EOFError) as exc:
+        print(f"NDJSON KERNEL PARSE FAILED ({args.ndjson}): {exc}", file=sys.stderr)
+        return 1
 
     if args.cmd in ("pin", "audit"):
-        allowed_ax = (
-            frozenset(args.allow_axiom)
-            if args.allow_axiom is not None
-            else DEFAULT_ALLOWED_AXIOMS
-        )
-        allowed_op = (
-            frozenset(args.allow_opaque)
-            if args.allow_opaque is not None
-            else DEFAULT_ALLOWED_OPAQUES
-        )
-        pin_doc = compute_ndjson_kernel_pin(
-            closure,
-            args.decl,
-            allowed_axioms=allowed_ax,
-            allowed_opaques=allowed_op,
-            origin_project_roots=tuple(args.project_root),
-            allowed_statement_prefixes=tuple(args.allow_statement_prefix),
-            forbidden_statement_prefixes=tuple(args.forbid_statement_prefix),
-        )
+        if args.tier == "zero_axiom" and (
+            args.allow_axiom is not None or args.allow_opaque is not None
+        ):
+            print(
+                "ERROR: --tier zero_axiom cannot be combined with --allow-axiom or --allow-opaque",
+                file=sys.stderr,
+            )
+            return 2
+        allowed_ax = frozenset(args.allow_axiom) if args.allow_axiom is not None else None
+        allowed_op = frozenset(args.allow_opaque) if args.allow_opaque is not None else None
+        try:
+            pin_doc = audit_closure(
+                closure,
+                args.decl,
+                tier=args.tier,
+                allowed_axioms=allowed_ax,
+                allowed_opaques=allowed_op,
+                origin_project_roots=tuple(args.project_root),
+                allowed_statement_prefixes=tuple(args.allow_statement_prefix),
+                forbidden_statement_prefixes=tuple(args.forbid_statement_prefix),
+            )
+        except (ValueError, KeyError) as exc:
+            print(f"NDJSON KERNEL AUDIT FAILED ({args.decl}): {exc}", file=sys.stderr)
+            return 1
         if args.cmd == "pin":
             if not pin_doc["policy_ok"]:
                 print(
