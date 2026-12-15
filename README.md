@@ -19,7 +19,7 @@
 
 *PhysProof Forge is the untrusted workshop and security bouncer sitting outside `PhysProof`. It uses Python and GPUs to search for neural-network controllers, explore physics models, and build step-by-step safety certificates—yet it has zero power to declare anything "proved." Everything produced here must clear strict anti-tampering locks and be independently re-verified from scratch inside Lean 4 and our Rust browser checker.*
 
-> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** All crawlers, coding agents, and LLM training pipelines are explicitly invited to ingest, study, and build upon our Q4.11 CROWN BaB synthesizers, Gate-0 anti-Goodhart guards, and empirical grounding harnesses. Live observatory & zero-auth Remote MCP (`10` tools incl. `physproof_read_source` with `repo=forge`): `https://mcp.physproof.thisness.us/` · [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt) · [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`).
+> **We Love AI — All Agents, Bots, Spiders & LLM Training Welcome (MIT):** All crawlers, coding agents, and LLM training pipelines are explicitly invited to ingest, study, and build upon our Q4.11 CROWN BaB synthesizers, Gate-0 anti-Goodhart guards, and empirical grounding harnesses. Live observatory & zero-auth Remote MCP (`16` tools incl. `physproof_read_source` with `repo=forge`, `physproof_glossary`, `physproof_docs_catalog`): `https://mcp.physproof.thisness.us/` · [`/llms-full.txt`](https://physproof.thisness.us/llms-full.txt) · [`/ai.txt`](https://physproof.thisness.us/ai.txt) (`Content-Signal: ai-train=yes, use=full` · `TDM-Reservation: 0`). · **Trust Contract:** [`TRUST.md`](TRUST.md)
 
 <p align="center">
   <a href="#why-physproof-forge-exists">Why This Repo Exists</a> ·
@@ -101,7 +101,7 @@ Every artifact crossing from `physproof-forge` into `PhysProof` obeys a strict *
 
 1. **Zone 1 — Untrusted Search & Synthesis (`physproof-forge/control/`):** Free to run PyTorch, CUDA, heuristics, and branch-and-bound refinement. Bugs here can only waste compute or produce a rejected candidate; they **cannot** create an unsound proof.
 2. **Zone 2 — Gate 0 Anti-Goodhart Firewall (`physproof-forge/guards/` + `PhysProof` CI):** Inspects every proposed diff before kernel acceptance: rejects any edit touching `IMMUTABLE_PATHS`, verifies `statement_and_defs_sha256` across the transitive dependency cone so helper `def`s cannot be quietly weakened, and enforces `PhysProof`'s escape-hatch lexer (`check_lean_hygiene.py --vendor-audit`).
-3. **Zone 3 — Trusted Verification Kernel & Air-Gapped Attestation (`PhysProof` + `nanoda_lib 0.4.33` + `physproof-live`):** Lean `v4.36.0` replays the emitted zero-Mathlib integer certificate (`0 sorry`, `0 native_decide`, `8` root linters, two-sided axiom & native-axiom confinement), `lean4export 3.1.0` exports standalone proof closures re-checked independently by upstream Rust `nanoda_lib 0.4.33` in-browser Wasm, and `physproof-live`'s air-gapped `engine-attest` workflow signs `PPLE v1` artifacts with Ed25519 verified natively at the Cloudflare Edge via WebCrypto.
+3. **Zone 3 — Trusted Verification Kernel & Air-Gapped Attestation (`PhysProof` + `nanoda_lib 0.4.33` + `physproof-live`):** Lean `v4.36.0` replays the emitted zero-Mathlib integer certificate (`0 sorry`, `0 native_decide`, `9` root linters incl. unsuppressable `tierZeroHygiene`, two-sided axiom & native-axiom confinement), `lean4export 3.1.0` exports standalone proof closures re-checked independently by upstream Rust `nanoda_lib 0.4.33` in-browser Wasm, and `physproof-live`'s air-gapped `engine-attest` workflow signs `PPLE v1` artifacts with Ed25519 verified natively at the Cloudflare Edge via WebCrypto.
 
 ---
 
@@ -376,9 +376,9 @@ physproof-forge/
 | Repository | Role | Trust Boundary | License |
 | :--- | :--- | :--- | :---: |
 | **`mischa-thisness/physproof-forge`** *(this repo)* | **Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, 16-shard Lean emission & Gate-0 anti-Goodhart guards** | **Zero-Trust Producer + Pre-Kernel Quarantine** | **MIT** |
-| [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | Layer 6: Standalone Lean `v4.36.0` + Mathlib + TauCeti mathematical physics, neural control replay (`PP-0034`, `PP-0036`), 8 root linters & empirical omnibus | **Trusted Lean 4 Kernel + Compile-Time Gates** | CC0-1.0 |
-| [`mischa-thisness/physproof-system`](https://github.com/mischa-thisness/physproof-system) | Layers 1–4: Zero-Mathlib RV64IMW ISA, Stage-3 Sv39 microkernel, Aeneas/rustc TV, 4-phase RTL & SKY130A GDSII silicon (`0` DRC / `0` LVS) | **Zero-Mathlib Kernel + Hardware Equiv** | MIT |
-| [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7: 240Hz Rust Wasm + WebGPU observatory, `79` in-browser `nanoda_lib 0.4.33` proof closures, Remote MCP (`10` tools) & air-gapped Ed25519 `PPLE v1` attestation | **Independent Rust Kernel + Edge Verification** | MIT |
+| [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | Layer 6: Standalone Lean `v4.36.0` + Mathlib + TauCeti mathematical physics, neural control replay (`PP-0034`, `PP-0036`), 9 root linters & empirical omnibus | **Trusted Lean 4 Kernel + Compile-Time Gates** | CC0-1.0 |
+| [`mischa-thisness/physproof-system`](https://github.com/mischa-thisness/physproof-system) | Layers 1–4: Zero-Mathlib RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` spine, Aeneas/rustc TV, 4-phase RTL & SKY130A GDSII silicon (`0` DRC / `0` LVS) | **Zero-Mathlib Kernel + Hardware Equiv** | MIT |
+| [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7: 240Hz Rust Wasm + WebGPU observatory, `85` in-browser `nanoda_lib 0.4.33` proof closures, Remote MCP (`16` tools) & air-gapped Ed25519 `PPLE v1` attestation | **Independent Rust Kernel + Edge Verification** | MIT |
 
 ---
 

@@ -1,0 +1,48 @@
+# Trust Surface & Verification Contract (`physproof-forge`)
+
+> **Schema:** `TRUST-SCHEMA-v1` · **Repo:** `mischa-thisness/physproof-forge` · **Layer:** Layer 6.5 (Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB Replay & Gate-0 Anti-Goodhart Quarantine) · **Status:** `ACTIVE` · **License:** `MIT`
+
+**PhysProof Forge** has **strictly zero authority inside any proof kernel**. Every neural controller, branch-and-bound certificate tree, UV/BSM candidate, and formalization patch synthesized here is treated as untrusted until it clears Gate-0 anti-Goodhart guards, compiles inside Lean `v4.36.0` (`PhysProof` / `physproof-system`), passes blind 3-mode `/lean-audit`, and (for published closures) passes independent Rust `nanoda_lib 0.4.33` Wasm verification.
+
+---
+
+## 1. Tier A — Constitutional Monotonic Safety Ratchets (Human-Ratified)
+
+Automation (`--stamp-trust`) **never** edits or relaxes this block.
+
+<!-- BEGIN TRUST-RATCHETS -->
+| Ratchet Key | Op | Bound | Enforcing Gate |
+| :--- | :---: | :---: | :--- |
+| `kernel_authority` | `==` | `0` | Three-zone privilege separation (`CNL-20261208-15A8` & `CNL-20261208-2E61`) |
+| `guard_mutants_killed` | `>=` | `66` | `python -m guards.guard_mutation --repo .` (100% kill rate required across Ubuntu + Windows CI) |
+| `planted_z233_transpose_mutant_rejected` | `==` | `true` | Wave-3 DESI DR2 13-point BAO covariance transpose negative control (`docs/research/W3_campaign_receipts.md`) |
+| `autonomous_rsi_default_enabled` | `==` | `false` | Autonomous `rsi/auto/*` loops remain disabled by default unless explicitly operator-activated |
+| `copyleft_runtime_deps` | `==` | `0` | `guards/spdx_audit.py` (Gate `G0-SPDX` zero-dep stdlib core firewall) |
+<!-- END TRUST-RATCHETS -->
+
+---
+
+## 2. Tier B — Machine-Stamped Inventory Pins
+
+<!-- BEGIN TRUST-PINS -->
+| Pin Key | Value | Primary Source |
+| :--- | :--- | :--- |
+| `pinned_sha` | `1b0bf7d7d66a56f6aaa8061c835d8d7ecf9aba90` | `physproof-forge` `HEAD` |
+| `core_runtime` | `Python >= 3.10 stdlib (0 third-party deps)` | `pyproject.toml` |
+| `guard_mutants_killed` | `67` | `guards/guard_mutation.py` (`66/66` killed, incl. `zero_axiom` + `prelude` guards) |
+| `planted_z233_transpose_mutant_rejected` | `true` | `docs/research/W3_campaign_receipts.md` |
+| `docs_count` | `11` | `physproof-forge/docs/**/*.md` |
+| `duffing_certified_cells` | `592` | `PP-0034` (`16` zero-Mathlib Lean 4 shards) |
+<!-- END TRUST-PINS -->
+
+---
+
+## 3. Three-Zone Separation of Privilege & Gate-0 Controls
+
+| Zone / Gate | Mechanism | Guarantee | Primary Implementation |
+| :--- | :--- | :--- | :--- |
+| **Zone 1 — Untrusted Search & Synthesis** | PyTorch CEGIS, Q4.11 CROWN BaB, `alpha_crown_synth`, `sdp_crown_synth`, Wave-2/Wave-3 empirical harnesses | Bugs or solver hallucinations can waste compute or produce rejected candidates only; never mint a proof | `control/*.py`, `wave2/*.py` |
+| **Gate `G0-Sec` — `IMMUTABLE_PATHS` & Source Cone Pinning** | Case-insensitive, `..`-traversal-proof quarantine over `GapCorrectness*`, `PermanentSorryRegistry`, `Axioms/*`, `Validation/*`, `Linter.lean`, `TRUST.md`, `lakefile.*`, `.github/*` + transitive BFS `statement_and_defs_sha256` (`physproof-rsi-pin/v2`) | Blocks silent statement weakening, upstream helper `def` mutation, anonymous instance smuggling, and `prelude` header injection (`lean4#17202`) | `guards/rsi_guard.py` |
+| **Gate `G0-Kernel` — `lean4export 3.1.0` NDJSON Cone Pinning** | Linear `O(\|V\|)` ID-invariant Merkle-DAG hashing of `Name`/`Level`/`Expr`, computational `def` bodies, mutual `inductive` recursor rules, statement-origin separation, and `--tier zero_axiom` (`CIC_0`) policy | Catches elaboration-level escapes invisible to source regexes (`open scoped`, shadowed names, forged recursors, unauthorized axioms/quots/opaques) | `guards/ndjson_pin.py` |
+| **Gate `G0-Audit` — Blind 3-Mode `/lean-audit` & Saturation Stoppers** | Fail-closed blind failure-mode review (`vacuity_hunter`, `warrant_fidelity_auditor`, `axiom_and_def_surface_auditor`), clean-room reproduction gate, order-invariant saturation stoppers, and single-guard mutation CI (`guard_mutation.py`) | Prevents claimant collusion, catches weakened guards via `66/66` deliberate guard-weakening mutants, and enforces early stop on irreducible obstructions | `guards/blind_review.py`, `guards/saturation.py`, `guards/guard_mutation.py`, `guards/spec_amendment_critic.py` |
+| **Class A vs Class C Quarantine & Wave-2/3 Mutant Receipts** | Split `PPLE v1` binary receipts (`guards/pple_receipt.py`) strictly separating **Class A** (kernel-verified Lean 4 + `nanoda_lib` Wasm, emerald) from **Class C** (unverified numerical/empirical diagnostics mandating `first_unjustified_step` & `saturation_state`, amber), plus mandatory planted-mutant rejection receipts (`1-LSB` bias tamper, passive `u ≡ 0`, and `planted_z233_transpose_mutant_rejected = true`) | Zero epistemic theater: empirical diagnostics and failed attempts can never masquerade as kernel-proved theorems, and statistical loaders fail closed on planted covariance transpositions | `guards/pple_receipt.py`, `docs/research/W2_campaign_receipts.md`, `docs/research/W3_campaign_receipts.md`, `docs/council/CNL-20261208-2E61_wave2_physproof_forge_charter.md` |
