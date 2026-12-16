@@ -9,7 +9,7 @@ with optional lazy `torch` GPU/CPU autograd acceleration when `[gpu]` is install
 Every synthesized continuous slope vector is snapped to the exact `Q_SCALE = 2^20` integer
 grid, polished directly against the bit-exact Lean-mirror integer kernel, verified via
 `check_alpha_relu_witness`, paired with automatic 1-LSB and out-of-range tamper negative
-controls, and emitted as a pure-`Init` Lean 4.36 `AlphaCrown` witness snippet (`by decide`).
+controls, and emitted as a pure-`Init` Lean 4.37 `AlphaCrown` witness snippet (`by decide`).
 """
 from __future__ import annotations
 
@@ -759,7 +759,7 @@ def _optimize_alphas_stdlib(
 
 
 # ---------------------------------------------------------------------------
-# Lean 4.36 AlphaCrown witness emitter
+# Lean 4.37 AlphaCrown witness emitter
 # ---------------------------------------------------------------------------
 
 def _lean_int(n: int) -> str:
@@ -780,7 +780,7 @@ def emit_lean_alpha_witness_snippet(
     rv: int,
     witnesses: Sequence[AlphaNeuronWitness],
 ) -> str:
-    """Emit a pure-`Init` (zero Mathlib) Lean 4.36 `AlphaCrown` witness + 1-LSB tamper snippet."""
+    """Emit a pure-`Init` (zero Mathlib) Lean 4.37 `AlphaCrown` witness + 1-LSB tamper snippet."""
     crossing = [w for w in witnesses if w.state == "crossing"]
     chosen = crossing if crossing else list(witnesses[:1])
 
@@ -1025,7 +1025,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         default="min_width",
     )
     parser.add_argument("--backend", choices=("auto", "stdlib", "torch"), default="auto")
-    parser.add_argument("--emit-lean", action="store_true", help="Print generated Lean 4.36 snippet")
+    parser.add_argument("--emit-lean", action="store_true", help="Print generated Lean 4.37 snippet")
     args = parser.parse_args(argv)
 
     parity = verify_lean_kernel_parity()
@@ -1058,7 +1058,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
     print(json.dumps(summary, indent=2))
     if args.emit_lean:
-        print("\n--- LEAN 4.36 WITNESS SNIPPET ---\n")
+        print("\n--- LEAN 4.37 WITNESS SNIPPET ---\n")
         print(res.lean_snippet)
 
     ok = bool(

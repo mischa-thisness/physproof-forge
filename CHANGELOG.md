@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Lean `v4.37.0` Stack Upgrade & Dynamic Toolchain Resolution (`wave2/{emit_theory_cert,run_uv_sweep,run_mvw2_pilot,uv_models}.py`, `control/{alpha_crown_synth,sdp_crown_synth}.py`, `TRUST.md`, `README.md`):**
+  - Refactored `wave2/emit_theory_cert.py::_find_lean_toolchain_bin` to resolve `~/.elan/toolchains/<slug>/bin` dynamically from `PhysProof/lean-toolchain` (defaulting to `leanprover/lean4:v4.37.0`) instead of hardcoding `leanprover--lean4---v4.36.0`, and updated `wave2/run_uv_sweep.py` exporter provenance metadata to read the active toolchain tag dynamically.
+  - Updated all Class A certificate emitters, `TRUST.md`, and `README.md` (`96` live `nanoda_lib` closures) to Lean `v4.37.0`.
+
 ### Security & Epistemic Hardening
 - **Gate-0 Fail-Closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` Clean-Room SPDX Firewall (`DR-20261215-97B8` Phase A — `guards/{spdx_audit,guard_mutation}.py`, `tests/test_spdx_audit.py`, `TRUST.md`):**
   - Hardened `guards/spdx_audit.py` with fail-closed source & surface clean-room provenance checks rejecting `CC-BY-4.0` code headers inside `CC0-1.0`/`MIT` Lean/Python sources and banning `cell_probe_membership_cslib_frontier`, verbatim `CslibFrontier.Computability.CellProbe` imports, and `arXiv:2612.15100` `anc/` code drops (`0` edits to frozen `guards/blind_review.py` or `REQUIRED_WAVE2_AUDIT_MODES`).

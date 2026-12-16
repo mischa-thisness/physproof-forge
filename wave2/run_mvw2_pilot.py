@@ -12,7 +12,7 @@ Executes the complete zero-MSVC, pure-MIT native Windows 11 vertical slice at 0 
      (`|dChi2_fast - dChi2_smelli_matched| <= 2.0`).
   5. All 4 planted-truth negative controls (SM null, Anomalous Hypercharge reject,
      Positivity Sign-Flip reject, Obsolete WP20 `+249e-11` BSM refutation >3.3 sigma).
-  6. Pure-Init Class A Lean 4.36 emission (`PhysProof/Targets/TheoryCerts/<TheoryId>/Cert.lean`),
+  6. Pure-Init Class A Lean 4.37 emission (`PhysProof/Targets/TheoryCerts/<TheoryId>/Cert.lean`),
      local `lean.exe` + `leanexport.exe` + live `nanoda_lib 0.4.33` `kernel.wasm` verification
      (`< 5 MiB`, `< 5 s`, `< 256 MB`, `axioms=[]`), split `PPLE v1` binary (`edge.wasm` `rc=0`),
      Class-C receipt (`trust_tier: "class_c_empirical_unverified_by_kernel"`), and 1-Screen
@@ -151,8 +151,8 @@ def run_pilot(
         f"max |dChi2 drift| = {smelli_audit['max_abs_dchi2_drift']} (gate <= 2.0: {smelli_audit['gate_k2_pass']})"
     )
 
-    # 5. Evaluate all 4 planted-truth negative controls + emit Class A Lean 4.36 Cert + verify in nanoda_lib Wasm
-    print("[5/6] Emitting pure-Init Class A Lean 4.36 cert & verifying with nanoda_lib 0.4.33 kernel.wasm...")
+    # 5. Evaluate all 4 planted-truth negative controls + emit Class A Lean 4.37 Cert + verify in nanoda_lib Wasm
+    print("[5/6] Emitting pure-Init Class A Lean 4.37 cert & verifying with nanoda_lib 0.4.33 kernel.wasm...")
     candidate, mutants = default_mvw2_planted_controls(theory_id=theory_id)
 
     # Empirical WP20 +249e-11 BSM shift chi2 exclusion against active WP25+FNAL25 residual

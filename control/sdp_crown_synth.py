@@ -12,7 +12,7 @@ installed. Solves the globally concave 1D dual maximization over `λ > 0`:
 snaps `(lamNum / lamDen, marginNum / marginDen)` via continued-fraction rational
 approximation (`fractions.Fraction.limit_denominator`) + exact integer arithmetic, verifies
 `check_rat_ball_witness(w) == True`, constructs an automatic 1-LSB dual tamper negative
-control (`check_rat_ball_witness(tampered) == False`), and emits a pure-`Init` Lean 4.36
+control (`check_rat_ball_witness(tampered) == False`), and emits a pure-`Init` Lean 4.37
 `RatBallWitness` snippet ready for `SDPCrown/RatKernel.lean`.
 """
 from __future__ import annotations
@@ -346,7 +346,7 @@ def _golden_section_max_log_lambda(
 
 
 # ---------------------------------------------------------------------------
-# Lean 4.36 RatBallWitness emitter
+# Lean 4.37 RatBallWitness emitter
 # ---------------------------------------------------------------------------
 
 def _lean_int(n: int) -> str:
@@ -365,7 +365,7 @@ def emit_lean_rat_ball_witness(
     witness: RatBallWitness,
     tampered: RatBallWitness,
 ) -> str:
-    """Emit a pure-`Init` (zero Mathlib) Lean 4.36 `RatBallWitness` + 1-LSB tamper snippet."""
+    """Emit a pure-`Init` (zero Mathlib) Lean 4.37 `RatBallWitness` + 1-LSB tamper snippet."""
     n = witness.n
     tamper_name = f"{name}1LsbTamper"
     ok_thm = f"{name}_witness_ok"
@@ -582,7 +582,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         description="Wave 1A SDP-CROWN Rational Ball Dual-Witness Synthesizer & Lean Parity Verifier"
     )
     parser.add_argument("--backend", choices=("auto", "stdlib", "torch"), default="auto")
-    parser.add_argument("--emit-lean", action="store_true", help="Print generated Lean 4.36 snippet")
+    parser.add_argument("--emit-lean", action="store_true", help="Print generated Lean 4.37 snippet")
     args = parser.parse_args(argv)
 
     parity = verify_lean_kernel_parity()
@@ -638,7 +638,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     }
     print(json.dumps(summary, indent=2))
     if args.emit_lean:
-        print("\n--- LEAN 4.36 WITNESS SNIPPET (8-NEURON) ---\n")
+        print("\n--- LEAN 4.37 WITNESS SNIPPET (8-NEURON) ---\n")
         print(res_8n.lean_snippet)
 
     ok = bool(

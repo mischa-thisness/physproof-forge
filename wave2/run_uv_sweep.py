@@ -599,7 +599,7 @@ def compile_export_and_verify_closures(
     targets: list[dict[str, str]],
 ) -> dict[str, Any]:
     """Compile pure-Init TheoryCerts, export via leanexport 3.1.0, gzip, and verify in kernel.wasm."""
-    tc_bin = _find_lean_toolchain_bin()
+    tc_bin = _find_lean_toolchain_bin(physproof_repo)
     lean_bin = tc_bin / ("lean.exe" if os.name == "nt" else "lean")
     export_bin = tc_bin / ("leanexport.exe" if os.name == "nt" else "leanexport")
     node_bin = shutil.which("node") or "node"
@@ -775,10 +775,15 @@ const [wasmPath, gzPath, targetDecl] = process.argv.slice(1);
             }
         )
 
+    tc_str = (
+        (physproof_repo / "lean-toolchain").read_text(encoding="utf-8").strip().split(":")[-1]
+        if (physproof_repo / "lean-toolchain").is_file()
+        else "v4.37.0"
+    )
     manifest = {
         "schema": "ppl-proofs-staging/v1",
         "engine": "nanoda_lib 0.4.33 (wasm32)",
-        "exporter": "lean4export 3.1.0 (Lean v4.36.0)",
+        "exporter": f"lean4export 3.1.0 (Lean {tc_str})",
         "base_compile_ms": round(base_compile_ms, 2),
         "all_verified": all(e["gate_g1_wasm_pass"] for e in entries),
         "closures": entries,

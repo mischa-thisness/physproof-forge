@@ -1,4 +1,4 @@
-"""Pure-Init Class A Lean 4.36 TheoryCert Emitter, nanoda_lib Wasm Verifier & Verdict Card.
+"""Pure-Init Class A Lean 4.37 TheoryCert Emitter, nanoda_lib Wasm Verifier & Verdict Card.
 
 Pure Python >=3.10 standard library (zero third-party dependencies).
 Emits `PhysProof/Targets/TheoryCerts/<TheoryId>/Cert.lean` conforming to immutable
@@ -118,7 +118,7 @@ def render_theory_cert_lean(
     candidate: TheoryCertSpec,
     mutants: list[tuple[str, TheoryCertSpec]],
 ) -> str:
-    """Render a zero-Mathlib, zero-sorry, zero-native_decide Lean 4.36 certificate file."""
+    """Render a zero-Mathlib, zero-sorry, zero-native_decide Lean 4.37 certificate file."""
     if not THEORY_ID_RE.match(theory_id):
         raise ValueError(f"Invalid theory_id: {theory_id!r}")
     if not check_contract(candidate):
@@ -213,9 +213,26 @@ def write_theory_cert_to_physproof(
     return dest, sha
 
 
-def _find_lean_toolchain_bin() -> Path:
+def _toolchain_to_elan_dir_name(tc: str) -> str:
+    return tc.strip().replace("/", "--").replace(":", "---")
+
+
+def _detect_lean_toolchain(physproof_repo: Path | None = None) -> str:
+    if physproof_repo is not None:
+        tc_file = physproof_repo / "lean-toolchain"
+        if tc_file.is_file():
+            raw = tc_file.read_text(encoding="utf-8").strip()
+            if raw:
+                return raw
+    return "leanprover/lean4:v4.37.0"
+
+
+def _find_lean_toolchain_bin(physproof_repo: Path | None = None) -> Path:
+    tc = _detect_lean_toolchain(physproof_repo)
+    elan_root = Path.home() / ".elan" / "toolchains"
     candidates = [
-        Path.home() / ".elan" / "toolchains" / "leanprover--lean4---v4.36.0" / "bin",
+        elan_root / _toolchain_to_elan_dir_name(tc) / "bin",
+        elan_root / "leanprover--lean4---v4.37.0" / "bin",
     ]
     for c in candidates:
         if (c / "lean.exe").is_file() or (c / "lean").is_file():
@@ -223,7 +240,7 @@ def _find_lean_toolchain_bin() -> Path:
     lean_which = shutil.which("lean")
     if lean_which:
         return Path(lean_which).resolve().parent
-    raise FileNotFoundError("Lean 4.36 toolchain bin directory not found")
+    raise FileNotFoundError(f"Lean toolchain bin directory not found for {tc}")
 
 
 def verify_cert_with_local_lean_and_nanoda_wasm(
@@ -234,7 +251,7 @@ def verify_cert_with_local_lean_and_nanoda_wasm(
     target_decl: str | None = None,
 ) -> dict[str, Any]:
     """Compile pure-Init Cert.lean -> export via lean4export 3.1.0 -> verify in nanoda_lib 0.4.33 kernel.wasm."""
-    tc_bin = _find_lean_toolchain_bin()
+    tc_bin = _find_lean_toolchain_bin(physproof_repo)
     lean_bin = tc_bin / ("lean.exe" if os.name == "nt" else "lean")
     export_bin = tc_bin / ("leanexport.exe" if os.name == "nt" else "leanexport")
     node_bin = shutil.which("node") or "node"
@@ -456,7 +473,7 @@ def render_human_verdict_card(
 | Pillar | Metric | Observed Value | Gate Threshold | Status |
 | :--- | :--- | :--- | :--- | :---: |
 | **1. Stage 1 Grammar** | `BasisGen v1.0.4` SMEFT dim<=6 | `{grammar_summary['operator_class_count']}` invariant classes in `{grammar_summary['elapsed_ms']} ms` | Zero-MSVC, 0 GPL | `PASS` |
-| **2. Class A Kernel** | Lean 4.36 + `nanoda_lib 0.4.33` Wasm | `{nanoda_report['nanoda_verify_ms']} ms`, `{nanoda_report['ndjson_raw_mib']} MiB`, `{nanoda_report['node_rss_mb']} MB` RSS, `axioms={nanoda_report['axioms']}` | `< 5000 ms`, `< 5 MiB`, `< 256 MB`, standard axioms | `{'PASS' if nanoda_report['gate_g1_wasm_pass'] else 'FAIL'}` |
+| **2. Class A Kernel** | Lean 4.37 + `nanoda_lib 0.4.33` Wasm | `{nanoda_report['nanoda_verify_ms']} ms`, `{nanoda_report['ndjson_raw_mib']} MiB`, `{nanoda_report['node_rss_mb']} MB` RSS, `axioms={nanoda_report['axioms']}` | `< 5000 ms`, `< 5 MiB`, `< 256 MB`, standard axioms | `{'PASS' if nanoda_report['gate_g1_wasm_pass'] else 'FAIL'}` |
 | **3. Planted Controls** | 4/4 Kernel + Empirical Controls | `{planted_controls['passed']}/{planted_controls['total']}` (SM Null PASS; Anomalous Y, Positivity Flip, Obsolete WP20 `+249e-11` REJECTED) | `4/4` (0 passing mutants) | `{'PASS' if planted_controls['passed'] == planted_controls['total'] else 'FAIL'}` |
 | **4. Synthetic Null** | 4D WET Null `log B_10` (`nautilus` vs `dynesty`) | `log B_10 = {null_occam['nautilus_1x']['log_b10']}` (`±1 dec`: `{null_occam['prior_decade_sweep']['prior_0_1x_log_b10']}` / `{null_occam['prior_decade_sweep']['prior_10_0x_log_b10']}`), drift `{null_occam['two_sampler_drift_nats']} nats`, MDL `{null_occam['clean_room_mdl']['mdl_prefers']}` | `log B_10 < +2.0` (0 false BSM), drift `<= 1.5 nats` | `{'PASS' if null_occam['nautilus_1x']['log_b10'] < 2.0 and null_occam['two_sampler_gate_pass'] else 'FAIL'}` |
 | **5. Real 8-Obs Data** | Live `flavio`+`pyhf`+`PDG26`+`WP25` (`anesthetic d_G`) | `log B_10 = {real_occam['nautilus_1x']['log_b10']}`, `d_G = {real_occam['nautilus_1x']['d_g_anesthetic']}`, `dChi2 = {real_occam['profile_dchi2']}`, drift `{real_occam['two_sampler_drift_nats']} nats`, prior flip `{real_occam['prior_decade_sweep']['sign_flip_detected']}` | Two-sampler drift `<= 1.5 nats` | `{'PASS' if real_occam['two_sampler_gate_pass'] else 'FAIL'}` |

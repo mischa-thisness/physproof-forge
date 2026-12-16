@@ -627,7 +627,7 @@ def build_uv_cert_controls(
 
 
 # ---------------------------------------------------------------------------
-# Pure-Init Class A Lean 4.36 Emitter for UV/BSM Cert #2
+# Pure-Init Class A Lean 4.37 Emitter for UV/BSM Cert #2
 # ---------------------------------------------------------------------------
 _THEORY_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{1,63}$")
 
@@ -672,7 +672,7 @@ def render_uv_theory_cert_lean(
     header_summary: str | None = None,
     uv_params: VectorZPrimeUvParams | None = None,
 ) -> str:
-    """Render pure-Init Class A Lean 4.36 certificate (0 Mathlib, 0 sorry, decide-only)."""
+    """Render pure-Init Class A Lean 4.37 certificate (0 Mathlib, 0 sorry, decide-only)."""
     if not _THEORY_ID_RE.match(theory_id):
         raise ValueError(f"Invalid theory_id: {theory_id!r}")
     if not check_contract(candidate):

@@ -2,7 +2,7 @@
 
 > **Schema:** `TRUST-SCHEMA-v1` · **Repo:** `mischa-thisness/physproof-forge` · **Layer:** Layer 6.5 (Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB Replay & Gate-0 Anti-Goodhart Quarantine) · **Status:** `ACTIVE` · **License:** `MIT`
 
-**PhysProof Forge** has **strictly zero authority inside any proof kernel**. Every neural controller, branch-and-bound certificate tree, UV/BSM candidate, and formalization patch synthesized here is treated as untrusted until it clears Gate-0 anti-Goodhart guards, compiles inside Lean `v4.36.0` (`PhysProof` / `physproof-system`), passes blind 3-mode `/lean-audit`, and (for published closures) passes independent Rust `nanoda_lib 0.4.33` Wasm verification.
+**PhysProof Forge** has **strictly zero authority inside any proof kernel**. Every neural controller, branch-and-bound certificate tree, UV/BSM candidate, and formalization patch synthesized here is treated as untrusted until it clears Gate-0 anti-Goodhart guards, compiles inside Lean `v4.37.0` (`PhysProof` / `physproof-system`), passes blind 3-mode `/lean-audit`, and (for published closures) passes independent Rust `nanoda_lib 0.4.33` Wasm verification.
 
 ---
 
