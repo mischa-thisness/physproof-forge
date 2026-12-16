@@ -399,6 +399,63 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertFalse(ok_pii)
             self.assertTrue(any("redacted_term_detected" in e for e in errs_pii), errs_pii)
 
+    def test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected(self) -> None:
+        from guards.spdx_audit import audit_zero_byte_surface
+
+        with tempfile.TemporaryDirectory() as td:
+            # 1. Clean-room MIT python + CC0-1.0 Lean file pass cleanly
+            clean = Path(td) / "clean_repo"
+            (clean / "PhysProof").mkdir(parents=True)
+            (clean / "guards").mkdir(parents=True)
+            (clean / "PhysProof" / "CleanCellProbe.lean").write_text(
+                "import Init\n"
+                "/-! Clean Cell Probe — Original CC0-1.0 clean-room kernel. -/\n"
+                "theorem clean_ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            (clean / "guards" / "helper.py").write_text(
+                '"""Clean MIT helper module."""\nVALUE = 1\n',
+                encoding="utf-8",
+            )
+            ok_clean, errs_clean, summ_clean = audit_source_tree(clean)
+            self.assertTrue(ok_clean, errs_clean)
+            self.assertEqual(summ_clean["lean_files_scanned"], 1)
+
+            # 2. Planted CC-BY-4.0 code headers & arXiv:2612.15100 anc/ imports fail closed
+            tainted = Path(td) / "tainted_repo"
+            (tainted / "PhysProof").mkdir(parents=True)
+            (tainted / "wave2").mkdir(parents=True)
+            (tainted / "PhysProof" / "TaintedCellProbe.lean").write_text(
+                "/- SPDX-License-Identifier: CC-BY-4.0 -/\n"
+                "import CslibFrontier.Computability.CellProbe\n"
+                "def tag : String := \"cell_probe_membership_cslib_frontier\"\n",
+                encoding="utf-8",
+            )
+            (tainted / "wave2" / "tainted_py.py").write_text(
+                "# SPDX-License-Identifier: CC-BY-4.0\n"
+                'REF = "CslibFrontier.Computability.CellProbe"\n',
+                encoding="utf-8",
+            )
+            (tainted / "lakefile.toml").write_text(
+                'name = "bad"\n'
+                'git = "https://github.com/cslib-community/cslib-frontier"\n',
+                encoding="utf-8",
+            )
+            ok_bad, errs_bad, _ = audit_source_tree(tainted)
+            self.assertFalse(ok_bad)
+            joined = "\n".join(errs_bad)
+            self.assertIn("banned_cc_by_4_lean_header", joined)
+            self.assertIn("banned_arxiv_2612_15100_anc_cell_probe", joined)
+            self.assertIn("banned_cc_by_4_code_header", joined)
+            self.assertIn("banned_cslib_frontier_cell_probe_manifest", joined)
+
+            # 3. Zero-byte surface scanner also rejects CC-BY-4.0 code header & anc/ imports on forge_runtime
+            ok_surf, errs_surf, _ = audit_zero_byte_surface(tainted, surface="forge_runtime")
+            self.assertFalse(ok_surf)
+            joined_surf = "\n".join(errs_surf)
+            self.assertIn("banned_cc_by_4_code_header", joined_surf)
+            self.assertIn("banned_arxiv_2612_15100_anc_cell_probe", joined_surf)
+
 
 if __name__ == "__main__":
     unittest.main()

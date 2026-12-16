@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Security & Epistemic Hardening
+- **Gate-0 Fail-Closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` Clean-Room SPDX Firewall (`DR-20261215-97B8` Phase A — `guards/{spdx_audit,guard_mutation}.py`, `tests/test_spdx_audit.py`, `TRUST.md`):**
+  - Hardened `guards/spdx_audit.py` with fail-closed source & surface clean-room provenance checks rejecting `CC-BY-4.0` code headers inside `CC0-1.0`/`MIT` Lean/Python sources and banning `cell_probe_membership_cslib_frontier`, verbatim `CslibFrontier.Computability.CellProbe` imports, and `arXiv:2612.15100` `anc/` code drops (`0` edits to frozen `guards/blind_review.py` or `REQUIRED_WAVE2_AUDIT_MODES`).
+  - Added negative-control unit test coverage in `tests/test_spdx_audit.py` (`150/150` unit tests PASS) and 2 single-guard weakening mutants (`spdx_lean_cleanroom_cc_by_4_anc_disabled`, `spdx_surface_arxiv_anc_disabled`) bringing `guards.guard_mutation` to **`69/69` killed (`100%`, `0` survived)**, and re-stamped `TRUST.md` Tier-B pins.
 - **Root `TRUST-SCHEMA-v1` Contract (`TRUST.md`) & Closure Count Sync (`CNL-20261215-64E6` Wave 1 — `TRUST.md`, `README.md`):**
   - Authored root `TRUST.md` under Two-Tier `TRUST-SCHEMA-v1` documenting Layer 6.5 zero-kernel-authority isolation, `guards/ndjson_pin.py` cone SHA-256 pinning, blind 3-mode `/lean-audit` anti-weakening gates, `66/66` guard mutation kill score, Class A vs Class C quarantine, and Wave-2/Wave-3 planted-mutant rejection receipts (`planted_z233_transpose_mutant_rejected = true`); refreshed `README.md` (`85` live browser-verifiable closures). Verified `149/149` unit tests PASS.
 - **Gate-0 Intensional `CIC_0` (`--tier zero_axiom`) NDJSON Pinning & 3 New Guard Mutants (`CNL-20261214-7FEF` — `guards/{ndjson_pin,guard_mutation}.py`, `tests/test_ndjson_pin_zero_axiom.py`):**

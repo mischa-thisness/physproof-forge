@@ -109,6 +109,34 @@ FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "banned_copyleft_spdx_code",
         re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
     ),
+    # DR-20261215-97B8 hard CC-BY-4.0 / arXiv-anc clean-room provenance firewall
+    (
+        "banned_cc_by_4_code_header",
+        re.compile(
+            r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
+            r"Licensed\s+under\s+(?:the\s+)?(?:CC[- ]BY[- ]4\.0|Creative\s+Commons\s+Attribution\s+4\.0))",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "banned_arxiv_2612_15100_anc_cell_probe",
+        re.compile(r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"),
+    ),
+)
+
+FORBIDDEN_LEAN_CLEANROOM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "banned_cc_by_4_lean_header",
+        re.compile(r"\bCC[- ]BY[- ]4\.0\b|Creative\s+Commons\s+Attribution\s+4\.0", re.IGNORECASE),
+    ),
+    (
+        "banned_arxiv_2612_15100_anc_cell_probe",
+        re.compile(r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"),
+    ),
+    (
+        "banned_copyleft_spdx_code",
+        re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
+    ),
 )
 
 MANIFEST_DENYLIST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -117,6 +145,17 @@ MANIFEST_DENYLIST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_rustc_private_manifest", re.compile(r"\brustc_private\b")),
     ("banned_lgpl_manifest", re.compile(r"\bLGPL\b", re.IGNORECASE)),
     ("banned_gpl_manifest", re.compile(r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?)\b", re.IGNORECASE)),
+    (
+        "banned_cslib_frontier_cell_probe_manifest",
+        re.compile(
+            r"\bcell_probe_membership_cslib_frontier\b|cslib-community/cslib-frontier|\bCslibFrontier\.Computability\.CellProbe\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "banned_cc_by_4_code_header_manifest",
+        re.compile(r"SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0", re.IGNORECASE),
+    ),
 )
 
 PERMISSIVE_TOKEN_RE = re.compile(
@@ -188,6 +227,16 @@ SPDX_NULL_REPO_RE = re.compile(
 )
 
 CC_BY_4_SURFACE_RE = re.compile(r"\bCC[- ]BY[- ]4\.0\b", re.IGNORECASE)
+
+CC_BY_4_CODE_HEADER_RE = re.compile(
+    r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
+    r"Licensed\s+under\s+(?:the\s+)?(?:CC[- ]BY[- ]4\.0|Creative\s+Commons\s+Attribution\s+4\.0))",
+    re.IGNORECASE,
+)
+
+ARXIV_ANC_CELL_PROBE_RE = re.compile(
+    r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"
+)
 
 RAW_ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -508,6 +557,20 @@ def audit_zero_byte_surface(
                 errors.append(
                     f"{rel}:{ln}: [non_cc0_cc_by_4_forbidden] `{m_ccby.group(0).strip()}` forbidden on {surface}"
                 )
+        elif surface == "forge_runtime":
+            m_ccby_hdr = CC_BY_4_CODE_HEADER_RE.search(txt)
+            if m_ccby_hdr:
+                ln = txt.count("\n", 0, m_ccby_hdr.start()) + 1
+                errors.append(
+                    f"{rel}:{ln}: [banned_cc_by_4_code_header] `{m_ccby_hdr.group(0).strip()}` forbidden on {surface}"
+                )
+
+        m_anc = ARXIV_ANC_CELL_PROBE_RE.search(txt)
+        if m_anc:
+            ln = txt.count("\n", 0, m_anc.start()) + 1
+            errors.append(
+                f"{rel}:{ln}: [banned_arxiv_2612_15100_anc_cell_probe] `{m_anc.group(0).strip()}` forbidden on {surface}"
+            )
 
     return len(errors) == 0, errors, {"surface": surface, "files_scanned": files_scanned}
 
@@ -607,6 +670,23 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
                 ln = txt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
 
+    # Audit clean-room .lean source files (blocks CC-BY-4.0 code headers & arXiv:2612.15100 anc/ imports)
+    lean_files_scanned = 0
+    for p in sorted(repo.rglob("*.lean")):
+        rel = p.relative_to(repo).as_posix()
+        if any(part in skip_dirs or part.endswith(".egg-info") for part in p.relative_to(repo).parts):
+            continue
+        if rel.startswith("tests/"):
+            continue
+        lean_files_scanned += 1
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for hit in find_pii_or_local_paths(txt):
+            errors.append(f"{rel}: zero-PII violation {hit}")
+        for label, rx in FORBIDDEN_LEAN_CLEANROOM_PATTERNS:
+            for m in rx.finditer(txt):
+                ln = txt.count("\n", 0, m.start()) + 1
+                errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
+
     # Also audit .github/ workflow YAML files for zero-PII / local paths / secret tokens
     gh_dir = repo / ".github"
     if gh_dir.is_dir():
@@ -643,6 +723,7 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
 
     return len(errors) == 0, errors, {
         "python_files_scanned": scanned,
+        "lean_files_scanned": lean_files_scanned,
         "manifests_scanned": manifests_scanned,
     }
 

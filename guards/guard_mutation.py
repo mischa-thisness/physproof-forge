@@ -316,6 +316,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_zero_byte_surface_scanner_kills_planted_license_archive_and_pii_mutants",
         description="Disables raw archive extension block on CC0/R2 surfaces",
     ),
+    GuardMutant(
+        mutant_id="spdx_lean_cleanroom_cc_by_4_anc_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="        for label, rx in FORBIDDEN_LEAN_CLEANROOM_PATTERNS:",
+        replacement="        for label, rx in ():",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected",
+        description="Disables clean-room .lean CC-BY-4.0 / arXiv:2612.15100 anc/ cell-probe provenance check",
+    ),
+    GuardMutant(
+        mutant_id="spdx_surface_arxiv_anc_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor="        m_anc = ARXIV_ANC_CELL_PROBE_RE.search(txt)",
+        replacement="        m_anc = None",
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected",
+        description="Disables arXiv:2612.15100 anc/ cell-probe provenance check in audit_zero_byte_surface",
+    ),
     # --- campaigns/colab_runner.py ---
     GuardMutant(
         mutant_id="lane_b_sibling_stop_guard_disabled",
