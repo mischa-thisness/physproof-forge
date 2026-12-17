@@ -756,6 +756,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_tri_ultra_and_arbiter.TestNightlyOrchestrator.test_unarmed_default_fails_closed_and_llm_fanout_capped",
         description="Allows unattended night-shift synthesis without explicit human arming",
     ),
+    GuardMutant(
+        mutant_id="sidecar_desk_presence_failopen_disabled",
+        rel_path="campaigns/overnight_sidecar.py",
+        anchor='    if paused or raw_state == "present":',
+        replacement='    if False and (paused or raw_state == "present"):',
+        positive_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_sleep_mode_away_and_within_window_passes",
+        negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_unreachable_or_present_desk_fails_closed",
+        description="Allows overnight sidecar to treat paused/present DeskPresence as AWAY",
+    ),
+    GuardMutant(
+        mutant_id="sidecar_thermal_ceiling_disabled",
+        rel_path="campaigns/overnight_sidecar.py",
+        anchor="    if gpu.available and gpu.temp_c >= MAX_SAFE_GPU_TEMP_C:",
+        replacement="    if False and gpu.available and gpu.temp_c >= MAX_SAFE_GPU_TEMP_C:",
+        positive_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_sleep_mode_away_and_within_window_passes",
+        negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_gpu_thermal_ceiling_and_foreign_vram_preempt",
+        description="Disables local RTX 5090 thermal ceiling preemption in overnight sidecar",
+    ),
+    GuardMutant(
+        mutant_id="sidecar_worktree_confinement_disabled",
+        rel_path="campaigns/overnight_sidecar.py",
+        anchor='    if "/../" in norm_posix or norm_posix.startswith("../") or norm_posix.endswith("/..") or norm_posix == "..":',
+        replacement='    if False and ("/../" in norm_posix or norm_posix.startswith("../") or norm_posix.endswith("/..") or norm_posix == ".."):',
+        positive_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_sleep_mode_away_and_within_window_passes",
+        negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_worktree_confinement_blocks_traversal_and_live_checkouts",
+        description="Disables .. path-traversal confinement on isolated overnight worktree root",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns")
