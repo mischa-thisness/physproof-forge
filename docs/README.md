@@ -29,6 +29,8 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `C3b-OA-Audit` (2026-12-14) | `Audit` · `G1-Human` | `arXiv:2503.20023` + CMS CADI | [Campaign `C3b` Open-Access Primary-Source Audit (`CMS-EXO-22-013` / `JHEP 12 (2025) 052`, Verbatim Bounds & Zero-Turnstile-Bypass Confirmation)](research/C3B_OPEN_ACCESS_AUDIT.md) |
 | `DR-20261217-28F2` (2026-12-17) | `A` · 94% | 91% *(5 Repos + 36 arXiv)* | [Tri-Ultra Surplus Compute & Dual-Host Discovery Architecture Across the PhysProof Stack and Verified Metal](research/DR-20261217-28F2_tri_ultra_surplus_compute_physproof_verified_metal.md) |
 | `BP-20261217` (2026-12-17) | `Blueprint` · Active | `77/77` Mutants · 6 Tracks | [Master Implementation Blueprint: Tri-Ultra & Dual-Host Native Extreme Discovery Engine (`PhysProof` + `Verified Metal`)](blueprints/2026-12-17_tri_ultra_discovery_and_verified_metal_master_plan.md) |
+| `Lane1-CartPole4D` (2026-12-17) | `Campaign` · Executed | `U2` `L4` (`0.28 CU`) · `2,199` `Aff4` Leaves | [Lane 1 Receipt: Nonlinear 4D CartPole `Q4.11` Polytope CROWN, Lean `v4.36.0` Cert & Verified Metal `242`-Insn RV64IM `.pcbm`](research/lane1_cartpole4d_receipt.md) |
+| `Lane2-W2P2-FP64` (2026-12-17) | `Campaign` · Executed | `U1` Strict-`FP64` (`< 0.02 CU`) · `12k` NUTS | [Lane 2 Receipt: Wave 2 Phase 2 `BlackJAX` NUTS, `IPM-BOED` (`Belle II Q_5` `#1`) & Pure-`Init` `Landauer`/`AlphaRecoil` `E4` Certs](research/lane2_w2p2_fp64_receipt.md) |
 
 ---
 
