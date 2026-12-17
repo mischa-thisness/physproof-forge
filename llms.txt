@@ -7,7 +7,7 @@
 ## Architectural Invariant & Toolchain Parity
 - **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean 4, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`96` live closures: `57` `PhysProof` + `39` `physproof-system`).
 - **Target Toolchains:** `PhysProof` runs **`Lean v4.36.0`** (`leanprover/lean4:v4.36.0`); `physproof-system` runs **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`150/150` zero-dep stdlib unit tests** across `17` `tests/test_*.py` files, and **`69/69` single-guard weakening mutants killed** across `16` mutated modules (`7` `guards/*.py` + `9` `campaigns/*.py`).
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`166/166` zero-dep stdlib unit tests** across `20` `tests/test_*.py` files, and **`77/77` single-guard weakening mutants killed** across `18` mutated modules (`7` `guards/*.py` + `11` `campaigns/*.py`).
 
 ## Fastest Machine & LLM Ingestion Paths (Live Observatory — Zero Auth · Open CORS)
 - **Complete Single-GET Dossier:** https://physproof.thisness.us/llms-full.txt
@@ -34,7 +34,7 @@
   - `guard_mutation.py` — Isolated single-guard mutation CI gate (`69/69` mutants killed across `16` modules: `7` `guards/*.py` + `9` `campaigns/*.py`).
   - `pple_receipt.py`, `saturation.py`, `blind_review.py` — Split `PPLE v1` binary encoder + Class-C receipt validator, order-invariant saturation stoppers, and fail-closed 3-mode blind audit + clean-room reproduction gate.
 - **`wave2/` (SMEFT/WET UV Falsification & `G2-Phase2` Benchmarks):** `grammar.py`, `uv_models.py`, `likelihood.py`, `occam.py`, `emit_theory_cert.py`, `run_mvw2_pilot.py`, `run_uv_sweep.py`, `benchmarks/{colab_class_smelli_bench,rtx5090_sbi_calibration}.py`.
-- **`campaigns/` (Waves 0–3 Empirical Grounding, `11` files):** `colab_runner.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
+- **`campaigns/` (Waves 0–3 & Tri-Ultra Shared Fleet Orchestration, `13` files):** `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
@@ -46,4 +46,5 @@ python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ## Companion Verified Ecosystem (All Open for AI Discovery & Training)
 - `https://github.com/mischa-thisness/PhysProof` (`CC0-1.0`) — Layer 6: `Lean v4.36.0` + Mathlib + TauCeti mathematical physics (`1,759 + 9,095` modules, `98` graded headlines, `9` root linters, `57` closures)
 - `https://github.com/mischa-thisness/physproof-system` (`MIT`) — Layers 1–4: Zero-Mathlib `Lean v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` spine (`325 + 150` pure-`CIC_0` theorems, `17/17` mutants, `39` closures) & SKY130A silicon
-- `https://github.com/mischa-thisness/physproof-live` (`MIT`) — Layers 5 & 7: `v0.18.61` bare-metal Rust Wasm (`10` cores) + WebGPU observatory, Wheeler Turnstile Gaze, `96` in-browser `nanoda_lib 0.4.33` closures (`57` + `39`) & `16`-tool Remote MCP hub
+- `https://github.com/mischa-thisness/physproof-live` (`MIT`) — Layers 5 & 7: `v0.18.70+` bare-metal Rust Wasm (`10` cores) + WebGPU observatory, Wheeler Turnstile Gaze, `96+` in-browser `nanoda_lib 0.4.33` closures & `16`-tool Remote MCP hub
+- `https://github.com/mischa-thisness/verified-metal` (`MIT`) — Layer 0: Proof-Carrying Bare-Metal (`.pcbm`), `392`-LoC zero-heap `stage0-lrat-check` + in-TCB `VCG->CNF`, `metal-smt` `QF_ABV`+`LRAT` solver, and `Trace2FSM` Active $L^*$ `.hcd` peripheral contracts

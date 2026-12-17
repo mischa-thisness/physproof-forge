@@ -78,6 +78,10 @@ ALLOWED_EXPEDITION_PREFIXES: tuple[str, ...] = (
     "exp-b2-",
     "exp-b3-",
     "exp-b4-",
+    "exp-ctrl-",
+    "exp-metal-",
+    "exp-uv-",
+    "exp-soc-",
 )
 
 PROTECTED_SIBLING_SESSIONS: frozenset[str] = frozenset(
@@ -86,6 +90,8 @@ PROTECTED_SIBLING_SESSIONS: frozenset[str] = frozenset(
         "pi-lab-num",
         "physproof",
         "physproof-main",
+        "protopia-sim",
+        "verified-metal",
     }
 )
 
@@ -93,6 +99,13 @@ PROTECTED_SIBLING_PREFIXES: tuple[str, ...] = (
     "rung2-",
     "pi-lab-",
     "physproof",
+    "pt-",
+    "protopia-",
+    "nb09",
+    "nb10",
+    "trailscan-",
+    "vm-",
+    "metal-",
 )
 
 SESSION_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{3,62}$")
@@ -899,19 +912,29 @@ class CliColabBackend:
         self,
         *,
         colab_bin: str = "colab",
+        slot: str | None = None,
         event_sink: Callable[[dict[str, Any]], None] | None = None,
         timeout_s: int = 120,
         runner_fn: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     ) -> None:
         self.colab_bin = colab_bin
+        self.slot = slot.strip().lower() if slot else None
+        if self.slot is not None and self.slot not in {"u1", "u2", "u3", "auto"}:
+            raise ValueError(f"Unsupported Tri-Ultra Colab slot {slot!r}; expected u1|u2|u3|auto")
         self.event_sink = event_sink
         self.timeout_s = timeout_s
         self._runner_fn = runner_fn
         self._session_endpoints: dict[str, str] = {}
 
     def _run(self, args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        slot_prefix = ["--slot", self.slot] if self.slot else []
+        cmd = (
+            [sys.executable, self.colab_bin, *slot_prefix, *args]
+            if self.colab_bin.endswith(".py")
+            else [self.colab_bin, *slot_prefix, *args]
+        )
         return self._runner_fn(
-            [self.colab_bin, *args],
+            cmd,
             input=stdin_text,
             capture_output=True,
             text=True,

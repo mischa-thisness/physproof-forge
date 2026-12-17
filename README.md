@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://github.com/mischa-thisness/PhysProof"><img src="https://img.shields.io/badge/Target_Kernels-PhysProof_v4.36.0_%C2%B7_System_v4.37.0-A855F7?style=flat-square&labelColor=111116" alt="Target Kernels: PhysProof Lean v4.36.0 and physproof-system Lean v4.37.0" /></a>
   <a href="https://physproof.thisness.us/#verify"><img src="https://img.shields.io/badge/Certificate-PP--0034_%C2%B7_592_Cells_%C2%B7_16_Shards-FF5E1A?style=flat-square&labelColor=111116" alt="PP-0034: 592 Gap-Free Cells across 16 Shards" /></a>
-  <a href="guards/guard_mutation.py"><img src="https://img.shields.io/badge/Gate_0_Guards-69%2F69_Mutants_%C2%B7_150%2F150_Tests-00FF94?style=flat-square&labelColor=111116" alt="Gate 0 Anti-Goodhart Guards: 69/69 Mutants Killed across 16 Modules, 150/150 Unit Tests" /></a>
+  <a href="guards/guard_mutation.py"><img src="https://img.shields.io/badge/Gate_0_Guards-77%2F77_Mutants_%C2%B7_166%2F166_Tests-00FF94?style=flat-square&labelColor=111116" alt="Gate 0 Anti-Goodhart Guards: 77/77 Mutants Killed across 18 Modules, 166/166 Unit Tests" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Core_Runtime-Python_%E2%89%A53.10_Stdlib-00E5FF?style=flat-square&labelColor=111116" alt="Pure Python >=3.10 Stdlib Core" /></a>
   <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=111116" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=111116" alt="MIT License" /></a>
@@ -417,7 +417,11 @@ physproof-forge/
 │   │   └── C5_ATTRIBUTION.json
 │   ├── council/                     # Scrubbed Executive Council Decision Records (CNL-20261208-2E61)
 │   ├── research/                    # Primary-Source Dossiers, Audits & Campaign Receipts
+│   ├── blueprints/
+│   │   └── 2026-12-17_tri_ultra_discovery_and_verified_metal_master_plan.md
+│   ├── research/
 │   │   ├── DR-20261208-D203_wave2_physproof_forge_unified_physics.md
+│   │   ├── DR-20261217-28F2_tri_ultra_surplus_compute_physproof_verified_metal.md
 │   │   ├── G2_phase2_readiness_audit.md
 │   │   ├── engine_observatory_activation_plan.md
 │   │   ├── G6_cosmology_tex_tables.md
@@ -445,9 +449,10 @@ physproof-forge/
 
 | Repository | Role | Trust Boundary | License |
 | :--- | :--- | :--- | :---: |
-| **`mischa-thisness/physproof-forge`** *(this repo)* | **Layer 6.5: Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, Waves 0–3 empirical campaigns (`campaigns/`), Gate-0 anti-Goodhart guards (`69/69` mutants across `16` modules, `150/150` stdlib tests) & dynamic `PhysProof/lean-toolchain` resolution (`v4.36.0` / `v4.37.0` fallback)** | **Zero-Trust Producer + Pre-Kernel Quarantine** | **MIT** |
+| **`mischa-thisness/physproof-forge`** *(this repo)* | **Layer 6.5: Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, Waves 0–3 & Tri-Ultra shared fleet campaigns (`campaigns/`), Gate-0 anti-Goodhart guards (`77/77` mutants across `18` modules, `166/166` stdlib tests) & dynamic `PhysProof/lean-toolchain` resolution (`v4.36.0` / `v4.37.0` fallback)** | **Zero-Trust Producer + Pre-Kernel Quarantine** | **MIT** |
 | [`mischa-thisness/PhysProof`](https://github.com/mischa-thisness/PhysProof) | Layer 6: Standalone Lean `v4.36.0` + Mathlib + TauCeti mathematical physics (`1,759 + 9,095` modules, `98` graded headlines, `9` root linters, `57` closures), neural control replay (`PP-0034`, `PP-0036`) & empirical omnibus | **Trusted Lean 4 Kernel + Compile-Time Gates** | CC0-1.0 |
-| [`mischa-thisness/physproof-system`](https://github.com/mischa-thisness/physproof-system) | Layers 1–4: Zero-Mathlib Lean `v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` spine (`325 + 150` pure-`CIC_0` theorems, `17/17` mutants, `39` closures), Aeneas/rustc TV, 4-phase RTL & SKY130A GDSII silicon (`0` DRC / `0` LVS) | **Zero-Mathlib Kernel + Hardware Equiv** | MIT |
+| [`mischa-thisness/physproof-system`](https://github.com/mischa-thisness/physproof-system) | Layers 1–4: Zero-Mathlib Lean `v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` + `Lrat0` spine (`0` axioms / `0` `Quot`), Aeneas/rustc TV, 4-phase RTL & SKY130A GDSII silicon (`0` DRC / `0` LVS) | **Zero-Mathlib Kernel + Hardware Equiv** | MIT |
+| [`mischa-thisness/verified-metal`](https://github.com/mischa-thisness/verified-metal) | Bare-Metal Layer 0: Proof-Carrying Bare-Metal (`.pcbm`), `392`-LoC zero-heap `stage0-lrat-check` + in-TCB `VCG->CNF`, `metal-smt` `QF_ABV`+`LRAT` solver, and `Trace2FSM` Active $L^*$ `.hcd` peripheral contracts | **Zero-OS M-Mode Stage-0 Proof Gate** | MIT |
 | [`mischa-thisness/physproof-live`](https://github.com/mischa-thisness/physproof-live) | Layers 5 & 7: `v0.18.61` 240Hz Rust Wasm (`10` cores) + WebGPU observatory, Wheeler Turnstile Gaze, `96` in-browser `nanoda_lib 0.4.33` proof closures (`57` `PhysProof` + `39` `physproof-system`), Remote MCP (`16` tools) & air-gapped Ed25519 `PPLE v1` attestation | **Independent Rust Kernel + Edge Verification** | MIT |
 
 ---

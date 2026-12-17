@@ -27,6 +27,8 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `W2-Receipts` (2026-12-14) | `Campaign` · Executed | Colab Lane-B (`~0.58 CU`) | [Wave 2 Empirical Campaign Execution Receipts (`C1` NIST Bell, `C5` 6× QPU Archives, `C3a` 88.25 GB CERN CMS, `C3b` `G1-Human`)](research/W2_campaign_receipts.md) |
 | `W3-Receipts` (2026-12-14) | `Campaign` · Executed | Colab Lane-B FP64 (`0.159 CU`) | [Wave 3 Empirical Campaign Execution Receipts (`C4+B4` FP64 JAX Cosmology & Efstathiou $\Delta M_{\text{zp}}$ Ablation, `C2` LVK `GW250114` Kerr Area & O4a Malmquist)](research/W3_campaign_receipts.md) |
 | `C3b-OA-Audit` (2026-12-14) | `Audit` · `G1-Human` | `arXiv:2503.20023` + CMS CADI | [Campaign `C3b` Open-Access Primary-Source Audit (`CMS-EXO-22-013` / `JHEP 12 (2025) 052`, Verbatim Bounds & Zero-Turnstile-Bypass Confirmation)](research/C3B_OPEN_ACCESS_AUDIT.md) |
+| `DR-20261217-28F2` (2026-12-17) | `A` · 94% | 91% *(5 Repos + 36 arXiv)* | [Tri-Ultra Surplus Compute & Dual-Host Discovery Architecture Across the PhysProof Stack and Verified Metal](research/DR-20261217-28F2_tri_ultra_surplus_compute_physproof_verified_metal.md) |
+| `BP-20261217` (2026-12-17) | `Blueprint` · Active | `77/77` Mutants · 6 Tracks | [Master Implementation Blueprint: Tri-Ultra & Dual-Host Native Extreme Discovery Engine (`PhysProof` + `Verified Metal`)](blueprints/2026-12-17_tri_ultra_discovery_and_verified_metal_master_plan.md) |
 
 ---
 
@@ -34,4 +36,5 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 
 - **[`PhysProof/docs/`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md)** — Upstream RSI Charter (`CNL-20261208-15A8` / `DR-20261208-35C9`), Track 3 E4 Raw-Data Council (`CNL-20261207-D2AB`), Track 5 Neural Control & Symplectic Council (`CNL-20261207-F8B5`), and Lean 4.36 mathematical physics dossiers.
 - **[`physproof-system/docs/`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md)** — `nullg-NoCompiler` Integration Audit (`DR-20261209-7728`) & Rejection / Epistemic Gates Council (`CNL-20261209-F1FD`), Tacit Research Superoptimization Dossier (`DR-20261206-TACIT`), Phase 1 Zero-Churn Council (`CNL-20261207-3370`), and PhysProof-SoC Blueprint.
+- **[`verified-metal/docs/`](https://github.com/mischa-thisness/verified-metal/tree/main/docs)** — Proof-Carrying Bare-Metal (`.pcbm`) Architecture, Zero-Heap `stage0-lrat-check` + In-TCB `VCG->CNF` Gate, `metal-smt` `QF_ABV`+`LRAT` Solver Plan, and `Trace2FSM` Active $L^*$ `.hcd` Hardware Conformance Plan.
 - **[`physproof-live/docs/`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md)** — UI/UX OLED Redesign Council (`CNL-20261208-E8E3`), Bare-Metal Wasm/GPU/Cloudflare Benchmark Dossier, and Live Production Audits.
