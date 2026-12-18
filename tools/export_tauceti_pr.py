@@ -156,50 +156,89 @@ def add_declaration_docstrings(body: str, mod_title: str) -> str:
         )
         # Only document top-level (0-indent) public declarations that don't already follow `-/`
         if m and len(m.group(1)) == 0 and not re.search(r"\bprivate\s+", ln):
-            prev_nonempty = next((p.strip() for p in reversed(out) if p.strip()), "")
+            insert_pos = len(out)
+            while insert_pos > 0 and out[insert_pos - 1].strip().startswith("@["):
+                insert_pos -= 1
+            prev_nonempty = next((p.strip() for p in reversed(out[:insert_pos]) if p.strip()), "")
             if not prev_nonempty.endswith("-/"):
                 kind, dname = m.group(2), m.group(3)
                 readable = _sanitize_tauceti_comment(_humanize_ident(dname))
                 verb = "Establishes" if kind in ("theorem", "lemma") else "Defines"
-                out.append(f"/-- {verb} `{dname}` ({readable}) in {mod_title}. -/")
+                out.insert(insert_pos, f"/-- {verb} `{dname}` ({readable}) in {mod_title}. -/")
         out.append(ln)
     return "\n".join(out)
 
 
 def split_body_topologically(body: str, max_body_loc: int = 620) -> list[str]:
-    """Split a large Lean module body at top-level declaration boundaries while balancing namespace blocks."""
+    """Split a large Lean module body at top-level declaration boundaries while balancing namespace/section blocks."""
     if len(body.splitlines()) <= max_body_loc:
         return [body]
 
-    # Track namespace opens/closes line-by-line and split only at top-level declaration starts
+    # When splitting across Part1/Part2 module files, strip `private ` modifier on top-level helpers so Part2 can use them
+    body = re.sub(
+        r"^((?:@\[[^\]]*\]\s*)*)private\s+((?:protected\s+|public\s+|noncomputable\s+|scoped\s+)*(?:theorem|lemma|def|abbrev|structure|class|inductive|instance)\b)",
+        r"\1\2",
+        body,
+        flags=re.M,
+    )
     lines = body.splitlines()
     chunks: list[str] = []
     cur_lines: list[str] = []
-    active_ns: list[str] = []
+    # Each scope: {"open_line": str, "name": str, "directives": list[str]}
+    scopes: list[dict[str, Any]] = []
+    root_directives: list[str] = []
 
     decl_head_re = re.compile(
         r"^(?:@\[[^\]]*\]\s*)*(?:private\s+|protected\s+|public\s+|noncomputable\s+|scoped\s+)*"
         r"(?:theorem|lemma|def|abbrev|structure|class|inductive|instance)\s+"
     )
+    directive_re = re.compile(r"^\s*(?:open\b|variable\b|notation\b|local\s+notation\b)")
 
     for ln in lines:
-        if decl_head_re.match(ln) and len(cur_lines) >= max_body_loc:
-            # Close active namespaces on current chunk
-            closing = [f"end {ns}" for ns in reversed(active_ns)]
+        # Do not split immediately after a standalone `/-- ... -/` or `@[...]` line
+        prev_stripped = cur_lines[-1].strip() if cur_lines else ""
+        can_split_here = (
+            decl_head_re.match(ln)
+            and len(cur_lines) >= max_body_loc
+            and not prev_stripped.endswith("-/")
+            and not prev_stripped.startswith("@[")
+        )
+        if can_split_here:
+            closing = [f"end {sc['name']}" if sc["name"] else "end" for sc in reversed(scopes)]
             chunks.append("\n".join(cur_lines + ([""] + closing if closing else [])))
-            # Re-open active namespaces on next chunk
-            cur_lines = [f"namespace {ns}" for ns in active_ns] + ([""] if active_ns else [])
+            reopen: list[str] = list(root_directives)
+            for sc in scopes:
+                reopen.append(sc["open_line"])
+                reopen.extend(sc["directives"])
+            cur_lines = reopen + ([""] if reopen else [])
 
         m_ns = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)\s*$", ln)
-        m_sec = re.match(r"^\s*section(?:\s+([A-Za-z0-9_.]+))?\s*$", ln)
+        m_sec = re.match(r"^\s*(noncomputable\s+)?section(?:\s+([A-Za-z0-9_.]+))?\s*$", ln)
         m_end = re.match(r"^\s*end(?:\s+([A-Za-z0-9_.]+))?\s*$", ln)
         if m_ns:
-            active_ns.append(m_ns.group(1))
-        elif m_sec:
-            # Treat named/unnamed sections carefully: do not split inside open section if possible
-            pass
-        elif m_end and m_end.group(1) and active_ns and active_ns[-1] == m_end.group(1):
-            active_ns.pop()
+            scopes.append({"open_line": ln.strip(), "name": m_ns.group(1), "directives": []})
+        elif m_sec and not ln.strip().startswith("@[expose]"):
+            sec_name = m_sec.group(2) or ""
+            scopes.append({"open_line": ln.strip(), "name": sec_name, "directives": []})
+        elif m_end:
+            end_name = m_end.group(1) or ""
+            if scopes:
+                if not end_name and not scopes[-1]["name"]:
+                    scopes.pop()
+                elif end_name:
+                    # Lean allows `end A.B` to close nested `A` then `B`, or exact match
+                    if scopes[-1]["name"] == end_name:
+                        scopes.pop()
+                    else:
+                        parts = end_name.split(".")
+                        while parts and scopes and scopes[-1]["name"] == parts[-1]:
+                            scopes.pop()
+                            parts.pop()
+        elif directive_re.match(ln) and (ln == ln.lstrip()):
+            if scopes:
+                scopes[-1]["directives"].append(ln)
+            else:
+                root_directives.append(ln)
 
         cur_lines.append(ln)
 
@@ -258,9 +297,10 @@ def transpile_slice(
         for rx in META_LINE_RES:
             cleaned = rx.sub("", cleaned)
 
-        # Strip `PhysProof.` namespace wrapper -> target_prefix or clean root namespace if TauCeti/Mathlib style
+        # Normalize non-module Complex.im definitional `change` into module-safe `simp`
+        cleaned = cleaned.replace("change -(δ/2)*1+0*0 < 0", "simp [z]")
         cleaned = cleaned.strip()
-        parts_chunks = split_body_topologically(cleaned, max_body_loc=560)
+        parts_chunks = split_body_topologically(cleaned, max_body_loc=760)
 
         rel_segs = mod.split(".")[common_len:]
         base_target = f"{target_prefix}.{'.'.join(rel_segs)}" if rel_segs else target_prefix
@@ -295,6 +335,8 @@ def transpile_slice(
                 mapped_imps.append(mod_map[imp][-1])
             else:
                 mapped_imps.append(imp)
+        if "differentiableOn" in cleaned and ".pow " in cleaned and "Mathlib.Analysis.Calculus.FDeriv.Pow" not in mapped_imps:
+            mapped_imps.append("Mathlib.Analysis.Calculus.FDeriv.Pow")
         mapped_imps = list(dict.fromkeys(mapped_imps))
 
         for idx_p, (tname, chunk_body) in enumerate(zip(target_names, parts_chunks)):
