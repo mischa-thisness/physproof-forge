@@ -560,11 +560,47 @@ def merge_one_module(
 
     _sync_bib_keys()
 
-    # Enforce Gate 16 byte cap deterministically (`<= 4,500 B` deep, `<= 1,800 B` standard; target <= 4,420 / <= 1,775)
-    byte_cap = 4420 if ctier == "deep" else 1775
+    # Enforce Gate 16 byte cap deterministically (`<= 4,500 B` deep, `<= 1,800 B` standard; target <= 4,450 / <= 1,785)
+    byte_cap = 4450 if ctier == "deep" else 1785
 
     def _wire_len(d: dict[str, Any]) -> int:
         return len(json.dumps(mv2.wire_compact_dossier(d), separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+    def _trim_chars_clean(s: str, max_c: int, min_c: int = 15) -> str:
+        s = str(s or "").strip()
+        if len(s) <= max_c:
+            return s
+        sub = s[:max_c]
+        if " " in sub:
+            sub = sub.rsplit(" ", 1)[0]
+        toks = sub.split()
+        while len(toks) > 3 and toks[-1].lower().strip(",;:-()\"'") in _DANGLING_TAIL_WORDS:
+            toks.pop()
+        out_s = " ".join(toks).rstrip(".!?,;:- ") + "."
+        if len(out_s) < min_c:
+            out_s = (s[: max(min_c, max_c - 1)].rstrip(".!?,;:- ") + ".")
+        return out_s
+
+    def _ensure_gate17_overlap() -> None:
+        has_man = any(
+            lock_entries.get(bib_to_canon.get(bk, ""), {}).get("status") == "manual_primary_source"
+            for bk in doc["literature"]["bib_keys"]
+        )
+        if not has_man:
+            c_blob = []
+            for bk in doc["literature"]["bib_keys"]:
+                lf = lock_entries.get(bib_to_canon.get(bk, ""), {})
+                rf = lf.get("resolved") or {}
+                c_blob.extend([str(rf.get("title") or ""), str(rf.get("container") or ""), bk])
+            ct_f = vd._extract_tokens(" ".join(c_blob))
+            mt_f = vd._extract_tokens(
+                " ".join([mod.replace(".", " "), doc["summary"]["plain_thesis"], doc["summary"]["formal_envelope"], " ".join(list(m_decls)[:60])])
+            )
+            if (not ct_f or not mt_f or len(ct_f & mt_f) == 0) and _valid_bkey(fallback_bk):
+                if fallback_bk not in doc["literature"]["bib_keys"]:
+                    doc["literature"]["bib_keys"].append(fallback_bk)
+
+    _ensure_gate17_overlap()
 
     # Stage 1: trim duplicate witness/link/guard arrays (full arrays already live in shard kernel_truth & empirical_kernel!)
     if _wire_len(doc) > byte_cap:
@@ -577,6 +613,7 @@ def merge_one_module(
         if len(doc["empirical"]["benchmarks"]) > 1:
             doc["empirical"]["benchmarks"] = doc["empirical"]["benchmarks"][:1]
         _sync_bib_keys()
+        _ensure_gate17_overlap()
 
     # Stage 2: drop optional refinements, extra cross-pillar bridges, and extra counterfactuals
     if _wire_len(doc) > byte_cap:
@@ -591,148 +628,102 @@ def merge_one_module(
         if len(doc["epistemic_audit"]["adversarial_guards"]) > 1:
             doc["epistemic_audit"]["adversarial_guards"] = doc["epistemic_audit"]["adversarial_guards"][:1]
         if doc["empirical"]["tier"] != "E1":
-            # E2/E3/E3.5/E4 do not require duplicate benchmarks array in Zone-3 when tight on bytes
-            if ctier == "standard" or _wire_len(doc) > byte_cap + 350:
+            if ctier == "standard" or _wire_len(doc) > byte_cap + 300:
                 doc["empirical"]["benchmarks"] = []
         if ctier == "standard":
             doc["explorer_hooks"] = None
         elif isinstance(doc.get("explorer_hooks"), dict):
             doc["explorer_hooks"]["featured_decls"] = doc["explorer_hooks"]["featured_decls"][:1]
         _sync_bib_keys()
+        _ensure_gate17_overlap()
 
-    # Stage 3: tighten prose word counts progressively while respecting minLength & Gate 16 >= 10w pedagogy floors
-    if _wire_len(doc) > byte_cap:
-        w_lim = 24 if ctier == "deep" else 14
-        doc["summary"]["plain_thesis"] = _trim_words(doc["summary"]["plain_thesis"], w_lim + 4)
+    # Stage 3: smooth progressive word-budget stepping — stops immediately once _wire_len(doc) <= byte_cap!
+    w_schedule = (32, 27, 23, 19, 16, 13, 11) if ctier == "deep" else (21, 18, 16, 14, 12, 10)
+    for w_lim in w_schedule:
+        if _wire_len(doc) <= byte_cap:
+            break
+        doc["summary"]["plain_thesis"] = _trim_words(doc["summary"]["plain_thesis"], w_lim + 2)
         doc["summary"]["formal_envelope"] = _trim_words(doc["summary"]["formal_envelope"], w_lim)
-        doc["summary"]["proof_engine"] = _trim_words(doc["summary"]["proof_engine"], w_lim - 2)
-        doc["pedagogy"]["physical_picture"] = _trim_words(doc["pedagogy"]["physical_picture"], max(14, w_lim), min_words=11)
-        doc["pedagogy"]["paper_vs_kernel_trap"] = _trim_words(doc["pedagogy"]["paper_vs_kernel_trap"], max(14, w_lim), min_words=11)
-        doc["literature"]["hypothesis_delta"] = _trim_words(doc["literature"]["hypothesis_delta"], 14)
-        doc["epistemic_audit"]["audit_notes"] = _trim_words(doc["epistemic_audit"]["audit_notes"], 14)
-        doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = _trim_words(doc["empirical"]["regime_and_breakdown"]["validity_envelope"], 12)
-        doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [_trim_words(doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0], 11)]
+        doc["summary"]["proof_engine"] = _trim_words(doc["summary"]["proof_engine"], max(8, w_lim - 2))
+        doc["pedagogy"]["physical_picture"] = _trim_words(doc["pedagogy"]["physical_picture"], max(11, w_lim + 2), min_words=10)
+        doc["pedagogy"]["paper_vs_kernel_trap"] = _trim_words(doc["pedagogy"]["paper_vs_kernel_trap"], max(11, w_lim + 3), min_words=10)
+        doc["literature"]["hypothesis_delta"] = _trim_words(doc["literature"]["hypothesis_delta"], max(9, w_lim))
+        doc["epistemic_audit"]["audit_notes"] = _trim_words(doc["epistemic_audit"]["audit_notes"], max(9, w_lim))
+        doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = _trim_words(doc["empirical"]["regime_and_breakdown"]["validity_envelope"], max(8, w_lim - 2))
+        doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [_trim_words(doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0], max(7, w_lim - 3))]
         if doc.get("ai_rlvr"):
-            doc["ai_rlvr"]["informal_claim"] = _trim_words(doc["ai_rlvr"]["informal_claim"], 14)
-            doc["ai_rlvr"]["anti_goodhart_lesson"] = _trim_words(doc["ai_rlvr"]["anti_goodhart_lesson"], 11)
-        doc["open_next_step"] = _trim_words(doc["open_next_step"], 11)
+            doc["ai_rlvr"]["informal_claim"] = _trim_words(doc["ai_rlvr"]["informal_claim"], max(9, w_lim))
+            doc["ai_rlvr"]["anti_goodhart_lesson"] = _trim_words(doc["ai_rlvr"]["anti_goodhart_lesson"], max(8, w_lim - 2))
+        doc["open_next_step"] = _trim_words(doc["open_next_step"], max(8, w_lim - 2))
         if doc["counterfactuals"]:
-            doc["counterfactuals"][0]["what_breaks_if_dropped"] = _trim_words(doc["counterfactuals"][0]["what_breaks_if_dropped"], 12)
-        for pk in ("mathlib4", "physlib_physlean", "coq_rocq", "isabelle_afp", "other_lean"):
-            doc["literature"]["ecosystem_parity"][pk] = _trim_words(doc["literature"]["ecosystem_parity"][pk], 7)
-
-    # Stage 4: final squeeze for standard or ultra-dense multi-witness modules
-    if _wire_len(doc) > byte_cap:
-        doc["unification_pci"]["cross_pillar_bridges"] = []
-        doc["explorer_hooks"] = None
-        if doc["empirical"]["tier"] != "E1":
-            doc["empirical"]["benchmarks"] = []
-        # Keep manual_primary_source anchor if present so Gate 17 lexical overlap never breaks
-        kept_manual = [b for b in doc["literature"]["bib_keys"] if lock_entries.get(bib_to_canon.get(b, ""), {}).get("status") == "manual_primary_source"]
-        doc["literature"]["bib_keys"] = doc["literature"]["bib_keys"][:2] + kept_manual[:1]
-        _sync_bib_keys()
-        if _wire_len(doc) > byte_cap:
-            doc["summary"]["plain_thesis"] = _trim_words(doc["summary"]["plain_thesis"], 12)
-            doc["summary"]["formal_envelope"] = _trim_words(doc["summary"]["formal_envelope"], 10)
-            doc["summary"]["proof_engine"] = _trim_words(doc["summary"]["proof_engine"], 9)
-            doc["pedagogy"]["physical_picture"] = _trim_words(doc["pedagogy"]["physical_picture"], 11, min_words=10)
-            doc["pedagogy"]["paper_vs_kernel_trap"] = _trim_words(doc["pedagogy"]["paper_vs_kernel_trap"], 11, min_words=10)
-            doc["pedagogy"]["key_equation_ascii"] = doc["pedagogy"]["key_equation_ascii"][:32]
-            doc["pedagogy"]["glossary_anchors"] = doc["pedagogy"]["glossary_anchors"][:1]
-            doc["literature"]["hypothesis_delta"] = _trim_words(doc["literature"]["hypothesis_delta"], 9)
-            doc["epistemic_audit"]["audit_notes"] = _trim_words(doc["epistemic_audit"]["audit_notes"], 9)
-            doc["open_next_step"] = _trim_words(doc["open_next_step"], 8)
-            doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = _trim_words(doc["empirical"]["regime_and_breakdown"]["validity_envelope"], 8)
-            doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [_trim_words(doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0], 7)]
-            if doc["empirical"]["observable"]:
-                doc["empirical"]["observable"] = _trim_words(doc["empirical"]["observable"], 8)
-            if doc["bridge"]["rationale"]:
-                doc["bridge"]["rationale"] = _trim_words(doc["bridge"]["rationale"], 9)
-            if doc["bridge"]["lean_sketch"]:
-                doc["bridge"]["lean_sketch"] = doc["bridge"]["lean_sketch"][:65]
-            if doc["counterfactuals"]:
-                doc["counterfactuals"][0]["hypothesis_label"] = doc["counterfactuals"][0]["hypothesis_label"][:28]
-                doc["counterfactuals"][0]["formal_binder"] = doc["counterfactuals"][0]["formal_binder"][:24]
-                doc["counterfactuals"][0]["what_breaks_if_dropped"] = _trim_words(doc["counterfactuals"][0]["what_breaks_if_dropped"], 8)
-            if doc.get("ai_rlvr"):
-                doc["ai_rlvr"]["informal_claim"] = _trim_words(doc["ai_rlvr"]["informal_claim"], 9)
-                doc["ai_rlvr"]["anti_goodhart_lesson"] = _trim_words(doc["ai_rlvr"]["anti_goodhart_lesson"], 8)
-                doc["ai_rlvr"]["key_tactic_idioms"] = doc["ai_rlvr"]["key_tactic_idioms"][:2]
+            doc["counterfactuals"][0]["what_breaks_if_dropped"] = _trim_words(doc["counterfactuals"][0]["what_breaks_if_dropped"], max(8, w_lim - 1))
+        if w_lim <= 14:
+            doc["unification_pci"]["cross_pillar_bridges"] = []
+            kept_manual = [b for b in doc["literature"]["bib_keys"] if lock_entries.get(bib_to_canon.get(b, ""), {}).get("status") == "manual_primary_source"]
+            doc["literature"]["bib_keys"] = doc["literature"]["bib_keys"][:2] + kept_manual[:1]
             for pk in ("mathlib4", "physlib_physlean", "coq_rocq", "isabelle_afp", "other_lean"):
-                doc["literature"]["ecosystem_parity"][pk] = _trim_words(doc["literature"]["ecosystem_parity"][pk], 4)
-            if doc.get("metrology_si"):
-                for mk in ("si_dimensions", "codata_or_pdg_anchor", "characteristic_lab_scale", "breakdown_scale"):
-                    doc["metrology_si"][mk] = doc["metrology_si"][mk][:28]
-                for fk in ("observable_inequality", "apparatus_class", "refuting_outcome"):
-                    doc["metrology_si"]["falsification_protocol"][fk] = doc["metrology_si"]["falsification_protocol"][fk][:30]
-        if _wire_len(doc) > byte_cap:
-            doc["empirical"]["e3_kernel_witnesses"] = doc["empirical"]["e3_kernel_witnesses"][:1]
+                doc["literature"]["ecosystem_parity"][pk] = _trim_words(doc["literature"]["ecosystem_parity"][pk], 8 if ctier == "deep" else 5)
+            _sync_bib_keys()
+        _ensure_gate17_overlap()
+
+    # Stage 4: universal guaranteed convergence below byte_cap for both deep and standard
+    if _wire_len(doc) > byte_cap:
+        if ctier == "deep":
+            doc["explorer_hooks"] = None if not (doc.get("explorer_hooks") or {}).get("wasm_proof_keys") else {
+                "wasm_proof_keys": doc["explorer_hooks"]["wasm_proof_keys"][:2],
+                "lab_cockpit": doc["explorer_hooks"].get("lab_cockpit"),
+                "soc_block": doc["explorer_hooks"].get("soc_block"),
+                "os_rom": None,
+                "featured_decls": [],
+            }
             doc["empirical"]["corpus_validation_links"] = []
+            doc["empirical"]["e3_kernel_witnesses"] = doc["empirical"]["e3_kernel_witnesses"][:1]
             doc["epistemic_audit"]["adversarial_guards"] = doc["epistemic_audit"]["adversarial_guards"][:1]
-        if _wire_len(doc) > byte_cap and ctier == "standard":
-            # Guaranteed convergence below 1,780 B on dense E3 + B2 + metrology_si standard modules
-            doc["summary"]["plain_thesis"] = _trim_words(doc["summary"]["plain_thesis"], 9)[:68]
-            doc["summary"]["formal_envelope"] = _trim_words(doc["summary"]["formal_envelope"], 8)[:60]
-            doc["summary"]["proof_engine"] = _trim_words(doc["summary"]["proof_engine"], 7)[:52]
-            doc["literature"]["hypothesis_delta"] = _trim_words(doc["literature"]["hypothesis_delta"], 7)[:55]
-            doc["literature"]["lineage"]["origin"]["ref"] = doc["literature"]["lineage"]["origin"]["ref"][:24]
-            doc["literature"]["lineage"]["origin"]["role"] = _trim_words(doc["literature"]["lineage"]["origin"]["role"], 5)[:36]
-            doc["open_next_step"] = _trim_words(doc["open_next_step"], 6)[:48]
-            doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = _trim_words(doc["empirical"]["regime_and_breakdown"]["validity_envelope"], 6)[:48]
-            doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [_trim_words(doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0], 5)[:42]]
+            if doc["empirical"]["tier"] != "E1":
+                doc["empirical"]["benchmarks"] = []
+            _sync_bib_keys()
+            _ensure_gate17_overlap()
+        elif doc["bridge"]["tier"] not in ("B0", "B3"):
+            doc["bridge"] = {"tier": "B0", "status": "none", "target_layer": "none", "target_symbol": None, "rationale": None, "lean_sketch": None}
+
+        for scale in (0.85, 0.72, 0.60, 0.50):
+            if _wire_len(doc) <= byte_cap:
+                break
+            c_base = int((115 if ctier == "deep" else 68) * scale)
+            orig_k = doc["literature"]["lineage"]["origin"]["bib_key"]
+            man_ks = [b for b in doc["literature"]["bib_keys"] if lock_entries.get(bib_to_canon.get(b, ""), {}).get("status") == "manual_primary_source"]
+            doc["literature"]["bib_keys"] = list(dict.fromkeys([orig_k] + man_ks[:1]))
+            doc["literature"]["lineage"]["direct_formalized_source"]["bib_key"] = doc["literature"]["bib_keys"][-1]
+            doc["literature"]["lineage"]["origin"]["ref"] = doc["literature"]["lineage"]["origin"]["ref"][:22]
+            doc["literature"]["lineage"]["origin"]["role"] = _trim_chars_clean(doc["literature"]["lineage"]["origin"]["role"], max(20, c_base), 8)
+            doc["pedagogy"]["glossary_anchors"] = doc["pedagogy"]["glossary_anchors"][: (1 if scale > 0.6 else 0)]
+            doc["pedagogy"]["key_equation_ascii"] = doc["pedagogy"]["key_equation_ascii"][: max(18, c_base - 8)].strip() or "thm"
+            doc["summary"]["plain_thesis"] = _trim_chars_clean(doc["summary"]["plain_thesis"], max(36, c_base + 12))
+            doc["summary"]["formal_envelope"] = _trim_chars_clean(doc["summary"]["formal_envelope"], max(32, c_base + 4))
+            doc["summary"]["proof_engine"] = _trim_chars_clean(doc["summary"]["proof_engine"], max(28, c_base - 4))
+            doc["pedagogy"]["physical_picture"] = _trim_words(_trim_chars_clean(doc["pedagogy"]["physical_picture"], max(68, c_base + 38), 55), 18, min_words=10)
+            doc["pedagogy"]["paper_vs_kernel_trap"] = _trim_words(_trim_chars_clean(doc["pedagogy"]["paper_vs_kernel_trap"], max(68, c_base + 38), 55), 18, min_words=10)
+            doc["literature"]["hypothesis_delta"] = _trim_chars_clean(doc["literature"]["hypothesis_delta"], max(28, c_base), 12)
+            doc["epistemic_audit"]["audit_notes"] = _trim_chars_clean(doc["epistemic_audit"]["audit_notes"], max(28, c_base), 12)
+            doc["open_next_step"] = _trim_chars_clean(doc["open_next_step"], max(24, c_base - 6), 12)
+            doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = _trim_chars_clean(doc["empirical"]["regime_and_breakdown"]["validity_envelope"], max(24, c_base - 4), 10)
+            doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [_trim_chars_clean(doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0], max(22, c_base - 8), 8)]
             if doc["empirical"]["observable"]:
-                doc["empirical"]["observable"] = _trim_words(doc["empirical"]["observable"], 5)[:40]
-            if doc["bridge"]["tier"] not in ("B0", "B3") and _wire_len(doc) > byte_cap:
-                doc["bridge"] = {"tier": "B0", "status": "none", "target_layer": "none", "target_symbol": None, "rationale": None, "lean_sketch": None}
+                doc["empirical"]["observable"] = _trim_chars_clean(doc["empirical"]["observable"], max(22, c_base - 8), 8)
             if doc["counterfactuals"]:
-                doc["counterfactuals"][0]["hypothesis_label"] = doc["counterfactuals"][0]["hypothesis_label"][:20]
-                doc["counterfactuals"][0]["formal_binder"] = doc["counterfactuals"][0]["formal_binder"][:16]
-                doc["counterfactuals"][0]["what_breaks_if_dropped"] = _trim_words(doc["counterfactuals"][0]["what_breaks_if_dropped"], 6)[:46]
+                doc["counterfactuals"][0]["hypothesis_label"] = _trim_chars_clean(doc["counterfactuals"][0]["hypothesis_label"], max(20, c_base - 8), 6).rstrip(".")
+                doc["counterfactuals"][0]["formal_binder"] = doc["counterfactuals"][0]["formal_binder"][: max(18, c_base - 12)]
+                doc["counterfactuals"][0]["what_breaks_if_dropped"] = _trim_chars_clean(doc["counterfactuals"][0]["what_breaks_if_dropped"], max(28, c_base), 12)
             if doc.get("ai_rlvr"):
-                doc["ai_rlvr"]["anti_goodhart_lesson"] = _trim_words(doc["ai_rlvr"]["anti_goodhart_lesson"], 6)[:46]
-                doc["ai_rlvr"]["key_tactic_idioms"] = doc["ai_rlvr"]["key_tactic_idioms"][:1]
+                doc["ai_rlvr"]["key_tactic_idioms"] = [t[:18] for t in doc["ai_rlvr"]["key_tactic_idioms"][: (2 if scale > 0.6 else 1)]]
+                doc["ai_rlvr"]["informal_claim"] = _trim_chars_clean(doc["ai_rlvr"]["informal_claim"], max(28, c_base), 12)
+                doc["ai_rlvr"]["anti_goodhart_lesson"] = _trim_chars_clean(doc["ai_rlvr"]["anti_goodhart_lesson"], max(26, c_base - 4), 12)
             if doc.get("metrology_si"):
                 for mk in ("si_dimensions", "codata_or_pdg_anchor", "characteristic_lab_scale", "breakdown_scale"):
-                    v_m = doc["metrology_si"][mk][:20]
-                    doc["metrology_si"][mk] = v_m if len(v_m) >= 2 else "SI"
+                    doc["metrology_si"][mk] = _trim_chars_clean(doc["metrology_si"][mk], max(16, c_base - 12), 3).rstrip(".")
                 for fk in ("observable_inequality", "apparatus_class", "refuting_outcome"):
-                    v_f = doc["metrology_si"]["falsification_protocol"][fk][:22]
-                    doc["metrology_si"]["falsification_protocol"][fk] = v_f if len(v_f) >= 4 else "bound"
-
-    # Re-verify Gate 17 lexical overlap AFTER any Stage 3/4 prose/bib trimming
-    has_manual_final = any(
-        lock_entries.get(bib_to_canon.get(bk, ""), {}).get("status") == "manual_primary_source"
-        for bk in doc["literature"]["bib_keys"]
-    )
-    if not has_manual_final:
-        cit_blob_f = []
-        for bk in doc["literature"]["bib_keys"]:
-            lent_f = lock_entries.get(bib_to_canon.get(bk, ""), {})
-            res_f = lent_f.get("resolved") or {}
-            cit_blob_f.extend([str(res_f.get("title") or ""), str(res_f.get("container") or ""), bk])
-        ctoks_f = vd._extract_tokens(" ".join(cit_blob_f))
-        mtoks_f = vd._extract_tokens(
-            " ".join([mod.replace(".", " "), doc["summary"]["plain_thesis"], doc["summary"]["formal_envelope"], " ".join(list(m_decls)[:60])])
-        )
-        if (not ctoks_f or not mtoks_f or len(ctoks_f & mtoks_f) == 0) and _valid_bkey(fallback_bk):
-            if fallback_bk not in doc["literature"]["bib_keys"]:
-                doc["literature"]["bib_keys"].append(fallback_bk)
-
-    # Final byte-cap safety valve if adding fallback_bk or long 10-word tokens nudged > byte_cap
-    if _wire_len(doc) > byte_cap and ctier == "standard":
-        orig_k = doc["literature"]["lineage"]["origin"]["bib_key"]
-        man_ks = [b for b in doc["literature"]["bib_keys"] if lock_entries.get(bib_to_canon.get(b, ""), {}).get("status") == "manual_primary_source"]
-        doc["literature"]["bib_keys"] = list(dict.fromkeys([orig_k] + man_ks[:1]))
-        doc["literature"]["lineage"]["direct_formalized_source"]["bib_key"] = doc["literature"]["bib_keys"][-1]
-        doc["pedagogy"]["key_equation_ascii"] = doc["pedagogy"]["key_equation_ascii"][:14]
-        doc["pedagogy"]["glossary_anchors"] = []
-        doc["summary"]["plain_thesis"] = doc["summary"]["plain_thesis"][:46].rstrip(",;:- ") + "."
-        doc["summary"]["formal_envelope"] = doc["summary"]["formal_envelope"][:42].rstrip(",;:- ") + "."
-        doc["summary"]["proof_engine"] = doc["summary"]["proof_engine"][:36].rstrip(",;:- ") + "."
-        doc["literature"]["hypothesis_delta"] = doc["literature"]["hypothesis_delta"][:38].rstrip(",;:- ") + "."
-        doc["open_next_step"] = doc["open_next_step"][:34].rstrip(",;:- ") + "."
-        doc["empirical"]["regime_and_breakdown"]["validity_envelope"] = doc["empirical"]["regime_and_breakdown"]["validity_envelope"][:34].rstrip(",;:- ") + "."
-        doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"] = [doc["empirical"]["regime_and_breakdown"]["where_idealization_breaks"][0][:28].rstrip(",;:- ") + "."]
+                    doc["metrology_si"]["falsification_protocol"][fk] = _trim_chars_clean(doc["metrology_si"]["falsification_protocol"][fk], max(18, c_base - 10), 4).rstrip(".")
+            _ensure_gate17_overlap()
 
     return doc
 

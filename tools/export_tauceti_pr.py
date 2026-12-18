@@ -428,6 +428,7 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
         "roadmap": "OneStepMethodsForODEs",
         "target_prefix": "TauCeti.NumericalAnalysis.Symplectic",
         "seed_mods": [
+            "PhysProof.Physics.Classical.Hamiltonian",
             "PhysProof.Physics.Classical.Symplectic.Basic",
             "PhysProof.Physics.Classical.Symplectic.Integrators",
             "PhysProof.Physics.Classical.Symplectic.NegativeControls",
@@ -435,7 +436,10 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
             "PhysProof.Physics.Classical.DiscreteMechanics.Variational",
             "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether",
         ],
-        "drop_imports": {"PhysProof.Foundations.Units"},
+        "drop_imports": {
+            "PhysProof.Foundations.Units",
+            "PhysProof.Physics.Classical.Lagrangian",
+        },
     },
     "T1-4-physlib-quantum-sdp-lr": {
         "target_repo": "leanprover-community/physlib",
@@ -450,6 +454,9 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
             "PhysProof.QuantumInfo.HermitianMat",
             "PhysProof.QuantumInfo.MState",
             "PhysProof.QuantumInfo.TraceDistance",
+            "PhysProof.QuantumInfo.Qubit",
+            "PhysProof.QuantumInfo.Ket",
+            "PhysProof.QuantumInfo.Prob",
         },
     },
 }
