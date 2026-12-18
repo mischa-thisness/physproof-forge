@@ -759,11 +759,20 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     GuardMutant(
         mutant_id="sidecar_desk_presence_failopen_disabled",
         rel_path="campaigns/overnight_sidecar.py",
-        anchor='    if paused or raw_state == "present":',
-        replacement='    if False and (paused or raw_state == "present"):',
+        anchor="    if paused:",
+        replacement="    if False and paused:",
         positive_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_sleep_mode_away_and_within_window_passes",
         negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_unreachable_or_present_desk_fails_closed",
-        description="Allows overnight sidecar to treat paused/present DeskPresence as AWAY",
+        description="Allows overnight sidecar to treat paused DeskPresence as AWAY",
+    ),
+    GuardMutant(
+        mutant_id="sidecar_bedside_sleep_mode_override_disabled",
+        rel_path="campaigns/overnight_sidecar.py",
+        anchor="    elif sleep_mode:",
+        replacement="    elif False and sleep_mode:",
+        positive_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_unreachable_or_present_desk_fails_closed",
+        negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_phone_sleep_mode_and_bedside_wireless_dock_qualification",
+        description="Disables phone sleep_mode override of bedside wireless-docked present_at_desk state",
     ),
     GuardMutant(
         mutant_id="sidecar_thermal_ceiling_disabled",
