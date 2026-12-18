@@ -114,6 +114,79 @@ class TestOvernightSidecar(unittest.TestCase):
         self.assertFalse(gate.local_gpu_allowed)
         self.assertTrue(gate.preempt_required)
 
+    def test_phone_sleep_mode_and_bedside_wireless_dock_qualification(self) -> None:
+        # Bedside wireless charger next to desk reports present_at_desk + wireless_docked,
+        # yet phone sleep_mode_flag MUST override to AWAY and request mute+display-off sync if unquiet.
+        bedside_sleep_unquiet = classify_desk_presence_payload(
+            {
+                "ok": True,
+                "proximity_state": "present_at_desk",
+                "sleep_mode": False,
+                "sleep_mode_from_remote": False,
+                "audio_muted": False,
+                "displays_asleep": False,
+                "screen_locked": False,
+                "paused": False,
+                "idle_sec": 120.0,
+                "pixel": {
+                    "wireless_docked": True,
+                    "sleep_mode_flag": True,
+                },
+            }
+        )
+        self.assertEqual(bedside_sleep_unquiet.normalized_state, "AWAY")
+        self.assertTrue(bedside_sleep_unquiet.sleep_mode)
+        self.assertTrue(bedside_sleep_unquiet.pixel_sleep_mode_flag)
+        self.assertTrue(bedside_sleep_unquiet.wireless_docked)
+        self.assertEqual(bedside_sleep_unquiet.qualification, "phone_sleep_mode")
+        self.assertTrue(bedside_sleep_unquiet.require_bedtime_quiet_sync)
+
+        # Once muted + displays off in sleep_mode, quiet sync is already satisfied.
+        bedside_sleep_quiet = classify_desk_presence_payload(
+            {
+                "ok": True,
+                "proximity_state": "present_at_desk",
+                "sleep_mode": True,
+                "audio_muted": True,
+                "displays_asleep": True,
+                "screen_locked": False,
+                "paused": False,
+                "pixel": {"wireless_docked": True, "sleep_mode_flag": True},
+            }
+        )
+        self.assertEqual(bedside_sleep_quiet.normalized_state, "AWAY")
+        self.assertFalse(bedside_sleep_quiet.require_bedtime_quiet_sync)
+
+        # Bedside charger with monitors already asleep overrides present_at_desk -> AWAY.
+        bedside_screens_off = classify_desk_presence_payload(
+            {
+                "ok": True,
+                "proximity_state": "present_at_desk",
+                "sleep_mode": False,
+                "displays_asleep": True,
+                "screen_locked": False,
+                "paused": False,
+                "pixel": {"wireless_docked": True, "sleep_mode_flag": False},
+            }
+        )
+        self.assertEqual(bedside_screens_off.normalized_state, "AWAY")
+        self.assertEqual(bedside_screens_off.qualification, "displays_off_or_locked")
+
+        # Phone on charger while desk monitors are awake/unlocked and sleep_mode=False stays fail-closed PRESENT.
+        docked_active_desk = classify_desk_presence_payload(
+            {
+                "ok": True,
+                "proximity_state": "present_at_desk",
+                "sleep_mode": False,
+                "displays_asleep": False,
+                "screen_locked": False,
+                "paused": False,
+                "pixel": {"wireless_docked": True, "sleep_mode_flag": False},
+            }
+        )
+        self.assertEqual(docked_active_desk.normalized_state, "PRESENT")
+        self.assertEqual(docked_active_desk.qualification, "active_desk_screen_on_docked")
+
     def test_gpu_thermal_ceiling_and_foreign_vram_preempt(self) -> None:
         now_night = dt.datetime(2026, 12, 18, 3, 0, tzinfo=dt.timezone.utc)
         hot_gpu = LocalGpuSnapshot(

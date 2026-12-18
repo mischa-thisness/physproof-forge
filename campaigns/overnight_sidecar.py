@@ -79,6 +79,11 @@ class DeskPresenceSnapshot:
     screen_locked: bool
     paused: bool
     idle_sec: float
+    pixel_sleep_mode_flag: bool = False
+    wireless_docked: bool = False
+    audio_muted: bool = False
+    require_bedtime_quiet_sync: bool = False
+    qualification: str = "unqualified"
 
 
 @dataclass(frozen=True)
@@ -104,7 +109,15 @@ class SidecarGateVerdict:
 
 
 def classify_desk_presence_payload(payload: dict[str, Any] | None) -> DeskPresenceSnapshot:
-    """Fail-closed classification of DeskPresence `/api/v1/status` JSON."""
+    """Fail-closed, bedside-charger-aware classification of DeskPresence `/api/v1/status` JSON.
+
+    Because wireless charging (`pixel.wireless_docked`) near a desk/bed sets
+    `proximity_state == "present_at_desk"`, phone/host Bedtime `sleep_mode`
+    (`sleep_mode`, `sleep_mode_from_remote`, or `pixel.sleep_mode_flag`) and
+    workstation `displays_asleep` / `screen_locked` strictly override proximity
+    to yield `AWAY` (unless `paused == True`), and `sleep_mode` also flags
+    `require_bedtime_quiet_sync` whenever audio is not muted or displays are awake.
+    """
     if not isinstance(payload, dict) or not payload.get("ok"):
         return DeskPresenceSnapshot(
             reachable=False,
@@ -115,10 +128,16 @@ def classify_desk_presence_payload(payload: dict[str, Any] | None) -> DeskPresen
             screen_locked=False,
             paused=False,
             idle_sec=0.0,
+            qualification="fail_closed_unreachable",
         )
 
     raw_state = str(payload.get("proximity_state") or "unknown").strip().lower()
-    sleep_mode = bool(payload.get("sleep_mode", False))
+    pixel_obj = payload.get("pixel") if isinstance(payload.get("pixel"), dict) else {}
+    pixel_sleep_flag = bool(pixel_obj.get("sleep_mode_flag", False))
+    remote_sleep = bool(payload.get("sleep_mode_from_remote", False))
+    sleep_mode = bool(payload.get("sleep_mode", False)) or remote_sleep or pixel_sleep_flag
+    wireless_docked = bool(pixel_obj.get("wireless_docked", False) or pixel_obj.get("raw_wireless_now", False))
+    audio_muted = bool(payload.get("audio_muted", False))
     displays_asleep = bool(payload.get("displays_asleep", False))
     screen_locked = bool(payload.get("screen_locked", False))
     paused = bool(payload.get("paused", False))
@@ -127,13 +146,32 @@ def classify_desk_presence_payload(payload: dict[str, Any] | None) -> DeskPresen
     except (TypeError, ValueError):
         idle_sec = 0.0
 
-    # Fail-closed: paused or explicit present ALWAYS yields PRESENT.
-    if paused or raw_state == "present":
+    # Priority order:
+    # 1. Explicit manual pause -> fail-closed PRESENT.
+    # 2. Phone/host sleep_mode -> strong AWAY (overrides present_at_desk & bedside wireless_docked).
+    # 3. Displays off or screen locked -> AWAY (overrides bedside wireless_docked present_at_desk).
+    # 4. Explicit proximity away states -> AWAY.
+    # 5. Otherwise (monitors awake & unlocked, not in sleep_mode) -> PRESENT (fail-closed).
+    require_quiet_sync = False
+    if paused:
         normalized = "PRESENT"
-    elif sleep_mode or displays_asleep or screen_locked or raw_state in {"away", "sleep_mode", "locked"}:
+        qualification = "fail_closed_paused"
+    elif sleep_mode:
         normalized = "AWAY"
+        qualification = "phone_sleep_mode"
+        require_quiet_sync = not (audio_muted and displays_asleep)
+    elif displays_asleep or screen_locked:
+        normalized = "AWAY"
+        qualification = "displays_off_or_locked"
+    elif raw_state in {"away", "absent", "sleep_mode", "locked"}:
+        normalized = "AWAY"
+        qualification = "proximity_away"
+    elif raw_state in {"present_at_desk", "present"}:
+        normalized = "PRESENT"
+        qualification = "active_desk_screen_on_docked" if wireless_docked else "active_desk_screen_on"
     else:
         normalized = "PRESENT"
+        qualification = "fail_closed_unknown_state"
 
     return DeskPresenceSnapshot(
         reachable=True,
@@ -144,6 +182,11 @@ def classify_desk_presence_payload(payload: dict[str, Any] | None) -> DeskPresen
         screen_locked=screen_locked,
         paused=paused,
         idle_sec=round(idle_sec, 1),
+        pixel_sleep_mode_flag=pixel_sleep_flag,
+        wireless_docked=wireless_docked,
+        audio_muted=audio_muted,
+        require_bedtime_quiet_sync=require_quiet_sync,
+        qualification=qualification,
     )
 
 
