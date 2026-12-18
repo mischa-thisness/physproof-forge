@@ -792,6 +792,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_overnight_sidecar.TestOvernightSidecar.test_worktree_confinement_blocks_traversal_and_live_checkouts",
         description="Disables .. path-traversal confinement on isolated overnight worktree root",
     ),
+    GuardMutant(
+        mutant_id="sidecar_execute_unarmed_disabled",
+        rel_path="campaigns/overnight_sidecar.py",
+        anchor="    if not armed_by_human or not execute_requested:",
+        replacement="    if False and (not armed_by_human or not execute_requested):",
+        positive_test="tests.test_overnight_execution.TestOvernightSidecarExecute.test_execute_bounded_night_shift_runs_episodes_records_ledger_and_honors_present",
+        negative_test="tests.test_overnight_execution.TestOvernightSidecarExecute.test_execute_refuses_fail_closed_when_unarmed",
+        description="Disables explicit human arming fail-closed refusal for overnight sidecar --execute mode",
+    ),
+    GuardMutant(
+        mutant_id="cegis_crypto_ct_branch_guard_disabled",
+        rel_path="campaigns/rtx5090_cegis_crypto.py",
+        anchor="        if op in BRANCH_OPCODES:",
+        replacement="        if False and op in BRANCH_OPCODES:",
+        positive_test="tests.test_overnight_execution.TestCegisCryptoSuperopt.test_cegis_crypto_all_3_primitives_and_3_isas_verified",
+        negative_test="tests.test_overnight_execution.TestCegisCryptoSuperopt.test_cegis_crypto_mutant_suite_kills_all_mutants_including_branch_leak",
+        description="Disables constant-time secret-dependent branch detection in CEGIS crypto verifier",
+    ),
+    GuardMutant(
+        mutant_id="lyapunov_swingup_lsb_tamper_guard_disabled",
+        rel_path="campaigns/lyapunov_swingup_discovery.py",
+        anchor='    if not (neg["bias_1lsb_minus_leaf_rejected"] or neg["bias_1lsb_plus_leaf_rejected"]):',
+        replacement='    if False and not (neg["bias_1lsb_minus_leaf_rejected"] or neg["bias_1lsb_plus_leaf_rejected"]):',
+        positive_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_embedded_frontier_lyapunov_aff4_and_aff6_replay_passes",
+        negative_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_lyapunov_weakened_margin_1lsb_bypass_fails_closed",
+        description="Disables 1-LSB bias tamper rejection check in frontier Lyapunov verifier",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns")

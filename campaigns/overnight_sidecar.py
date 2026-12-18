@@ -36,25 +36,31 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Sequence
 
 from campaigns.fleet_arbiter import (
     FOREIGN_PID_VRAM_PREEMPT_MIB,
+    FleetSpendEntry,
     GpuLeaseState,
     SharedFleetLedger,
     SlotPoolState,
+    TENANT_GUARANTEED_DAILY_CU,
     TENANT_PHYSPROOF,
+    TENANT_PT_PROTOPIA,
     evaluate_local_gpu_lease,
 )
+from campaigns.lyapunov_swingup_discovery import run_lyapunov_swingup_replay
 from campaigns.nightly_orchestrator import (
     AUTONOMOUS_RSI_DEFAULT_ENABLED,
     NightShiftArmConfig,
     build_night_shift_plan,
 )
+from campaigns.rtx5090_cegis_crypto import run_cegis_crypto_campaign
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_SIDECAR_REPORT = "physproof-overnight-sidecar-report/v1"
 DEFAULT_DESK_PRESENCE_URL = "http://127.0.0.1:18431/api/v1/status"
+DEFAULT_LIVE_ENDPOINT = "https://physproof.thisness.us/"
 DEFAULT_WINDOW_START_MIN = 30        # 00:30 local time
 DEFAULT_WINDOW_END_MIN = 9 * 60 + 30  # 09:30 local time
 MAX_SAFE_GPU_TEMP_C = 86.0
@@ -534,6 +540,260 @@ def build_sidecar_report(
     return report
 
 
+def emit_live_heartbeat(
+    *,
+    summary: dict[str, Any],
+    room: str = "engine",
+    endpoint: str = DEFAULT_LIVE_ENDPOINT,
+    timeout_s: float = 4.0,
+) -> dict[str, Any]:
+    """Best-effort zero-PII heartbeat to `physproof-live` (`room=engine` or `room=main`).
+
+    Non-fatal when offline or when no `LIVE_INGEST_TOKEN` / `PHYSPROOF_LIVE_TOKEN`
+    environment variable is configured. Never logs or returns secret tokens.
+    """
+    token = (
+        os.environ.get("LIVE_INGEST_TOKEN", "").strip()
+        or os.environ.get("PHYSPROOF_LIVE_TOKEN", "").strip()
+        or os.environ.get("PHYSPROOF_SYNC_TOKEN", "").strip()
+    )
+    if not token:
+        return {"sent": False, "room": room, "reason": "no_token_configured"}
+    safe_room = room if room in {"engine", "main", "control", "lab"} else "engine"
+    now_ms = int(time.time() * 1000)
+    run_id = f"sidecar-night-{now_ms}"
+    payload = {
+        "session_id": run_id,
+        "active": False,
+        "model": "physproof-overnight-sidecar",
+        "events": [
+            {
+                "ts": now_ms,
+                "kind": "info",
+                "text": (
+                    f"[overnight-sidecar] executed={summary.get('executed')} ok={summary.get('ok')} "
+                    f"episodes={len(summary.get('episodes', []))} "
+                    f"desk={summary.get('desk_presence_state', 'UNKNOWN')}"
+                ),
+            }
+        ],
+    }
+    raw = json.dumps(payload, sort_keys=True)
+    assert_zero_pii(raw, context="overnight_sidecar_live_heartbeat")
+    url = f"{endpoint.rstrip('/')}/?room={safe_room}"
+    req = urllib.request.Request(
+        url,
+        data=raw.encode("utf-8"),
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+            "X-PhysProof-Op": "ingest",
+            "User-Agent": "physproof-overnight-sidecar/1.0",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return {"sent": 200 <= resp.status < 300, "room": safe_room, "http_status": resp.status}
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return {"sent": False, "room": safe_room, "reason": "network_unavailable"}
+
+
+def execute_bounded_night_shift(
+    *,
+    desk: DeskPresenceSnapshot,
+    gpu: LocalGpuSnapshot,
+    slots: Iterable[SlotPoolState],
+    worktree_root: str | Path,
+    now_local: dt.datetime,
+    armed_by_human: bool = AUTONOMOUS_RSI_DEFAULT_ENABLED,
+    execute_requested: bool = False,
+    allow_outside_window: bool = False,
+    max_episodes: int = 32,
+    max_total_cu: float = 60.0,
+    ledger: SharedFleetLedger | None = None,
+    crypto_vectors: int = 10_000,
+    live_room: str = "engine",
+    emit_heartbeat: bool = False,
+    desk_poll_fn: Callable[[], tuple[DeskPresenceSnapshot, LocalGpuSnapshot]] | None = None,
+    local_gpu_cmd: Sequence[str] | None = None,
+) -> dict[str, Any]:
+    """Run bounded zero-trust overnight discovery episodes behind fail-closed arming & DeskPresence gates."""
+    slot_tuple = tuple(slots)
+    active_ledger = ledger if ledger is not None else SharedFleetLedger()
+    preflight = build_sidecar_report(
+        desk=desk,
+        gpu=gpu,
+        slots=slot_tuple,
+        worktree_root=worktree_root,
+        now_local=now_local,
+        armed_by_human=armed_by_human,
+        allow_outside_window=allow_outside_window,
+        max_episodes=max_episodes,
+        max_total_cu=max_total_cu,
+        ledger=active_ledger,
+    )
+
+    if not armed_by_human or not execute_requested:
+        out = {
+            **preflight,
+            "execution": {
+                "executed": False,
+                "ok": False,
+                "status": "REFUSED_UNARMED",
+                "reason": "execute_requires_both_arm_bounded_night_shift_and_execute",
+                "desk_presence_state": desk.normalized_state,
+                "local_gpu_used": False,
+                "episodes": [],
+            },
+        }
+        assert_zero_pii(json.dumps(out, sort_keys=True), context="overnight_sidecar_unarmed")
+        return out
+
+    if not preflight["gate"]["ok"] or not preflight["night_shift_plan"]["ok"]:
+        reasons = list(preflight["gate"]["reasons"]) + list(preflight["night_shift_plan"]["violations"])
+        out = {
+            **preflight,
+            "execution": {
+                "executed": False,
+                "ok": False,
+                "status": "BLOCKED_BY_GATE",
+                "reason": ";".join(reasons) or "preflight_gate_not_ok",
+                "desk_presence_state": desk.normalized_state,
+                "local_gpu_used": False,
+                "episodes": [],
+            },
+        }
+        assert_zero_pii(json.dumps(out, sort_keys=True), context="overnight_sidecar_blocked")
+        return out
+
+    t0 = time.perf_counter()
+    episodes: list[dict[str, Any]] = []
+    budget_left = max(0, int(max_episodes))
+
+    # Episode 1: Pure-stdlib Constant-Time CEGIS Crypto Superoptimization (ChaCha20 + Poly1305 + P61)
+    if budget_left > 0:
+        budget_left -= 1
+        cegis_res = run_cegis_crypto_campaign(vectors_per_primitive=crypto_vectors)
+        episodes.append(
+            {
+                "episode_id": "E1_rtx5090_cegis_crypto",
+                "surface": "local_cpu_stdlib",
+                "epistemic_class": cegis_res["epistemic_class"],
+                "ok": bool(cegis_res["ok"]),
+                "total_vector_checks": cegis_res["total_vector_checks"],
+                "mutants_killed": cegis_res["mutant_suite"]["killed"],
+                "mutants_total": cegis_res["mutant_suite"]["total"],
+                "pple_chain_tip_sha256": cegis_res["pple_v1"]["chain_tip_sha256"],
+                "elapsed_s": cegis_res["elapsed_s"],
+            }
+        )
+
+    # Episode 2: Pure-stdlib Exact Integer Aff4/Aff6 Non-Local Lyapunov Replay Verification
+    if budget_left > 0:
+        budget_left -= 1
+        lyap_res = run_lyapunov_swingup_replay()
+        episodes.append(
+            {
+                "episode_id": "E2_lyapunov_swingup_discovery",
+                "surface": "local_cpu_stdlib",
+                "epistemic_class": lyap_res["epistemic_class"],
+                "compute_pool_origin": lyap_res["compute_pool"],
+                "ok": bool(lyap_res["ok"]),
+                "total_leaves_verified": lyap_res["total_leaves_verified"],
+                "bundle_sha256": lyap_res["bundle_sha256"],
+                "elapsed_s": lyap_res["elapsed_s"],
+            }
+        )
+
+    # Optional Episode 3: Heavy Local GPU Subprocess (Strictly gated by DeskPresence==AWAY & < 2s preemption)
+    local_gpu_used = False
+    local_gpu_preempt: dict[str, Any] | None = None
+    if local_gpu_cmd and budget_left > 0:
+        if preflight["gate"]["local_gpu_allowed"]:
+            budget_left -= 1
+            local_gpu_used = True
+            poll_cb = desk_poll_fn or (lambda: (probe_desk_presence(), probe_local_gpu()))
+            proc = subprocess.Popen(list(local_gpu_cmd))
+            local_gpu_preempt = watch_child_with_preemption(
+                proc,
+                poll_fn=poll_cb,
+                poll_interval_s=DEFAULT_PREEMPT_POLL_S,
+            )
+            episodes.append(
+                {
+                    "episode_id": "E3_local_gpu_supervised",
+                    "surface": "local_gpu_native_extreme",
+                    "ok": (local_gpu_preempt["exit_code"] == 0) and (not local_gpu_preempt["preempted"]),
+                    "preempted": local_gpu_preempt["preempted"],
+                    "preempt_reason": local_gpu_preempt["preempt_reason"],
+                    "elapsed_s": local_gpu_preempt["elapsed_s"],
+                }
+            )
+        else:
+            local_gpu_preempt = {
+                "skipped": True,
+                "reason": ";".join(preflight["gate"]["reasons"]) or "local_gpu_not_allowed",
+            }
+
+    all_ep_ok = bool(episodes) and all(bool(ep.get("ok")) for ep in episodes)
+    utc_now = dt.datetime.now(dt.timezone.utc)
+    utc_date = now_local.astimezone(dt.timezone.utc).strftime("%Y-%m-%d")
+
+    # Record zero-PII run entry into shared fleet ledger (best-effort persistence if path is writable)
+    ledger_persisted = False
+    entry = FleetSpendEntry(
+        run_id=f"night-sidecar-{utc_now.strftime('%Y%m%dT%H%M%SZ')}",
+        utc_date=utc_date,
+        timestamp_utc=utc_now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        tenant=TENANT_PHYSPROOF,
+        slot="u2",
+        session_name="exp-night-sidecar-local",
+        sku="cpu-highram",
+        cu_spent=0.0,
+        status="completed_local_execute" if all_ep_ok else "failed_local_execute",
+    )
+    try:
+        active_ledger.append(entry)
+        ledger_persisted = active_ledger.path is not None
+    except OSError:
+        ledger_persisted = False
+
+    pt_fair_share = {
+        "physproof_guaranteed_cu_day": TENANT_GUARANTEED_DAILY_CU[TENANT_PHYSPROOF],
+        "pt_protopia_guaranteed_cu_day": TENANT_GUARANTEED_DAILY_CU[TENANT_PT_PROTOPIA],
+        "utc_date": utc_date,
+        "today_physproof_cu": active_ledger.day_tenant_cu(utc_date, TENANT_PHYSPROOF),
+        "today_pt_protopia_cu": active_ledger.day_tenant_cu(utc_date, TENANT_PT_PROTOPIA),
+        "today_fleet_total_cu": active_ledger.day_total_cu(utc_date),
+        "ledger_entries_count": len(active_ledger.entries),
+        "ledger_persisted": ledger_persisted,
+    }
+
+    exec_block: dict[str, Any] = {
+        "executed": True,
+        "ok": all_ep_ok,
+        "status": "COMPLETED" if all_ep_ok else "PARTIAL_OR_FAILED",
+        "desk_presence_state": desk.normalized_state,
+        "local_gpu_allowed": bool(preflight["gate"]["local_gpu_allowed"]),
+        "local_gpu_used": local_gpu_used,
+        "local_gpu_supervision": local_gpu_preempt,
+        "episodes_run": len(episodes),
+        "episodes": episodes,
+        "pt_protopia_fair_share": pt_fair_share,
+        "elapsed_s": round(time.perf_counter() - t0, 3),
+    }
+    if emit_heartbeat:
+        exec_block["live_heartbeat"] = emit_live_heartbeat(summary=exec_block, room=live_room)
+
+    result = {
+        **preflight,
+        "execution": exec_block,
+    }
+    assert_zero_pii(json.dumps(result, sort_keys=True), context="overnight_sidecar_execute_receipt")
+    return result
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="DeskPresence-Gated Tri-Ultra & Native Extreme Overnight Fleet Sidecar"
@@ -552,32 +812,59 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Explicitly arm a single bounded night-shift run (default OFF)",
     )
+    parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="Execute bounded local discovery episodes (requires --arm-bounded-night-shift)",
+    )
     parser.add_argument("--allow-outside-window", action="store_true")
     parser.add_argument("--dry-run", action="store_true", help="Emit verified preflight report and exit")
     parser.add_argument("--max-episodes", type=int, default=32)
     parser.add_argument("--max-cu", type=float, default=60.0)
+    parser.add_argument("--crypto-vectors", type=int, default=10_000)
+    parser.add_argument("--live-room", default="engine", choices=("engine", "main", "control", "lab"))
+    parser.add_argument("--emit-live-heartbeat", action="store_true")
+    parser.add_argument("--ledger-path", default=None, help="Optional shared_cu_ledger.json path override")
     parser.add_argument("--report-out", default=None, help="Optional JSON report path")
     args = parser.parse_args(argv)
 
     desk = probe_desk_presence(args.desk_presence_url)
     gpu = probe_local_gpu()
     slots = probe_tri_ultra_slots_from_bitflux()
-    ledger_path = Path.home() / ".config" / "bitflux" / "shared_cu_ledger.json"
-    ledger = SharedFleetLedger(path=ledger_path) if ledger_path.is_file() else SharedFleetLedger()
+    ledger_path = Path(args.ledger_path) if args.ledger_path else (Path.home() / ".config" / "bitflux" / "shared_cu_ledger.json")
+    ledger = SharedFleetLedger(path=ledger_path)
     now_local = dt.datetime.now().astimezone()
 
-    report = build_sidecar_report(
-        desk=desk,
-        gpu=gpu,
-        slots=slots,
-        worktree_root=args.worktree_root,
-        now_local=now_local,
-        armed_by_human=bool(args.arm_bounded_night_shift),
-        allow_outside_window=bool(args.allow_outside_window),
-        max_episodes=args.max_episodes,
-        max_total_cu=args.max_cu,
-        ledger=ledger,
-    )
+    if args.execute and not args.dry_run:
+        report = execute_bounded_night_shift(
+            desk=desk,
+            gpu=gpu,
+            slots=slots,
+            worktree_root=args.worktree_root,
+            now_local=now_local,
+            armed_by_human=bool(args.arm_bounded_night_shift),
+            execute_requested=True,
+            allow_outside_window=bool(args.allow_outside_window),
+            max_episodes=args.max_episodes,
+            max_total_cu=args.max_cu,
+            ledger=ledger,
+            crypto_vectors=args.crypto_vectors,
+            live_room=args.live_room,
+            emit_heartbeat=bool(args.emit_live_heartbeat),
+        )
+    else:
+        report = build_sidecar_report(
+            desk=desk,
+            gpu=gpu,
+            slots=slots,
+            worktree_root=args.worktree_root,
+            now_local=now_local,
+            armed_by_human=bool(args.arm_bounded_night_shift),
+            allow_outside_window=bool(args.allow_outside_window),
+            max_episodes=args.max_episodes,
+            max_total_cu=args.max_cu,
+            ledger=ledger,
+        )
 
     if args.report_out:
         out_p = Path(args.report_out)
@@ -587,6 +874,9 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps(report, indent=2, sort_keys=True))
     if args.dry_run:
         return 0 if report["gate"]["worktree_root_ok"] else 1
+    if args.execute:
+        ex = report.get("execution") or {}
+        return 0 if (ex.get("executed") and ex.get("ok")) else 1
     return 0 if report["ready_to_execute"] else 1
 
 
