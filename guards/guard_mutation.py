@@ -815,7 +815,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/lyapunov_swingup_discovery.py",
         anchor='    if not (neg["bias_1lsb_minus_leaf_rejected"] or neg["bias_1lsb_plus_leaf_rejected"]):',
         replacement='    if False and not (neg["bias_1lsb_minus_leaf_rejected"] or neg["bias_1lsb_plus_leaf_rejected"]):',
-        positive_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_embedded_frontier_lyapunov_aff4_and_aff6_replay_passes",
+        positive_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_acrobot_aff4_and_global_energy_replay_passes",
         negative_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_lyapunov_weakened_margin_1lsb_bypass_fails_closed",
         description="Disables 1-LSB bias tamper rejection check in frontier Lyapunov verifier",
     ),

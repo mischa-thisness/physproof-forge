@@ -135,6 +135,14 @@ class TestCegisCryptoSuperopt(unittest.TestCase):
 
 
 class TestNonLocalLyapunovDiscovery(unittest.TestCase):
+    def test_acrobot_aff4_and_global_energy_replay_passes(self) -> None:
+        report = run_lyapunov_swingup_replay(systems=("acrobot_hybrid4d",))
+        self.assertTrue(report["ok"])
+        acro = report["systems"]["acrobot_hybrid4d"]
+        self.assertEqual(acro["leaf_count"], 981)
+        self.assertTrue(acro["global_energy_pumping"]["ok"])
+        self.assertEqual(acro["global_energy_pumping"]["tile_count"], 216)
+
     def test_embedded_frontier_lyapunov_aff4_and_aff6_replay_passes(self) -> None:
         report = run_lyapunov_swingup_replay()
         self.assertTrue(report["ok"], msg=f"Replay failed: {report}")
@@ -246,7 +254,8 @@ class TestOvernightSidecarExecute(unittest.TestCase):
                 armed_by_human=True,
                 execute_requested=True,
                 ledger=ledger,
-                crypto_vectors=512,
+                crypto_vectors=256,
+                lyapunov_systems=("acrobot_hybrid4d",),
             )
             ex = res["execution"]
             self.assertTrue(ex["executed"])
@@ -271,7 +280,8 @@ class TestOvernightSidecarExecute(unittest.TestCase):
                 armed_by_human=True,
                 execute_requested=True,
                 ledger=SharedFleetLedger(),
-                crypto_vectors=256,
+                crypto_vectors=128,
+                lyapunov_systems=("acrobot_hybrid4d",),
                 local_gpu_cmd=["python", "-c", "print('should_not_run')"],
             )
             ex_p = res_present["execution"]

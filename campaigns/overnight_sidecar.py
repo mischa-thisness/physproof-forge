@@ -613,6 +613,7 @@ def execute_bounded_night_shift(
     max_total_cu: float = 60.0,
     ledger: SharedFleetLedger | None = None,
     crypto_vectors: int = 10_000,
+    lyapunov_systems: Sequence[str] | None = None,
     live_room: str = "engine",
     emit_heartbeat: bool = False,
     desk_poll_fn: Callable[[], tuple[DeskPresenceSnapshot, LocalGpuSnapshot]] | None = None,
@@ -692,7 +693,7 @@ def execute_bounded_night_shift(
     # Episode 2: Pure-stdlib Exact Integer Aff4/Aff6 Non-Local Lyapunov Replay Verification
     if budget_left > 0:
         budget_left -= 1
-        lyap_res = run_lyapunov_swingup_replay()
+        lyap_res = run_lyapunov_swingup_replay(systems=lyapunov_systems)
         episodes.append(
             {
                 "episode_id": "E2_lyapunov_swingup_discovery",

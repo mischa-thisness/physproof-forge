@@ -1936,17 +1936,22 @@ def load_embedded_frontier_bundle() -> Dict[str, Any]:
     return json.loads(raw.decode("utf-8"))
 
 
-def run_lyapunov_swingup_replay(bundle: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Replay both U2-synthesized frontier Lyapunov controllers + global energy pumping in pure stdlib."""
+def run_lyapunov_swingup_replay(
+    bundle: Optional[Dict[str, Any]] = None,
+    *,
+    systems: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Replay U2-synthesized frontier Lyapunov controllers + global energy pumping in pure stdlib."""
     t0 = time.perf_counter()
     doc = bundle if bundle is not None else load_embedded_frontier_bundle()
     raw_bytes = json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
     bundle_sha = hashlib.sha256(raw_bytes).hexdigest()
 
+    target_systems = tuple(systems) if systems is not None else FRONTIER_SYSTEM_NAMES
     sys_results: Dict[str, Dict[str, Any]] = {}
     all_ok = True
     total_leaves = 0
-    for name in FRONTIER_SYSTEM_NAMES:
+    for name in target_systems:
         if name not in doc.get("systems", {}):
             all_ok = False
             sys_results[name] = {"name": name, "ok": False, "violations": [f"missing_system:{name}"]}
