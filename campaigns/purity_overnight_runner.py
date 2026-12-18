@@ -43,6 +43,10 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterable
 
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
 from campaigns.fleet_arbiter import SharedFleetLedger, SlotPoolState
 from campaigns.nightly_orchestrator import AUTONOMOUS_RSI_DEFAULT_ENABLED
 from campaigns.overnight_sidecar import (
