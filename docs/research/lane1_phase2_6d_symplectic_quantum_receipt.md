@@ -1,6 +1,6 @@
 # Track 2 (Lane 1 Phase 2) — 6D Quadrotor, 4D Symplectic Verlet & 2-Qubit Lindblad Q4.11 Polytope CROWN, Lean `v4.36.0` & Dual-ISA `.pcbm` Receipt
 
-> **Date:** 2026-12-17 · **Compute Pool:** `U2` (Google Colab AI Ultra isolated ADC slot) · **Session:** `exp-ctrl-p2-u2` (STOPPED & verified `0` active assignments) · **Kernel Authority:** `0` (`physproof-forge` off-kernel synthesis + exact stdlib integer replay)
+> **Date:** 2026-12-17 · **Compute Pool:** `U2` (Google Colab isolated ADC slot) · **Session:** `exp-ctrl-p2-u2` (STOPPED & verified `0` active assignments) · **Kernel Authority:** `0` (`physproof-forge` off-kernel synthesis + exact stdlib integer replay)
 
 ---
 

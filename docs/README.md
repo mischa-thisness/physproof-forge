@@ -31,6 +31,9 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `BP-20261217` (2026-12-17) | `Blueprint` · Active | `77/77` Mutants · 6 Tracks | [Master Implementation Blueprint: Tri-Ultra & Dual-Host Native Extreme Discovery Engine (`PhysProof` + `Verified Metal`)](blueprints/2026-12-17_tri_ultra_discovery_and_verified_metal_master_plan.md) |
 | `Lane1-CartPole4D` (2026-12-17) | `Campaign` · Executed | `U2` `L4` (`0.28 CU`) · `2,199` `Aff4` Leaves | [Lane 1 Receipt: Nonlinear 4D CartPole `Q4.11` Polytope CROWN, Lean `v4.36.0` Cert & Verified Metal `242`-Insn RV64IM `.pcbm`](research/lane1_cartpole4d_receipt.md) |
 | `Lane2-W2P2-FP64` (2026-12-17) | `Campaign` · Executed | `U1` Strict-`FP64` (`< 0.02 CU`) · `12k` NUTS | [Lane 2 Receipt: Wave 2 Phase 2 `BlackJAX` NUTS, `IPM-BOED` (`Belle II Q_5` `#1`) & Pure-`Init` `Landauer`/`AlphaRecoil` `E4` Certs](research/lane2_w2p2_fp64_receipt.md) |
+| `Lane1-Phase2-6D` (2026-12-17) | `Campaign` · Executed | `U2` `L4` (`1.13 CU`) · `19,159` `AffN` Leaves | [Lane 1 Phase 2 Receipt: 6D Planar Quadrotor, 4D Symplectic Verlet & 2-Qubit Lindblad `Q4.11` CROWN, `18/18` Zero-Axiom Lean & `6` Dual-ISA `.pcbm`](research/lane1_phase2_6d_symplectic_quantum_receipt.md) |
+| `Lane2-Phase2-FP64` (2026-12-17) | `Campaign` · Executed | `U1` Strict-`FP64` (`< 0.15 CU`) · `568`-Obs `smelli`+`CLASS` | [Lane 2 Phase 2 Receipt: Strict-`FP64` Global `smelli` + `CLASS` `C4` $\Delta N_{\rm eff}$ Charm-Loop Profiling & `PhysProof` `v4.37.0` Sandbox Audit](research/lane2_phase2_fp64_class_smelli_and_v437_receipt.md) |
+| `Overnight-CEGIS` (2026-12-18) | `Campaign` · Executed | `U2` `L4` (`0.74 CU`) · `84/84` Mutants | [Overnight `--execute` Sidecar, 3-ISA Constant-Time CEGIS Crypto (`ChaCha20`/`Poly1305`/`P61`) & Frontier `AcrobotHybrid4D` / `Toffoli3Q6D` Receipt](research/overnight_cegis_lyapunov_receipt.md) |
 
 ---
 

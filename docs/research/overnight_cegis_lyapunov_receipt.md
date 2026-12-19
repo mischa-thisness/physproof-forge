@@ -1,6 +1,6 @@
 # Track 3 — Overnight `--execute` Sidecar, Constant-Time CEGIS Crypto Superoptimization & Frontier Non-Local Lyapunov Discovery Receipt
 
-> **Date:** 2026-12-18 · **Compute Pool:** `U2` (Google Colab AI Ultra isolated ADC slot) · **Session:** `exp-night-disc-u2` (STOPPED & verified `0` active assignments) · **Kernel Authority:** `0` (`physproof-forge` zero-dependency pure-stdlib verifier + independent Lean `v4.36.0` kernel replay) · **Autonomous RSI Default:** `false` (fail-closed)
+> **Date:** 2026-12-18 · **Compute Pool:** `U2` (Google Colab isolated ADC slot) · **Session:** `exp-night-disc-u2` (STOPPED & verified `0` active assignments) · **Kernel Authority:** `0` (`physproof-forge` zero-dependency pure-stdlib verifier + independent Lean `v4.36.0` kernel replay) · **Autonomous RSI Default:** `false` (fail-closed)
 
 ---
 

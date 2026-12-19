@@ -4,14 +4,14 @@
 
 ## 1. Executive Architecture
 
-This blueprint operationalizes the **3× Google AI Ultra ("20X") compute pools (`U1`, `U2`, `U3` = `9,994.17 CU` banked + `7,500 CU/mo` inflow + `$300/mo` `$1.00`-kill-switched GCP credits + 3× staggered token tanks)** together with **Dual-Host Native Extreme local compute (`RTX 5090 24 GB` `0xE0` `175W` + Apple Silicon High-Power Mode)** across all five repositories of the verified stack—while coordinating fairly with the sibling **Port Townsend Idle Compute Protopia Simulation** (`DR-20261217-08E7`) and streaming all live progress to **[`https://physproof.thisness.us/`](https://physproof.thisness.us/)**.
+This blueprint operationalizes the **3× High-Tier Cloud Compute ("20X") pools (`U1`, `U2`, `U3` = `9,994.17 CU` banked + `7,500 CU/mo` inflow + `$300/mo` `$1.00`-kill-switched GCP credits + 3× staggered token tanks)** together with **Dual-Host Native Extreme local compute (`RTX 5090 24 GB` `0xE0` `175W` + Apple Silicon High-Power Mode)** across all five repositories of the verified stack—while coordinating fairly with the sibling **Port Townsend Idle Compute Protopia Simulation** (`DR-20261217-08E7`) and streaming all live progress to **[`https://physproof.thisness.us/`](https://physproof.thisness.us/)**.
 
 ```mermaid
 flowchart LR
     subgraph Compute["Tri-Ultra + Dual-Host Native Extreme Fleet"]
         LocalWin["Blackwell RTX 5090 24GB (Native Extreme 0xE0 175W)\n• DeskPresence + 512 MiB Foreign-VRAM Preemption\n• Cooperative Sibling GPU Lease (<=21.5 / <=16.0 GiB)"]
         LocalMac["Apple Silicon High-Power Prover Node\n• Lean v4.36.0 & v4.37.0 Lake Builds\n• Rust/Wasm + nanoda_lib 0.4.33 + QEMU CI"]
-        Colab3["3x Parallel Colab AI Ultra Pools (U1 / U2 / U3)\n• 9,994 CU Banked · 7,500 CU/mo Inflow\n• 165 CU/d Sustainable · 220 CU/d FIFO-Harvest (>4,500 CU)\n• 5,500 CU 3-Pool Reserve Floor · 115 / 50 CU Fair-Share"]
+        Colab3["3x Parallel High-Tier Colab Pools (U1 / U2 / U3)\n• 9,994 CU Banked · 7,500 CU/mo Inflow\n• 165 CU/d Sustainable · 220 CU/d FIFO-Harvest (>4,500 CU)\n• 5,500 CU 3-Pool Reserve Floor · 115 / 50 CU Fair-Share"]
         GCP3["3x GCP Dev Program Pools ($300/mo Capacity)\n• Hard $1.00 INCLUDE_ALL_CREDITS Net Cap\n• Gen2 stop-billing-cap Auto-Unlink Kill-Switch"]
     end
 
