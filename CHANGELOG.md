@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Deep Documentation Link Audit (`docs/research/DR-20261217-28F2_tri_ultra_surplus_compute_physproof_verified_metal.md` — 2026-12-20):**
+  - Retargeted retired `mischa-thisness/verified-metal` repository links to `mischa-thisness/physproof-system/tree/main/metal` per `CNL-20261220-BC75`.
+
 ### Added & Hardened
 - **Purity Graduation Worker — Graph-Bounded Reverse-Dep Umbrella Filter & Fail-Closed Colab Timeout Handling (`campaigns/purity_graduation_worker.py`, `tests/test_purity_graduation_worker.py` — 2026-12-20):**
   - Hardened `_collect_build_targets` with graph-bounded monolithic-aggregator filtering (`MAX_RDEP_DIRECT_IMPORTS = 15`, `MAX_RDEP_PROJECT_CONE = 45`, plus explicit `PhysProof.Validation.HeadlineScopeLedger` / `UnificationWavesCertificate` / `Validation.Shards.*` exclusions) so bounded Colab verification builds stay scoped to direct consumers instead of ballooning across unrelated validation umbrellas (`21,188+` → `12,750` jobs on Batch 2).
