@@ -27,9 +27,9 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `b34823e7d748d00c6b7d60175a89c6d36df5f2df` | `physproof-forge` `HEAD` |
+| `pinned_sha` | `9e6d14feed3b6300f0e9f228cd9f88aa0168ff5f` | `physproof-forge` `HEAD` |
 | `core_runtime` | `Python >= 3.10 stdlib (0 third-party deps)` | `pyproject.toml` |
-| `guard_mutants_killed` | `84` | `guards/guard_mutation.py` (`84/84` killed across `21` modules, incl. Tri-Ultra + PT Protopia fleet arbiter, overnight sidecar, CEGIS crypto, `zero_axiom`, `prelude` & `CC-BY-4.0` guards) |
+| `guard_mutants_killed` | `91` | `guards/guard_mutation.py` (`91/91` killed, incl. `zero_axiom`, `prelude` & `CC-BY-4.0` guards) |
 | `planted_z233_transpose_mutant_rejected` | `true` | `docs/research/W3_campaign_receipts.md` |
 | `docs_count` | `18` | `physproof-forge/docs/**/*.md` |
 | `duffing_certified_cells` | `592` | `PP-0034` (`16` zero-Mathlib Lean 4 shards) |

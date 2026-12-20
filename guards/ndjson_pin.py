@@ -48,6 +48,15 @@ SUPPORTED_EXPORT_FORMAT_VERSIONS: frozenset[str] = frozenset({"3.1.0"})
 SUPPORTED_TIERS: frozenset[str] = frozenset({"kernel_pure", "zero_axiom"})
 DEFAULT_TIER = "kernel_pure"
 
+NDJSON_RECORD_KIND_KEYS: frozenset[str] = frozenset(
+    {"meta", "in", "il", "ie", "thm", "def", "axiom", "opaque", "quot", "inductive"}
+)
+NDJSON_IN_PAYLOAD_KEYS: frozenset[str] = frozenset({"str", "num"})
+NDJSON_IL_PAYLOAD_KEYS: frozenset[str] = frozenset({"succ", "max", "imax", "param"})
+NDJSON_IE_PAYLOAD_KEYS: frozenset[str] = frozenset(
+    {"bvar", "sort", "const", "app", "lam", "forallE", "letE", "proj", "natVal", "strVal", "mdata"}
+)
+
 DEFAULT_ALLOWED_AXIOMS: frozenset[str] = frozenset(
     {
         "propext",
@@ -117,14 +126,201 @@ def _open_ndjson_lines(path: Path) -> Iterable[str]:
             yield from fh
 
 
+def _unwrap_raw_mdata(exprs: dict[int, dict[str, Any]], eid: int) -> int:
+    seen: set[int] = set()
+    while eid in exprs and "mdata" in exprs[eid]:
+        if eid in seen:
+            raise ValueError(f"Cyclic mdata expr id {eid}")
+        seen.add(eid)
+        eid = exprs[eid]["mdata"]["expr"]
+    if eid not in exprs:
+        raise ValueError(f"Dangling expr id {eid}")
+    return eid
+
+
+def _raw_expr_contains_any_const(
+    exprs: dict[int, dict[str, Any]], root_eid: int, targets: set[int]
+) -> bool:
+    seen: set[int] = set()
+    stack: list[int] = [root_eid]
+    while stack:
+        eid = stack.pop()
+        if eid in seen:
+            continue
+        seen.add(eid)
+        rec = exprs.get(eid)
+        if rec is None:
+            raise ValueError(f"Dangling expr id {eid}")
+        if "const" in rec:
+            if rec["const"]["name"] in targets:
+                return True
+        elif "app" in rec:
+            stack.append(rec["app"]["fn"])
+            stack.append(rec["app"]["arg"])
+        elif "lam" in rec:
+            stack.append(rec["lam"]["type"])
+            stack.append(rec["lam"]["body"])
+        elif "forallE" in rec:
+            stack.append(rec["forallE"]["type"])
+            stack.append(rec["forallE"]["body"])
+        elif "letE" in rec:
+            stack.append(rec["letE"]["type"])
+            stack.append(rec["letE"]["value"])
+            stack.append(rec["letE"]["body"])
+        elif "proj" in rec:
+            if rec["proj"]["typeName"] in targets:
+                return True
+            stack.append(rec["proj"]["struct"])
+        elif "mdata" in rec:
+            stack.append(rec["mdata"]["expr"])
+    return False
+
+
+def _raw_level_matches_param(
+    levels: dict[int, dict[str, Any]],
+    name_segments: dict[int, tuple[tuple[str, Any], ...]],
+    lid: int,
+    expected_lp_nid: int,
+) -> bool:
+    rec = levels.get(lid)
+    if rec is None or "param" not in rec:
+        return False
+    return name_segments.get(rec["param"]) == name_segments.get(expected_lp_nid)
+
+
+def _validate_single_kind_record(obj: dict[str, Any], lineno: int) -> str:
+    matched_kinds = NDJSON_RECORD_KIND_KEYS.intersection(obj.keys())
+    if len(matched_kinds) != 1:
+        raise ValueError(
+            f"NDJSON line {lineno} must have exactly 1 record kind (found {sorted(matched_kinds)}, nanoda_lib#96 guard)"
+        )
+    rec_kind = next(iter(matched_kinds))
+    if rec_kind in ("meta", "thm", "def", "axiom", "opaque", "quot", "inductive") and len(obj) != 1:
+        raise ValueError(
+            f"NDJSON line {lineno} has unexpected extra keys on {rec_kind!r}: {sorted(obj.keys())} (nanoda_lib#96 guard)"
+        )
+    return rec_kind
+
+
+def _check_inductive_inductive_block(
+    exprs: dict[int, dict[str, Any]],
+    names: dict[int, str],
+    block_types: Sequence[dict[str, Any]],
+    block_ctors: Sequence[dict[str, Any]],
+    block_all_ids: set[int],
+    block_ctor_rec_ids: set[int],
+    lineno: int,
+) -> None:
+    for t in block_types:
+        tnid = t["name"]
+        if _raw_expr_contains_any_const(exprs, t["type"], block_all_ids):
+            raise ValueError(
+                f"Line {lineno}: inductive-inductive reference in type {names[tnid]!r} (nanoda_lib#100 guard)"
+            )
+    for c in block_ctors:
+        if _raw_expr_contains_any_const(exprs, c["type"], block_ctor_rec_ids):
+            raise ValueError(
+                f"Line {lineno}: inductive-inductive ctor references block ctor/rec (nanoda_lib#100 guard)"
+            )
+
+
+def _check_ctor_self_nested(
+    exprs: dict[int, dict[str, Any]],
+    levels: dict[int, dict[str, Any]],
+    name_segments: dict[int, tuple[tuple[str, Any], ...]],
+    root_eid: int,
+    block_type_ids: set[int],
+    ctor_lps: Sequence[int],
+    num_params: int,
+    lineno: int,
+) -> None:
+    # Walk binder domains of the constructor telescope (the return type head is checked by #95)
+    stack: list[tuple[int, int]] = []
+    cur_t = _unwrap_raw_mdata(exprs, root_eid)
+    t_depth = 0
+    while "forallE" in exprs[cur_t] or "letE" in exprs[cur_t]:
+        rec_t = exprs[cur_t]
+        if "forallE" in rec_t:
+            stack.append((rec_t["forallE"]["type"], t_depth))
+            cur_t = _unwrap_raw_mdata(exprs, rec_t["forallE"]["body"])
+        else:
+            stack.append((rec_t["letE"]["type"], t_depth))
+            stack.append((rec_t["letE"]["value"], t_depth))
+            cur_t = _unwrap_raw_mdata(exprs, rec_t["letE"]["body"])
+        t_depth += 1
+    visited: set[tuple[int, int]] = set()
+    while stack:
+        raw_e, depth = stack.pop()
+        eid = _unwrap_raw_mdata(exprs, raw_e)
+        if (eid, depth) in visited:
+            continue
+        visited.add((eid, depth))
+        rec = exprs[eid]
+        if "app" in rec or "const" in rec:
+            args: list[int] = []
+            cur = eid
+            while "app" in exprs[cur]:
+                args.append(exprs[cur]["app"]["arg"])
+                cur = _unwrap_raw_mdata(exprs, exprs[cur]["app"]["fn"])
+            args.reverse()
+            hrec = exprs[cur]
+            if "const" in hrec and hrec["const"]["name"] in block_type_ids:
+                for a in args:
+                    if _raw_expr_contains_any_const(exprs, a, block_type_ids):
+                        raise ValueError(
+                            f"Line {lineno}: self-nested inductive occurrence inside argument (nanoda_lib#101 guard)"
+                        )
+                us = hrec["const"].get("us") or []
+                if len(us) != len(ctor_lps) or any(
+                    not _raw_level_matches_param(levels, name_segments, u_lid, lp_nid)
+                    for u_lid, lp_nid in zip(us, ctor_lps)
+                ):
+                    raise ValueError(
+                        f"Line {lineno}: recursive inductive occurrence uses non-parameter universe level (nanoda_lib#95/#101 guard)"
+                    )
+                if len(args) < num_params or depth < num_params:
+                    raise ValueError(
+                        f"Line {lineno}: recursive inductive occurrence under-applied to parameters (nanoda_lib#101 guard)"
+                    )
+                for j in range(num_params):
+                    aj = _unwrap_raw_mdata(exprs, args[j])
+                    arec = exprs[aj]
+                    if "bvar" not in arec or arec["bvar"] != depth - 1 - j:
+                        raise ValueError(
+                            f"Line {lineno}: non-uniform/self-nested inductive parameter arg (nanoda_lib#101 guard)"
+                        )
+                for a in args[num_params:]:
+                    stack.append((a, depth))
+            else:
+                if "const" not in hrec:
+                    stack.append((cur, depth))
+                for a in args:
+                    stack.append((a, depth))
+        elif "lam" in rec:
+            stack.append((rec["lam"]["type"], depth))
+            stack.append((rec["lam"]["body"], depth + 1))
+        elif "forallE" in rec:
+            stack.append((rec["forallE"]["type"], depth))
+            stack.append((rec["forallE"]["body"], depth + 1))
+        elif "letE" in rec:
+            stack.append((rec["letE"]["type"], depth))
+            stack.append((rec["letE"]["value"], depth))
+            stack.append((rec["letE"]["body"], depth + 1))
+        elif "proj" in rec:
+            stack.append((rec["proj"]["struct"], depth))
+
+
 def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     """Parse and structurally validate a `lean4export 3.1.0` NDJSON stream.
 
     Fails closed on:
       - missing or unsupported `meta.format.version`;
-      - duplicate `in`, `il`, or `ie` IDs or duplicate declaration names;
+      - multi-kind or extra-key JSON records (`nanoda_lib#96`);
+      - duplicate `in`, `il`, or `ie` IDs or duplicate declaration names across kinds;
       - forward/dangling `in` parent references;
-      - malformed or unrecognized record kinds.
+      - universe-polymorphic `Bool`/`Bool.true` (`lean4#17202`), constructor return
+        non-parameter levels (`nanoda_lib#95`), inductive-inductive blocks (`#100`),
+        self-nested inductives (`#101`), and indexed 1-ctor / invalid `proj` (`#102`).
     """
     meta: dict[str, Any] | None = None
     names: dict[int, str] = {0: ""}
@@ -134,17 +330,31 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     exprs: dict[int, dict[str, Any]] = {}
     decls: dict[str, tuple[str, dict[str, Any]]] = {}
     inductive_blocks: dict[str, dict[str, Any]] = {}
+    seen_decl_paths: set[tuple[tuple[str, Any], ...]] = set()
+    ind_proj_meta: dict[int, tuple[int, int, bool, int]] = {}
+    proj_sites: list[tuple[int, int, int]] = []
 
     def resolve_decl_name(nid: Any, kind: str, lineno: int) -> str:
         if not isinstance(nid, int) or nid not in names:
             raise ValueError(f"Dangling or invalid name id {nid!r} for {kind!r} at line {lineno}")
         return names[nid]
 
-    def register_decl(decl_name: str, kind: str, payload: dict[str, Any]) -> None:
+    def register_decl(
+        nid: int, decl_name: str, kind: str, payload: dict[str, Any], lineno: int
+    ) -> None:
         if not decl_name:
             raise ValueError(f"Empty declaration name for kind={kind!r}")
-        if decl_name in decls:
+        segs = name_segments[nid]
+        if decl_name in decls or segs in seen_decl_paths:
             raise ValueError(f"Duplicate declaration in NDJSON stream: {decl_name!r}")
+        # lean4#17202: reject universe-polymorphic Bool / Bool.true / Bool.false or inductive Bool.true
+        is_bool_root = segs == (("str", "Bool"),)
+        is_bool_ctor = segs in ((("str", "Bool"), ("str", "true")), (("str", "Bool"), ("str", "false")))
+        lps = payload.get("levelParams") or []
+        bool_17202_bad = ((is_bool_root or is_bool_ctor) and bool(lps)) or (kind == "inductive" and is_bool_ctor)
+        if bool_17202_bad:
+            raise ValueError(f"Line {lineno}: universe-polymorphic or inductive Bool.true forbidden (lean4#17202 guard)")
+        seen_decl_paths.add(segs)
         decls[decl_name] = (kind, payload)
 
     for lineno, raw in enumerate(lines, start=1):
@@ -158,7 +368,9 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
         if not isinstance(obj, dict):
             raise ValueError(f"NDJSON line {lineno} must be a JSON object")
 
-        if "meta" in obj:
+        rec_kind = _validate_single_kind_record(obj, lineno)
+
+        if rec_kind == "meta":
             if meta is not None:
                 raise ValueError(f"Duplicate meta record at line {lineno}")
             meta = obj["meta"]
@@ -170,7 +382,10 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
                 )
             continue
 
-        if "in" in obj:
+        if rec_kind == "in":
+            other_keys = set(obj.keys()) - {"in"}
+            if len(other_keys) != 1 or not other_keys.issubset(NDJSON_IN_PAYLOAD_KEYS):
+                raise ValueError(f"Invalid keys on 'in' record at line {lineno}: {sorted(obj.keys())}")
             nid = obj["in"]
             if not isinstance(nid, int) or nid <= 0:
                 raise ValueError(f"Invalid name id {nid!r} at line {lineno}")
@@ -199,11 +414,12 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
                 name_tokens[nid] = _len_prefixed(
                     b"NN", [name_tokens[pre], str(num).encode("ascii")]
                 )
-            else:
-                raise ValueError(f"Unknown name record shape at line {lineno}: {obj!r}")
             continue
 
-        if "il" in obj:
+        if rec_kind == "il":
+            other_keys = set(obj.keys()) - {"il"}
+            if len(other_keys) != 1 or not other_keys.issubset(NDJSON_IL_PAYLOAD_KEYS):
+                raise ValueError(f"Invalid keys on 'il' record at line {lineno}: {sorted(obj.keys())}")
             lid = obj["il"]
             if not isinstance(lid, int) or lid <= 0:
                 raise ValueError(f"Invalid level id {lid!r} at line {lineno}")
@@ -212,65 +428,126 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
             levels[lid] = obj
             continue
 
-        if "ie" in obj:
+        if rec_kind == "ie":
+            other_keys = set(obj.keys()) - {"ie"}
+            if len(other_keys) != 1 or not other_keys.issubset(NDJSON_IE_PAYLOAD_KEYS):
+                raise ValueError(f"Invalid keys on 'ie' record at line {lineno}: {sorted(obj.keys())}")
             eid = obj["ie"]
             if not isinstance(eid, int) or eid < 0:
                 raise ValueError(f"Invalid expr id {eid!r} at line {lineno}")
             if eid in exprs:
                 raise ValueError(f"Duplicate expr id {eid} at line {lineno}")
+            if "proj" in obj:
+                pobj = obj["proj"]
+                proj_sites.append((eid, pobj["typeName"], pobj["idx"]))
             exprs[eid] = obj
             continue
 
-        if "thm" in obj:
-            payload = obj["thm"]
-            register_decl(resolve_decl_name(payload.get("name"), "thm", lineno), "thm", payload)
+        if rec_kind in ("thm", "def", "axiom", "opaque", "quot"):
+            payload = obj[rec_kind]
+            nid = payload.get("name")
+            register_decl(nid, resolve_decl_name(nid, rec_kind, lineno), rec_kind, payload, lineno)
             continue
 
-        if "def" in obj:
-            payload = obj["def"]
-            register_decl(resolve_decl_name(payload.get("name"), "def", lineno), "def", payload)
-            continue
-
-        if "axiom" in obj:
-            payload = obj["axiom"]
-            register_decl(resolve_decl_name(payload.get("name"), "axiom", lineno), "axiom", payload)
-            continue
-
-        if "opaque" in obj:
-            payload = obj["opaque"]
-            register_decl(resolve_decl_name(payload.get("name"), "opaque", lineno), "opaque", payload)
-            continue
-
-        if "quot" in obj:
-            payload = obj["quot"]
-            register_decl(resolve_decl_name(payload.get("name"), "quot", lineno), "quot", payload)
-            continue
-
-        if "inductive" in obj:
+        if rec_kind == "inductive":
             block = obj["inductive"]
             block_types = block.get("types") or []
             block_ctors = block.get("ctors") or []
             block_recs = block.get("recs") or []
             if not block_types:
                 raise ValueError(f"Inductive block with empty types at line {lineno}")
+            block_type_ids: set[int] = set()
+            block_ctor_rec_ids: set[int] = set()
+            type_lps: dict[int, list[int]] = {}
             for t in block_types:
-                tname = resolve_decl_name(t.get("name"), "inductive", lineno)
-                register_decl(tname, "inductive", t)
+                tnid = t.get("name")
+                tname = resolve_decl_name(tnid, "inductive", lineno)
+                register_decl(tnid, tname, "inductive", t, lineno)
                 inductive_blocks[tname] = block
+                block_type_ids.add(tnid)
+                type_lps[tnid] = list(t.get("levelParams") or [])
             for c in block_ctors:
-                cname = resolve_decl_name(c.get("name"), "ctor", lineno)
-                register_decl(cname, "ctor", c)
+                cnid = c.get("name")
+                cname = resolve_decl_name(cnid, "ctor", lineno)
+                register_decl(cnid, cname, "ctor", c, lineno)
                 inductive_blocks[cname] = block
+                block_ctor_rec_ids.add(cnid)
             for r in block_recs:
-                rname = resolve_decl_name(r.get("name"), "rec", lineno)
-                register_decl(rname, "rec", r)
+                rnid = r.get("name")
+                rname = resolve_decl_name(rnid, "rec", lineno)
+                register_decl(rnid, rname, "rec", r, lineno)
                 inductive_blocks[rname] = block
-            continue
+                block_ctor_rec_ids.add(rnid)
+            block_all_ids = block_type_ids | block_ctor_rec_ids
 
-        raise ValueError(f"Unrecognized NDJSON record at line {lineno}: {sorted(obj.keys())}")
+            # #100 inductive-inductive guard + #102 metadata capture
+            _check_inductive_inductive_block(
+                exprs, names, block_types, block_ctors, block_all_ids, block_ctor_rec_ids, lineno
+            )
+            for t in block_types:
+                tnid = t["name"]
+                ctors_for_t = [c for c in block_ctors if c.get("induct") == tnid]
+                ind_proj_meta[tnid] = (
+                    int(t.get("numIndices", 0)),
+                    len(ctors_for_t),
+                    len(block_types) > 1,
+                    int(ctors_for_t[0].get("numFields", 0)) if len(ctors_for_t) == 1 else 0,
+                )
+
+            # #95 imax 0 u return level guard, #101 self-nested guard
+            for c in block_ctors:
+                ind_nid = c.get("induct")
+                if ind_nid not in type_lps:
+                    raise ValueError(f"Line {lineno}: ctor references unknown inductive {ind_nid!r}")
+                ctor_lps = list(c.get("levelParams") or [])
+                if len(ctor_lps) != len(type_lps[ind_nid]):
+                    raise ValueError(f"Line {lineno}: ctor levelParams arity mismatch (nanoda_lib#95 guard)")
+                cur = _unwrap_raw_mdata(exprs, c["type"])
+                while "forallE" in exprs[cur] or "letE" in exprs[cur]:
+                    cur = _unwrap_raw_mdata(
+                        exprs,
+                        exprs[cur]["forallE"]["body"] if "forallE" in exprs[cur] else exprs[cur]["letE"]["body"],
+                    )
+                while "app" in exprs[cur]:
+                    cur = _unwrap_raw_mdata(exprs, exprs[cur]["app"]["fn"])
+                hrec = exprs[cur]
+                if "const" not in hrec or hrec["const"]["name"] != ind_nid:
+                    raise ValueError(f"Line {lineno}: ctor return head does not match inductive (nanoda_lib#95 guard)")
+                ret_us = hrec["const"].get("us") or []
+                ret_level_bad = len(ret_us) != len(ctor_lps) or any(
+                    not _raw_level_matches_param(levels, name_segments, u_lid, lp_nid)
+                    for u_lid, lp_nid in zip(ret_us, ctor_lps)
+                )
+                if ret_level_bad:
+                    raise ValueError(
+                        f"Line {lineno}: ctor return type uses non-parameter level e.g. imax 0 u (nanoda_lib#95 guard)"
+                    )
+                _check_ctor_self_nested(
+                    exprs,
+                    levels,
+                    name_segments,
+                    c["type"],
+                    block_type_ids,
+                    ctor_lps,
+                    int(c.get("numParams", 0)),
+                    lineno,
+                )
+            continue
 
     if meta is None:
         raise ValueError("Missing mandatory `meta` record in NDJSON stream")
+
+    # #102: reject Expr::Proj on indexed 1-ctor / non-structure / out-of-bounds inductives
+    for eid, tn, idx in proj_sites:
+        pmeta = ind_proj_meta.get(tn)
+        if pmeta is None:
+            raise ValueError(f"Expr::Proj ie:{eid} targets unknown inductive id {tn} (nanoda_lib#102 guard)")
+        num_idx, ctors_len, is_mut, n_fields = pmeta
+        if num_idx != 0 or ctors_len != 1 or is_mut or not isinstance(idx, int) or idx < 0 or idx >= n_fields:
+            raise ValueError(
+                f"Expr::Proj ie:{eid} invalid on inductive {names.get(tn)!r} "
+                f"(numIndices={num_idx}, ctors={ctors_len}, mutual={is_mut}, idx={idx}, fields={n_fields}; nanoda_lib#102 guard)"
+            )
 
     return NdjsonClosure(
         meta=meta,

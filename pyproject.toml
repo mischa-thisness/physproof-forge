@@ -62,4 +62,4 @@ wave2-smelli-audit = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["control*", "guards*", "wave2*", "campaigns*"]
+include = ["control*", "guards*", "wave2*", "campaigns*", "forge*"]

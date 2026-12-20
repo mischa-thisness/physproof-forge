@@ -234,6 +234,70 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_ndjson_pin_zero_axiom.TestNdjsonPinZeroAxiom.test_negative_2_def_non_proof_target_rejected_in_zero_axiom",
         description="Disables zero_axiom require_target_is_proof (thm-only) gate in kernel NDJSON closure",
     ),
+    GuardMutant(
+        mutant_id="ndjson_96_single_kind_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="        rec_kind = _validate_single_kind_record(obj, lineno)",
+        replacement="        rec_kind = next(iter(NDJSON_RECORD_KIND_KEYS.intersection(obj.keys())))",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_nanoda_96_multi_kind_and_extra_keys_rejected",
+        description="Disables nanoda_lib#96 multi-kind NDJSON single-record enforcement",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_17202_bool_poly_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="        if bool_17202_bad:",
+        replacement="        if False and bool_17202_bad:",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_lean4_17202_universe_polymorphic_bool_rejected",
+        description="Disables lean4#17202 universe-polymorphic Bool/Bool.true guard",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_95_ctor_return_level_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="                if ret_level_bad:",
+        replacement="                if False and ret_level_bad:",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_nanoda_95_imax_zero_u_ctor_return_rejected",
+        description="Disables nanoda_lib#95 imax 0 u constructor return level guard",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_100_inductive_inductive_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="            _check_inductive_inductive_block(",
+        replacement="            if False: _check_inductive_inductive_block(",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_nanoda_100_inductive_inductive_mutual_rejected",
+        description="Disables nanoda_lib#100 inductive-inductive mutual block guard",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_101_self_nested_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="                _check_ctor_self_nested(",
+        replacement="                if False: _check_ctor_self_nested(",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_nanoda_101_self_nested_inductive_rejected",
+        description="Disables nanoda_lib#101 self-nested inductive guard",
+    ),
+    GuardMutant(
+        mutant_id="ndjson_102_indexed_proj_disabled",
+        rel_path="guards/ndjson_pin.py",
+        anchor="        if num_idx != 0 or ctors_len != 1 or is_mut or not isinstance(idx, int) or idx < 0 or idx >= n_fields:",
+        replacement="        if False and (num_idx != 0 or ctors_len != 1 or is_mut or not isinstance(idx, int) or idx < 0 or idx >= n_fields):",
+        positive_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_proof_body_refactor_and_id_renumbering_preserves_pin",
+        negative_test="tests.test_ndjson_pin.TestNdjsonKernelPin.test_nanoda_102_indexed_single_ctor_proj_rejected",
+        description="Disables nanoda_lib#102 indexed 1-constructor Expr::Proj guard",
+    ),
+    # --- forge/autophysis_stream.py ---
+    GuardMutant(
+        mutant_id="autophysis_stream_pii_guard_disabled",
+        rel_path="forge/autophysis_stream.py",
+        anchor='    assert_zero_pii(serialized, context="autophysis_stream_payload")',
+        replacement='    _ = serialized  # mutant: pii guard disabled',
+        positive_test="tests.test_autophysis_stream.TestAutophysisStream.test_positive_dry_run_payload_and_cli",
+        negative_test="tests.test_autophysis_stream.TestAutophysisStream.test_negative_pii_and_missing_link_rejected",
+        description="Disables zero-PII pre-flight scrub in forge/autophysis_stream.py",
+    ),
     # --- guards/spdx_audit.py ---
     GuardMutant(
         mutant_id="spdx_root_deps_check_disabled",
@@ -821,7 +885,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     ),
 )
 
-_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns")
+_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")
 _STAGE_FILES: tuple[str, ...] = ("pyproject.toml",)
 
 

@@ -765,6 +765,251 @@ class TestNdjsonKernelPin(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertTrue(json.loads(out_path.read_text(encoding="utf-8"))["ok"])
 
+    def test_nanoda_96_multi_kind_and_extra_keys_rejected(self) -> None:
+        # Dual-key {"def", "thm"} opposite-precedence exploit (nanoda_lib#96)
+        base = [json.loads(line) for line in _build_synthetic_ndjson()]
+        def_rec = next(r for r in base if "def" in r)
+        thm_rec = next(r for r in base if "thm" in r)
+        base.remove(thm_rec)
+        def_rec["thm"] = dict(thm_rec["thm"])
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#96"):
+            parse_ndjson_lines([json.dumps(r) for r in base])
+
+        # Extra top-level key on declaration line
+        base2 = [json.loads(line) for line in _build_synthetic_ndjson()]
+        base2[0]["extra_spoof"] = 1
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#96"):
+            parse_ndjson_lines([json.dumps(r) for r in base2])
+
+    def test_lean4_17202_universe_polymorphic_bool_rejected(self) -> None:
+        # lean4#17202 prelude-free universe-polymorphic Bool.true.{u} exploit
+        lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "u"}}),
+            json.dumps({"in": 2, "str": {"pre": 0, "str": "Bool"}}),
+            json.dumps({"in": 3, "str": {"pre": 2, "str": "true"}}),
+            json.dumps({"il": 1, "param": 1}),
+            json.dumps({"ie": 0, "sort": 1}),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 3,
+                                "levelParams": [1],
+                                "type": 0,
+                                "numParams": 0,
+                                "numIndices": 0,
+                                "all": [3],
+                                "ctors": [],
+                                "isRec": False,
+                                "isUnsafe": False,
+                                "isReflexive": False,
+                                "numNested": 0,
+                            }
+                        ],
+                        "ctors": [],
+                        "recs": [],
+                    }
+                }
+            ),
+        ]
+        with self.assertRaisesRegex(ValueError, "lean4#17202"):
+            parse_ndjson_lines(lines)
+
+    def test_nanoda_95_imax_zero_u_ctor_return_rejected(self) -> None:
+        # nanoda_lib#95: Foo.mk returns Foo.{imax 0 u} α instead of Foo.{u} α
+        lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "u"}}),
+            json.dumps({"in": 2, "str": {"pre": 0, "str": "Foo"}}),
+            json.dumps({"in": 3, "str": {"pre": 2, "str": "mk"}}),
+            json.dumps({"in": 4, "str": {"pre": 0, "str": "α"}}),
+            json.dumps({"il": 1, "param": 1}),
+            json.dumps({"il": 2, "succ": 0}),
+            json.dumps({"il": 3, "max": [2, 1]}),
+            json.dumps({"il": 4, "imax": [0, 1]}),
+            json.dumps({"ie": 0, "sort": 1}),
+            json.dumps({"ie": 1, "sort": 3}),
+            json.dumps({"ie": 2, "forallE": {"name": 4, "binderInfo": "default", "type": 0, "body": 1}}),
+            json.dumps({"ie": 3, "bvar": 0}),
+            json.dumps({"ie": 4, "bvar": 1}),
+            json.dumps({"ie": 5, "const": {"name": 2, "us": [4]}}),  # Foo.{imax 0 u}
+            json.dumps({"ie": 6, "app": {"fn": 5, "arg": 4}}),
+            json.dumps({"ie": 7, "forallE": {"name": 4, "binderInfo": "default", "type": 3, "body": 6}}),
+            json.dumps({"ie": 8, "forallE": {"name": 4, "binderInfo": "default", "type": 0, "body": 7}}),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 2,
+                                "levelParams": [1],
+                                "type": 2,
+                                "numParams": 1,
+                                "numIndices": 0,
+                                "all": [2],
+                                "ctors": [3],
+                                "isRec": False,
+                                "isUnsafe": False,
+                                "isReflexive": False,
+                                "numNested": 0,
+                            }
+                        ],
+                        "ctors": [
+                            {
+                                "name": 3,
+                                "induct": 2,
+                                "cidx": 0,
+                                "numParams": 1,
+                                "numFields": 1,
+                                "levelParams": [1],
+                                "type": 8,
+                                "isUnsafe": False,
+                            }
+                        ],
+                        "recs": [],
+                    }
+                }
+            ),
+        ]
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#95"):
+            parse_ndjson_lines(lines)
+
+    def test_nanoda_100_inductive_inductive_mutual_rejected(self) -> None:
+        # nanoda_lib#100: mutual inductive T : Type | mk : T; U : T -> Type | mk : U T.mk
+        lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "T"}}),
+            json.dumps({"in": 2, "str": {"pre": 0, "str": "U"}}),
+            json.dumps({"in": 3, "str": {"pre": 1, "str": "mk"}}),
+            json.dumps({"in": 4, "str": {"pre": 2, "str": "mk"}}),
+            json.dumps({"in": 5, "str": {"pre": 0, "str": "t"}}),
+            json.dumps({"il": 1, "succ": 0}),
+            json.dumps({"ie": 0, "sort": 1}),
+            json.dumps({"ie": 1, "const": {"name": 1, "us": []}}),
+            json.dumps({"ie": 2, "const": {"name": 2, "us": []}}),
+            json.dumps({"ie": 3, "const": {"name": 3, "us": []}}),
+            json.dumps({"ie": 4, "forallE": {"name": 5, "binderInfo": "default", "type": 1, "body": 0}}),
+            json.dumps({"ie": 5, "app": {"fn": 2, "arg": 3}}),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 1, "levelParams": [], "type": 0, "numParams": 0, "numIndices": 0,
+                                "all": [1, 2], "ctors": [3], "isRec": False, "isUnsafe": False, "isReflexive": False, "numNested": 0,
+                            },
+                            {
+                                "name": 2, "levelParams": [], "type": 4, "numParams": 0, "numIndices": 1,
+                                "all": [1, 2], "ctors": [4], "isRec": False, "isUnsafe": False, "isReflexive": False, "numNested": 0,
+                            },
+                        ],
+                        "ctors": [
+                            {"name": 3, "induct": 1, "cidx": 0, "numParams": 0, "numFields": 0, "levelParams": [], "type": 1, "isUnsafe": False},
+                            {"name": 4, "induct": 2, "cidx": 0, "numParams": 0, "numFields": 0, "levelParams": [], "type": 5, "isUnsafe": False},
+                        ],
+                        "recs": [],
+                    }
+                }
+            ),
+        ]
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#100"):
+            parse_ndjson_lines(lines)
+
+    def test_nanoda_101_self_nested_inductive_rejected(self) -> None:
+        # nanoda_lib#101: inductive Foo (α : Type) : Type | mk : Foo (Foo α) -> Foo α
+        lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "Foo"}}),
+            json.dumps({"in": 2, "str": {"pre": 1, "str": "mk"}}),
+            json.dumps({"in": 3, "str": {"pre": 0, "str": "α"}}),
+            json.dumps({"il": 1, "succ": 0}),
+            json.dumps({"ie": 0, "sort": 1}),
+            json.dumps({"ie": 1, "const": {"name": 1, "us": []}}),
+            json.dumps({"ie": 2, "forallE": {"name": 3, "binderInfo": "default", "type": 0, "body": 0}}),
+            json.dumps({"ie": 3, "bvar": 0}),
+            json.dumps({"ie": 4, "bvar": 1}),
+            json.dumps({"ie": 5, "app": {"fn": 1, "arg": 3}}),  # Foo α
+            json.dumps({"ie": 6, "app": {"fn": 1, "arg": 5}}),  # Foo (Foo α)
+            json.dumps({"ie": 7, "app": {"fn": 1, "arg": 4}}),  # Foo α (shifted)
+            json.dumps({"ie": 8, "forallE": {"name": 3, "binderInfo": "default", "type": 6, "body": 7}}),
+            json.dumps({"ie": 9, "forallE": {"name": 3, "binderInfo": "default", "type": 0, "body": 8}}),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 1, "levelParams": [], "type": 2, "numParams": 1, "numIndices": 0,
+                                "all": [1], "ctors": [2], "isRec": True, "isUnsafe": False, "isReflexive": False, "numNested": 1,
+                            }
+                        ],
+                        "ctors": [
+                            {"name": 2, "induct": 1, "cidx": 0, "numParams": 1, "numFields": 1, "levelParams": [], "type": 9, "isUnsafe": False}
+                        ],
+                        "recs": [],
+                    }
+                }
+            ),
+        ]
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#101"):
+            parse_ndjson_lines(lines)
+
+    def test_nanoda_102_indexed_single_ctor_proj_rejected(self) -> None:
+        # nanoda_lib#102: inductive Idx : Nat -> Type | mk (v n : Nat) : Idx n; proj Idx 0 t
+        lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "Nat"}}),
+            json.dumps({"in": 2, "str": {"pre": 1, "str": "zero"}}),
+            json.dumps({"in": 3, "str": {"pre": 0, "str": "Idx"}}),
+            json.dumps({"in": 4, "str": {"pre": 3, "str": "mk"}}),
+            json.dumps({"in": 5, "str": {"pre": 0, "str": "x"}}),
+            json.dumps({"il": 1, "succ": 0}),
+            json.dumps({"ie": 0, "sort": 1}),
+            json.dumps({"ie": 1, "const": {"name": 1, "us": []}}),
+            json.dumps({"ie": 2, "const": {"name": 3, "us": []}}),
+            json.dumps({"ie": 3, "bvar": 0}),
+            json.dumps({"ie": 4, "forallE": {"name": 5, "binderInfo": "default", "type": 1, "body": 0}}),
+            json.dumps({"ie": 5, "app": {"fn": 2, "arg": 3}}),
+            json.dumps({"ie": 6, "forallE": {"name": 5, "binderInfo": "default", "type": 1, "body": 5}}),
+            json.dumps({"ie": 7, "forallE": {"name": 5, "binderInfo": "default", "type": 1, "body": 6}}),
+            json.dumps({"ie": 8, "proj": {"typeName": 3, "idx": 0, "struct": 3}}),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 1, "levelParams": [], "type": 0, "numParams": 0, "numIndices": 0,
+                                "all": [1], "ctors": [2], "isRec": False, "isUnsafe": False, "isReflexive": False, "numNested": 0,
+                            }
+                        ],
+                        "ctors": [
+                            {"name": 2, "induct": 1, "cidx": 0, "numParams": 0, "numFields": 0, "levelParams": [], "type": 1, "isUnsafe": False}
+                        ],
+                        "recs": [],
+                    }
+                }
+            ),
+            json.dumps(
+                {
+                    "inductive": {
+                        "types": [
+                            {
+                                "name": 3, "levelParams": [], "type": 4, "numParams": 0, "numIndices": 1,
+                                "all": [3], "ctors": [4], "isRec": False, "isUnsafe": False, "isReflexive": False, "numNested": 0,
+                            }
+                        ],
+                        "ctors": [
+                            {"name": 4, "induct": 3, "cidx": 0, "numParams": 0, "numFields": 2, "levelParams": [], "type": 7, "isUnsafe": False}
+                        ],
+                        "recs": [],
+                    }
+                }
+            ),
+        ]
+        with self.assertRaisesRegex(ValueError, "nanoda_lib#102"):
+            parse_ndjson_lines(lines)
+
 
 if __name__ == "__main__":
     unittest.main()
