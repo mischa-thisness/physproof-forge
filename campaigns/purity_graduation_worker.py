@@ -51,6 +51,8 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+import contextlib
+import ctypes
 from dataclasses import dataclass
 import datetime as dt
 import hashlib
@@ -117,6 +119,38 @@ _MODULE_HEADER_RE = re.compile(r"^\s*module\s*$")
 
 class PurityGraduationError(RuntimeError):
     """Fail-closed error for the purity graduation worker."""
+
+
+ES_CONTINUOUS = 0x80000000
+ES_SYSTEM_REQUIRED = 0x00000001
+
+
+@contextlib.contextmanager
+def _windows_system_wake_lock() -> Any:
+    """Hold Windows `ES_SYSTEM_REQUIRED` (strictly without `ES_DISPLAY_REQUIRED`) during Colab builds.
+
+    Prevents Windows unattended-sleep (`UNATTENDSLEEP`) from suspending the host mid-run after a
+    Wake-on-LAN wake while keeping all displays dark; releases cleanly in `finally:`.
+    """
+    held = False
+    if sys.platform == "win32":
+        try:
+            k32 = getattr(ctypes, "windll", None)
+            if k32 is not None:
+                res = k32.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+                held = bool(res)
+        except Exception:
+            held = False
+    try:
+        yield held
+    finally:
+        if held and sys.platform == "win32":
+            try:
+                k32 = getattr(ctypes, "windll", None)
+                if k32 is not None:
+                    k32.kernel32.SetThreadExecutionState(ES_CONTINUOUS)
+            except Exception:
+                pass
 
 
 def _scrub_public_text(text: str) -> str:
@@ -870,106 +904,109 @@ def run_colab_kernel_verification(
     build_stdout_tail = ""
     bisected = False
     colab_stopped = False
+    wake_lock_held = False
     stop_rc: int | None = None
 
     try:
-        # Step 1: Try full batch build first (fast path — single sync + single lake build).
-        batch_cmd = [
-            *base_cmd,
-            "build",
-            "--no-save-cache",
-            "--max-minutes",
-            str(max_minutes),
-            *build_targets,
-        ]
-        p_batch = runner_fn(
-            batch_cmd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=max(300, max_minutes * 60 + 180),
-            check=False,
-        )
-        combined = ((p_batch.stdout or "") + "\n" + (p_batch.stderr or "")).strip()
-        build_stdout_tail = _scrub_public_text(combined[-800:])
-
-        if p_batch.returncode == 0:
-            verified = list(edited_candidates)
-        elif len(edited_candidates) == 1:
-            c = edited_candidates[0]
-            _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-            rejected.append(
-                {
-                    "module": c.module_name,
-                    "rel_path": c.rel_path,
-                    "sha256": c.sha256,
-                    "reason": _scrub_public_text(combined[-300:]) or f"colab_build_rc_{p_batch.returncode}",
-                }
+        with _windows_system_wake_lock() as _held:
+            wake_lock_held = bool(_held)
+            # Step 1: Try full batch build first (fast path — single sync + single lake build).
+            batch_cmd = [
+                *base_cmd,
+                "build",
+                "--no-save-cache",
+                "--max-minutes",
+                str(max_minutes),
+                *build_targets,
+            ]
+            p_batch = runner_fn(
+                batch_cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=max(300, max_minutes * 60 + 180),
+                check=False,
             )
-        else:
-            # Step 2: Per-file bisection on the already-booted Colab VM (zero extra boot overhead).
-            bisected = True
-            passing: list[GraduationCandidate] = []
-            for c in edited_candidates:
-                chk_cmd = [*base_cmd, "check", "--no-sync", c.rel_path]
-                p_chk = runner_fn(
-                    chk_cmd,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=900,
-                    check=False,
-                )
-                if p_chk.returncode == 0:
-                    passing.append(c)
-                else:
-                    chk_err = _scrub_public_text(((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()[-300:])
-                    _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                    rejected.append(
-                        {
-                            "module": c.module_name,
-                            "rel_path": c.rel_path,
-                            "sha256": c.sha256,
-                            "reason": chk_err or f"colab_check_rc_{p_chk.returncode}",
-                        }
-                    )
+            combined = ((p_batch.stdout or "") + "\n" + (p_batch.stderr or "")).strip()
+            build_stdout_tail = _scrub_public_text(combined[-800:])
 
-            # Re-verify the clean passing subset + its reverse dependents with a fresh sync + lake build.
-            if passing:
-                sub_targets = _collect_build_targets(passing, max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD)
-                p_sub = runner_fn(
-                    [*base_cmd, "build", "--no-save-cache", "--max-minutes", str(max_minutes), *sub_targets],
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=max(300, max_minutes * 60 + 180),
-                    check=False,
+            if p_batch.returncode == 0:
+                verified = list(edited_candidates)
+            elif len(edited_candidates) == 1:
+                c = edited_candidates[0]
+                _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
+                rejected.append(
+                    {
+                        "module": c.module_name,
+                        "rel_path": c.rel_path,
+                        "sha256": c.sha256,
+                        "reason": _scrub_public_text(combined[-300:]) or f"colab_build_rc_{p_batch.returncode}",
+                    }
                 )
-                sub_out = ((p_sub.stdout or "") + "\n" + (p_sub.stderr or "")).strip()
-                build_stdout_tail = _scrub_public_text(sub_out[-800:])
-                if p_sub.returncode == 0:
-                    verified = passing
-                else:
-                    # Fail closed: revert all remaining files if subset build still fails.
-                    for c in passing:
+            else:
+                # Step 2: Per-file bisection on the already-booted Colab VM (zero extra boot overhead).
+                bisected = True
+                passing: list[GraduationCandidate] = []
+                for c in edited_candidates:
+                    chk_cmd = [*base_cmd, "check", "--no-sync", c.rel_path]
+                    p_chk = runner_fn(
+                        chk_cmd,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=900,
+                        check=False,
+                    )
+                    if p_chk.returncode == 0:
+                        passing.append(c)
+                    else:
+                        chk_err = _scrub_public_text(((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()[-300:])
                         _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
                         rejected.append(
                             {
                                 "module": c.module_name,
                                 "rel_path": c.rel_path,
                                 "sha256": c.sha256,
-                                "reason": f"subset_build_failed_rc_{p_sub.returncode}",
+                                "reason": chk_err or f"colab_check_rc_{p_chk.returncode}",
                             }
                         )
+
+                # Re-verify the clean passing subset + its reverse dependents with a fresh sync + lake build.
+                if passing:
+                    sub_targets = _collect_build_targets(passing, max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD)
+                    p_sub = runner_fn(
+                        [*base_cmd, "build", "--no-save-cache", "--max-minutes", str(max_minutes), *sub_targets],
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=max(300, max_minutes * 60 + 180),
+                        check=False,
+                    )
+                    sub_out = ((p_sub.stdout or "") + "\n" + (p_sub.stderr or "")).strip()
+                    build_stdout_tail = _scrub_public_text(sub_out[-800:])
+                    if p_sub.returncode == 0:
+                        verified = passing
+                    else:
+                        # Fail closed: revert all remaining files if subset build still fails.
+                        for c in passing:
+                            _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
+                            rejected.append(
+                                {
+                                    "module": c.module_name,
+                                    "rel_path": c.rel_path,
+                                    "sha256": c.sha256,
+                                    "reason": f"subset_build_failed_rc_{p_sub.returncode}",
+                                }
+                            )
     finally:
         # Mandatory fail-safe teardown: always stop our dedicated exp-* session.
         p_stop = runner_fn(
@@ -1000,6 +1037,7 @@ def run_colab_kernel_verification(
         "elapsed_s": elapsed_s,
         "est_cu_burned": round((elapsed_s / 3600.0) * 0.26, 4),
         "colab_stopped": colab_stopped,
+        "wake_lock_held": wake_lock_held,
         "stop_returncode": stop_rc,
         "build_log_tail": build_stdout_tail,
     }

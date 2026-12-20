@@ -295,6 +295,7 @@ class TestPurityGraduationWorker(unittest.TestCase):
             self.assertFalse(report["source_repo_mutated"])
             self.assertTrue(report["colab_verification"]["colab_stopped"])
             self.assertTrue(report["colab_verification"]["bisected"])
+            self.assertIn("wake_lock_held", report["colab_verification"])
             self.assertEqual(
                 report["verified_modules"],
                 [
