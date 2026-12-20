@@ -96,6 +96,16 @@ DEFAULT_SESSION = "exp-night-purity-u1"
 DEFAULT_SLOT = "u1"
 DEFAULT_BATCH_SIZE = 5
 DEFAULT_MAX_REVERSE_DEPS_TO_BUILD = 12
+MAX_RDEP_DIRECT_IMPORTS = 15
+MAX_RDEP_PROJECT_CONE = 45
+UMBRELLA_TARGET_EXCLUSIONS = frozenset({
+    "PhysProof.All",
+    "PhysProof.Validation.HeadlineScopeLedger",
+    "PhysProof.Validation.UnificationWavesCertificate",
+})
+UMBRELLA_TARGET_PREFIXES = (
+    "PhysProof.Validation.Shards.",
+)
 DEFAULT_WORKTREE_DIR = "V:/forge-nightly/worktrees/PhysProof"
 DEFAULT_REJECTED_CACHE = "V:/forge-nightly/purity_rejected_cache.json"
 DEFAULT_GIT_AUTHOR_NAME = "Mischa"
@@ -956,6 +966,7 @@ def run_colab_kernel_verification(
     session: str,
     edited_candidates: Sequence[GraduationCandidate],
     build_targets: Sequence[str],
+    modules: dict[str, ModuleInfo] | None = None,
     max_minutes: int = 35,
     python_exe: str = sys.executable,
     runner_fn: Callable[..., Any] = subprocess.run,
@@ -991,11 +1002,18 @@ def run_colab_kernel_verification(
     rejected: list[dict[str, str]] = []
     build_stdout_tail = ""
     bisected = False
+    timed_out = False
+    timeout_detail: str | None = None
     colab_stopped = False
     wake_lock_held = False
     wake_lock_acquired_utc: str | None = None
     wake_lock_released_utc: str | None = None
     stop_rc: int | None = None
+
+    def _exc_tail(exc: subprocess.TimeoutExpired) -> str:
+        out_s = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err_s = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return _scrub_public_text((out_s + "\n" + err_s).strip()[-800:])
 
     try:
         with _windows_system_wake_lock() as _held:
@@ -1011,94 +1029,127 @@ def run_colab_kernel_verification(
                 str(max_minutes),
                 *build_targets,
             ]
-            p_batch = runner_fn(
-                batch_cmd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=max(300, max_minutes * 60 + 180),
-                check=False,
-            )
-            combined = ((p_batch.stdout or "") + "\n" + (p_batch.stderr or "")).strip()
-            build_stdout_tail = _scrub_public_text(combined[-800:])
-
-            if p_batch.returncode == 0:
-                verified = list(edited_candidates)
-            elif len(edited_candidates) == 1:
-                c = edited_candidates[0]
-                _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                rejected.append(
-                    {
-                        "module": c.module_name,
-                        "rel_path": c.rel_path,
-                        "sha256": c.sha256,
-                        "reason": _scrub_public_text(combined[-300:]) or f"colab_build_rc_{p_batch.returncode}",
-                    }
+            batch_timeout_s = max(300, max_minutes * 60 + 180)
+            try:
+                p_batch = runner_fn(
+                    batch_cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=batch_timeout_s,
+                    check=False,
                 )
-            else:
-                # Step 2: Per-file bisection on the already-booted Colab VM (zero extra boot overhead).
-                bisected = True
-                passing: list[GraduationCandidate] = []
+            except subprocess.TimeoutExpired as exc:
+                timed_out = True
+                timeout_detail = f"batch_build_timeout_{batch_timeout_s}s"
+                build_stdout_tail = _exc_tail(exc) or timeout_detail
                 for c in edited_candidates:
-                    chk_cmd = [*base_cmd, "check", "--no-sync", c.rel_path]
-                    p_chk = runner_fn(
-                        chk_cmd,
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=900,
-                        check=False,
-                    )
-                    if p_chk.returncode == 0:
-                        passing.append(c)
-                    else:
-                        chk_err = _scrub_public_text(((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()[-300:])
-                        _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                        rejected.append(
-                            {
-                                "module": c.module_name,
-                                "rel_path": c.rel_path,
-                                "sha256": c.sha256,
-                                "reason": chk_err or f"colab_check_rc_{p_chk.returncode}",
-                            }
-                        )
+                    _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                p_batch = None
 
-                # Re-verify the clean passing subset + its reverse dependents with a fresh sync + lake build.
-                if passing:
-                    sub_targets = _collect_build_targets(passing, max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD)
-                    p_sub = runner_fn(
-                        [*base_cmd, "build", "--no-save-cache", "--max-minutes", str(max_minutes), *sub_targets],
-                        stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.PIPE,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=max(300, max_minutes * 60 + 180),
-                        check=False,
+            if p_batch is None:
+                pass
+            else:
+                combined = ((p_batch.stdout or "") + "\n" + (p_batch.stderr or "")).strip()
+                build_stdout_tail = _scrub_public_text(combined[-800:])
+
+                if p_batch.returncode == 0:
+                    verified = list(edited_candidates)
+                elif len(edited_candidates) == 1:
+                    c = edited_candidates[0]
+                    _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
+                    rejected.append(
+                        {
+                            "module": c.module_name,
+                            "rel_path": c.rel_path,
+                            "sha256": c.sha256,
+                            "reason": _scrub_public_text(combined[-300:]) or f"colab_build_rc_{p_batch.returncode}",
+                        }
                     )
-                    sub_out = ((p_sub.stdout or "") + "\n" + (p_sub.stderr or "")).strip()
-                    build_stdout_tail = _scrub_public_text(sub_out[-800:])
-                    if p_sub.returncode == 0:
-                        verified = passing
-                    else:
-                        # Fail closed: revert all remaining files if subset build still fails.
-                        for c in passing:
+                else:
+                    # Step 2: Per-file bisection on the already-booted Colab VM (zero extra boot overhead).
+                    bisected = True
+                    passing: list[GraduationCandidate] = []
+                    for c in edited_candidates:
+                        chk_cmd = [*base_cmd, "check", "--no-sync", c.rel_path]
+                        try:
+                            p_chk = runner_fn(
+                                chk_cmd,
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=900,
+                                check=False,
+                            )
+                        except subprocess.TimeoutExpired as exc:
+                            timed_out = True
+                            timeout_detail = f"bisect_check_timeout_{c.module_name}"
+                            build_stdout_tail = _exc_tail(exc) or timeout_detail
+                            _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                            continue
+                        if p_chk.returncode == 0:
+                            passing.append(c)
+                        else:
+                            chk_err = _scrub_public_text(((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()[-300:])
                             _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
                             rejected.append(
                                 {
                                     "module": c.module_name,
                                     "rel_path": c.rel_path,
                                     "sha256": c.sha256,
-                                    "reason": f"subset_build_failed_rc_{p_sub.returncode}",
+                                    "reason": chk_err or f"colab_check_rc_{p_chk.returncode}",
                                 }
                             )
+
+                    # Re-verify the clean passing subset + its reverse dependents with a fresh sync + lake build.
+                    if passing:
+                        sub_targets = _collect_build_targets(
+                            passing,
+                            modules=modules,
+                            max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD,
+                        )
+                        try:
+                            p_sub = runner_fn(
+                                [*base_cmd, "build", "--no-save-cache", "--max-minutes", str(max_minutes), *sub_targets],
+                                stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE,
+                                text=True,
+                                encoding="utf-8",
+                                errors="replace",
+                                timeout=batch_timeout_s,
+                                check=False,
+                            )
+                        except subprocess.TimeoutExpired as exc:
+                            timed_out = True
+                            timeout_detail = f"subset_build_timeout_{batch_timeout_s}s"
+                            build_stdout_tail = _exc_tail(exc) or timeout_detail
+                            for c in passing:
+                                _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                            p_sub = None
+                        if p_sub is not None:
+                            sub_out = ((p_sub.stdout or "") + "\n" + (p_sub.stderr or "")).strip()
+                            build_stdout_tail = _scrub_public_text(sub_out[-800:])
+                            if p_sub.returncode == 0:
+                                verified = passing
+                            else:
+                                # Fail closed: revert all remaining files if subset build still fails.
+                                for c in passing:
+                                    _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
+                                    rejected.append(
+                                        {
+                                            "module": c.module_name,
+                                            "rel_path": c.rel_path,
+                                            "sha256": c.sha256,
+                                            "reason": f"subset_build_failed_rc_{p_sub.returncode}",
+                                        }
+                                    )
     finally:
         if wake_lock_held:
             wake_lock_released_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1131,6 +1182,8 @@ def run_colab_kernel_verification(
         "verified_rel_paths": [c.rel_path for c in verified],
         "rejected_modules": rejected,
         "bisected": bisected,
+        "timed_out": timed_out,
+        "timeout_detail": timeout_detail,
         "elapsed_s": elapsed_s,
         "est_cu_burned": round((elapsed_s / 3600.0) * 0.26, 4),
         "colab_stopped": colab_stopped,
@@ -1142,10 +1195,54 @@ def run_colab_kernel_verification(
     }
 
 
+def _project_cone_exceeds(
+    modules: dict[str, ModuleInfo],
+    root: str,
+    limit: int,
+) -> bool:
+    visited: set[str] = set()
+    stack = [root]
+    while stack:
+        mod = stack.pop()
+        if mod in visited:
+            continue
+        visited.add(mod)
+        if len(visited) > limit:
+            return True
+        info = modules.get(mod)
+        if info is None:
+            continue
+        for dep in info.direct_imports:
+            if dep in modules and dep not in visited:
+                stack.append(dep)
+    return False
+
+
+def _is_umbrella_reverse_dep(
+    mod_name: str,
+    modules: dict[str, ModuleInfo] | None = None,
+    *,
+    max_direct_imports: int = MAX_RDEP_DIRECT_IMPORTS,
+    max_project_cone: int = MAX_RDEP_PROJECT_CONE,
+) -> bool:
+    """Exclude monolithic aggregator targets whose import cones blow up bounded Colab builds."""
+    if not mod_name or mod_name in UMBRELLA_TARGET_EXCLUSIONS:
+        return True
+    if any(mod_name.startswith(pfx) for pfx in UMBRELLA_TARGET_PREFIXES):
+        return True
+    if modules is not None and mod_name in modules:
+        if len(modules[mod_name].direct_imports) > max_direct_imports:
+            return True
+        if _project_cone_exceeds(modules, mod_name, max_project_cone):
+            return True
+    return False
+
+
 def _collect_build_targets(
     candidates: Sequence[GraduationCandidate],
     *,
     newly_unlocked: Sequence[str] = (),
+    modules: dict[str, ModuleInfo] | None = None,
     max_rdeps: int = DEFAULT_MAX_REVERSE_DEPS_TO_BUILD,
 ) -> list[str]:
     targets: list[str] = []
@@ -1165,7 +1262,7 @@ def _collect_build_targets(
         for rd in c.direct_reverse_deps:
             if rdep_added >= max_rdeps:
                 break
-            if rd not in seen and rd != "PhysProof.All":
+            if rd not in seen and not _is_umbrella_reverse_dep(rd, modules):
                 _add(rd)
                 rdep_added += 1
     return targets
@@ -1505,6 +1602,7 @@ def run_purity_graduation(
     build_targets = _collect_build_targets(
         applied,
         newly_unlocked=select_meta.get("projected_newly_zero_external") or (),
+        modules=modules_before,
         max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD,
     )
     colab_res = run_colab_kernel_verification(
@@ -1514,6 +1612,7 @@ def run_purity_graduation(
         session=safe_session,
         edited_candidates=applied,
         build_targets=build_targets,
+        modules=modules_before,
         max_minutes=max_minutes,
         runner_fn=runner_fn,
     )
@@ -1534,7 +1633,11 @@ def run_purity_graduation(
 
     if not colab_res["verified_modules"]:
         _run_git(worktree_dir, ["reset", "--hard", "HEAD"], runner_fn=runner_fn)
-        report["status"] = "ALL_CANDIDATES_REJECTED_BY_KERNEL"
+        report["status"] = (
+            "COLAB_BUILD_TIMEOUT"
+            if colab_res.get("timed_out")
+            else "ALL_CANDIDATES_REJECTED_BY_KERNEL"
+        )
         if emit_telemetry:
             report["telemetry_dispatch"] = emit_graduation_telemetry(
                 report=report, endpoint=endpoint, dry_run=False

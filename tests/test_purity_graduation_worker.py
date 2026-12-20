@@ -11,8 +11,11 @@ import unittest
 from campaigns.fleet_arbiter import SlotPoolState
 from campaigns.overnight_sidecar import DeskPresenceSnapshot
 from campaigns.purity_graduation_worker import (
+    GraduationCandidate,
     LINUX_VMA_PREFLIGHT_CEILING,
+    ModuleInfo,
     PurityGraduationError,
+    _collect_build_targets,
     _scrub_public_text,
     _validate_isolated_worktree,
     _validate_session_name,
@@ -373,6 +376,136 @@ class TestPurityGraduationWorker(unittest.TestCase):
             )
             self.assertTrue(r_hyg["ok"])
             self.assertIn("--vendor-audit", seen_cmds[0])
+
+    def test_collect_build_targets_filters_umbrella_reverse_deps(self) -> None:
+        def _mk_mod(name: str, imports: tuple[str, ...]) -> ModuleInfo:
+            return ModuleInfo(
+                module_name=name,
+                rel_path=name.replace(".", "/") + ".lean",
+                sha256="0" * 64,
+                is_module_syntax=False,
+                direct_imports=imports,
+                direct_external=(),
+                uses_assert_no_sorry=False,
+                uses_assert_pure_kernel=True,
+            )
+
+        mods: dict[str, ModuleInfo] = {
+            "PhysProof.Bridge": _mk_mod("PhysProof.Bridge", ()),
+            "PhysProof.SmallConsumer": _mk_mod("PhysProof.SmallConsumer", ("PhysProof.Bridge",)),
+            "PhysProof.Validation.HeadlineScopeLedger": _mk_mod(
+                "PhysProof.Validation.HeadlineScopeLedger", ("PhysProof.Bridge",)
+            ),
+            "PhysProof.Validation.Shards.Wave1Gates": _mk_mod(
+                "PhysProof.Validation.Shards.Wave1Gates", ("PhysProof.Bridge",)
+            ),
+            "PhysProof.WideConsumer": _mk_mod(
+                "PhysProof.WideConsumer",
+                tuple(f"PhysProof.Dep{i}" for i in range(18)),
+            ),
+        }
+        # Deep cone consumer (> 45 project modules in transitive cone).
+        chain_names = [f"PhysProof.Chain{i}" for i in range(50)]
+        for idx, cname in enumerate(chain_names):
+            nxt = (chain_names[idx + 1],) if idx + 1 < len(chain_names) else ("PhysProof.Bridge",)
+            mods[cname] = _mk_mod(cname, nxt)
+        mods["PhysProof.DeepConeConsumer"] = _mk_mod("PhysProof.DeepConeConsumer", (chain_names[0],))
+
+        cand = GraduationCandidate(
+            module_name="PhysProof.Bridge",
+            rel_path="PhysProof/Bridge.lean",
+            sha256="0" * 64,
+            tier=2,
+            tier_label="zero_mathlib_unlock",
+            score=200.0,
+            unlocked_zero_external=(),
+            unlocked_zero_mathlib=("PhysProof.Bridge",),
+            direct_reverse_deps=(
+                "PhysProof.All",
+                "PhysProof.SmallConsumer",
+                "PhysProof.Validation.HeadlineScopeLedger",
+                "PhysProof.Validation.Shards.Wave1Gates",
+                "PhysProof.WideConsumer",
+                "PhysProof.DeepConeConsumer",
+            ),
+            transitive_external_before=(),
+            transitive_ml_tc_before=(),
+        )
+
+        targets = _collect_build_targets([cand], modules=mods)
+        self.assertEqual(targets, ["PhysProof.Bridge", "PhysProof.SmallConsumer"])
+
+    def test_colab_timeout_fails_closed_without_poisoning_rejected_cache(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_repo = root / "src" / "PhysProof"
+            wt_dir = root / "worktrees" / "PhysProof"
+            hyg = root / "check_lean_hygiene.py"
+            colab = root / "physproof-colab.py"
+            rej_cache = root / "rejected.json"
+            _make_mini_physproof(src_repo)
+            hyg.write_text("# stub\n", encoding="utf-8")
+            colab.write_text("# stub\n", encoding="utf-8")
+
+            stopped = []
+
+            def timeout_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "git":
+                    return subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+                joined = " ".join(cmd)
+                if "check_lean_hygiene.py" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
+                if "physproof-colab.py" in joined:
+                    if " stop" in joined:
+                        stopped.append(True)
+                        return subprocess.CompletedProcess(cmd, 0, stdout="stopped\n", stderr="")
+                    if " build " in joined:
+                        raise subprocess.TimeoutExpired(cmd, timeout=2280, output="partial build log")
+                raise AssertionError(f"Unexpected command: {cmd}")
+
+            ok_slots = [
+                SlotPoolState(slot="u1", authenticated=True, balance_cu=4984.52),
+                SlotPoolState(slot="u2", authenticated=True, balance_cu=2497.85),
+                SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.88),
+            ]
+            ok_desk = DeskPresenceSnapshot(
+                reachable=True,
+                raw_proximity_state="sleep_mode",
+                normalized_state="AWAY",
+                screen_locked=False,
+                displays_asleep=True,
+                paused=False,
+                idle_sec=3600.0,
+                sleep_mode=True,
+                pixel_sleep_mode_flag=False,
+                wireless_docked=False,
+                audio_muted=True,
+                qualification="phone_sleep_mode",
+                require_bedtime_quiet_sync=False,
+            )
+
+            report = run_purity_graduation(
+                source_repo=src_repo,
+                worktree_dir=wt_dir,
+                hygiene_script=hyg,
+                colab_script=colab,
+                rejected_cache_path=rej_cache,
+                batch_size=2,
+                execute=True,
+                emit_telemetry=False,
+                runner_fn=timeout_runner,
+                slots_probe_fn=lambda: ok_slots,
+                desk_probe_fn=lambda _u: ok_desk,
+            )
+
+            self.assertEqual(report["status"], "COLAB_BUILD_TIMEOUT")
+            self.assertTrue(report["colab_verification"]["timed_out"])
+            self.assertTrue(report["colab_verification"]["colab_stopped"])
+            self.assertTrue(stopped)
+            self.assertEqual(report["rejected_modules"], [])
+            self.assertFalse(rej_cache.exists())
+            wt_status = subprocess.check_output(["git", "-C", str(wt_dir), "status", "--porcelain"], text=True)
+            self.assertEqual(wt_status.strip(), "")
 
 
 if __name__ == "__main__":
