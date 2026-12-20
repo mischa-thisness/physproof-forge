@@ -899,17 +899,22 @@ def run_colab_kernel_verification(
     ]
 
     t0 = time.monotonic()
+    colab_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verified: list[GraduationCandidate] = []
     rejected: list[dict[str, str]] = []
     build_stdout_tail = ""
     bisected = False
     colab_stopped = False
     wake_lock_held = False
+    wake_lock_acquired_utc: str | None = None
+    wake_lock_released_utc: str | None = None
     stop_rc: int | None = None
 
     try:
         with _windows_system_wake_lock() as _held:
             wake_lock_held = bool(_held)
+            if wake_lock_held:
+                wake_lock_acquired_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             # Step 1: Try full batch build first (fast path — single sync + single lake build).
             batch_cmd = [
                 *base_cmd,
@@ -1008,6 +1013,8 @@ def run_colab_kernel_verification(
                                 }
                             )
     finally:
+        if wake_lock_held:
+            wake_lock_released_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         # Mandatory fail-safe teardown: always stop our dedicated exp-* session.
         p_stop = runner_fn(
             [*base_cmd, "stop"],
@@ -1023,12 +1030,15 @@ def run_colab_kernel_verification(
         stop_rc = int(p_stop.returncode)
         colab_stopped = stop_rc == 0
 
+    colab_finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     elapsed_s = round(time.monotonic() - t0, 2)
     return {
         "ok": len(verified) > 0 and colab_stopped,
         "kernel_verified": len(verified) > 0,
         "slot": slot.upper(),
         "session": safe_session,
+        "colab_started_utc": colab_started_utc,
+        "colab_finished_utc": colab_finished_utc,
         "targets_requested": list(build_targets),
         "verified_modules": [c.module_name for c in verified],
         "verified_rel_paths": [c.rel_path for c in verified],
@@ -1038,6 +1048,8 @@ def run_colab_kernel_verification(
         "est_cu_burned": round((elapsed_s / 3600.0) * 0.26, 4),
         "colab_stopped": colab_stopped,
         "wake_lock_held": wake_lock_held,
+        "wake_lock_acquired_utc": wake_lock_acquired_utc,
+        "wake_lock_released_utc": wake_lock_released_utc,
         "stop_returncode": stop_rc,
         "build_log_tail": build_stdout_tail,
     }
@@ -1509,6 +1521,46 @@ def run_purity_graduation(
     return report
 
 
+def _append_run_event_log(path: Path, report: dict[str, Any]) -> None:
+    """Append a compact zero-PII run summary row to an append-only JSONL run log."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    colab = report.get("colab_verification") or {}
+    before = report.get("frontier_before") or {}
+    after = report.get("frontier_after") or {}
+    row = {
+        "schema": "physproof-overnight-run-event/v1",
+        "run_started_utc": report.get("run_started_utc"),
+        "run_finished_utc": report.get("run_finished_utc"),
+        "run_elapsed_s": report.get("run_elapsed_s"),
+        "mode": report.get("mode"),
+        "status": report.get("status"),
+        "kernel_verified": bool(report.get("kernel_verified")),
+        "branch": report.get("branch"),
+        "commit_sha": report.get("commit_sha"),
+        "verified_modules": list(report.get("verified_modules") or []),
+        "rejected_count": len(report.get("rejected_modules") or []),
+        "newly_zero_external_count": len(report.get("newly_zero_external") or []),
+        "newly_zero_mathlib_count": len(report.get("newly_zero_mathlib") or []),
+        "true_zero_external_before": before.get("true_zero_external"),
+        "true_zero_external_after": after.get("true_zero_external"),
+        "desk_presence": report.get("desk_presence"),
+        "colab_slot": colab.get("slot"),
+        "colab_session": colab.get("session"),
+        "colab_started_utc": colab.get("colab_started_utc"),
+        "colab_finished_utc": colab.get("colab_finished_utc"),
+        "colab_elapsed_s": colab.get("elapsed_s"),
+        "colab_est_cu": colab.get("est_cu_burned"),
+        "colab_stopped": colab.get("colab_stopped"),
+        "wake_lock_held": colab.get("wake_lock_held"),
+        "wake_lock_acquired_utc": colab.get("wake_lock_acquired_utc"),
+        "wake_lock_released_utc": colab.get("wake_lock_released_utc"),
+    }
+    encoded = json.dumps(row, sort_keys=True)
+    _assert_clean_public_json(encoded, context="purity_grad_event_log_row")
+    with path.open("a", encoding="utf-8") as f:
+        f.write(encoded + "\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Bounded Colab-Verified PhysProof Zero-Mathlib Purity Graduation Worker"
@@ -1530,8 +1582,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--emit-telemetry", action="store_true", help="Emit zero-PII room=engine telemetry")
     parser.add_argument("--report-out", type=Path, default=None)
     parser.add_argument("--digest-out", type=Path, default=None)
+    parser.add_argument("--event-log", type=Path, default=None, help="Optional append-only JSONL run log path")
     args = parser.parse_args(argv)
 
+    t_run = time.monotonic()
+    run_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     do_execute = bool(args.execute) and not bool(args.dry_run)
     report = run_purity_graduation(
         source_repo=args.source_repo,
@@ -1549,6 +1604,9 @@ def main(argv: list[str] | None = None) -> int:
         desk_presence_url=args.desk_presence_url,
         max_minutes=args.max_minutes,
     )
+    report["run_started_utc"] = run_started_utc
+    report["run_finished_utc"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    report["run_elapsed_s"] = round(time.monotonic() - t_run, 2)
 
     rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
     if args.report_out:
@@ -1557,6 +1615,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.digest_out:
         args.digest_out.parent.mkdir(parents=True, exist_ok=True)
         args.digest_out.write_text(render_morning_digest_markdown(report), encoding="utf-8")
+    if args.event_log:
+        _append_run_event_log(args.event_log, report)
 
     print(rendered, end="")
     if not do_execute:
