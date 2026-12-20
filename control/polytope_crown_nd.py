@@ -1550,7 +1550,7 @@ STAGE0_VCG_CANONICAL_PACKED_CNF: bytes = bytes(
 STAGE0_VCG_CANONICAL_LRAT: bytes = bytes([ord("a"), 8, 0, 1, 2, 3, 4, 5, 6, 7, 0])
 VMP1_PROOF_SIZE: int = 36 + len(STAGE0_VCG_CANONICAL_PACKED_CNF) + len(STAGE0_VCG_CANONICAL_LRAT)  # 66 B
 
-# RV64IM register indices matching verified-metal/crates/vm-isa-rv64/src/decode.rs
+# RV64IM register indices matching physproof-system/metal/tcb/vm-isa-rv64/src/decode.rs
 _REG_ZERO = 0
 _REG_T0 = 5
 _REG_T1 = 6
@@ -1785,7 +1785,7 @@ def emit_verified_metal_pcbm_zoh(spec: CartPoleCertSpec) -> Dict[str, Any]:
     text_crc = crc32_ieee(text_bytes)
     hdr_crc = crc32_ieee(hdr_prefix)
 
-    # Build canonical 66-byte VMP1 proof container matching verified-metal/crates/vm-isa-rv64/src/kernel.rs
+    # Build canonical 66-byte VMP1 proof container matching physproof-system/metal/tcb/vm-isa-rv64/src/kernel.rs
     vmp_head32 = struct.pack(
         "<4sHHIIIIII",
         b"VMP1",

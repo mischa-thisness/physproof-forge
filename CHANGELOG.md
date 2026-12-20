@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Consolidated `physproof-system/metal/` Ecosystem Alignment (`README.md`, `llms.txt`, `campaigns/{colab_runner,nightly_orchestrator,overnight_sidecar}.py`, `control/polytope_crown_{6d,nd}.py` — 2026-12-19, `CNL-20261220-BC75`):** Retargeted all live bare-metal references, discovery track targets, checkout guards, and `.pcbm` backend docs from standalone `verified-metal` to consolidated `physproof-system/metal/` while preserving pure-Python stdlib (`kernel_authority == 0`).
+
 ### Added
 - **Bounded Colab-Verified Zero-Mathlib Purity Graduation Worker (`campaigns/purity_graduation_worker.py`, `tests/test_purity_graduation_worker.py` — 2026-12-19):**
   - Added pure-stdlib `campaigns/purity_graduation_worker.py` executing real bounded overnight proof-purity graduations inside an isolated clone/worktree on rolling review branch `nightly/purity-graduation` (strictly outside live checkouts, zero pushes to `main`): scans the live `.lean` import graph directly from disk, enforces reverse-dependent transitive `assert_no_sorry` safety and `check_lean_hygiene.py` (`0` violations, `0` immutable-path touches), deterministically replaces `Mathlib.Util.AssertNoSorry` / `assert_no_sorry` with `PhysProof.Util.AssertPureKernel` / `assert_pure_kernel` (including Lean `v4.37.0` `module` headers and duplicate assertion cleanup), verifies every edited module + reverse dependents via `physproof-colab` on an isolated `exp-*` Colab `U1` High-RAM CPU session with per-file bisection, Windows `ES_SYSTEM_REQUIRED` dark-display wake-lock, and mandatory `finally:` VM teardown (`>= 5,500 CU` fleet / `>= 3,500 CU` `U1` floor gates), persists rejected file SHA-256s to skip unchanged failures, appends phase-timestamped run telemetry via `--event-log`, emits zero-PII `room=engine` telemetry, and writes a JSON receipt + Markdown morning digest.

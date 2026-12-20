@@ -18,7 +18,7 @@ Provides:
      Lean v4.36.0 certificate emitter for all 3 systems.
   5. Verified Metal Dual-ISA `.pcbm` v1 + `VMP1` bare-metal lowering targeting BOTH
      `RV64IM` (`ISA_RV64GC = 3`) and `AArch64` (`ISA_AARCH64 = 2`) with 100% branchless
-     Q20 fixed-point execution, built-in Stage-0 VCG+LRAT verifiers matching `verified-metal`,
+     Q20 fixed-point execution, built-in Stage-0 VCG+LRAT verifiers matching `physproof-system/metal/tcb/`,
      and bit-exact 64-bit two's-complement emulators.
 """
 from __future__ import annotations
@@ -2057,7 +2057,7 @@ ISA_AARCH64: int = 2
 ISA_RV64GC: int = 3
 CAP_WX_STRICT: int = 1 << 4
 
-# RV64GC U-mode / M-mode Stage-0 memory map (verified-metal/crates/vm-isa-rv64)
+# RV64GC U-mode / M-mode Stage-0 memory map (physproof-system/metal/tcb/vm-isa-rv64)
 RV64_STAGE0_MONITOR_BASE: int = 0x8000_0000
 RV64_STAGE0_MONITOR_SIZE: int = 0x0001_0000
 RV64_UMODE_CODE_BASE: int = 0x8002_0000
@@ -2065,7 +2065,7 @@ RV64_UMODE_ARENA_BASE: int = 0x8003_0000
 RV64_UMODE_ARENA_SIZE: int = 0x0001_0000
 PCBM_EXIT_SYSCALL: int = 93
 
-# AArch64 EL0 / EL2 Stage-0 memory map (verified-metal/crates/vm-isa-aarch64)
+# AArch64 EL0 / EL2 Stage-0 memory map (physproof-system/metal/experimental/vm-isa-aarch64)
 A64_STAGE0_EL2_MONITOR_BASE: int = 0x4000_0000
 A64_STAGE0_EL2_MONITOR_SIZE: int = 0x0001_0000
 A64_EL0_CODE_BASE: int = 0x4002_0000
@@ -2533,7 +2533,7 @@ def simulate_rv64im_zoh_nd(
     return reg_outs, arena_outs
 
 
-# --- AArch64 Backend (ISA_AARCH64 = 2, exact verified-metal/crates/vm-isa-aarch64 encoding) ---
+# --- AArch64 Backend (ISA_AARCH64 = 2, exact physproof-system/metal/experimental/vm-isa-aarch64 encoding) ---
 _A64_X0 = 0
 _A64_X1 = 1
 _A64_X8 = 8
@@ -2662,7 +2662,7 @@ def emit_verified_metal_pcbm_aarch64(spec: ControlCertSpec) -> Dict[str, Any]:
     """Lower any certified (in_dim in {2,4,6}, out_dim in {1,2}) Q4.11 ReLU MLP controller to
     Verified Metal `.pcbm` v1 + `VMP1` AArch64 (`ISA_AARCH64 = 2`) EL0 binary.
 
-    100% compatible with `verified-metal/crates/vm-isa-aarch64` decoder & Stage-0 EL2 VCG:
+    100% compatible with `physproof-system/metal/experimental/vm-isa-aarch64` decoder & Stage-0 EL2 VCG:
       - Input state `s_q20` in `EL0_ARENA_BASE [0x4003_0000 .. +in_dim*8)`
       - Clamped Q20 output `u_q20` stored to `Arena[in_dim*8 .. +(in_dim+out_dim)*8)` and `x0`/`x1`
       - 0 dynamic branches, 0 backward loops, 0 heap, 0 privileged EL1/EL2 ops

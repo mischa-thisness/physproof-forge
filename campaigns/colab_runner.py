@@ -91,7 +91,7 @@ PROTECTED_SIBLING_SESSIONS: frozenset[str] = frozenset(
         "physproof",
         "physproof-main",
         "protopia-sim",
-        "verified-metal",
+        "physproof-metal",
     }
 )
 

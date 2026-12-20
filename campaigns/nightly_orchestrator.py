@@ -57,9 +57,9 @@ class DiscoveryTrackSpec:
 
 DEFAULT_DISCOVERY_TRACKS: tuple[DiscoveryTrackSpec, ...] = (
     DiscoveryTrackSpec(
-        track_id="T1_verified_metal_vcg_lrat",
-        title="Verified Metal Stage-0 VCG->CNF + LRAT Bare-Metal & Lrat0 CIC_0 Spine",
-        target_repo="verified-metal",
+        track_id="T1_physproof_metal_vcg_lrat",
+        title="PhysProof Metal Stage-0 VCG + LRAT Bare-Metal & Lrat0 CIC_0 Spine",
+        target_repo="physproof-system",
         live_room="soc",
         compute_surface="local_cpu_prover",
         host_role="mac_high_power",
@@ -72,9 +72,9 @@ DEFAULT_DISCOVERY_TRACKS: tuple[DiscoveryTrackSpec, ...] = (
         epistemic_class="candidate_for_class_a_kernel",
     ),
     DiscoveryTrackSpec(
-        track_id="T2_verified_metal_smt_trace2fsm",
-        title="Verified Metal Differential QF_ABV+LRAT Fuzzing & Trace2FSM Active L* .hcd",
-        target_repo="verified-metal",
+        track_id="T2_physproof_metal_smt_trace2fsm",
+        title="PhysProof Metal Differential QF_ABV+LRAT Fuzzing & Trace2FSM Active L* .hcd",
+        target_repo="physproof-system",
         live_room="lab",
         compute_surface="local_gpu",
         host_role="win_rtx5090_extreme",

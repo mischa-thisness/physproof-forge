@@ -71,7 +71,6 @@ FORBIDDEN_LIVE_CHECKOUT_MARKERS: tuple[str, ...] = (
     "projects/physproof-forge",
     "projects/physproof-system",
     "projects/physproof-live",
-    "projects/verified-metal",
 )
 
 
