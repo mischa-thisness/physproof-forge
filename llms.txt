@@ -5,9 +5,10 @@
 > Released under the **MIT License** (`LICENSE`). Emitted pure-Lean certificate shards committed upstream into `PhysProof` are dedicated to the public domain under **CC0-1.0**.
 
 ## Architectural Invariant & Toolchain Parity
-- **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean 4, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`96` live closures: `57` `PhysProof` + `39` `physproof-system`).
-- **Target Toolchains:** `PhysProof` runs **`Lean v4.36.0`** (`leanprover/lean4:v4.36.0`); `physproof-system` runs **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`166/166` zero-dep stdlib unit tests** across `20` `tests/test_*.py` files, and **`77/77` single-guard weakening mutants killed** across `18` mutated modules (`7` `guards/*.py` + `11` `campaigns/*.py`).
+- **Team Provenance (`M-Gemini`):** Built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity); AI stays strictly outside every formal verification TCB.
+- **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`112` live closures: `71` `PhysProof` + `41` `physproof-system`).
+- **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`231/231` zero-dep stdlib unit tests** across `28` `tests/test_*.py` files, and **`84/84` single-guard weakening mutants killed** across `21` mutated modules (`7` `guards/*.py` + `14` `campaigns/*.py`).
 
 ## Fastest Machine & LLM Ingestion Paths (Live Observatory — Zero Auth · Open CORS)
 - **Complete Single-GET Dossier:** https://physproof.thisness.us/llms-full.txt
@@ -31,19 +32,19 @@
   - `ndjson_pin.py` — Linear `O(|V|)` ID-invariant `lean4export 3.1.0` NDJSON Merkle-DAG pinning, `--tier zero_axiom` (`CIC_0`, `CNL-20261214-7FEF`), computational `def` value & recursor-rule hashing, and statement-origin separation.
   - `spdx_audit.py` — Root `dependencies = []`, transitive wheel/binary/bundled-data audit, 4-tier dataset/surface firewall, and fail-closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` clean-room provenance guard (`DR-20261215-97B8`).
   - `spec_amendment_critic.py` — Standalone proof-blind spec-amendment review gate with `ESCALATE_BUG_CANDIDATE` on weakening and SHA-256 hash-chained `amendments.jsonl` logs (`CNL-20261209-2612`).
-  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`69/69` mutants killed across `16` modules: `7` `guards/*.py` + `9` `campaigns/*.py`).
+  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`84/84` mutants killed across `21` modules: `7` `guards/*.py` + `14` `campaigns/*.py`).
   - `pple_receipt.py`, `saturation.py`, `blind_review.py` — Split `PPLE v1` binary encoder + Class-C receipt validator, order-invariant saturation stoppers, and fail-closed 3-mode blind audit + clean-room reproduction gate.
 - **`wave2/` (SMEFT/WET UV Falsification & `G2-Phase2` Benchmarks):** `grammar.py`, `uv_models.py`, `likelihood.py`, `occam.py`, `emit_theory_cert.py`, `run_mvw2_pilot.py`, `run_uv_sweep.py`, `benchmarks/{colab_class_smelli_bench,rtx5090_sbi_calibration}.py`.
-- **`campaigns/` (Waves 0–3 & Tri-Ultra Shared Fleet Orchestration, `13` files):** `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
+- **`campaigns/` (Waves 0–3, Tri-Ultra Shared Fleet & Overnight Discovery, `18` files):** `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `overnight_sidecar.py`, `rtx5090_cegis_crypto.py`, `lyapunov_swingup_discovery.py`, `purity_graduation_worker.py`, `purity_overnight_runner.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
-python -m unittest discover -s tests -v                         # 150/150 PASS across 17 test files
-python -m guards.guard_mutation --repo . --workers 4            # 69/69 mutants killed across 16 modules (100%)
+python -m unittest discover -s tests -v                         # 231/231 PASS across 28 test files
+python -m guards.guard_mutation --repo . --workers 4            # 84/84 mutants killed across 21 modules (100%)
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
 
 ## Companion Verified Ecosystem (All Open for AI Discovery & Training)
-- `https://github.com/mischa-thisness/PhysProof` (`CC0-1.0`) — Layer 6: `Lean v4.36.0` + Mathlib + TauCeti mathematical physics (`1,759 + 9,095` modules, `98` graded headlines, `9` root linters, `57` closures)
-- `https://github.com/mischa-thisness/physproof-system` (`MIT`) — Layers 1–4: Zero-Mathlib `Lean v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` + `Lrat0` spine (`325 + 150` pure-`CIC_0` theorems, `17/17` mutants, `39` closures), SKY130A silicon, and consolidated `metal/` bare-metal commercial silicon (`12` zero-dep Rust crates: `tcb/` RV64GC `E1` PMP monitor, `experimental/` `E0` stubs, `synth/` `metal-smt` & `Trace2FSM`)
-- `https://github.com/mischa-thisness/physproof-live` (`MIT`) — Layers 5 & 7: `v0.18.87+` bare-metal Rust Wasm (`13` cores incl. `#soc` `metal-smt.wasm` & `metal-trace.wasm`) + WebGPU observatory, Wheeler Turnstile Gaze, `112+` in-browser `nanoda_lib 0.4.33` closures & `16`-tool Remote MCP hub
+- `https://github.com/mischa-thisness/PhysProof` (`CC0-1.0`) — Layer 6: `Lean v4.37.0` + Mathlib + TauCeti mathematical physics (`1,778 + 9,095` modules, `102` graded headlines, `9` root linters, `0 native_decide`, `71` closures)
+- `https://github.com/mischa-thisness/physproof-system` (`MIT`) — Layers 1–4: Zero-Mathlib `Lean v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` + `Lrat0` spine (`325 + 150` pure-`CIC_0` theorems, `17/17` mutants, `41` closures), SKY130A silicon, and consolidated `metal/` bare-metal commercial silicon (`12` zero-dep Rust crates: `tcb/` RV64GC `E1` PMP monitor, `experimental/` `E0` stubs, `synth/` `metal-smt` & `Trace2FSM`, `6` `PR-0b` VCG controls)
+- `https://github.com/mischa-thisness/physproof-live` (`MIT`) — Layers 5 & 7: `v0.18.89` bare-metal Rust Wasm (`13` cores incl. `#soc` `metal-smt.wasm`, `metal-trace.wasm` & `stage0_lrat.wasm`) + WebGPU observatory, Wheeler Turnstile Gaze, `112` in-browser `nanoda_lib 0.4.33` closures & `16`-tool Remote MCP hub

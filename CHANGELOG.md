@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **Portfolio Alignment, M-Gemini Provenance & OLED Visual Refresh (`README.md`, `AGENTS.md`, `TRUST.md`, `llms.txt`, `docs/README.md`, `docs/assets/{hero-banner,social-preview,forge-architecture}.png` — 2026-12-19):**
+  - Added upfront and bottom **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity) team attribution across docs and regenerated 2× Retina OLED graphics (`hero-banner`, `social-preview`, `forge-architecture`).
+  - Synchronized all documentation metrics to `HEAD` ground truth (`84/84` guard mutants across `21` modules, `231/231` stdlib unit tests across `28` files, `18` `campaigns/` modules, `18` `docs/**/*.md` files, full-stack `Lean v4.37.0` parity, `112` live `nanoda_lib` closures [`71` `PhysProof` + `41` `physproof-system`], `0 native_decide`), fixed inverted `AGENTS.md` Lean `v4.37.0` rule, removed duplicate `research/` tree entry in `README.md`, and replaced the dead `verified-metal/docs/` link in `docs/README.md` with `physproof-system/tree/main/metal`.
 - **Consolidated `physproof-system/metal/` Ecosystem Alignment (`README.md`, `llms.txt`, `campaigns/{colab_runner,nightly_orchestrator,overnight_sidecar}.py`, `control/polytope_crown_{6d,nd}.py` — 2026-12-19, `CNL-20261220-BC75`):** Retargeted all live bare-metal references, discovery track targets, checkout guards, and `.pcbm` backend docs from standalone `verified-metal` to consolidated `physproof-system/metal/` while preserving pure-Python stdlib (`kernel_authority == 0`).
 
 ### Added
