@@ -11,13 +11,17 @@ import unittest
 from campaigns.fleet_arbiter import SlotPoolState
 from campaigns.overnight_sidecar import DeskPresenceSnapshot
 from campaigns.purity_graduation_worker import (
+    LINUX_VMA_PREFLIGHT_CEILING,
     PurityGraduationError,
     _scrub_public_text,
     _validate_isolated_worktree,
     _validate_session_name,
     check_cu_floor,
+    check_module_sealing_preflight,
+    check_vma_preflight_ceiling,
     compute_frontier_metrics,
     render_morning_digest_markdown,
+    run_hygiene_gate,
     run_purity_graduation,
     scan_physproof_graph,
     select_graduation_batch,
@@ -319,6 +323,56 @@ class TestPurityGraduationWorker(unittest.TestCase):
             md = render_morning_digest_markdown(report)
             self.assertIn("VERIFIED_AND_COMMITTED", md)
             self.assertIn("PhysProof.Foundations.ItFromBit.Brainfuck", md)
+
+    def test_vma_preflight_ceiling_and_module_sealing_gates(self) -> None:
+        class _Mod:
+            def __init__(self, deps: tuple[str, ...]) -> None:
+                self.direct_imports = deps
+
+        mods = {
+            "PhysProof.A": _Mod(("PhysProof.B", "Mathlib.Tactic")),
+            "PhysProof.B": _Mod(()),
+        }
+        ok_vma = check_vma_preflight_ceiling(mods, ["PhysProof.A"], external_baseline_modules=8_000)
+        self.assertTrue(ok_vma["ok"], ok_vma)
+        self.assertEqual(ok_vma["ceiling"], LINUX_VMA_PREFLIGHT_CEILING)
+        self.assertLessEqual(ok_vma["estimated_vmas"], LINUX_VMA_PREFLIGHT_CEILING)
+
+        bad_vma = check_vma_preflight_ceiling(mods, ["PhysProof.A"], external_baseline_modules=11_500)
+        self.assertFalse(bad_vma["ok"], bad_vma)
+        self.assertGreater(bad_vma["estimated_vmas"], LINUX_VMA_PREFLIGHT_CEILING)
+
+        with tempfile.TemporaryDirectory() as td:
+            wt = Path(td)
+            (wt / "PhysProof").mkdir()
+            sealed_no_lint = wt / "PhysProof" / "SealedNoLint.lean"
+            sealed_no_lint.write_text("module\npublic import Init\n/-! T — S. -/\n", encoding="utf-8")
+            sealed_ok = wt / "PhysProof" / "SealedOk.lean"
+            sealed_ok.write_text("module\npublic import Init\n/-! T — S. -/\n#lint only vacuousDecl in PhysProof\n", encoding="utf-8")
+
+            res_missing = check_module_sealing_preflight(wt, ["PhysProof/SealedNoLint.lean"], vendor_audit_passed=False)
+            self.assertFalse(res_missing["ok"])
+            self.assertTrue(any("tier4_module_sealing_requires_vendor_audit" in e for e in res_missing["errors"]))
+            self.assertTrue(any("tier4_module_missing_infile_lint" in e for e in res_missing["errors"]))
+
+            res_ok = check_module_sealing_preflight(wt, ["PhysProof/SealedOk.lean"], vendor_audit_passed=True)
+            self.assertTrue(res_ok["ok"], res_ok)
+
+            seen_cmds: list[list[str]] = []
+            hyg = wt / "hyg.py"
+            hyg.write_text("print('ok')\n", encoding="utf-8")
+            def _cap(cmd, **_kw):
+                seen_cmds.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, "ok", "")
+            r_hyg = run_hygiene_gate(
+                worktree_dir=wt,
+                hygiene_script=hyg,
+                changed_rel_paths=["PhysProof/SealedOk.lean"],
+                vendor_audit=True,
+                runner_fn=_cap,
+            )
+            self.assertTrue(r_hyg["ok"])
+            self.assertIn("--vendor-audit", seen_cmds[0])
 
 
 if __name__ == "__main__":

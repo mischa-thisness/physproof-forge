@@ -10,12 +10,189 @@ from typing import Any
 
 from guards.ndjson_pin import (
     SCHEMA_VERSION,
+    compare_challenge_closures,
     compute_ndjson_kernel_pin,
     main as ndjson_pin_main,
     parse_ndjson_file,
     parse_ndjson_lines,
     verify_ndjson_kernel_pin,
 )
+
+
+def _canonical_propext_records(
+    *,
+    name_base: int,
+    level_base: int,
+    expr_base: int,
+    propext_name_id: int,
+    prop_expr_id: int,
+    level_one_id: int,
+    include_eq: bool = True,
+) -> list[dict[str, Any]]:
+    """Build genuine Lean 4 canonical `Eq` + `Iff` + `propext` NDJSON records."""
+    n_eq = name_base + 0
+    n_eq_refl = name_base + 1
+    n_iff = name_base + 2
+    n_iff_intro = name_base + 3
+    n_u = name_base + 4
+    n_a = name_base + 5
+    l_u = level_base + 0
+    e_sort_u = expr_base + 0
+    e_b0 = expr_base + 1
+    e_b1 = expr_base + 2
+    e_b2 = expr_base + 3
+    e_b3 = expr_base + 4
+    e_eq_u = expr_base + 5
+    e_eq_1 = expr_base + 6
+    e_iff = expr_base + 7
+    # Eq.{u} : Sort u -> #0 -> #1 -> Prop
+    e_eq_ty_2 = expr_base + 8
+    e_eq_ty_1 = expr_base + 9
+    e_eq_ty_0 = expr_base + 10
+    # Eq.refl.{u} : Sort u -> #0 -> Eq.{u} #1 #0 #0
+    e_eq_r_a1 = expr_base + 11
+    e_eq_r_a2 = expr_base + 12
+    e_eq_r_a3 = expr_base + 13
+    e_eq_r_1 = expr_base + 14
+    e_eq_r_0 = expr_base + 15
+    # Iff : Prop -> Prop -> Prop
+    e_iff_ty_1 = expr_base + 16
+    e_iff_ty_0 = expr_base + 17
+    # Iff.intro : Prop -> Prop -> (#1 -> #1) -> (#1 -> #3) -> Iff #3 #2
+    e_iff_a1 = expr_base + 18
+    e_iff_a2 = expr_base + 19
+    e_mp = expr_base + 20
+    e_mpr = expr_base + 21
+    e_iff_c3 = expr_base + 22
+    e_iff_c2 = expr_base + 23
+    e_iff_c1 = expr_base + 24
+    e_iff_c0 = expr_base + 25
+    # propext : Prop -> Prop -> Iff #1 #0 -> Eq.{1} Prop #2 #1
+    e_px_iff1 = expr_base + 26
+    e_px_iff2 = expr_base + 27
+    e_px_eq1 = expr_base + 28
+    e_px_eq2 = expr_base + 29
+    e_px_eq3 = expr_base + 30
+    e_px_2 = expr_base + 31
+    e_px_1 = expr_base + 32
+    e_px_0 = expr_base + 33
+
+    out: list[dict[str, Any]] = [
+        {"in": n_eq, "str": {"pre": 0, "str": "Eq"}},
+        {"in": n_eq_refl, "str": {"pre": n_eq, "str": "refl"}},
+        {"in": n_iff, "str": {"pre": 0, "str": "Iff"}},
+        {"in": n_iff_intro, "str": {"pre": n_iff, "str": "intro"}},
+        {"in": n_u, "str": {"pre": 0, "str": "u"}},
+        {"in": n_a, "str": {"pre": 0, "str": "a"}},
+        {"il": l_u, "param": n_u},
+        {"ie": e_sort_u, "sort": l_u},
+        {"ie": e_b0, "bvar": 0},
+        {"ie": e_b1, "bvar": 1},
+        {"ie": e_b2, "bvar": 2},
+        {"ie": e_b3, "bvar": 3},
+        {"ie": e_eq_u, "const": {"name": n_eq, "us": [l_u]}},
+        {"ie": e_eq_1, "const": {"name": n_eq, "us": [level_one_id]}},
+        {"ie": e_iff, "const": {"name": n_iff, "us": []}},
+        {"ie": e_eq_ty_2, "forallE": {"name": n_a, "binderInfo": "default", "type": e_b1, "body": prop_expr_id}},
+        {"ie": e_eq_ty_1, "forallE": {"name": n_a, "binderInfo": "default", "type": e_b0, "body": e_eq_ty_2}},
+        {"ie": e_eq_ty_0, "forallE": {"name": n_a, "binderInfo": "implicit", "type": e_sort_u, "body": e_eq_ty_1}},
+        {"ie": e_eq_r_a1, "app": {"fn": e_eq_u, "arg": e_b1}},
+        {"ie": e_eq_r_a2, "app": {"fn": e_eq_r_a1, "arg": e_b0}},
+        {"ie": e_eq_r_a3, "app": {"fn": e_eq_r_a2, "arg": e_b0}},
+        {"ie": e_eq_r_1, "forallE": {"name": n_a, "binderInfo": "default", "type": e_b0, "body": e_eq_r_a3}},
+        {"ie": e_eq_r_0, "forallE": {"name": n_a, "binderInfo": "implicit", "type": e_sort_u, "body": e_eq_r_1}},
+        {"ie": e_iff_ty_1, "forallE": {"name": n_a, "binderInfo": "default", "type": prop_expr_id, "body": prop_expr_id}},
+        {"ie": e_iff_ty_0, "forallE": {"name": n_a, "binderInfo": "default", "type": prop_expr_id, "body": e_iff_ty_1}},
+        {"ie": e_iff_a1, "app": {"fn": e_iff, "arg": e_b3}},
+        {"ie": e_iff_a2, "app": {"fn": e_iff_a1, "arg": e_b2}},
+        {"ie": e_mp, "forallE": {"name": n_a, "binderInfo": "default", "type": e_b1, "body": e_b1}},
+        {"ie": e_mpr, "forallE": {"name": n_a, "binderInfo": "default", "type": e_b1, "body": e_b3}},
+        {"ie": e_iff_c3, "forallE": {"name": n_a, "binderInfo": "default", "type": e_mpr, "body": e_iff_a2}},
+        {"ie": e_iff_c2, "forallE": {"name": n_a, "binderInfo": "default", "type": e_mp, "body": e_iff_c3}},
+        {"ie": e_iff_c1, "forallE": {"name": n_a, "binderInfo": "default", "type": prop_expr_id, "body": e_iff_c2}},
+        {"ie": e_iff_c0, "forallE": {"name": n_a, "binderInfo": "default", "type": prop_expr_id, "body": e_iff_c1}},
+        {"ie": e_px_iff1, "app": {"fn": e_iff, "arg": e_b1}},
+        {"ie": e_px_iff2, "app": {"fn": e_px_iff1, "arg": e_b0}},
+        {"ie": e_px_eq1, "app": {"fn": e_eq_1, "arg": prop_expr_id}},
+        {"ie": e_px_eq2, "app": {"fn": e_px_eq1, "arg": e_b2}},
+        {"ie": e_px_eq3, "app": {"fn": e_px_eq2, "arg": e_b1}},
+        {"ie": e_px_2, "forallE": {"name": n_a, "binderInfo": "default", "type": e_px_iff2, "body": e_px_eq3}},
+        {"ie": e_px_1, "forallE": {"name": n_a, "binderInfo": "implicit", "type": prop_expr_id, "body": e_px_2}},
+        {"ie": e_px_0, "forallE": {"name": n_a, "binderInfo": "implicit", "type": prop_expr_id, "body": e_px_1}},
+    ]
+    if include_eq:
+        out.append(
+            {
+                "inductive": {
+                    "types": [
+                        {
+                            "name": n_eq,
+                            "levelParams": [n_u],
+                            "type": e_eq_ty_0,
+                            "numParams": 2,
+                            "numIndices": 1,
+                            "all": [n_eq],
+                            "ctors": [n_eq_refl],
+                            "isRec": False,
+                            "isUnsafe": False,
+                            "isReflexive": False,
+                            "numNested": 0,
+                        }
+                    ],
+                    "ctors": [
+                        {
+                            "name": n_eq_refl,
+                            "induct": n_eq,
+                            "cidx": 0,
+                            "numParams": 2,
+                            "numFields": 0,
+                            "levelParams": [n_u],
+                            "type": e_eq_r_0,
+                            "isUnsafe": False,
+                        }
+                    ],
+                    "recs": [],
+                }
+            }
+        )
+    out.append(
+        {
+            "inductive": {
+                "types": [
+                    {
+                        "name": n_iff,
+                        "levelParams": [],
+                        "type": e_iff_ty_0,
+                        "numParams": 2,
+                        "numIndices": 0,
+                        "all": [n_iff],
+                        "ctors": [n_iff_intro],
+                        "isRec": False,
+                        "isUnsafe": False,
+                        "isReflexive": False,
+                        "numNested": 0,
+                    }
+                ],
+                "ctors": [
+                    {
+                        "name": n_iff_intro,
+                        "induct": n_iff,
+                        "cidx": 0,
+                        "numParams": 2,
+                        "numFields": 2,
+                        "levelParams": [],
+                        "type": e_iff_c0,
+                        "isUnsafe": False,
+                    }
+                ],
+                "recs": [],
+            }
+        }
+    )
+    out.append(
+        {"axiom": {"name": propext_name_id, "levelParams": [], "type": e_px_0, "isUnsafe": False}}
+    )
+    return out
 
 
 def _build_synthetic_ndjson(
@@ -31,6 +208,8 @@ def _build_synthetic_ndjson(
     add_unauthorized_opaque: bool = False,
     leak_untrusted_in_type: bool = False,
     use_untrusted_in_proof_only: bool = False,
+    forged_propext: bool = False,
+    target_as_axiom: bool = False,
 ) -> list[str]:
     """Build a minimal valid `lean4export 3.1.0` NDJSON closure with optional Goodhart perturbations."""
     ns = id_shift
@@ -147,7 +326,22 @@ def _build_synthetic_ndjson(
                 ],
             }
         },
-        {"axiom": {"name": N(11), "levelParams": [], "type": E(0), "isUnsafe": False}},
+    ]
+    if forged_propext:
+        recs.append({"axiom": {"name": N(11), "levelParams": [], "type": E(0), "isUnsafe": False}})
+    else:
+        recs.extend(
+            _canonical_propext_records(
+                name_base=N(100),
+                level_base=N(100),
+                expr_base=E(100),
+                propext_name_id=N(11),
+                prop_expr_id=E(0),
+                level_one_id=N(1),
+                include_eq=True,
+            )
+        )
+    recs.extend([
         {
             "def": {
                 "name": N(7),
@@ -179,7 +373,7 @@ def _build_synthetic_ndjson(
                 "value": E(7),
             }
         },
-    ]
+    ])
 
     if smuggle_axiom is not None:
         recs.append(
@@ -218,17 +412,29 @@ def _build_synthetic_ndjson(
     else:
         thm_val = E(10)
 
-    recs.append(
-        {
-            "thm": {
-                "name": N(9),
-                "all": [N(9)],
-                "levelParams": [],
-                "type": thm_type,
-                "value": thm_val,
+    if target_as_axiom:
+        recs.append(
+            {
+                "axiom": {
+                    "name": N(9),
+                    "levelParams": [],
+                    "type": thm_type,
+                    "isUnsafe": False,
+                }
             }
-        }
-    )
+        )
+    else:
+        recs.append(
+            {
+                "thm": {
+                    "name": N(9),
+                    "all": [N(9)],
+                    "levelParams": [],
+                    "type": thm_type,
+                    "value": thm_val,
+                }
+            }
+        )
     return [json.dumps(r) for r in recs]
 
 
@@ -467,6 +673,97 @@ class TestNdjsonKernelPin(unittest.TestCase):
                     json.dumps({"axiom": {"name": 999, "levelParams": [], "type": 0}}),
                 ]
             )
+
+    def test_forged_standard_axioms_and_dotted_spoofing_rejected(self) -> None:
+        # 1. Forged `axiom propext : Prop` rejected as non_canonical_standard_axioms
+        c_forged = parse_ndjson_lines(_build_synthetic_ndjson(forged_propext=True))
+        pin_forged = compute_ndjson_kernel_pin(c_forged, "PhysProof.Proof.main_thm")
+        self.assertFalse(pin_forged["policy_ok"])
+        self.assertIn("propext", pin_forged["non_canonical_standard_axioms"])
+        self.assertTrue(
+            any("non_canonical_standard_axioms" in v for v in pin_forged["policy_violations"]),
+            pin_forged["policy_violations"],
+        )
+
+        # 2. Single-component dotted `«Quot.sound»` formatted cleanly and rejected as unauthorized
+        c_dotted = parse_ndjson_lines(_build_synthetic_ndjson(smuggle_axiom="Quot.sound"))
+        pin_dotted = compute_ndjson_kernel_pin(c_dotted, "PhysProof.Proof.main_thm")
+        self.assertFalse(pin_dotted["policy_ok"])
+        self.assertIn("«Quot.sound»", pin_dotted["axioms_used"])
+        self.assertTrue(
+            any("unauthorized_axioms" in v for v in pin_dotted["policy_violations"]),
+            pin_dotted["policy_violations"],
+        )
+
+        # 3. Genuine 2-component forged `axiom Quot.sound : Prop` rejected as non-canonical
+        qs_lines = [
+            json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
+            json.dumps({"in": 1, "str": {"pre": 0, "str": "Quot"}}),
+            json.dumps({"in": 2, "str": {"pre": 1, "str": "sound"}}),
+            json.dumps({"in": 3, "str": {"pre": 0, "str": "T"}}),
+            json.dumps({"ie": 0, "sort": 0}),
+            json.dumps({"ie": 1, "const": {"name": 2, "us": []}}),
+            json.dumps({"axiom": {"name": 2, "levelParams": [], "type": 0, "isUnsafe": False}}),
+            json.dumps({"thm": {"name": 3, "all": [3], "levelParams": [], "type": 0, "value": 1}}),
+        ]
+        pin_qs = compute_ndjson_kernel_pin(parse_ndjson_lines(qs_lines), "T")
+        self.assertFalse(pin_qs["policy_ok"])
+        self.assertEqual(pin_qs["non_canonical_standard_axioms"], ["Quot.sound"])
+
+        # 4. Lean v4.38.0 format 3.2.0 fails closed pre-parse
+        with self.assertRaises(ValueError):
+            parse_ndjson_lines([json.dumps({"meta": {"format": {"version": "3.2.0"}}})])
+
+    def test_compare_challenge_subcommand_passes_and_catches_tampering(self) -> None:
+        chal = parse_ndjson_lines(_build_synthetic_ndjson(target_as_axiom=True))
+        sol_ok = parse_ndjson_lines(
+            _build_synthetic_ndjson(id_shift=500, binder_name="alpha_renamed", alt_proof_body=True)
+        )
+        ok, rep = compare_challenge_closures(chal, sol_ok, "PhysProof.Proof.main_thm")
+        self.assertTrue(ok, rep)
+        self.assertEqual(rep["challenge_kind"], "axiom")
+        self.assertEqual(rep["solution_kind"], "thm")
+
+        # Mutated statement fails compare-challenge
+        sol_bad_stmt = parse_ndjson_lines(_build_synthetic_ndjson(mutate_statement_type=True))
+        ok_s, rep_s = compare_challenge_closures(chal, sol_bad_stmt, "PhysProof.Proof.main_thm")
+        self.assertFalse(ok_s)
+        self.assertTrue(any("challenge_statement_mismatch" in e for e in rep_s["errors"]), rep_s)
+
+        # Mutated upstream def in type cone fails compare-challenge
+        sol_bad_cone = parse_ndjson_lines(_build_synthetic_ndjson(mutate_helper_body=True))
+        ok_c, rep_c = compare_challenge_closures(chal, sol_bad_cone, "PhysProof.Proof.main_thm")
+        self.assertFalse(ok_c)
+        self.assertTrue(any("challenge_type_cone_mismatch" in e for e in rep_c["errors"]), rep_c)
+
+        # Solution left as axiom fails compare-challenge
+        ok_a, rep_a = compare_challenge_closures(chal, chal, "PhysProof.Proof.main_thm")
+        self.assertFalse(ok_a)
+        self.assertTrue(any("solution_audit_failed" in e for e in rep_a["errors"]), rep_a)
+
+        # CLI compare-challenge roundtrip
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            c_path = root / "chal.ndjson"
+            s_path = root / "sol.ndjson"
+            out_path = root / "cmp.json"
+            c_path.write_text("\n".join(_build_synthetic_ndjson(target_as_axiom=True)) + "\n", encoding="utf-8")
+            s_path.write_text("\n".join(_build_synthetic_ndjson(id_shift=42)) + "\n", encoding="utf-8")
+            rc = ndjson_pin_main(
+                [
+                    "compare-challenge",
+                    "--challenge-ndjson",
+                    str(c_path),
+                    "--solution-ndjson",
+                    str(s_path),
+                    "--decl",
+                    "PhysProof.Proof.main_thm",
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(json.loads(out_path.read_text(encoding="utf-8"))["ok"])
 
 
 if __name__ == "__main__":

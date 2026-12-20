@@ -14,6 +14,7 @@ from guards.ndjson_pin import (
     parse_ndjson_lines,
     verify_ndjson_kernel_pin,
 )
+from tests.test_ndjson_pin import _canonical_propext_records
 
 
 def _build_cic0_ndjson(
@@ -48,8 +49,10 @@ def _build_cic0_ndjson(
         {"in": 13, "str": {"pre": 0, "str": "String"}},
         {"in": 14, "str": {"pre": 13, "str": "Internal"}},
         {"in": 15, "str": {"pre": 14, "str": "append"}},
+        {"in": 16, "str": {"pre": 0, "str": "u"}},
         # Levels
         {"il": 1, "succ": 0},
+        {"il": 2, "param": 16},
         # Expressions
         {"ie": 0, "sort": 0},  # Prop
         {"ie": 1, "sort": 1},  # Type 0
@@ -69,6 +72,18 @@ def _build_cic0_ndjson(
         {"ie": 15, "app": {"fn": 11, "arg": 12}},  # proof referencing propext
         {"ie": 16, "app": {"fn": 11, "arg": 13}},  # proof referencing Quot
         {"ie": 17, "app": {"fn": 11, "arg": 14}},  # proof referencing String.Internal.append
+        {"ie": 18, "sort": 2},  # Sort u
+        {"ie": 19, "bvar": 0},
+        {"ie": 20, "bvar": 1},
+        {"ie": 21, "const": {"name": 5, "us": [2]}},  # Eq.{u}
+        {"ie": 22, "forallE": {"name": 10, "binderInfo": "default", "type": 20, "body": 0}},
+        {"ie": 23, "forallE": {"name": 10, "binderInfo": "default", "type": 19, "body": 22}},
+        {"ie": 24, "forallE": {"name": 10, "binderInfo": "implicit", "type": 18, "body": 23}},  # Eq.{u} ty
+        {"ie": 25, "app": {"fn": 21, "arg": 20}},
+        {"ie": 26, "app": {"fn": 25, "arg": 19}},
+        {"ie": 27, "app": {"fn": 26, "arg": 19}},
+        {"ie": 28, "forallE": {"name": 10, "binderInfo": "default", "type": 19, "body": 27}},
+        {"ie": 29, "forallE": {"name": 10, "binderInfo": "implicit", "type": 18, "body": 28}},  # Eq.refl.{u} ty
         # Inductives: Nat and Eq
         {
             "inductive": {
@@ -131,8 +146,8 @@ def _build_cic0_ndjson(
                 "types": [
                     {
                         "name": 5,
-                        "levelParams": [],
-                        "type": 0,
+                        "levelParams": [16],
+                        "type": 24,
                         "numParams": 2,
                         "numIndices": 1,
                         "all": [5],
@@ -150,8 +165,8 @@ def _build_cic0_ndjson(
                         "cidx": 0,
                         "numParams": 2,
                         "numFields": 0,
-                        "levelParams": [],
-                        "type": 8,
+                        "levelParams": [16],
+                        "type": 29,
                         "isUnsafe": False,
                     }
                 ],
@@ -162,7 +177,17 @@ def _build_cic0_ndjson(
 
     val_ie = 11
     if include_propext:
-        recs.append({"axiom": {"name": 11, "levelParams": [], "type": 0, "isUnsafe": False}})
+        recs.extend(
+            _canonical_propext_records(
+                name_base=100,
+                level_base=100,
+                expr_base=100,
+                propext_name_id=11,
+                prop_expr_id=0,
+                level_one_id=1,
+                include_eq=False,
+            )
+        )
         val_ie = 15
     elif include_quot:
         recs.append({"quot": {"name": 12, "levelParams": [], "kind": "type", "type": 1}})

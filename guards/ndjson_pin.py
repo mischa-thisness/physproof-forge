@@ -81,6 +81,13 @@ def _len_prefixed(tag: bytes, parts: Sequence[bytes]) -> bytes:
     return bytes(buf)
 
 
+def _format_name_segment(seg: str) -> str:
+    """Escape a Lean `Name.str` segment containing `.`, `«`, `»`, or empty string."""
+    if not seg or "." in seg or "«" in seg or "»" in seg:
+        return f"«{seg}»"
+    return seg
+
+
 def _name_matches_prefix(name: str, prefix: str) -> bool:
     """Match exact constant name or hierarchical namespace prefix (`Foo` or `Foo.`)."""
     clean = prefix.rstrip(".")
@@ -93,6 +100,7 @@ class NdjsonClosure:
 
     meta: dict[str, Any]
     names: dict[int, str]
+    name_segments: dict[int, tuple[tuple[str, Any], ...]]
     name_tokens: dict[int, bytes]
     levels: dict[int, dict[str, Any]]
     exprs: dict[int, dict[str, Any]]
@@ -120,6 +128,7 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     """
     meta: dict[str, Any] | None = None
     names: dict[int, str] = {0: ""}
+    name_segments: dict[int, tuple[tuple[str, Any], ...]] = {0: ()}
     name_tokens: dict[int, bytes] = {0: b"N0"}
     levels: dict[int, dict[str, Any]] = {0: {"zero": True}}
     exprs: dict[int, dict[str, Any]] = {}
@@ -173,7 +182,9 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
                 if pre not in names or not isinstance(seg, str):
                     raise ValueError(f"Invalid str name record {nid} at line {lineno}")
                 parent = names[pre]
-                names[nid] = f"{parent}.{seg}" if parent else seg
+                fseg = _format_name_segment(seg)
+                names[nid] = f"{parent}.{fseg}" if parent else fseg
+                name_segments[nid] = name_segments[pre] + (("str", seg),)
                 name_tokens[nid] = _len_prefixed(
                     b"NS", [name_tokens[pre], seg.encode("utf-8")]
                 )
@@ -184,6 +195,7 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
                     raise ValueError(f"Invalid num name record {nid} at line {lineno}")
                 parent = names[pre]
                 names[nid] = f"{parent}.{num}" if parent else str(num)
+                name_segments[nid] = name_segments[pre] + (("num", num),)
                 name_tokens[nid] = _len_prefixed(
                     b"NN", [name_tokens[pre], str(num).encode("ascii")]
                 )
@@ -263,6 +275,7 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     return NdjsonClosure(
         meta=meta,
         names=names,
+        name_segments=name_segments,
         name_tokens=name_tokens,
         levels=levels,
         exprs=exprs,
@@ -631,6 +644,432 @@ def _audit_block_safety(
                 unsafe_out.add(closure.names[item["name"]])
 
 
+def _name_matches_str_path(closure: NdjsonClosure, nid: int, expected: tuple[str, ...]) -> bool:
+    segs = closure.name_segments.get(nid)
+    if segs is None or len(segs) != len(expected):
+        return False
+    return all(kind == "str" and val == exp for (kind, val), exp in zip(segs, expected))
+
+
+def _unwrap_mdata(closure: NdjsonClosure, eid: int) -> int:
+    seen: set[int] = set()
+    while eid in closure.exprs and "mdata" in closure.exprs[eid]:
+        if eid in seen:
+            break
+        seen.add(eid)
+        eid = closure.exprs[eid]["mdata"]["expr"]
+    return eid
+
+
+def _is_level_zero(closure: NdjsonClosure, lid: int) -> bool:
+    return lid == 0 or bool(closure.levels.get(lid, {}).get("zero"))
+
+
+def _is_level_one(closure: NdjsonClosure, lid: int) -> bool:
+    rec = closure.levels.get(lid, {})
+    return "succ" in rec and _is_level_zero(closure, rec["succ"])
+
+
+def _is_level_param_name(closure: NdjsonClosure, lid: int, expected_name_id: int) -> bool:
+    rec = closure.levels.get(lid, {})
+    if "param" not in rec:
+        return False
+    return closure.name_segments.get(rec["param"]) == closure.name_segments.get(expected_name_id)
+
+
+def _is_sort_zero(closure: NdjsonClosure, eid: int) -> bool:
+    rec = closure.exprs.get(_unwrap_mdata(closure, eid), {})
+    return "sort" in rec and _is_level_zero(closure, rec["sort"])
+
+
+def _is_sort_param(closure: NdjsonClosure, eid: int, param_nid: int) -> bool:
+    rec = closure.exprs.get(_unwrap_mdata(closure, eid), {})
+    return "sort" in rec and _is_level_param_name(closure, rec["sort"], param_nid)
+
+
+def _is_bvar(closure: NdjsonClosure, eid: int, idx: int) -> bool:
+    rec = closure.exprs.get(_unwrap_mdata(closure, eid), {})
+    return "bvar" in rec and rec["bvar"] == idx
+
+
+def _as_pi(closure: NdjsonClosure, eid: int) -> tuple[int, int] | None:
+    rec = closure.exprs.get(_unwrap_mdata(closure, eid), {})
+    fe = rec.get("forallE")
+    if fe is None:
+        return None
+    return fe["type"], fe["body"]
+
+
+def _as_app(closure: NdjsonClosure, eid: int) -> tuple[int, int] | None:
+    rec = closure.exprs.get(_unwrap_mdata(closure, eid), {})
+    ap = rec.get("app")
+    if ap is None:
+        return None
+    return ap["fn"], ap["arg"]
+
+
+def _as_const_apps(closure: NdjsonClosure, eid: int) -> tuple[int, list[int], list[int]] | None:
+    args: list[int] = []
+    cur = _unwrap_mdata(closure, eid)
+    while True:
+        ap = _as_app(closure, cur)
+        if ap is None:
+            break
+        cur, arg = ap
+        args.append(arg)
+    args.reverse()
+    rec = closure.exprs.get(_unwrap_mdata(closure, cur), {})
+    cobj = rec.get("const")
+    if cobj is None:
+        return None
+    return cobj["name"], list(cobj.get("us") or []), args
+
+
+def _is_rel_type(closure: NdjsonClosure, eid: int, left_var: int, right_var: int) -> bool:
+    p1 = _as_pi(closure, eid)
+    if p1 is None:
+        return False
+    p2 = _as_pi(closure, p1[1])
+    if p2 is None:
+        return False
+    return _is_bvar(closure, p1[0], left_var) and _is_bvar(closure, p2[0], right_var) and _is_sort_zero(closure, p2[1])
+
+
+def _is_const_eq_app(closure: NdjsonClosure, eid: int, lvl_ok: Any) -> tuple[int, int, int] | None:
+    ca = _as_const_apps(closure, eid)
+    if ca is None:
+        return None
+    nid, us, args = ca
+    if not _name_matches_str_path(closure, nid, ("Eq",)) or len(us) != 1 or len(args) != 3:
+        return None
+    if not lvl_ok(us[0]):
+        return None
+    return args[0], args[1], args[2]
+
+
+def _is_const_iff_app(closure: NdjsonClosure, eid: int) -> tuple[int, int] | None:
+    ca = _as_const_apps(closure, eid)
+    if ca is None:
+        return None
+    nid, us, args = ca
+    if not _name_matches_str_path(closure, nid, ("Iff",)) or len(us) != 0 or len(args) != 2:
+        return None
+    return args[0], args[1]
+
+
+def _is_const_nonempty_app(closure: NdjsonClosure, eid: int, u_nid: int) -> int | None:
+    ca = _as_const_apps(closure, eid)
+    if ca is None:
+        return None
+    nid, us, args = ca
+    if not _name_matches_str_path(closure, nid, ("Nonempty",)) or len(us) != 1 or len(args) != 1:
+        return None
+    if not _is_level_param_name(closure, us[0], u_nid):
+        return None
+    return args[0]
+
+
+def _is_const_quot_app(closure: NdjsonClosure, eid: int, u_nid: int) -> tuple[int, int] | None:
+    ca = _as_const_apps(closure, eid)
+    if ca is None:
+        return None
+    nid, us, args = ca
+    if not _name_matches_str_path(closure, nid, ("Quot",)) or len(us) != 1 or len(args) != 2:
+        return None
+    if not _is_level_param_name(closure, us[0], u_nid):
+        return None
+    return args[0], args[1]
+
+
+def _is_const_quot_mk_app(closure: NdjsonClosure, eid: int, u_nid: int) -> tuple[int, int, int] | None:
+    ca = _as_const_apps(closure, eid)
+    if ca is None:
+        return None
+    nid, us, args = ca
+    if not _name_matches_str_path(closure, nid, ("Quot", "mk")) or len(us) != 1 or len(args) != 3:
+        return None
+    if not _is_level_param_name(closure, us[0], u_nid):
+        return None
+    return args[0], args[1], args[2]
+
+
+def _verify_canonical_eq_inductive(closure: NdjsonClosure) -> bool:
+    entry = closure.decls.get("Eq")
+    if entry is None or entry[0] != "inductive":
+        return False
+    ind = entry[1]
+    if not _name_matches_str_path(closure, ind["name"], ("Eq",)) or ind.get("isUnsafe"):
+        return False
+    ups = ind.get("levelParams") or []
+    if len(ups) != 1:
+        return False
+    u = ups[0]
+    p0 = _as_pi(closure, ind["type"])
+    if p0 is None or not _is_sort_param(closure, p0[0], u) or not _is_rel_type(closure, p0[1], 0, 1):
+        return False
+    block = closure.inductive_blocks.get("Eq") or {}
+    ctors = [c for c in (block.get("ctors") or []) if c.get("induct") == ind["name"]]
+    if len(ctors) != 1:
+        return False
+    c = ctors[0]
+    if (
+        not _name_matches_str_path(closure, c["name"], ("Eq", "refl"))
+        or c.get("numParams") != 2
+        or c.get("numFields") != 0
+        or c.get("isUnsafe")
+    ):
+        return False
+    c_ups = c.get("levelParams") or []
+    if len(c_ups) != 1:
+        return False
+    cu = c_ups[0]
+    cp0 = _as_pi(closure, c["type"])
+    if cp0 is None:
+        return False
+    cp1 = _as_pi(closure, cp0[1])
+    if cp1 is None or not _is_sort_param(closure, cp0[0], cu) or not _is_bvar(closure, cp1[0], 0):
+        return False
+    eq_app = _is_const_eq_app(closure, cp1[1], lambda l: _is_level_param_name(closure, l, cu))
+    if eq_app is None:
+        return False
+    return _is_bvar(closure, eq_app[0], 1) and _is_bvar(closure, eq_app[1], 0) and _is_bvar(closure, eq_app[2], 0)
+
+
+def _verify_canonical_iff_inductive(closure: NdjsonClosure) -> bool:
+    entry = closure.decls.get("Iff")
+    if entry is None or entry[0] != "inductive":
+        return False
+    ind = entry[1]
+    if not _name_matches_str_path(closure, ind["name"], ("Iff",)) or ind.get("isUnsafe"):
+        return False
+    if ind.get("levelParams"):
+        return False
+    p0 = _as_pi(closure, ind["type"])
+    if p0 is None:
+        return False
+    p1 = _as_pi(closure, p0[1])
+    if p1 is None or not _is_sort_zero(closure, p0[0]) or not _is_sort_zero(closure, p1[0]) or not _is_sort_zero(closure, p1[1]):
+        return False
+    block = closure.inductive_blocks.get("Iff") or {}
+    ctors = [c for c in (block.get("ctors") or []) if c.get("induct") == ind["name"]]
+    if len(ctors) != 1:
+        return False
+    c = ctors[0]
+    if (
+        not _name_matches_str_path(closure, c["name"], ("Iff", "intro"))
+        or c.get("numParams") != 2
+        or c.get("numFields") != 2
+        or c.get("levelParams")
+        or c.get("isUnsafe")
+    ):
+        return False
+    cp0 = _as_pi(closure, c["type"])
+    if cp0 is None:
+        return False
+    cp1 = _as_pi(closure, cp0[1])
+    if cp1 is None:
+        return False
+    cp2 = _as_pi(closure, cp1[1])
+    if cp2 is None:
+        return False
+    cp3 = _as_pi(closure, cp2[1])
+    if cp3 is None or not _is_sort_zero(closure, cp0[0]) or not _is_sort_zero(closure, cp1[0]):
+        return False
+    mp = _as_pi(closure, cp2[0])
+    mpr = _as_pi(closure, cp3[0])
+    if mp is None or mpr is None:
+        return False
+    if not (_is_bvar(closure, mp[0], 1) and _is_bvar(closure, mp[1], 1) and _is_bvar(closure, mpr[0], 1) and _is_bvar(closure, mpr[1], 3)):
+        return False
+    iff_app = _is_const_iff_app(closure, cp3[1])
+    if iff_app is None:
+        return False
+    return _is_bvar(closure, iff_app[0], 3) and _is_bvar(closure, iff_app[1], 2)
+
+
+def _verify_canonical_nonempty_inductive(closure: NdjsonClosure) -> bool:
+    entry = closure.decls.get("Nonempty")
+    if entry is None or entry[0] != "inductive":
+        return False
+    ind = entry[1]
+    if not _name_matches_str_path(closure, ind["name"], ("Nonempty",)) or ind.get("isUnsafe"):
+        return False
+    ups = ind.get("levelParams") or []
+    if len(ups) != 1:
+        return False
+    u = ups[0]
+    p0 = _as_pi(closure, ind["type"])
+    if p0 is None or not _is_sort_param(closure, p0[0], u) or not _is_sort_zero(closure, p0[1]):
+        return False
+    block = closure.inductive_blocks.get("Nonempty") or {}
+    ctors = [c for c in (block.get("ctors") or []) if c.get("induct") == ind["name"]]
+    if len(ctors) != 1:
+        return False
+    c = ctors[0]
+    if (
+        not _name_matches_str_path(closure, c["name"], ("Nonempty", "intro"))
+        or c.get("numParams") != 1
+        or c.get("numFields") != 1
+        or c.get("isUnsafe")
+    ):
+        return False
+    c_ups = c.get("levelParams") or []
+    if len(c_ups) != 1:
+        return False
+    cu = c_ups[0]
+    cp0 = _as_pi(closure, c["type"])
+    if cp0 is None:
+        return False
+    cp1 = _as_pi(closure, cp0[1])
+    if cp1 is None or not _is_sort_param(closure, cp0[0], cu) or not _is_bvar(closure, cp1[0], 0):
+        return False
+    ne_arg = _is_const_nonempty_app(closure, cp1[1], cu)
+    return ne_arg is not None and _is_bvar(closure, ne_arg, 1)
+
+
+def _verify_canonical_quot_decls(closure: NdjsonClosure) -> bool:
+    q_entry = closure.decls.get("Quot")
+    if q_entry is None or q_entry[0] != "quot":
+        return False
+    q = q_entry[1]
+    if not _name_matches_str_path(closure, q["name"], ("Quot",)):
+        return False
+    q_ups = q.get("levelParams") or []
+    if len(q_ups) != 1:
+        return False
+    qu = q_ups[0]
+    qp0 = _as_pi(closure, q["type"])
+    if qp0 is None:
+        return False
+    qp1 = _as_pi(closure, qp0[1])
+    if qp1 is None or not _is_sort_param(closure, qp0[0], qu) or not _is_rel_type(closure, qp1[0], 0, 1) or not _is_sort_param(closure, qp1[1], qu):
+        return False
+
+    mk_entry = closure.decls.get("Quot.mk")
+    if mk_entry is None or mk_entry[0] != "quot":
+        return False
+    mk = mk_entry[1]
+    if not _name_matches_str_path(closure, mk["name"], ("Quot", "mk")):
+        return False
+    mk_ups = mk.get("levelParams") or []
+    if len(mk_ups) != 1:
+        return False
+    mu = mk_ups[0]
+    mp0 = _as_pi(closure, mk["type"])
+    if mp0 is None:
+        return False
+    mp1 = _as_pi(closure, mp0[1])
+    if mp1 is None:
+        return False
+    mp2 = _as_pi(closure, mp1[1])
+    if mp2 is None or not _is_sort_param(closure, mp0[0], mu) or not _is_rel_type(closure, mp1[0], 0, 1) or not _is_bvar(closure, mp2[0], 1):
+        return False
+    qapp = _is_const_quot_app(closure, mp2[1], mu)
+    return qapp is not None and _is_bvar(closure, qapp[0], 2) and _is_bvar(closure, qapp[1], 1)
+
+
+def is_canonical_standard_axiom(closure: NdjsonClosure, ax_payload: dict[str, Any]) -> bool:
+    """Verify an axiom matches both structural Name segments AND canonical Lean 4 kernel type."""
+    if ax_payload.get("isUnsafe"):
+        return False
+    nid = ax_payload["name"]
+    ty = ax_payload["type"]
+    ups = ax_payload.get("levelParams") or []
+
+    if _name_matches_str_path(closure, nid, ("propext",)):
+        if ups:
+            return False
+        p0 = _as_pi(closure, ty)
+        if p0 is None:
+            return False
+        p1 = _as_pi(closure, p0[1])
+        if p1 is None:
+            return False
+        p2 = _as_pi(closure, p1[1])
+        if p2 is None or not _is_sort_zero(closure, p0[0]) or not _is_sort_zero(closure, p1[0]):
+            return False
+        iff_app = _is_const_iff_app(closure, p2[0])
+        if iff_app is None or not _is_bvar(closure, iff_app[0], 1) or not _is_bvar(closure, iff_app[1], 0):
+            return False
+        eq_app = _is_const_eq_app(closure, p2[1], lambda l: _is_level_one(closure, l))
+        if eq_app is None:
+            return False
+        if not (_is_sort_zero(closure, eq_app[0]) and _is_bvar(closure, eq_app[1], 2) and _is_bvar(closure, eq_app[2], 1)):
+            return False
+        return _verify_canonical_iff_inductive(closure) and _verify_canonical_eq_inductive(closure)
+
+    if _name_matches_str_path(closure, nid, ("Classical", "choice")):
+        if len(ups) != 1:
+            return False
+        u = ups[0]
+        p0 = _as_pi(closure, ty)
+        if p0 is None:
+            return False
+        p1 = _as_pi(closure, p0[1])
+        if p1 is None or not _is_sort_param(closure, p0[0], u) or not _is_bvar(closure, p1[1], 1):
+            return False
+        ne_arg = _is_const_nonempty_app(closure, p1[0], u)
+        if ne_arg is None or not _is_bvar(closure, ne_arg, 0):
+            return False
+        return _verify_canonical_nonempty_inductive(closure)
+
+    if _name_matches_str_path(closure, nid, ("Quot", "sound")):
+        if len(ups) != 1:
+            return False
+        u = ups[0]
+        p0 = _as_pi(closure, ty)
+        if p0 is None:
+            return False
+        p1 = _as_pi(closure, p0[1])
+        if p1 is None:
+            return False
+        p2 = _as_pi(closure, p1[1])
+        if p2 is None:
+            return False
+        p3 = _as_pi(closure, p2[1])
+        if p3 is None:
+            return False
+        p4 = _as_pi(closure, p3[1])
+        if (
+            p4 is None
+            or not _is_sort_param(closure, p0[0], u)
+            or not _is_rel_type(closure, p1[0], 0, 1)
+            or not _is_bvar(closure, p2[0], 1)
+            or not _is_bvar(closure, p3[0], 2)
+        ):
+            return False
+        rab1 = _as_app(closure, p4[0])
+        if rab1 is None:
+            return False
+        rab0 = _as_app(closure, rab1[0])
+        if rab0 is None:
+            return False
+        if not (_is_bvar(closure, rab0[0], 2) and _is_bvar(closure, rab0[1], 1) and _is_bvar(closure, rab1[1], 0)):
+            return False
+        eq_app = _is_const_eq_app(closure, p4[1], lambda l: _is_level_param_name(closure, l, u))
+        if eq_app is None:
+            return False
+        qapp = _is_const_quot_app(closure, eq_app[0], u)
+        lapp = _is_const_quot_mk_app(closure, eq_app[1], u)
+        rapp = _is_const_quot_mk_app(closure, eq_app[2], u)
+        if qapp is None or lapp is None or rapp is None:
+            return False
+        if not (
+            _is_bvar(closure, qapp[0], 4)
+            and _is_bvar(closure, qapp[1], 3)
+            and _is_bvar(closure, lapp[0], 4)
+            and _is_bvar(closure, lapp[1], 3)
+            and _is_bvar(closure, lapp[2], 2)
+            and _is_bvar(closure, rapp[0], 4)
+            and _is_bvar(closure, rapp[1], 3)
+            and _is_bvar(closure, rapp[2], 1)
+        ):
+            return False
+        return _verify_canonical_eq_inductive(closure) and _verify_canonical_quot_decls(closure)
+
+    return False
+
+
 def _resolve_tier_policy(
     *,
     tier: str,
@@ -669,6 +1108,7 @@ def _resolve_tier_policy(
 def _audit_ndjson_policy(
     *,
     axioms_used: Sequence[str],
+    non_canonical_standard_axioms: Sequence[str] = (),
     unsafe_decls: Sequence[str],
     partial_decls: Sequence[str],
     opaques_used: Sequence[str],
@@ -694,6 +1134,11 @@ def _audit_ndjson_policy(
     bad_axioms = sorted(a for a in axioms_used if a not in allowed_axioms)
     if bad_axioms:
         violations.append(f"unauthorized_axioms: {bad_axioms}")
+
+    if non_canonical_standard_axioms:
+        violations.append(
+            f"non_canonical_standard_axioms: {sorted(non_canonical_standard_axioms)}"
+        )
 
     if unsafe_decls:
         violations.append(f"unsafe_declarations_reached: {sorted(unsafe_decls)}")
@@ -961,6 +1406,7 @@ def compute_ndjson_kernel_pin(
 
     # 2. Linear full proof-trust BFS across BOTH target.type and target.value
     axioms_used: set[str] = set()
+    non_canonical_standard_axioms: set[str] = set()
     unsafe_decls: set[str] = set()
     partial_decls: set[str] = set()
     opaques_used: set[str] = set()
@@ -980,6 +1426,8 @@ def compute_ndjson_kernel_pin(
 
         if ckind == "axiom":
             axioms_used.add(cname)
+            if cname in DEFAULT_ALLOWED_AXIOMS and not is_canonical_standard_axiom(closure, cpayload):
+                non_canonical_standard_axioms.add(cname)
             if cpayload.get("isUnsafe"):
                 unsafe_decls.add(cname)
             for r in hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs):
@@ -1032,6 +1480,7 @@ def compute_ndjson_kernel_pin(
                             proof_queue.append(r)
 
     sorted_axioms = sorted(axioms_used)
+    sorted_non_canonical = sorted(non_canonical_standard_axioms)
     sorted_unsafe = sorted(unsafe_decls)
     sorted_partial = sorted(partial_decls)
     sorted_opaques = sorted(opaques_used)
@@ -1039,6 +1488,7 @@ def compute_ndjson_kernel_pin(
 
     violations = _audit_ndjson_policy(
         axioms_used=sorted_axioms,
+        non_canonical_standard_axioms=sorted_non_canonical,
         unsafe_decls=sorted_unsafe,
         partial_decls=sorted_partial,
         opaques_used=sorted_opaques,
@@ -1069,6 +1519,7 @@ def compute_ndjson_kernel_pin(
         "type_cone_size": len(cone_list),
         "proof_closure_size": len(proof_visited),
         "axioms_used": sorted_axioms,
+        "non_canonical_standard_axioms": sorted_non_canonical,
         "quots_used": sorted_quots,
         "unsafe_decls": sorted_unsafe,
         "partial_decls": sorted_partial,
@@ -1191,6 +1642,137 @@ def verify_ndjson_kernel_pin(
     return len(errors) == 0, errors
 
 
+def _compute_challenge_type_cone_pin(
+    closure: NdjsonClosure, target_decl: str
+) -> dict[str, Any]:
+    """Compute statement & transitive type-cone hashes for a challenge `axiom` or `thm`."""
+    if target_decl not in closure.decls:
+        raise KeyError(f"Challenge declaration {target_decl!r} not found in NDJSON closure")
+    kind, target = closure.decls[target_decl]
+    if kind not in ("thm", "axiom"):
+        raise ValueError(
+            f"Challenge target {target_decl!r} has kind={kind!r}; expected 'thm' or 'axiom'"
+        )
+    if kind == "thm":
+        pin = compute_ndjson_kernel_pin(closure, target_decl, allowed_axioms=frozenset())
+        return {
+            "decl": target_decl,
+            "kind": kind,
+            "kernel_statement_sha256": pin["kernel_statement_sha256"],
+            "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
+            "type_cone_size": pin["type_cone_size"],
+            "type_cone": pin["type_cone"],
+        }
+    # Synthesize a temporary closure view treating the challenge `axiom` as a `thm` stub so
+    # the exact same STMT + type_cone Merkle-DAG hash is computed without duplicating logic.
+    synth_decls = dict(closure.decls)
+    synth_decls[target_decl] = (
+        "thm",
+        {
+            "name": target["name"],
+            "levelParams": target.get("levelParams") or [],
+            "type": target["type"],
+            "value": target["type"],
+        },
+    )
+    synth_closure = NdjsonClosure(
+        meta=closure.meta,
+        names=closure.names,
+        name_segments=closure.name_segments,
+        name_tokens=closure.name_tokens,
+        levels=closure.levels,
+        exprs=closure.exprs,
+        decls=synth_decls,
+        inductive_blocks=closure.inductive_blocks,
+    )
+    pin = compute_ndjson_kernel_pin(synth_closure, target_decl, allowed_axioms=frozenset())
+    return {
+        "decl": target_decl,
+        "kind": "axiom",
+        "kernel_statement_sha256": pin["kernel_statement_sha256"],
+        "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
+        "type_cone_size": pin["type_cone_size"],
+        "type_cone": pin["type_cone"],
+    }
+
+
+def compare_challenge_closures(
+    challenge_closure: NdjsonClosure,
+    solution_closure: NdjsonClosure,
+    target_decl: str,
+    *,
+    tier: str = DEFAULT_TIER,
+    allowed_axioms: frozenset[str] | None = None,
+    allowed_opaques: frozenset[str] | None = None,
+    origin_project_roots: Sequence[str] = (),
+    allowed_statement_prefixes: Sequence[str] = (),
+    foundation_constants: frozenset[str] = frozenset(),
+    forbidden_statement_prefixes: Sequence[str] = (),
+) -> tuple[bool, dict[str, Any]]:
+    """Cross-check an external challenge NDJSON closure against a solution NDJSON closure.
+
+    Verifies exact kernel statement & transitive type-cone Merkle-DAG identity (alpha-invariant,
+    ID-invariant, closing definition tampering) AND full proof-trust + canonical standard-axiom
+    soundness on the solution closure.
+    """
+    errors: list[str] = []
+    try:
+        chal = _compute_challenge_type_cone_pin(challenge_closure, target_decl)
+    except Exception as exc:
+        return False, {"ok": False, "decl": target_decl, "errors": [f"challenge_parse_failed: {exc}"]}
+
+    try:
+        sol = compute_ndjson_kernel_pin(
+            solution_closure,
+            target_decl,
+            tier=tier,
+            allowed_axioms=allowed_axioms,
+            allowed_opaques=allowed_opaques,
+            require_target_is_proof=True,
+            origin_project_roots=origin_project_roots,
+            allowed_statement_prefixes=allowed_statement_prefixes,
+            foundation_constants=foundation_constants,
+            forbidden_statement_prefixes=forbidden_statement_prefixes,
+        )
+    except Exception as exc:
+        return False, {"ok": False, "decl": target_decl, "errors": [f"solution_audit_failed: {exc}"]}
+
+    if sol["kernel_statement_sha256"] != chal["kernel_statement_sha256"]:
+        errors.append(
+            f"challenge_statement_mismatch for {target_decl} "
+            f"(challenge={chal['kernel_statement_sha256']}, solution={sol['kernel_statement_sha256']})"
+        )
+    if sol["kernel_statement_and_type_cone_sha256"] != chal["kernel_statement_and_type_cone_sha256"]:
+        old_map = {e["name"]: e["sha256"] for e in chal.get("type_cone", [])}
+        new_map = {e["name"]: e["sha256"] for e in sol.get("type_cone", [])}
+        mutated = sorted(n for n, sh in new_map.items() if old_map.get(n) != sh)
+        removed = sorted(n for n in old_map if n not in new_map)
+        errors.append(
+            f"challenge_type_cone_mismatch for {target_decl} "
+            f"(mutated={mutated[:10]}, removed={removed[:10]})"
+        )
+    if not sol["policy_ok"]:
+        errors.extend(sol["policy_violations"])
+
+    ok = len(errors) == 0
+    return ok, {
+        "schema": SCHEMA_VERSION,
+        "mode": "compare-challenge",
+        "ok": ok,
+        "decl": target_decl,
+        "tier": tier,
+        "challenge_kind": chal["kind"],
+        "solution_kind": sol["kind"],
+        "kernel_statement_sha256": sol["kernel_statement_sha256"],
+        "kernel_statement_and_type_cone_sha256": sol["kernel_statement_and_type_cone_sha256"],
+        "type_cone_size": sol["type_cone_size"],
+        "proof_closure_size": sol["proof_closure_size"],
+        "axioms_used": sol["axioms_used"],
+        "non_canonical_standard_axioms": sol.get("non_canonical_standard_axioms", []),
+        "errors": errors,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Kernel-level lean4export 3.1.0 NDJSON statement/type-cone pin & origin auditor"
@@ -1250,7 +1832,54 @@ def main(argv: list[str] | None = None) -> int:
     p_aud.add_argument("--decl", required=True, help="Fully qualified theorem/def name")
     add_policy_args(p_aud)
 
+    p_cmp = sub.add_parser(
+        "compare-challenge",
+        help="Verify a solution NDJSON closure matches a challenge NDJSON statement + type cone",
+    )
+    p_cmp.add_argument("--challenge-ndjson", required=True, help="Path to challenge .ndjson(.gz)")
+    p_cmp.add_argument("--solution-ndjson", required=True, help="Path to solution .ndjson(.gz)")
+    p_cmp.add_argument("--decl", required=True, help="Fully qualified theorem name")
+    p_cmp.add_argument("--out", default=None, help="Optional JSON report output path")
+    add_policy_args(p_cmp)
+
     args = parser.parse_args(argv)
+    if args.cmd == "compare-challenge":
+        if args.tier == "zero_axiom" and (
+            args.allow_axiom is not None or args.allow_opaque is not None
+        ):
+            print(
+                "ERROR: --tier zero_axiom cannot be combined with --allow-axiom or --allow-opaque",
+                file=sys.stderr,
+            )
+            return 2
+        try:
+            chal_closure = parse_ndjson_file(Path(args.challenge_ndjson))
+            sol_closure = parse_ndjson_file(Path(args.solution_ndjson))
+        except (ValueError, OSError, gzip.BadGzipFile, EOFError) as exc:
+            print(f"NDJSON COMPARE-CHALLENGE PARSE FAILED: {exc}", file=sys.stderr)
+            return 1
+        allowed_ax = frozenset(args.allow_axiom) if args.allow_axiom is not None else None
+        allowed_op = frozenset(args.allow_opaque) if args.allow_opaque is not None else None
+        ok, report = compare_challenge_closures(
+            chal_closure,
+            sol_closure,
+            args.decl,
+            tier=args.tier,
+            allowed_axioms=allowed_ax,
+            allowed_opaques=allowed_op,
+            origin_project_roots=tuple(args.project_root),
+            allowed_statement_prefixes=tuple(args.allow_statement_prefix),
+            forbidden_statement_prefixes=tuple(args.forbid_statement_prefix),
+        )
+        txt = json.dumps(report, indent=2) + "\n"
+        if args.out:
+            out_p = Path(args.out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(txt, encoding="utf-8")
+        else:
+            sys.stdout.write(txt)
+        return 0 if ok else 1
+
     try:
         closure = parse_ndjson_file(Path(args.ndjson))
     except (ValueError, OSError, gzip.BadGzipFile, EOFError) as exc:

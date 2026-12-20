@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added & Hardened
+- **`CNL-20261220-BEA0` Wave 0 Hardening — Canonical 3-Axiom NDJSON Pinning, `compare-challenge`, Static 55k-VMA Preflight Gate & Toolchain Parity (`guards/ndjson_pin.py`, `campaigns/purity_graduation_worker.py`, `tests/{test_ndjson_pin,test_ndjson_pin_zero_axiom,test_purity_graduation_worker}.py`, `README.md`, `TRUST.md` — 2026-12-19):**
+  - Hardened `guards/ndjson_pin.py` with structural `Name` segment escaping (`nanoda_lib#94` defense), exact canonical 3-axiom kernel type AST verification (`propext`, `Classical.choice`, `Quot.sound` against canonical prelude `Eq`/`Iff`/`Nonempty`/`Quot`/`Quot.mk`), and `compare_challenge_closures` (`compare-challenge` CLI subcommand) for alpha-equivalent theorem statement comparison against external challenge benchmarks; upgraded unit fixtures + added forged-axiom and comparison negative controls (`21/21` NDJSON tests PASS).
+  - Added static 55k-VMA preflight ceiling (`check_vma_preflight_ceiling`, `5 * |cone| <= 55,000`), `module`-sealing preflight (`check_module_sealing_preflight` enforcing in-file `#lint` + `--vendor-audit`), and `vendor_audit` support in `campaigns/purity_graduation_worker.py` (`234/234` unit tests PASS, `84/84` `guards/guard_mutation.py` mutants killed).
+  - Synced stale `PhysProof` toolchain references in `README.md` and `TRUST.md` to `leanprover/lean4:v4.37.0`.
+
 ### Changed
 - **Portfolio Alignment, M-Gemini Provenance & OLED Visual Refresh (`README.md`, `AGENTS.md`, `TRUST.md`, `llms.txt`, `docs/README.md`, `docs/assets/{hero-banner,social-preview,forge-architecture}.png` — 2026-12-19):**
   - Added upfront and bottom **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity) team attribution across docs and regenerated 2× Retina OLED graphics (`hero-banner`, `social-preview`, `forge-architecture`).

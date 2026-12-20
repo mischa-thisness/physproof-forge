@@ -103,6 +103,9 @@ DEFAULT_GIT_AUTHOR_EMAIL = "360525990+mischa-thisness@users.noreply.github.com"
 
 ASSERT_NO_SORRY_MOD = "Mathlib.Util.AssertNoSorry"
 ASSERT_PURE_KERNEL_MOD = "PhysProof.Util.AssertPureKernel"
+LINUX_VMA_PREFLIGHT_CEILING = 55_000
+LEAN_V437_VMAS_PER_MODULE = 5
+_INFILE_LINT_RE = re.compile(r"^\s*#lint\b", re.MULTILINE)
 
 _IMPORT_LINE_RE = re.compile(
     r"^((?:public\s+|meta\s+)*import\s+)([A-Za-z0-9_'.]+)\s*$"
@@ -762,11 +765,93 @@ def prepare_isolated_worktree(
     }
 
 
+def check_vma_preflight_ceiling(
+    modules: dict[str, Any],
+    target_modules: Sequence[str],
+    *,
+    external_baseline_modules: int = 0,
+    ceiling: int = LINUX_VMA_PREFLIGHT_CEILING,
+    vmas_per_module: int = LEAN_V437_VMAS_PER_MODULE,
+) -> dict[str, Any]:
+    """Fail-closed static Linux `vm.max_map_count` preflight gate (`5 * |cone| <= 55,000`).
+
+    Estimates worst-case Lean v4.37.0 `.olean/.olean.server/.olean.private/.sig/.ir` VMA footprint
+    for a target module cone before committing any vendored import expansion or root gate bundle.
+    """
+    visited: set[str] = set()
+    ext_visited: set[str] = set()
+    stack = list(target_modules)
+    while stack:
+        mod = stack.pop()
+        if mod in visited:
+            continue
+        visited.add(mod)
+        info = modules.get(mod)
+        if info is None:
+            continue
+        for dep in getattr(info, "direct_imports", ()):
+            if dep in modules:
+                if dep not in visited:
+                    stack.append(dep)
+            else:
+                ext_visited.add(dep)
+    cone_module_count = len(visited) + len(ext_visited) + max(0, int(external_baseline_modules))
+    estimated_vmas = cone_module_count * vmas_per_module
+    return {
+        "ok": estimated_vmas <= ceiling,
+        "ceiling": ceiling,
+        "vmas_per_module": vmas_per_module,
+        "project_modules_in_cone": len(visited),
+        "direct_external_roots_in_cone": len(ext_visited),
+        "external_baseline_modules": max(0, int(external_baseline_modules)),
+        "estimated_vmas": estimated_vmas,
+        "headroom_vmas": ceiling - estimated_vmas,
+    }
+
+
+def check_module_sealing_preflight(
+    worktree_dir: Path,
+    sealed_rel_paths: Sequence[str],
+    *,
+    vendor_audit_passed: bool = False,
+) -> dict[str, Any]:
+    """Enforce Council CNL-20261220-BEA0 Tier-4 `module` sealing discipline.
+
+    Every newly `module`-sealed file whose private proofs become invisible to downstream root
+    linters MUST carry an in-file `#lint` invocation AND pass `--vendor-audit`.
+    """
+    missing_infile_lint: list[str] = []
+    sealed_checked: list[str] = []
+    for rel in sealed_rel_paths:
+        p = worktree_dir / rel
+        if not p.is_file():
+            continue
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        head_lines = [ln.strip() for ln in txt.splitlines()[:12] if ln.strip() and not ln.strip().startswith("/-")]
+        if head_lines and _MODULE_HEADER_RE.match(head_lines[0]):
+            sealed_checked.append(rel)
+            if not _INFILE_LINT_RE.search(txt):
+                missing_infile_lint.append(rel)
+    errors: list[str] = []
+    if sealed_checked and not vendor_audit_passed:
+        errors.append("tier4_module_sealing_requires_vendor_audit")
+    if missing_infile_lint:
+        errors.append(f"tier4_module_missing_infile_lint: {sorted(missing_infile_lint)}")
+    return {
+        "ok": len(errors) == 0,
+        "sealed_modules_checked": sealed_checked,
+        "missing_infile_lint": sorted(missing_infile_lint),
+        "vendor_audit_passed": bool(vendor_audit_passed),
+        "errors": errors,
+    }
+
+
 def run_hygiene_gate(
     *,
     worktree_dir: Path,
     hygiene_script: Path,
     changed_rel_paths: Sequence[str],
+    vendor_audit: bool = False,
     python_exe: str = sys.executable,
     runner_fn: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
@@ -782,6 +867,8 @@ def run_hygiene_gate(
         "--physproof-dir",
         str(worktree_dir),
     ]
+    if vendor_audit:
+        cmd.append("--vendor-audit")
     if changed_rel_paths:
         cmd.extend(["--check-immutable-paths", *changed_rel_paths])
 
