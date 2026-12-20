@@ -34,6 +34,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `Lane1-Phase2-6D` (2026-12-17) | `Campaign` · Executed | `U2` `L4` (`1.13 CU`) · `19,159` `AffN` Leaves | [Lane 1 Phase 2 Receipt: 6D Planar Quadrotor, 4D Symplectic Verlet & 2-Qubit Lindblad `Q4.11` CROWN, `18/18` Zero-Axiom Lean & `6` Dual-ISA `.pcbm`](research/lane1_phase2_6d_symplectic_quantum_receipt.md) |
 | `Lane2-Phase2-FP64` (2026-12-17) | `Campaign` · Executed | `U1` Strict-`FP64` (`< 0.15 CU`) · `568`-Obs `smelli`+`CLASS` | [Lane 2 Phase 2 Receipt: Strict-`FP64` Global `smelli` + `CLASS` `C4` $\Delta N_{\rm eff}$ Charm-Loop Profiling & `PhysProof` `v4.37.0` Sandbox Audit](research/lane2_phase2_fp64_class_smelli_and_v437_receipt.md) |
 | `Overnight-CEGIS` (2026-12-18) | `Campaign` · Executed | `U2` `L4` (`0.74 CU`) · `84/84` Mutants | [Overnight `--execute` Sidecar, 3-ISA Constant-Time CEGIS Crypto (`ChaCha20`/`Poly1305`/`P61`) & Frontier `AcrobotHybrid4D` / `Toffoli3Q6D` Receipt](research/overnight_cegis_lyapunov_receipt.md) |
+| `TriUltra-Swarm-AB` (2026-12-20) | `Campaign` · Executed | `U1+U2+U3` (`~1.2 CU`) · `97/97` Mutants | [Tri-Ultra 3-Pool GPU Swarm Receipt: Track A (8D/12D Neural CLF–CBF + Lean `v4.37.0` `0`-Axiom + `.pcbm`) & Track B (18D Flow Matching SBI + Strict-`FP64` `IPM-BOED`)](research/tri_ultra_gpu_swarm_clfcbf_sbi18d_receipt.md) |
 
 ---
 

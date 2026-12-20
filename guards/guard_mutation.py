@@ -883,6 +883,63 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_overnight_execution.TestNonLocalLyapunovDiscovery.test_lyapunov_weakened_margin_1lsb_bypass_fails_closed",
         description="Disables 1-LSB bias tamper rejection check in frontier Lyapunov verifier",
     ),
+    # --- campaigns/tri_ultra_swarm_runner.py ---
+    GuardMutant(
+        mutant_id="swarm_fp64_g4_ban_disabled",
+        rel_path="campaigns/tri_ultra_swarm_runner.py",
+        anchor='        if job.requires_fp64 and spec.is_accelerator and sk not in FP64_ALLOWED_GPU_SKUS:\n            violations.append(f"fp64_sku_forbidden:{job.job_id}:{sk}")',
+        replacement='        if False and job.requires_fp64 and spec.is_accelerator and sk not in FP64_ALLOWED_GPU_SKUS:\n            violations.append(f"fp64_sku_forbidden:{job.job_id}:{sk}")',
+        positive_test="tests.test_tri_ultra_swarm_runner.TestTriUltraSwarmRunner.test_default_3pool_plan_valid_and_harvests_u1",
+        negative_test="tests.test_tri_ultra_swarm_runner.TestTriUltraSwarmRunner.test_fp64_on_g4_or_l4_rejected_fail_closed",
+        description="Disables strict FP64 GPU SKU ban on non-FP64 accelerators (G4/L4/T4/TPU) in 3-pool swarm runner",
+    ),
+    # --- control/clf_cbf_crown_nd.py ---
+    GuardMutant(
+        mutant_id="swarm_shard_completeness_gap_check_disabled",
+        rel_path="control/clf_cbf_crown_nd.py",
+        anchor='    if seen_indices != expected_indices or len(shards) != expected_n:\n        errors.append(\n            f"shard_completeness_gap:expected={sorted(expected_indices)},got={sorted(seen_indices)}"\n        )\n        return {"ok": False, "errors": errors, "total_leaves": 0}',
+        replacement='    if False and (seen_indices != expected_indices or len(shards) != expected_n):\n        errors.append(\n            f"shard_completeness_gap:expected={sorted(expected_indices)},got={sorted(seen_indices)}"\n        )\n        return {"ok": False, "errors": errors, "total_leaves": 0}',
+        positive_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_plaquette8d_and_quadrotor12d_end_to_end_pass",
+        negative_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_missing_bab_shard_gap_rejected_fail_closed",
+        description="Disables multi-GPU BaB root-shard index completeness check in CLF-CBF verifier",
+    ),
+    GuardMutant(
+        mutant_id="clfcbf_barrier_safety_separation_disabled",
+        rel_path="control/clf_cbf_crown_nd.py",
+        anchor="    if h_upper > -spec.eta_cbf_q20:\n        return False, h_upper",
+        replacement="    if False and h_upper > -spec.eta_cbf_q20:\n        return False, h_upper",
+        positive_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_unsafe_barrier_separation_valid_box_passes",
+        negative_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_unsafe_barrier_separation_breach_rejected",
+        description="Disables unsafe-set barrier separation check (h_psi <= -eta_cbf on U) in CLF-CBF verifier",
+    ),
+    GuardMutant(
+        mutant_id="clfcbf_1lsb_cbf_tamper_guard_disabled",
+        rel_path="control/clf_cbf_crown_nd.py",
+        anchor="    all_ok = (\n        ctrl_1lsb_rejected\n        and cbf_1lsb_rejected\n        and passive_u0_rejected\n        and unsafe_breach_rejected\n    )",
+        replacement="    all_ok = (\n        ctrl_1lsb_rejected\n        and True\n        and passive_u0_rejected\n        and unsafe_breach_rejected\n    )",
+        positive_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_plaquette8d_and_quadrotor12d_end_to_end_pass",
+        negative_test="tests.test_clf_cbf_crown_nd.TestClfCbfCrownND.test_weakened_cbf_margin_1lsb_bypass_fails_closed",
+        description="Disables 1-LSB CBF bias tamper rejection check in CLF-CBF negative control auditor",
+    ),
+    # --- wave2/sbi_flow_boed_18d.py ---
+    GuardMutant(
+        mutant_id="sbi18d_ood_misspecification_gate_disabled",
+        rel_path="wave2/sbi_flow_boed_18d.py",
+        anchor='            if (\n                float(ood.get("ood_exact_ll_rejection_rate", -1.0)) < OOD_MIN_EXACT_LL_REJECTION\n                or float(ood.get("id_false_rejection_rate", 9.0)) > ID_MAX_FALSE_REJECTION\n            ):\n                errs.append(f"{ename}:ood_misspecification_gate_failed")',
+        replacement='            if False and (\n                float(ood.get("ood_exact_ll_rejection_rate", -1.0)) < OOD_MIN_EXACT_LL_REJECTION\n                or float(ood.get("id_false_rejection_rate", 9.0)) > ID_MAX_FALSE_REJECTION\n            ):\n                errs.append(f"{ename}:ood_misspecification_gate_failed")',
+        positive_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_smoke_18d_calibration_fp64_and_oed_lock_pass",
+        negative_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_overconfident_ood_misspecification_rejected",
+        description="Disables exact-LL OOD misspecification rejection firewall in 18D Neural SBI validator",
+    ),
+    GuardMutant(
+        mutant_id="sbi18d_class_c_quarantine_guard_disabled",
+        rel_path="wave2/sbi_flow_boed_18d.py",
+        anchor='    if report.get("epistemic_class") != EPISTEMIC_CLASS_C_QUARANTINED:\n        errs.append(\n            f"class_c_quarantine_violation:epistemic_class={report.get(\'epistemic_class\')!r}"\n        )',
+        replacement='    if False and report.get("epistemic_class") != EPISTEMIC_CLASS_C_QUARANTINED:\n        errs.append(\n            f"class_c_quarantine_violation:epistemic_class={report.get(\'epistemic_class\')!r}"\n        )',
+        positive_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_smoke_18d_calibration_fp64_and_oed_lock_pass",
+        negative_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_class_c_mislabeling_as_class_a_rejected",
+        description="Disables Class-C epistemic quarantine enforcement in 18D Neural SBI validator",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")
