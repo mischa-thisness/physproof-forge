@@ -110,6 +110,8 @@ class SlotPoolState:
     balance_cu: float
     active_sessions: tuple[str, ...] = ()
     live_burn_cu_hr: float = 0.0
+    expiring_45d_cu: float = 0.0
+    days_until_next_expiry: int | None = None
 
     @property
     def badge(self) -> str:

@@ -452,17 +452,25 @@ def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoo
         if proc.returncode != 0 or not proc.stdout.strip():
             return fallback
         doc = json.loads(proc.stdout)
-        by_slot = (doc.get("colab") or {}).get("by_slot") or {}
+        colab_doc = doc.get("colab") or {}
+        by_slot = colab_doc.get("by_slot") or {}
+        expiry_by_slot = (colab_doc.get("expiry_radar") or {}).get("by_slot") or {}
         key_map = (("u1", "primary"), ("u2", "secondary"), ("u3", "tertiary"))
         result: list[SlotPoolState] = []
         for slot_id, bf_key in key_map:
             info = by_slot.get(bf_key) or {}
+            exp_info = expiry_by_slot.get(bf_key) or {}
             sess_raw = info.get("active_sessions") or []
             sess_names = tuple(
                 str(s.get("name") or s.get("endpoint") or "")
                 for s in sess_raw
                 if isinstance(s, dict) and (s.get("name") or s.get("endpoint"))
             )
+            active_cnt = int(info.get("active_sessions_count") or 0)
+            if not sess_names and active_cnt > 0:
+                sess_names = tuple(f"active-session-{idx + 1}" for idx in range(active_cnt))
+            raw_days = exp_info.get("days_until_next_expiry")
+            days_until = int(raw_days) if isinstance(raw_days, (int, float)) and not isinstance(raw_days, bool) else None
             result.append(
                 SlotPoolState(
                     slot=slot_id,
@@ -470,6 +478,8 @@ def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoo
                     balance_cu=float(info.get("balance_cu") or 0.0),
                     active_sessions=sess_names,
                     live_burn_cu_hr=float(info.get("live_burn_cu_hr") or 0.0),
+                    expiring_45d_cu=float(exp_info.get("expiring_45d_cu") or 0.0),
+                    days_until_next_expiry=days_until,
                 )
             )
         return tuple(result) if len(result) == 3 else fallback

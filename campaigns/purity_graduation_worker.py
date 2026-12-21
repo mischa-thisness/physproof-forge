@@ -88,6 +88,7 @@ from campaigns.purity_overnight_runner import (
     resolve_engine_ingest_token,
 )
 from guards.pple_receipt import PII_AND_PATH_PATTERNS
+from guards.rsi_guard import is_immutable_path
 
 SCHEMA_GRADUATION_REPORT = "physproof-purity-graduation-report/v1"
 DEFAULT_BRANCH = "nightly/purity-graduation"
@@ -95,6 +96,8 @@ DEFAULT_ORIGIN_URL = "https://github.com/mischa-thisness/PhysProof.git"
 DEFAULT_SESSION = "exp-night-purity-u1"
 DEFAULT_SLOT = "u1"
 DEFAULT_BATCH_SIZE = 5
+DEFAULT_EXPIRY_DRAIN_BATCH_SIZE = 12
+DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU = 500.0
 DEFAULT_MAX_REVERSE_DEPS_TO_BUILD = 12
 MAX_RDEP_DIRECT_IMPORTS = 15
 MAX_RDEP_PROJECT_CONE = 45
@@ -199,6 +202,9 @@ class GraduationCandidate:
     direct_reverse_deps: tuple[str, ...]
     transitive_external_before: tuple[str, ...]
     transitive_ml_tc_before: tuple[str, ...]
+    role: str = "direct_importer"  # "direct_importer" | "transitive_caller"
+    co_graduated_for: tuple[str, ...] = ()
+    required_co_callers: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -411,8 +417,16 @@ def select_graduation_batch(
     batch_size: int = DEFAULT_BATCH_SIZE,
     rejected_sha_by_rel: dict[str, str] | None = None,
     immutable_rel_paths: frozenset[str] = frozenset(),
+    enforce_rsi_immutable_paths: bool = True,
+    allow_co_graduation: bool = False,
 ) -> tuple[list[GraduationCandidate], dict[str, Any]]:
-    """Rank and select a bounded, reverse-dep-safe nightly batch of AssertNoSorry candidates."""
+    """Rank and select a bounded, reverse-dep-safe nightly batch of AssertNoSorry candidates.
+
+    When `allow_co_graduation=True`, candidates whose downstream consumers invoke
+    `assert_no_sorry` via transitive import (without importing `Mathlib.Util.AssertNoSorry`
+    directly) are bundled atomically with those non-immutable callers if the combined
+    cluster fits within `batch_size`.
+    """
     if batch_size < 1:
         raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
@@ -421,6 +435,11 @@ def select_graduation_batch(
     trans_ext: dict[str, frozenset[str]] = base["trans_ext"]
     trans_ml_tc: dict[str, frozenset[str]] = base["trans_ml_tc"]
     reverse_deps: dict[str, tuple[str, ...]] = base["reverse_deps"]
+
+    def _is_immutable_rel(rel_path: str) -> bool:
+        return rel_path in immutable_rel_paths or (
+            enforce_rsi_immutable_paths and is_immutable_path(rel_path)
+        )
 
     # Pre-filter direct Mathlib.Util.AssertNoSorry importers.
     direct_importers = [
@@ -439,51 +458,89 @@ def select_graduation_batch(
                 unsafe.append(rd)
         return unsafe
 
-    # Compute full Tier-1 pure cone: modules whose transitive_external == {AssertNoSorry}.
+    # Compute full Tier-1 pure cone: mutable modules whose transitive_external == {AssertNoSorry}.
     tier1_direct = frozenset(
-        m for m in direct_importers if trans_ext[m] == frozenset({ASSERT_NO_SORRY_MOD})
+        m
+        for m in direct_importers
+        if not _is_immutable_rel(modules[m].rel_path)
+        and trans_ext[m] == frozenset({ASSERT_NO_SORRY_MOD})
     )
 
     candidates: list[GraduationCandidate] = []
     skipped: list[dict[str, str]] = []
+    co_grad_eligible_count = 0
 
     for m in direct_importers:
         info = modules[m]
-        if info.rel_path in immutable_rel_paths:
+        if _is_immutable_rel(info.rel_path):
             skipped.append({"module": m, "reason": "immutable_path"})
             continue
         if rejected.get(info.rel_path) == info.sha256:
             skipped.append({"module": m, "reason": "previously_rejected_same_sha256"})
             continue
 
+        after_one = compute_frontier_metrics(modules, exclude_assert_no_sorry_on=frozenset({m}))
         # Check reverse-dependent safety (allow mutual safety within Tier-1 cone).
         probe_set = tier1_direct if m in tier1_direct else frozenset({m})
-        unsafe = _unsafe_trans_rdeps(m, probe_set)
-        if unsafe:
-            skipped.append({"module": m, "reason": f"transitive_assert_no_sorry_rdeps:{','.join(unsafe[:3])}"})
-            continue
+        unsafe_direct = _unsafe_trans_rdeps(m, probe_set)
+        co_callers: tuple[str, ...] = ()
+
+        if unsafe_direct:
+            if not allow_co_graduation:
+                skipped.append({"module": m, "reason": f"transitive_assert_no_sorry_rdeps:{','.join(unsafe_direct[:3])}"})
+                continue
+            # Collect direct transitive callers + any deeper downstream callers that lose AssertNoSorry.
+            needed_callers: set[str] = set(unsafe_direct)
+            after_ext = after_one["trans_ext"]
+            for d_mod, d_info in modules.items():
+                if d_mod == m or d_mod in probe_set:
+                    continue
+                if (
+                    d_info.uses_assert_no_sorry
+                    and ASSERT_NO_SORRY_MOD not in d_info.direct_external
+                    and ASSERT_NO_SORRY_MOD in trans_ext[d_mod]
+                    and ASSERT_NO_SORRY_MOD not in after_ext[d_mod]
+                ):
+                    needed_callers.add(d_mod)
+            sorted_callers = sorted(needed_callers)
+            imm_hit = next((d for d in sorted_callers if _is_immutable_rel(modules[d].rel_path)), None)
+            if imm_hit is not None:
+                skipped.append({"module": m, "reason": f"immutable_transitive_rdep:{imm_hit}"})
+                continue
+            rej_hit = next((d for d in sorted_callers if rejected.get(modules[d].rel_path) == modules[d].sha256), None)
+            if rej_hit is not None:
+                skipped.append({"module": m, "reason": f"rejected_transitive_rdep:{rej_hit}"})
+                continue
+            if 1 + len(sorted_callers) > batch_size:
+                skipped.append({
+                    "module": m,
+                    "reason": f"co_graduation_cluster_exceeds_batch_size:{1 + len(sorted_callers)}>{batch_size}",
+                })
+                continue
+            co_callers = tuple(sorted_callers)
+            co_grad_eligible_count += 1
 
         # Measure marginal unlocks (for Tier-1, measure marginal + cone synergy).
-        after_one = compute_frontier_metrics(modules, exclude_assert_no_sorry_on=frozenset({m}))
         new_zext = sorted(after_one["zero_external_set"] - base["zero_external_set"])
         new_zml = sorted(after_one["zero_mathlib_set"] - base["zero_mathlib_set"])
 
         ext_before = trans_ext[m]
         ml_before = trans_ml_tc[m]
+        cluster_penalty = 0.25 * len(co_callers)
 
         if ext_before == frozenset({ASSERT_NO_SORRY_MOD}):
             tier = 1
             tier_label = "true_zero_external_unlock"
             # Prefer roots (like Brainfuck) before downstream dependents, plus count of unlocks.
-            score = 300.0 + 10.0 * len(new_zext) + 2.0 * len(reverse_deps.get(m, ()))
+            score = 300.0 + 10.0 * len(new_zext) + 2.0 * len(reverse_deps.get(m, ())) - cluster_penalty
         elif ml_before == frozenset({ASSERT_NO_SORRY_MOD}):
             tier = 2
             tier_label = "zero_mathlib_graduation"
-            score = 200.0 + 10.0 * len(new_zml) + 1.0 * len(reverse_deps.get(m, ()))
+            score = 200.0 + 10.0 * len(new_zml) + 1.0 * len(reverse_deps.get(m, ())) - cluster_penalty
         elif len(ml_before) <= 5 and {i for i in info.direct_external if _is_mathlib_or_tauceti(i)} == {ASSERT_NO_SORRY_MOD}:
             tier = 3
             tier_label = "near_zero_surface_shrink"
-            score = 100.0 + (6 - len(ml_before)) * 5.0 + 0.5 * len(reverse_deps.get(m, ()))
+            score = 100.0 + (6 - len(ml_before)) * 5.0 + 0.5 * len(reverse_deps.get(m, ())) - cluster_penalty
         else:
             continue
 
@@ -500,27 +557,111 @@ def select_graduation_batch(
                 direct_reverse_deps=reverse_deps.get(m, ()),
                 transitive_external_before=tuple(sorted(ext_before)),
                 transitive_ml_tc_before=tuple(sorted(ml_before)),
+                role="direct_importer",
+                required_co_callers=co_callers,
             )
         )
 
     candidates.sort(key=lambda c: (c.tier, -c.score, c.module_name))
-    selected = candidates[:batch_size]
 
-    # Verify selected batch as a whole has no unsafe reverse dependents outside the batch.
-    selected_set = frozenset(c.module_name for c in selected)
-    safe_selected: list[GraduationCandidate] = []
-    for c in selected:
-        unsafe = _unsafe_trans_rdeps(c.module_name, selected_set)
-        if unsafe:
-            skipped.append({"module": c.module_name, "reason": f"batch_boundary_rdep:{','.join(unsafe[:3])}"})
-        else:
-            safe_selected.append(c)
+    if not allow_co_graduation:
+        selected = candidates[:batch_size]
+        selected_set = frozenset(c.module_name for c in selected)
+        safe_selected: list[GraduationCandidate] = []
+        for c in selected:
+            unsafe = _unsafe_trans_rdeps(c.module_name, selected_set)
+            if unsafe:
+                skipped.append({"module": c.module_name, "reason": f"batch_boundary_rdep:{','.join(unsafe[:3])}"})
+            else:
+                safe_selected.append(c)
+        co_graduated_callers_count = 0
+    else:
+        chosen_mods: set[str] = set()
+        chosen_direct: list[GraduationCandidate] = []
+        co_caller_parents: dict[str, list[str]] = defaultdict(list)
 
-    # Compute exact projected unlocks of the combined selected batch.
-    batch_names = frozenset(c.module_name for c in safe_selected)
-    projected = compute_frontier_metrics(modules, exclude_assert_no_sorry_on=batch_names)
+        for c in candidates:
+            if len(chosen_mods) >= batch_size:
+                break
+            cluster_mods = {c.module_name, *c.required_co_callers}
+            needed = cluster_mods - chosen_mods
+            if len(chosen_mods) + len(needed) > batch_size:
+                continue
+            chosen_mods |= needed
+            chosen_direct.append(c)
+            for caller in c.required_co_callers:
+                co_caller_parents[caller].append(c.module_name)
+
+        direct_names = {c.module_name for c in chosen_direct}
+        assembled: list[GraduationCandidate] = list(chosen_direct)
+        for caller in sorted(co_caller_parents):
+            if caller in direct_names:
+                continue
+            cinfo = modules[caller]
+            assembled.append(
+                GraduationCandidate(
+                    module_name=caller,
+                    rel_path=cinfo.rel_path,
+                    sha256=cinfo.sha256,
+                    tier=min(c.tier for c in chosen_direct if caller in c.required_co_callers),
+                    tier_label="co_graduated_transitive_caller",
+                    score=0.0,
+                    unlocked_zero_external=(),
+                    unlocked_zero_mathlib=(),
+                    direct_reverse_deps=reverse_deps.get(caller, ()),
+                    transitive_external_before=tuple(sorted(trans_ext[caller])),
+                    transitive_ml_tc_before=tuple(sorted(trans_ml_tc[caller])),
+                    role="transitive_caller",
+                    co_graduated_for=tuple(sorted(co_caller_parents[caller])),
+                )
+            )
+
+        # Final fail-closed batch boundary verification: never emit a direct importer with an unbundled caller.
+        selected_set = frozenset(c.module_name for c in assembled)
+        dropped_parents: set[str] = set()
+        safe_direct: list[GraduationCandidate] = []
+        for c in chosen_direct:
+            unsafe = _unsafe_trans_rdeps(c.module_name, selected_set)
+            if unsafe:
+                dropped_parents.add(c.module_name)
+                skipped.append({"module": c.module_name, "reason": f"batch_boundary_rdep:{','.join(unsafe[:3])}"})
+            else:
+                safe_direct.append(c)
+        safe_direct_names = {c.module_name for c in safe_direct}
+        safe_selected = list(safe_direct)
+        co_graduated_callers_count = 0
+        for c in assembled:
+            if c.role != "transitive_caller":
+                continue
+            remaining_parents = tuple(p for p in c.co_graduated_for if p in safe_direct_names and p not in dropped_parents)
+            if remaining_parents:
+                safe_selected.append(
+                    GraduationCandidate(
+                        module_name=c.module_name,
+                        rel_path=c.rel_path,
+                        sha256=c.sha256,
+                        tier=c.tier,
+                        tier_label=c.tier_label,
+                        score=c.score,
+                        unlocked_zero_external=c.unlocked_zero_external,
+                        unlocked_zero_mathlib=c.unlocked_zero_mathlib,
+                        direct_reverse_deps=c.direct_reverse_deps,
+                        transitive_external_before=c.transitive_external_before,
+                        transitive_ml_tc_before=c.transitive_ml_tc_before,
+                        role="transitive_caller",
+                        co_graduated_for=remaining_parents,
+                    )
+                )
+                co_graduated_callers_count += 1
+
+    # Compute exact projected unlocks of the combined selected batch (direct importers stripping AssertNoSorry).
+    batch_direct_names = frozenset(c.module_name for c in safe_selected if c.role == "direct_importer")
+    projected = compute_frontier_metrics(modules, exclude_assert_no_sorry_on=batch_direct_names)
     meta = {
         "eligible_total": len(candidates),
+        "co_graduation_enabled": bool(allow_co_graduation),
+        "co_graduation_eligible_clusters": co_grad_eligible_count,
+        "co_graduated_callers_selected": co_graduated_callers_count,
         "skipped_count": len(skipped),
         "skipped_sample": skipped[:10],
         "before_frontier": {
@@ -545,8 +686,18 @@ def select_graduation_batch(
     return safe_selected, meta
 
 
-def transform_lean_assert_no_sorry(text: str) -> TransformResult:
-    """Deterministically remove `Mathlib.Util.AssertNoSorry` and upgrade to `assert_pure_kernel`."""
+def transform_lean_assert_no_sorry(
+    text: str,
+    *,
+    allow_transitive_caller: bool = False,
+) -> TransformResult:
+    """Deterministically remove `Mathlib.Util.AssertNoSorry` and upgrade to `assert_pure_kernel`.
+
+    When `allow_transitive_caller=True`, modules that rely on a transitive `AssertNoSorry`
+    import (without importing `Mathlib.Util.AssertNoSorry` directly) are also upgraded by
+    rewriting `assert_no_sorry` invocations to `assert_pure_kernel` and inserting
+    `import PhysProof.Util.AssertPureKernel` into the import header if absent.
+    """
     had_trailing_nl = text.endswith("\n")
     lines = text.splitlines()
 
@@ -572,7 +723,7 @@ def transform_lean_assert_no_sorry(text: str) -> TransformResult:
         if m_apk:
             existing_apk_idents.add(m_apk.group(2))
 
-    if not has_ans_import:
+    if not has_ans_import and not allow_transitive_caller:
         return TransformResult(
             changed=False,
             new_text=text,
@@ -599,6 +750,31 @@ def transform_lean_assert_no_sorry(text: str) -> TransformResult:
             continue
         body_lines.append(ln)
 
+    if not has_ans_import and not upgraded and not deduped:
+        # Still check for unparsed assert_no_sorry tokens on transitive callers (fail closed).
+        for ln in body_lines:
+            stripped = ln.strip()
+            if stripped.startswith("--") or stripped.startswith("/-"):
+                continue
+            if _ASSERT_NO_SORRY_TOKEN_RE.search(stripped):
+                return TransformResult(
+                    changed=False,
+                    new_text=text,
+                    upgraded_theorems=(),
+                    deduplicated_theorems=(),
+                    added_pure_kernel_import=False,
+                    removed_assert_no_sorry_import=False,
+                    error=f"unparsed_assert_no_sorry_token:{stripped[:80]}",
+                )
+        return TransformResult(
+            changed=False,
+            new_text=text,
+            upgraded_theorems=(),
+            deduplicated_theorems=(),
+            added_pure_kernel_import=False,
+            removed_assert_no_sorry_import=False,
+        )
+
     need_apk_import = bool(upgraded or existing_apk_idents) and not has_apk_import
 
     # Pass 3: update import block (drop Mathlib.Util.AssertNoSorry, insert AssertPureKernel if needed).
@@ -606,6 +782,7 @@ def transform_lean_assert_no_sorry(text: str) -> TransformResult:
     inserted_apk = False
     removed_ans = False
     remaining_imports = 0
+    last_import_idx = -1
 
     for ln in body_lines:
         m_imp = _IMPORT_LINE_RE.match(ln.strip())
@@ -616,10 +793,26 @@ def transform_lean_assert_no_sorry(text: str) -> TransformResult:
                 new_lines.append(f"{imp_prefix}{ASSERT_PURE_KERNEL_MOD}")
                 inserted_apk = True
                 remaining_imports += 1
+                last_import_idx = len(new_lines) - 1
             continue
         if m_imp:
             remaining_imports += 1
+            last_import_idx = len(new_lines)
         new_lines.append(ln)
+
+    # Transitive callers lack `import Mathlib.Util.AssertNoSorry`; insert AssertPureKernel cleanly.
+    if need_apk_import and not inserted_apk:
+        imp_line = f"{'public meta import ' if is_module else 'import '}{ASSERT_PURE_KERNEL_MOD}"
+        if last_import_idx >= 0:
+            new_lines.insert(last_import_idx + 1, imp_line)
+        elif is_module:
+            idx = next((i for i, ln in enumerate(new_lines) if _MODULE_HEADER_RE.match(ln.strip())), 0)
+            new_lines.insert(idx + 1, "")
+            new_lines.insert(idx + 2, imp_line)
+        else:
+            new_lines.insert(0, imp_line)
+        inserted_apk = True
+        remaining_imports += 1
 
     # If removing an unused AssertNoSorry left zero imports at all, add `import Init`
     # so the mandatory `/-! Title — Summary. -/` module docstring remains strictly below an import.
@@ -923,6 +1116,72 @@ def _save_rejected_cache(path: Path, entries: dict[str, dict[str, Any]]) -> None
     path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def evaluate_u1_expiry_drain(
+    slots: Sequence[Any],
+    *,
+    requested_slot: str,
+    base_batch_size: int,
+    cu_gate_ok: bool,
+    threshold_cu: float = DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU,
+    drain_batch_size: int = DEFAULT_EXPIRY_DRAIN_BATCH_SIZE,
+) -> dict[str, Any]:
+    """Activate bounded U1 Expiry-Drain Mode when expiring 45d CU > threshold and U1 is idle."""
+    u1_slot = None
+    for s in slots:
+        raw_slot = str(getattr(s, "slot", "") or "").strip().lower()
+        badge = str(getattr(s, "badge", "") or "").strip().upper()
+        if raw_slot == "u1" or badge == "U1":
+            u1_slot = s
+            break
+
+    exp_45d = float(getattr(u1_slot, "expiring_45d_cu", 0.0) or 0.0) if u1_slot is not None else 0.0
+    days_left = getattr(u1_slot, "days_until_next_expiry", None) if u1_slot is not None else None
+    u1_auth = bool(getattr(u1_slot, "authenticated", False)) if u1_slot is not None else False
+    active_sess = getattr(u1_slot, "active_sessions", ()) if u1_slot is not None else ()
+    u1_active_count = (
+        len(active_sess)
+        if isinstance(active_sess, (list, tuple, set, frozenset))
+        else int(getattr(u1_slot, "active_sessions_count", 0) or 0)
+    )
+
+    enabled = (
+        bool(cu_gate_ok)
+        and u1_auth
+        and u1_active_count == 0
+        and threshold_cu > 0.0
+        and exp_45d > threshold_cu
+        and drain_batch_size > base_batch_size
+        and requested_slot in ("auto", "u1")
+    )
+    if not cu_gate_ok:
+        reason = "cu_floor_blocked"
+    elif drain_batch_size <= base_batch_size or threshold_cu <= 0.0:
+        reason = "disabled_by_config"
+    elif requested_slot not in ("auto", "u1"):
+        reason = f"pinned_non_u1_slot:{requested_slot}"
+    elif not u1_auth:
+        reason = "u1_unauthenticated"
+    elif u1_active_count > 0:
+        reason = f"u1_busy:{u1_active_count}_active"
+    elif exp_45d <= threshold_cu:
+        reason = "u1_expiring_below_threshold"
+    else:
+        reason = "u1_expiring_45d_surplus_idle"
+
+    return {
+        "active": enabled,
+        "reason": reason,
+        "requested_slot": requested_slot,
+        "effective_slot": "u1" if enabled else requested_slot,
+        "base_batch_size": int(base_batch_size),
+        "effective_batch_size": int(drain_batch_size if enabled else base_batch_size),
+        "threshold_cu": round(float(threshold_cu), 2),
+        "u1_expiring_45d_cu": round(exp_45d, 2),
+        "u1_days_until_next_expiry": days_left,
+        "u1_active_sessions_count": int(u1_active_count),
+    }
+
+
 def check_cu_floor(slots: Sequence[Any]) -> dict[str, Any]:
     """Verify combined Tri-Ultra CU balance and per-slot floors before Colab launch."""
     pool_rows: list[dict[str, Any]] = []
@@ -1106,6 +1365,26 @@ def run_colab_kernel_verification(
                                     "reason": chk_err or f"colab_check_rc_{p_chk.returncode}",
                                 }
                             )
+
+                    # Enforce co-graduation atomicity: if a transitive caller fails, revert its parent(s) too.
+                    passing_names = {c.module_name for c in passing}
+                    atomic_passing: list[GraduationCandidate] = []
+                    for c in passing:
+                        if c.role == "direct_importer" and c.required_co_callers:
+                            missing = [rc for rc in c.required_co_callers if rc not in passing_names]
+                            if missing:
+                                _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                                rejected.append(
+                                    {
+                                        "module": c.module_name,
+                                        "rel_path": c.rel_path,
+                                        "sha256": c.sha256,
+                                        "reason": f"co_graduated_caller_rejected:{','.join(missing[:3])}",
+                                    }
+                                )
+                                continue
+                        atomic_passing.append(c)
+                    passing = atomic_passing
 
                     # Re-verify the clean passing subset + its reverse dependents with a fresh sync + lake build.
                     if passing:
@@ -1396,6 +1675,12 @@ def render_morning_digest_markdown(report: dict[str, Any]) -> str:
             f"- **Colab Verification:** slot `{colab.get('slot')}` · session `{colab.get('session')}` · "
             f"`elapsed={colab.get('elapsed_s')}s` · `est_cu={colab.get('est_cu_burned')} CU` · `stopped={colab.get('colab_stopped')}`"
         )
+    drain = report.get("expiry_drain") or {}
+    if drain.get("active"):
+        lines.append(
+            f"- **U1 Expiry-Drain Mode:** `ACTIVE` (`u1_expiring_45d={drain.get('u1_expiring_45d_cu')} CU` > "
+            f"`{drain.get('threshold_cu')} CU`, `batch_size={drain.get('base_batch_size')} -> {drain.get('effective_batch_size')}`, slot `u1`)"
+        )
     verified = report.get("verified_modules") or []
     if verified:
         lines.extend(["", "## Kernel-Verified Edited Modules"])
@@ -1427,6 +1712,9 @@ def run_purity_graduation(
     slot: str = DEFAULT_SLOT,
     session: str = DEFAULT_SESSION,
     batch_size: int = DEFAULT_BATCH_SIZE,
+    allow_co_graduation: bool = True,
+    expiry_drain_batch_size: int = DEFAULT_EXPIRY_DRAIN_BATCH_SIZE,
+    expiry_drain_threshold_cu: float = DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU,
     execute: bool = False,
     emit_telemetry: bool = False,
     endpoint: str = DEFAULT_LIVE_ENDPOINT,
@@ -1444,6 +1732,16 @@ def run_purity_graduation(
     desk = desk_probe_fn(desk_presence_url)
     slots = slots_probe_fn()
     cu_check = check_cu_floor(slots)
+    expiry_drain = evaluate_u1_expiry_drain(
+        slots,
+        requested_slot=slot,
+        base_batch_size=batch_size,
+        cu_gate_ok=bool(cu_check["ok"]),
+        threshold_cu=expiry_drain_threshold_cu,
+        drain_batch_size=expiry_drain_batch_size,
+    )
+    effective_slot = str(expiry_drain["effective_slot"])
+    effective_batch_size = int(expiry_drain["effective_batch_size"])
 
     wt_info = prepare_isolated_worktree(
         source_repo=source_repo,
@@ -1458,8 +1756,9 @@ def run_purity_graduation(
 
     selected, select_meta = select_graduation_batch(
         modules_before,
-        batch_size=batch_size,
+        batch_size=effective_batch_size,
         rejected_sha_by_rel=rejected_sha_map,
+        allow_co_graduation=allow_co_graduation,
     )
 
     report: dict[str, Any] = {
@@ -1482,6 +1781,7 @@ def run_purity_graduation(
             "displays_asleep": bool(getattr(desk, "displays_asleep", False)),
         },
         "cu_gate": cu_check,
+        "expiry_drain": expiry_drain,
         "selection_meta": select_meta,
         "frontier_before": select_meta["before_frontier"],
         "frontier_after": select_meta["before_frontier"],
@@ -1489,9 +1789,12 @@ def run_purity_graduation(
             {
                 "module_name": c.module_name,
                 "rel_path": c.rel_path,
+                "role": c.role,
                 "tier": c.tier,
                 "tier_label": c.tier_label,
                 "score": c.score,
+                "required_co_callers": list(c.required_co_callers),
+                "co_graduated_for": list(c.co_graduated_for),
                 "direct_reverse_deps": list(c.direct_reverse_deps[:8]),
             }
             for c in selected
@@ -1518,11 +1821,16 @@ def run_purity_graduation(
     # Apply deterministic source transformations inside the isolated worktree.
     applied: list[GraduationCandidate] = []
     transform_logs: list[dict[str, Any]] = []
+    failed_transform_mods: set[str] = set()
     for c in selected:
         fpath = worktree_dir / c.rel_path
         orig_text = fpath.read_text(encoding="utf-8")
-        tr = transform_lean_assert_no_sorry(orig_text)
+        tr = transform_lean_assert_no_sorry(
+            orig_text,
+            allow_transitive_caller=(c.role == "transitive_caller"),
+        )
         if tr.error:
+            failed_transform_mods.add(c.module_name)
             report["rejected_modules"].append(
                 {"module": c.module_name, "rel_path": c.rel_path, "sha256": c.sha256, "reason": tr.error}
             )
@@ -1534,12 +1842,40 @@ def run_purity_graduation(
                 {
                     "module_name": c.module_name,
                     "rel_path": c.rel_path,
+                    "role": c.role,
                     "upgraded_theorems": list(tr.upgraded_theorems),
                     "deduplicated_theorems": list(tr.deduplicated_theorems),
                     "added_pure_kernel_import": tr.added_pure_kernel_import,
                     "removed_assert_no_sorry_import": tr.removed_assert_no_sorry_import,
                 }
             )
+        elif c.role == "transitive_caller":
+            failed_transform_mods.add(c.module_name)
+
+    # Atomicity guard: if any required transitive caller failed to transform, revert its parent(s).
+    if failed_transform_mods:
+        applied_names = {c.module_name for c in applied}
+        reverted_parents: set[str] = set()
+        kept_applied: list[GraduationCandidate] = []
+        for c in applied:
+            if c.role == "direct_importer" and c.required_co_callers:
+                missing = [rc for rc in c.required_co_callers if rc not in applied_names]
+                if missing:
+                    _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                    reverted_parents.add(c.module_name)
+                    report["rejected_modules"].append(
+                        {
+                            "module": c.module_name,
+                            "rel_path": c.rel_path,
+                            "sha256": c.sha256,
+                            "reason": f"co_graduated_caller_transform_failed:{','.join(missing[:3])}",
+                        }
+                    )
+                    continue
+            kept_applied.append(c)
+        applied = kept_applied
+        if reverted_parents:
+            transform_logs = [t for t in transform_logs if t["module_name"] not in reverted_parents]
     report["transformed_files"] = transform_logs
 
     if not applied:
@@ -1608,7 +1944,7 @@ def run_purity_graduation(
     colab_res = run_colab_kernel_verification(
         worktree_dir=worktree_dir,
         colab_script=colab_script,
-        slot=slot,
+        slot=effective_slot,
         session=safe_session,
         edited_candidates=applied,
         build_targets=build_targets,
@@ -1764,6 +2100,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slot", default=DEFAULT_SLOT, choices=("u1", "u2", "u3", "auto"))
     parser.add_argument("--session", default=DEFAULT_SESSION)
     parser.add_argument("--batch-size", type=int, default=DEFAULT_BATCH_SIZE)
+    parser.add_argument("--expiry-drain-batch-size", type=int, default=DEFAULT_EXPIRY_DRAIN_BATCH_SIZE)
+    parser.add_argument("--expiry-drain-threshold-cu", type=float, default=DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU)
+    parser.add_argument("--no-co-graduate", action="store_true", help="Disable atomic co-graduation of transitive assert_no_sorry callers")
     parser.add_argument("--max-minutes", type=int, default=35)
     parser.add_argument("--desk-presence-url", default=os.environ.get("DESK_PRESENCE_STATUS_URL", DEFAULT_DESK_PRESENCE_URL))
     parser.add_argument("--endpoint", default=DEFAULT_LIVE_ENDPOINT)
@@ -1788,6 +2127,9 @@ def main(argv: list[str] | None = None) -> int:
         slot=args.slot,
         session=args.session,
         batch_size=args.batch_size,
+        allow_co_graduation=(not bool(args.no_co_graduate)),
+        expiry_drain_batch_size=args.expiry_drain_batch_size,
+        expiry_drain_threshold_cu=args.expiry_drain_threshold_cu,
         execute=do_execute,
         emit_telemetry=bool(args.emit_telemetry),
         endpoint=args.endpoint,

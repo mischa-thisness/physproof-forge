@@ -23,6 +23,7 @@ from campaigns.purity_graduation_worker import (
     check_module_sealing_preflight,
     check_vma_preflight_ceiling,
     compute_frontier_metrics,
+    evaluate_u1_expiry_drain,
     render_morning_digest_markdown,
     run_hygiene_gate,
     run_purity_graduation,
@@ -225,6 +226,135 @@ class TestPurityGraduationWorker(unittest.TestCase):
             self.assertNotIn("PhysProof.Foundations.Unsafe.Leaf", names)
             self.assertIn("PhysProof.Foundations.ItFromBit.Interpreter", meta["projected_newly_zero_external"])
 
+    def test_selection_excludes_rsi_immutable_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "PhysProof"
+            _make_mini_physproof(repo)
+            it_dir = repo / "PhysProof" / "Foundations" / "ItFromBit"
+            (it_dir / "GapCorrectness.lean").write_text(
+                "import Mathlib.Util.AssertNoSorry\n\n"
+                "/-! GapCorrectness — Quarantined under IMMUTABLE_PATHS. -/\n\n"
+                "theorem gap_ok : True := trivial\n"
+                "assert_no_sorry gap_ok\n",
+                encoding="utf-8",
+            )
+            meta_dir = repo / "PhysProof" / "Foundations" / "Metatheory"
+            meta_dir.mkdir(parents=True, exist_ok=True)
+            (meta_dir / "TegmarkIPAM.lean").write_text(
+                "import Mathlib.Util.AssertNoSorry\n\n"
+                "/-! TegmarkIPAM — Quarantined exact immutable path. -/\n\n"
+                "theorem ipam_ok : True := trivial\n"
+                "assert_no_sorry ipam_ok\n",
+                encoding="utf-8",
+            )
+            val_dir = repo / "PhysProof" / "Validation"
+            val_dir.mkdir(parents=True, exist_ok=True)
+            (val_dir / "DemoGate.lean").write_text(
+                "import Mathlib.Util.AssertNoSorry\n\n"
+                "/-! DemoGate — Quarantined prefix path. -/\n\n"
+                "theorem gate_ok : True := trivial\n"
+                "assert_no_sorry gate_ok\n",
+                encoding="utf-8",
+            )
+            mods = scan_physproof_graph(repo)
+            selected, meta = select_graduation_batch(mods, batch_size=10)
+            selected_names = {c.module_name for c in selected}
+            self.assertNotIn("PhysProof.Foundations.ItFromBit.GapCorrectness", selected_names)
+            self.assertNotIn("PhysProof.Foundations.Metatheory.TegmarkIPAM", selected_names)
+            self.assertNotIn("PhysProof.Validation.DemoGate", selected_names)
+            self.assertIn("PhysProof.Foundations.ItFromBit.Brainfuck", selected_names)
+            imm_skips = {
+                s["module"] for s in meta["skipped_sample"] if s["reason"] == "immutable_path"
+            }
+            self.assertTrue(
+                {
+                    "PhysProof.Foundations.ItFromBit.GapCorrectness",
+                    "PhysProof.Foundations.Metatheory.TegmarkIPAM",
+                    "PhysProof.Validation.DemoGate",
+                }.issubset(imm_skips)
+            )
+
+    def test_co_graduation_bundles_transitive_callers_and_respects_immutables(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "PhysProof"
+            _make_mini_physproof(repo)
+            # Also create a parent whose transitive caller is quarantined under IMMUTABLE_PATHS.
+            val_dir = repo / "PhysProof" / "Validation"
+            val_dir.mkdir(parents=True, exist_ok=True)
+            it_dir = repo / "PhysProof" / "Foundations" / "ItFromBit"
+            (it_dir / "BlockedParent.lean").write_text(
+                "import Mathlib.Util.AssertNoSorry\n\n"
+                "/-! BlockedParent — Caller lives in immutable Validation/. -/\n\n"
+                "theorem bp_ok : True := trivial\n"
+                "assert_no_sorry bp_ok\n",
+                encoding="utf-8",
+            )
+            (val_dir / "ImmutableCaller.lean").write_text(
+                "import PhysProof.Foundations.ItFromBit.BlockedParent\n\n"
+                "/-! ImmutableCaller — Calls assert_no_sorry transitively. -/\n\n"
+                "theorem ic_ok : True := trivial\n"
+                "assert_no_sorry ic_ok\n",
+                encoding="utf-8",
+            )
+            mods = scan_physproof_graph(repo)
+            selected, meta = select_graduation_batch(mods, batch_size=6, allow_co_graduation=True)
+            by_name = {c.module_name: c for c in selected}
+            # Unsafe.Leaf + Unsafe.Child are atomically co-graduated together.
+            self.assertIn("PhysProof.Foundations.Unsafe.Leaf", by_name)
+            self.assertIn("PhysProof.Foundations.Unsafe.Child", by_name)
+            self.assertEqual(by_name["PhysProof.Foundations.Unsafe.Leaf"].required_co_callers, ("PhysProof.Foundations.Unsafe.Child",))
+            self.assertEqual(by_name["PhysProof.Foundations.Unsafe.Child"].role, "transitive_caller")
+            self.assertEqual(by_name["PhysProof.Foundations.Unsafe.Child"].co_graduated_for, ("PhysProof.Foundations.Unsafe.Leaf",))
+            # BlockedParent MUST stay skipped because ImmutableCaller is in IMMUTABLE_PATHS.
+            self.assertNotIn("PhysProof.Foundations.ItFromBit.BlockedParent", by_name)
+            self.assertNotIn("PhysProof.Validation.ImmutableCaller", by_name)
+            self.assertTrue(meta["co_graduation_enabled"])
+            self.assertGreaterEqual(meta["co_graduated_callers_selected"], 1)
+
+            # Verify transitive-caller transform upgrades assert_no_sorry and inserts AssertPureKernel.
+            child_src = (repo / "PhysProof" / "Foundations" / "Unsafe" / "Child.lean").read_text(encoding="utf-8")
+            tr = transform_lean_assert_no_sorry(child_src, allow_transitive_caller=True)
+            self.assertTrue(tr.changed)
+            self.assertIsNone(tr.error)
+            self.assertTrue(tr.added_pure_kernel_import)
+            self.assertFalse(tr.removed_assert_no_sorry_import)
+            self.assertIn("import PhysProof.Util.AssertPureKernel\n", tr.new_text)
+            self.assertIn("assert_pure_kernel child_ok\n", tr.new_text)
+            self.assertNotIn("assert_no_sorry child_ok", tr.new_text)
+
+    def test_u1_expiry_drain_mode_activates_only_when_u1_idle_and_expiring(self) -> None:
+        expiring_idle = [
+            SlotPoolState(slot="u1", authenticated=True, balance_cu=4967.0, expiring_45d_cu=2467.0, days_until_next_expiry=31),
+            SlotPoolState(slot="u2", authenticated=True, balance_cu=2486.0),
+            SlotPoolState(slot="u3", authenticated=True, balance_cu=2494.0),
+        ]
+        res_on = evaluate_u1_expiry_drain(
+            expiring_idle, requested_slot="auto", base_batch_size=5, cu_gate_ok=True, threshold_cu=500.0, drain_batch_size=12
+        )
+        self.assertTrue(res_on["active"])
+        self.assertEqual(res_on["effective_slot"], "u1")
+        self.assertEqual(res_on["effective_batch_size"], 12)
+
+        expiring_busy = [
+            SlotPoolState(slot="u1", authenticated=True, balance_cu=4967.0, active_sessions=("physproof-g4",), expiring_45d_cu=2467.0),
+            SlotPoolState(slot="u2", authenticated=True, balance_cu=2486.0),
+            SlotPoolState(slot="u3", authenticated=True, balance_cu=2494.0),
+        ]
+        res_busy = evaluate_u1_expiry_drain(
+            expiring_busy, requested_slot="auto", base_batch_size=5, cu_gate_ok=True, threshold_cu=500.0, drain_batch_size=12
+        )
+        self.assertFalse(res_busy["active"])
+        self.assertEqual(res_busy["effective_batch_size"], 5)
+
+        low_exp = [
+            SlotPoolState(slot="u1", authenticated=True, balance_cu=4967.0, expiring_45d_cu=120.0),
+        ]
+        res_low = evaluate_u1_expiry_drain(
+            low_exp, requested_slot="auto", base_batch_size=5, cu_gate_ok=True, threshold_cu=500.0, drain_batch_size=12
+        )
+        self.assertFalse(res_low["active"])
+        self.assertEqual(res_low["effective_batch_size"], 5)
+
     def test_end_to_end_execute_with_bisection_and_teardown(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -289,6 +419,7 @@ class TestPurityGraduationWorker(unittest.TestCase):
                 colab_script=colab,
                 rejected_cache_path=rej_cache,
                 batch_size=3,
+                allow_co_graduation=False,
                 execute=True,
                 emit_telemetry=False,
                 runner_fn=fake_runner,
@@ -506,6 +637,81 @@ class TestPurityGraduationWorker(unittest.TestCase):
             self.assertFalse(rej_cache.exists())
             wt_status = subprocess.check_output(["git", "-C", str(wt_dir), "status", "--porcelain"], text=True)
             self.assertEqual(wt_status.strip(), "")
+
+    def test_end_to_end_co_graduation_reverts_parent_if_caller_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src_repo = root / "src" / "PhysProof"
+            wt_dir = root / "worktrees" / "PhysProof"
+            hyg = root / "check_lean_hygiene.py"
+            colab = root / "physproof-colab.py"
+            rej_cache = root / "rejected.json"
+            _make_mini_physproof(src_repo)
+            hyg.write_text("# stub\n", encoding="utf-8")
+            colab.write_text("# stub\n", encoding="utf-8")
+
+            def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                if cmd[0] == "git":
+                    return subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+                joined = " ".join(cmd)
+                if "check_lean_hygiene.py" in joined:
+                    return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
+                if "physproof-colab.py" in joined:
+                    if " stop" in joined:
+                        return subprocess.CompletedProcess(cmd, 0, stdout="stopped\n", stderr="")
+                    if " check " in joined:
+                        if "Unsafe/Child.lean" in joined:
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="assert_pure_kernel failed on Child\n")
+                        return subprocess.CompletedProcess(cmd, 0, stdout="check OK\n", stderr="")
+                    if " build " in joined:
+                        if "PhysProof.Foundations.Unsafe.Child" in cmd:
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="build failed on Child\n")
+                        return subprocess.CompletedProcess(cmd, 0, stdout="Colab lake build SUCCEEDED\n", stderr="")
+                raise AssertionError(f"Unexpected command: {cmd}")
+
+            ok_slots = [
+                SlotPoolState(slot="u1", authenticated=True, balance_cu=4967.0, expiring_45d_cu=0.0),
+                SlotPoolState(slot="u2", authenticated=True, balance_cu=2486.0),
+                SlotPoolState(slot="u3", authenticated=True, balance_cu=2494.0),
+            ]
+            ok_desk = DeskPresenceSnapshot(
+                reachable=True,
+                raw_proximity_state="sleep_mode",
+                normalized_state="AWAY",
+                screen_locked=False,
+                displays_asleep=True,
+                paused=False,
+                idle_sec=3600.0,
+                sleep_mode=True,
+                pixel_sleep_mode_flag=False,
+                wireless_docked=False,
+                audio_muted=True,
+                qualification="phone_sleep_mode",
+                require_bedtime_quiet_sync=False,
+            )
+
+            report = run_purity_graduation(
+                source_repo=src_repo,
+                worktree_dir=wt_dir,
+                hygiene_script=hyg,
+                colab_script=colab,
+                rejected_cache_path=rej_cache,
+                batch_size=3,
+                allow_co_graduation=True,
+                execute=True,
+                emit_telemetry=False,
+                runner_fn=fake_runner,
+                slots_probe_fn=lambda: ok_slots,
+                desk_probe_fn=lambda _u: ok_desk,
+            )
+
+            # Unsafe.Child failed -> Unsafe.Leaf MUST be atomically reverted; Brainfuck commits cleanly.
+            self.assertEqual(report["status"], "VERIFIED_AND_COMMITTED")
+            self.assertEqual(report["verified_modules"], ["PhysProof.Foundations.ItFromBit.Brainfuck"])
+            rej_mods = {r["module"]: r["reason"] for r in report["rejected_modules"]}
+            self.assertIn("PhysProof.Foundations.Unsafe.Child", rej_mods)
+            self.assertIn("PhysProof.Foundations.Unsafe.Leaf", rej_mods)
+            self.assertIn("co_graduated_caller_rejected", rej_mods["PhysProof.Foundations.Unsafe.Leaf"])
 
 
 if __name__ == "__main__":
