@@ -1051,6 +1051,41 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_fails_closed_on_bypassed_tb_build_errors_or_low_kill_rate",
         description="Disables minimum RTL kill-rate floor check in assert_rtl_mutation_floor",
     ),
+    GuardMutant(
+        mutant_id="occam_ast_vocab_size_none_guard_disabled",
+        rel_path="wave2/occam.py",
+        anchor="        if vocab_size is None:",
+        replacement="        if False and vocab_size is None:",
+        positive_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_prefix_free_ast_enumeration_kraft_sum_le_one",
+        negative_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_prefix_free_ast_rejects_missing_or_invalid_vocab_size",
+        description="Disables explicit fixed vocab_size requirement in prefix_free_bdag_code_bits",
+    ),
+    GuardMutant(
+        mutant_id="occam_savi_bic_k_gt_zero_guard_disabled",
+        rel_path="wave2/occam.py",
+        anchor="    savi_evalue_eligible = grammar_kraft_valid and (k == 0 or log_z is not None)",
+        replacement="    savi_evalue_eligible = grammar_kraft_valid",
+        positive_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_compute_clean_room_mdl_fixed_hypothesis_and_bayesian_logz_savi_eligible",
+        negative_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_compute_clean_room_mdl_quarantines_bic_k_gt_zero_and_unverified_bits",
+        description="Allows asymptotic k > 0 BIC scores without Bayesian log_z to claim SAVI e-value eligibility",
+    ),
+    GuardMutant(
+        mutant_id="occam_legacy_depth_require_kraft_guard_disabled",
+        rel_path="wave2/occam.py",
+        anchor=(
+            '        if require_kraft_valid:\n'
+            '            raise ValueError(\n'
+            '                "Non-Kraft operator_grammar_depth fallback rejected under require_kraft_valid=True; "'
+        ),
+        replacement=(
+            '        if False and require_kraft_valid:\n'
+            '            raise ValueError(\n'
+            '                "Non-Kraft operator_grammar_depth fallback rejected under require_kraft_valid=True; "'
+        ),
+        positive_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_compute_clean_room_mdl_fixed_hypothesis_and_bayesian_logz_savi_eligible",
+        negative_test="tests.test_occam_kraft_mdl.TestOccamKraftMDL.test_compute_clean_room_mdl_legacy_fallback_and_input_validation",
+        description="Disables fail-closed rejection of non-Kraft legacy operator_grammar_depth fallback under require_kraft_valid=True",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")
