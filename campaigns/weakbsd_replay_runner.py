@@ -52,6 +52,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -76,12 +77,44 @@ KERNEL_AUTHORITY: int = 0
 SCHEMA_REPLAY_PLAN = "physproof-weakbsd-replay-plan/v1"
 SCHEMA_REPLAY_RECEIPT = "physproof-weakbsd-replay-receipt/v1"
 SCHEMA_CANARY_RECEIPT = "physproof-weakbsd-g2-1-canary-receipt/v1"
+SCHEMA_GCE_HIGHMEM_PLAN = "physproof-weakbsd-gce-highmem-plan/v1"
+SCHEMA_GCE_HIGHMEM_RECEIPT = "physproof-weakbsd-gce-highmem-receipt/v1"
 
 OPENAI_MATH_REPO_URL = "https://github.com/openai/math.git"
 OPENAI_MATH_PINNED_SHA = "25d68c071b4859f800ddbe07a3d51f37830104d2"
 UNPATCHED_MATHLIB_SHA_PREFIX = "d13f23b723b8"
 PINNED_LEAN_TOOLCHAIN = "leanprover/lean4:v4.34.1"
 EXPECTED_WEAKBSD_TOTAL_MODULES: int = 14694
+EXPECTED_WEAKBSD_FULL_OLEANS: int = 14695
+
+# Ephemeral zero-SA GCE High-RAM (>=256 GiB) stock `leanchecker --fresh` verifier defaults
+GCE_HIGHMEM_DEFAULT_MACHINE = "n2-highmem-32"
+GCE_HIGHMEM_ALLOWED_MACHINES: tuple[str, ...] = (
+    "n2-highmem-32",
+    "n2-highmem-64",
+    "n2d-highmem-32",
+    "c3-highmem-44",
+    "e2-highmem-32",
+)
+GCE_HIGHMEM_DEFAULT_ZONES: tuple[str, ...] = (
+    "us-central1-a",
+    "us-central1-b",
+    "us-central1-c",
+    "us-central1-f",
+)
+GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB: int = 120
+GCE_HIGHMEM_MIN_BOOT_DISK_GB: int = 100
+GCE_HIGHMEM_MAX_BOOT_DISK_GB: int = 500
+GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT: int = 262144
+GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S: int = 12600  # 3.5h hypervisor-enforced auto-delete
+GCE_HIGHMEM_HARD_MAX_RUN_DURATION_S: int = 14400     # 4.0h hard ceiling
+GCE_HIGHMEM_DEFAULT_MAX_RSS_GIB: float = 235.0
+GCE_HIGHMEM_DEFAULT_MAX_WALL_S: int = 11700          # 3.25h host guard inside 3.5h hypervisor DELETE
+GCE_HIGHMEM_ALLOWED_VM_PREFIX = "exp-weakbsd-"
+GCE_ZONE_RE = re.compile(r"^[a-z]+-[a-z0-9]+[0-9]-[a-z]$")
+GCLOUD_CONFIG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+LEAN_MODULE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.]*$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 DEFAULT_SLOT = "u1"
 ALLOWED_SLOTS: tuple[str, ...] = ("u1", "u2", "u3")
@@ -2760,6 +2793,931 @@ def resume_full_replay(
                 print(f"[resume-full teardown warn] {exc}", flush=True)
 
 
+# ---------------------------------------------------------------------------
+# 8. Ephemeral Zero-SA GCE High-RAM (>=256 GiB) Stock `leanchecker --fresh`
+# ---------------------------------------------------------------------------
+def validate_gce_highmem_vm_name(vm_name: str) -> str:
+    """Fail-closed validation ensuring GCE operations touch strictly `exp-weakbsd-*` VMs."""
+    name = (vm_name or "").strip()
+    if not SESSION_NAME_RE.match(name):
+        raise ValueError(f"Invalid GCE VM name {vm_name!r}: must match {SESSION_NAME_RE.pattern}")
+    if name in PROTECTED_SIBLING_SESSIONS or any(name.startswith(p) for p in PROTECTED_SIBLING_PREFIXES):
+        raise SiblingSessionProtectionError(
+            f"Refused GCE VM name {name!r}: collides with protected sibling session/prefix."
+        )
+    if not name.startswith(GCE_HIGHMEM_ALLOWED_VM_PREFIX):
+        raise SiblingSessionProtectionError(
+            f"Refused GCE VM name {name!r}: must start with {GCE_HIGHMEM_ALLOWED_VM_PREFIX!r}."
+        )
+    return name
+
+
+def validate_gce_highmem_config(
+    *,
+    gcloud_config: str,
+    vm_name: str,
+    zone: str,
+    machine_type: str = GCE_HIGHMEM_DEFAULT_MACHINE,
+    boot_disk_gb: int = GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB,
+    max_run_duration_s: int = GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S,
+    vm_max_map_count: int = GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+) -> dict[str, Any]:
+    """Validate ephemeral zero-SA GCE High-RAM stock `leanchecker --fresh` parameters fail-closed."""
+    cfg = (gcloud_config or "").strip()
+    if not GCLOUD_CONFIG_RE.match(cfg):
+        raise ValueError(f"Invalid gcloud_config {gcloud_config!r}")
+    safe_vm = validate_gce_highmem_vm_name(vm_name)
+    z = (zone or "").strip()
+    if not GCE_ZONE_RE.match(z):
+        raise ValueError(f"Invalid GCE zone {zone!r}")
+    if machine_type not in GCE_HIGHMEM_ALLOWED_MACHINES:
+        raise ValueError(
+            f"Unsupported GCE highmem machine_type {machine_type!r}; allowed={GCE_HIGHMEM_ALLOWED_MACHINES}"
+        )
+    if not (GCE_HIGHMEM_MIN_BOOT_DISK_GB <= int(boot_disk_gb) <= GCE_HIGHMEM_MAX_BOOT_DISK_GB):
+        raise ValueError(
+            f"boot_disk_gb must be in [{GCE_HIGHMEM_MIN_BOOT_DISK_GB}, {GCE_HIGHMEM_MAX_BOOT_DISK_GB}], got {boot_disk_gb}"
+        )
+    if not (600 <= int(max_run_duration_s) <= GCE_HIGHMEM_HARD_MAX_RUN_DURATION_S):
+        raise ValueError(
+            f"max_run_duration_s must be in [600, {GCE_HIGHMEM_HARD_MAX_RUN_DURATION_S}], got {max_run_duration_s}"
+        )
+    if int(vm_max_map_count) < GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT:
+        raise ValueError(
+            f"vm_max_map_count must be >= {GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT} "
+            f"(stock leanchecker --fresh maps ~130k native VMAs), got {vm_max_map_count}"
+        )
+    return {
+        "gcloud_config": cfg,
+        "vm_name": safe_vm,
+        "zone": z,
+        "machine_type": machine_type,
+        "boot_disk_gb": int(boot_disk_gb),
+        "max_run_duration_s": int(max_run_duration_s),
+        "vm_max_map_count": int(vm_max_map_count),
+    }
+
+
+def build_gce_highmem_create_cmd(
+    *,
+    gcloud_config: str,
+    vm_name: str,
+    zone: str,
+    machine_type: str = GCE_HIGHMEM_DEFAULT_MACHINE,
+    boot_disk_gb: int = GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB,
+    max_run_duration_s: int = GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S,
+    vm_max_map_count: int = GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+    min_cpu_platform: str | None = "Intel Ice Lake",
+) -> list[str]:
+    """Build fail-closed zero-SA, hypervisor-TTL `gcloud compute instances create` command."""
+    v = validate_gce_highmem_config(
+        gcloud_config=gcloud_config,
+        vm_name=vm_name,
+        zone=zone,
+        machine_type=machine_type,
+        boot_disk_gb=boot_disk_gb,
+        max_run_duration_s=max_run_duration_s,
+        vm_max_map_count=vm_max_map_count,
+    )
+    cmd = [
+        "gcloud",
+        f"--configuration={v['gcloud_config']}",
+        "compute",
+        "instances",
+        "create",
+        v["vm_name"],
+        f"--zone={v['zone']}",
+        f"--machine-type={v['machine_type']}",
+        "--image-family=ubuntu-2404-lts-amd64",
+        "--image-project=ubuntu-os-cloud",
+        f"--boot-disk-size={v['boot_disk_gb']}GB",
+        "--boot-disk-type=pd-ssd",
+        "--boot-disk-auto-delete",
+        "--no-service-account",
+        "--no-scopes",
+        f"--max-run-duration={v['max_run_duration_s']}s",
+        "--instance-termination-action=DELETE",
+        "--quiet",
+    ]
+    if min_cpu_platform:
+        cmd.append(f"--min-cpu-platform={min_cpu_platform}")
+    assert_no_vm_secrets_in_payload(" ".join(cmd))
+    return cmd
+
+
+def build_gce_highmem_delete_cmd(
+    *,
+    gcloud_config: str,
+    vm_name: str,
+    zone: str,
+) -> list[str]:
+    """Build fail-closed `gcloud compute instances delete` command locked strictly to `exp-weakbsd-*`."""
+    cfg = (gcloud_config or "").strip()
+    if not GCLOUD_CONFIG_RE.match(cfg):
+        raise ValueError(f"Invalid gcloud_config {gcloud_config!r}")
+    safe_vm = validate_gce_highmem_vm_name(vm_name)
+    z = (zone or "").strip()
+    if not GCE_ZONE_RE.match(z):
+        raise ValueError(f"Invalid GCE zone {zone!r}")
+    return [
+        "gcloud",
+        f"--configuration={cfg}",
+        "compute",
+        "instances",
+        "delete",
+        safe_vm,
+        f"--zone={z}",
+        "--quiet",
+    ]
+
+
+def render_module_mode_clay_audit_lean() -> str:
+    """Return canonical Lean 4 module-mode `#print axioms` + Clay DefEq audit file."""
+    return (
+        "module\n\n"
+        "public import OAI.NumberTheory.BSD.WeakBSD\n\n"
+        f"#print axioms {WEAKBSD_MAIN_THEOREM}\n"
+        f"#check @{WEAKBSD_MAIN_THEOREM}\n\n"
+        "public section\n\n"
+        "theorem weakBSD_matches_clay_statement :\n"
+        "    ∀ (E : WeierstrassCurve.Affine ℚ) [E.IsElliptic],\n"
+        "      ∃ L : ℂ → ℂ,\n"
+        "        (Meromorphic L ∧ ∀ s : ℂ, (3 : ℝ) / 2 < s.re → L s = E.LSeries s) ∧\n"
+        "        meromorphicOrderAt L 1 = Module.finrank ℤ E.Point :=\n"
+        f"  fun E _ => {WEAKBSD_MAIN_THEOREM} E\n\n"
+        "#print axioms weakBSD_matches_clay_statement\n\n"
+        "end\n"
+    )
+
+
+def render_stock_leanchecker_fresh_script(
+    *,
+    proj_dir: str,
+    target: str = "OAI.NumberTheory.BSD.WeakBSD",
+    vm_max_map_count: int = GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+    rc_path: str = "/tmp/step_leanchecker_fresh.rc",
+) -> str:
+    """Render 100% stock `lake env leanchecker --fresh` bash script (zero `LD_PRELOAD`, zero `lake build`)."""
+    if int(vm_max_map_count) < GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT:
+        raise ValueError(
+            f"vm_max_map_count must be >= {GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT}, got {vm_max_map_count}"
+        )
+    if not LEAN_MODULE_RE.match(target or ""):
+        raise ValueError(f"Invalid Lean target module {target!r}")
+    if not proj_dir or "\n" in proj_dir or '"' in proj_dir:
+        raise ValueError(f"Invalid proj_dir {proj_dir!r}")
+    if not rc_path or "\n" in rc_path or '"' in rc_path:
+        raise ValueError(f"Invalid rc_path {rc_path!r}")
+
+    script = f"""#!/usr/bin/env bash
+set -uo pipefail
+export PATH="$HOME/.elan/bin:$PATH"
+CUR_MMAP="$(cat /proc/sys/vm/max_map_count)"
+if [ "$CUR_MMAP" -lt {int(vm_max_map_count)} ]; then
+  echo "ERROR: vm.max_map_count=$CUR_MMAP < {int(vm_max_map_count)}" >&2
+  echo "99" > "{rc_path}"
+  exit 99
+fi
+cd "{proj_dir}"
+echo "=== leanchecker_fresh START $(date -u +%Y-%m-%dT%H:%M:%SZ) vm.max_map_count=$CUR_MMAP ==="
+env -u LD_PRELOAD -u GLIBC_TUNABLES lake env leanchecker --fresh {target}
+RC=$?
+echo "=== leanchecker_fresh EXIT rc=$RC $(date -u +%Y-%m-%dT%H:%M:%SZ) ==="
+echo "$RC" > "{rc_path}"
+exit "$RC"
+"""
+    assert_no_vm_secrets_in_payload(script)
+    return script
+
+
+def evaluate_gce_highmem_verdict(
+    *,
+    leanchecker_rc: int | None,
+    axiom_defeq_rc: int | None,
+    axiom_defeq_stdout: str,
+    comparator_bsd_rc: int | None,
+    weakbsd_src_rc: int | None,
+) -> dict[str, Any]:
+    """Evaluate canonical stock `leanchecker --fresh` + post-check verdict fail-closed."""
+    ax_out = str(axiom_defeq_stdout or "")
+    weak_ax_ok = (
+        f"'{WEAKBSD_MAIN_THEOREM}' depends on axioms: [propext, Classical.choice, Quot.sound]" in ax_out
+    )
+    clay_ax_ok = (
+        "'weakBSD_matches_clay_statement' depends on axioms: [propext, Classical.choice, Quot.sound]" in ax_out
+    )
+    forbidden_clean = (
+        "sorryAx" not in ax_out
+        and "ofReduceBool" not in ax_out
+        and "trustCompiler" not in ax_out
+    )
+    checks = {
+        "leanchecker_fresh_ok": leanchecker_rc == 0,
+        "axiom_defeq_rc_ok": axiom_defeq_rc == 0,
+        "weakbsd_axioms_standard_only": weak_ax_ok,
+        "clay_defeq_axioms_standard_only": clay_ax_ok,
+        "zero_forbidden_axioms": forbidden_clean,
+        "comparator_bsd_elab_ok": comparator_bsd_rc == 0,
+        "weakbsd_src_elab_ok": weakbsd_src_rc == 0,
+    }
+    passed = all(checks.values())
+    status = (
+        "KERNEL_REPLAYED_LEANCHECKER_FRESH_PASS"
+        if passed
+        else f"LEANCHECKER_RC_{leanchecker_rc}_AX{axiom_defeq_rc}_COMP{comparator_bsd_rc}_SRC{weakbsd_src_rc}"
+    )
+    return {"passed": passed, "status": status, "checks": checks}
+
+
+def build_gce_highmem_verify_plan(
+    *,
+    run_id: str,
+    gcloud_config: str,
+    vm_name: str,
+    zones: Sequence[str] = GCE_HIGHMEM_DEFAULT_ZONES,
+    machine_type: str = GCE_HIGHMEM_DEFAULT_MACHINE,
+    boot_disk_gb: int = GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB,
+    max_run_duration_s: int = GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S,
+    vm_max_map_count: int = GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+    gcs_bucket: str,
+    source_run_id: str,
+    source_ckpt: str,
+    expected_sha256: str,
+    target: str = "OAI.NumberTheory.BSD.WeakBSD",
+    max_rss_gib: float = GCE_HIGHMEM_DEFAULT_MAX_RSS_GIB,
+    max_wall_s: int = GCE_HIGHMEM_DEFAULT_MAX_WALL_S,
+    min_cpu_platform: str | None = "Intel Ice Lake",
+) -> dict[str, Any]:
+    """Build & validate a zero-PII plan for ephemeral zero-SA GCE High-RAM stock `leanchecker --fresh`."""
+    if not RUN_ID_RE.match(run_id or ""):
+        raise ValueError(f"Invalid run_id {run_id!r}")
+    if not zones:
+        raise ValueError("zones must be non-empty")
+    sha_norm = (expected_sha256 or "").strip().lower()
+    if not SHA256_HEX_RE.match(sha_norm):
+        raise ValueError("expected_sha256 must be a 64-character lowercase hex SHA-256 digest")
+    if float(max_rss_gib) <= 0 or float(max_rss_gib) > 512.0:
+        raise ValueError(f"max_rss_gib out of range: {max_rss_gib}")
+    if int(max_wall_s) <= 0 or int(max_wall_s) >= int(max_run_duration_s):
+        raise ValueError(
+            f"max_wall_s ({max_wall_s}) must be strictly inside hypervisor max_run_duration_s ({max_run_duration_s})"
+        )
+    safe_bucket, obj_path = validate_gcs_checkpoint_object(gcs_bucket, source_run_id, source_ckpt)
+    for z in zones:
+        validate_gce_highmem_config(
+            gcloud_config=gcloud_config,
+            vm_name=vm_name,
+            zone=z,
+            machine_type=machine_type,
+            boot_disk_gb=boot_disk_gb,
+            max_run_duration_s=max_run_duration_s,
+            vm_max_map_count=vm_max_map_count,
+        )
+    first_zone = str(zones[0])
+    create_cmd = build_gce_highmem_create_cmd(
+        gcloud_config=gcloud_config,
+        vm_name=vm_name,
+        zone=first_zone,
+        machine_type=machine_type,
+        boot_disk_gb=boot_disk_gb,
+        max_run_duration_s=max_run_duration_s,
+        vm_max_map_count=vm_max_map_count,
+        min_cpu_platform=min_cpu_platform,
+    )
+    delete_cmd = build_gce_highmem_delete_cmd(
+        gcloud_config=gcloud_config,
+        vm_name=vm_name,
+        zone=first_zone,
+    )
+    # Validate stock script generation fail-closed
+    _ = render_stock_leanchecker_fresh_script(
+        proj_dir="/var/tmp/weakbsd/openai-math/lean",
+        target=target,
+        vm_max_map_count=vm_max_map_count,
+    )
+    plan: dict[str, Any] = {
+        "schema": SCHEMA_GCE_HIGHMEM_PLAN,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "council_id": "CNL-20261220-BEA0",
+        "run_id": run_id,
+        "backend": "gce_highmem_ephemeral_zero_sa",
+        "gcloud_config": gcloud_config,
+        "vm_name": vm_name,
+        "zones": list(zones),
+        "machine_type": machine_type,
+        "boot_disk_gb": int(boot_disk_gb),
+        "vm_max_map_count": int(vm_max_map_count),
+        "target": target,
+        "pinned_sources": {
+            "repo_url": OPENAI_MATH_REPO_URL,
+            "commit_sha": OPENAI_MATH_PINNED_SHA,
+            "mathlib_sha_prefix": UNPATCHED_MATHLIB_SHA_PREFIX,
+            "toolchain": PINNED_LEAN_TOOLCHAIN,
+            "expected_oleans": EXPECTED_WEAKBSD_FULL_OLEANS,
+        },
+        "checkpoint": {
+            "bucket": safe_bucket,
+            "object_path": obj_path,
+            "expected_sha256": sha_norm,
+            "transport": "host_minted_single_object_gcs_v4_signed_get_url",
+        },
+        "security": {
+            "zero_vm_secrets": True,
+            "no_service_account": True,
+            "no_scopes": True,
+            "no_ld_preload": True,
+            "no_lake_build_after_restore": True,
+            "hypervisor_max_run_duration_s": int(max_run_duration_s),
+            "hypervisor_termination_action": "DELETE",
+            "telemetry_room": ALLOWED_TELEMETRY_ROOM,
+        },
+        "guards": {
+            "max_rss_gib": float(max_rss_gib),
+            "max_wall_s": int(max_wall_s),
+        },
+        "create_cmd_preview": create_cmd,
+        "delete_cmd_preview": delete_cmd,
+    }
+    assert_zero_pii(json.dumps(plan, ensure_ascii=False), context="weakbsd_gce_highmem_plan")
+    return plan
+
+
+def run_gce_highmem_leanchecker(
+    *,
+    run_id: str,
+    gcloud_config: str,
+    vm_name: str,
+    gcs_bucket: str,
+    source_run_id: str,
+    source_ckpt: str,
+    expected_sha256: str,
+    receipt_path: Path,
+    zones: Sequence[str] = GCE_HIGHMEM_DEFAULT_ZONES,
+    machine_type: str = GCE_HIGHMEM_DEFAULT_MACHINE,
+    boot_disk_gb: int = GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB,
+    max_run_duration_s: int = GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S,
+    vm_max_map_count: int = GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+    target: str = "OAI.NumberTheory.BSD.WeakBSD",
+    sa_op_doc: str = "",
+    engine_op_item: str = "PhysProof Engine Ingest Token",
+    max_rss_gib: float = GCE_HIGHMEM_DEFAULT_MAX_RSS_GIB,
+    max_wall_s: int = GCE_HIGHMEM_DEFAULT_MAX_WALL_S,
+    poll_interval_s: int = 60,
+    rollup_interval_s: int = 180,
+    min_cpu_platform: str | None = "Intel Ice Lake",
+    est_gross_usd_per_hr: float = 2.10,
+    expected_oleans: int = EXPECTED_WEAKBSD_FULL_OLEANS,
+) -> int:
+    """Provision an ephemeral zero-SA GCE High-RAM VM and verify stock `leanchecker --fresh` end-to-end."""
+    plan = build_gce_highmem_verify_plan(
+        run_id=run_id,
+        gcloud_config=gcloud_config,
+        vm_name=vm_name,
+        zones=zones,
+        machine_type=machine_type,
+        boot_disk_gb=boot_disk_gb,
+        max_run_duration_s=max_run_duration_s,
+        vm_max_map_count=vm_max_map_count,
+        gcs_bucket=gcs_bucket,
+        source_run_id=source_run_id,
+        source_ckpt=source_ckpt,
+        expected_sha256=expected_sha256,
+        target=target,
+        max_rss_gib=max_rss_gib,
+        max_wall_s=max_wall_s,
+        min_cpu_platform=min_cpu_platform,
+    )
+    sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
+    if not sa_json:
+        raise WeakBSDReplayError(
+            "Missing host GCS V4 signing service account JSON (set WEAKBSD_GCS_SA_JSON or pass --sa-op-doc)."
+        )
+    engine_tok = ""
+    try:
+        engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
+    except WeakBSDReplayError:
+        engine_tok = ""
+
+    work_dir = "/var/tmp/weakbsd"
+    proj_dir = f"{work_dir}/openai-math/lean"
+    cleanup_state: dict[str, Any] = {"vm": None, "zone": None, "deleted": False}
+
+    def _save_receipt(rec: dict[str, Any]) -> None:
+        receipt_path.parent.mkdir(parents=True, exist_ok=True)
+        receipt_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+
+    def _delete_vm(rec: dict[str, Any] | None = None) -> dict[str, Any] | None:
+        if cleanup_state["deleted"] or not cleanup_state["vm"] or not cleanup_state["zone"]:
+            return None
+        cleanup_state["deleted"] = True
+        del_cmd = build_gce_highmem_delete_cmd(
+            gcloud_config=gcloud_config,
+            vm_name=str(cleanup_state["vm"]),
+            zone=str(cleanup_state["zone"]),
+        )
+        proc = subprocess.run(
+            del_cmd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        res = {
+            "ok": proc.returncode == 0,
+            "rc": proc.returncode,
+            "vm": cleanup_state["vm"],
+            "zone": cleanup_state["zone"],
+            "stdout": proc.stdout.strip()[-300:],
+            "stderr": proc.stderr.strip()[-300:],
+        }
+        if rec is not None:
+            rec["teardown"] = res
+            _save_receipt(rec)
+        return res
+
+    def _handle_sig(signum: int, _frame: Any) -> None:
+        _delete_vm(None)
+        raise SystemExit(128 + signum)
+
+    prev_sigterm = signal.signal(signal.SIGTERM, _handle_sig)
+    prev_sigint = signal.signal(signal.SIGINT, _handle_sig)
+
+    def _ssh_run(vm: str, zone: str, cmd: str, *, timeout_s: int = 180) -> tuple[int, str, str]:
+        p = subprocess.run(
+            [
+                "gcloud",
+                f"--configuration={gcloud_config}",
+                "compute",
+                "ssh",
+                vm,
+                f"--zone={zone}",
+                "--quiet",
+                "--ssh-flag=-o StrictHostKeyChecking=no",
+                "--ssh-flag=-o UserKnownHostsFile=/dev/null",
+                "--ssh-flag=-o BatchMode=yes",
+                "--ssh-flag=-o ConnectTimeout=20",
+                "--ssh-flag=-o ServerAliveInterval=30",
+                f"--command={cmd}",
+            ],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+        return p.returncode, p.stdout, p.stderr
+
+    def _ssh_python(vm: str, zone: str, py_code: str, *, timeout_s: int = 180) -> tuple[int, str, str]:
+        assert_no_vm_secrets_in_payload(py_code)
+        b64 = base64.b64encode(py_code.encode("utf-8")).decode("ascii")
+        return _ssh_run(
+            vm,
+            zone,
+            f"python3 -c \"import base64; exec(base64.b64decode('{b64}').decode('utf-8'))\"",
+            timeout_s=timeout_s,
+        )
+
+    created_zone = ""
+    create_errors: list[str] = []
+    cpu_candidates: tuple[str | None, ...] = (min_cpu_platform, None) if min_cpu_platform else (None,)
+    for z in zones:
+        for cpu_plat in cpu_candidates:
+            cmd = build_gce_highmem_create_cmd(
+                gcloud_config=gcloud_config,
+                vm_name=vm_name,
+                zone=z,
+                machine_type=machine_type,
+                boot_disk_gb=boot_disk_gb,
+                max_run_duration_s=max_run_duration_s,
+                vm_max_map_count=vm_max_map_count,
+                min_cpu_platform=cpu_plat,
+            )
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
+            if proc.returncode == 0:
+                created_zone = z
+                cleanup_state["vm"] = vm_name
+                cleanup_state["zone"] = z
+                cleanup_state["deleted"] = False
+                break
+            create_errors.append(f"{z}/{cpu_plat}: {(proc.stderr or proc.stdout).strip()[-200:]}")
+        if created_zone:
+            break
+    if not created_zone:
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
+        raise WeakBSDReplayError("Failed to create ephemeral GCE highmem VM:\n  " + "\n  ".join(create_errors))
+
+    t0 = time.time()
+    receipt: dict[str, Any] = {
+        "schema": SCHEMA_GCE_HIGHMEM_RECEIPT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "council_id": "CNL-20261220-BEA0",
+        "run_id": run_id,
+        "machine_type": machine_type,
+        "zone": created_zone,
+        "vm_name": vm_name,
+        "zero_vm_secrets": True,
+        "no_service_account": True,
+        "no_ld_preload": True,
+        "target": target,
+        "object_path": plan["checkpoint"]["object_path"],
+        "expected_sha256": plan["checkpoint"]["expected_sha256"],
+        "started_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
+        "guards": plan["guards"],
+        "rss_samples": [],
+    }
+    _save_receipt(receipt)
+
+    try:
+        ssh_t0 = time.time()
+        while time.time() - ssh_t0 < 180:
+            rc, out, _ = _ssh_run(vm_name, created_zone, "echo SSH_READY", timeout_s=30)
+            if rc == 0 and "SSH_READY" in out:
+                break
+            time.sleep(5)
+        else:
+            raise WeakBSDReplayError("SSH did not become ready within 180s")
+
+        hw_py = f"""
+import json, os, platform, re, shutil, subprocess
+from pathlib import Path
+subprocess.run(["sudo", "sysctl", "-w", "vm.max_map_count={int(vm_max_map_count)}"], check=True, capture_output=True)
+mem_kb = int(re.search(r"MemTotal:\\s+(\\d+)", Path("/proc/meminfo").read_text()).group(1))
+du = shutil.disk_usage("/var/tmp")
+print("HW_JSON:" + json.dumps({{
+    "cpus": os.cpu_count() or 0,
+    "ram_gib": round(mem_kb / (1024 * 1024), 2),
+    "uname": platform.platform(),
+    "disk_free_gib": round(du.free / (1024 ** 3), 2),
+    "vm_max_map_count": int(Path("/proc/sys/vm/max_map_count").read_text().strip()),
+}}))
+"""
+        hrc, hout, herr = _ssh_python(vm_name, created_zone, hw_py, timeout_s=60)
+        hw_info = next((json.loads(ln[8:]) for ln in hout.splitlines() if ln.startswith("HW_JSON:")), None)
+        if not hw_info:
+            raise WeakBSDReplayError(f"Hardware probe failed rc={hrc}: {hout[-250:]} {herr[-250:]}")
+        receipt["hardware_live"] = hw_info
+        _save_receipt(receipt)
+        ram_gib_live = float(hw_info["ram_gib"])
+        model_label = f"GCE {machine_type} ({ram_gib_live:.0f} GiB Stock)"
+
+        boot_py = f"""
+import base64, json, os, shutil, subprocess, time
+from pathlib import Path
+t0 = time.time()
+subprocess.run(["sudo", "apt-get", "update", "-qq"], check=True)
+subprocess.run(["sudo", "apt-get", "install", "-y", "-qq", "git", "curl", "zstd", "ca-certificates", "tar", "xz-utils"], check=True)
+env = os.environ.copy()
+elan_bin = str(Path.home() / ".elan" / "bin")
+env["PATH"] = elan_bin + ":" + env.get("PATH", "")
+if not (Path.home() / ".elan/bin/elan").exists():
+    subprocess.run(
+        ["bash", "-lc", "curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none"],
+        env=env,
+        check=True,
+    )
+work = Path({work_dir!r})
+repo = work / "openai-math"
+proj_dir = repo / "lean"
+if not (proj_dir / "lakefile.lean").exists():
+    work.mkdir(parents=True, exist_ok=True)
+    if repo.exists():
+        shutil.rmtree(repo)
+    repo.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", {OPENAI_MATH_REPO_URL!r}], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "core.sparseCheckout", "true"], check=True)
+    subprocess.run(["git", "-C", str(repo), "sparse-checkout", "init", "--cone"], check=True)
+    subprocess.run(["git", "-C", str(repo), "sparse-checkout", "set", "lean"], check=True)
+    subprocess.run(["git", "-C", str(repo), "fetch", "--depth", "1", "origin", {OPENAI_MATH_PINNED_SHA!r}], check=True)
+    subprocess.run(["git", "-C", str(repo), "checkout", "-q", "FETCH_HEAD"], check=True)
+head_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+tc = (proj_dir / "lean-toolchain").read_text(encoding="utf-8").strip()
+lakefile_b64 = base64.b64encode((proj_dir / "lakefile.lean").read_bytes()).decode("ascii")
+os.chdir(str(proj_dir))
+r_upd = subprocess.run(["lake", "update"], env=env, capture_output=True, text=True)
+r_cache = subprocess.run(["lake", "exe", "cache", "get"], env=env, capture_output=True, text=True)
+mathlib_dir = proj_dir / ".lake/packages/mathlib"
+mathlib_sha = subprocess.check_output(["git", "-C", str(mathlib_dir), "rev-parse", "HEAD"], text=True).strip()
+mathlib_oleans = sum(1 for _ in (mathlib_dir / ".lake/build/lib/lean").rglob("*.olean"))
+lean_ver = subprocess.run([elan_bin + "/lean", "--version"], cwd=str(proj_dir), env=env, capture_output=True, text=True).stdout.strip()
+print("BOOT_JSON:" + json.dumps({{
+    "proj_dir": str(proj_dir),
+    "head_sha": head_sha,
+    "git_dirty": subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"], text=True).strip(),
+    "toolchain": tc,
+    "lean_version": lean_ver,
+    "mathlib_sha": mathlib_sha,
+    "mathlib_dirty": subprocess.check_output(["git", "-C", str(mathlib_dir), "status", "--porcelain"], text=True).strip(),
+    "mathlib_oleans": mathlib_oleans,
+    "lake_update_rc": r_upd.returncode,
+    "lake_cache_rc": r_cache.returncode,
+    "lakefile_b64": lakefile_b64,
+    "setup_dt_s": round(time.time() - t0, 1),
+}}), flush=True)
+"""
+        brc, bout, berr = _ssh_python(vm_name, created_zone, boot_py, timeout_s=900)
+        setup = next((json.loads(ln[10:]) for ln in bout.splitlines() if ln.startswith("BOOT_JSON:")), None)
+        if not setup:
+            raise WeakBSDReplayError(f"Bootstrap failed rc={brc}: {bout[-300:]} {berr[-300:]}")
+        lakefile_txt = base64.b64decode(setup.pop("lakefile_b64")).decode("utf-8", errors="replace")
+        setup["radcom_audit"] = assert_radcom_scoping_valid(lakefile_txt)
+        if (
+            setup["head_sha"] != OPENAI_MATH_PINNED_SHA
+            or setup["toolchain"] != PINNED_LEAN_TOOLCHAIN
+            or not setup["mathlib_sha"].startswith(UNPATCHED_MATHLIB_SHA_PREFIX)
+            or setup["git_dirty"]
+            or setup["mathlib_dirty"]
+        ):
+            raise WeakBSDReplayError(f"Pinned source verification failed: {setup}")
+        receipt["setup"] = setup
+        _save_receipt(receipt)
+
+        signed_get = mint_gcs_v4_signed_url(
+            sa_json=sa_json,
+            bucket=plan["checkpoint"]["bucket"],
+            object_path=plan["checkpoint"]["object_path"],
+            method="GET",
+            content_type="",
+            expires_sec=900,
+        )
+        restore_py = f"""
+import hashlib, json, subprocess, time
+from pathlib import Path
+t0 = time.time()
+tar_p = Path("/var/tmp/weakbsd_restore.tar.zst")
+tar_p.unlink(missing_ok=True)
+r = subprocess.run(["curl", "-sS", "-f", "-L", "-o", str(tar_p), {signed_get!r}], capture_output=True, text=True, timeout=600)
+if r.returncode != 0 or not tar_p.is_file():
+    print("RESTORE_JSON:" + json.dumps({{"ok": False, "error": f"curl_rc={{r.returncode}}"}}))
+    raise SystemExit(0)
+h = hashlib.sha256()
+sz = 0
+with tar_p.open("rb") as fh:
+    for chunk in iter(lambda: fh.read(4 * 1024 * 1024), b""):
+        h.update(chunk)
+        sz += len(chunk)
+got_sha = h.hexdigest()
+if got_sha != {plan["checkpoint"]["expected_sha256"]!r}:
+    tar_p.unlink(missing_ok=True)
+    print("RESTORE_JSON:" + json.dumps({{"ok": False, "error": f"sha256_mismatch:{{got_sha}}", "bytes": sz}}))
+    raise SystemExit(0)
+build_dir = Path({proj_dir!r}) / ".lake/build/lib/lean"
+build_dir.mkdir(parents=True, exist_ok=True)
+ex = subprocess.run(["tar", "-C", str(build_dir), "-I", "zstd -d -T8", "-xf", str(tar_p)], capture_output=True, text=True, timeout=600)
+tar_p.unlink(missing_ok=True)
+restored_oleans = sum(1 for _ in build_dir.rglob("*.olean"))
+print("RESTORE_JSON:" + json.dumps({{
+    "ok": ex.returncode == 0 and restored_oleans >= {int(expected_oleans)},
+    "bytes": sz,
+    "sha256": got_sha,
+    "sha256_match": True,
+    "restored_oleans": restored_oleans,
+    "dt_s": round(time.time() - t0, 1),
+}}), flush=True)
+"""
+        rrc, rout, rerr = _ssh_python(vm_name, created_zone, restore_py, timeout_s=720)
+        restore = next((json.loads(ln[13:]) for ln in rout.splitlines() if ln.startswith("RESTORE_JSON:")), None)
+        if not restore or not restore.get("ok"):
+            raise WeakBSDReplayError(f"Checkpoint restore failed rc={rrc}: {restore} {rerr[-250:]}")
+        receipt["restore"] = restore
+        _save_receipt(receipt)
+
+        sh_p = "/tmp/step_leanchecker_fresh.sh"
+        log_p = "/tmp/step_leanchecker_fresh.log"
+        rc_p = "/tmp/step_leanchecker_fresh.rc"
+        lc_script = render_stock_leanchecker_fresh_script(
+            proj_dir=proj_dir,
+            target=target,
+            vm_max_map_count=vm_max_map_count,
+            rc_path=rc_p,
+        )
+        lc_b64 = base64.b64encode(lc_script.encode("utf-8")).decode("ascii")
+        launch_py = f"""
+import base64, json, os, subprocess
+from pathlib import Path
+for p in ({log_p!r}, {rc_p!r}):
+    Path(p).unlink(missing_ok=True)
+sp = Path({sh_p!r})
+sp.write_bytes(base64.b64decode({lc_b64!r}))
+os.chmod(sp, 0o755)
+with open({log_p!r}, "wb") as lf:
+    proc = subprocess.Popen(["nohup", "/bin/bash", str(sp)], stdin=subprocess.DEVNULL, stdout=lf, stderr=subprocess.STDOUT, start_new_session=True)
+print("LAUNCHED:" + json.dumps({{"pid": proc.pid}}), flush=True)
+"""
+        lrc, lout, lerr = _ssh_python(vm_name, created_zone, launch_py, timeout_s=60)
+        if lrc != 0 or "LAUNCHED:" not in lout:
+            raise WeakBSDReplayError(f"Detached launch failed rc={lrc}: {lout[-250:]} {lerr[-250:]}")
+
+        poll_py = r"""
+import json, re, subprocess
+from pathlib import Path
+mem_info = Path("/proc/meminfo").read_text()
+mem_tot = int(re.search(r"MemTotal:\s+(\d+)", mem_info).group(1))
+mem_avail = int(re.search(r"MemAvailable:\s+(\d+)", mem_info).group(1))
+used_gib = round((mem_tot - mem_avail) / (1024 * 1024), 2)
+ram_gib = round(mem_tot / (1024 * 1024), 2)
+max_vma, procs = 0, 0
+proc_rss_gib, proc_hwm_gib = 0.0, 0.0
+for pid_dir in Path("/proc").iterdir():
+    if not pid_dir.name.isdigit():
+        continue
+    try:
+        comm = (pid_dir / "comm").read_text().strip()
+        if "lean" in comm:
+            procs += 1
+            v = (pid_dir / "maps").read_bytes().count(b"\n")
+            if v > max_vma:
+                max_vma = v
+            if comm == "leanchecker":
+                st_txt = (pid_dir / "status").read_text(errors="replace")
+                m_rss = re.search(r"VmRSS:\s+(\d+)\s+kB", st_txt)
+                m_hwm = re.search(r"VmHWM:\s+(\d+)\s+kB", st_txt)
+                if m_rss:
+                    proc_rss_gib = round(int(m_rss.group(1)) / (1024 * 1024), 2)
+                if m_hwm:
+                    proc_hwm_gib = round(int(m_hwm.group(1)) / (1024 * 1024), 2)
+    except OSError:
+        pass
+ps = subprocess.run(["ps", "-C", "leanchecker", "-o", "pcpu=,etime=,cputime="], capture_output=True, text=True).stdout.strip()
+rc_p = Path("/tmp/step_leanchecker_fresh.rc")
+log_p = Path("/tmp/step_leanchecker_fresh.log")
+rc_val = int(rc_p.read_text().strip()) if rc_p.exists() and rc_p.read_text().strip() else None
+log_txt = log_p.read_text(encoding="utf-8", errors="replace")[-8000:] if log_p.exists() else ""
+print("POLL:" + json.dumps({
+    "rc": rc_val,
+    "used_gib": used_gib,
+    "ram_gib": ram_gib,
+    "proc_rss_gib": proc_rss_gib,
+    "proc_hwm_gib": proc_hwm_gib,
+    "max_vma": max_vma,
+    "procs": procs,
+    "ps": ps,
+    "log": log_txt,
+}))
+"""
+        lc_t0 = time.time()
+        peak_sys_rss, peak_proc_rss, peak_proc_hwm = 0.0, 0.0, 0.0
+        peak_vma = 0
+        lc_rc: int | None = None
+        lc_log, last_ps, abort_reason = "", "", ""
+        last_hb, last_sample_t = 0.0, 0.0
+        consec_errs = 0
+
+        while True:
+            time.sleep(max(5, int(poll_interval_s)))
+            prc, pout, perr = _ssh_python(vm_name, created_zone, poll_py, timeout_s=75)
+            st = next((json.loads(ln[5:]) for ln in pout.splitlines() if ln.startswith("POLL:")), None)
+            if not st:
+                consec_errs += 1
+                if consec_errs >= 5:
+                    abort_reason = f"5_consecutive_ssh_poll_failures:{perr[-180:]}"
+                    lc_rc = -2
+                    break
+                continue
+            consec_errs = 0
+            now = time.time()
+            tot_s = now - t0
+            lc_s = now - lc_t0
+            peak_sys_rss = max(peak_sys_rss, float(st["used_gib"]))
+            peak_proc_rss = max(peak_proc_rss, float(st["proc_rss_gib"]))
+            peak_proc_hwm = max(peak_proc_hwm, float(st["proc_hwm_gib"]))
+            peak_vma = max(peak_vma, int(st["max_vma"]))
+            lc_log = st["log"]
+            last_ps = st.get("ps", "")
+
+            if now - last_sample_t >= 300 or st["rc"] is not None:
+                last_sample_t = now
+                receipt["rss_samples"].append(
+                    {
+                        "lc_min": round(lc_s / 60.0, 2),
+                        "sys_rss_gib": float(st["used_gib"]),
+                        "proc_rss_gib": float(st["proc_rss_gib"]),
+                        "proc_hwm_gib": float(st["proc_hwm_gib"]),
+                        "max_vma": int(st["max_vma"]),
+                        "ps": last_ps,
+                    }
+                )
+                _save_receipt(receipt)
+
+            if engine_tok and (now - last_hb >= rollup_interval_s):
+                last_hb = now
+                emit_engine_rollup(
+                    build_engine_rollup_payload(
+                        run_id=run_id,
+                        phase="leanchecker-fresh-gce",
+                        built_modules=expected_oleans,
+                        total_modules=expected_oleans,
+                        rss_gib=float(st["used_gib"]),
+                        ram_gib=float(st["ram_gib"]),
+                        max_lean_vma=int(st["max_vma"]),
+                        elapsed_s=tot_s,
+                        est_cu=0.0,
+                        note=f"Stock leanchecker --fresh ({lc_s/60:.1f}m, procHWM {peak_proc_hwm:.1f}GiB, vma={st['max_vma']})",
+                        active=True,
+                        model_label=model_label,
+                    ),
+                    token=engine_tok,
+                )
+
+            if peak_sys_rss > float(max_rss_gib):
+                abort_reason = f"rss_guard_exceeded:{peak_sys_rss:.2f}>{max_rss_gib}"
+                _ssh_run(vm_name, created_zone, "pkill -9 leanchecker || true", timeout_s=30)
+                lc_rc = 137
+                break
+            if st["rc"] is not None:
+                lc_rc = int(st["rc"])
+                break
+            if st["procs"] == 0 and st["rc"] is None:
+                abort_reason = "process_exited_without_rc_file_possible_oom"
+                lc_rc = 137
+                break
+            if tot_s >= int(max_wall_s):
+                abort_reason = f"wall_timeout:{tot_s:.1f}s>={max_wall_s}s"
+                _ssh_run(vm_name, created_zone, "pkill -9 leanchecker || true", timeout_s=30)
+                lc_rc = 124
+                break
+
+        lc_elapsed = round(time.time() - lc_t0, 1)
+        receipt["leanchecker_fresh"] = {
+            "command": f"lake env leanchecker --fresh {target}",
+            "rc": lc_rc,
+            "elapsed_s": lc_elapsed,
+            "peak_sys_rss_gib": peak_sys_rss,
+            "peak_proc_rss_gib": peak_proc_rss,
+            "peak_proc_hwm_gib": peak_proc_hwm,
+            "peak_vma": peak_vma,
+            "final_ps": last_ps,
+            "abort_reason": abort_reason,
+            "log": lc_log,
+        }
+        _save_receipt(receipt)
+
+        clean_b64 = base64.b64encode(render_module_mode_clay_audit_lean().encode("utf-8")).decode("ascii")
+        post_py = f"""
+import base64, json, os, subprocess, time
+from pathlib import Path
+Path("/tmp/audit_weakbsd_clean.lean").write_bytes(base64.b64decode({clean_b64!r}))
+env = os.environ.copy()
+env["PATH"] = str(Path.home() / ".elan/bin") + ":" + env.get("PATH", "")
+t1 = time.time()
+p1 = subprocess.run(["lake", "env", "lean", "/tmp/audit_weakbsd_clean.lean"], cwd={proj_dir!r}, env=env, capture_output=True, text=True, timeout=600)
+t2 = time.time()
+p2 = subprocess.run(["lake", "env", "lean", "ComparatorChallenges/BSD.lean"], cwd={proj_dir!r}, env=env, capture_output=True, text=True, timeout=600)
+t3 = time.time()
+p3 = subprocess.run(["lake", "env", "lean", "OAI/NumberTheory/BSD/WeakBSD.lean"], cwd={proj_dir!r}, env=env, capture_output=True, text=True, timeout=600)
+print("POST_JSON:" + json.dumps({{
+    "axiom_defeq": {{"rc": p1.returncode, "dt_s": round(time.time() - t1, 1), "stdout": p1.stdout, "stderr": p1.stderr[-1500:]}},
+    "comparator_bsd_elab": {{"rc": p2.returncode, "dt_s": round(time.time() - t2, 1), "stdout": p2.stdout[-1500:], "stderr": p2.stderr[-1500:]}},
+    "weakbsd_src_elab": {{"rc": p3.returncode, "dt_s": round(time.time() - t3, 1), "stdout": p3.stdout[-1500:], "stderr": p3.stderr[-1500:]}},
+}}), flush=True)
+"""
+        _, post_out, post_err = _ssh_python(vm_name, created_zone, post_py, timeout_s=900)
+        post_info = next((json.loads(ln[10:]) for ln in post_out.splitlines() if ln.startswith("POST_JSON:")), {"err": post_err[-300:]})
+        receipt["post_checks"] = post_info
+
+        verdict = evaluate_gce_highmem_verdict(
+            leanchecker_rc=lc_rc,
+            axiom_defeq_rc=post_info.get("axiom_defeq", {}).get("rc"),
+            axiom_defeq_stdout=str(post_info.get("axiom_defeq", {}).get("stdout", "")),
+            comparator_bsd_rc=post_info.get("comparator_bsd_elab", {}).get("rc"),
+            weakbsd_src_rc=post_info.get("weakbsd_src_elab", {}).get("rc"),
+        )
+        tot_s = round(time.time() - t0, 1)
+        receipt["total_elapsed_s"] = tot_s
+        receipt["est_gross_credit_usd"] = round((tot_s / 3600.0) * float(est_gross_usd_per_hr), 3)
+        receipt["verdict"] = verdict
+        receipt["status"] = verdict["status"]
+        receipt["finished_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        _save_receipt(receipt)
+
+        if engine_tok:
+            emit_engine_rollup(
+                build_engine_rollup_payload(
+                    run_id=run_id,
+                    phase="complete",
+                    built_modules=expected_oleans,
+                    total_modules=expected_oleans,
+                    rss_gib=peak_sys_rss,
+                    ram_gib=ram_gib_live,
+                    max_lean_vma=peak_vma,
+                    elapsed_s=tot_s,
+                    est_cu=0.0,
+                    note=f"VERDICT={verdict['status']} · stock leanchecker --fresh rc={lc_rc} ({lc_elapsed/60:.1f}m, procHWM {peak_proc_hwm:.1f}GiB, vma={peak_vma})",
+                    kind="ok" if verdict["passed"] else "warn",
+                    active=False,
+                    model_label=model_label,
+                ),
+                token=engine_tok,
+            )
+        return 0 if verdict["passed"] else 1
+    finally:
+        _delete_vm(receipt)
+        signal.signal(signal.SIGTERM, prev_sigterm)
+        signal.signal(signal.SIGINT, prev_sigint)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description="CNL-20261220-BEA0 Wave 2 — Detached 0-LLM-Token WeakBSD Kernel Replay Runner"
@@ -2842,6 +3800,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Safely stop owned exp-weakbsd-* session (refuses siblings)")
     p_stop.add_argument("--slot", default=DEFAULT_SLOT, choices=ALLOWED_SLOTS)
     p_stop.add_argument("--session", default=DEFAULT_SESSION_NAME)
+
+    p_gce = sub.add_parser(
+        "gce-highmem-verify",
+        help="Verify stock Lean v4.34.1 leanchecker --fresh on ephemeral zero-SA GCE >=256 GiB VM (zero LD_PRELOAD)",
+    )
+    p_gce.add_argument("--run-id", default=f"weakbsd-gce256-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
+    p_gce.add_argument("--gcloud-config", required=True, help="Named gcloud CLI configuration (never hardcoded)")
+    p_gce.add_argument("--vm-name", default=f"exp-weakbsd-lc256-{dt.datetime.now(dt.timezone.utc).strftime('%H%M%S')}")
+    p_gce.add_argument("--zones", nargs="+", default=list(GCE_HIGHMEM_DEFAULT_ZONES))
+    p_gce.add_argument("--machine-type", default=GCE_HIGHMEM_DEFAULT_MACHINE, choices=GCE_HIGHMEM_ALLOWED_MACHINES)
+    p_gce.add_argument("--boot-disk-gb", type=int, default=GCE_HIGHMEM_DEFAULT_BOOT_DISK_GB)
+    p_gce.add_argument("--max-run-duration-s", type=int, default=GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S)
+    p_gce.add_argument("--vm-max-map-count", type=int, default=GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT)
+    p_gce.add_argument("--gcs-bucket", required=True)
+    p_gce.add_argument("--source-run-id", required=True)
+    p_gce.add_argument("--source-ckpt", default="ckpt-006.tar.zst")
+    p_gce.add_argument("--expected-sha256", required=True)
+    p_gce.add_argument("--target", default="OAI.NumberTheory.BSD.WeakBSD")
+    p_gce.add_argument("--receipt", required=True)
+    p_gce.add_argument("--sa-op-doc", default="")
+    p_gce.add_argument("--max-rss-gib", type=float, default=GCE_HIGHMEM_DEFAULT_MAX_RSS_GIB)
+    p_gce.add_argument("--max-wall-s", type=int, default=GCE_HIGHMEM_DEFAULT_MAX_WALL_S)
+    p_gce.add_argument("--poll-interval", type=int, default=60)
+    p_gce.add_argument("--rollup-interval", type=int, default=180)
+    p_gce.add_argument("--min-cpu-platform", default="Intel Ice Lake")
+    p_gce.add_argument("--dry-run", action="store_true", help="Print validated zero-PII plan & gcloud command preview without creating a VM")
 
     args = ap.parse_args(argv)
     if args.cmd == "plan":
@@ -2948,6 +3932,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         res = stop_session_safely(args.session, slot=args.slot, owned_sessions=(args.session,))
         print(json.dumps(res, indent=2))
         return 0 if res["ok"] else 1
+
+    if args.cmd == "gce-highmem-verify":
+        min_cpu = args.min_cpu_platform or None
+        if args.dry_run:
+            plan = build_gce_highmem_verify_plan(
+                run_id=args.run_id,
+                gcloud_config=args.gcloud_config,
+                vm_name=args.vm_name,
+                zones=args.zones,
+                machine_type=args.machine_type,
+                boot_disk_gb=args.boot_disk_gb,
+                max_run_duration_s=args.max_run_duration_s,
+                vm_max_map_count=args.vm_max_map_count,
+                gcs_bucket=args.gcs_bucket,
+                source_run_id=args.source_run_id,
+                source_ckpt=args.source_ckpt,
+                expected_sha256=args.expected_sha256,
+                target=args.target,
+                max_rss_gib=args.max_rss_gib,
+                max_wall_s=args.max_wall_s,
+                min_cpu_platform=min_cpu,
+            )
+            print(json.dumps(plan, indent=2))
+            return 0
+        return run_gce_highmem_leanchecker(
+            run_id=args.run_id,
+            gcloud_config=args.gcloud_config,
+            vm_name=args.vm_name,
+            gcs_bucket=args.gcs_bucket,
+            source_run_id=args.source_run_id,
+            source_ckpt=args.source_ckpt,
+            expected_sha256=args.expected_sha256,
+            receipt_path=Path(args.receipt),
+            zones=args.zones,
+            machine_type=args.machine_type,
+            boot_disk_gb=args.boot_disk_gb,
+            max_run_duration_s=args.max_run_duration_s,
+            vm_max_map_count=args.vm_max_map_count,
+            target=args.target,
+            sa_op_doc=args.sa_op_doc,
+            max_rss_gib=args.max_rss_gib,
+            max_wall_s=args.max_wall_s,
+            poll_interval_s=args.poll_interval,
+            rollup_interval_s=args.rollup_interval,
+            min_cpu_platform=min_cpu,
+        )
 
     return 2
 

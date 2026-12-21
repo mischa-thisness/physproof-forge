@@ -16,10 +16,13 @@ from campaigns.colab_runner import SiblingSessionProtectionError  # noqa: E402
 from campaigns.weakbsd_replay_runner import (  # noqa: E402
     DEFAULT_JOBS,
     DEFAULT_SESSION_NAME,
+    GCE_HIGHMEM_DEFAULT_MACHINE,
+    GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
     GLIBC_TUNABLES_MMAP_OFF,
     KERNEL_AUTHORITY,
     OPENAI_MATH_PINNED_SHA,
     PROTECTED_SIBLING_SESSIONS,
+    SCHEMA_GCE_HIGHMEM_PLAN,
     K2Metrics,
     RadcomScopingError,
     VMSecretBoundaryError,
@@ -28,15 +31,23 @@ from campaigns.weakbsd_replay_runner import (  # noqa: E402
     assert_weakbsd_session_safe,
     audit_radcom_lakefile_scoping,
     build_engine_rollup_payload,
+    build_gce_highmem_create_cmd,
+    build_gce_highmem_delete_cmd,
+    build_gce_highmem_verify_plan,
     build_replay_plan,
     build_shim_env_vars,
     emit_engine_rollup,
     evaluate_g2_1_canary_gate,
+    evaluate_gce_highmem_verdict,
     evaluate_k2_kill_switch,
     generate_olean_nommap_shim_c,
+    main as weakbsd_cli_main,
     parse_colab_sessions_output,
     project_replay_eta,
     render_detached_full_replay_script,
+    render_module_mode_clay_audit_lean,
+    render_stock_leanchecker_fresh_script,
+    validate_gce_highmem_vm_name,
     validate_gcs_checkpoint_object,
     verify_gcs_v4_checkpoint_from_host,
 )
@@ -383,6 +394,161 @@ class TestWeakBSDReplayRunner(unittest.TestCase):
             "gs://example-cache-bucket/weakbsd-replay/weakbsd-20261220T220000Z/*",
         )
         self.assertEqual(find_pii_or_local_paths(json.dumps(plan)), [])
+
+    def test_gce_highmem_zero_sa_commands_and_vm_prefix_guard(self) -> None:
+        create_cmd = build_gce_highmem_create_cmd(
+            gcloud_config="example-pool-cfg",
+            vm_name="exp-weakbsd-lc256-001",
+            zone="us-central1-a",
+            machine_type=GCE_HIGHMEM_DEFAULT_MACHINE,
+            boot_disk_gb=120,
+            max_run_duration_s=12600,
+        )
+        self.assertIn("--no-service-account", create_cmd)
+        self.assertIn("--no-scopes", create_cmd)
+        self.assertIn("--boot-disk-auto-delete", create_cmd)
+        self.assertIn("--max-run-duration=12600s", create_cmd)
+        self.assertIn("--instance-termination-action=DELETE", create_cmd)
+        self.assertEqual(find_pii_or_local_paths(" ".join(create_cmd)), [])
+
+        del_cmd = build_gce_highmem_delete_cmd(
+            gcloud_config="example-pool-cfg",
+            vm_name="exp-weakbsd-lc256-001",
+            zone="us-central1-a",
+        )
+        self.assertIn("delete", del_cmd)
+        self.assertIn("exp-weakbsd-lc256-001", del_cmd)
+
+        # Non-owned VM names and protected sibling prefixes must fail closed on both create & delete
+        for bad_vm in ("prod-worker-01", "physproof-main", "m-hm-ase1a0-18vxs6hp1w5sh", "weakbsd-replay"):
+            with self.assertRaises(SiblingSessionProtectionError):
+                validate_gce_highmem_vm_name(bad_vm)
+            with self.assertRaises(SiblingSessionProtectionError):
+                build_gce_highmem_delete_cmd(
+                    gcloud_config="example-pool-cfg",
+                    vm_name=bad_vm,
+                    zone="us-central1-a",
+                )
+
+        # Low vm.max_map_count (<262144), excessive duration (>14400s), or small disk (<100 GB) fail closed
+        with self.assertRaises(ValueError):
+            build_gce_highmem_create_cmd(
+                gcloud_config="example-pool-cfg",
+                vm_name="exp-weakbsd-lc256-001",
+                zone="us-central1-a",
+                vm_max_map_count=65530,
+            )
+        with self.assertRaises(ValueError):
+            build_gce_highmem_create_cmd(
+                gcloud_config="example-pool-cfg",
+                vm_name="exp-weakbsd-lc256-001",
+                zone="us-central1-a",
+                max_run_duration_s=28800,
+            )
+        with self.assertRaises(ValueError):
+            build_gce_highmem_create_cmd(
+                gcloud_config="example-pool-cfg",
+                vm_name="exp-weakbsd-lc256-001",
+                zone="us-central1-a",
+                boot_disk_gb=50,
+            )
+
+    def test_stock_leanchecker_script_zero_ld_preload_and_verdict_evaluator(self) -> None:
+        script = render_stock_leanchecker_fresh_script(
+            proj_dir="/var/tmp/weakbsd/openai-math/lean",
+            target="OAI.NumberTheory.BSD.WeakBSD",
+            vm_max_map_count=GCE_HIGHMEM_MIN_VM_MAX_MAP_COUNT,
+        )
+        assert_no_vm_secrets_in_payload(script)
+        self.assertIn("env -u LD_PRELOAD -u GLIBC_TUNABLES lake env leanchecker --fresh OAI.NumberTheory.BSD.WeakBSD", script)
+        self.assertNotIn("LD_PRELOAD=", script)
+        self.assertNotIn("GLIBC_TUNABLES=", script)
+        self.assertNotIn("libolean_nommap", script)
+        self.assertNotIn("lake build", script)
+
+        with self.assertRaises(ValueError):
+            render_stock_leanchecker_fresh_script(
+                proj_dir="/var/tmp/weakbsd/openai-math/lean",
+                vm_max_map_count=65530,
+            )
+
+        audit_lean = render_module_mode_clay_audit_lean()
+        self.assertIn("public import OAI.NumberTheory.BSD.WeakBSD", audit_lean)
+        self.assertIn("theorem weakBSD_matches_clay_statement", audit_lean)
+        self.assertIn("#print axioms WeierstrassCurve.Affine.Rat.weakBSD", audit_lean)
+
+        clean_stdout = (
+            "'WeierstrassCurve.Affine.Rat.weakBSD' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+            "'weakBSD_matches_clay_statement' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+        )
+        v_pass = evaluate_gce_highmem_verdict(
+            leanchecker_rc=0,
+            axiom_defeq_rc=0,
+            axiom_defeq_stdout=clean_stdout,
+            comparator_bsd_rc=0,
+            weakbsd_src_rc=0,
+        )
+        self.assertTrue(v_pass["passed"])
+        self.assertEqual(v_pass["status"], "KERNEL_REPLAYED_LEANCHECKER_FRESH_PASS")
+
+        # Forbidden axioms or non-zero rc fail closed
+        for label, kwargs in (
+            ("sorryAx", dict(leanchecker_rc=0, axiom_defeq_rc=0, axiom_defeq_stdout=clean_stdout + "sorryAx", comparator_bsd_rc=0, weakbsd_src_rc=0)),
+            ("ofReduceBool", dict(leanchecker_rc=0, axiom_defeq_rc=0, axiom_defeq_stdout=clean_stdout + "Lean.ofReduceBool", comparator_bsd_rc=0, weakbsd_src_rc=0)),
+            ("lc_nonzero", dict(leanchecker_rc=137, axiom_defeq_rc=0, axiom_defeq_stdout=clean_stdout, comparator_bsd_rc=0, weakbsd_src_rc=0)),
+            ("comp_fail", dict(leanchecker_rc=0, axiom_defeq_rc=0, axiom_defeq_stdout=clean_stdout, comparator_bsd_rc=1, weakbsd_src_rc=0)),
+        ):
+            v_fail = evaluate_gce_highmem_verdict(**kwargs)
+            self.assertFalse(v_fail["passed"], msg=f"Verdict should fail on {label}")
+
+    def test_gce_highmem_verify_plan_and_cli_dry_run_zero_pii(self) -> None:
+        fake_sha = "3fd9c8075880a73b386f1d571d6b5d85ef4d5c93647fd2e7a0e007cc4d05c39e"
+        plan = build_gce_highmem_verify_plan(
+            run_id="weakbsd-gce256-20261221",
+            gcloud_config="example-pool-cfg",
+            vm_name="exp-weakbsd-lc256-001",
+            gcs_bucket="example-cache-bucket",
+            source_run_id="weakbsd-full-20261220",
+            source_ckpt="ckpt-006.tar.zst",
+            expected_sha256=fake_sha,
+        )
+        self.assertEqual(plan["schema"], SCHEMA_GCE_HIGHMEM_PLAN)
+        self.assertEqual(plan["kernel_authority"], 0)
+        self.assertTrue(plan["security"]["zero_vm_secrets"])
+        self.assertTrue(plan["security"]["no_service_account"])
+        self.assertTrue(plan["security"]["no_ld_preload"])
+        self.assertEqual(find_pii_or_local_paths(json.dumps(plan)), [])
+
+        # Verify CLI --dry-run exits 0 and emits valid zero-PII JSON without touching cloud
+        buf = io.StringIO()
+        old_stdout = sys.stdout
+        try:
+            sys.stdout = buf
+            rc = weakbsd_cli_main(
+                [
+                    "gce-highmem-verify",
+                    "--run-id", "weakbsd-gce256-dryrun",
+                    "--gcloud-config", "example-pool-cfg",
+                    "--vm-name", "exp-weakbsd-lc256-dry",
+                    "--gcs-bucket", "example-cache-bucket",
+                    "--source-run-id", "weakbsd-full-20261220",
+                    "--source-ckpt", "ckpt-006.tar.zst",
+                    "--expected-sha256", fake_sha,
+                    "--receipt", "/tmp/dryrun_receipt.json",
+                    "--dry-run",
+                ]
+            )
+        finally:
+            sys.stdout = old_stdout
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertEqual(parsed["schema"], SCHEMA_GCE_HIGHMEM_PLAN)
+        self.assertEqual(find_pii_or_local_paths(buf.getvalue()), [])
+
+        # Ensure source still contains zero hardcoded personal gcloud config names
+        runner_src = (_REPO_ROOT / "campaigns" / "weakbsd_replay_runner.py").read_text(encoding="utf-8")
+        self.assertNotIn("ultra-secondary", runner_src)
+        self.assertNotIn("ultra-tertiary", runner_src)
 
 
 if __name__ == "__main__":
