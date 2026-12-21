@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Observatory & Public Read-Only Remote API Documentation Sync (`README.md`, `llms.txt` — 2026-12-21):**
+  - Updated live observatory & agent access docs to reflect `physproof-live v0.19.7`: `22`-tool / `19`-resource Remote MCP `2025-11-25` (including dedicated Layer 6.5 `physproof_forge_status` & `physproof_engine_status` tools), direct zero-auth `GET /forge-status.json`, `GET /engine.json`, and `GET /lab-sweep.json` endpoints, `121` live browser closures, `112/112` guard mutants killed, and `357/357` zero-dep stdlib unit tests.
+
 ### Added & Hardened
 - **GUT-PCI Kraft-Valid `.bdag`/AST MDL Upgrade, SAVI BIC Quarantine & `TauCeti` `T1-5-variational-mdl` Export Slice (`wave2/occam.py`, `guards/guard_mutation.py`, `tools/export_tauceti_pr.py`, `tests/test_occam_kraft_mdl.py` — 2026-12-21, `DR-20261221-F596`):**
   - Upgraded `wave2/occam.py` (`compute_clean_room_mdl`, `run_occam_4diagnostic_panel`) to replace the non-Kraft `operator_grammar_depth * ln 2` heuristic with explicit prefix-free `.bdag`/AST token serialization (`prefix_free_bdag_code_bits` requiring fixed `vocab_size >= 2` and rejecting harmonic-divergent `vocab_size=None`), exact discrete codebook entropy (`exact_discrete_codebook_entropy_bits`, $N \cdot H_b(p)$), self-delimiting type-class hyperprior header (`kraft_valid_codebook_code_bits`, $L^\Psi = L_\gamma(M) + L_\gamma(N+1) + \log_2 \binom{N+M-1}{M-1}$ fixing the $M=2, N=2$ Kraft $= 2.5 > 1$ violation), `verify_kraft_sum`, and strict fail-closed SAVI quarantine (`savi_evalue_eligible=False` for unverified raw `prefix_code_bits`, legacy depth fallback, or $k > 0$ asymptotic BIC without a proper Bayesian `log_marginal_evidence`, plus `NaN`/negative/bool input rejection and `"trust_tier": "class_c_empirical_unverified_by_kernel"`).
