@@ -27,11 +27,11 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 <!-- BEGIN TRUST-PINS -->
 | Pin Key | Value | Primary Source |
 | :--- | :--- | :--- |
-| `pinned_sha` | `9e6d14feed3b6300f0e9f228cd9f88aa0168ff5f` | `physproof-forge` `HEAD` |
+| `pinned_sha` | `99860bc06296ef032f6d18410fd7861c470bb977` | `physproof-forge` `HEAD` |
 | `core_runtime` | `Python >= 3.10 stdlib (0 third-party deps)` | `pyproject.toml` |
-| `guard_mutants_killed` | `91` | `guards/guard_mutation.py` (`91/91` killed, incl. `zero_axiom`, `prelude` & `CC-BY-4.0` guards) |
+| `guard_mutants_killed` | `109` | `guards/guard_mutation.py` (`109/109` killed, incl. `zero_axiom`, `prelude` & `CC-BY-4.0` guards) |
 | `planted_z233_transpose_mutant_rejected` | `true` | `docs/research/W3_campaign_receipts.md` |
-| `docs_count` | `18` | `physproof-forge/docs/**/*.md` |
+| `docs_count` | `23` | `physproof-forge/docs/**/*.md` |
 | `duffing_certified_cells` | `592` | `PP-0034` (`16` zero-Mathlib Lean 4 shards) |
 <!-- END TRUST-PINS -->
 
