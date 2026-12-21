@@ -299,6 +299,88 @@ class TestOvernightSidecar(unittest.TestCase):
         serialized = json.dumps(armed)
         self.assertNotIn("C:\\Users", serialized)
 
+    def test_sim_ledger_cross_session_persistence_island_reset_and_receipt_sha(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from campaigns.overnight_sidecar import (
+            ISLAND_RESET_EPISODE_INTERVAL,
+            load_or_init_sidecar_sim_ledger,
+            maybe_island_reset_sim_ledger,
+        )
+        from guards.model_policy import ModelPolicyViolationError
+        from guards.pple_receipt import (
+            build_wave2_class_c_receipt,
+            validate_wave2_class_c_receipt,
+        )
+
+        now_night = dt.datetime(2026, 12, 18, 2, 30, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            sim_path = Path(td) / "sim_ledger.json"
+            sim1, meta1 = load_or_init_sidecar_sim_ledger(sim_path, policy_model="Gemini Neon (High)")
+            self.assertFalse(meta1["loaded_existing"])
+            sha1 = sim1.save(sim_path)
+
+            rep = build_sidecar_report(
+                desk=_away_desk(),
+                gpu=_cool_gpu(),
+                slots=_sample_slots(),
+                worktree_root="V:/forge-nightly/worktrees",
+                now_local=now_night,
+                armed_by_human=False,
+                sim_ledger_path=sim_path,
+                policy_model="Gemini Neon (XHigh)",
+            )
+            self.assertFalse(rep["autonomous_rsi_default_enabled"])
+            self.assertEqual(rep["policy_model"], "Gemini Neon (XHigh)")
+            self.assertTrue(rep["sim_memory"]["loaded_existing"])
+            self.assertEqual(len(rep["sim_ledger_sha256"]), 64)
+
+            # 25-episode island reset triggers carry_forward
+            self.assertFalse(maybe_island_reset_sim_ledger(sim1, episode_count=10))
+            self.assertTrue(maybe_island_reset_sim_ledger(sim1, episode_count=ISLAND_RESET_EPISODE_INTERVAL))
+            self.assertIsNotNone(sim1.carried_from)
+
+            # Banned model rejected fail-closed
+            with self.assertRaises(ModelPolicyViolationError):
+                build_sidecar_report(
+                    desk=_away_desk(),
+                    gpu=_cool_gpu(),
+                    slots=_sample_slots(),
+                    worktree_root="V:/forge-nightly/worktrees",
+                    now_local=now_night,
+                    policy_model="flash",
+                )
+
+            # Class-C JSON receipt accepts optional sim_ledger_sha256 cleanly and rejects bad hex
+            rcpt = build_wave2_class_c_receipt(
+                theory_id="sim_test_v1",
+                lean_module="PhysProof.Targets.TheoryCerts.SimTest.Cert",
+                lean_cert_sha256="a" * 64,
+                nanoda_wasm_report={"ok": True},
+                empirical_summary={"delta_chi2": 0.0},
+                negative_controls={"mutants_killed": 2},
+                pple_bin_sha256="b" * 64,
+                pple_chain_tip_sha256="c" * 64,
+                trial_count_cumulative=1,
+                sim_ledger_sha256=sha1,
+            )
+            ok_r, errs_r = validate_wave2_class_c_receipt(rcpt)
+            self.assertTrue(ok_r, errs_r)
+            self.assertEqual(rcpt["sim_ledger_sha256"], sha1)
+            with self.assertRaises(ValueError):
+                build_wave2_class_c_receipt(
+                    theory_id="sim_test_v1",
+                    lean_module="PhysProof.Targets.TheoryCerts.SimTest.Cert",
+                    lean_cert_sha256="a" * 64,
+                    nanoda_wasm_report={"ok": True},
+                    empirical_summary={"delta_chi2": 0.0},
+                    negative_controls={"mutants_killed": 2},
+                    pple_bin_sha256="b" * 64,
+                    pple_chain_tip_sha256="c" * 64,
+                    trial_count_cumulative=1,
+                    sim_ledger_sha256="not-a-sha256",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

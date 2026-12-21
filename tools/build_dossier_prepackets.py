@@ -22,7 +22,47 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
+
+_FORGE_ROOT = str(Path(__file__).resolve().parents[1])
+if _FORGE_ROOT not in sys.path:
+    sys.path.insert(0, _FORGE_ROOT)
+
+from forge.sim_ledger import StratifiedSplit, partition_evolve_heldout
+from guards.model_policy import (
+    DEFAULT_PHYSPROOF_MODEL,
+    CanonicalModelSpec,
+    assert_physproof_model_allowed,
+)
+
+
+def validate_corpus_swarm_model(
+    model_id: str,
+    target_module_count: int,
+) -> CanonicalModelSpec:
+    """Gate full-corpus dossier/audit cone execution under `run_scope='corpus_module_swarm'`.
+
+    Permits `Gemini Helium` (`High`/`XHigh`) alongside `Gemini Neon` strictly when
+    `target_module_count >= 50` (e.g., 1,787+ corpus modules), while hard-banning
+    `Flash`, `Argon`, `Carbon`, `Hydrogen`, and unverified `"inherit"`.
+    """
+    return assert_physproof_model_allowed(
+        model_id,
+        run_scope="corpus_module_swarm",
+        target_module_count=target_module_count,
+    )
+
+
+def build_m0_vacuity_split(
+    modules: Sequence[str],
+    pillar_by_mod: Mapping[str, str] | None = None,
+    *,
+    seed: str = "physproof-m0-vacuity-v1",
+) -> StratifiedSplit:
+    """Stratified 50/50 `X_evolve` (calibration) vs `X_heldout` (blind eval) split for M0 vacuity checks."""
+    pmap = pillar_by_mod or {}
+    items = [(str(m), str(pmap.get(m, "default"))) for m in modules]
+    return partition_evolve_heldout(items, seed=seed)
 
 
 DECL_HEADER_RE = re.compile(
@@ -432,6 +472,16 @@ def main() -> int:
     ap.add_argument("--system-dir", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--emit-tier-k", action="store_true", help="Auto-write and 20-gate verify all Tier-K kernel_only dossiers")
+    ap.add_argument(
+        "--swarm-model",
+        default=DEFAULT_PHYSPROOF_MODEL,
+        help="Model ID for full-corpus dossier swarm (Neon always allowed; Helium allowed strictly when >= 50 modules)",
+    )
+    ap.add_argument(
+        "--emit-m0-split",
+        action="store_true",
+        help="Emit deterministic stratified 50/50 M0 vacuity calibration/held-out split manifest",
+    )
     args = ap.parse_args()
 
     physproof_dir = args.physproof_dir.resolve()
@@ -1007,6 +1057,22 @@ def main() -> int:
         })
 
     (out_dir / "cones_index.json").write_text(json.dumps(manifest_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    # Enforce Constitutional Neon / Corpus-Swarm Helium model policy against full corpus module count.
+    total_corpus_mods = sum(int(c["module_count"]) for c in manifest_index)
+    swarm_spec = validate_corpus_swarm_model(args.swarm_model, max(1, total_corpus_mods))
+    (out_dir / "swarm_model_policy.json").write_text(
+        json.dumps(swarm_spec.to_dict(), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    if args.emit_m0_split:
+        m0_mods = [m for c in manifest_index for m in c["modules"]]
+        m0_pillars = {m: str(c["primary_pillar"]) for c in manifest_index for m in c["modules"]}
+        m0_split = build_m0_vacuity_split(m0_mods, m0_pillars)
+        (out_dir / "m0_vacuity_split.json").write_text(
+            json.dumps(m0_split.to_dict(), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
 
     authored_cones = [c for c in manifest_index if c["coverage_tier"] != "kernel_only"]
     tier_k_cones = [c for c in manifest_index if c["coverage_tier"] == "kernel_only"]

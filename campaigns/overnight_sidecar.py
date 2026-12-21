@@ -56,9 +56,12 @@ from campaigns.nightly_orchestrator import (
     build_night_shift_plan,
 )
 from campaigns.rtx5090_cegis_crypto import run_cegis_crypto_campaign
+from forge.sim_ledger import SimLedger
+from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, assert_physproof_model_allowed
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_SIDECAR_REPORT = "physproof-overnight-sidecar-report/v1"
+ISLAND_RESET_EPISODE_INTERVAL = 25
 DEFAULT_DESK_PRESENCE_URL = "http://127.0.0.1:18431/api/v1/status"
 DEFAULT_LIVE_ENDPOINT = "https://physproof.thisness.us/"
 DEFAULT_WINDOW_START_MIN = 30        # 00:30 local time
@@ -487,6 +490,55 @@ def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoo
         return fallback
 
 
+def load_or_init_sidecar_sim_ledger(
+    sim_ledger_path: Path | None,
+    *,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
+    session_tag: str = "",
+) -> tuple[SimLedger, dict[str, Any]]:
+    """Load or initialize cross-session zero-PII `ForgeSIM` ledger across fresh-context night shifts."""
+    spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
+    loaded_existing = False
+    if sim_ledger_path is not None and sim_ledger_path.is_file():
+        sim = SimLedger.load(sim_ledger_path)
+        sim.carry_forward(next_policy_model=spec.canonical_id, session_tag=session_tag or "night_sidecar")
+        loaded_existing = True
+    else:
+        sim = SimLedger(
+            evolve_ids=(
+                "E1_rtx5090_cegis_crypto",
+                "E2_lyapunov_swingup_discovery",
+                "E3_local_gpu_supervised",
+            ),
+        )
+    meta = {
+        "policy_model": spec.canonical_id,
+        "loaded_existing": loaded_existing,
+        "sim_ledger_sha256": sim.ledger_sha256(),
+        "problem_count": len(sim.problems),
+        "rule9_prune_triggers": sim.rule9_prune_triggers(current_policy_model=spec.canonical_id),
+        "island_reset_interval_episodes": ISLAND_RESET_EPISODE_INTERVAL,
+    }
+    return sim, meta
+
+
+def maybe_island_reset_sim_ledger(
+    sim: SimLedger,
+    *,
+    episode_count: int,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
+) -> bool:
+    """Carry forward `ForgeSIM` cleanly across 25-episode fresh-context island resets."""
+    spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
+    if episode_count > 0 and episode_count % ISLAND_RESET_EPISODE_INTERVAL == 0:
+        sim.carry_forward(
+            next_policy_model=spec.canonical_id,
+            session_tag=f"island_reset_ep_{episode_count}",
+        )
+        return True
+    return False
+
+
 def build_sidecar_report(
     *,
     desk: DeskPresenceSnapshot,
@@ -499,8 +551,18 @@ def build_sidecar_report(
     max_episodes: int = 32,
     max_total_cu: float = 60.0,
     ledger: SharedFleetLedger | None = None,
+    sim_ledger_path: Path | None = None,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
     """Assemble and zero-PII-verify the overnight sidecar preflight & dispatch report."""
+    model_spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
+    sim_summary: dict[str, Any] | None = None
+    if sim_ledger_path is not None:
+        _, sim_summary = load_or_init_sidecar_sim_ledger(
+            sim_ledger_path,
+            policy_model=model_spec.canonical_id,
+            session_tag="preflight",
+        )
     gate = evaluate_sidecar_gate(
         desk=desk,
         gpu=gpu,
@@ -526,6 +588,7 @@ def build_sidecar_report(
         "schema": SCHEMA_SIDECAR_REPORT,
         "kernel_authority": 0,
         "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
+        "policy_model": model_spec.canonical_id,
         "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "local_time": now_local.strftime("%H:%M"),
         "worktree_label": wt_label,
@@ -545,6 +608,9 @@ def build_sidecar_report(
         "night_shift_plan": plan,
         "ready_to_execute": bool(gate.ok and plan["ok"]),
     }
+    if sim_summary is not None:
+        report["sim_memory"] = sim_summary
+        report["sim_ledger_sha256"] = sim_summary["sim_ledger_sha256"]
     assert_zero_pii(json.dumps(report, sort_keys=True), context="overnight_sidecar_report")
     return report
 
@@ -627,8 +693,11 @@ def execute_bounded_night_shift(
     emit_heartbeat: bool = False,
     desk_poll_fn: Callable[[], tuple[DeskPresenceSnapshot, LocalGpuSnapshot]] | None = None,
     local_gpu_cmd: Sequence[str] | None = None,
+    sim_ledger_path: Path | None = None,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
     """Run bounded zero-trust overnight discovery episodes behind fail-closed arming & DeskPresence gates."""
+    model_spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     slot_tuple = tuple(slots)
     active_ledger = ledger if ledger is not None else SharedFleetLedger()
     preflight = build_sidecar_report(
@@ -642,6 +711,8 @@ def execute_bounded_night_shift(
         max_episodes=max_episodes,
         max_total_cu=max_total_cu,
         ledger=active_ledger,
+        sim_ledger_path=sim_ledger_path,
+        policy_model=model_spec.canonical_id,
     )
 
     if not armed_by_human or not execute_requested:
@@ -793,6 +864,45 @@ def execute_bounded_night_shift(
         "pt_protopia_fair_share": pt_fair_share,
         "elapsed_s": round(time.perf_counter() - t0, 3),
     }
+    if sim_ledger_path is not None:
+        sim_obj, _ = load_or_init_sidecar_sim_ledger(
+            sim_ledger_path,
+            policy_model=model_spec.canonical_id,
+            session_tag=f"night_shift_{utc_date}",
+        )
+        ep_ids = [str(ep["episode_id"]) for ep in episodes]
+        passed_ids = [str(ep["episode_id"]) for ep in episodes if ep.get("ok")]
+        if ep_ids:
+            staged = sim_obj.stage_attempt(
+                root_cause="Overnight bounded local discovery window verification",
+                action_summary=f"Execute bounded night-shift episodes ({', '.join(ep_ids)})",
+                predicted_targets=ep_ids,
+                touched_components=["campaigns/overnight_sidecar.py"],
+                table4_category="reused_directly",
+                provenance={
+                    "policy_model": model_spec.canonical_id,
+                    "lean_version": "4.37.0",
+                    "tier": "standard",
+                    "track_id": "overnight_sidecar",
+                    "round": max(1, len(sim_obj.problems) + 1),
+                },
+                stratum="overnight_sidecar",
+            )
+            sim_obj.commit_attempt_outcome(
+                attempt_id=staged.attempt_id,
+                passed_targets=passed_ids,
+                total=len(ep_ids),
+                observation_summary=f"Completed {len(passed_ids)}/{len(ep_ids)} bounded episodes (ok={all_ep_ok})",
+                cu_consumed=0.0,
+            )
+            maybe_island_reset_sim_ledger(
+                sim_obj,
+                episode_count=len(active_ledger.entries),
+                policy_model=model_spec.canonical_id,
+            )
+        sim_sha = sim_obj.save(sim_ledger_path)
+        exec_block["sim_ledger_sha256"] = sim_sha
+        exec_block["sim_problem_count"] = len(sim_obj.problems)
     if emit_heartbeat:
         exec_block["live_heartbeat"] = emit_live_heartbeat(summary=exec_block, room=live_room)
 
@@ -835,6 +945,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--live-room", default="engine", choices=("engine", "main", "control", "lab"))
     parser.add_argument("--emit-live-heartbeat", action="store_true")
     parser.add_argument("--ledger-path", default=None, help="Optional shared_cu_ledger.json path override")
+    parser.add_argument("--sim-ledger", default=None, help="Optional zero-PII ForgeSIM sim_ledger.json persistence path")
+    parser.add_argument("--policy-model", default=DEFAULT_PHYSPROOF_MODEL, help="Validated >= Neon policy model")
     parser.add_argument("--report-out", default=None, help="Optional JSON report path")
     args = parser.parse_args(argv)
 
@@ -843,6 +955,7 @@ def main(argv: list[str] | None = None) -> int:
     slots = probe_tri_ultra_slots_from_bitflux()
     ledger_path = Path(args.ledger_path) if args.ledger_path else (Path.home() / ".config" / "bitflux" / "shared_cu_ledger.json")
     ledger = SharedFleetLedger(path=ledger_path)
+    sim_ledger_path = Path(args.sim_ledger) if args.sim_ledger else None
     now_local = dt.datetime.now().astimezone()
 
     if args.execute and not args.dry_run:
@@ -861,6 +974,8 @@ def main(argv: list[str] | None = None) -> int:
             crypto_vectors=args.crypto_vectors,
             live_room=args.live_room,
             emit_heartbeat=bool(args.emit_live_heartbeat),
+            sim_ledger_path=sim_ledger_path,
+            policy_model=args.policy_model,
         )
     else:
         report = build_sidecar_report(
@@ -874,6 +989,8 @@ def main(argv: list[str] | None = None) -> int:
             max_episodes=args.max_episodes,
             max_total_cu=args.max_cu,
             ledger=ledger,
+            sim_ledger_path=sim_ledger_path,
+            policy_model=args.policy_model,
         )
 
     if args.report_out:

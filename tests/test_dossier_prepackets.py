@@ -70,6 +70,36 @@ class TestDossierPrepackets(unittest.TestCase):
         self.assertEqual(tk["provenance"]["dossier_version"], "research_v3")
         self.assertIsNone(tk["metrology_si"])
 
+    def test_corpus_swarm_helium_gate_and_m0_vacuity_split(self) -> None:
+        from guards.model_policy import ModelPolicyViolationError
+
+        # Full corpus (>= 50 modules) allows Gemini Helium (High/XHigh) and Gemini Neon
+        spec_h = bdp.validate_corpus_swarm_model("Gemini Helium (High)", 1787)
+        self.assertEqual(spec_h.canonical_id, "Gemini Helium (High)")
+        self.assertTrue(spec_h.is_corpus_swarm_exception)
+
+        spec_n = bdp.validate_corpus_swarm_model("Gemini Neon (XHigh)", 1787)
+        self.assertEqual(spec_n.canonical_id, "Gemini Neon (XHigh)")
+
+        # Too few modules (< 50) blocks Helium; Flash/Argon/Carbon always blocked even on 1,787 modules
+        with self.assertRaises(ModelPolicyViolationError):
+            bdp.validate_corpus_swarm_model("Gemini Helium (High)", 49)
+        for bad in ("flash", "flash_lite", "Gemini 4 Argon", "Gemini Carbon (High)", "inherit"):
+            with self.assertRaises(ModelPolicyViolationError):
+                bdp.validate_corpus_swarm_model(bad, 1787)
+
+        # M0 stratified 50/50 calibration vs blind held-out split
+        mods = [f"PhysProof.PillarA.Mod{i:02d}" for i in range(10)] + [
+            f"PhysProof.PillarB.Mod{i:02d}" for i in range(10)
+        ]
+        pillars = {m: ("P1" if "PillarA" in m else "P2") for m in mods}
+        split = bdp.build_m0_vacuity_split(mods, pillars)
+        self.assertEqual(len(split.evolve_ids), 10)
+        self.assertEqual(len(split.held_out_ids), 10)
+        self.assertTrue(set(split.evolve_ids).isdisjoint(split.held_out_ids))
+        self.assertEqual(split.stratum_counts["P1"], {"evolve": 5, "held_out": 5, "total": 10})
+        self.assertEqual(split.stratum_counts["P2"], {"evolve": 5, "held_out": 5, "total": 10})
+
 
 if __name__ == "__main__":
     unittest.main()

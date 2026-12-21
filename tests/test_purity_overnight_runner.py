@@ -143,7 +143,7 @@ class TestPurityOvernightRunner(unittest.TestCase):
         mod_path = repo_root / "campaigns" / "purity_overnight_runner.py"
         tree = ast.parse(mod_path.read_text(encoding="utf-8"))
         stdlib = set(sys.stdlib_module_names)
-        allowed_local = {"campaigns", "guards"}
+        allowed_local = {"campaigns", "guards", "forge"}
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -434,6 +434,55 @@ class TestPurityOvernightRunner(unittest.TestCase):
             self.assertTrue(written["telemetry_dispatch"]["dry_run"])
             self.assertEqual(written["telemetry_dispatch"]["room"], "engine")
             self.assertEqual(len(written["purity_ranking"]["attack_queue"]), 5)
+
+    def test_purity_runner_persists_sim_ledger_and_enforces_neon_floor(self) -> None:
+        from guards.model_policy import ModelPolicyViolationError
+
+        now_night = dt.datetime(2026, 12, 18, 2, 45, tzinfo=dt.timezone.utc)
+        with tempfile.TemporaryDirectory() as td:
+            sim_p = Path(td) / "purity_sim.json"
+            r1 = build_purity_overnight_report(
+                grad_doc=_sample_grad_doc(),
+                meta_doc=_sample_meta_doc(),
+                desk=_away_desk(),
+                gpu=_cool_gpu(),
+                slots=_sample_slots(),
+                worktree_root="V:/forge-nightly/worktrees",
+                now_local=now_night,
+                armed_by_human=False,
+                sim_ledger_path=sim_p,
+                policy_model="Gemini Neon (High)",
+            )
+            self.assertTrue(sim_p.is_file())
+            self.assertFalse(r1["sim_memory"]["loaded_existing"])
+            self.assertEqual(len(r1["sim_ledger_sha256"]), 64)
+            self.assertFalse(r1["autonomous_rsi_default_enabled"])
+
+            r2 = build_purity_overnight_report(
+                grad_doc=_sample_grad_doc(),
+                meta_doc=_sample_meta_doc(),
+                desk=_away_desk(),
+                gpu=_cool_gpu(),
+                slots=_sample_slots(),
+                worktree_root="V:/forge-nightly/worktrees",
+                now_local=now_night,
+                armed_by_human=False,
+                sim_ledger_path=sim_p,
+                policy_model="Gemini Neon (XHigh)",
+            )
+            self.assertTrue(r2["sim_memory"]["loaded_existing"])
+
+            with self.assertRaises(ModelPolicyViolationError):
+                build_purity_overnight_report(
+                    grad_doc=_sample_grad_doc(),
+                    meta_doc=_sample_meta_doc(),
+                    desk=_away_desk(),
+                    gpu=_cool_gpu(),
+                    slots=_sample_slots(),
+                    worktree_root="V:/forge-nightly/worktrees",
+                    now_local=now_night,
+                    policy_model="Gemini 4 Argon",
+                )
 
 
 if __name__ == "__main__":

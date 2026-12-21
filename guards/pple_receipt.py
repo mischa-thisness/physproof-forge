@@ -294,6 +294,7 @@ def build_wave2_class_c_receipt(
     ),
     saturation_state: dict[str, Any] | None = None,
     blind_review_gate: dict[str, Any] | None = None,
+    sim_ledger_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Construct a zero-PII Wave 2 receipt with immutable Class-C trust boundary."""
     sat_state = saturation_state or {
@@ -353,6 +354,13 @@ def build_wave2_class_c_receipt(
             "attestation_stage": "stage1_unsigned_awaiting_airgapped_engine_attest",
         },
     }
+    if sim_ledger_sha256 is not None:
+        clean_sim_sha = str(sim_ledger_sha256).strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", clean_sim_sha):
+            raise ValueError(
+                f"sim_ledger_sha256 must be a 64-char hex SHA-256 digest (got {sim_ledger_sha256!r})"
+            )
+        receipt["sim_ledger_sha256"] = clean_sim_sha
     serialized = json.dumps(receipt, indent=2, sort_keys=True)
     assert_zero_pii(serialized, context="wave2_class_c_receipt")
     return receipt
@@ -433,6 +441,11 @@ def validate_wave2_class_c_receipt(receipt: dict[str, Any]) -> tuple[bool, list[
                     )
             except (TypeError, ValueError) as exc:
                 errs.append(f"invalid empirical_class_c_gauntlet classification metric: {exc}")
+
+    if "sim_ledger_sha256" in receipt and receipt["sim_ledger_sha256"] is not None:
+        sim_sha = receipt["sim_ledger_sha256"]
+        if not isinstance(sim_sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sim_sha):
+            errs.append(f"invalid sim_ledger_sha256: {sim_sha!r} (expected 64-char lowercase hex)")
 
     serialized = json.dumps(receipt, sort_keys=True)
     pii = find_pii_or_local_paths(serialized)

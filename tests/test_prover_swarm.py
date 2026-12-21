@@ -409,6 +409,101 @@ class TestProverSwarmGuards(unittest.TestCase):
                 treasury_balance_cu=MIN_PROVER_TREASURY_FLOOR_CU + 1.0,
             )
 
+    def test_neon_quarantine_table4_separation_p5_p8_interlock_and_12_12_split(self) -> None:
+        from forge.prover_swarm import (
+            ACTIVE_PROVER_POLICY_MODEL,
+            DEFAULT_TABLE4_COL2_BUDGETS,
+            MODEL_CANDIDATE_CHAIN,
+            SUB_NEON_OPEN_WEIGHTS_DISABLED,
+            TABLE4_COL1_REUSABLE_CORE,
+            TABLE4_COL3_TIER_RULES,
+            Table4ModelAdapter,
+            assert_prover_model_policy,
+            check_epistemic_quality_interlock,
+            create_prover_swarm_sim_ledger,
+            extract_lean_candidate_adapter,
+            partition_benchmark_targets,
+        )
+        from guards.model_policy import ModelPolicyViolationError
+
+        # 1. Quarantine 7B HF open-weights chain and enforce >= Neon
+        self.assertTrue(SUB_NEON_OPEN_WEIGHTS_DISABLED)
+        self.assertEqual(ACTIVE_PROVER_POLICY_MODEL, "Gemini Neon (High)")
+        self.assertEqual(assert_prover_model_policy("Gemini Neon (XHigh)").family, "neon")
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_prover_model_policy("flash")
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_prover_model_policy("Gemini 4 Argon")
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_prover_model_policy(
+                ACTIVE_PROVER_POLICY_MODEL,
+                model_candidates=MODEL_CANDIDATE_CHAIN,
+            )
+        # Active remote render fails closed on 7B chain unless explicit legacy fixture flag set
+        with self.assertRaises(ModelPolicyViolationError):
+            render_remote_prover_swarm_script(model_candidates=MODEL_CANDIDATE_CHAIN)
+
+        # 2. Table-4 4-column separation & Col-4 extractor
+        self.assertGreaterEqual(len(TABLE4_COL1_REUSABLE_CORE), 4)
+        self.assertEqual(DEFAULT_TABLE4_COL2_BUDGETS.max_interlock_rejections, 2)
+        self.assertEqual(set(TABLE4_COL3_TIER_RULES.keys()), {"zero_axiom", "standard"})
+        self.assertTrue(TABLE4_COL3_TIER_RULES["zero_axiom"].forbids_classical_tactics)
+        target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        fenced = f"```lean\n{target.statement_code} := by\n  omega\n```"
+        extracted_code, extracted_body = extract_lean_candidate_adapter(
+            fenced,
+            target,
+            adapter=Table4ModelAdapter(policy_model="Gemini Neon (High)"),
+        )
+        self.assertIn("theorem p82_pilab_mediant_left", extracted_code)
+        self.assertIn("omega", extracted_body)
+
+        # 3. Bounded P5 -> P8 Epistemic Quality Interlock (max_rej = 2, deadlock-free)
+        clean_cand = f"{target.statement_code} := by\n  omega\n"
+        v_clean = check_epistemic_quality_interlock(target, clean_cand, rejection_count=0)
+        self.assertTrue(v_clean.passed)
+        self.assertFalse(v_clean.should_retry_repair)
+
+        dirty_cand = (
+            f"{target.statement_code} := by\n"
+            "  have _ := 1\n"
+            "  have h_slack : True := trivial\n"
+            "  let f := fun _unused => 0\n"
+            + ("  have hstep : True := trivial\n" * 35)
+            + "  omega\n"
+        )
+        v_r1 = check_epistemic_quality_interlock(target, dirty_cand, rejection_count=0)
+        self.assertFalse(v_r1.passed)
+        self.assertTrue(v_r1.should_retry_repair)
+        self.assertFalse(v_r1.deadlock_bypassed)
+        self.assertEqual(v_r1.rejection_count, 1)
+        joined_v = " ".join(v_r1.violations)
+        self.assertIn("dead_have_discard", joined_v)
+        self.assertIn("proof_loc_bloat", joined_v)
+        self.assertIn("AF-1_identity_slack", joined_v)
+        self.assertIn("AF-2_unused_data_binder", joined_v)
+
+        v_r2 = check_epistemic_quality_interlock(target, dirty_cand, rejection_count=1)
+        self.assertFalse(v_r2.passed)
+        self.assertEqual(v_r2.rejection_count, 2)
+
+        # At rejection_count == 2 (max_rej reached), deadlock is broken cleanly with advisories logged
+        v_deadlock_free = check_epistemic_quality_interlock(target, dirty_cand, rejection_count=2)
+        self.assertTrue(v_deadlock_free.passed)
+        self.assertFalse(v_deadlock_free.should_retry_repair)
+        self.assertTrue(v_deadlock_free.deadlock_bypassed)
+        self.assertGreaterEqual(len(v_deadlock_free.advisory_violations), 4)
+
+        # 4. Stratified 12/12 evolve/held_out split (7 CIC_0 + 5 standard each) wired to ForgeSIM
+        split = partition_benchmark_targets()
+        self.assertEqual(len(split.evolve_ids), 12)
+        self.assertEqual(len(split.held_out_ids), 12)
+        self.assertEqual(split.stratum_counts["zero_axiom"], {"evolve": 7, "held_out": 7, "total": 14})
+        self.assertEqual(split.stratum_counts["standard"], {"evolve": 5, "held_out": 5, "total": 10})
+        sim_ledger, _ = create_prover_swarm_sim_ledger()
+        self.assertEqual(sim_ledger.evolve_split_sha256, split.evolve_split_sha256)
+        self.assertEqual(sim_ledger.heldout_split_sha256, split.heldout_split_sha256)
+
 
 if __name__ == "__main__":
     unittest.main()

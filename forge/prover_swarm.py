@@ -53,12 +53,23 @@ from campaigns.colab_runner import (
     normalize_sku,
 )
 from forge.autophysis_stream import build_autophysis_payload, emit_autophysis_event
+from forge.sim_ledger import (
+    SimLedger,
+    StratifiedSplit,
+    partition_evolve_heldout,
+)
 from forge.slean_repl_prober import (
     DEFAULT_LEAN_VERSION,
     STANDARD_AXIOMS,
     ZERO_AXIOMS,
     resolve_slean_toolchain,
     resolve_stock_lean_version,
+)
+from guards.model_policy import (
+    DEFAULT_PHYSPROOF_MODEL,
+    CanonicalModelSpec,
+    ModelPolicyViolationError,
+    assert_physproof_model_allowed,
 )
 from guards.pple_receipt import (
     PpleCell,
@@ -98,6 +109,19 @@ _TRANSIENT_503_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Constitutional Model Policy (`M#11633`): quarantine legacy 7B open-weights provers.
+SUB_NEON_OPEN_WEIGHTS_DISABLED: bool = True
+ACTIVE_PROVER_POLICY_MODEL: str = DEFAULT_PHYSPROOF_MODEL
+ALLOWED_PROVER_MODELS: tuple[str, ...] = (
+    "Gemini Neon (High)",
+    "Gemini Neon (XHigh)",
+    "Orchestrator (Neon)",
+)
+MAX_INTERLOCK_REJECTIONS: int = 2
+MAX_PROOF_LOC_RATIO: float = 15.0
+
+# Legacy 7B HF chain quarantined behind `SUB_NEON_OPEN_WEIGHTS_DISABLED = True`
+# (offline historical reference only; active execution requires >= Gemini Neon).
 MODEL_CANDIDATE_CHAIN: tuple[str, ...] = (
     "deepseek-ai/DeepSeek-Prover-V2-7B",
     "Goedel-LM/Goedel-Prover-SFT",
@@ -105,6 +129,99 @@ MODEL_CANDIDATE_CHAIN: tuple[str, ...] = (
     "deepseek-ai/DeepSeek-Prover-V1.5-RL",
     "Qwen/Qwen2.5-Coder-7B-Instruct",
 )
+
+# ---------------------------------------------------------------------------
+# Table-4 Modular Separation (`arXiv:2611.18856v2` Col 1..4)
+# ---------------------------------------------------------------------------
+TABLE4_COL1_REUSABLE_CORE: tuple[str, ...] = (
+    "forge.slean_repl_prober.PersistentSleanRepl",
+    "forge.prover_swarm.assert_statement_pin_preserved",
+    "forge.prover_swarm.assert_no_forbidden_tactics",
+    "forge.prover_swarm.assert_stock_lean_verified_for_promotion",
+)
+
+
+@dataclass(frozen=True)
+class Table4BudgetConfig:
+    """Table-4 Col 2 (`reused_with_adaptation`): step, sampling, timeout, and interlock budgets."""
+
+    k_round1: int = 8
+    k_round2: int = 8
+    slean_timeout_s: float = 30.0
+    stock_timeout_s: float = 120.0
+    max_cu_budget: float = MAX_PROVER_CU_BUDGET
+    max_ttl_minutes: int = MAX_PROVER_TTL_MINUTES
+    max_interlock_rejections: int = MAX_INTERLOCK_REJECTIONS
+    max_proof_loc_ratio: float = MAX_PROOF_LOC_RATIO
+
+
+@dataclass(frozen=True)
+class Table4TierRules:
+    """Table-4 Col 3 (`inherited_and_extended`): tier-specific axiom and tactic rules."""
+
+    tier: str
+    allowed_axioms: frozenset[str]
+    required_imports: tuple[str, ...]
+    preferred_tactics: tuple[str, ...]
+    forbids_classical_tactics: bool
+
+
+@dataclass(frozen=True)
+class Table4ModelAdapter:
+    """Table-4 Col 4 (`setting_dependent_adapter`): model-specific output & fence parser."""
+
+    policy_model: str
+    strip_markdown_fences: bool = True
+    fallback_body_extraction: bool = True
+
+
+@dataclass(frozen=True)
+class EpistemicInterlockVerdict:
+    """Bounded P5 -> P8 quality interlock result (post-slean rc==0, pre-stock-Lean)."""
+
+    target_id: str
+    passed: bool
+    should_retry_repair: bool
+    deadlock_bypassed: bool
+    rejection_count: int
+    max_rej: int
+    proof_loc_ratio: float
+    violations: tuple[str, ...]
+    advisory_violations: tuple[str, ...]
+    repair_prompt_hint: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+DEFAULT_TABLE4_COL2_BUDGETS = Table4BudgetConfig()
+TABLE4_COL3_TIER_RULES: dict[str, Table4TierRules] = {
+    "zero_axiom": Table4TierRules(
+        tier="zero_axiom",
+        allowed_axioms=ZERO_AXIOMS,
+        required_imports=(),
+        preferred_tactics=("rfl", "decide", "omega", "exact", "rw", "cases", "induction"),
+        forbids_classical_tactics=True,
+    ),
+    "standard": Table4TierRules(
+        tier="standard",
+        allowed_axioms=STANDARD_AXIOMS,
+        required_imports=(),
+        preferred_tactics=("ring", "linarith", "nlinarith", "norm_num", "positivity", "field_simp", "simp"),
+        forbids_classical_tactics=False,
+    ),
+}
+DEFAULT_TABLE4_COL4_ADAPTER = Table4ModelAdapter(policy_model=ACTIVE_PROVER_POLICY_MODEL)
+
+_DEAD_HAVE_DISCARD_RE = re.compile(r"\bhave\s+_\s*(?::[^:\n]+)?\s*:=")
+_AF1_IDENTITY_SLACK_RE = re.compile(
+    r"\b(?:have\s+\w+\s*:\s*True\s*:=\s*trivial|let\s+_\s*:=\s*0|Eq\.refl\s+0|rfl\s*;\s*trivial)\b"
+)
+_AF2_UNUSED_DATA_BINDER_RE = re.compile(
+    r"\(\s*_[A-Za-z][A-Za-z0-9_']*\s*:\s*(?:Nat|Int|Real|ℝ|Rat|ℚ|Float|BitVec|Fin|Matrix|Complex|ℂ)\b"
+    r"|\bfun\s+_[A-Za-z][A-Za-z0-9_']*\s*=>"
+)
+_LEAN_FENCE_RE = re.compile(r"```(?:lean4?|lean)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 MATHLIB_SHARED_IMPORTS: tuple[str, ...] = (
     "Mathlib.Analysis.InnerProductSpace.Basic",
@@ -637,6 +754,170 @@ def assert_prover_swarm_armed(*, armed: bool, execute: bool) -> None:
         )
 
 
+def assert_prover_model_policy(
+    policy_model: str = ACTIVE_PROVER_POLICY_MODEL,
+    *,
+    model_candidates: Sequence[str] | None = None,
+    allow_legacy_open_weights_fixture: bool = False,
+) -> CanonicalModelSpec:
+    """Enforce Constitutional Neon floor & 7B open-weights quarantine on prover swarm runs."""
+    spec = assert_physproof_model_allowed(
+        policy_model,
+        run_scope="standard",
+        target_module_count=1,
+        legacy_offline_fixture_only=False,
+    )
+    if model_candidates is not None:
+        for cand in model_candidates:
+            assert_physproof_model_allowed(
+                cand,
+                run_scope="standard",
+                target_module_count=1,
+                legacy_offline_fixture_only=(
+                    bool(allow_legacy_open_weights_fixture) and not SUB_NEON_OPEN_WEIGHTS_DISABLED
+                )
+                or bool(allow_legacy_open_weights_fixture),
+            )
+    return spec
+
+
+def extract_lean_candidate_adapter(
+    raw_text: str,
+    target: ProverTarget,
+    *,
+    adapter: Table4ModelAdapter = DEFAULT_TABLE4_COL4_ADAPTER,
+) -> tuple[str, str]:
+    """Table-4 Col 4 (`setting_dependent_adapter`) extractor from raw Neon output."""
+    assert_prover_model_policy(adapter.policy_model)
+    text = raw_text.strip()
+    if adapter.strip_markdown_fences:
+        m = _LEAN_FENCE_RE.search(text)
+        if m:
+            text = m.group(1).strip()
+    if target.decl_name in text and ":=" in text:
+        idx = text.find("theorem ")
+        if idx == -1:
+            idx = text.find("lemma ")
+        cand = text[idx:].strip() if idx != -1 else text
+        assign_pos = _find_top_level_assign(strip_lean_comments(cand))
+        body = cand[assign_pos + 2 :].strip() if assign_pos != -1 else ""
+        return cand, body
+    if adapter.fallback_body_extraction:
+        body = text
+        if body.startswith(":="):
+            body = body[2:].strip()
+        if not body.startswith("by"):
+            body = f"by\n  {body}"
+        return f"{target.statement_code} := {body}", body
+    return text, ""
+
+
+def check_epistemic_quality_interlock(
+    target: ProverTarget,
+    candidate_code: str,
+    *,
+    rejection_count: int = 0,
+    max_rej: int = MAX_INTERLOCK_REJECTIONS,
+    max_loc_ratio: float = MAX_PROOF_LOC_RATIO,
+) -> EpistemicInterlockVerdict:
+    """Bounded P5 -> P8 quality interlock (post-slean rc==0, pre-stock-Lean promotion).
+
+    Flags:
+      1. Dead `have _ :=` discards;
+      2. Proof-LOC bloat exceeding `max_loc_ratio` (default 15:1 vs statement LOC);
+      3. `$0` AST anti-fiat patterns: `AF-1` identity-slack / trivial discard and
+         `AF-2` unused data binder (`(_x : Nat|Real|...)` or `fun _x =>`).
+
+    Deadlock-free: strictly bounded to `max_rej = 2` rejections. Once
+    `rejection_count >= max_rej`, stops rejecting for repair (`deadlock_bypassed=True`)
+    while preserving full advisory diagnostics for downstream audit.
+    """
+    if max_rej < 0 or max_rej > MAX_INTERLOCK_REJECTIONS:
+        raise ValueError(f"max_rej must be in 0..{MAX_INTERLOCK_REJECTIONS} (got {max_rej})")
+
+    cleaned = strip_lean_comments(candidate_code)
+    assign_pos = _find_top_level_assign(cleaned)
+    header_part = cleaned[:assign_pos] if assign_pos != -1 else target.statement_code
+    body_part = cleaned[assign_pos + 2 :] if assign_pos != -1 else cleaned
+
+    stmt_loc = max(1, len([ln for ln in target.statement_code.splitlines() if ln.strip()]))
+    proof_loc = max(1, len([ln for ln in body_part.splitlines() if ln.strip()]))
+    loc_ratio = round(proof_loc / float(stmt_loc), 2)
+
+    findings: list[str] = []
+    if _DEAD_HAVE_DISCARD_RE.search(body_part):
+        findings.append("dead_have_discard: proof body contains unused `have _ :=` step")
+    if loc_ratio > max_loc_ratio:
+        findings.append(
+            f"proof_loc_bloat: proof_loc_ratio={loc_ratio:.2f} exceeds {max_loc_ratio:.1f}:1 ceiling"
+        )
+    if _AF1_IDENTITY_SLACK_RE.search(body_part):
+        findings.append("AF-1_identity_slack: tautological/identity-slack proof term detected")
+    if _AF2_UNUSED_DATA_BINDER_RE.search(header_part) or _AF2_UNUSED_DATA_BINDER_RE.search(body_part):
+        findings.append("AF-2_unused_data_binder: silently discarded `_`-prefixed data binder detected")
+
+    if not findings:
+        return EpistemicInterlockVerdict(
+            target_id=target.target_id,
+            passed=True,
+            should_retry_repair=False,
+            deadlock_bypassed=False,
+            rejection_count=rejection_count,
+            max_rej=max_rej,
+            proof_loc_ratio=loc_ratio,
+            violations=(),
+            advisory_violations=(),
+            repair_prompt_hint="",
+        )
+
+    if rejection_count >= max_rej:
+        return EpistemicInterlockVerdict(
+            target_id=target.target_id,
+            passed=True,
+            should_retry_repair=False,
+            deadlock_bypassed=True,
+            rejection_count=rejection_count,
+            max_rej=max_rej,
+            proof_loc_ratio=loc_ratio,
+            violations=(),
+            advisory_violations=tuple(findings),
+            repair_prompt_hint="",
+        )
+
+    hint = (
+        f"P5->P8 Epistemic Quality Interlock rejection ({rejection_count + 1}/{max_rej}): "
+        + "; ".join(findings)
+        + ". Refactor proof body cleanly without altering the pinned theorem statement."
+    )
+    return EpistemicInterlockVerdict(
+        target_id=target.target_id,
+        passed=False,
+        should_retry_repair=True,
+        deadlock_bypassed=False,
+        rejection_count=rejection_count + 1,
+        max_rej=max_rej,
+        proof_loc_ratio=loc_ratio,
+        violations=tuple(findings),
+        advisory_violations=(),
+        repair_prompt_hint=hint,
+    )
+
+
+def partition_benchmark_targets(
+    seed: str = "physproof-prover-swarm-split-v1",
+) -> StratifiedSplit:
+    """Partition the 24 `BENCHMARK_TARGETS` into stratified `12 evolve / 12 held_out` (`7 CIC_0 + 5 standard`)."""
+    return partition_evolve_heldout(BENCHMARK_TARGETS, seed=seed)
+
+
+def create_prover_swarm_sim_ledger(
+    seed: str = "physproof-prover-swarm-split-v1",
+) -> tuple[SimLedger, StratifiedSplit]:
+    """Create a fresh `ForgeSIM` ledger wired to the stratified `12/12` prover benchmark split."""
+    split = partition_benchmark_targets(seed=seed)
+    return SimLedger.from_split(split), split
+
+
 # ---------------------------------------------------------------------------
 # Sibling-Session Protection & Boot-Time POSIX TTL Watchdog
 # ---------------------------------------------------------------------------
@@ -1117,10 +1398,18 @@ def render_remote_prover_swarm_script(
     slean_toolchain: str = DEFAULT_SLEAN_TOOLCHAIN,
     k_round1: int = 8,
     k_round2: int = 8,
-    model_candidates: Sequence[str] = MODEL_CANDIDATE_CHAIN,
+    policy_model: str = ACTIVE_PROVER_POLICY_MODEL,
+    model_candidates: Sequence[str] | None = None,
+    allow_legacy_open_weights_fixture: bool = False,
     session_name: str = DEFAULT_PROVER_SESSION_NAME,
 ) -> str:
     """Render self-contained remote Colab U1 GPU worker Python script (zero PII)."""
+    spec = assert_prover_model_policy(
+        policy_model,
+        model_candidates=model_candidates,
+        allow_legacy_open_weights_fixture=allow_legacy_open_weights_fixture,
+    )
+    resolved_candidates = list(model_candidates) if model_candidates is not None else [spec.canonical_id]
     targets_payload = [t.to_dict() for t in targets]
     targets_b64 = base64.b64encode(
         zlib.compress(json.dumps(targets_payload, ensure_ascii=False).encode("utf-8"))
@@ -1141,7 +1430,9 @@ def render_remote_prover_swarm_script(
             "mathlib_shared_imports": list(MATHLIB_SHARED_IMPORTS),
             "k_round1": int(k_round1),
             "k_round2": int(k_round2),
-            "model_candidates": list(model_candidates),
+            "policy_model": spec.canonical_id,
+            "sub_neon_open_weights_disabled": SUB_NEON_OPEN_WEIGHTS_DISABLED,
+            "model_candidates": resolved_candidates,
             "session_name": session_name,
             "targets_b64": targets_b64,
         },
@@ -2467,6 +2758,7 @@ def execute_prover_swarm_on_colab(
     ttl_minutes: int = MAX_PROVER_TTL_MINUTES,
     k_round1: int = 8,
     k_round2: int = 8,
+    policy_model: str = ACTIVE_PROVER_POLICY_MODEL,
     artifact_dir: Path,
     armed: bool = False,
     execute: bool = False,
@@ -2476,6 +2768,7 @@ def execute_prover_swarm_on_colab(
 ) -> dict[str, Any]:
     """Provision Colab U1 GPU, run detached prover swarm with clean polling, and guarantee sibling-safe teardown."""
     assert_prover_swarm_armed(armed=armed, execute=execute)
+    assert_prover_model_policy(policy_model)
     ok_name, name_err = validate_prover_session_name(session_name)
     if not ok_name:
         raise ValueError(f"Invalid session_name: {name_err}")
@@ -2880,13 +3173,18 @@ def execute_prover_swarm_on_colab(
     return out_doc
 
 
-def build_dry_run_plan() -> dict[str, Any]:
+def build_dry_run_plan(policy_model: str = ACTIVE_PROVER_POLICY_MODEL) -> dict[str, Any]:
     """Return a zero-PII dry-run summary of the 24-target Prover Swarm configuration."""
+    spec = assert_prover_model_policy(policy_model)
+    split = partition_benchmark_targets()
     plan = {
         "schema": "physproof-forge-prover-swarm-plan/v1",
         "kernel_authority": KERNEL_AUTHORITY,
         "autonomous_prover_default_enabled": AUTONOMOUS_PROVER_DEFAULT_ENABLED,
         "trust_class": TRUST_CLASS,
+        "policy_model": spec.canonical_id,
+        "sub_neon_open_weights_disabled": SUB_NEON_OPEN_WEIGHTS_DISABLED,
+        "allowed_prover_models": list(ALLOWED_PROVER_MODELS),
         "slot": DEFAULT_PROVER_SLOT,
         "session_name": DEFAULT_PROVER_SESSION_NAME,
         "sku_fallback_chain": list(PROVER_SKU_FALLBACK_CHAIN),
@@ -2894,7 +3192,20 @@ def build_dry_run_plan() -> dict[str, Any]:
         "max_ttl_minutes": MAX_PROVER_TTL_MINUTES,
         "stock_lean_version": resolve_stock_lean_version(),
         "slean_toolchain": resolve_slean_toolchain(),
-        "model_candidate_chain": list(MODEL_CANDIDATE_CHAIN),
+        "legacy_quarantined_7b_chain": list(MODEL_CANDIDATE_CHAIN),
+        "table4_architecture": {
+            "col1_reusable_core": list(TABLE4_COL1_REUSABLE_CORE),
+            "col2_budgets": asdict(DEFAULT_TABLE4_COL2_BUDGETS),
+            "col3_tiers": sorted(TABLE4_COL3_TIER_RULES.keys()),
+            "col4_model_adapter": asdict(Table4ModelAdapter(policy_model=spec.canonical_id)),
+        },
+        "crsi_split": {
+            "evolve_count": len(split.evolve_ids),
+            "held_out_count": len(split.held_out_ids),
+            "evolve_split_sha256": split.evolve_split_sha256,
+            "heldout_split_sha256": split.heldout_split_sha256,
+            "stratum_counts": split.stratum_counts,
+        },
         "total_targets": len(BENCHMARK_TARGETS),
         "cic0_targets": sum(1 for t in BENCHMARK_TARGETS if t.tier == "zero_axiom"),
         "mathlib_targets": sum(1 for t in BENCHMARK_TARGETS if t.tier == "standard"),

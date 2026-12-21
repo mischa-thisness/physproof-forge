@@ -51,13 +51,17 @@ from campaigns.fleet_arbiter import SharedFleetLedger, SlotPoolState
 from campaigns.nightly_orchestrator import AUTONOMOUS_RSI_DEFAULT_ENABLED
 from campaigns.overnight_sidecar import (
     DEFAULT_DESK_PRESENCE_URL,
+    ISLAND_RESET_EPISODE_INTERVAL,
     DeskPresenceSnapshot,
     LocalGpuSnapshot,
     build_sidecar_report,
+    maybe_island_reset_sim_ledger,
     probe_desk_presence,
     probe_local_gpu,
     probe_tri_ultra_slots_from_bitflux,
 )
+from forge.sim_ledger import SimLedger
+from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, assert_physproof_model_allowed
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_PURITY_RUNNER_REPORT = "physproof-purity-overnight-report/v1"
@@ -573,8 +577,11 @@ def build_purity_overnight_report(
     max_episodes: int = 32,
     max_total_cu: float = 60.0,
     ledger: SharedFleetLedger | None = None,
+    sim_ledger_path: Path | None = None,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
     """Assemble and zero-PII-verify the combined Purity-Guided Overnight Discovery report."""
+    model_spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     ranking = rank_purity_targets(grad_doc, meta_doc, top_k=top_k)
     sidecar = build_sidecar_report(
         desk=desk,
@@ -587,19 +594,57 @@ def build_purity_overnight_report(
         max_episodes=max_episodes,
         max_total_cu=max_total_cu,
         ledger=ledger,
+        policy_model=model_spec.canonical_id,
     )
     gate_stepper = build_gate_stepper_stages(sidecar, ranking)
+
+    sim_meta: dict[str, Any] | None = None
+    if sim_ledger_path is not None:
+        if sim_ledger_path.is_file():
+            sim_obj = SimLedger.load(sim_ledger_path)
+            sim_obj.carry_forward(
+                next_policy_model=model_spec.canonical_id,
+                session_tag="purity_overnight_runner",
+            )
+            loaded_existing = True
+        else:
+            evolve_ids = [str(item["target_id"]) for item in ranking.get("attack_queue", [])]
+            sim_obj = SimLedger(evolve_ids=evolve_ids)
+            loaded_existing = False
+        episode_total = len(ledger.entries) if ledger is not None else 0
+        island_reset = maybe_island_reset_sim_ledger(
+            sim_obj,
+            episode_count=episode_total,
+            policy_model=model_spec.canonical_id,
+        )
+        sim_sha = sim_obj.save(sim_ledger_path)
+        sim_meta = {
+            "loaded_existing": loaded_existing,
+            "sim_ledger_sha256": sim_sha,
+            "policy_model": model_spec.canonical_id,
+            "problem_count": len(sim_obj.problems),
+            "island_reset_triggered": island_reset,
+            "island_reset_interval_episodes": ISLAND_RESET_EPISODE_INTERVAL,
+            "rule9_prune_triggers": sim_obj.rule9_prune_triggers(
+                current_policy_model=model_spec.canonical_id
+            ),
+        }
+
     report = {
         "schema": SCHEMA_PURITY_RUNNER_REPORT,
         "kernel_authority": 0,
         "trust_tier": "unverified_in_flight",
         "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
+        "policy_model": model_spec.canonical_id,
         "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "ready_to_execute": bool(sidecar["ready_to_execute"] and len(ranking["attack_queue"]) > 0),
         "purity_ranking": ranking,
         "sidecar": sidecar,
         "gate_stepper": gate_stepper,
     }
+    if sim_meta is not None:
+        report["sim_memory"] = sim_meta
+        report["sim_ledger_sha256"] = sim_meta["sim_ledger_sha256"]
     _assert_clean_public_json(json.dumps(report, sort_keys=True), context="purity_overnight_report")
     return report
 
@@ -889,6 +934,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-episodes", type=int, default=32)
     parser.add_argument("--max-cu", type=float, default=60.0)
     parser.add_argument("--session-id", default=None)
+    parser.add_argument("--sim-ledger", type=Path, default=None, help="Optional zero-PII ForgeSIM sim_ledger.json path")
+    parser.add_argument("--policy-model", default=DEFAULT_PHYSPROOF_MODEL, help="Validated >= Neon policy model")
     parser.add_argument("--report-out", type=Path, default=None, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 
@@ -916,6 +963,8 @@ def main(argv: list[str] | None = None) -> int:
         max_episodes=args.max_episodes,
         max_total_cu=args.max_cu,
         ledger=ledger,
+        sim_ledger_path=args.sim_ledger,
+        policy_model=args.policy_model,
     )
 
     if args.emit_telemetry:
