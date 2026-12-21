@@ -278,6 +278,17 @@ class TestWeakBSDReplayRunner(unittest.TestCase):
         self.assertAlmostEqual(eta["sec_per_module"], 1.2, places=3)
         self.assertLess(eta["projected_total_hours"], 5.0)
 
+        # Resume ETA accounts for initial_built modules accurately
+        eta_res = project_replay_eta(
+            built_modules=3295,
+            total_modules=8295,
+            elapsed_s=600.0,
+            cu_per_hr=3.43,
+            initial_built=2795,
+        )
+        self.assertAlmostEqual(eta_res["sec_per_module"], 1.2, places=3)
+        self.assertAlmostEqual(eta_res["projected_remaining_hours"], 5000 * 1.2 / 3600.0, places=3)
+
         g_pass = evaluate_g2_1_canary_gate(
             build_rc=0,
             built_modules=750,

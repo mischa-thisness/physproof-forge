@@ -913,9 +913,11 @@ def project_replay_eta(
     total_modules: int = EXPECTED_WEAKBSD_TOTAL_MODULES,
     elapsed_s: float,
     cu_per_hr: float = TPU_V5E1_CU_PER_HR,
+    initial_built: int = 0,
 ) -> dict[str, float]:
     """Compute wall-clock throughput (`s/mod`), projected total hours, and projected CU."""
-    if built_modules <= 0 or elapsed_s <= 0:
+    delta_built = built_modules - max(0, initial_built)
+    if delta_built <= 0 or elapsed_s <= 0:
         return {
             "sec_per_module": 0.0,
             "modules_per_min": 0.0,
@@ -924,11 +926,11 @@ def project_replay_eta(
             "projected_remaining_hours": 0.0,
             "projected_total_cu": 0.0,
         }
-    sec_per_mod = elapsed_s / float(built_modules)
-    proj_total_s = sec_per_mod * float(max(total_modules, built_modules))
-    proj_total_h = proj_total_s / 3600.0
+    sec_per_mod = elapsed_s / float(delta_built)
+    rem_mods = max(0, total_modules - built_modules)
     elapsed_h = elapsed_s / 3600.0
-    rem_h = max(0.0, proj_total_h - elapsed_h)
+    rem_h = (sec_per_mod * float(rem_mods)) / 3600.0
+    proj_total_h = elapsed_h + rem_h
     return {
         "sec_per_module": round(sec_per_mod, 4),
         "modules_per_min": round(60.0 / sec_per_mod, 2),
@@ -1287,15 +1289,7 @@ echo "=== WEAKBSD DETACHED REPLAY START run_id={run_id} jobs={jobs} targets={tgt
     if [ $((NOW - LAST_CKPT)) -ge "$CKPT_INTERVAL" ]; then
       CKPT_IDX=$((CKPT_IDX + 1))
       LAST_CKPT=$NOW
-      if [ -d "$PROJ_DIR/.lake/build/lib/lean" ]; then
-        STAGE_TMP="$CKPT_DIR/ckpt-$(printf '%03d' "$CKPT_IDX").tar.zst.tmp"
-        STAGE_OUT="$CKPT_DIR/ckpt-$(printf '%03d' "$CKPT_IDX").tar.zst"
-        if tar -C "$PROJ_DIR/.lake/build/lib/lean" -I "zstd -3 -T0" -cf "$STAGE_TMP" . 2>/dev/null; then
-          mv -f "$STAGE_TMP" "$STAGE_OUT"
-          sha256sum "$STAGE_OUT" > "$STAGE_OUT.sha256"
-          echo "=== LOCAL_CKPT_STAGED idx=$CKPT_IDX file=$STAGE_OUT elapsed=$ELAPSED ===" >> "$LOG_P"
-        fi
-      fi
+      echo "=== WATCHDOG_HEARTBEAT idx=$CKPT_IDX elapsed=$ELAPSED used_kb=$USED_KB ===" >> "$LOG_P"
     fi
     if [ -f "$RC_P" ]; then
       exit 0
@@ -1386,34 +1380,30 @@ def provision_tpu_v5e1_session(
     *,
     slot: str = DEFAULT_SLOT,
     pre_existing_sessions: Sequence[str] | None = None,
-    timeout_s: int = 240,
+    timeout_s: int = 360,
 ) -> tuple[tuple[str, ...], str]:
     """Provision a fresh `TPU v5e-1` session (`V5E1` ONLY — never silently falls back to GPU)."""
     existing = tuple(pre_existing_sessions) if pre_existing_sessions is not None else list_slot_sessions(slot)
     assert_weakbsd_session_safe(session, action="new", pre_existing_sessions=existing)
 
-    # First try `--public-api new -s <session> --tpu V5E1` (matches verified TPU v5e-1 provisioning).
-    for extra in (["--public-api"], []):
-        proc = subprocess.run(
-            _bitflux_colab_cmd(slot) + extra + ["new", "-s", session, "--tpu", REQUIRED_TPU_VARIANT],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            check=False,
-        )
-        combined = (proc.stdout + "\n" + proc.stderr).strip()
-        if proc.returncode == 0:
-            return existing, combined
-        if extra and ("unrecognized" in combined.lower() or "no such option" in combined.lower()):
-            continue
-        raise WeakBSDReplayError(
-            f"TPU {REQUIRED_TPU_VARIANT} provisioning failed on slot={slot} session={session} "
-            f"(rc={proc.returncode}; NOT falling back to GPU): {combined[-600:]}"
-        )
-    raise WeakBSDReplayError(f"TPU {REQUIRED_TPU_VARIANT} provisioning failed on slot={slot}")
+    # Use standard tunnel API directly (`--public-api` can hang or return 403 on colab-cli).
+    proc = subprocess.run(
+        _bitflux_colab_cmd(slot) + ["new", "-s", session, "--tpu", REQUIRED_TPU_VARIANT],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout_s,
+        check=False,
+    )
+    combined = (proc.stdout + "\n" + proc.stderr).strip()
+    if proc.returncode == 0:
+        return existing, combined
+    raise WeakBSDReplayError(
+        f"TPU {REQUIRED_TPU_VARIANT} provisioning failed on slot={slot} session={session} "
+        f"(rc={proc.returncode}; NOT falling back to GPU): {combined[-600:]}"
+    )
 
 
 def stop_session_safely(
@@ -1771,7 +1761,7 @@ build_dir = Path({proj_dir!r}) / ".lake/build/lib/lean"
 if not build_dir.exists():
     print("CKPT_JSON:" + json.dumps({{"ok": False, "error": "missing_build_dir"}}))
     raise SystemExit(0)
-subprocess.run(["tar", "-C", str(build_dir), "-I", "zstd -3 -T0", "-cf", str(tar_p), "."], check=True)
+subprocess.run(["tar", "-C", str(build_dir), "-I", "zstd -3 -T2", "-cf", str(tar_p), "."], check=True)
 hasher = hashlib.sha256()
 size = 0
 with tar_p.open("rb") as fh:
@@ -1836,7 +1826,7 @@ t0 = time.time()
 tar_p = Path("/tmp/weakbsd_ckpt_{ckpt_idx:03d}.tar.zst")
 tar_p.unlink(missing_ok=True)
 build_dir = Path({proj_dir!r}) / ".lake/build/lib/lean"
-subprocess.run(["tar", "-C", str(build_dir), "-I", "zstd -3 -T0", "-cf", str(tar_p), "."], check=True)
+subprocess.run(["tar", "-C", str(build_dir), "-I", "zstd -3 -T2", "-cf", str(tar_p), "."], check=True)
 h = hashlib.sha256()
 sz = 0
 with tar_p.open("rb") as fh:
@@ -1890,6 +1880,167 @@ print("CKPT_JSON:" + json.dumps({{"ok": True, "remote_path": str(tar_p), "bytes"
             "sha256_roundtrip_ok": sha_ok,
             "err": up.stderr[-200:] if up.returncode != 0 else "",
         }
+
+
+def restore_checkpoint_from_gcs(
+    session: str,
+    *,
+    proj_dir: str,
+    bucket: str,
+    source_run_id: str,
+    filename: str = "ckpt-001.tar.zst",
+    expected_sha256: str = "",
+    slot: str = DEFAULT_SLOT,
+    sa_json: str = "",
+    impersonate_sa: str = "",
+    owned_sessions: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Restore a GCS checkpoint into `.lake/build/lib/lean` with zero VM secrets + SHA-256 verification."""
+    clean_bucket, obj_path = validate_gcs_checkpoint_object(bucket, source_run_id, filename)
+    if expected_sha256 and len(expected_sha256.strip()) != 64:
+        raise ValueError(f"expected_sha256 must be 64 hex chars, got {expected_sha256!r}")
+    exp_sha = expected_sha256.strip().lower()
+
+    get_url = ""
+    sign_mode = "host_pull_restore"
+    if sa_json:
+        get_url = mint_gcs_v4_signed_url(
+            sa_json=sa_json,
+            bucket=clean_bucket,
+            object_path=obj_path,
+            method="GET",
+            content_type="",
+            expires_sec=900,
+        )
+        sign_mode = "gcs_v4_signed_url_node_crypto"
+    elif impersonate_sa:
+        get_url = mint_gcs_v4_signed_url_gcloud(
+            bucket=clean_bucket,
+            object_path=obj_path,
+            impersonate_sa=impersonate_sa,
+            method="GET",
+            content_type="",
+            expires_sec=900,
+        )
+        sign_mode = "gcs_v4_signed_url_gcloud_impersonate"
+
+    if not get_url:
+        raise WeakBSDReplayError(
+            "GCS V4 Signed GET URL is required for zero-VM-secret checkpoint restore "
+            "(pass --sa-op-doc or --impersonate-sa)"
+        )
+
+    restore_py = f"""
+import hashlib, json, subprocess, time
+from pathlib import Path
+
+t0 = time.time()
+tar_p = Path("/tmp/weakbsd_restore.tar.zst")
+tar_p.unlink(missing_ok=True)
+r = subprocess.run(
+    ["curl", "-sS", "-f", "-L", "-o", str(tar_p), {get_url!r}],
+    capture_output=True, text=True, timeout=600,
+)
+if r.returncode != 0 or not tar_p.is_file():
+    print("RESTORE_JSON:" + json.dumps({{"ok": False, "error": f"curl_rc={{r.returncode}}: {{r.stderr[-250:]}}"}}))
+    raise SystemExit(0)
+
+h = hashlib.sha256()
+sz = 0
+with tar_p.open("rb") as fh:
+    for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+        h.update(chunk)
+        sz += len(chunk)
+got_sha = h.hexdigest()
+exp_sha = {exp_sha!r}
+if exp_sha and got_sha != exp_sha:
+    tar_p.unlink(missing_ok=True)
+    print("RESTORE_JSON:" + json.dumps({{"ok": False, "error": f"sha256_mismatch:{{got_sha}}!={{exp_sha}}", "bytes": sz, "sha256": got_sha}}))
+    raise SystemExit(0)
+
+build_dir = Path({proj_dir!r}) / ".lake/build/lib/lean"
+build_dir.mkdir(parents=True, exist_ok=True)
+ex = subprocess.run(
+    ["tar", "-C", str(build_dir), "-I", "zstd -d -T2", "-xf", str(tar_p)],
+    capture_output=True, text=True, timeout=600,
+)
+tar_p.unlink(missing_ok=True)
+restored_oleans = sum(1 for _ in build_dir.rglob("*.olean"))
+print("RESTORE_JSON:" + json.dumps({{
+    "ok": ex.returncode == 0 and restored_oleans > 0,
+    "bytes": sz,
+    "sha256": got_sha,
+    "sha256_match": (got_sha == exp_sha) if exp_sha else True,
+    "restored_oleans": restored_oleans,
+    "dt_s": round(time.time() - t0, 1),
+    "err": ex.stderr[-250:] if ex.returncode != 0 else "",
+}}))
+"""
+    rc, out, err = colab_exec_python(
+        session,
+        restore_py,
+        slot=slot,
+        timeout_s=720,
+        owned_sessions=owned_sessions,
+    )
+    info: dict[str, Any] = {"ok": False, "error": f"exec_rc={rc} {err[-250:]}"}
+    for ln in out.splitlines():
+        if ln.startswith("RESTORE_JSON:"):
+            info = json.loads(ln[len("RESTORE_JSON:") :])
+            break
+    info["transport"] = sign_mode
+    info["zero_vm_secrets"] = True
+    info["object_path"] = obj_path
+    if not info.get("ok"):
+        raise WeakBSDReplayError(f"Checkpoint restore failed for gs://{clean_bucket}/{obj_path}: {info}")
+    return info
+
+
+def count_target_cone_modules(
+    session: str,
+    *,
+    proj_dir: str,
+    targets: Sequence[str] = FULL_REPLAY_TARGETS,
+    slot: str = DEFAULT_SLOT,
+    owned_sessions: Iterable[str] = (),
+) -> dict[str, Any]:
+    """Count exact transitive local (`OAI.*` / `ComparatorChallenges.*`) modules in `targets`."""
+    cone_py = f"""
+import json, re
+from pathlib import Path
+
+root = Path({proj_dir!r})
+imp_rx = re.compile(r"(?m)^(?:(?:public|private)\\s+)?(?:meta\\s+)?import\\s+(?:all\\s+)?((?:OAI|ComparatorChallenges)\\.[A-Za-z0-9_.]+)")
+seen = set()
+stack = list({list(targets)!r})
+while stack:
+    m = stack.pop()
+    if m in seen:
+        continue
+    p = root / (m.replace(".", "/") + ".lean")
+    if not p.is_file():
+        continue
+    seen.add(m)
+    txt = p.read_text(encoding="utf-8", errors="replace")
+    for dep in imp_rx.findall(txt):
+        if dep not in seen:
+            stack.append(dep)
+oai_build = root / ".lake/build/lib/lean"
+built_in_cone = sum(1 for m in seen if (oai_build / (m.replace(".", "/") + ".olean")).is_file())
+print("CONE_JSON:" + json.dumps({{"cone_total": len(seen), "built_in_cone": built_in_cone}}))
+"""
+    rc, out, err = colab_exec_python(
+        session,
+        cone_py,
+        slot=slot,
+        timeout_s=90,
+        owned_sessions=owned_sessions,
+    )
+    if rc == 0:
+        for ln in out.splitlines():
+            if ln.startswith("CONE_JSON:"):
+                return json.loads(ln[len("CONE_JSON:") :])
+    return {"cone_total": EXPECTED_WEAKBSD_TOTAL_MODULES, "built_in_cone": 0, "warn": (err or out)[-200:]}
 
 
 def launch_detached_full_replay(
@@ -2260,14 +2411,20 @@ def watch_detached_replay(
     engine_op_item: str = "PhysProof Engine Ingest Token",
     poll_interval_s: int = 60,
     ckpt_interval_s: int = CHECKPOINT_INTERVAL_SECONDS,
+    rollup_interval_s: int = 180,
+    rollup_module_stride: int = 250,
+    initial_built: int = 0,
+    total_modules: int = EXPECTED_WEAKBSD_TOTAL_MODULES,
+    pre_existing_sessions: Sequence[str] = (),
 ) -> int:
-    """Host-side 0-LLM-token detached watcher: 45m V4 ckpts + 500-mod engine rollups + K2 kill & teardown."""
+    """Host-side 0-LLM-token detached watcher: periodic V4 ckpts + live engine rollups + K2 kill & teardown."""
     owned = (session,)
     sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
     engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
     t0 = time.time()
     last_ckpt_ts = t0
-    last_rollup_mods = -PROGRESS_ROLLUP_MODULE_STRIDE
+    last_rollup_ts = 0.0
+    last_rollup_mods = initial_built - rollup_module_stride
     ckpt_idx = 0
     peak_rss = 0.0
     peak_vma = 0
@@ -2275,6 +2432,7 @@ def watch_detached_replay(
     status_out = "RUNNING"
     final_rc: int | None = None
     last_st: dict[str, Any] = {}
+    eff_total = max(1, int(total_modules or EXPECTED_WEAKBSD_TOTAL_MODULES))
 
     try:
         while True:
@@ -2290,30 +2448,42 @@ def watch_detached_replay(
             ram_gib = float(st.get("ram_gib", TPU_V5E1_RAM_GIB))
             vma = int(st.get("max_lean_vma", 0))
             built = int(st.get("built_oleans", 0))
+            delta_built = max(0, built - initial_built)
             peak_rss = max(peak_rss, rss)
             peak_vma = max(peak_vma, vma)
-            eta = project_replay_eta(built_modules=built, elapsed_s=elapsed_s, cu_per_hr=TPU_V5E1_CU_PER_HR)
+            eta = project_replay_eta(
+                built_modules=built,
+                total_modules=eff_total,
+                elapsed_s=elapsed_s,
+                cu_per_hr=TPU_V5E1_CU_PER_HR,
+                initial_built=initial_built,
+            )
 
             print(
-                f"[WATCH {elapsed_s/60:.1f}m | {est_cu:.2f} CU] oleans={built}/{EXPECTED_WEAKBSD_TOTAL_MODULES} "
-                f"rss={rss:.2f}/{ram_gib}GiB vma={vma} procs={st.get('lean_procs')} job={st.get('last_job')}",
+                f"[WATCH {elapsed_s/60:.1f}m | {est_cu:.2f} CU] oleans={built}/{eff_total} (+{delta_built}) "
+                f"rss={rss:.2f}/{ram_gib}GiB vma={vma} procs={st.get('lean_procs')} "
+                f"eta={eta['projected_remaining_hours']:.2f}h job={st.get('last_job')}",
                 flush=True,
             )
 
-            if built - last_rollup_mods >= PROGRESS_ROLLUP_MODULE_STRIDE:
+            now_ts = time.time()
+            if (built - last_rollup_mods >= rollup_module_stride) or (now_ts - last_rollup_ts >= rollup_interval_s):
                 last_rollup_mods = built
+                last_rollup_ts = now_ts
+                eta_note = f"+{delta_built} new · ETA {eta['projected_remaining_hours']:.2f}h" if delta_built > 0 else "verifying restored cache"
                 emit_engine_rollup(
                     build_engine_rollup_payload(
                         run_id=run_id,
                         phase="full",
                         built_modules=built,
-                        total_modules=EXPECTED_WEAKBSD_TOTAL_MODULES,
+                        total_modules=eff_total,
                         rss_gib=rss,
                         ram_gib=ram_gib,
                         max_lean_vma=vma,
                         elapsed_s=elapsed_s,
                         est_cu=est_cu,
                         last_job=str(st.get("last_job") or ""),
+                        note=eta_note,
                         active=True,
                     ),
                     token=engine_tok,
@@ -2324,9 +2494,9 @@ def watch_detached_replay(
                     peak_rss_gib=peak_rss,
                     radcom_precompile_failed=bool(st.get("radcom_precompile_failed", False)),
                     elapsed_hours=elapsed_s / 3600.0,
-                    projected_total_hours=eta["projected_total_hours"] if built >= 1000 and elapsed_s >= 600 else 0.0,
+                    projected_total_hours=eta["projected_total_hours"] if delta_built >= 300 and elapsed_s >= 900 else 0.0,
                     est_cu=est_cu,
-                    projected_total_cu=eta["projected_total_cu"] if built >= 1000 and elapsed_s >= 600 else 0.0,
+                    projected_total_cu=eta["projected_total_cu"] if delta_built >= 300 and elapsed_s >= 900 else 0.0,
                 )
             )
             if k2["triggered"]:
@@ -2346,7 +2516,7 @@ def watch_detached_replay(
                 status_out = str(st.get("status") or ("PASSED" if final_rc == 0 else f"FAILED_RC_{final_rc}"))
                 break
 
-            if time.time() - last_ckpt_ts >= ckpt_interval_s:
+            if time.time() - last_ckpt_ts >= ckpt_interval_s and built > initial_built:
                 ckpt_idx += 1
                 ck = upload_and_verify_checkpoint(
                     session,
@@ -2367,34 +2537,36 @@ def watch_detached_replay(
                         run_id=run_id,
                         phase="full",
                         built_modules=built,
-                        total_modules=EXPECTED_WEAKBSD_TOTAL_MODULES,
+                        total_modules=eff_total,
                         rss_gib=rss,
                         ram_gib=ram_gib,
                         max_lean_vma=vma,
                         elapsed_s=elapsed_s,
                         est_cu=est_cu,
-                        note=f"Checkpoint #{ckpt_idx} ok={ck.get('ok')} bytes={ck.get('bytes')}",
+                        note=f"Checkpoint #{ckpt_idx} ok={ck.get('ok')} bytes={ck.get('bytes')} sha={str(ck.get('sha256') or '')[:12]}",
                         kind="ok" if ck.get("ok") else "warn",
                         active=True,
                     ),
                     token=engine_tok,
                 )
 
-        # Final checkpoint + receipt + engine closeout
-        ckpt_idx += 1
-        ck_final = upload_and_verify_checkpoint(
-            session,
-            proj_dir=proj_dir,
-            bucket=gcs_bucket,
-            run_id=run_id,
-            ckpt_idx=ckpt_idx,
-            slot=slot,
-            sa_json=sa_json,
-            impersonate_sa=impersonate_sa,
-            full_sha256_roundtrip=False,
-            owned_sessions=owned,
-        )
-        checkpoints.append(ck_final)
+        # Final checkpoint (if progress was made) + receipt + engine closeout
+        final_built = int(last_st.get("built_oleans", initial_built))
+        if final_built > initial_built:
+            ckpt_idx += 1
+            ck_final = upload_and_verify_checkpoint(
+                session,
+                proj_dir=proj_dir,
+                bucket=gcs_bucket,
+                run_id=run_id,
+                ckpt_idx=ckpt_idx,
+                slot=slot,
+                sa_json=sa_json,
+                impersonate_sa=impersonate_sa,
+                full_sha256_roundtrip=False,
+                owned_sessions=owned,
+            )
+            checkpoints.append(ck_final)
         elapsed_s = time.time() - t0
         est_cu = round((elapsed_s / 3600.0) * TPU_V5E1_CU_PER_HR, 3)
 
@@ -2407,7 +2579,9 @@ def watch_detached_replay(
             "session": session,
             "status": status_out,
             "build_rc": final_rc,
-            "built_modules": int(last_st.get("built_oleans", 0)),
+            "initial_built_modules": initial_built,
+            "built_modules": final_built,
+            "total_modules": eff_total,
             "peak_rss_gib": peak_rss,
             "peak_lean_vma": peak_vma,
             "elapsed_s": round(elapsed_s, 1),
@@ -2424,8 +2598,8 @@ def watch_detached_replay(
             build_engine_rollup_payload(
                 run_id=run_id,
                 phase="full",
-                built_modules=int(last_st.get("built_oleans", 0)),
-                total_modules=EXPECTED_WEAKBSD_TOTAL_MODULES,
+                built_modules=final_built,
+                total_modules=eff_total,
                 rss_gib=peak_rss,
                 ram_gib=float(last_st.get("ram_gib", TPU_V5E1_RAM_GIB)),
                 max_lean_vma=peak_vma,
@@ -2440,9 +2614,150 @@ def watch_detached_replay(
         return 0 if final_rc == 0 else 1
     finally:
         try:
-            stop_session_safely(session, slot=slot, owned_sessions=owned)
+            stop_session_safely(
+                session,
+                slot=slot,
+                pre_existing_sessions=pre_existing_sessions,
+                owned_sessions=owned,
+            )
         except Exception as exc:
             print(f"[watch teardown warn] {exc}", flush=True)
+
+
+def resume_full_replay(
+    *,
+    session: str = DEFAULT_SESSION_NAME,
+    slot: str = DEFAULT_SLOT,
+    run_id: str,
+    gcs_bucket: str,
+    resume_run_id: str,
+    resume_ckpt: str = "ckpt-001.tar.zst",
+    resume_sha256: str = "",
+    jobs: int = 10,
+    targets: Sequence[str] = FULL_REPLAY_TARGETS,
+    receipt_path: Path,
+    sa_op_doc: str = "",
+    impersonate_sa: str = "",
+    engine_op_item: str = "PhysProof Engine Ingest Token",
+    poll_interval_s: int = 60,
+    ckpt_interval_s: int = 1800,
+    rollup_interval_s: int = 180,
+) -> int:
+    """Provision TPU v5e-1, bootstrap VM, restore GCS checkpoint (zero VM secrets), and run full replay."""
+    pre_existing = list_slot_sessions(slot)
+    owned = (session,)
+    sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
+    engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
+
+    pre_existing, prov_out = provision_tpu_v5e1_session(
+        session,
+        slot=slot,
+        pre_existing_sessions=pre_existing,
+    )
+    print(f"[resume-full] Provisioned {slot.upper()} {session}: {prov_out[:200]}", flush=True)
+
+    handed_to_watcher = False
+    try:
+        setup = setup_weakbsd_vm(session, slot=slot, jobs=jobs, owned_sessions=owned)
+        proj_dir = setup["proj_dir"]
+        ram_gib = float(setup["ram_gib"])
+        print(
+            f"[resume-full] VM ready: {setup['cpus']} vCPU, {ram_gib} GiB, "
+            f"mathlib_oleans={setup['mathlib_oleans']}, setup={setup['setup_dt_s']}s",
+            flush=True,
+        )
+
+        restore = restore_checkpoint_from_gcs(
+            session,
+            proj_dir=proj_dir,
+            bucket=gcs_bucket,
+            source_run_id=resume_run_id,
+            filename=resume_ckpt,
+            expected_sha256=resume_sha256,
+            slot=slot,
+            sa_json=sa_json,
+            impersonate_sa=impersonate_sa,
+            owned_sessions=owned,
+        )
+        initial_built = int(restore["restored_oleans"])
+        print(
+            f"[resume-full] Restored {initial_built} .oleans ({restore['bytes']} B, "
+            f"sha256_match={restore['sha256_match']}) in {restore['dt_s']}s",
+            flush=True,
+        )
+
+        cone = count_target_cone_modules(
+            session,
+            proj_dir=proj_dir,
+            targets=targets,
+            slot=slot,
+            owned_sessions=owned,
+        )
+        cone_total = int(cone.get("cone_total") or EXPECTED_WEAKBSD_TOTAL_MODULES)
+        print(
+            f"[resume-full] Target cone size: {cone_total} local modules "
+            f"({cone.get('built_in_cone', 0)} already present in cone; {initial_built} total .oleans)",
+            flush=True,
+        )
+
+        emit_engine_rollup(
+            build_engine_rollup_payload(
+                run_id=run_id,
+                phase="resume",
+                built_modules=initial_built,
+                total_modules=cone_total,
+                rss_gib=0.0,
+                ram_gib=ram_gib,
+                max_lean_vma=0,
+                elapsed_s=float(setup["setup_dt_s"]) + float(restore["dt_s"]),
+                est_cu=((float(setup["setup_dt_s"]) + float(restore["dt_s"])) / 3600.0) * TPU_V5E1_CU_PER_HR,
+                note=f"Resumed -j {jobs} from {resume_run_id}/{resume_ckpt} ({initial_built}/{cone_total} .oleans, ckpt every {ckpt_interval_s//60}m)",
+                active=True,
+            ),
+            token=engine_tok,
+        )
+
+        launch = launch_detached_full_replay(
+            session,
+            proj_dir=proj_dir,
+            run_id=run_id,
+            slot=slot,
+            targets=targets,
+            jobs=jobs,
+            owned_sessions=owned,
+            run_axiom_audit=True,
+        )
+        print(f"[resume-full] Detached build launched: {json.dumps(launch)}", flush=True)
+
+        handed_to_watcher = True
+        return watch_detached_replay(
+            session=session,
+            slot=slot,
+            proj_dir=proj_dir,
+            run_id=run_id,
+            gcs_bucket=gcs_bucket,
+            receipt_path=receipt_path,
+            sa_op_doc=sa_op_doc,
+            impersonate_sa=impersonate_sa,
+            engine_op_item=engine_op_item,
+            poll_interval_s=poll_interval_s,
+            ckpt_interval_s=ckpt_interval_s,
+            rollup_interval_s=rollup_interval_s,
+            initial_built=initial_built,
+            total_modules=cone_total,
+            pre_existing_sessions=pre_existing,
+        )
+    finally:
+        if not handed_to_watcher:
+            try:
+                stop_session_safely(
+                    session,
+                    slot=slot,
+                    pre_existing_sessions=pre_existing,
+                    owned_sessions=owned,
+                )
+            except Exception as exc:
+                print(f"[resume-full teardown warn] {exc}", flush=True)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -2492,7 +2807,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_st.add_argument("--proj-dir", default="/content/weakbsd/openai-math/lean")
     p_st.add_argument("--run-id", required=True)
 
-    p_watch = sub.add_parser("watch", help="Run detached host-side watcher (45m ckpts + 500-mod rollups + K2 kill)")
+    p_watch = sub.add_parser("watch", help="Run detached host-side watcher (periodic ckpts + live rollups + K2 kill)")
     p_watch.add_argument("--slot", default=DEFAULT_SLOT, choices=ALLOWED_SLOTS)
     p_watch.add_argument("--session", default=DEFAULT_SESSION_NAME)
     p_watch.add_argument("--proj-dir", default="/content/weakbsd/openai-math/lean")
@@ -2502,6 +2817,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_watch.add_argument("--sa-op-doc", default="")
     p_watch.add_argument("--impersonate-sa", default="")
     p_watch.add_argument("--poll-interval", type=int, default=60)
+    p_watch.add_argument("--ckpt-interval", type=int, default=CHECKPOINT_INTERVAL_SECONDS)
+    p_watch.add_argument("--rollup-interval", type=int, default=180)
+    p_watch.add_argument("--initial-built", type=int, default=0)
+    p_watch.add_argument("--total-modules", type=int, default=EXPECTED_WEAKBSD_TOTAL_MODULES)
+
+    p_resume = sub.add_parser("resume-full", help="Provision TPU v5e-1, restore GCS checkpoint (zero VM secrets) & run full WeakBSD replay")
+    p_resume.add_argument("--slot", default=DEFAULT_SLOT, choices=ALLOWED_SLOTS)
+    p_resume.add_argument("--session", default=DEFAULT_SESSION_NAME)
+    p_resume.add_argument("--run-id", default=f"resume-tpu5e1-{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%SZ')}")
+    p_resume.add_argument("--gcs-bucket", required=True)
+    p_resume.add_argument("--resume-run-id", required=True)
+    p_resume.add_argument("--resume-ckpt", default="ckpt-001.tar.zst")
+    p_resume.add_argument("--resume-sha256", default="")
+    p_resume.add_argument("--jobs", type=int, default=10)
+    p_resume.add_argument("--targets", nargs="+", default=list(FULL_REPLAY_TARGETS))
+    p_resume.add_argument("--receipt", required=True)
+    p_resume.add_argument("--sa-op-doc", default="")
+    p_resume.add_argument("--impersonate-sa", default="")
+    p_resume.add_argument("--poll-interval", type=int, default=60)
+    p_resume.add_argument("--ckpt-interval", type=int, default=1800)
+    p_resume.add_argument("--rollup-interval", type=int, default=180)
 
     p_stop = sub.add_parser("stop", help="Safely stop owned exp-weakbsd-* session (refuses siblings)")
     p_stop.add_argument("--slot", default=DEFAULT_SLOT, choices=ALLOWED_SLOTS)
@@ -2583,6 +2919,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             sa_op_doc=args.sa_op_doc,
             impersonate_sa=args.impersonate_sa,
             poll_interval_s=args.poll_interval,
+            ckpt_interval_s=args.ckpt_interval,
+            rollup_interval_s=args.rollup_interval,
+            initial_built=args.initial_built,
+            total_modules=args.total_modules,
+        )
+
+    if args.cmd == "resume-full":
+        return resume_full_replay(
+            session=args.session,
+            slot=args.slot,
+            run_id=args.run_id,
+            gcs_bucket=args.gcs_bucket,
+            resume_run_id=args.resume_run_id,
+            resume_ckpt=args.resume_ckpt,
+            resume_sha256=args.resume_sha256,
+            jobs=args.jobs,
+            targets=args.targets,
+            receipt_path=Path(args.receipt),
+            sa_op_doc=args.sa_op_doc,
+            impersonate_sa=args.impersonate_sa,
+            poll_interval_s=args.poll_interval,
+            ckpt_interval_s=args.ckpt_interval,
+            rollup_interval_s=args.rollup_interval,
         )
 
     if args.cmd == "stop":
