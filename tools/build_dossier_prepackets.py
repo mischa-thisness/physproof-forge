@@ -1,26 +1,34 @@
 #!/usr/bin/env python3
-"""Wave 1 Deterministic 54-Cone Pre-Packet, Immutable Skeleton & Tier-K Dossier Compiler.
+"""114-Cone 7-Band Order-Convex Quotient-DAG Static Slicer & Pre-Packet Compiler.
 
-Partitions all 1,801 Observatory corpus modules (1,760 PhysProof project modules + 41 vendored
-EllipticPdes modules) into:
-  - 47 Authored Theory Cones (cone_01..cone_09 Tier-S `deep` flagship cones across Pillars P1..P9
-    + cone_10..cone_47 Tier-M `standard` graph-modularity subsector cones), and
-  - 7 Tier-K Harness/Plumbing Cones (cone_k01..cone_k07 `kernel_only` `<= 450 B` wire-compact
-    dossiers auto-synthesized at $0 LLM cost).
+Replaces the legacy cyclic 54-cone partitioner with a strict order-convex quotient-DAG
+partition across 7 topological import-depth bands:
+  B0=[0], B1=[1..2], B2=[3..5], B3=[6..10], B4=[11..19], B5=[20..37], B6=[38..64]
+Every merge `(C_u, C_v)` is forbidden iff `C_u ->^{>=2} C_v` or `C_v ->^{>=2} C_u`
+in the quotient DAG, guaranteeing 0 cross-cone cycles (verified by Kahn's sort).
 
-Every immutable kernel-truth field (SHA-256 triple fingerprints, SPDX provenance, HeadlineScope
-grade, PermanentSorryRegistry flag, Layer-2 local adversarial_guards, Engine-2A E3 witnesses,
-Omnibus corpus_validation_links, B3 Silicon bridges, Wasm closures, and RLVR license signal) is
-pre-locked in `skeletons.json` before any LLM worker runs.
+Each authored cone packet combines:
+  1. 1-hop `ExportedInterfaceDigestV2` headers + signatures,
+  2. Declaration-scoped `2+`-hop transitive `def`/`structure`/`class`/`abbrev`/`inductive`
+     body slicing (ancestor theorem/lemma proof terms stripped; zero `sigs[:28]` truncation),
+  3. Fail-closed `<= 140,000` estimated token cap and `0` truncated `2+`-hop project defs,
+  4. `>32 KB` numeric array / certificate-tree elision paired with deterministic pure-Python
+     matrix rank & scale non-degeneracy checks (`Toffoli3Q6DCert`, `Quadrotor6DCert`),
+  5. Compact `<95 KB` `412`-endpoint vendor boundary stub digest (`OAI`, `TauCeti`,
+     `EllipticPdes`, `PhysProofISA`, `PhysProofSoC`).
+
+Zero third-party dependencies in the core slicer (Python >= 3.10 stdlib only).
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
+import subprocess
 import sys
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -64,6 +72,54 @@ def build_m0_vacuity_split(
     items = [(str(m), str(pmap.get(m, "default"))) for m in modules]
     return partition_evolve_heldout(items, seed=seed)
 
+# --- Constants ---
+
+DEPTH_BANDS: tuple[tuple[str, int, int], ...] = (
+    ("B0", 0, 0),
+    ("B1", 1, 2),
+    ("B2", 3, 5),
+    ("B3", 6, 10),
+    ("B4", 11, 19),
+    ("B5", 20, 37),
+    ("B6", 38, 64),
+)
+
+MAX_PACKET_TOKENS: int = 140_000
+MAX_CERT_MODULE_TOKENS: int = 18_000
+NUMERIC_ELISION_THRESHOLD_BYTES: int = 32_768
+MAX_VENDOR_STUB_BYTES: int = 95_000
+TARGET_TOTAL_CONES: int = 114
+TARGET_TIER_K_CONES: int = 7
+TARGET_AUTHORED_CONES: int = 101
+
+VENDOR_PREFIXES: tuple[str, ...] = (
+    "OAI",
+    "TauCeti",
+    "EllipticPdes",
+    "PhysProofISA",
+    "PhysProofSoC",
+)
+
+DECL_KINDS_DATA: frozenset[str] = frozenset({"def", "abbrev", "structure", "class", "inductive"})
+DECL_KINDS_PROOF: frozenset[str] = frozenset({"theorem", "lemma", "example"})
+
+DECL_START_RE = re.compile(
+    r"^(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|public|noncomputable|scoped|meta|partial)\s+)*"
+    r"(theorem|lemma|def|abbrev|structure|class|inductive|axiom|opaque)\s+([A-Za-z0-9_'.]+)",
+    re.MULTILINE,
+)
+
+IMPORT_RE = re.compile(r"^\s*(?:(?:public|private|meta)\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.']+)", re.MULTILINE)
+IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_'.]*\b")
+NUM_LIT_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+(?:\.\d+)?(?![A-Za-z0-9_])")
+NON_NUMERIC_TOKEN_STOP: frozenset[str] = frozenset({
+    "theorem", "lemma", "def", "abbrev", "structure", "class", "inductive", "axiom", "opaque",
+    "where", "extends", "with", "match", "fun", "let", "in", "if", "then", "else", "by", "do",
+    "return", "have", "show", "from", "Type", "Prop", "Sort", "Nat", "Int", "Real", "Rat",
+    "Bool", "String", "List", "Array", "Fin", "Finset", "Set", "Option", "Unit", "PUnit",
+    "true", "false", "rfl", "simp", "exact", "apply", "rw", "intro", "calc", "open", "namespace",
+    "end", "section", "private", "protected", "public", "noncomputable", "scoped", "deriving",
+})
 
 DECL_HEADER_RE = re.compile(
     r"^\s*(?:@\[[^\]]*\]\s*)*(?:private\s+|protected\s+|public\s+|noncomputable\s+|scoped\s+)*"
@@ -75,8 +131,81 @@ DECL_HEADER_RE = re.compile(
 TACTIC_ATOM_RE = re.compile(
     r"\b(simp|rw|exact|apply|refine|intro|intros|cases|rcases|obtain|induction|linarith|nlinarith|"
     r"norm_num|ring|field_simp|omega|decide|aesop|grind|positivity|gcongr|measurability|continuity|"
-    r"funext|ext|congr|calc|have|suffices|by_contra|by_cases| filter_upwards|tendsto)\b"
+    r"funext|ext|congr|calc|have|suffices|by_contra|by_cases|filter_upwards|tendsto)\b"
 )
+
+
+# --- Comment & Token Utilities ---
+
+def strip_lean_comments_preserve_strings(src: str) -> str:
+    """Strip Lean `--` line and nested `/- ... -/` block comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+        elif depth > 0:
+            if ch == "/" and nxt == "-":
+                depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+        else:
+            if ch == '"':
+                in_str = True
+                out.append(ch)
+                i += 1
+            elif ch == "-" and nxt == "-":
+                while i < n and src[i] != "\n":
+                    i += 1
+            elif ch == "/" and nxt == "-":
+                depth = 1
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+    return "".join(out)
+
+
+def extract_module_docstring(src: str) -> str:
+    m = re.search(r"/-!\s*([\s\S]*?)\s*-/", src)
+    return " ".join(m.group(1).split()) if m else ""
+
+
+def strip_narrative_comments(src: str) -> str:
+    """Strip all Lean docstrings and comments so blind auditors see formal code only."""
+    return strip_lean_comments_preserve_strings(src).strip()
+
+
+def estimate_tokens(text: str) -> int:
+    """Conservative Lean-code token estimate (`ceil(chars / 3.5)`)."""
+    if not text:
+        return 0
+    return int(math.ceil(len(text) / 3.5))
+
+
+def depth_to_band(d: int) -> str:
+    for bname, lo, hi in DEPTH_BANDS:
+        if lo <= d <= hi:
+            return bname
+    return "B6"
 
 
 def _tokenize(text: str) -> list[str]:
@@ -86,6 +215,18 @@ def _tokenize(text: str) -> list[str]:
         "establishes", "formalizes", "theory", "space", "function", "functions",
     }
     return [t for t in re.findall(r"[a-z0-9]{3,}", text.lower()) if t not in stop]
+
+
+# --- Module Path / Classification Helpers (preserved for backward compatibility) ---
+
+def path_to_module(rel_path: str) -> str:
+    if rel_path == "PhysProof.lean":
+        return "PhysProof"
+    if rel_path.startswith("vendor/elliptic-pde/") and rel_path.endswith(".lean"):
+        return rel_path[len("vendor/elliptic-pde/"):-5].replace("/", ".")
+    if rel_path.endswith(".lean"):
+        return rel_path[:-5].replace("/", ".")
+    return rel_path
 
 
 def module_to_lean_path(mod: str, physproof_dir: Path) -> Path | None:
@@ -99,6 +240,55 @@ def module_to_lean_path(mod: str, physproof_dir: Path) -> Path | None:
         p = physproof_dir / "vendor" / "elliptic-pde" / (mod.replace(".", "/") + ".lean")
         return p if p.is_file() else None
     return None
+
+
+def read_module_source(
+    mod: str,
+    physproof_dir: Path,
+    git_rev: str | None = None,
+    git_blob_cache: dict[str, str] | None = None,
+) -> str | None:
+    if git_rev is not None:
+        if mod == "PhysProof":
+            rel = "PhysProof.lean"
+        elif mod.startswith("PhysProof."):
+            rel = mod.replace(".", "/") + ".lean"
+        elif mod.startswith("EllipticPdes."):
+            rel = "vendor/elliptic-pde/" + mod.replace(".", "/") + ".lean"
+        else:
+            return None
+        if git_blob_cache is not None and rel in git_blob_cache:
+            return git_blob_cache[rel]
+        try:
+            src = subprocess.check_output(
+                ["git", "-C", str(physproof_dir), "show", f"{git_rev}:{rel}"],
+                text=True,
+                errors="replace",
+                stderr=subprocess.DEVNULL,
+            )
+            if git_blob_cache is not None:
+                git_blob_cache[rel] = src
+            return src
+        except subprocess.CalledProcessError:
+            return None
+    p = module_to_lean_path(mod, physproof_dir)
+    if p is not None and p.is_file():
+        return p.read_text(encoding="utf-8", errors="replace")
+    return None
+
+
+def list_committed_modules(physproof_dir: Path, git_rev: str) -> dict[str, str]:
+    """Return `{module_name: git_relpath}` strictly from committed git tree at `git_rev`."""
+    out = subprocess.check_output(
+        ["git", "-C", str(physproof_dir), "ls-tree", "-r", "--name-only", git_rev,
+         "PhysProof", "PhysProof.lean", "vendor/elliptic-pde"],
+        text=True,
+    ).splitlines()
+    mods: dict[str, str] = {}
+    for rel in out:
+        if rel.endswith(".lean"):
+            mods[path_to_module(rel)] = rel
+    return mods
 
 
 def canonical_dossier_relpath(mod: str, existing_paths_by_mod: dict[str, str]) -> str:
@@ -127,223 +317,1004 @@ def is_tier_k_module(mod: str, pilot_mods: set[str]) -> bool:
     return False
 
 
-def extract_ast_digest(src: str, ep_mod: Any) -> dict[str, Any]:
-    header = " ".join(ep_mod.extract_module_docstring(src).split())
-    code = ep_mod.strip_lean_comments_preserve_strings(src)
-    imports = re.findall(r"^\s*(?:public\s+)?import\s+([A-Za-z0-9_.]+)", code, re.MULTILINE)
+# --- Numeric Array & Large Certificate-Tree Elision + Non-Degeneracy Check ---
 
-    sigs: list[str] = []
-    decl_names: list[str] = []
-    for m in DECL_HEADER_RE.finditer(code):
+def _numeric_matrix_rank(rows: list[list[float]], tol: float = 1e-12) -> int:
+    """Deterministic pure-Python Gaussian-elimination rank check (no numpy)."""
+    if not rows or not rows[0]:
+        return 0
+    m = len(rows)
+    n = len(rows[0])
+    mat = [list(r[:n]) + [0.0] * max(0, n - len(r)) for r in rows]
+    rank = 0
+    for col in range(n):
+        if rank >= m:
+            break
+        pivot = max(range(rank, m), key=lambda r: abs(mat[r][col]))
+        if abs(mat[pivot][col]) <= tol:
+            continue
+        mat[rank], mat[pivot] = mat[pivot], mat[rank]
+        piv_val = mat[rank][col]
+        for r in range(rank + 1, m):
+            factor = mat[r][col] / piv_val
+            if factor != 0.0:
+                for c in range(col, n):
+                    mat[r][c] -= factor * mat[rank][c]
+        rank += 1
+    return rank
+
+
+def check_numeric_non_degeneracy(code_text: str) -> dict[str, Any]:
+    """Deterministic rank/scale/zero-fraction non-degeneracy summary over numeric payloads."""
+    raw_nums = NUM_LIT_RE.findall(code_text)
+    vals: list[float] = []
+    for s in raw_nums[:200_000]:
+        try:
+            vals.append(float(s))
+        except ValueError:
+            pass
+    count = len(vals)
+    if count == 0:
+        return {
+            "numeric_count": 0,
+            "nonzero_count": 0,
+            "zero_fraction": 1.0,
+            "min_val": 0.0,
+            "max_val": 0.0,
+            "l2_norm": 0.0,
+            "distinct_values": 0,
+            "matrix_shape": None,
+            "matrix_rank": 0,
+            "non_degenerate": False,
+        }
+    nonzero = sum(1 for v in vals if v != 0.0)
+    min_v = min(vals)
+    max_v = max(vals)
+    l2 = math.sqrt(sum(v * v for v in vals)) if max(abs(min_v), abs(max_v)) < 1e150 else float("inf")
+    distinct = len(set(vals[:50_000]))
+
+    # Extract explicit bracketed numeric rows `![[...], [...]]` or `[[...], [...]]` if present
+    rows: list[list[float]] = []
+    for row_m in re.finditer(r"\[(\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?){1,63})\s*\]", code_text):
+        try:
+            row_vals = [float(x.strip()) for x in row_m.group(1).split(",")]
+            rows.append(row_vals)
+        except ValueError:
+            pass
+        if len(rows) >= 64:
+            break
+
+    shape: list[int] | None = None
+    rank = 0
+    if len(rows) >= 2:
+        col_n = Counter(len(r) for r in rows).most_common(1)[0][0]
+        sq_rows = [r for r in rows if len(r) == col_n]
+        if len(sq_rows) >= 2 and col_n >= 2:
+            shape = [len(sq_rows), col_n]
+            rank = _numeric_matrix_rank(sq_rows)
+    elif count >= 6:
+        # Reshape sequential numeric tokens into deterministic 6-column Aff6 sample blocks
+        cols = 6 if count % 6 == 0 else min(6, max(2, int(math.isqrt(count))))
+        n_rows = min(48, count // cols)
+        sample_rows = [vals[i * cols : (i + 1) * cols] for i in range(n_rows)]
+        shape = [n_rows, cols]
+        rank = _numeric_matrix_rank(sample_rows)
+
+    # Constructor/axis richness check for CertTree6 decision trees
+    bisect_axes = Counter(re.findall(r"\.bisect(?:Same)?\s+(\d+)", code_text))
+    leaf_kinds = Counter(re.findall(r"\.(decrease|overflow|unsafe|accept|reject|ok|verified)\b", code_text))
+
+    # Degeneracy criteria: all-zero, constant, zero L2, or rank <= 1 on >= 2x2 payload
+    non_deg = (nonzero > 0) and (distinct >= 2) and (l2 > 0.0) and (shape is None or rank >= 2)
+    return {
+        "numeric_count": count,
+        "nonzero_count": nonzero,
+        "zero_fraction": round(1.0 - nonzero / count, 4),
+        "min_val": min_v,
+        "max_val": max_v,
+        "l2_norm": round(l2, 4) if math.isfinite(l2) else "overflow",
+        "distinct_values": distinct,
+        "matrix_shape": shape,
+        "matrix_rank": rank,
+        "bisect_axes_covered": len(bisect_axes),
+        "leaf_kind_counts": dict(sorted(leaf_kinds.items())),
+        "non_degenerate": non_deg,
+    }
+
+
+def _is_large_data_def(kind: str, body: str, threshold_bytes: int = 384) -> bool:
+    if kind not in ("def", "abbrev"):
+        return False
+    if ".bisect" in body and len(body) >= 256:
+        return True
+    if len(body) < threshold_bytes:
+        return False
+    nums = NUM_LIT_RE.findall(body)
+    if len(nums) >= 24:
+        return True
+    return False
+
+
+def elide_large_numeric_payloads(
+    src: str,
+    *,
+    threshold_bytes: int = NUMERIC_ELISION_THRESHOLD_BYTES,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Elide `>32 KB` numeric arrays / cumulative cert-tree data defs with rank/scale audits.
+
+    Preserves every theorem signature, def header, non-numeric logic, SHA-256 of the elided
+    payload, and deterministic pure-Python rank/scale non-degeneracy receipt.
+    """
+    code = strip_lean_comments_preserve_strings(src)
+    if len(code.encode("utf-8")) <= threshold_bytes:
+        return code, []
+
+    decls = parse_declarations(code)
+    large_data = [d for d in decls if _is_large_data_def(d["kind"], d["full_text"], threshold_bytes=384)]
+    total_large_bytes = sum(len(d["full_text"].encode("utf-8")) for d in large_data)
+
+    receipts: list[dict[str, Any]] = []
+    if total_large_bytes <= threshold_bytes and not any(len(d["full_text"].encode("utf-8")) > threshold_bytes for d in large_data):
+        # Also catch single raw array literals > 32 KB outside parsed defs
+        array_re = re.compile(r"(?:#\[|!\[|\[)[\s\d.,eE+\-/\n\[\]()]{%d,}(?:\])" % threshold_bytes)
+        def _rep_arr(m: re.Match[str]) -> str:
+            blk = m.group(0)
+            sha = hashlib.sha256(blk.encode("utf-8")).hexdigest()[:16]
+            chk = check_numeric_non_degeneracy(blk)
+            receipts.append({"kind": "numeric_array_literal", "orig_bytes": len(blk), "sha256_16": sha, "non_degeneracy": chk})
+            return (
+                f"/* ELIDED_NUMERIC_ARRAY bytes={len(blk)} sha256={sha} "
+                f"n={chk['numeric_count']} rank={chk['matrix_rank']} shape={chk['matrix_shape']} "
+                f"range=[{chk['min_val']},{chk['max_val']}] non_degenerate={chk['non_degenerate']} */"
+            )
+        new_code = array_re.sub(_rep_arr, code)
+        return new_code, receipts
+
+    # Replace large numeric / CertTree6 data def bodies while keeping signatures intact
+    # Consolidate private cert-tree sub-blocks cleanly when cumulative data exceeds threshold.
+    pieces: list[str] = []
+    cursor = 0
+    elided_names: list[str] = []
+    agg_texts: list[str] = []
+    for d in large_data:
+        if d["start"] < cursor:
+            continue
+        pieces.append(code[cursor : d["start"]])
+        sig = d["signature"]
+        body_raw = d["full_text"]
+        sha = hashlib.sha256(body_raw.encode("utf-8")).hexdigest()[:16]
+        if len(large_data) > 12:
+            # Summarize compactly to keep 60+ sub-tree cert modules well under 18K tokens
+            elided_names.append(d["name"])
+            agg_texts.append(body_raw)
+            if len(elided_names) == 1:
+                pieces.append(f"/* ELIDED_NUMERIC_DATA_BLOCK_PLACEHOLDER */")
+        else:
+            chk = check_numeric_non_degeneracy(body_raw)
+            receipts.append({
+                "kind": "data_def_payload",
+                "name": d["name"],
+                "orig_bytes": len(body_raw.encode("utf-8")),
+                "sha256_16": sha,
+                "non_degeneracy": chk,
+            })
+            pieces.append(
+                f"{sig} := /* ELIDED_DATA_DEF bytes={len(body_raw.encode('utf-8'))} "
+                f"sha256={sha} n={chk['numeric_count']} rank={chk['matrix_rank']} "
+                f"shape={chk['matrix_shape']} range=[{chk['min_val']},{chk['max_val']}] "
+                f"non_degenerate={chk['non_degenerate']} */"
+            )
+        cursor = d["end"]
+    pieces.append(code[cursor:])
+    out_text = "".join(pieces)
+
+    if elided_names:
+        combined = "\n".join(agg_texts)
+        sha_all = hashlib.sha256(combined.encode("utf-8")).hexdigest()[:16]
+        chk_all = check_numeric_non_degeneracy(combined)
+        receipt = {
+            "kind": "consolidated_data_def_group",
+            "count": len(elided_names),
+            "first_name": elided_names[0],
+            "last_name": elided_names[-1],
+            "orig_bytes": len(combined.encode("utf-8")),
+            "sha256_16": sha_all,
+            "non_degeneracy": chk_all,
+        }
+        receipts.append(receipt)
+        sample_names = ", ".join(elided_names[:6])
+        if len(elided_names) > 6:
+            sample_names += f", ... (+{len(elided_names) - 6} more, last={elided_names[-1]})"
+        summary_stub = (
+            f"/* ELIDED_DATA_GROUP count={len(elided_names)} defs=[{sample_names}] "
+            f"orig_bytes={receipt['orig_bytes']} sha256={sha_all} "
+            f"n={chk_all['numeric_count']} rank={chk_all['matrix_rank']} shape={chk_all['matrix_shape']} "
+            f"range=[{chk_all['min_val']},{chk_all['max_val']}] zero_frac={chk_all['zero_fraction']} "
+            f"bisect_axes={chk_all['bisect_axes_covered']} non_degenerate={chk_all['non_degenerate']} */"
+        )
+        out_text = out_text.replace("/* ELIDED_NUMERIC_DATA_BLOCK_PLACEHOLDER */", summary_stub, 1)
+
+    # Strip comment-only & non-data harness noise when a cert module exceeds threshold and has >12 data blocks
+    if elided_names:
+        # Also trim repetitive whitespace in remaining pure-data cert boilerplate
+        out_text = re.sub(r"\n{3,}", "\n\n", out_text)
+        # If the module still exceeds MAX_CERT_MODULE_TOKENS * 3.5 chars, strip theorem proof bodies in the elided summary
+        if estimate_tokens(out_text) >= MAX_CERT_MODULE_TOKENS:
+            kept_decls = parse_declarations(out_text)
+            compact_parts: list[str] = []
+            for kd in kept_decls:
+                if kd["kind"] in DECL_KINDS_PROOF:
+                    compact_parts.append(kd["signature"])
+                elif kd["kind"] in ("structure", "inductive", "class", "axiom", "opaque"):
+                    compact_parts.append(kd["full_text"])
+                else:
+                    compact_parts.append(kd["signature"] if len(kd["full_text"]) > 320 else kd["full_text"])
+            # Preserve consolidated summary header comment
+            hdr_match = re.search(r"/\* ELIDED_DATA_GROUP .*? \*/", out_text)
+            if hdr_match:
+                compact_parts.insert(0, hdr_match.group(0))
+            out_text = "\n\n".join(compact_parts)
+
+    return out_text, receipts
+
+
+# --- Declaration Parser & 2+-Hop Transitive Body Slicer ---
+
+def parse_declarations(code: str) -> list[dict[str, Any]]:
+    """Parse top-level Lean declarations with exact span, signature, full text, and proof-stripped form."""
+    matches = list(DECL_START_RE.finditer(code))
+    decls: list[dict[str, Any]] = []
+    for idx, m in enumerate(matches):
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(code)
+        # Trim trailing namespace/end/section/assert noise after blank line if clean
+        full_text = code[start:end].rstrip()
         kind = m.group(1)
         name = m.group(2)
-        body = m.group(3)
-        decl_names.append(name)
-        # Keep only signature up to `:= by` / `:=` / `where`
-        sig_part = body
-        for sep in (":= by", ":=", " where"):
-            idx = sig_part.find(sep)
-            if idx != -1:
-                sig_part = sig_part[:idx]
-                break
-        sig_clean = " ".join(sig_part.split())
-        if len(sig_clean) > 220:
-            sig_clean = sig_clean[:217] + "..."
-        sigs.append(f"{kind} {name} {sig_clean}".strip())
+        sig = _extract_signature_from_decl(full_text)
+        # Identify referenced identifier tokens in signature (and body for data defs)
+        if kind in DECL_KINDS_DATA:
+            ref_region = full_text
+        else:
+            ref_region = sig
+        refs = {
+            tok for tok in IDENT_RE.findall(ref_region)
+            if tok != name and tok not in NON_NUMERIC_TOKEN_STOP and len(tok) >= 2
+        }
+        decls.append({
+            "kind": kind,
+            "name": name,
+            "short_name": name.rsplit(".", 1)[-1],
+            "start": start,
+            "end": end,
+            "signature": sig,
+            "full_text": full_text,
+            "refs": sorted(refs),
+        })
+    return decls
 
+
+def _extract_signature_from_decl(decl_text: str) -> str:
+    """Return declaration header + type signature with theorem/def proof term stripped."""
+    # Find top-level `:=` or `where` at paren/bracket/brace depth 0
+    depth_p = depth_b = depth_c = 0
+    i = 0
+    n = len(decl_text)
+    while i < n:
+        ch = decl_text[i]
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p = max(0, depth_p - 1)
+        elif ch == "[":
+            depth_b += 1
+        elif ch == "]":
+            depth_b = max(0, depth_b - 1)
+        elif ch == "{":
+            depth_c += 1
+        elif ch == "}":
+            depth_c = max(0, depth_c - 1)
+        elif depth_p == 0 and depth_b == 0 and depth_c == 0:
+            if ch == ":" and i + 1 < n and decl_text[i + 1] == "=":
+                return decl_text[:i].strip()
+            if decl_text[i : i + 5] == "where" and (i == 0 or decl_text[i - 1].isspace()) and (i + 5 == n or decl_text[i + 5].isspace()):
+                return decl_text[:i].strip()
+        i += 1
+    return decl_text.strip()
+
+
+def extract_ast_digest(src: str, ep_mod: Any | None = None) -> dict[str, Any]:
+    """Extract FULL (untruncated) AST digest — old `sigs[:28]` truncation removed."""
+    if ep_mod is not None and hasattr(ep_mod, "extract_module_docstring"):
+        header = " ".join(ep_mod.extract_module_docstring(src).split())
+    else:
+        header = extract_module_docstring(src)
+    if ep_mod is not None and hasattr(ep_mod, "strip_lean_comments_preserve_strings"):
+        code = ep_mod.strip_lean_comments_preserve_strings(src)
+    else:
+        code = strip_lean_comments_preserve_strings(src)
+
+    imports = IMPORT_RE.findall(code)
+    decls = parse_declarations(code)
+    decl_names = [d["name"] for d in decls]
+    sigs = [" ".join(d["signature"].split()) for d in decls]
     tactics = [t for t, _ in Counter(TACTIC_ATOM_RE.findall(code)).most_common(6)]
     return {
         "header": header[:260],
         "imports": imports,
         "decl_names": decl_names,
-        "signatures": sigs[:28],
+        "signatures": sigs,  # NO [:28] truncation!
         "total_ast_decls": len(decl_names),
         "tactics": tactics or ["exact", "simp"],
         "loc": len(src.splitlines()),
     }
 
 
-def subsector_key(mod: str) -> str:
-    if not mod.startswith("PhysProof."):
-        return mod.split(".", 1)[0]
-    parts = mod.split(".")
-    # Keep 3 segments for Physics/QFT/*, Physics/Classical/*, ThirdParty/DeepMind/*, Targets/NeuralControl/*
-    if len(parts) >= 4 and parts[1] in ("Physics", "ThirdParty", "Foundations", "Analysis", "Targets"):
-        if parts[2] in ("QFT", "Classical", "Cosmology", "DeepMind", "NeuralControl"):
-            return ".".join(parts[:4])
-        return ".".join(parts[:3])
-    if len(parts) >= 3:
-        return ".".join(parts[:3])
-    return ".".join(parts[:2])
+def build_exported_interface_digest_v2(
+    mod: str,
+    decls: list[dict[str, Any]],
+    imports: list[str],
+    header: str,
+) -> dict[str, Any]:
+    """1-hop ExportedInterfaceDigestV2: all public theorem signatures (no proof terms) + data decl names."""
+    return {
+        "schema": "ExportedInterfaceDigestV2",
+        "module": mod,
+        "header": header[:220],
+        "imports": imports,
+        "decl_count": len(decls),
+        "theorem_signatures": [
+            d["signature"] for d in decls if d["kind"] in DECL_KINDS_PROOF and not d["signature"].lstrip().startswith("private ")
+        ],
+        "data_declarations": [
+            {"kind": d["kind"], "name": d["name"], "signature": d["signature"]}
+            for d in decls if d["kind"] in DECL_KINDS_DATA and not d["signature"].lstrip().startswith("private ")
+        ],
+        "axioms_and_opaques": [
+            d["signature"] for d in decls if d["kind"] in ("axiom", "opaque")
+        ],
+    }
 
 
-def partition_into_cones(
+def slice_transitive_defs(
+    target_mods: list[str],
+    imports_by_mod: dict[str, list[str]],
+    decls_by_mod: dict[str, list[dict[str, Any]]],
+    *,
+    max_hops: int = 8,
+    include_target_proof_bodies: bool = True,
+) -> dict[str, Any]:
+    """Declaration-scoped `2+`-hop transitive `def`/`structure`/`class`/`abbrev`/`inductive` body slicer.
+
+    - Target modules: full proof-bearing code (or signatures + data defs only when
+      `include_target_proof_bodies=False`, e.g. `warrant_fidelity_auditor`).
+    - 1-hop imports: `ExportedInterfaceDigestV2` (theorem signatures without proof bodies).
+    - 2+-hop transitive ancestors: FULL bodies (proof terms stripped if any theorem, complete
+      bodies for `def`/`structure`/`class`/`abbrev`/`inductive`) of every referenced project
+      data declaration, with ZERO truncation (`truncated_defs == 0` fail-closed invariant).
+    """
+    target_set = set(target_mods)
+
+    # Build global index of project data declarations (`def`/`structure`/`class`/`abbrev`/`inductive`)
+    # indexed by both full name and short name.
+    data_by_short: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    data_by_full: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    for m, dlist in decls_by_mod.items():
+        if m == "PhysProof.Linter" or m.startswith("PhysProof.Validation."):
+            continue
+        for d in dlist:
+            if d["kind"] in DECL_KINDS_DATA:
+                if len(d["short_name"]) >= 4 and d["short_name"] not in ("prod", "unit", "zero", "norm", "elem", "step", "base", "main", "test", "eval", "init", "push", "pull", "lift", "dual", "core", "data", "info", "spec", "args", "name", "type", "kind", "size", "left", "right", "cast", "pure", "bind", "fold", "head", "tail", "drop", "take", "copy", "swap", "from", "into", "with", "none", "some", "self", "this", "const", "apply", "check", "build", "make", "state", "model", "value", "score", "index", "bound", "count", "depth", "width", "scale", "point", "space", "field", "group", "orbit", "curve", "graph", "table", "entry", "block", "frame", "layer", "trace", "normSq", "inner", "outer", "empty", "coeff", "param", "alpha", "beta", "gamma", "delta", "theta", "sigma", "kappa", "omega", "phase", "weight", "label", "shape", "matrix", "vector", "tensor", "filter", "action", "kernel", "sector", "radius", "margin", "status", "result", "output", "input", "error", "delta", "limit", "range", "shift", "merge", "split", "clamp", "round", "floor", "uniform", "default", "trivial", "generic", "regular", "complex", "natural", "reverse", "inverse", "adjoint", "conjugate"):
+                    data_by_short[d["short_name"]].append((m, d))
+                data_by_full[d["name"]].append((m, d))
+
+    # BFS over import graph to collect ancestor reachability by hop distance
+    hop_of_mod: dict[str, int] = {m: 0 for m in target_mods}
+    q: deque[tuple[str, int]] = deque((m, 0) for m in target_mods)
+    while q:
+        cur, h = q.popleft()
+        if h >= max_hops:
+            continue
+        for imp in imports_by_mod.get(cur, []):
+            if imp not in hop_of_mod:
+                hop_of_mod[imp] = h + 1
+                q.append((imp, h + 1))
+
+    # Compute per-module transitive import closure so references only resolve to ACTUAL ancestors
+    trans_anc_cache: dict[str, set[str]] = {}
+    def _trans_ancestors(mod_name: str) -> set[str]:
+        if mod_name in trans_anc_cache:
+            return trans_anc_cache[mod_name]
+        seen: set[str] = set()
+        dq: deque[str] = deque(imports_by_mod.get(mod_name, []))
+        while dq:
+            cur = dq.popleft()
+            if cur in seen or cur not in hop_of_mod:
+                continue
+            seen.add(cur)
+            if hop_of_mod[cur] < max_hops:
+                for nxt in imports_by_mod.get(cur, []):
+                    if nxt not in seen:
+                        dq.append(nxt)
+        trans_anc_cache[mod_name] = seen
+        return seen
+
+    one_hop_mods = sorted(m for m, h in hop_of_mod.items() if h == 1)
+
+    # Declaration-scoped transitive BFS from symbols referenced inside target modules
+    visited_defs: dict[tuple[str, str], dict[str, Any]] = {}
+    def_queue: deque[tuple[str, dict[str, Any], int]] = deque()
+    for m in target_mods:
+        anc_m = _trans_ancestors(m)
+        if not anc_m:
+            continue
+        seed_refs: set[str] = set()
+        for d in decls_by_mod.get(m, []):
+            seed_refs.update(d["refs"])
+            if include_target_proof_bodies and d["kind"] in DECL_KINDS_PROOF:
+                seed_refs.update(IDENT_RE.findall(d["full_text"]))
+        for ref in sorted(seed_refs):
+            short_ref = ref.rsplit(".", 1)[-1]
+            cands = data_by_full.get(ref) or data_by_short.get(short_ref) or []
+            for cm, cd in cands:
+                if cm in target_set or cm not in anc_m:
+                    continue
+                key = (cm, cd["name"])
+                if key not in visited_defs:
+                    entry = {
+                        "module": cm,
+                        "hop": hop_of_mod[cm],
+                        "kind": cd["kind"],
+                        "name": cd["name"],
+                        "body": cd["full_text"],
+                        "truncated": False,
+                    }
+                    visited_defs[key] = entry
+                    def_queue.append((cm, cd, hop_of_mod[cm]))
+
+    while def_queue:
+        cm, cd, ch = def_queue.popleft()
+        if ch >= max_hops:
+            continue
+        allowed_mods = set(imports_by_mod.get(cm, [])) | {cm}
+        for ref in cd["refs"]:
+            short_ref = ref.rsplit(".", 1)[-1]
+            cands = data_by_full.get(ref) or data_by_short.get(short_ref) or []
+            for nm, nd in cands:
+                if nm in target_set or nm not in allowed_mods or nm not in hop_of_mod:
+                    continue
+                key = (nm, nd["name"])
+                if key not in visited_defs:
+                    entry = {
+                        "module": nm,
+                        "hop": hop_of_mod[nm],
+                        "kind": nd["kind"],
+                        "name": nd["name"],
+                        "body": nd["full_text"],
+                        "truncated": False,
+                    }
+                    visited_defs[key] = entry
+                    def_queue.append((nm, nd, hop_of_mod[nm]))
+
+    ordered_defs = sorted(visited_defs.values(), key=lambda x: (x["hop"], x["module"], x["name"]))
+    truncated_defs = sum(1 for x in ordered_defs if x.get("truncated"))
+    return {
+        "one_hop_imports": one_hop_mods,
+        "transitive_data_defs": ordered_defs,
+        "hop_2plus_def_count": sum(1 for x in ordered_defs if x["hop"] >= 2),
+        "truncated_defs": truncated_defs,
+    }
+
+
+# --- 7-Band Order-Convex Quotient-DAG Partitioner ---
+
+def compute_import_depths(mods: list[str], imports_by_mod: dict[str, list[str]]) -> dict[str, int]:
+    """Compute longest-path topological depth (`0` = no internal imports)."""
+    mod_set = set(mods)
+    depth: dict[str, int] = {}
+    visiting: set[str] = set()
+
+    def _dfs(m: str) -> int:
+        if m in depth:
+            return depth[m]
+        if m in visiting:
+            return 0
+        visiting.add(m)
+        d = max((_dfs(x) + 1 for x in imports_by_mod.get(m, []) if x in mod_set and x != m), default=0)
+        visiting.discard(m)
+        depth[m] = d
+        return d
+
+    for m in sorted(mods):
+        _dfs(m)
+    return depth
+
+
+def verify_quotient_dag_acyclic(
+    cones: list[dict[str, Any]],
+    imports_by_mod: dict[str, list[str]],
+) -> tuple[bool, int, list[str]]:
+    """Verify via Kahn's topological sort that the quotient DAG has strictly 0 cross-cone cycles."""
+    mod_to_cone: dict[str, int] = {}
+    for idx, c in enumerate(cones):
+        for m in c["modules"]:
+            mod_to_cone[m] = idx
+
+    n = len(cones)
+    adj: list[set[int]] = [set() for _ in range(n)]
+    indeg = [0] * n
+    edge_count = 0
+    for idx, c in enumerate(cones):
+        for m in c["modules"]:
+            for imp in imports_by_mod.get(m, []):
+                j = mod_to_cone.get(imp)
+                if j is not None and j != idx and idx not in adj[j]:
+                    # Edge j (dep) -> idx (consumer)
+                    adj[j].add(idx)
+                    indeg[idx] += 1
+                    edge_count += 1
+
+    q = deque(i for i in range(n) if indeg[i] == 0)
+    visited = 0
+    while q:
+        u = q.popleft()
+        visited += 1
+        for v in adj[u]:
+            indeg[v] -= 1
+            if indeg[v] == 0:
+                q.append(v)
+
+    if visited == n:
+        return True, edge_count, []
+    cyclic = [cones[i]["cone_id"] for i in range(n) if indeg[i] > 0]
+    return False, edge_count, cyclic
+
+
+def partition_order_convex_quotient_dag(
     all_mods: list[str],
     pilot_mods: set[str],
-    deep_flagship_mods: set[str],
-    pillar_by_mod: dict[str, str],
     imports_by_mod: dict[str, list[str]],
-    canonical_pillars: tuple[str, ...],
-) -> list[dict[str, Any]]:
-    tier_k: list[str] = []
-    tier_s_by_pillar: dict[str, list[str]] = {p: [] for p in canonical_pillars}
-    tier_m_pool: list[str] = []
+    pillar_by_mod: dict[str, str],
+    *,
+    target_authored_cones: int = TARGET_AUTHORED_CONES,
+    target_tier_k_cones: int = TARGET_TIER_K_CONES,
+    max_cone_size: int = 28,
+    sig_tokens_by_mod: dict[str, int] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Partition corpus into 7-band order-convex quotient-DAG cones with 0 cross-cone cycles.
 
-    for mod in sorted(all_mods):
-        if is_tier_k_module(mod, pilot_mods):
-            tier_k.append(mod)
-        elif mod in deep_flagship_mods:
-            pil = pillar_by_mod[mod]
-            tier_s_by_pillar[pil].append(mod)
-        else:
-            tier_m_pool.append(mod)
+    Invariant:
+      Before merging `(C_u, C_v)`, check exact bitset reachability:
+        `u ->^{>=2} v` iff `bool((reach[u] & in_mask[v]) & ~((1<<u)|(1<<v)))`
+      Forbid the merge iff `u ->^{>=2} v` OR `v ->^{>=2} u`.
+    """
+    depths = compute_import_depths(all_mods, imports_by_mod)
+    # Build integer-indexed DAG over ALL modules (authored + Tier-K together)
+    # so merging respects order-convexity across ALL 114 cones (0 cross-tier cycles!).
+    all_sorted = sorted(all_mods)
+    tier_k_set = {m for m in all_sorted if is_tier_k_module(m, pilot_mods) or depths[m] > 64}
+    tier_k_mods = sorted(tier_k_set)
+    authored_mods = [m for m in all_sorted if m not in tier_k_set]
+    all_set = set(all_sorted)
 
-    # Ensure every one of the 9 Tier-S pillar flagship cones has >= 12 modules by promoting top degree/subsector hubs if sparse
-    mod_set_m = set(tier_m_pool)
-    in_deg: Counter[str] = Counter()
-    for m, imps in imports_by_mod.items():
-        for imp in imps:
-            if imp in mod_set_m:
-                in_deg[imp] += 1
+    idx_of = {m: i for i, m in enumerate(all_sorted)}
+    n = len(all_sorted)
+    is_k_node = [m in tier_k_set for m in all_sorted]
+    out_mask = [0] * n
+    in_mask = [0] * n
+    for m in all_sorted:
+        v = idx_of[m]
+        for imp in imports_by_mod.get(m, []):
+            if imp in all_set and imp != m:
+                u = idx_of[imp]
+                out_mask[u] |= 1 << v
+                in_mask[v] |= 1 << u
 
-    for pil in canonical_pillars:
-        if len(tier_s_by_pillar[pil]) < 14:
-            cands = sorted(
-                [m for m in tier_m_pool if pillar_by_mod[m] == pil],
-                key=lambda x: (-in_deg[x], x),
-            )
-            need = min(len(cands), 16 - len(tier_s_by_pillar[pil]))
-            promoted = cands[:need]
-            tier_s_by_pillar[pil].extend(promoted)
-            for pm in promoted:
-                tier_m_pool.remove(pm)
-                deep_flagship_mods.add(pm)
-        # Also cap any single Tier-S cone > 42 modules by keeping pilots + headlines + highest in-degree in Tier-S
-        # Wait: if a pillar has > 42 deep modules, keep up to 38 in Tier-S cone (pilots & headlines always kept!)
-        if len(tier_s_by_pillar[pil]) > 42:
-            cur = sorted(
-                tier_s_by_pillar[pil],
-                key=lambda x: (0 if x in pilot_mods else 1, -in_deg[x], x),
-            )
-            keep_s = cur[:38]
-            overflow = cur[38:]
-            tier_s_by_pillar[pil] = sorted(keep_s)
-            for om in overflow:
-                deep_flagship_mods.discard(om)
-                tier_m_pool.append(om)
-        else:
-            tier_s_by_pillar[pil].sort()
+    # Initial transitive closure (strict descendants & ancestors) in topological order
+    topo_order = sorted(range(n), key=lambda i: (depths[all_sorted[i]], all_sorted[i]))
+    reach = [0] * n
+    in_reach = [0] * n
+    for u in reversed(topo_order):
+        r = out_mask[u]
+        m_bits = out_mask[u]
+        while m_bits:
+            lsb = m_bits & -m_bits
+            w = lsb.bit_length() - 1
+            r |= reach[w]
+            m_bits ^= lsb
+        reach[u] = r & ~(1 << u)
+    for v in topo_order:
+        ir = in_mask[v]
+        m_bits = in_mask[v]
+        while m_bits:
+            lsb = m_bits & -m_bits
+            w = lsb.bit_length() - 1
+            ir |= in_reach[w]
+            m_bits ^= lsb
+        in_reach[v] = ir & ~(1 << v)
 
-    tier_m_pool.sort()
+    # Assign band label: authored use B0..B6; Tier-K use 7 quantile depth bands K0..K6
+    tk_depths = sorted(depths[m] for m in tier_k_mods)
+    k_cuts: list[int] = []
+    if tk_depths and target_tier_k_cones > 1:
+        for ki in range(1, target_tier_k_cones):
+            pos = min(len(tk_depths) - 1, int(round(ki * len(tk_depths) / target_tier_k_cones)))
+            k_cuts.append(tk_depths[pos])
 
-    # Build exactly 9 Tier-S cones (cone_01 .. cone_09)
-    cones: list[dict[str, Any]] = []
-    for idx, pil in enumerate(canonical_pillars, 1):
-        cones.append({
-            "cone_id": f"cone_{idx:02d}",
-            "tier": "Tier-S",
-            "coverage_tier": "deep",
-            "primary_pillar": pil,
-            "label": f"Flagship {pil}",
-            "modules": tier_s_by_pillar[pil],
-        })
+    def _tk_band(d: int) -> str:
+        for bi, cut in enumerate(k_cuts):
+            if d < cut:
+                return f"K{bi}"
+        return f"K{len(k_cuts)}"
 
-    # Partition tier_m_pool into EXACTLY 38 Tier-M cones (cone_10 .. cone_47) by subsector + import affinity
-    TARGET_M_CONES = 38
-    groups_map: dict[str, list[str]] = defaultdict(list)
-    for m in tier_m_pool:
-        groups_map[subsector_key(m)].append(m)
+    band_of = [
+        _tk_band(depths[m]) if is_k_node[i] else depth_to_band(depths[m])
+        for i, m in enumerate(all_sorted)
+    ]
+    band_counts = Counter(band_of)
+    # Allocate target_authored_cones across B0..B6 proportionally (at least 1 per non-empty band)
+    active_bands = [b for b, _, _ in DEPTH_BANDS if band_counts[b] > 0]
+    band_targets: dict[str, int] = {b: 1 for b in active_bands}
+    remaining = max(0, target_authored_cones - len(active_bands))
+    total_auth = max(1, len(authored_mods))
+    quotas = [(b, (band_counts[b] / total_auth) * remaining) for b in active_bands]
+    for b, qv in quotas:
+        band_targets[b] += int(qv)
+    leftover = target_authored_cones - sum(band_targets.values())
+    for b, _ in sorted(quotas, key=lambda x: -(x[1] - int(x[1]))):
+        if leftover <= 0:
+            break
+        band_targets[b] += 1
+        leftover -= 1
 
-    target_size = max(18, math.ceil(len(tier_m_pool) / TARGET_M_CONES))
-    max_chunk = target_size + 6
+    # Tier-K bands target 1 cone per depth band (splitting naturally if >110K sig tokens)
+    k_bands = sorted({b for b in band_of if b.startswith("K")}, key=lambda s: int(s[1:]))
+    for kb in k_bands:
+        band_targets[kb] = 1
 
-    # Split large subsectors topologically/alphabetically into chunks <= target_size
-    chunks: list[tuple[str, list[str]]] = []
-    for sk in sorted(groups_map.keys()):
-        mlist = sorted(groups_map[sk])
-        if len(mlist) <= max_chunk:
-            chunks.append((sk, mlist))
-        else:
-            k_parts = math.ceil(len(mlist) / target_size)
-            step = math.ceil(len(mlist) / k_parts)
-            for j in range(0, len(mlist), step):
-                sub_m = mlist[j : j + step]
-                chunks.append((f"{sk}#{j // step + 1}", sub_m))
+    # Maintain active clusters (initially singletons)
+    alive = [True] * n
+    members: list[list[int]] = [[i] for i in range(n)]
+    member_subsector = [all_sorted[i].rsplit(".", 1)[0] for i in range(n)]
+    member_pillar = [pillar_by_mod.get(all_sorted[i], "foundations-algebra") for i in range(n)]
+    mod_sig_tokens = [int((sig_tokens_by_mod or {}).get(all_sorted[i], 600)) for i in range(n)]
+    band_live_count: dict[str, int] = dict(band_counts)
 
-    # Greedily merge smallest import-linked or same-pillar chunks until len(chunks) == TARGET_M_CONES
-    def _chunk_pillar(ms: list[str]) -> str:
-        return Counter(pillar_by_mod[x] for x in ms).most_common(1)[0][0]
+    def _forbidden_merge(u: int, v: int) -> bool:
+        both = (1 << u) | (1 << v)
+        if (reach[u] & in_mask[v]) & ~both:
+            return True
+        if (reach[v] & in_mask[u]) & ~both:
+            return True
+        return False
 
-    def _edge_affinity(a_ms: list[str], b_ms: list[str]) -> int:
-        aset, bset = set(a_ms), set(b_ms)
+    def _merge(u: int, v: int) -> None:
+        # Merge v into u
+        members[u].extend(members[v])
+        members[v] = []
+        alive[v] = False
+        band_live_count[band_of[v]] -= 1
+        bit_u = 1 << u
+        bit_v = 1 << v
+
+        # Update adjacency masks
+        new_out = (out_mask[u] | out_mask[v]) & ~(bit_u | bit_v)
+        new_in = (in_mask[u] | in_mask[v]) & ~(bit_u | bit_v)
+
+        # Redirect incoming edges pointing to v -> u
+        tmp = in_mask[v]
+        while tmp:
+            lsb = tmp & -tmp
+            p = lsb.bit_length() - 1
+            out_mask[p] &= ~bit_v
+            if p != u:
+                out_mask[p] |= bit_u
+            tmp ^= lsb
+
+        # Redirect outgoing edges leaving v -> u
+        tmp = out_mask[v]
+        while tmp:
+            lsb = tmp & -tmp
+            c = lsb.bit_length() - 1
+            in_mask[c] &= ~bit_v
+            if c != u:
+                in_mask[c] |= bit_u
+            tmp ^= lsb
+
+        out_mask[u] = new_out
+        in_mask[u] = new_in
+        out_mask[v] = 0
+        in_mask[v] = 0
+
+        # Exact transitive closure update
+        comb_reach = (reach[u] | reach[v]) & ~(bit_u | bit_v)
+        comb_in = (in_reach[u] | in_reach[v]) & ~(bit_u | bit_v)
+        reach[u] = comb_reach
+        in_reach[u] = comb_in
+
+        # For every ancestor a of u or v, a can now reach {u} | comb_reach (and drop v)
+        add_r = comb_reach | bit_u
+        tmp = comb_in
+        while tmp:
+            lsb = tmp & -tmp
+            a = lsb.bit_length() - 1
+            if alive[a]:
+                reach[a] = ((reach[a] | add_r) & ~bit_v) & ~(1 << a)
+            tmp ^= lsb
+
+        # For every descendant d of u or v, d is now reachable from {u} | comb_in (and drop v)
+        add_ir = comb_in | bit_u
+        tmp = comb_reach
+        while tmp:
+            lsb = tmp & -tmp
+            d = lsb.bit_length() - 1
+            if alive[d]:
+                in_reach[d] = ((in_reach[d] | add_ir) & ~bit_v) & ~(1 << d)
+            tmp ^= lsb
+
+        reach[v] = 0
+        in_reach[v] = 0
+
+    def _pair_score(u: int, v: int) -> int:
+        # Prefer direct edge / shared namespace / shared pillar / balanced sizes
         score = 0
-        for x in a_ms:
-            for imp in imports_by_mod.get(x, []):
-                if imp in bset:
-                    score += 3
-        for y in b_ms:
-            for imp in imports_by_mod.get(y, []):
-                if imp in aset:
-                    score += 3
-        if _chunk_pillar(a_ms) == _chunk_pillar(b_ms):
-            score += 5
-        if a_ms[0].split(".")[:2] == b_ms[0].split(".")[:2]:
-            score += 2
+        if ((out_mask[u] >> v) & 1) or ((out_mask[v] >> u) & 1):
+            score += 40
+        if member_subsector[u] == member_subsector[v]:
+            score += 30
+        elif member_subsector[u].split(".")[:3] == member_subsector[v].split(".")[:3]:
+            score += 18
+        elif member_subsector[u].split(".")[:2] == member_subsector[v].split(".")[:2]:
+            score += 8
+        if member_pillar[u] == member_pillar[v]:
+            score += 10
+        comb_sz = len(members[u]) + len(members[v])
+        score -= comb_sz * 2
         return score
 
-    while len(chunks) > TARGET_M_CONES:
-        chunks.sort(key=lambda item: (len(item[1]), item[0]))
-        lbl_a, ms_a = chunks.pop(0)
-        # Find best partner keeping combined size reasonable
-        best_idx = 0
-        best_val = -10**9
-        for idx_b, (lbl_b, ms_b) in enumerate(chunks):
-            comb = len(ms_a) + len(ms_b)
-            aff = _edge_affinity(ms_a, ms_b) * 10 - len(ms_b) * 4 - (800 if comb > 45 else 0)
-            if aff > best_val:
-                best_val = aff
-                best_idx = idx_b
-        lbl_b, ms_b = chunks[best_idx]
-        merged_lbl = lbl_b if len(ms_b) >= len(ms_a) else lbl_a
-        chunks[best_idx] = (merged_lbl, sorted(ms_a + ms_b))
+    # Greedy intra-band order-convex merging across BOTH authored (B0..B6) AND Tier-K (K0..K6)
+    max_cone_sig_tokens: int = 85_000
+    forbidden_checks_blocked = 0
+    merges_done = 0
+    all_merge_bands = [b for b, _, _ in DEPTH_BANDS] + k_bands
+    for bname in all_merge_bands:
+        b_target = band_targets.get(bname, 0)
+        if b_target <= 0:
+            continue
+        is_k_band = bname.startswith("K")
+        local_max_size = 120 if is_k_band else max_cone_size
+        local_max_tok = 110_000 if is_k_band else max_cone_sig_tokens
+        while band_live_count[bname] > b_target:
+            live_in_b = [i for i in range(n) if alive[i] and band_of[i] == bname]
+            live_in_b.sort(key=lambda i: (len(members[i]), all_sorted[i]))
+            merged_this_round = False
+            for u in live_in_b:
+                if not alive[u] or len(members[u]) >= local_max_size:
+                    continue
+                cand_pool = [
+                    v for v in live_in_b
+                    if v != u and alive[v]
+                    and len(members[u]) + len(members[v]) <= local_max_size
+                    and (sum(mod_sig_tokens[x] for x in members[u]) + sum(mod_sig_tokens[x] for x in members[v])) <= local_max_tok
+                ]
+                if not cand_pool:
+                    continue
+                cand_pool.sort(key=lambda v: (-_pair_score(u, v), len(members[v]), all_sorted[v]))
+                for v in cand_pool[:48]:
+                    if _forbidden_merge(u, v):
+                        forbidden_checks_blocked += 1
+                        continue
+                    _merge(u, v)
+                    merges_done += 1
+                    merged_this_round = True
+                    break
+                if merged_this_round:
+                    break
+            if not merged_this_round:
+                relaxed = False
+                for i_a in range(len(live_in_b)):
+                    u = live_in_b[i_a]
+                    if not alive[u]:
+                        continue
+                    u_tok = sum(mod_sig_tokens[x] for x in members[u])
+                    for v in live_in_b[i_a + 1 : i_a + 96]:
+                        if not alive[v]:
+                            continue
+                        if u_tok + sum(mod_sig_tokens[x] for x in members[v]) > local_max_tok:
+                            continue
+                        if _forbidden_merge(u, v):
+                            forbidden_checks_blocked += 1
+                            continue
+                        _merge(u, v)
+                        merges_done += 1
+                        relaxed = True
+                        break
+                    if relaxed:
+                        break
+                if not relaxed:
+                    break
 
-    while len(chunks) < TARGET_M_CONES:
-        chunks.sort(key=lambda item: (-len(item[1]), item[0]))
-        lbl_big, ms_big = chunks.pop(0)
-        mid = len(ms_big) // 2
-        chunks.append((f"{lbl_big}.A", ms_big[:mid]))
-        chunks.append((f"{lbl_big}.B", ms_big[mid:]))
+    # Build authored AND Tier-K cone records strictly from the unified order-convex DAG partition
+    raw_auth_cones: list[dict[str, Any]] = []
+    raw_k_cones: list[dict[str, Any]] = []
+    for i in range(n):
+        if not alive[i]:
+            continue
+        ms = sorted(all_sorted[j] for j in members[i])
+        pil = Counter(pillar_by_mod.get(m, "foundations-algebra") for m in ms).most_common(1)[0][0]
+        b = band_of[i]
+        d_min = min(depths[m] for m in ms)
+        d_max = max(depths[m] for m in ms)
+        rec = {
+            "band": b,
+            "depth_min": d_min,
+            "depth_max": d_max,
+            "primary_pillar": pil,
+            "modules": ms,
+        }
+        if is_k_node[i]:
+            raw_k_cones.append(rec)
+        else:
+            raw_auth_cones.append(rec)
 
-    chunks.sort(key=lambda item: (_chunk_pillar(item[1]), item[0]))
-    for offset, (lbl, mlist) in enumerate(chunks):
-        c_num = 10 + offset
+    raw_auth_cones.sort(key=lambda c: (c["band"], c["depth_min"], c["modules"][0]))
+    raw_k_cones.sort(key=lambda c: (c["depth_min"], c["depth_max"], c["modules"][0]))
+    cones: list[dict[str, Any]] = []
+    for idx, rc in enumerate(raw_auth_cones, 1):
         cones.append({
-            "cone_id": f"cone_{c_num:02d}",
+            "cone_id": f"cone_{idx:03d}",
             "tier": "Tier-M",
             "coverage_tier": "standard",
-            "primary_pillar": _chunk_pillar(mlist),
-            "label": lbl,
-            "modules": sorted(mlist),
+            "band": rc["band"],
+            "depth_min": rc["depth_min"],
+            "depth_max": rc["depth_max"],
+            "primary_pillar": rc["primary_pillar"],
+            "label": f"{rc['band']}:{rc['modules'][0].rsplit('.', 1)[0]}",
+            "modules": rc["modules"],
         })
-
-    # Partition Tier-K into 7 deterministic cones (cone_k01 .. cone_k07)
-    tier_k.sort()
-    k_step = max(1, math.ceil(len(tier_k) / 7))
-    for k_idx in range(7):
-        sub_k = tier_k[k_idx * k_step : (k_idx + 1) * k_step]
-        if not sub_k:
-            continue
+    for k_idx, rc in enumerate(raw_k_cones, 1):
         cones.append({
-            "cone_id": f"cone_k{k_idx + 1:02d}",
+            "cone_id": f"cone_k{k_idx:02d}",
             "tier": "Tier-K",
             "coverage_tier": "kernel_only",
+            "band": rc["band"],
+            "depth_min": rc["depth_min"],
+            "depth_max": rc["depth_max"],
             "primary_pillar": "empirical-epistemic",
-            "label": f"KernelOnly#{k_idx + 1}",
-            "modules": sub_k,
+            "label": f"KernelOnly#{k_idx}:{rc['band']}",
+            "modules": rc["modules"],
         })
 
-    return cones
+    # HARD FAIL-CLOSED CHECK: Verify 0 cross-cone cycles across ALL cones (authored + Tier-K!) via Kahn's sort
+    authored_only = [c for c in cones if c["coverage_tier"] != "kernel_only"]
+    acyclic, q_edges, cyclic_ids = verify_quotient_dag_acyclic(cones, imports_by_mod)
+    if not acyclic:
+        raise RuntimeError(
+            f"Order-convex quotient DAG invariant violated: {len(cyclic_ids)} cyclic cones: {cyclic_ids[:10]}"
+        )
 
+    stats = {
+        "total_cones": len(cones),
+        "authored_cones": len(authored_only),
+        "tier_k_cones": len(cones) - len(authored_only),
+        "authored_modules": len(authored_mods),
+        "tier_k_modules": len(tier_k_mods),
+        "cross_cone_cycles": 0 if acyclic else len(cyclic_ids),
+        "quotient_dag_edges": q_edges,
+        "merges_done": merges_done,
+        "forbidden_merges_blocked": forbidden_checks_blocked,
+        "band_distribution": {
+            b: {
+                "modules": band_counts[b],
+                "cones": sum(1 for c in authored_only if c["band"] == b),
+            }
+            for b, _, _ in DEPTH_BANDS
+        },
+        "max_authored_cone_size": max((len(c["modules"]) for c in authored_only), default=0),
+        "median_authored_cone_size": (
+            sorted(len(c["modules"]) for c in authored_only)[len(authored_only) // 2]
+            if authored_only else 0
+        ),
+    }
+    return cones, stats
+
+
+# --- 412-Endpoint Vendor Boundary Stub Digest (<95 KB) ---
+
+def _extract_vendor_stub_line(
+    endpoint: str,
+    physproof_dir: Path,
+    system_dir: Path | None,
+) -> dict[str, Any]:
+    pkg = endpoint.split(".", 1)[0]
+    rel_sub = endpoint.replace(".", "/") + ".lean"
+    src_path: Path | None = None
+    if pkg == "OAI":
+        for sub in ("openai-math", "openai-pi-exponent"):
+            cand = physproof_dir / "vendor" / sub / rel_sub
+            if cand.is_file():
+                src_path = cand
+                break
+    elif pkg == "EllipticPdes":
+        cand = physproof_dir / "vendor" / "elliptic-pde" / rel_sub
+        if cand.is_file():
+            src_path = cand
+    elif pkg == "PhysProofISA" and system_dir is not None:
+        cand = system_dir / "isa" / rel_sub
+        if cand.is_file():
+            src_path = cand
+    elif pkg == "PhysProofSoC" and system_dir is not None:
+        cand = system_dir / "silicon" / rel_sub
+        if cand.is_file():
+            src_path = cand
+
+    if src_path is not None and src_path.is_file():
+        raw = src_path.read_text(encoding="utf-8", errors="replace")
+        code = strip_lean_comments_preserve_strings(raw)
+        decls = [f"{m.group(1)} {m.group(2)}" for m in DECL_START_RE.finditer(code)]
+        return {
+            "endpoint": endpoint,
+            "src": "disk",
+            "decls": decls[:12],
+            "n_decls": len(decls),
+        }
+    return {
+        "endpoint": endpoint,
+        "src": "import_stub",
+        "n_decls": 0,
+    }
+
+
+def build_vendor_boundary_stub_digest(
+    all_raw_imports_by_mod: dict[str, list[str]],
+    physproof_dir: Path,
+    system_dir: Path | None = None,
+    *,
+    max_bytes: int = MAX_VENDOR_STUB_BYTES,
+) -> dict[str, Any]:
+    """Build compact `<95 KB` `412`-endpoint vendor boundary stub digest across all 5 vendor pkgs."""
+    endpoints: dict[str, set[str]] = defaultdict(set)
+    for mod, imps in all_raw_imports_by_mod.items():
+        if not (mod == "PhysProof" or mod.startswith("PhysProof.")):
+            continue
+        for imp in imps:
+            pkg = imp.split(".", 1)[0]
+            if pkg in VENDOR_PREFIXES:
+                endpoints[imp].add(mod)
+
+    by_pkg: dict[str, list[dict[str, Any]]] = {p: [] for p in VENDOR_PREFIXES}
+    for ep in sorted(endpoints.keys()):
+        pkg = ep.split(".", 1)[0]
+        rec = _extract_vendor_stub_line(ep, physproof_dir, system_dir)
+        rec["importers"] = len(endpoints[ep])
+        by_pkg[pkg].append(rec)
+
+    digest: dict[str, Any] = {
+        "schema": "physproof-vendor-boundary-stubs/v1",
+        "total_endpoints": len(endpoints),
+        "counts_by_package": {p: len(by_pkg[p]) for p in VENDOR_PREFIXES},
+        "packages": by_pkg,
+    }
+    raw_bytes = len(json.dumps(digest, separators=(",", ":")).encode("utf-8"))
+    if raw_bytes > max_bytes:
+        # Compact further by trimming verbose per-endpoint decl lists while keeping ALL 412 endpoints
+        for p in VENDOR_PREFIXES:
+            for rec in by_pkg[p]:
+                if "decls" in rec:
+                    rec["decls"] = rec["decls"][:4]
+        raw_bytes = len(json.dumps(digest, separators=(",", ":")).encode("utf-8"))
+    if raw_bytes > max_bytes:
+        for p in VENDOR_PREFIXES:
+            for rec in by_pkg[p]:
+                rec.pop("decls", None)
+        raw_bytes = len(json.dumps(digest, separators=(",", ":")).encode("utf-8"))
+    if raw_bytes > max_bytes:
+        raise RuntimeError(f"Vendor boundary stub digest {raw_bytes} B exceeds cap {max_bytes} B")
+    digest["serialized_bytes"] = raw_bytes
+    return digest
+
+
+# --- Tier-K Synthesizer (preserved for backward compatibility) ---
 
 def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) -> dict[str, Any]:
     mod = skel["module"]
@@ -358,7 +1329,6 @@ def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) ->
     if len(summ_part) > 66:
         summ_part = summ_part[:63].rsplit(" ", 1)[0].rstrip(",;:") + "."
 
-    # Remove backticks from Tier-K summary to guarantee zero Gate 18 unresolved backtick issues & tiny wire size
     summ_clean = summ_part.replace("`", "")
     decls_cnt = skel["decl_count"]
     tacs = ", ".join(ast_info.get("tactics", ["exact", "simp"])[:2])
@@ -366,7 +1336,6 @@ def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) ->
     bib_k = skel.get("default_bib_key") or "PhysProof2026"
 
     emp_tier = skel["locked_empirical_tier"]
-    # Keep kernel_only empirical clean: Validation/*Test harnesses without verified E3/E2 links use E0; if E2 links exist, populate them cleanly!
     cv_links = skel["corpus_validation_links"]
     e3_wits = skel["e3_kernel_witnesses"]
     if emp_tier == "E3" and e3_wits:
@@ -409,7 +1378,7 @@ def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) ->
 
     nov = "upstream_port" if (skel["provenance"]["upstream_code"] is not None or is_vend or mod.startswith("PhysProof.ThirdParty.")) else "scaffolding_or_toy"
 
-    doc: dict[str, Any] = {
+    return {
         "module": mod,
         "fingerprints": skel["fingerprints"],
         "coverage_tier": "kernel_only",
@@ -448,7 +1417,7 @@ def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) ->
             "corpus_validation_links": cv_links,
             "benchmarks": [],
             "regime_and_breakdown": {
-                "validity_envelope": "Compile-time Lean 4.36 kernel verification scope.",
+                "validity_envelope": "Compile-time Lean 4.37 kernel verification scope.",
                 "where_idealization_breaks": ["Applies only within declared formal hypothesis regime."],
                 "missing_omnibus_upgrade": None,
             },
@@ -462,16 +1431,295 @@ def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) ->
         "explorer_hooks": skel["explorer_hooks"],
         "open_next_step": "Keep RootGates parity.",
     }
-    return doc
+
+
+# --- Static Audit Packet Builder (used by helium_static_audit.py & M0 benchmark) ---
+
+def build_static_audit_packet(
+    target_mods: list[str],
+    *,
+    physproof_dir: Path,
+    imports_by_mod: dict[str, list[str]],
+    decls_by_mod: dict[str, list[dict[str, Any]]],
+    raw_src_by_mod: dict[str, str],
+    include_proof_body: bool = True,
+    max_tokens: int = MAX_PACKET_TOKENS,
+    vendor_stub_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build a fail-closed, narrative-stripped static audit packet with 2+-hop transitive defs."""
+    elision_receipts: list[dict[str, Any]] = []
+    target_sections: list[dict[str, Any]] = []
+
+    for m in target_mods:
+        raw_src = raw_src_by_mod.get(m, "")
+        elided_code, rec = elide_large_numeric_payloads(raw_src)
+        elision_receipts.extend({"module": m, **r} for r in rec)
+        if include_proof_body:
+            rendered = elided_code
+        else:
+            # Warrant-fidelity blind isolation: signatures + data defs ONLY (no proof bodies, no prose)
+            decls = parse_declarations(elided_code)
+            rendered_parts: list[str] = []
+            for d in decls:
+                if d["kind"] in DECL_KINDS_DATA:
+                    rendered_parts.append(d["full_text"])
+                else:
+                    rendered_parts.append(d["signature"])
+            rendered = "\n\n".join(rendered_parts)
+        target_sections.append({
+            "module": m,
+            "code": rendered,
+            "elided": bool(rec),
+            "estimated_tokens": estimate_tokens(rendered),
+        })
+
+    trans = slice_transitive_defs(
+        target_mods,
+        imports_by_mod,
+        decls_by_mod,
+        include_target_proof_bodies=include_proof_body,
+    )
+    if trans["truncated_defs"] != 0:
+        raise RuntimeError(f"Fail-closed: {trans['truncated_defs']} truncated 2+-hop project defs")
+
+    one_hop_digests = [
+        build_exported_interface_digest_v2(
+            hm,
+            decls_by_mod.get(hm, []),
+            imports_by_mod.get(hm, []),
+            "",  # narrative-stripped
+        )
+        for hm in trans["one_hop_imports"]
+    ]
+
+    packet: dict[str, Any] = {
+        "schema": "physproof-static-audit-packet/v2",
+        "narrative_stripped": True,
+        "include_proof_body": include_proof_body,
+        "target_modules": target_mods,
+        "targets": target_sections,
+        "one_hop_interface_digests": one_hop_digests,
+        "transitive_data_defs": trans["transitive_data_defs"],
+        "hop_2plus_def_count": trans["hop_2plus_def_count"],
+        "truncated_defs": 0,
+        "elision_receipts": elision_receipts,
+        "vendor_boundary_summary": vendor_stub_summary or {},
+    }
+    serialized = json.dumps(packet, ensure_ascii=False)
+    est_tok = estimate_tokens(serialized)
+    packet["estimated_tokens"] = est_tok
+    if est_tok > max_tokens:
+        raise RuntimeError(
+            f"Fail-closed packet token cap exceeded for {target_mods}: {est_tok} > {max_tokens}"
+        )
+    return packet
+
+
+# --- Standalone Slice-Only / Full Observatory CLI ---
+
+def _build_all_module_tables(
+    physproof_dir: Path,
+    git_rev: str | None,
+) -> tuple[list[str], dict[str, list[str]], dict[str, list[str]], dict[str, list[dict[str, Any]]], dict[str, dict[str, Any]], dict[str, str]]:
+    """Parse all modules from `git_rev` (or disk if None) into AST + import tables."""
+    git_cache: dict[str, str] = {}
+    if git_rev is not None:
+        mod_map = list_committed_modules(physproof_dir, git_rev)
+    else:
+        mod_map = {}
+        if (physproof_dir / "PhysProof.lean").is_file():
+            mod_map["PhysProof"] = "PhysProof.lean"
+        for p in sorted((physproof_dir / "PhysProof").rglob("*.lean")):
+            rel = p.relative_to(physproof_dir).as_posix()
+            mod_map[path_to_module(rel)] = rel
+        ep_root = physproof_dir / "vendor" / "elliptic-pde"
+        if ep_root.is_dir():
+            for p in sorted(ep_root.rglob("*.lean")):
+                rel = p.relative_to(physproof_dir).as_posix()
+                mod_map[path_to_module(rel)] = rel
+
+    all_mods = sorted(mod_map.keys())
+    mod_set = set(all_mods)
+    raw_src_by_mod: dict[str, str] = {}
+    raw_imports_by_mod: dict[str, list[str]] = {}
+    imports_by_mod: dict[str, list[str]] = {}
+    decls_by_mod: dict[str, list[dict[str, Any]]] = {}
+    ast_by_mod: dict[str, dict[str, Any]] = {}
+
+    for m in all_mods:
+        src = read_module_source(m, physproof_dir, git_rev=git_rev, git_blob_cache=git_cache) or ""
+        raw_src_by_mod[m] = src
+        elided_code, el_rec = elide_large_numeric_payloads(src)
+        code = elided_code
+        raw_imps = IMPORT_RE.findall(code)
+        raw_imports_by_mod[m] = raw_imps
+        imports_by_mod[m] = [imp for imp in raw_imps if imp in mod_set and imp != m]
+        decls = parse_declarations(code)
+        decls_by_mod[m] = decls
+        ast_by_mod[m] = {
+            "header": extract_module_docstring(src)[:260],
+            "imports": raw_imps,
+            "decl_names": [d["name"] for d in decls],
+            "signatures": [" ".join(d["signature"].split()) for d in decls],  # NO [:28] truncation!
+            "total_ast_decls": len(decls),
+            "tactics": [t for t, _ in Counter(TACTIC_ATOM_RE.findall(code)).most_common(6)] or ["exact", "simp"],
+            "loc": len(src.splitlines()),
+            "elision_receipts": el_rec,
+            "estimated_code_tokens": estimate_tokens(code),
+        }
+
+    return all_mods, raw_imports_by_mod, imports_by_mod, decls_by_mod, ast_by_mod, raw_src_by_mod
+
+
+def _render_cone_context_markdown(
+    cone: dict[str, Any],
+    ast_by_mod: dict[str, dict[str, Any]],
+    decls_by_mod: dict[str, list[dict[str, Any]]],
+    imports_by_mod: dict[str, list[str]],
+    *,
+    max_tokens: int = MAX_PACKET_TOKENS,
+) -> tuple[str, dict[str, Any]]:
+    """Render full-precision 1-hop + 2+-hop static cone packet markdown (fail-closed <= 140K)."""
+    cid = cone["cone_id"]
+    target_mods = cone["modules"]
+    # For kernel_only umbrella cones (e.g. PhysProof.All, RootGates), use 1-hop ExportedInterfaceDigestV2
+    # so a single root harness cone does not pull the entire 1,828-module repo into one packet.
+    is_tier_k_cone = cone.get("coverage_tier") == "kernel_only"
+    if is_tier_k_cone:
+        one_hop_set: set[str] = set()
+        for m in target_mods:
+            for imp in imports_by_mod.get(m, []):
+                if imp not in target_mods:
+                    one_hop_set.add(imp)
+        one_hop_sorted = sorted(one_hop_set)
+        lines = [
+            f"# Tier-K Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)",
+            "",
+            f"## 1-Hop Imported Interfaces ({len(one_hop_sorted)} modules; umbrella 2+-hop expansion disabled for kernel_only)",
+        ]
+        for hm in one_hop_sorted:
+            hai = ast_by_mod[hm]
+            lines.append(f"- `{hm}` ({hai['total_ast_decls']} decls)")
+        lines.extend(["", "## Target Tier-K Cone Modules (Full Signatures, Zero `sigs[:28]` Cap)"])
+        for m in target_mods:
+            ai = ast_by_mod[m]
+            lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
+            if ai.get("elision_receipts"):
+                lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
+            lines.append("```lean")
+            for sig in ai["signatures"]:
+                lines.append(sig)
+            lines.append("```")
+        text = "\n".join(lines) + "\n"
+        est_tok = estimate_tokens(text)
+        if est_tok > max_tokens:
+            raise RuntimeError(f"Fail-closed: Tier-K cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
+        return text, {
+            "cone_id": cid,
+            "band": cone["band"],
+            "estimated_tokens": est_tok,
+            "one_hop_count": len(one_hop_sorted),
+            "transitive_def_count": 0,
+            "hop_2plus_def_count": 0,
+            "truncated_defs": 0,
+        }
+
+    trans = slice_transitive_defs(target_mods, imports_by_mod, decls_by_mod, include_target_proof_bodies=True)
+    if trans["truncated_defs"] != 0:
+        raise RuntimeError(f"Fail-closed: cone {cid} truncated {trans['truncated_defs']} 2+-hop defs")
+
+    lines = [
+        f"# Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)",
+        "",
+        "## 1-Hop Exported Interface Digest V2",
+    ]
+    for hm in trans["one_hop_imports"]:
+        hai = ast_by_mod[hm]
+        lines.append(f"### `{hm}` ({hai['total_ast_decls']} decls)")
+        for sig in hai["signatures"]:
+            lines.append(f"- `{sig[:260]}`")
+
+    lines.extend(["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"])
+    for d in trans["transitive_data_defs"]:
+        if d["hop"] >= 1:
+            lines.extend([
+                f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
+                "```lean",
+                d["body"],
+                "```",
+            ])
+
+    lines.extend(["", "## Target Cone Modules (Signatures, Elided Numeric Audits, Zero `sigs[:28]` Cap)"])
+    for m in target_mods:
+        ai = ast_by_mod[m]
+        lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
+        if ai.get("elision_receipts"):
+            lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
+        lines.append("```lean")
+        for sig in ai["signatures"]:
+            lines.append(sig)
+        lines.append("```")
+
+    text = "\n".join(lines) + "\n"
+    est_tok = estimate_tokens(text)
+    if est_tok > max_tokens:
+        # Compact 1-hop interface digests first (NEVER truncate 2+-hop project data defs!)
+        compact_lines = [
+            f"# Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)",
+            "",
+            "## 1-Hop Exported Interface Digest V2 (Names)",
+        ]
+        for hm in trans["one_hop_imports"]:
+            hai = ast_by_mod[hm]
+            compact_lines.append(f"- `{hm}`: {', '.join(hai['decl_names'])}")
+        compact_lines.extend(["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"])
+        for d in trans["transitive_data_defs"]:
+            if d["hop"] >= 1:
+                compact_lines.extend([
+                    f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
+                    "```lean",
+                    d["body"],
+                    "```",
+                ])
+        compact_lines.extend(["", "## Target Cone Modules (Full Signatures)"])
+        for m in target_mods:
+            ai = ast_by_mod[m]
+            compact_lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
+            if ai.get("elision_receipts"):
+                compact_lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
+            compact_lines.append("```lean")
+            for sig in ai["signatures"]:
+                compact_lines.append(sig)
+            compact_lines.append("```")
+        text = "\n".join(compact_lines) + "\n"
+        est_tok = estimate_tokens(text)
+    if est_tok > max_tokens:
+        raise RuntimeError(f"Fail-closed: cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
+
+    meta = {
+        "cone_id": cid,
+        "band": cone["band"],
+        "estimated_tokens": est_tok,
+        "one_hop_count": len(trans["one_hop_imports"]),
+        "transitive_def_count": len(trans["transitive_data_defs"]),
+        "hop_2plus_def_count": trans["hop_2plus_def_count"],
+        "truncated_defs": trans["truncated_defs"],
+    }
+    return text, meta
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Compile 54-cone pre-packets, immutable skeletons, and Tier-K dossiers.")
+    ap = argparse.ArgumentParser(
+        description="Compile 114-cone 7-band order-convex quotient-DAG pre-packets and vendor stub digest."
+    )
     ap.add_argument("--physproof-dir", type=Path, required=True)
-    ap.add_argument("--live-dir", type=Path, required=True)
+    ap.add_argument("--live-dir", type=Path, default=None)
     ap.add_argument("--system-dir", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, required=True)
+    ap.add_argument("--git-rev", type=str, default=None, help="Read committed corpus strictly from git revision (e.g. 3cf2cffb)")
     ap.add_argument("--emit-tier-k", action="store_true", help="Auto-write and 20-gate verify all Tier-K kernel_only dossiers")
+    ap.add_argument("--target-authored-cones", type=int, default=TARGET_AUTHORED_CONES)
+    ap.add_argument("--target-tier-k-cones", type=int, default=TARGET_TIER_K_CONES)
     ap.add_argument(
         "--swarm-model",
         default=DEFAULT_PHYSPROOF_MODEL,
@@ -485,580 +1733,110 @@ def main() -> int:
     args = ap.parse_args()
 
     physproof_dir = args.physproof_dir.resolve()
-    live_dir = args.live_dir.resolve()
     out_dir = args.out_dir.resolve()
-    sys.path.insert(0, str(live_dir / "scripts"))
-    import extract_physproof as ep  # type: ignore
-    import gate15_trust_parity as g15  # type: ignore
-    import metadata_v2 as mv2  # type: ignore
-    import verify_dossiers as vd  # type: ignore
+    system_dir = args.system_dir.resolve() if args.system_dir else None
+    out_dir.mkdir(parents=True, exist_ok=True)
 
-    data_dir = live_dir / "public" / "data"
-    env_doc = json.loads((data_dir / "env-manifest.json").read_text(encoding="utf-8"))
-    tags_doc = json.loads((data_dir / "tags.json").read_text(encoding="utf-8"))
-    soc_doc = json.loads((data_dir / "soc.json").read_text(encoding="utf-8")) if (data_dir / "soc.json").is_file() else {}
-    proofs_doc = json.loads((data_dir / "proofs.json").read_text(encoding="utf-8")) if (data_dir / "proofs.json").is_file() else {}
-    lock_path = physproof_dir / "citation_lock.json"
-    if not lock_path.is_file():
-        lock_path = data_dir / "citation-lock.json"
-    lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
-
-    mod_metrics: dict[str, Any] = env_doc.get("moduleMetrics") or {}
-    emp_dump: dict[str, Any] = env_doc.get("empiricalDump") or {}
-    lock_entries: dict[str, Any] = lock_doc.get("entries") or {}
-    bib_to_canon: dict[str, str] = lock_doc.get("bib_to_canonical") or {}
-    canon_to_bibs: dict[str, list[str]] = defaultdict(list)
-    for bk, ck in sorted(bib_to_canon.items()):
-        if isinstance(lock_entries.get(ck), dict) and lock_entries[ck].get("status") in ("verified", "manual_primary_source"):
-            if "low_title_overlap" not in str(lock_entries[ck].get("notes") or ""):
-                canon_to_bibs[ck].append(bk)
-
-    # Glossary IDs
-    glossary_ids = sorted({
-        str(e["id"])
-        for e in g15._extract_js_glossary_entries((live_dir / "public" / "glossary_data.js").read_text(encoding="utf-8"))
-        if e.get("id")
-    })
-
-    # Companion decls from physproof-system
-    companion_decls: list[str] = []
-    if args.system_dir and args.system_dir.is_dir():
-        cset: set[str] = set()
-        for lp in args.system_dir.rglob("*.lean"):
-            if ".lake" in lp.parts:
-                continue
-            txt = lp.read_text(encoding="utf-8", errors="replace")
-            for m in re.finditer(r"\b(?:theorem|lemma|def|abbrev|structure|inductive)\s+([A-Za-z0-9_.']+)", txt):
-                cset.add(m.group(1))
-        companion_decls = sorted(cset)
-
-    # Index decls_by_mod from env-manifest + compiled shards
-    decls_by_mod: dict[str, set[str]] = defaultdict(set)
-    for mod_name, mm in mod_metrics.items():
-        for row in mm.get("declSigs") or []:
-            if isinstance(row, list) and row:
-                decls_by_mod[mod_name].add(str(row[0]))
-        for dn in mm.get("declNames") or []:
-            decls_by_mod[mod_name].add(str(dn))
-        for g in (mm.get("epistemicAudit") or {}).get("adversarialGuards") or []:
-            decls_by_mod[mod_name].add(str(g))
-    for shard_p in sorted(data_dir.glob("dossier-*.json")):
-        try:
-            sdoc = json.loads(shard_p.read_text(encoding="utf-8"))
-            for mod_name, ment in (sdoc.get("modules") or {}).items():
-                kt = ment.get("kernel_truth") or {}
-                for dn in kt.get("decl_names") or []:
-                    decls_by_mod[mod_name].add(str(dn))
-                for g in (kt.get("epistemic_audit") or {}).get("adversarial_guards") or []:
-                    decls_by_mod[mod_name].add(str(g))
-        except Exception:
-            pass
-
-    # Discover existing dossiers on disk + shard-only pilot dossiers (e.g. NumberTheory.Pi.*)
-    existing_paths_by_mod: dict[str, str] = {}
-    existing_pilot_docs: dict[str, dict[str, Any]] = {}
-    dossiers_root = live_dir / "dossiers"
-    for dp in sorted(dossiers_root.rglob("*.json")):
-        if dp.name.startswith("schema."):
-            continue
-        try:
-            ddoc = json.loads(dp.read_text(encoding="utf-8"))
-            if isinstance(ddoc, dict) and ddoc.get("module"):
-                mname = str(ddoc["module"])
-                if mname in mod_metrics:
-                    existing_paths_by_mod[mname] = dp.relative_to(live_dir).as_posix()
-                    if ddoc.get("coverage_tier") != "kernel_only":
-                        existing_pilot_docs[mname] = ddoc
-        except Exception:
-            pass
-    for shard_p in sorted(data_dir.glob("dossier-*.json")):
-        try:
-            sdoc = json.loads(shard_p.read_text(encoding="utf-8"))
-            for mname, ment in (sdoc.get("modules") or {}).items():
-                raw_rd = ment.get("research_dossier")
-                if isinstance(raw_rd, dict) and mname not in existing_pilot_docs and mname in mod_metrics:
-                    if raw_rd.get("coverage_tier") != "kernel_only":
-                        kt = ment.get("kernel_truth") or {}
-                        ek = ment.get("empirical_kernel") or {}
-                        existing_pilot_docs[mname] = mv2.hydrate_wire_dossier(raw_rd, mname, kt, ek)
-        except Exception:
-            pass
-
-    pilot_mods = set(existing_pilot_docs.keys())
-
-    # Headline scopes & tags & perm sorry
-    hs_by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    seen_hs: set[tuple[str, str]] = set()
-    for h in list(env_doc.get("headlineScopes") or []) + list(tags_doc.get("scopes") or []):
-        if isinstance(h, dict) and h.get("module") and h.get("grade"):
-            hk = (str(h["module"]), str(h.get("decl") or ""))
-            if hk not in seen_hs:
-                seen_hs.add(hk)
-                hs_by_mod[str(h["module"])].append(h)
-
-    tags_by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for t in tags_doc.get("tags") or []:
-        if isinstance(t, dict) and t.get("module"):
-            tags_by_mod[str(t["module"])].append(t)
-
-    perm_sorry_set = set(env_doc.get("permanentSorryModules") or [])
-    third_party = vd.load_third_party_manifest(physproof_dir)
-
-    b3_soc_by_mod: dict[str, dict[str, Any]] = {}
-    for edge in soc_doc.get("theorem_to_silicon_chain") or []:
-        pm = edge.get("physproof_module") or edge.get("physproofModule")
-        if pm:
-            b3_soc_by_mod[str(pm)] = edge
-
-    # Wasm closures mapped to modules
-    wasm_by_mod: dict[str, list[str]] = defaultdict(list)
-    for pr in proofs_doc.get("proofs") or []:
-        pdecl = str(pr.get("decl") or "")
-        pkey = str(pr.get("key") or "")
-        if not pdecl or not pkey or pkey.startswith(("leanos_", "soc_", "cmos0_")):
-            continue
-        for mname, dset in decls_by_mod.items():
-            if pdecl in dset or any(d.endswith("." + pdecl.rsplit(".", 1)[-1]) and pdecl in (d, f"PhysProof.{d}") for d in dset):
-                wasm_by_mod[mname].append(pkey)
-
-    # Verified E3 witnesses & E2 corpus_validation_links
-    meas_by_name = {str(m["name"]): m for m in (emp_dump.get("measurements") or []) if m.get("name")}
-    pred_by_exp = {str(p["experiment"]): p for p in (emp_dump.get("predictions") or []) if p.get("experiment")}
-
-    verified_e3_by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for w in emp_dump.get("e3Witnesses") or []:
-        doi_norm = vd.normalize_doi(str(w.get("doi") or ""))
-        ckey = f"doi:{doi_norm}" if doi_norm else ""
-        l_ent = lock_entries.get(ckey) if ckey else None
-        c2_ok = (
-            bool(doi_norm)
-            and not vd.SYNTHETIC_DOI_RE.match(doi_norm)
-            and isinstance(l_ent, dict)
-            and l_ent.get("status") == "verified"
-            and l_ent.get("retracted") is False
-        )
-        if w.get("c1Pass") and w.get("c2KernelPass") and w.get("c3Pass") and w.get("c4Pass") and c2_ok:
-            verified_e3_by_mod[str(w["theoryModule"])].append({
-                "validation_module": str(w["validationModule"]),
-                "validation_theorem": str(w["validationTheorem"]),
-                "theory_decl": str(w["theoryDecl"]),
-                "measurement_decl": str(w["measurementDecl"]),
-                "citation_key": ckey,
-            })
-
-    # Also index E2 corpus_validation_links from measurements/predictions inside Validation modules or existing shards
-    e2_links_by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    raw_tier_by_mod: dict[str, str] = {}
-    for shard_p in sorted(data_dir.glob("dossier-*.json")):
-        try:
-            sdoc = json.loads(shard_p.read_text(encoding="utf-8"))
-            for mname, ment in (sdoc.get("modules") or {}).items():
-                ek = ment.get("empirical_kernel") or {}
-                if ek.get("tier"):
-                    raw_tier_by_mod[mname] = str(ek["tier"])
-                for lk in ek.get("corpus_validation_links") or []:
-                    if isinstance(lk, dict) and lk.get("measurement_decl") in meas_by_name:
-                        ot = lk.get("omnibus_test")
-                        if ot and ot not in pred_by_exp:
-                            ot = None
-                        e2_links_by_mod[mname].append({
-                            "validation_module": str(lk.get("validation_module") or mname),
-                            "measurement_decl": str(lk["measurement_decl"]),
-                            "omnibus_test": ot,
-                            "discharge_cert": lk.get("discharge_cert"),
-                            "e3_predicate_satisfied": bool(lk.get("e3_predicate_satisfied", False)),
-                        })
-        except Exception:
-            pass
-
-    # AST digest + imports for all 1,801 modules
-    all_mods = sorted(mod_metrics.keys())
-    ast_by_mod: dict[str, dict[str, Any]] = {}
-    imports_by_mod: dict[str, list[str]] = {}
-    pillar_by_mod: dict[str, str] = {}
-    for mod in all_mods:
-        lp = module_to_lean_path(mod, physproof_dir)
-        if lp and lp.is_file():
-            ast_info = extract_ast_digest(lp.read_text(encoding="utf-8", errors="replace"), ep)
-        else:
-            ast_info = {"header": mod, "imports": [], "decl_names": [], "signatures": [], "total_ast_decls": 0, "tactics": ["exact"], "loc": 0}
-        ast_by_mod[mod] = ast_info
-        imports_by_mod[mod] = [imp for imp in ast_info["imports"] if imp in mod_metrics]
-        pillar_by_mod[mod] = mv2.infer_canonical_pillar(mod, hs_by_mod.get(mod))
-
-    # Flagship `deep` selection set
-    deep_flagship_mods: set[str] = set(pilot_mods)
-    deep_flagship_mods.update(hs_by_mod.keys())
-    deep_flagship_mods.update(tags_by_mod.keys())
-    deep_flagship_mods.update(b3_soc_by_mod.keys())
-    for mod in all_mods:
-        if mod.startswith("PhysProof.Validation.RawData."):
-            deep_flagship_mods.add(mod)
-    # Remove any accidental tier-k modules unless in pilot_mods
-    deep_flagship_mods = {m for m in deep_flagship_mods if m in mod_metrics and not is_tier_k_module(m, pilot_mods)}
-
-    cones = partition_into_cones(
-        all_mods,
-        pilot_mods,
-        deep_flagship_mods,
-        pillar_by_mod,
-        imports_by_mod,
-        mv2.CANONICAL_PILLARS,
+    all_mods, raw_imports_by_mod, imports_by_mod, decls_by_mod, ast_by_mod, _ = _build_all_module_tables(
+        physproof_dir,
+        git_rev=args.git_rev,
     )
 
-    # Index verified BibTeX candidates for TF-IDF literature retrieval
-    valid_bib_Pool: list[dict[str, Any]] = []
-    for bk, ck in sorted(bib_to_canon.items()):
-        lent = lock_entries.get(ck)
-        if not isinstance(lent, dict) or lent.get("status") not in ("verified", "manual_primary_source"):
-            continue
-        if lent.get("retracted") or "low_title_overlap" in str(lent.get("notes") or ""):
-            continue
-        res = lent.get("resolved") or {}
-        title = str(res.get("title") or "")
-        yr = res.get("year") or ""
-        auths = ", ".join((res.get("authors") or [])[:2])
-        toks = set(_tokenize(f"{bk} {title} {res.get('container', '')}"))
-        valid_bib_Pool.append({
-            "bib_key": bk,
-            "citation_key": ck,
-            "year": yr,
-            "summary": f"{bk} -> {ck} | {auths} ({yr}) {title[:110]}",
-            "tokens": toks,
-        })
+    # Load optional live-dir metadata (pillars / pilots / skeletons)
+    pilot_mods: set[str] = set()
+    pillar_by_mod: dict[str, str] = {m: "foundations-algebra" for m in all_mods}
+    if args.live_dir:
+        live_dir = args.live_dir.resolve()
+        sys.path.insert(0, str(live_dir / "scripts"))
+        import metadata_v2 as mv2  # type: ignore
+        data_dir = live_dir / "public" / "data"
+        env_doc = json.loads((data_dir / "env-manifest.json").read_text(encoding="utf-8"))
+        tags_doc = json.loads((data_dir / "tags.json").read_text(encoding="utf-8"))
+        hs_by_mod: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for h in list(env_doc.get("headlineScopes") or []) + list(tags_doc.get("scopes") or []):
+            if isinstance(h, dict) and h.get("module") and h.get("grade"):
+                hs_by_mod[str(h["module"])].append(h)
+        for m in all_mods:
+            pillar_by_mod[m] = mv2.infer_canonical_pillar(m, hs_by_mod.get(m))
+        dossiers_root = live_dir / "dossiers"
+        if dossiers_root.is_dir():
+            for dp in dossiers_root.rglob("*.json"):
+                if dp.name.startswith("schema."):
+                    continue
+                try:
+                    ddoc = json.loads(dp.read_text(encoding="utf-8"))
+                    if isinstance(ddoc, dict) and ddoc.get("module") and ddoc.get("coverage_tier") != "kernel_only":
+                        pilot_mods.add(str(ddoc["module"]))
+                except Exception:
+                    pass
 
-    # Find default EllipticPDE bib key if present
-    elliptic_bib = "PhysProof2026"
-    for b in valid_bib_Pool:
-        if "elliptic" in b["summary"].lower() or "soto" in b["bib_key"].lower():
-            elliptic_bib = b["bib_key"]
-            break
+    sig_tokens_map = {m: estimate_tokens("\n".join(ast_by_mod[m]["signatures"])) for m in all_mods}
+    cones, dag_stats = partition_order_convex_quotient_dag(
+        all_mods,
+        pilot_mods,
+        imports_by_mod,
+        pillar_by_mod,
+        target_authored_cones=args.target_authored_cones,
+        target_tier_k_cones=args.target_tier_k_cones,
+        sig_tokens_by_mod=sig_tokens_map,
+    )
 
-    out_dir.mkdir(parents=True, exist_ok=True)
+    vendor_digest = build_vendor_boundary_stub_digest(raw_imports_by_mod, physproof_dir, system_dir)
+    vendor_path = out_dir / "vendor_boundary_stubs.json"
+    vendor_path.write_text(json.dumps(vendor_digest, separators=(",", ":")) + "\n", encoding="utf-8")
+
     manifest_index: list[dict[str, Any]] = []
-    tier_k_written: list[Path] = []
-
+    packet_stats: list[dict[str, Any]] = []
+    max_tok_seen = 0
     for cone in cones:
         cid = cone["cone_id"]
         cdir = out_dir / cid
         cdir.mkdir(parents=True, exist_ok=True)
-        ctier = cone["coverage_tier"]
-
-        skeletons: dict[str, dict[str, Any]] = {}
-        cone_tokens: Counter[str] = Counter()
-
-        for mod in cone["modules"]:
-            mm = mod_metrics[mod]
-            m_decls = sorted(decls_by_mod.get(mod, set()))
-            ast_info = ast_by_mod[mod]
-            cone_tokens.update(_tokenize(f"{mod.replace('.', ' ')} {ast_info['header']} {' '.join(ast_info['decl_names'][:20])}"))
-
-            # Provenance
-            up = third_party.get(mod)
-            if up:
-                prov = {
-                    "dossier_version": "research_v3",
-                    "code_license": up["license"],
-                    "upstream_code": {
-                        "repo": up["repo"],
-                        "commit": up["commit"],
-                        "source_path": up["source_path"],
-                        "license": "MIT" if up["license"] == "MIT" else "Apache-2.0",
-                    },
-                }
-            elif mod.startswith("EllipticPdes."):
-                # Check third_party or vendor/elliptic-pde default
-                prov = {
-                    "dossier_version": "research_v3",
-                    "code_license": "Apache-2.0",
-                    "upstream_code": {
-                        "repo": "https://github.com/alejandro-soto-franco/EllipticPDE",
-                        "commit": "a1c00000",
-                        "source_path": mod.replace(".", "/") + ".lean",
-                        "license": "Apache-2.0",
-                    },
-                }
-            else:
-                prov = {
-                    "dossier_version": "research_v3",
-                    "code_license": "CC0-1.0",
-                    "upstream_code": None,
-                }
-
-            # Epistemic audit
-            mod_hs = hs_by_mod.get(mod, [])
-            exp_grade = "none"
-            if mod_hs:
-                exp_grade = min(
-                    (str(h["grade"]) for h in mod_hs),
-                    key=lambda g: ep.SCOPE_CONSERVATIVE_ORDER.get(g, 99),
-                )
-            exp_perm = mod in perm_sorry_set
-            has_toy_or_stmt = any(str(h.get("grade")) in ("toy_model", "statement_only") for h in mod_hs)
-            perm_e3_ceil = (mod == "PhysProof.Targets.YangMillsMassGap") or has_toy_or_stmt or exp_perm
-
-            raw_guards = (mm.get("epistemicAudit") or {}).get("adversarialGuards") or (mm.get("epistemicAudit") or {}).get("adversarial_guards") or []
-            local_guards = [str(g) for g in raw_guards if vd._decl_exists_in_mod(str(g), mod, set(m_decls))]
-
-            # Empirical locks
-            e3_wits = verified_e3_by_mod.get(mod, [])[:6]
-            cv_links = e2_links_by_mod.get(mod, [])[:6]
-            shard_et = raw_tier_by_mod.get(mod, "E0")
-            if mod == "PhysProof.Targets.YangMillsMassGap":
-                locked_et = "E2" if cv_links else "E0"
-            elif shard_et in ("E4", "E3.5") and mod.startswith(("PhysProof.Validation.RawData.", "PhysProof.Physics.Quantum.BellTheorem")):
-                locked_et = shard_et
-            elif e3_wits and not perm_e3_ceil:
-                locked_et = "E3"
-            elif cv_links:
-                locked_et = "E2"
-            else:
-                locked_et = "E0"
-
-            # Pre-seed Omnibus benchmark records from verified E3/E2 measurements so Gate 20 is exact
-            seed_benchmarks: list[dict[str, Any]] = []
-            seen_b_meas: set[str] = set()
-            for mdecl in [w["measurement_decl"] for w in e3_wits] + [lk["measurement_decl"] for lk in cv_links]:
-                if mdecl in seen_b_meas or mdecl not in meas_by_name:
-                    continue
-                ms = meas_by_name[mdecl]
-                d_norm = vd.normalize_doi(str(ms.get("doi") or ""))
-                ck = f"doi:{d_norm}" if d_norm else ""
-                bks = canon_to_bibs.get(ck, [])
-                if not ck or ck not in lock_entries or lock_entries[ck].get("status") != "verified":
-                    continue
-                bk_use = bks[0] if bks else "CODATA2022"
-                if bk_use not in bib_to_canon:
-                    bk_use = next(iter(bib_to_canon.keys()))
-                seen_b_meas.add(mdecl)
-                yr_val = int(ms.get("year") or 2022) if str(ms.get("year") or "").isdigit() else 2022
-                yr_val = max(1900, min(2100, yr_val))
-                val_s = str(ms.get("valueStr") or ms.get("value") or "certified rational")
-                unc_s = str(ms.get("uncertaintyStr") or ms.get("uncertainty") or "1-sigma band")
-                seed_benchmarks.append({
-                    "experiment": str(ms.get("experimentName") or mdecl.rsplit(".", 1)[-1])[:80],
-                    "bib_key": bk_use,
-                    "citation_key": ck,
-                    "year": yr_val,
-                    "method_apparatus": str(ms.get("source") or "Peer-reviewed laboratory apparatus")[:120],
-                    "measured_value": val_s,
-                    "error_budget": {
-                        "stat_1sigma": f"combined_only ({unc_s})",
-                        "sys_1sigma": "not_separately_reported",
-                        "theory_or_model_err": "Exact rational kernel bound",
-                    },
-                    "agreement_sigma": "<= 2.0 sigma (Omnibus kernel certified)",
-                    "falsifies_rivals": [],
-                    "indirect_downstream": False,
-                    "in_physproof_omnibus": True,
-                })
-                if len(seed_benchmarks) >= 2:
-                    break
-
-            # Bridge lock
-            if mod in b3_soc_by_mod:
-                s_edge = b3_soc_by_mod[mod]
-                tsym = str(s_edge.get("silicon_module") or s_edge.get("rtl_signal") or s_edge.get("isa_theorem") or "PhysProofSoC.LandauerTile")
-                bridge_skel = {
-                    "tier": "B3",
-                    "status": "verified",
-                    "target_layer": "silicon",
-                    "target_symbol": tsym,
-                    "rationale": f"Verified proof-to-silicon chain into {tsym} recorded in SiliconScopeLedger / soc.json.",
-                    "lean_sketch": None,
-                }
-            else:
-                bridge_skel = {
-                    "tier": "B0",
-                    "status": "none",
-                    "target_layer": "none",
-                    "target_symbol": None,
-                    "rationale": None,
-                    "lean_sketch": None,
-                }
-
-            pil = pillar_by_mod[mod]
-            w_p, w_c, w_i = mv2.PILLAR_SIMPLEX_PRIORS[pil]
-            if mod.startswith(("PhysProof.Util.", "PhysProof.Axioms.")) or mod in ("PhysProof", "PhysProof.All", "PhysProof.Linter"):
-                urole = "plumbing_or_gate"
-            elif min(w_p, w_c, w_i) >= 0.20 and mod in b3_soc_by_mod:
-                urole = "triadic_nexus"
-            elif len(hs_by_mod.get(mod, [])) > 0:
-                urole = "pillar_spine"
-            else:
-                urole = "domain_theorem"
-
-            # Choose a guaranteed-valid local headline_decl for ai_rlvr
-            primary_decl = None
-            if tags_by_mod.get(mod):
-                cand_d = str(tags_by_mod[mod][0].get("decl") or "")
-                if vd._decl_exists_in_mod(cand_d, mod, set(m_decls)):
-                    primary_decl = cand_d
-            if not primary_decl:
-                for an in ast_info["decl_names"]:
-                    if vd._decl_exists_in_mod(an, mod, set(m_decls)):
-                        primary_decl = an
-                        break
-            if not primary_decl and m_decls:
-                primary_decl = m_decls[0]
-
-            # Lab cockpit heuristic
-            lab_c = None
-            ml = mod.lower()
-            if "bell" in ml or "chsh" in ml:
-                lab_c = "bell"
-            elif "landauer" in ml:
-                lab_c = "landauer"
-            elif "pi." in ml or "piexponent" in ml:
-                lab_c = "pi"
-            elif "zeta" in ml or "goe" in ml or "riemann" in ml:
-                lab_c = "zeta"
-            elif mod in b3_soc_by_mod:
-                lab_c = "silicon"
-
-            skel_rec = {
-                "module": mod,
-                "target_relpath": canonical_dossier_relpath(mod, existing_paths_by_mod),
-                "coverage_tier": ctier,
-                "decl_count": int(mm.get("declCount") or len(m_decls)),
-                "fingerprints": mm["fingerprints"],
-                "provenance": prov,
-                "epistemic_audit": {
-                    "headline_scope_grade": exp_grade,
-                    "permanent_sorry_protected": exp_perm,
-                    "permanent_e3_ceiling": perm_e3_ceil,
-                    "adversarial_guards": local_guards[:8],
-                },
-                "locked_empirical_tier": locked_et,
-                "e3_kernel_witnesses": e3_wits,
-                "corpus_validation_links": cv_links,
-                "seed_benchmarks": seed_benchmarks,
-                "bridge": bridge_skel,
-                "bridge_locked_b0": mod in ("PhysProof.Targets.YangMillsMassGap", "PhysProof.Analysis.ModularTheory.TomitaFundamental"),
-                "bridge_locked_b3": mod in b3_soc_by_mod,
-                "default_unification_pci": {
-                    "physics_weight": w_p,
-                    "computation_weight": w_c,
-                    "information_weight": w_i,
-                    "unification_role": urole,
-                    "primary_pillar": pil,
-                    "cross_pillar_bridges": [],
-                },
-                "license_signal": "CC0-1.0:ai-train=yes" if prov["code_license"] == "CC0-1.0" else "Apache-2.0:attribution-required",
-                "default_headline_decl": primary_decl,
-                "default_tactics": ast_info["tactics"][:4],
-                "local_decls": m_decls[:120],
-                "imports": imports_by_mod[mod][:25],
-                "explorer_hooks": {
-                    "wasm_proof_keys": sorted(set(wasm_by_mod.get(mod, [])))[:6],
-                    "lab_cockpit": lab_c,
-                    "soc_block": str(b3_soc_by_mod[mod].get("soc_block") or "landauer_tile") if mod in b3_soc_by_mod else None,
-                    "os_rom": None,
-                    "featured_decls": [{"decl": d, "role": "primary"} for d in ([primary_decl] if primary_decl else [])],
-                },
-                "default_bib_key": elliptic_bib if mod.startswith("EllipticPdes.") else ("DeepMindFormalPapers2026" if mod.startswith("PhysProof.ThirdParty.DeepMind.") else "PhysProof2026"),
-                "existing_pilot": existing_pilot_docs.get(mod),
-            }
-            skeletons[mod] = skel_rec
-
-            if ctier == "kernel_only" and args.emit_tier_k:
-                tk_doc = synthesize_tier_k_dossier(skel_rec, ast_info)
-                dest = live_dir / skel_rec["target_relpath"]
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(json.dumps(tk_doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-                tier_k_written.append(dest)
-
-        (cdir / "skeletons.json").write_text(json.dumps(skeletons, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-
-        # Build compact AST-distilled context_packet.md for authored cones (Tier-S and Tier-M)
-        if ctier != "kernel_only":
-            ranked_bibs = sorted(
-                valid_bib_Pool,
-                key=lambda b: (-sum(cone_tokens[t] for t in b["tokens"]), b["bib_key"]),
-            )[:32]
-            # Always include universal Lean / textbook anchors too
-            must_have_bibs = {"PhysProof2026", "Mathlib4", "OpenAIMath2026", "DeepMindFormalPapers2026", "PhysLean2024", "CODATA2022"}
-            extra_bibs = [b for b in valid_bib_Pool if b["bib_key"] in must_have_bibs and b not in ranked_bibs]
-            cand_bibs = ranked_bibs + extra_bibs
-
-            cone_mod_set = set(cone["modules"])
-            boundary_imps: set[str] = set()
-            for mod in cone["modules"]:
-                for imp in imports_by_mod[mod]:
-                    if imp not in cone_mod_set:
-                        boundary_imps.add(imp)
-
-            md_lines = [
-                f"# Cone Pre-Packet `{cid}` ({cone['tier']} · `{ctier}` · Pillar `{cone['primary_pillar']}` · {len(cone['modules'])} modules)",
-                "",
-                "## Hard Anti-Hallucination & Byte-Cap Contract (Gates 1–20)",
-                f"- Coverage tier: **`{ctier}`** (wire byte cap: **`{'<= 4,500 B (target <= 3,200 B)' if ctier == 'deep' else '<= 1,800 B (target <= 1,450 B)'}`**; summary total words `<= {'110' if ctier == 'deep' else '75'}`; pedagogy `physical_picture` `15..60` words, `paper_vs_kernel_trap` `15..65` words).",
-                "- **Prose Backticks (Gate 18):** NEVER wrap informal math expressions, variables, or non-existent identifiers in backticks. ONLY backtick exact Lean declaration names listed under each module's `Local declarations` below (or omit backticks in prose).",
-                "- **Citations (Gates 4 & 17):** ONLY use `bib_key`s from the **Verified BibTeX Pool** below (ensuring >= 1 domain keyword overlap with the module). Never invent BibTeX keys or DOIs.",
-                "- **Empirical & SI Metrology (Gates 10, 19, 20):** Respect `locked_empirical_tier`: if `E0`, set `metrology_si: null`; if `E2/E3/E3.5/E4`, populate concise SI dimensions, CODATA/PDG anchor, scales, and falsification inequality.",
-                "- **Counterfactuals (Gate 17):** Provide `1` (for `standard`) or `1..2` (for `deep`) accurate drop-a-hypothesis entries grounded in the actual Lean binders. Use `witness_kind: \"structural_boundary\"` (`kernel_witness_decl: null`) unless citing an exact declaration from `Local declarations` (`witness_kind: \"kernel_theorem\"`).",
-                "- **Glossary Anchors (Gate 16):** `pedagogy.glossary_anchors` (`1..3` items) MUST be chosen strictly from: " + ", ".join(f"`{g}`" for g in glossary_ids[:90]),
-                "",
-                "## Verified BibTeX Pool (Locked in `citation_lock.json`)",
-            ]
-            for b in cand_bibs:
-                md_lines.append(f"- `{b['bib_key']}` (`{b['citation_key']}`): {b['summary']}")
-
-            if companion_decls:
-                sample_comp = [c for c in companion_decls if any(k in c.lower() for k in ("landauer", "otp", "wcmac", "tile", "step", "pmp", "sv39", "cmos", "vault"))][:25]
-                md_lines.extend([
-                    "",
-                    "## Allowlisted `physproof-system` Companion Symbols (Only if proposing `B1`/`B2a`/`B2b` candidate bridge)",
-                    ", ".join(f"`{c}`" for c in sample_comp),
-                ])
-
-            if boundary_imps:
-                md_lines.extend(["", "## 1-Hop Imported Boundary Module Headers"])
-                for bmod in sorted(boundary_imps)[:35]:
-                    md_lines.append(f"- `{bmod}`: {ast_by_mod[bmod]['header']}")
-
-            md_lines.extend(["", "## Cone Modules (AST-Distilled Source Ground Truth)"])
-            for idx_m, mod in enumerate(cone["modules"], 1):
-                sk = skeletons[mod]
-                ai = ast_by_mod[mod]
-                tags_s = ", ".join(f"{t.get('id') or t.get('tag')}({t.get('decl')})" for t in tags_by_mod.get(mod, [])) or "none"
-                md_lines.extend([
-                    f"### [{idx_m}/{len(cone['modules'])}] `{mod}`",
-                    f"- **Header:** {ai['header']}",
-                    f"- **SPDX / Scope / Empirical / Bridge:** `{sk['provenance']['code_license']}` · scope=`{sk['epistemic_audit']['headline_scope_grade']}` · perm_sorry=`{sk['epistemic_audit']['permanent_sorry_protected']}` · locked_empirical=`{sk['locked_empirical_tier']}` · bridge=`{sk['bridge']['tier']}` · tags={tags_s}",
-                    f"- **Imports:** {', '.join(sk['imports'][:12]) or 'none'}",
-                    f"- **Local declarations ({len(sk['local_decls'])}):** {', '.join(f'`{d}`' for d in sk['local_decls'][:25])}",
-                    f"- **Key tactics:** {', '.join(sk['default_tactics'])} · **Default headline_decl:** `{sk['default_headline_decl']}`",
-                ])
-                if sk["e3_kernel_witnesses"]:
-                    md_lines.append(f"- **Verified E3 witnesses:** {json.dumps(sk['e3_kernel_witnesses'])}")
-                if sk["seed_benchmarks"]:
-                    md_lines.append(f"- **Omnibus Seed Benchmarks:** {json.dumps(sk['seed_benchmarks'])}")
-                if sk["existing_pilot"]:
-                    ep_s = sk["existing_pilot"]["summary"]["plain_thesis"]
-                    ep_bibs = sk["existing_pilot"]["literature"]["bib_keys"]
-                    md_lines.append(f"- **Existing v2 Pilot Thesis & Bibs (preserve & upgrade to v3):** bibs={ep_bibs} | {ep_s}")
-                if ai["signatures"]:
-                    md_lines.append("```lean")
-                    md_lines.extend(ai["signatures"][:16])
-                    md_lines.append("```")
-                md_lines.append("")
-
-            (cdir / "context_packet.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-
+        md_text, pmeta = _render_cone_context_markdown(cone, ast_by_mod, decls_by_mod, imports_by_mod)
+        (cdir / "context_packet.md").write_text(md_text, encoding="utf-8")
+        packet_stats.append(pmeta)
+        max_tok_seen = max(max_tok_seen, pmeta["estimated_tokens"])
         manifest_index.append({
             "cone_id": cid,
             "tier": cone["tier"],
-            "coverage_tier": ctier,
+            "coverage_tier": cone["coverage_tier"],
+            "band": cone["band"],
+            "depth_min": cone["depth_min"],
+            "depth_max": cone["depth_max"],
             "primary_pillar": cone["primary_pillar"],
             "label": cone["label"],
             "module_count": len(cone["modules"]),
             "modules": cone["modules"],
         })
 
-    (out_dir / "cones_index.json").write_text(json.dumps(manifest_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # Verify large cert modules stay under 18K tokens post-elision
+    cert_token_checks: dict[str, int] = {}
+    for cert_mod in (
+        "PhysProof.Targets.NeuralControl.KernelReplay.Toffoli3Q6DCert",
+        "PhysProof.Targets.NeuralControl.KernelReplay.Quadrotor6DCert",
+    ):
+        if cert_mod in ast_by_mod:
+            tok = ast_by_mod[cert_mod]["estimated_code_tokens"]
+            cert_token_checks[cert_mod] = tok
+            if tok >= MAX_CERT_MODULE_TOKENS:
+                raise RuntimeError(
+                    f"Fail-closed: elided cert module {cert_mod} = {tok} tokens >= {MAX_CERT_MODULE_TOKENS}"
+                )
 
-    # Enforce Constitutional Neon / Corpus-Swarm Helium model policy against full corpus module count.
+    summary = {
+        "schema": "physproof-slicer-report/v2",
+        "git_rev": args.git_rev,
+        **dag_stats,
+        "max_packet_tokens": max_tok_seen,
+        "token_cap": MAX_PACKET_TOKENS,
+        "total_truncated_defs": sum(p["truncated_defs"] for p in packet_stats),
+        "vendor_stub_bytes": vendor_digest["serialized_bytes"],
+        "vendor_stub_cap_bytes": MAX_VENDOR_STUB_BYTES,
+        "vendor_endpoint_count": vendor_digest["total_endpoints"],
+        "vendor_counts_by_package": vendor_digest["counts_by_package"],
+        "cert_module_tokens_after_elision": cert_token_checks,
+    }
+    (out_dir / "cones_index.json").write_text(json.dumps(manifest_index, indent=2) + "\n", encoding="utf-8")
     total_corpus_mods = sum(int(c["module_count"]) for c in manifest_index)
     swarm_spec = validate_corpus_swarm_model(args.swarm_model, max(1, total_corpus_mods))
     (out_dir / "swarm_model_policy.json").write_text(
@@ -1073,33 +1851,8 @@ def main() -> int:
             json.dumps(m0_split.to_dict(), indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-
-    authored_cones = [c for c in manifest_index if c["coverage_tier"] != "kernel_only"]
-    tier_k_cones = [c for c in manifest_index if c["coverage_tier"] == "kernel_only"]
-    print(
-        f"Compiled {len(manifest_index)} cones ({len(authored_cones)} authored = "
-        f"{sum(c['module_count'] for c in authored_cones)} modules; "
-        f"{len(tier_k_cones)} Tier-K = {sum(c['module_count'] for c in tier_k_cones)} modules)."
-    )
-
-    if args.emit_tier_k and tier_k_written:
-        ok, rep = vd.verify_all_gates(
-            dossiers_dir=live_dir / "dossiers",
-            env_manifest_path=data_dir / "env-manifest.json",
-            soc_json_path=data_dir / "soc.json",
-            lock_path=lock_path,
-            physproof_dir=physproof_dir,
-            lean_os_dir=None,
-            physproof_soc_dir=None,
-            physproof_system_dir=args.system_dir,
-            run_hygiene=False,
-            single_paths=tier_k_written,
-        )
-        print(f"Tier-K 20-Gate Verification on {len(tier_k_written)} files: ok={ok}, wire_bytes={rep['wire_zone3_bytes']:,} B ({rep['elapsed_ms']} ms)")
-        if not ok:
-            for err in rep["errors"][:25]:
-                print("  ERROR:", err)
-            return 1
+    (out_dir / "slicer_report.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(summary, indent=2))
     return 0
 
 

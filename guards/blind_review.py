@@ -363,3 +363,91 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+# --- Static Lean Audit 3-Mode Blind Review Gate (Gate G2 / CNL-20261221-1D2A) ---
+# Kept strictly additive alongside frozen REQUIRED_WAVE2_AUDIT_MODES above.
+
+REQUIRED_STATIC_AUDIT_MODES: tuple[str, ...] = (
+    "vacuity_hunter",
+    "warrant_fidelity_auditor",
+    "axiom_and_def_surface_auditor",
+)
+
+STATIC_AUDIT_PASS1_MODEL: str = "gemini-helium-high"
+STATIC_AUDIT_PASS2_MODEL: str = "gemini-helium-xhigh"
+
+
+def validate_static_audit_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Fail-closed validator for the 3-mode blind static Lean audit + 4th reproducer seat.
+
+    Enforces:
+      - All 3 distinct blind failure modes (`vacuity_hunter`, `warrant_fidelity_auditor`,
+        `axiom_and_def_surface_auditor`) with distinct reviewer IDs != claimant_id.
+      - Narrative stripping (`narrative_stripped == True`) for every mode and
+        `include_proof_body == False` strictly for `warrant_fidelity_auditor`.
+      - Distinct 4th `reproducer_id` confirmation seat when `confirmed == True`.
+    """
+    errs: list[str] = []
+    if not isinstance(gate, dict):
+        return False, ["static_audit_gate must be a JSON object"]
+
+    claimant_id = str(gate.get("claimant_id", "")).strip()
+    if not claimant_id:
+        errs.append("missing non-empty claimant_id")
+
+    audits = gate.get("blind_audits")
+    if not isinstance(audits, list):
+        return False, errs + ["blind_audits must be a list"]
+
+    seen_modes: dict[str, dict[str, Any]] = {}
+    reviewer_ids: set[str] = set()
+    for idx, audit in enumerate(audits):
+        if not isinstance(audit, dict):
+            errs.append(f"blind_audits[{idx}] must be an object")
+            continue
+        mode = str(audit.get("failure_mode", "")).strip()
+        rev_id = str(audit.get("reviewer_id", "")).strip()
+        if not mode:
+            errs.append(f"blind_audits[{idx}] missing failure_mode")
+            continue
+        if mode in seen_modes:
+            errs.append(f"duplicate static audit mode: {mode!r}")
+        seen_modes[mode] = audit
+
+        if not rev_id:
+            errs.append(f"blind_audits[{mode}] missing reviewer_id")
+        elif rev_id == claimant_id:
+            errs.append(f"anti-collusion violation: reviewer_id == claimant_id ({rev_id!r}) in {mode!r}")
+        elif rev_id in reviewer_ids:
+            errs.append(f"anti-collusion violation: reused reviewer_id ({rev_id!r}) in {mode!r}")
+        else:
+            reviewer_ids.add(rev_id)
+
+        if audit.get("narrative_stripped") is not True:
+            errs.append(f"blind_audits[{mode}] must set narrative_stripped=True")
+        if audit.get("blind_to_peer_reviewers") is not True:
+            errs.append(f"blind_audits[{mode}] must set blind_to_peer_reviewers=True")
+        if mode == "warrant_fidelity_auditor" and audit.get("include_proof_body") is not False:
+            errs.append("warrant_fidelity_auditor MUST set include_proof_body=False")
+
+    for req in REQUIRED_STATIC_AUDIT_MODES:
+        if req not in seen_modes:
+            errs.append(f"missing required static blind audit mode: {req!r}")
+
+    if gate.get("require_reproducer_seat", True):
+        repro = gate.get("reproducer_seat")
+        if not isinstance(repro, dict):
+            errs.append("missing 4th distinct reproducer_seat object")
+        else:
+            static_rep_id = str(repro.get("reproducer_id", "")).strip()
+            if not static_rep_id:
+                errs.append("reproducer_seat missing reproducer_id")
+            elif static_rep_id == claimant_id:
+                errs.append(f"anti-collusion violation: reproducer_id == claimant_id ({static_rep_id!r})")
+            elif static_rep_id in reviewer_ids:
+                errs.append(f"anti-collusion violation: reproducer_id overlaps blind reviewer ({static_rep_id!r})")
+            if repro.get("narrative_stripped") is not True:
+                errs.append("reproducer_seat must set narrative_stripped=True")
+
+    return len(errs) == 0, errs

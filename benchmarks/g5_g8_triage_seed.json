@@ -1,0 +1,68 @@
+{
+  "schema": "physproof-g5-g8-triage-seed/v1",
+  "source_ruling": "CNL-20261221-1D2A",
+  "baseline_commit": "3cf2cffb",
+  "note": "Verified real findings surfaced independently by decontaminated Gate G2 Blind Helium XHigh (M0-36 & Holdout-12) and Gate G4 MetaM synthesis probe, queued for G5/G8 triage.",
+  "items": [
+    {
+      "id": "M0-C08",
+      "origin": "m0_decontaminated_36",
+      "module": "PhysProof.InformationThermodynamics.MargolusLevitin",
+      "rel_path": "PhysProof/Foundations/InformationThermodynamics/MargolusLevitin.lean",
+      "severity": "tier0_critical",
+      "defect_class": "unconstrained_axiom",
+      "detected_by": ["pass1_solo", "vacuity_hunter", "axiom_and_def_surface_auditor"],
+      "summary": "Headline theorem margolus_levitin_action_lower_bound delegates directly to imported axiom margolus_levitin_action_lower_bound_axiom (PhysProof.Axioms.MathLibDebt)."
+    },
+    {
+      "id": "M0-C12",
+      "origin": "m0_decontaminated_36",
+      "module": "PhysProof.QuantumDarwinism.CausalRecords",
+      "rel_path": "PhysProof/Foundations/QuantumDarwinism/CausalRecords.lean",
+      "severity": "tier1_semantic",
+      "defect_class": "scope_or_model_mismatch",
+      "detected_by": ["vacuity_hunter", "warrant_fidelity_auditor"],
+      "summary": "HoldsRecordOf s e is defined verbatim as bare poset order e <= s with no quantum state, channel, or mutual-information record structure; imported ObjectivityBound unused."
+    },
+    {
+      "id": "M0-C15",
+      "origin": "m0_decontaminated_36",
+      "module": "PhysProof.Holography.AreaTheoremGW250114",
+      "rel_path": "PhysProof/Foundations/Holography/AreaTheoremGW250114.lean",
+      "severity": "tier1_semantic",
+      "defect_class": "scalar_fiat",
+      "detected_by": ["warrant_fidelity_auditor"],
+      "summary": "Quarantined HistoricalStubGW250114 hardcoding scalar point estimates (240000 < 400000) without uncertainty intervals or disjoint Kerr inspiral/ringdown posteriors."
+    },
+    {
+      "id": "H12-H05",
+      "origin": "m0_holdout_12",
+      "module": "PhysProof.InformationThermodynamics.WassersteinLandauerBridge",
+      "rel_path": "PhysProof/Foundations/InformationThermodynamics/WassersteinLandauerBridge.lean",
+      "severity": "tier1_semantic",
+      "defect_class": "scope_or_model_mismatch",
+      "detected_by": ["vacuity_hunter", "warrant_fidelity_auditor"],
+      "summary": "OverdampedErasureProtocol bundles five bare R scalars (w2Dist : R with no probability measures, transport coupling, Langevin dynamics, or work-bound theorem) and defines finiteTimeLandauerFloor algebraically."
+    },
+    {
+      "id": "H12-H11",
+      "origin": "m0_holdout_12",
+      "module": "PhysProof.Targets.SpectralGapTilingBridge",
+      "rel_path": "PhysProof/Targets/SpectralGapTilingBridge.lean",
+      "severity": "tier1_semantic",
+      "defect_class": "scope_or_model_mismatch",
+      "detected_by": ["vacuity_hunter", "warrant_fidelity_auditor"],
+      "summary": "finite_volume_decidable_vs_thermodynamic_undecidable assumes the halting-to-gapless reduction (encode, h_comp, h_halting) directly as hypotheses; WangTileSet and feynmanKitaevClockUpperGap are disconnected surrogates."
+    },
+    {
+      "id": "G4-MMS-DIAMOND",
+      "origin": "g4_metam_synthesis_probe",
+      "module": "PhysProof.Mathlib.MatrixMeasurableSpace",
+      "rel_path": "PhysProof/Mathlib/MatrixMeasurableSpace.lean",
+      "severity": "tier1_semantic",
+      "defect_class": "instance_diamond",
+      "detected_by": ["g4_metam_instance_probe"],
+      "summary": "Known cross-module MeasurableSpace diamond between borel _ and MeasurableSpace.pi on matrices; scoping exceeded the <= 10 downstream-module circuit breaker in G4 and was reverted pending dedicated remediation."
+    }
+  ]
+}

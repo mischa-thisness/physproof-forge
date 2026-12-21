@@ -99,7 +99,7 @@ THEORY_CERT_ALLOWLIST_RE = re.compile(
 )
 
 IMPORT_RE = re.compile(
-    r"^[ \t]*(?:public\s+)?(?:meta\s+)?import(?:\s+all)?\s+([^\s]+)",
+    r"^[ \t]*(?:(?:public|private|meta)\s+)*import(?:\s+all)?\s+([^\s]+)",
     re.MULTILINE,
 )
 
