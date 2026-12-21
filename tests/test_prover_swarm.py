@@ -1,0 +1,414 @@
+"""Fast, hermetic, pure-stdlib unit tests for `forge.prover_swarm` anti-Goodhart guards."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+
+from campaigns.colab_runner import SiblingSessionProtectionError
+from forge.prover_swarm import (
+    AUTONOMOUS_PROVER_DEFAULT_ENABLED,
+    BENCHMARK_TARGETS,
+    DEFAULT_PROVER_SESSION_NAME,
+    KERNEL_AUTHORITY,
+    MAX_PROVER_TTL_MINUTES,
+    ForbiddenTacticError,
+    PromotionFirewallError,
+    ProverSwarmUnarmedError,
+    ProverVerificationResult,
+    StatementPinViolationError,
+    assert_no_forbidden_tactics,
+    assert_prover_session_safe_to_stop,
+    assert_prover_swarm_armed,
+    assert_statement_pin_preserved,
+    assert_stock_lean_verified_for_promotion,
+    build_dry_run_plan,
+    build_prover_pple_v1_index,
+    main,
+    render_prover_watchdog_script,
+    render_remote_prover_swarm_script,
+)
+from guards.pple_receipt import assert_zero_pii, validate_pple_v1_index_bytes
+
+
+def _sample_verified_result(
+    *,
+    target_id: str = "q411_crown_interval_sound",
+    tier: str = "zero_axiom",
+    stock_checked: bool = True,
+    stock_rc: int | None = 0,
+    stock_verified: bool = True,
+    stock_axioms: tuple[str, ...] = (),
+    statement_pin_ok: bool = True,
+    forbidden_tactics_ok: bool = True,
+    kernel_authority: int = 0,
+) -> ProverVerificationResult:
+    proof_code = (
+        "theorem q411_crown_interval_sound (w lo x hi : Nat)\n"
+        "    (hlo : lo ≤ x) (hhi : x ≤ hi) :\n"
+        "    w * lo ≤ w * x ∧ w * x ≤ w * hi :=\n"
+        "  ⟨Nat.mul_le_mul_left w hlo, Nat.mul_le_mul_left w hhi⟩"
+    )
+    return ProverVerificationResult(
+        target_id=target_id,
+        candidate_id="r1_c0",
+        source="neural_r1",
+        round_idx=1,
+        tier=tier,
+        slean_accepted=True,
+        slean_elapsed_ms=28.4,
+        slean_axioms=stock_axioms,
+        slean_errors=(),
+        statement_pin_ok=statement_pin_ok,
+        forbidden_tactics_ok=forbidden_tactics_ok,
+        stock_lean_checked=stock_checked,
+        stock_lean_rc=stock_rc,
+        stock_lean_verified=stock_verified,
+        stock_lean_elapsed_ms=640.0,
+        stock_lean_axioms=stock_axioms,
+        stock_lean_errors=(),
+        proof_code=proof_code,
+        proof_sha256=hashlib.sha256(proof_code.encode("utf-8")).hexdigest(),
+        kernel_authority=kernel_authority,
+    )
+
+
+class TestProverSwarmGuards(unittest.TestCase):
+    def test_benchmark_bank_has_ge_20_targets_and_valid_pins(self) -> None:
+        self.assertGreaterEqual(len(BENCHMARK_TARGETS), 20)
+        cic0 = [t for t in BENCHMARK_TARGETS if t.tier == "zero_axiom"]
+        mathlib = [t for t in BENCHMARK_TARGETS if t.tier == "standard"]
+        self.assertGreaterEqual(len(cic0), 12)
+        self.assertGreaterEqual(len(mathlib), 8)
+        self.assertEqual(len({t.target_id for t in BENCHMARK_TARGETS}), len(BENCHMARK_TARGETS))
+        for t in BENCHMARK_TARGETS:
+            self.assertEqual(len(t.statement_sha256), 64)
+            if t.tier == "zero_axiom":
+                self.assertEqual(t.imports, ())
+            else:
+                self.assertGreater(len(t.imports), 0)
+        plan = build_dry_run_plan()
+        self.assertEqual(plan["kernel_authority"], 0)
+        self.assertFalse(plan["autonomous_prover_default_enabled"])
+        assert_zero_pii(json.dumps(plan, sort_keys=True), context="test_plan")
+
+    def test_statement_pin_accepts_valid_proof_body_change(self) -> None:
+        target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        cand = (
+            "-- constructive zero-axiom proof\n"
+            "theorem p82_pilab_mediant_left (a b c d : Nat) (h : a * d < c * b) :\n"
+            "    a * (b + d) < (a + c) * b := by\n"
+            "  rw [Nat.mul_add, Nat.mul_comm (a + c) b, Nat.mul_add, Nat.mul_comm b a, Nat.mul_comm b c]\n"
+            "  exact Nat.add_lt_add_left h (a * b)\n"
+        )
+        assert_statement_pin_preserved(target, cand)
+
+    def test_statement_pin_rejects_weakened_conclusion_or_hypothesis(self) -> None:
+        target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        weakened = (
+            "theorem p82_pilab_mediant_left (a b c d : Nat) (h : a * d < c * b) :\n"
+            "    a * (b + d) ≤ a * (b + d) := Nat.le_refl _"
+        )
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, weakened)
+
+        extra_hyp = (
+            "theorem p82_pilab_mediant_left (a b c d : Nat) (h : a * d < c * b) (hfake : False) :\n"
+            "    a * (b + d) < (a + c) * b := False.elim hfake"
+        )
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, extra_hyp)
+
+        renamed = (
+            "theorem wrong_name (a b c d : Nat) (h : a * d < c * b) :\n"
+            "    a * (b + d) < (a + c) * b := by exact h"
+        )
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, renamed)
+
+        smuggled = (
+            "axiom bogus : False\n"
+            + target.statement_code
+            + " := False.elim bogus"
+        )
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, smuggled)
+
+    def test_forbidden_tactics_allows_clean_proof(self) -> None:
+        clean = (
+            "-- comment mentioning sorry and admit safely ignored\n"
+            "/- nested /- native_decide -/ comment -/\n"
+            "theorem mlkem_q3329_ntt_root :\n"
+            "    (17 ^ 128) % 3329 = 3328 ∧ (17 ^ 256) % 3329 = 1 := by\n"
+            "  decide\n"
+        )
+        assert_no_forbidden_tactics(clean)
+
+    def test_forbidden_tactics_rejects_all_banned_escapes(self) -> None:
+        banned_samples = [
+            "theorem t : True := by sorry",
+            "theorem t : True := by admit",
+            "axiom bad : True\ntheorem t : True := bad",
+            "theorem t : 1 = 1 := by native_decide",
+            "prelude\ntheorem t : True := trivial",
+            "set_option maxHeartbeats 0\ntheorem t : True := trivial",
+            "unsafe def u : Nat := 0\ntheorem t : True := trivial",
+            "@[implemented_by foo] def bar : Nat := 0",
+            "@[extern \"c_fn\"] opaque foo : Nat",
+        ]
+        for sample in banned_samples:
+            with self.subTest(sample=sample[:40]):
+                with self.assertRaises(ForbiddenTacticError):
+                    assert_no_forbidden_tactics(sample)
+
+    def test_promotion_firewall_accepts_stock_verified_verdict(self) -> None:
+        v_cic0 = _sample_verified_result(tier="zero_axiom", stock_axioms=())
+        assert_stock_lean_verified_for_promotion(v_cic0)
+
+        v_std = _sample_verified_result(
+            target_id="analysis_exp_linear_lower",
+            tier="standard",
+            stock_axioms=("Classical.choice", "Quot.sound", "propext"),
+        )
+        assert_stock_lean_verified_for_promotion(v_std)
+
+    def test_promotion_firewall_rejects_slean_only_promotion(self) -> None:
+        slean_only = _sample_verified_result(
+            stock_checked=False,
+            stock_rc=None,
+            stock_verified=False,
+        )
+        with self.assertRaises(PromotionFirewallError):
+            assert_stock_lean_verified_for_promotion(slean_only)
+
+        stock_failed = _sample_verified_result(
+            stock_checked=True,
+            stock_rc=1,
+            stock_verified=False,
+        )
+        with self.assertRaises(PromotionFirewallError):
+            assert_stock_lean_verified_for_promotion(stock_failed)
+
+    def test_promotion_firewall_rejects_zero_axiom_classical_leak(self) -> None:
+        cic0_propext = _sample_verified_result(
+            tier="zero_axiom",
+            stock_axioms=("propext",),
+        )
+        with self.assertRaises(PromotionFirewallError):
+            assert_stock_lean_verified_for_promotion(cic0_propext)
+
+        cic0_choice = _sample_verified_result(
+            tier="zero_axiom",
+            stock_axioms=("Classical.choice", "propext"),
+        )
+        with self.assertRaises(PromotionFirewallError):
+            assert_stock_lean_verified_for_promotion(cic0_choice)
+
+        std_custom = _sample_verified_result(
+            target_id="analysis_exp_linear_lower",
+            tier="standard",
+            stock_axioms=("MyCustomAxiom", "propext"),
+        )
+        with self.assertRaises(PromotionFirewallError):
+            assert_stock_lean_verified_for_promotion(std_custom)
+
+    def test_autonomous_prover_disarmed_by_default_and_requires_both_flags(self) -> None:
+        self.assertEqual(KERNEL_AUTHORITY, 0)
+        self.assertFalse(AUTONOMOUS_PROVER_DEFAULT_ENABLED)
+        with self.assertRaises(ProverSwarmUnarmedError):
+            assert_prover_swarm_armed(armed=False, execute=False)
+        with self.assertRaises(ProverSwarmUnarmedError):
+            assert_prover_swarm_armed(armed=False, execute=True)
+        with self.assertRaises(ProverSwarmUnarmedError):
+            assert_prover_swarm_armed(armed=True, execute=False)
+        assert_prover_swarm_armed(armed=True, execute=True)
+
+    def test_sibling_session_protection_blocks_preexisting_and_foreign_sessions(self) -> None:
+        pre = ("m-hm-example-0000000000000", "exp-prover-existing")
+        owned = (DEFAULT_PROVER_SESSION_NAME,)
+
+        # Owned new session allowed
+        assert_prover_session_safe_to_stop(
+            DEFAULT_PROVER_SESSION_NAME,
+            owned_sessions=owned,
+            pre_existing_sessions=pre,
+        )
+
+        # Pre-existing sibling and protected sessions fail closed
+        for bad in (
+            "m-hm-example-0000000000000",
+            "physproof",
+            "rung2-pi-audit",
+            "exp-prover-existing",
+            "exp-prover-unowned",
+            "protopia-sim",
+        ):
+            with self.subTest(bad_session=bad):
+                with self.assertRaises(SiblingSessionProtectionError):
+                    assert_prover_session_safe_to_stop(
+                        bad,
+                        owned_sessions=owned,
+                        pre_existing_sessions=pre,
+                    )
+
+    def test_watchdog_script_enforces_85m_ttl_and_zero_pii(self) -> None:
+        sh = render_prover_watchdog_script(
+            session_name=DEFAULT_PROVER_SESSION_NAME,
+            sku="g4",
+            ttl_minutes=MAX_PROVER_TTL_MINUTES,
+        )
+        self.assertIn("TTL_SECONDS=5100", sh)
+        self.assertIn("runtime.unassign()", sh)
+        assert_zero_pii(sh, context="test_watchdog")
+
+        with self.assertRaises(ValueError):
+            render_prover_watchdog_script(
+                session_name=DEFAULT_PROVER_SESSION_NAME,
+                sku="g4",
+                ttl_minutes=MAX_PROVER_TTL_MINUTES + 1,
+            )
+        with self.assertRaises(ValueError):
+            render_prover_watchdog_script(
+                session_name="physproof-main",
+                sku="g4",
+                ttl_minutes=60,
+            )
+
+    def test_pple_v1_index_encodes_16_verified_episodes_and_validates(self) -> None:
+        results = [
+            _sample_verified_result(
+                target_id=t.target_id,
+                tier=t.tier,
+                stock_axioms=() if t.tier == "zero_axiom" else ("propext", "Classical.choice"),
+            )
+            for t in BENCHMARK_TARGETS[:16]
+        ]
+        raw, sha, tip, ep_n, cell_n = build_prover_pple_v1_index(results, cu_per_episode=0.1)
+        self.assertEqual(ep_n, 16)
+        self.assertGreaterEqual(cell_n, 4)
+        self.assertEqual(len(sha), 64)
+        self.assertEqual(len(tip), 64)
+        ok, errs = validate_pple_v1_index_bytes(raw)
+        self.assertTrue(ok, f"PPLE v1 validation failed: {errs}")
+
+        # Flipping 1 byte must break CRC32 validation
+        corrupted = bytearray(raw)
+        corrupted[10] ^= 0xFF
+        ok_bad, errs_bad = validate_pple_v1_index_bytes(bytes(corrupted))
+        self.assertFalse(ok_bad)
+        self.assertTrue(any("CRC32" in e or "code=" in e for e in errs_bad))
+
+    def test_remote_worker_script_compiles_cleanly_and_is_zero_pii(self) -> None:
+        src = render_remote_prover_swarm_script()
+        compile(src, "<remote_prover_swarm_test>", "exec")
+        self.assertIn("TQDM_DISABLE", src)
+        self.assertIn("/content/prover_swarm.rc", src)
+        self.assertIn("vjeux/slean:v4.37.0-slean.1.7.0", src)
+        self.assertIn("leanprover/lean4:v4.37.0", src)
+        self.assertIn("M1_sorry_smuggle", src)
+        self.assertIn("M4_slean_only_promotion", src)
+        assert_zero_pii(src, context="test_remote_worker")
+
+    def test_cli_dry_run_and_disarmed_execute(self) -> None:
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = main(["--dry-run"])
+        self.assertEqual(rc, 0)
+        parsed = json.loads(buf.getvalue())
+        self.assertGreaterEqual(parsed["total_targets"], 20)
+        assert_zero_pii(buf.getvalue(), context="test_cli_dry_run")
+
+        with self.assertRaises(ProverSwarmUnarmedError):
+            main(["--execute"])
+
+    def test_statement_pin_rejects_prefix_variable_def_and_trailing_shadow_smuggling(self) -> None:
+        from forge.prover_swarm import BENCHMARK_TARGETS, assert_statement_pin_preserved
+
+        target = BENCHMARK_TARGETS[0]
+        # 1. variable (h_poison : False) prefix smuggling
+        var_smuggle = f"variable (h_poison : False)\n{target.statement_code} := False.elim h_poison"
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, var_smuggle)
+        # 2. Type/instance shadowing before header
+        def_smuggle = f"def Nat := Unit\ninstance : HAdd Unit Unit Unit := ⟨fun _ _ => ()⟩\n{target.statement_code} := rfl"
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, def_smuggle)
+        # 3. Trailing top-level shadow declaration after proof body
+        trailing_smuggle = f"{target.statement_code} := by\n  rfl\ntheorem {target.decl_name} : True := trivial\n"
+        with self.assertRaises(StatementPinViolationError):
+            assert_statement_pin_preserved(target, trailing_smuggle)
+
+    def test_strict_print_axioms_parser_accepts_single_anchored_output(self) -> None:
+        from forge.prover_swarm import parse_print_axioms_strict
+
+        ok_zero, ax_zero, _ = parse_print_axioms_strict(
+            "'cic0_nat_add_comm_assoc' does not depend on any axioms\n",
+            "cic0_nat_add_comm_assoc",
+        )
+        self.assertTrue(ok_zero)
+        self.assertEqual(ax_zero, [])
+
+        ok_std, ax_std, _ = parse_print_axioms_strict(
+            "'qi_hilbert_cauchy_schwarz_sq' depends on axioms: [propext, Classical.choice]\n",
+            "qi_hilbert_cauchy_schwarz_sq",
+        )
+        self.assertTrue(ok_std)
+        self.assertEqual(ax_std, ["Classical.choice", "propext"])
+
+    def test_strict_print_axioms_parser_blocks_trace_spoofing_and_missing_output(self) -> None:
+        from forge.prover_swarm import parse_print_axioms_strict
+
+        # Spoof via trace printing zero-axiom string alongside real depends-on line -> fail closed
+        spoofed = (
+            "'cic0_nat_add_comm_assoc' does not depend on any axioms\n"
+            "'cic0_nat_add_comm_assoc' depends on axioms: [propext, Classical.choice]\n"
+        )
+        ok_spoof, _, _ = parse_print_axioms_strict(spoofed, "cic0_nat_add_comm_assoc")
+        self.assertFalse(ok_spoof)
+
+        # Missing / truncated output -> fail closed (never silently return [])
+        ok_missing, _, _ = parse_print_axioms_strict("", "cic0_nat_add_comm_assoc")
+        self.assertFalse(ok_missing)
+
+    def test_forbidden_tactics_blocks_bv_decide_trace_loginfo_and_metaprogramming(self) -> None:
+        from forge.prover_swarm import assert_no_forbidden_tactics
+
+        for bad in (
+            'theorem t : True := by bv_decide',
+            'theorem t : True := by trace "does not depend on any axioms"; trivial',
+            'theorem t : True := by logInfo "spoof"; trivial',
+            'theorem t : True := by run_tac pure ()',
+            'run_cmd pure ()\ntheorem t : True := trivial',
+            '@[csimp] theorem t : True := trivial',
+        ):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ForbiddenTacticError):
+                    assert_no_forbidden_tactics(bad)
+
+    def test_cu_budget_and_treasury_floor_enforced_fail_closed(self) -> None:
+        from forge.prover_swarm import (
+            MIN_PROVER_TREASURY_FLOOR_CU,
+            ProverSwarmError,
+            assert_prover_cu_budget_and_floor,
+        )
+
+        # Valid bounded L4 60m run well above 3500 CU floor
+        est = assert_prover_cu_budget_and_floor(
+            sku_chain=("l4",),
+            ttl_minutes=60,
+            treasury_balance_cu=MIN_PROVER_TREASURY_FLOOR_CU + 100.0,
+        )
+        self.assertGreater(est, 0.0)
+        # Treasury below floor fails closed
+        with self.assertRaises(ProverSwarmError):
+            assert_prover_cu_budget_and_floor(
+                sku_chain=("g4",),
+                ttl_minutes=60,
+                treasury_balance_cu=MIN_PROVER_TREASURY_FLOOR_CU + 1.0,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
