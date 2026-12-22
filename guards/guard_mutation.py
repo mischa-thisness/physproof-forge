@@ -2004,13 +2004,16 @@ def run_guard_mutation_suite(
         baseline_tests = sorted(
             {m.positive_test for m in mutants} | {m.negative_test for m in mutants}
         )
-        baseline_failures: list[dict[str, str]] = []
-        for tid in baseline_tests:
+
+        def failure(tid: str) -> dict[str, str] | None:
             proc = _run_unittest(base_stage, tid, timeout_s=timeout_s)
             if proc.returncode != 0 or "(skipped=" in proc.stderr:
-                baseline_failures.append(
-                    {"test_id": tid, "detail": (proc.stderr or proc.stdout)[-400:]}
-                )
+                return {"test_id": tid, "detail": (proc.stderr or proc.stdout)[-400:]}
+            return None
+
+        max_w = max(1, min(workers, len(mutants)))
+        with ThreadPoolExecutor(max_workers=max_w) as ex:
+            baseline_failures = [f for f in ex.map(failure, baseline_tests) if f]
 
         if baseline_failures:
             return {
@@ -2028,7 +2031,6 @@ def run_guard_mutation_suite(
             }
 
         results_by_id: dict[str, dict[str, Any]] = {}
-        max_w = max(1, min(workers, len(mutants)))
         with ThreadPoolExecutor(max_workers=max_w) as ex:
             futs = {
                 ex.submit(_evaluate_single_mutant, base_stage, m, timeout_s): m
