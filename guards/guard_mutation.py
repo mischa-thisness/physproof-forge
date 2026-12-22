@@ -1404,6 +1404,25 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_partition_completeness_rejects_overlap_and_gap",
         description="Disables pairwise interior overlap check in campaigns.wave3_kernel_replay_loop.check_partition_completeness",
     ),
+    # --- campaigns/purity_graduation_worker.py ---
+    GuardMutant(
+        mutant_id="purity_missing_dep_counted_as_verdict",
+        rel_path="campaigns/purity_graduation_worker.py",
+        anchor="        if not m or _LEAN_MISSING_DEP_RE.search(line):",
+        replacement="        if not m:",
+        positive_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_lean_verdict_accepts_real_errors",
+        negative_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_lean_verdict_rejects_infrastructure_failures",
+        description="Lets an unbuilt dependency count as a Lean rejection in campaigns.purity_graduation_worker.has_lean_verdict",
+    ),
+    GuardMutant(
+        mutant_id="purity_outage_cached_as_rejection",
+        rel_path="campaigns/purity_graduation_worker.py",
+        anchor="                            (rejected if chk_verdict else unverified).append(",
+        replacement="                            rejected.append(",
+        positive_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_end_to_end_execute_with_bisection_and_teardown",
+        negative_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_colab_outage_is_unverified_and_never_cached_as_rejected",
+        description="Records a Colab outage as a kernel rejection in campaigns.purity_graduation_worker.run_colab_kernel_verification",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")

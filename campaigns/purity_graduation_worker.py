@@ -41,6 +41,8 @@ an isolated clone/worktree outside the user's live `PhysProof` checkout:
        - Automatically bisects per file if a batch fails (reverting any file
          rejected by `assert_pure_kernel` and recording its SHA-256 in a local
          rejected cache so future nights skip it until its source changes).
+         A failure without a Lean error (sign-in, network, VM) is reported as
+         `unverified` instead: reverted, never cached, retried next time.
        - Always stops the Colab VM in a `finally:` block (`0.00 CU/hr` leak).
   5. Local Commit, Zero-PII `room=engine` Telemetry & Morning Digest:
        - Commits ONLY kernel-verified files on `nightly/purity-graduation`.
@@ -131,6 +133,13 @@ _ASSERT_PURE_KERNEL_LINE_RE = re.compile(
 )
 _ASSERT_NO_SORRY_TOKEN_RE = re.compile(r"\bassert_no_sorry\b")
 _MODULE_HEADER_RE = re.compile(r"^\s*module\s*$")
+# A positioned Lean error, as printed by `lean` (`X.lean:3:0: error: ...`) or `lake` (`error: X.lean:3:0: ...`).
+_LEAN_ERROR_RE = re.compile(
+    r"(?:^|[\s/])(?P<lean>PhysProof/[^\s:]+\.lean):\d+:\d+:\s*error\b"
+    r"|^\s*error:\s+(?:\S*/)?(?P<lake>PhysProof/[^\s:]+\.lean):\d+:\d+:"
+)
+# Positioned errors that only mean a dependency was never built on the VM, not that the source is wrong.
+_LEAN_MISSING_DEP_RE = re.compile(r"object file .* does not exist|unknown module prefix")
 
 
 class PurityGraduationError(RuntimeError):
@@ -1182,6 +1191,50 @@ def evaluate_u1_expiry_drain(
     }
 
 
+def resolve_colab_slot(slots: Sequence[Any], requested_slot: str) -> str:
+    """Turn `auto` into one signed-in slot for the whole run.
+
+    `physproof-colab` only knows `u1`/`u2`/`u3`, and build, check and stop are separate processes, so the
+    slot has to be fixed once here or teardown could target a different account than the build.
+    """
+    if requested_slot != "auto":
+        return requested_slot
+    ready = [
+        s
+        for s in slots
+        if bool(getattr(s, "authenticated", False)) and float(getattr(s, "spendable_cu", 0.0) or 0.0) > 0.0
+    ]
+    if not ready:
+        return DEFAULT_SLOT
+    # Idle first, then the CU that expire soonest, then the largest spendable balance.
+    best = min(
+        ready,
+        key=lambda s: (
+            len(getattr(s, "active_sessions", ()) or ()),
+            -float(getattr(s, "expiring_45d_cu", 0.0) or 0.0),
+            -float(s.spendable_cu),
+        ),
+    )
+    return str(best.slot).strip().lower()
+
+
+def has_lean_verdict(output: str, rel_path: str | None = None) -> bool:
+    """True only if Lean itself reported an error (in `rel_path`, when given).
+
+    A non-zero exit alone also covers sign-in, network, VM and out-of-memory failures. Those say nothing
+    about the source, so they must never be recorded as a kernel rejection.
+    """
+    for line in output.splitlines():
+        m = _LEAN_ERROR_RE.search(line)
+        if not m or _LEAN_MISSING_DEP_RE.search(line):
+            continue
+        found = m.group("lean") or m.group("lake")
+        # The Colab checkout is itself named PhysProof, so absolute paths repeat the prefix.
+        if rel_path is None or found == rel_path or found.endswith("/" + rel_path):
+            return True
+    return False
+
+
 def check_cu_floor(slots: Sequence[Any]) -> dict[str, Any]:
     """Verify combined Tri-Ultra CU balance and per-slot floors before Colab launch."""
     pool_rows: list[dict[str, Any]] = []
@@ -1238,6 +1291,7 @@ def run_colab_kernel_verification(
             "error": "physproof_colab_script_not_found",
             "verified_modules": [],
             "rejected_modules": [],
+            "unverified_modules": [],
             "colab_stopped": False,
         }
 
@@ -1259,6 +1313,7 @@ def run_colab_kernel_verification(
     colab_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verified: list[GraduationCandidate] = []
     rejected: list[dict[str, str]] = []
+    unverified: list[dict[str, str]] = []  # Reverted without a Lean verdict; never cached as rejected.
     build_stdout_tail = ""
     bisected = False
     timed_out = False
@@ -1320,7 +1375,7 @@ def run_colab_kernel_verification(
                 elif len(edited_candidates) == 1:
                     c = edited_candidates[0]
                     _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                    rejected.append(
+                    (rejected if has_lean_verdict(combined) else unverified).append(
                         {
                             "module": c.module_name,
                             "rel_path": c.rel_path,
@@ -1332,7 +1387,19 @@ def run_colab_kernel_verification(
                     # Step 2: Per-file bisection on the already-booted Colab VM (zero extra boot overhead).
                     bisected = True
                     passing: list[GraduationCandidate] = []
+                    colab_down = False
                     for c in edited_candidates:
+                        if colab_down:
+                            _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
+                            unverified.append(
+                                {
+                                    "module": c.module_name,
+                                    "rel_path": c.rel_path,
+                                    "sha256": c.sha256,
+                                    "reason": "not_checked:colab_unavailable",
+                                }
+                            )
+                            continue
                         chk_cmd = [*base_cmd, "check", "--no-sync", c.rel_path]
                         try:
                             p_chk = runner_fn(
@@ -1355,9 +1422,13 @@ def run_colab_kernel_verification(
                         if p_chk.returncode == 0:
                             passing.append(c)
                         else:
-                            chk_err = _scrub_public_text(((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()[-300:])
+                            chk_out = ((p_chk.stdout or "") + "\n" + (p_chk.stderr or "")).strip()
+                            chk_err = _scrub_public_text(chk_out[-300:])
+                            chk_verdict = has_lean_verdict(chk_out, c.rel_path)
+                            # Neither the batch nor this check reached Lean: Colab is down, so stop trying.
+                            colab_down = not (chk_verdict or passing or has_lean_verdict(combined))
                             _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                            rejected.append(
+                            (rejected if chk_verdict else unverified).append(
                                 {
                                     "module": c.module_name,
                                     "rel_path": c.rel_path,
@@ -1368,18 +1439,21 @@ def run_colab_kernel_verification(
 
                     # Enforce co-graduation atomicity: if a transitive caller fails, revert its parent(s) too.
                     passing_names = {c.module_name for c in passing}
+                    rejected_names = {r["module"] for r in rejected}
                     atomic_passing: list[GraduationCandidate] = []
                     for c in passing:
                         if c.role == "direct_importer" and c.required_co_callers:
                             missing = [rc for rc in c.required_co_callers if rc not in passing_names]
                             if missing:
                                 _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
-                                rejected.append(
+                                caller_rejected = any(rc in rejected_names for rc in missing)
+                                why = "co_graduated_caller_rejected" if caller_rejected else "co_graduated_caller_unverified"
+                                (rejected if caller_rejected else unverified).append(
                                     {
                                         "module": c.module_name,
                                         "rel_path": c.rel_path,
                                         "sha256": c.sha256,
-                                        "reason": f"co_graduated_caller_rejected:{','.join(missing[:3])}",
+                                        "reason": f"{why}:{','.join(missing[:3])}",
                                     }
                                 )
                                 continue
@@ -1419,9 +1493,10 @@ def run_colab_kernel_verification(
                                 verified = passing
                             else:
                                 # Fail closed: revert all remaining files if subset build still fails.
+                                sub_verdict = has_lean_verdict(sub_out)
                                 for c in passing:
                                     _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                                    rejected.append(
+                                    (rejected if sub_verdict else unverified).append(
                                         {
                                             "module": c.module_name,
                                             "rel_path": c.rel_path,
@@ -1460,6 +1535,7 @@ def run_colab_kernel_verification(
         "verified_modules": [c.module_name for c in verified],
         "verified_rel_paths": [c.rel_path for c in verified],
         "rejected_modules": rejected,
+        "unverified_modules": unverified,
         "bisected": bisected,
         "timed_out": timed_out,
         "timeout_detail": timeout_detail,
@@ -1696,6 +1772,11 @@ def render_morning_digest_markdown(report: dict[str, Any]) -> str:
         lines.extend(["", "## Rejected / Reverted Modules (Fail-Closed)"])
         for r in rejected:
             lines.append(f"- `{r.get('module')}`: {r.get('reason', 'unknown')[:140]}")
+    unverified = report.get("unverified_modules") or []
+    if unverified:
+        lines.extend(["", "## Not Checked (No Lean Verdict; Will Be Retried)"])
+        for r in unverified:
+            lines.append(f"- `{r.get('module')}`: {r.get('reason', 'unknown')[:140]}")
     if report.get("diff_stat"):
         lines.extend(["", "## Diff Summary", "```text", str(report["diff_stat"]).strip(), "```"])
     return "\n".join(lines) + "\n"
@@ -1740,7 +1821,8 @@ def run_purity_graduation(
         threshold_cu=expiry_drain_threshold_cu,
         drain_batch_size=expiry_drain_batch_size,
     )
-    effective_slot = str(expiry_drain["effective_slot"])
+    effective_slot = resolve_colab_slot(slots, str(expiry_drain["effective_slot"]))
+    expiry_drain["effective_slot"] = effective_slot
     effective_batch_size = int(expiry_drain["effective_batch_size"])
 
     wt_info = prepare_isolated_worktree(
@@ -1804,6 +1886,7 @@ def run_purity_graduation(
         "colab_verification": None,
         "verified_modules": [],
         "rejected_modules": [],
+        "unverified_modules": [],
         "newly_zero_external": [],
         "newly_zero_mathlib": [],
         "commit_sha": None,
@@ -1955,8 +2038,9 @@ def run_purity_graduation(
     report["colab_verification"] = colab_res
     report["verified_modules"] = list(colab_res["verified_modules"])
     report["rejected_modules"].extend(colab_res["rejected_modules"])
+    report["unverified_modules"] = list(colab_res["unverified_modules"])
 
-    # Persist any rejected file SHAs so future nights skip unchanged un-graduable files.
+    # Persist only files Lean itself rejected, so future nights skip them until their source changes.
     if colab_res["rejected_modules"]:
         for r in colab_res["rejected_modules"]:
             rejected_cache[str(r["rel_path"])] = {
@@ -1972,6 +2056,8 @@ def run_purity_graduation(
         report["status"] = (
             "COLAB_BUILD_TIMEOUT"
             if colab_res.get("timed_out")
+            else "COLAB_UNVERIFIED"
+            if colab_res["unverified_modules"] or not colab_res["rejected_modules"]
             else "ALL_CANDIDATES_REJECTED_BY_KERNEL"
         )
         if emit_telemetry:
@@ -2065,6 +2151,7 @@ def _append_run_event_log(path: Path, report: dict[str, Any]) -> None:
         "commit_sha": report.get("commit_sha"),
         "verified_modules": list(report.get("verified_modules") or []),
         "rejected_count": len(report.get("rejected_modules") or []),
+        "unverified_count": len(report.get("unverified_modules") or []),
         "newly_zero_external_count": len(report.get("newly_zero_external") or []),
         "newly_zero_mathlib_count": len(report.get("newly_zero_mathlib") or []),
         "true_zero_external_before": before.get("true_zero_external"),

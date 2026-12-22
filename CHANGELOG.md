@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **Overnight purity worker no longer mistakes a Colab outage for a kernel rejection (`campaigns/purity_graduation_worker.py`, `guards/guard_mutation.py`, `tests/test_purity_graduation_worker.py`)**
+  - `--slot auto` is resolved once per run to a signed-in slot (idle first, then soonest-expiring CU). Previously, whenever `U1` was busy, a literal `auto` reached `physproof-colab`, which does not know that slot and fell back to an unauthenticated default login.
+  - A module is recorded as rejected only when Lean itself reports a positioned error. Sign-in, network, VM and out-of-memory failures are reported as `unverified_modules` with status `COLAB_UNVERIFIED`, and are never written to the rejected cache.
+  - Per-file bisection stops after the first check when Colab is clearly unavailable.
+  - Added `8` tests and `2` guard-weakening mutants (`149/149` killed).
+
 ### Added & Hardened
 - **Wave 3 Creative-Intelligence `#lab/sweep` GPU→Lean `v4.37.0` `Q4.11` CROWN-BaB KernelReplay Loop (`campaigns/wave3_kernel_replay_loop.py`, `tests/test_wave3_kernel_replay_loop.py`, `guards/guard_mutation.py`, `docs/research/2026-12-21_wave3_creative_lab_sweep_receipt.md`, `docs/README.md` — 2026-12-21):**
   - Added pure-stdlib (`dependencies = []`) GPU→Lean orchestrator `campaigns/wave3_kernel_replay_loop.py` using ephemeral `0600` token-file upload (`upload_and_exec_colab`, zero CLI `--env` tokens, sibling-safe teardown) to train and export exact `Q4.11` neural controllers + CLF/CBF residual MLPs + parallel-chord Back-Substituting CROWN-BaB leaf partitions on U3 Tesla T4 (`0.0704 CU`, `2m21s`) for open-loop-unstable **12D Quadrotor** (`83/83` leaves, `99.91%` contraction vs. `90.84%` dead-stick `u=0` divergence, `49.83x` tighter `u_gap` than Naive IBP `7.14%`), **16D Earnshaw MagLev** (`82/82` leaves, `100.0%` vs. `93.47%`, `52.97x` vs. IBP `15.71%`), and **20D Collinear $L_1/L_2$ Orbital** (`84/84` leaves, `100.0%` vs. `95.71%`, `70.10x` vs. IBP `14.29%`), killing `12/12` tamper mutants (`4/4` per plant) and closing `kernel_authority: 0 -> 1` via stock Lean `v4.37.0` pure-`CIC_0` `PhysProof.Targets.NeuralControl.KernelReplay.Wave3UnstableCtrlCert` (`96 s` build, `assert_zero_axioms` strictly `{}`, `0` sorry, `0` `native_decide`).

@@ -24,7 +24,9 @@ from campaigns.purity_graduation_worker import (
     check_vma_preflight_ceiling,
     compute_frontier_metrics,
     evaluate_u1_expiry_drain,
+    has_lean_verdict,
     render_morning_digest_markdown,
+    resolve_colab_slot,
     run_hygiene_gate,
     run_purity_graduation,
     scan_physproof_graph,
@@ -382,12 +384,12 @@ class TestPurityGraduationWorker(unittest.TestCase):
                     if " check " in joined:
                         # Simulate LogspaceBridge rejected by assert_pure_kernel, others pass.
                         if "LogspaceBridge.lean" in joined:
-                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="assert_pure_kernel failed: custom axiom\n")
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="PhysProof/Foundations/Complexity/LogspaceBridge.lean:9:0: error: assert_pure_kernel failed: custom axiom\n")
                         return subprocess.CompletedProcess(cmd, 0, stdout="check OK\n", stderr="")
                     if " build " in joined:
                         # First full batch build fails because LogspaceBridge is included; subset build passes.
                         if "PhysProof.Foundations.Complexity.LogspaceBridge" in cmd:
-                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="build failed on LogspaceBridge\n")
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="error: PhysProof/Foundations/Complexity/LogspaceBridge.lean:9:0: assert_pure_kernel failed\n")
                         return subprocess.CompletedProcess(cmd, 0, stdout="Colab lake build SUCCEEDED\n", stderr="")
                 raise AssertionError(f"Unexpected command: {cmd}")
 
@@ -661,11 +663,11 @@ class TestPurityGraduationWorker(unittest.TestCase):
                         return subprocess.CompletedProcess(cmd, 0, stdout="stopped\n", stderr="")
                     if " check " in joined:
                         if "Unsafe/Child.lean" in joined:
-                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="assert_pure_kernel failed on Child\n")
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="PhysProof/Foundations/Unsafe/Child.lean:7:0: error: assert_pure_kernel failed\n")
                         return subprocess.CompletedProcess(cmd, 0, stdout="check OK\n", stderr="")
                     if " build " in joined:
                         if "PhysProof.Foundations.Unsafe.Child" in cmd:
-                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="build failed on Child\n")
+                            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="error: PhysProof/Foundations/Unsafe/Child.lean:7:0: assert_pure_kernel failed\n")
                         return subprocess.CompletedProcess(cmd, 0, stdout="Colab lake build SUCCEEDED\n", stderr="")
                 raise AssertionError(f"Unexpected command: {cmd}")
 
@@ -712,6 +714,157 @@ class TestPurityGraduationWorker(unittest.TestCase):
             self.assertIn("PhysProof.Foundations.Unsafe.Child", rej_mods)
             self.assertIn("PhysProof.Foundations.Unsafe.Leaf", rej_mods)
             self.assertIn("co_graduated_caller_rejected", rej_mods["PhysProof.Foundations.Unsafe.Leaf"])
+
+    SIGN_IN_ERROR = "[physproof-colab] No authenticated `colab` transport found (neither local nor m-book Peer Mesh).\n"
+
+    def _run_with_colab(self, root: Path, colab_fn, slots=None, **kwargs):
+        """Run one execute pass where `colab_fn(cmd)` stands in for physproof-colab. Returns (report, cache, calls)."""
+        src_repo = root / "src" / "PhysProof"
+        rej_cache = root / "rejected.json"
+        for name in ("check_lean_hygiene.py", "physproof-colab.py"):
+            (root / name).write_text("# stub\n", encoding="utf-8")
+        _make_mini_physproof(src_repo)
+        calls: list[list[str]] = []
+
+        def runner(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+            if cmd[0] == "git":
+                return subprocess.run(cmd, **kw)  # type: ignore[arg-type]
+            if "check_lean_hygiene.py" in " ".join(cmd):
+                return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
+            calls.append(list(cmd))
+            rc, out = colab_fn(cmd)
+            return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=out)
+
+        report = run_purity_graduation(
+            source_repo=src_repo,
+            worktree_dir=root / "worktrees" / "PhysProof",
+            hygiene_script=root / "check_lean_hygiene.py",
+            colab_script=root / "physproof-colab.py",
+            rejected_cache_path=rej_cache,
+            execute=True,
+            runner_fn=runner,
+            slots_probe_fn=lambda: slots or [
+                SlotPoolState(slot="u1", authenticated=True, balance_cu=4984.52),
+                SlotPoolState(slot="u2", authenticated=True, balance_cu=2497.85),
+                SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.88),
+            ],
+            desk_probe_fn=lambda _u: None,
+            **kwargs,
+        )
+        wt_status = subprocess.check_output(
+            ["git", "-C", str(root / "worktrees" / "PhysProof"), "status", "--porcelain"], text=True
+        )
+        self.assertEqual(wt_status.strip(), "")
+        return report, rej_cache, calls
+
+    def test_colab_outage_is_unverified_and_never_cached_as_rejected(self) -> None:
+        for batch_size in (1, 3):
+            with self.subTest(batch_size=batch_size), tempfile.TemporaryDirectory() as td:
+                report, cache, calls = self._run_with_colab(
+                    Path(td), lambda _cmd: (1, self.SIGN_IN_ERROR), batch_size=batch_size, allow_co_graduation=False
+                )
+                self.assertEqual(report["status"], "COLAB_UNVERIFIED")
+                self.assertFalse(report["kernel_verified"])
+                self.assertEqual(report["rejected_modules"], [])
+                self.assertEqual(len(report["unverified_modules"]), batch_size)
+                self.assertFalse(cache.exists())
+                # One failed check proves Colab is down; the rest are not tried.
+                self.assertLessEqual(sum("check" in c for c in calls), 1)
+                self.assertEqual(calls[-1][-1], "stop")
+                self.assertIn("Not Checked", render_morning_digest_markdown(report))
+
+    def test_mid_run_outage_keeps_real_rejection_and_retries_the_rest(self) -> None:
+        bad = "PhysProof/Foundations/Complexity/LogspaceBridge.lean"
+
+        def colab(cmd: list[str]) -> tuple[int, str]:
+            if cmd[-1] == "stop":
+                return 0, "stopped"
+            if "build" in cmd:
+                return 1, f"error: {bad}:9:0: assert_pure_kernel failed\n"
+            return (1, f"{bad}:9:0: error: assert_pure_kernel failed\n") if cmd[-1] == bad else (1, "connection reset\n")
+
+        with tempfile.TemporaryDirectory() as td:
+            report, cache, _ = self._run_with_colab(Path(td), colab, batch_size=3, allow_co_graduation=False)
+            self.assertEqual(report["status"], "COLAB_UNVERIFIED")
+            self.assertEqual(list(json.loads(cache.read_text(encoding="utf-8"))["entries"]), [bad])
+            self.assertEqual(len(report["unverified_modules"]), 2)
+
+    def test_parent_of_unverified_caller_is_not_cached(self) -> None:
+        def colab(cmd: list[str]) -> tuple[int, str]:
+            if "check" in cmd and "Unsafe/Child.lean" in cmd[-1]:
+                return 1, "error: Lean exited with code 137\n"
+            if "build" in cmd and "PhysProof.Foundations.Unsafe.Child" in cmd:
+                return 1, "error: Lean exited with code 137\n"
+            return 0, "ok"
+
+        with tempfile.TemporaryDirectory() as td:
+            report, cache, _ = self._run_with_colab(Path(td), colab, batch_size=3)
+            self.assertEqual(report["status"], "VERIFIED_AND_COMMITTED")
+            self.assertEqual(report["rejected_modules"], [])
+            reasons = {r["module"]: r["reason"] for r in report["unverified_modules"]}
+            self.assertIn("co_graduated_caller_unverified", reasons["PhysProof.Foundations.Unsafe.Leaf"])
+            self.assertFalse(cache.exists())
+
+    def test_subset_build_outage_is_not_cached(self) -> None:
+        bad = "PhysProof/Foundations/Complexity/LogspaceBridge.lean"
+
+        def colab(cmd: list[str]) -> tuple[int, str]:
+            if "check" in cmd:
+                return (1, f"{bad}:9:0: error: nope\n") if cmd[-1] == bad else (0, "ok")
+            if "build" in cmd:
+                broken = "PhysProof.Foundations.Complexity.LogspaceBridge" in cmd
+                return 1, f"error: {bad}:9:0: nope\n" if broken else "poll error (6): connection reset\n"
+            return 0, "stopped"
+
+        with tempfile.TemporaryDirectory() as td:
+            report, cache, _ = self._run_with_colab(Path(td), colab, batch_size=3, allow_co_graduation=False)
+            self.assertEqual(report["verified_modules"], [])
+            self.assertEqual(list(json.loads(cache.read_text(encoding="utf-8"))["entries"]), [bad])
+
+    def test_lean_verdict_accepts_real_errors(self) -> None:
+        f = "PhysProof/A/B.lean"
+        for line in (
+            f"{f}:3:2: error: unknown identifier",
+            f"/content/PhysProof/{f}:3:2: error(lean.unknownIdentifier): unknown identifier",
+            f"error: {f}:3:2: unsolved goals",
+            f"error: ././{f}:3:2: unsolved goals",
+        ):
+            self.assertTrue(has_lean_verdict("noise\n" + line, f), line)
+            self.assertFalse(has_lean_verdict(line, "PhysProof/Other.lean"), line)
+
+    def test_lean_verdict_rejects_infrastructure_failures(self) -> None:
+        f = "PhysProof/A/B.lean"
+        for line in (
+            "",
+            self.SIGN_IN_ERROR,
+            "error: Lean exited with code 137",
+            f"{f}:3:100: warning: This line exceeds the 100 character limit",
+            f"{f}:41:0: -- Found 0 errors in 263 declarations",
+            f"{f}:1:0: error: object file '/x/PhysProof/A/C.olean' of module PhysProof.A.C does not exist",
+        ):
+            self.assertFalse(has_lean_verdict(line, f), line)
+
+    def test_auto_slot_resolves_to_signed_in_idle_slot(self) -> None:
+        def slot(name: str, cu: float, auth: bool = True, busy: int = 0) -> SlotPoolState:
+            return SlotPoolState(slot=name, authenticated=auth, balance_cu=cu, active_sessions=("s",) * busy)
+
+        self.assertEqual(resolve_colab_slot([slot("u1", 4965, busy=2), slot("u2", 2485), slot("u3", 2489)], "auto"), "u3")
+        self.assertEqual(resolve_colab_slot([slot("u1", 4965, busy=2), slot("u2", 2485), slot("u3", 2489, auth=False)], "auto"), "u2")
+        self.assertEqual(resolve_colab_slot([slot("u1", 4965, busy=1), slot("u2", 900), slot("u3", 999)], "auto"), "u1")
+        self.assertEqual(resolve_colab_slot([slot("u1", 4965, auth=False)], "auto"), "u1")
+        self.assertEqual(resolve_colab_slot([slot("u1", 4965, busy=2), slot("u3", 2489)], "u1"), "u1")
+
+    def test_one_concrete_slot_is_used_for_build_and_stop(self) -> None:
+        slots = [
+            SlotPoolState(slot="u1", authenticated=True, balance_cu=4965.0, active_sessions=("a", "b"), expiring_45d_cu=2464.0),
+            SlotPoolState(slot="u2", authenticated=True, balance_cu=2485.0),
+            SlotPoolState(slot="u3", authenticated=True, balance_cu=2489.0),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            report, _, calls = self._run_with_colab(Path(td), lambda _c: (0, "ok"), slots=slots, slot="auto", batch_size=2)
+        self.assertEqual({c[c.index("--slot") + 1] for c in calls}, {"u3"})
+        self.assertEqual(report["colab_verification"]["slot"], "U3")
+        self.assertEqual(report["expiry_drain"]["effective_slot"], "u3")
 
 
 if __name__ == "__main__":
