@@ -952,7 +952,9 @@ def execute_swarm(
                 rec = fut.result()
                 all_runs.append(rec)
 
-        # Feed Wave 1 trained 12D weights + standalone Lean v4.37.0 certs into Wave 2 cleanly
+        # Feed Wave 1 trained 12D weights + standalone Lean v4.37.0 files into Wave 2 cleanly.
+        # The Lean files replay margins of the hand-written fixture. They say nothing about the
+        # trained weights and are no closed-loop theorems (those: forge/lifted_theory.py).
         if wave_num == 1:
             import base64 as _b64
             import zlib as _zlib

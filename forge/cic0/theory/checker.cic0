@@ -1,0 +1,293 @@
+-- The certificate checker and the proof that it is right:
+--   safe_of_check : check S C = true → Claim S
+
+namespace Lifted
+
+-- Powers of two and halves
+
+theorem ofNat_two (S : CSemi) : S.ofNat 2 = 1 + 1 := Eq.trans (S.ofNat_succ 1) (rw [ofNat_one S]; rfl)
+
+theorem pow_half (R : OrdRing) (k : Nat) : R.ofNat (2 ^ k) * rpow R R.half k = 1 :=
+  induction k with
+  | zero => show R.ofNat 1 * 1 = 1; ring [ofNat_one R.toCSemi]
+  | succ j ih =>
+      show R.ofNat (2 ^ j * 2) * (rpow R R.half j * R.half) = 1;
+      rw [ofNat_mul R.toCSemi (2 ^ j) 2, ofNat_two R.toCSemi,
+          (ring : R.ofNat (2 ^ j) * (1 + 1) * (rpow R R.half j * R.half)
+                = R.ofNat (2 ^ j) * rpow R R.half j * (R.half + R.half)), ih, R.half_add];
+      ring
+
+theorem nn_rpow (R : OrdRing) (x : R.car) (h : 0 ≤ x) (k : Nat) : 0 ≤ rpow R x k :=
+  induction k with | zero => nn_one R | succ j ih => nn_mul R ih h
+
+theorem unscale (R : OrdRing) (k : Nat) (x : R.car) (h : 0 ≤ R.ofNat (2 ^ k) * x) : 0 ≤ x :=
+  nn_eq R (Eq.trans (ring : x = 1 * x) (Eq.trans (congrArg (fun (y : R.car) => y * x) (Eq.symm (pow_half R k)))
+      (ring : R.ofNat (2 ^ k) * rpow R R.half k * x = R.ofNat (2 ^ k) * x * rpow R R.half k)))
+    (nn_mul R h (nn_rpow R R.half (nn_half R) k))
+
+theorem undouble (R : OrdRing) (x : R.car) (h : 0 ≤ x + x) : 0 ≤ x :=
+  nn_eq R (Eq.trans (ring : x = 1 * x) (Eq.trans (congrArg (fun (y : R.car) => y * x) (Eq.symm R.half_add))
+      (ring : (R.half + R.half) * x = R.half * (x + x))))
+    (nn_mul R (nn_half R) h)
+
+-- Rows
+
+def unitRow (i : Nat) : Row := Row.cons i 1 0 Row.nil
+
+theorem lin_unit (R : OrdRing) (i : Nat) (z : Nat → R.car) : lin R (unitRow i) z = z i :=
+  show (R.ofNat 1 - R.ofNat 0) * z i + 0 = z i; rw [ofNat_one R.toCSemi, R.ofNat_zero]; ring
+
+def rscale (p n : Nat) (a : Row) : Row :=
+  induction a with | nil => Row.nil | cons i x y t ih => Row.cons i (p * x + n * y) (p * y + n * x) ih
+
+theorem lin_rscale (R : OrdRing) (p n : Nat) (a : Row) (z : Nat → R.car) :
+    lin R (rscale p n a) z = (R.ofNat p - R.ofNat n) * lin R a z :=
+  induction a with
+  | nil => show (0 : R.car) = (R.ofNat p - R.ofNat n) * 0; ring
+  | cons i x y t ih =>
+      show (R.ofNat (p * x + n * y) - R.ofNat (p * y + n * x)) * z i + lin R (rscale p n t) z
+        = (R.ofNat p - R.ofNat n) * ((R.ofNat x - R.ofNat y) * z i + lin R t z);
+      rw [ofNat_add R.toCSemi (p * x) (n * y), ofNat_add R.toCSemi (p * y) (n * x), ofNat_mul R.toCSemi p x,
+          ofNat_mul R.toCSemi n y, ofNat_mul R.toCSemi p y, ofNat_mul R.toCSemi n x, ih];
+      ring
+
+def rapp (a b : Row) : Row := induction a with | nil => b | cons i p n t ih => Row.cons i p n ih
+
+theorem lin_rapp (R : OrdRing) (a b : Row) (z : Nat → R.car) : lin R (rapp a b) z = lin R a z + lin R b z :=
+  induction a with
+  | nil => show lin R b z = 0 + lin R b z; ring
+  | cons i p n t ih =>
+      show (R.ofNat p - R.ofNat n) * z i + lin R (rapp t b) z = (R.ofNat p - R.ofNat n) * z i + lin R t z + lin R b z;
+      ring [ih]
+
+def sym (a b : Row) : Form := Form.add (Form.out a b) (Form.out b a)
+
+theorem sem_sym (R : OrdRing) (a b : Row) (z : Nat → R.car) :
+    sem R (sym a b) z = lin R a z * lin R b z + lin R a z * lin R b z :=
+  rw [(sem_add R (Form.out a b) (Form.out b a) z : sem R (sym a b) z = _), sem_out R a b z, sem_out R b a z]; ring
+
+theorem sem_pos (R : OrdRing) (k : Nat) (q : Form) (z : Nat → R.car) :
+    sem R (Form.smul k 0 q) z = R.ofNat k * sem R q z :=
+  rw [sem_smul R k 0 q z, R.ofNat_zero]; ring
+
+theorem sem_minus (R : OrdRing) (k : Nat) (q : Form) (z : Nat → R.car) :
+    sem R (Form.smul 0 k q) z = R.neg (R.ofNat k * sem R q z) :=
+  rw [sem_smul R 0 k q z, R.ofNat_zero]; ring
+
+-- Facts that hold at the current environment
+
+inductive Fact : Type
+  | ge (g : Row) : Fact          -- 0 ≤ g
+  | prod (w a b : Row) : Fact    -- w = a·b
+  | qge (q : Form) : Fact        -- 0 ≤ q
+
+def holds (R : OrdRing) (z : Nat → R.car) (f : Fact) : Prop :=
+  induction f with
+  | ge g => 0 ≤ lin R g z
+  | prod w a b => lin R w z = lin R a z * lin R b z
+  | qge q => 0 ≤ sem R q z
+
+inductive Facts : Type
+  | nil : Facts
+  | cons (f : Fact) (t : Facts) : Facts
+
+def fnth (F : Facts) : Nat → Fact :=
+  induction F with
+  | nil => fun i => Fact.ge Row.nil
+  | cons f t ih => fun i => induction i with | zero => f | succ j x => ih j
+
+def Good (R : OrdRing) (z : Nat → R.car) (F : Facts) : Prop := ∀ (i : Nat), holds R z (fnth F i)
+
+theorem good_nil (R : OrdRing) (z : Nat → R.car) : Good R z Facts.nil := fun i => R.le_refl 0
+
+theorem good_cons (R : OrdRing) (z : Nat → R.car) (f : Fact) (F : Facts) (h : holds R z f) (g : Good R z F) :
+    Good R z (Facts.cons f F) := fun i => induction i with | zero => h | succ j x => g j
+
+-- Views of a fact; the wrong kind of fact is read as something trivially true.
+
+def vge (f : Fact) : Row := induction f with | ge g => g | prod w a b => Row.nil | qge q => Row.nil
+def vqge (f : Fact) : Form := induction f with | ge g => Form.zero | prod w a b => Form.zero | qge q => q
+def vw (f : Fact) : Row := induction f with | ge g => Row.nil | prod w a b => w | qge q => Row.nil
+def va (f : Fact) : Row := induction f with | ge g => Row.nil | prod w a b => a | qge q => Row.nil
+def vb (f : Fact) : Row := induction f with | ge g => Row.nil | prod w a b => b | qge q => Row.nil
+
+theorem vge_ok (R : OrdRing) (z : Nat → R.car) (f : Fact) : holds R z f → 0 ≤ lin R (vge f) z :=
+  induction f with | ge g => fun h => h | prod w a b => fun h => R.le_refl 0 | qge q => fun h => R.le_refl 0
+
+theorem vqge_ok (R : OrdRing) (z : Nat → R.car) (f : Fact) : holds R z f → 0 ≤ sem R (vqge f) z :=
+  induction f with
+  | ge g => fun h => nn_eq R (sem_zero R z) (R.le_refl 0)
+  | prod w a b => fun h => nn_eq R (sem_zero R z) (R.le_refl 0)
+  | qge q => fun h => h
+
+theorem vprod_ok (R : OrdRing) (z : Nat → R.car) (f : Fact) :
+    holds R z f → lin R (vw f) z = lin R (va f) z * lin R (vb f) z :=
+  induction f with
+  | ge g => fun h => (ring : (0 : R.car) = 0 * 0)
+  | prod w a b => fun h => h
+  | qge q => fun h => (ring : (0 : R.car) = 0 * 0)
+
+-- Nonnegativity certificates: a sum of terms that are visibly nonnegative or zero.
+-- `one` is the row of the constant 1.
+
+inductive Pf : Type
+  | nil : Pf
+  | sq (k : Nat) (l : Row) : Pf        -- k·l²
+  | gg (k i j : Nat) : Pf              -- 2k·g_i·g_j  for facts 0 ≤ g_i, 0 ≤ g_j
+  | ez (p n i : Nat) : Pf              -- 2(p − n)·(w_i − a_i·b_i)  for a fact w_i = a_i·b_i
+  | hh (k i : Nat) : Pf                -- k·q_i  for a fact 0 ≤ q_i
+  | add (a b : Pf) : Pf
+
+def ex (one : Row) (F : Facts) (P : Pf) : Form :=
+  induction P with
+  | nil => Form.zero
+  | sq k l => Form.smul k 0 (Form.out l l)
+  | gg k i j => Form.smul k 0 (sym (vge (fnth F i)) (vge (fnth F j)))
+  | ez p n i => Form.smul p n (Form.add (sym (vw (fnth F i)) one) (Form.smul 0 1 (sym (va (fnth F i)) (vb (fnth F i)))))
+  | hh k i => Form.smul k 0 (vqge (fnth F i))
+  | add a b ia ib => Form.add ia ib
+
+theorem ex_nonneg (R : OrdRing) (z : Nat → R.car) (one : Row) (h1 : lin R one z = 1) (F : Facts) (hF : Good R z F) (P : Pf) :
+    0 ≤ sem R (ex one F P) z :=
+  induction P with
+  | nil => nn_eq R (sem_zero R z) (R.le_refl 0)
+  | sq k l => nn_eq R (Eq.trans (sem_pos R k (Form.out l l) z) (congrArg (fun (x : R.car) => R.ofNat k * x) (sem_out R l l z)))
+      (nn_mul R (nn_ofNat R k) (R.sq_nonneg (lin R l z)))
+  | gg k i j =>
+      have hi : 0 ≤ lin R (vge (fnth F i)) z := vge_ok R z (fnth F i) (hF i);
+      have hj : 0 ≤ lin R (vge (fnth F j)) z := vge_ok R z (fnth F j) (hF j);
+      nn_eq R (Eq.trans (sem_pos R k (sym (vge (fnth F i)) (vge (fnth F j))) z)
+          (congrArg (fun (x : R.car) => R.ofNat k * x) (sem_sym R (vge (fnth F i)) (vge (fnth F j)) z)))
+        (nn_mul R (nn_ofNat R k) (nn_add R (nn_mul R hi hj) (nn_mul R hi hj)))
+  | ez p n i =>
+      nn_eq R
+        (rw [(sem_smul R p n (Form.add (sym (vw (fnth F i)) one) (Form.smul 0 1 (sym (va (fnth F i)) (vb (fnth F i))))) z
+                : sem R (ex one F (Pf.ez p n i)) z = _),
+             sem_add R (sym (vw (fnth F i)) one) (Form.smul 0 1 (sym (va (fnth F i)) (vb (fnth F i)))) z,
+             sem_minus R 1 (sym (va (fnth F i)) (vb (fnth F i))) z,
+             sem_sym R (vw (fnth F i)) one z, sem_sym R (va (fnth F i)) (vb (fnth F i)) z,
+             vprod_ok R z (fnth F i) (hF i), h1, ofNat_one R.toCSemi];
+         (ring : (R.ofNat p - R.ofNat n)
+            * (lin R (va (fnth F i)) z * lin R (vb (fnth F i)) z * 1 + lin R (va (fnth F i)) z * lin R (vb (fnth F i)) z * 1
+               + R.neg (1 * (lin R (va (fnth F i)) z * lin R (vb (fnth F i)) z + lin R (va (fnth F i)) z * lin R (vb (fnth F i)) z))) = 0))
+        (R.le_refl 0)
+  | hh k i => nn_eq R (sem_pos R k (vqge (fnth F i)) z) (nn_mul R (nn_ofNat R k) (vqge_ok R z (fnth F i) (hF i)))
+  | add a b ia ib => nn_eq R (sem_add R (ex one F a) (ex one F b) z) (nn_add R ia ib)
+
+-- A proof that 0 ≤ T: the identity 2^k·T = (certificate), tested in bases B = 2^b and C = 2^(b·w).
+
+structure Prf : Type where
+  k b w : Nat
+  P : Pf
+
+def proves (one : Row) (F : Facts) (T : Form) (p : Prf) : Bool :=
+  isZero (Form.add (Form.smul (2 ^ p.k) 0 T) (Form.smul 0 1 (ex one F p.P))) (2 ^ p.b) (2 ^ (p.b * p.w))
+
+theorem proves_ok (R : OrdRing) (z : Nat → R.car) (one : Row) (h1 : lin R one z = 1) (F : Facts) (hF : Good R z F)
+    (T : Form) (p : Prf) (h : proves one F T p = Bool.true) : 0 ≤ sem R T z :=
+  have e : sem R (Form.add (Form.smul (2 ^ p.k) 0 T) (Form.smul 0 1 (ex one F p.P))) z = 0 :=
+    isZero_sound (Form.add (Form.smul (2 ^ p.k) 0 T) (Form.smul 0 1 (ex one F p.P))) (2 ^ p.b) (2 ^ (p.b * p.w)) h R z;
+  have g : R.ofNat (2 ^ p.k) * sem R T z + R.neg (R.ofNat 1 * sem R (ex one F p.P) z) = 0 :=
+    Eq.trans (Eq.symm (Eq.trans (sem_add R (Form.smul (2 ^ p.k) 0 T) (Form.smul 0 1 (ex one F p.P)) z)
+      (rw [sem_pos R (2 ^ p.k) T z, sem_minus R 1 (ex one F p.P) z]; rfl))) e;
+  unscale R p.k (sem R T z)
+    (nn_eq R (Eq.trans (ring : R.ofNat (2 ^ p.k) * sem R T z
+          = R.ofNat (2 ^ p.k) * sem R T z + R.neg (R.ofNat 1 * sem R (ex one F p.P) z) + R.ofNat 1 * sem R (ex one F p.P) z)
+        (rw [g, ofNat_one R.toCSemi]; (ring : 0 + 1 * sem R (ex one F p.P) z = sem R (ex one F p.P) z)))
+      (ex_nonneg R z one h1 F hF p.P))
+
+-- 0 ≤ g for a row g, proved as 0 ≤ 2·g·1.
+theorem proves_row (R : OrdRing) (z : Nat → R.car) (one : Row) (h1 : lin R one z = 1) (F : Facts) (hF : Good R z F)
+    (g : Row) (p : Prf) (h : proves one F (sym g one) p = Bool.true) : 0 ≤ lin R g z :=
+  undouble R (lin R g z)
+    (nn_eq R (Eq.symm (Eq.trans (sem_sym R g one z) (rw [h1]; (ring : lin R g z * 1 + lin R g z * 1 = lin R g z + lin R g z))))
+      (proves_ok R z one h1 F hF (sym g one) p h))
+
+-- Derived facts
+
+inductive Step : Type
+  | lin (g : Row) (p : Prf) : Step                       -- 0 ≤ g
+  | rng (i lp ln hp hn : Nat) (p q : Prf) : Step         -- for w_i = a·b: lo ≤ a ≤ hi, hence (w − lo·b)(hi·b − w) ≥ 0
+
+inductive Steps : Type
+  | nil : Steps
+  | cons (s : Step) (t : Steps) : Steps
+
+def above (n : Nat) (a : Row) (lp ln : Nat) : Row := rapp a (Row.cons n ln lp Row.nil)
+def below (n : Nat) (a : Row) (hp hn : Nat) : Row := rapp (rscale 0 1 a) (Row.cons n hp hn Row.nil)
+
+def stepOk (n : Nat) (F : Facts) (s : Step) : Bool :=
+  induction s with
+  | lin g p => proves (unitRow n) F (sym g (unitRow n)) p
+  | rng i lp ln hp hn p q => band
+      (proves (unitRow n) F (sym (above n (va (fnth F i)) lp ln) (unitRow n)) p)
+      (proves (unitRow n) F (sym (below n (va (fnth F i)) hp hn) (unitRow n)) q)
+
+def sector (w b : Row) (lp ln hp hn : Nat) : Form :=
+  sym (rapp w (rscale ln lp b)) (rapp (rscale hp hn b) (rscale 0 1 w))
+
+def stepAdd (n : Nat) (F : Facts) (s : Step) : Facts :=
+  induction s with
+  | lin g p => Facts.cons (Fact.ge g) F
+  | rng i lp ln hp hn p q =>
+      Facts.cons (Fact.ge (above n (va (fnth F i)) lp ln))
+      (Facts.cons (Fact.ge (below n (va (fnth F i)) hp hn))
+      (Facts.cons (Fact.qge (sector (vw (fnth F i)) (vb (fnth F i)) lp ln hp hn)) F))
+
+theorem lin_const (R : OrdRing) (z : Nat → R.car) (n : Nat) (h : z n = 1) (p q : Nat) :
+    lin R (Row.cons n p q Row.nil) z = R.ofNat p - R.ofNat q :=
+  show (R.ofNat p - R.ofNat q) * z n + 0 = R.ofNat p - R.ofNat q; rw [h]; ring
+
+theorem lin_above (R : OrdRing) (z : Nat → R.car) (n : Nat) (h : z n = 1) (a : Row) (lp ln : Nat) :
+    lin R (above n a lp ln) z = lin R a z - (R.ofNat lp - R.ofNat ln) :=
+  rw [(lin_rapp R a (Row.cons n ln lp Row.nil) z : lin R (above n a lp ln) z = _), lin_const R z n h ln lp]; ring
+
+theorem lin_below (R : OrdRing) (z : Nat → R.car) (n : Nat) (h : z n = 1) (a : Row) (hp hn : Nat) :
+    lin R (below n a hp hn) z = (R.ofNat hp - R.ofNat hn) - lin R a z :=
+  rw [(lin_rapp R (rscale 0 1 a) (Row.cons n hp hn Row.nil) z : lin R (below n a hp hn) z = _), lin_const R z n h hp hn,
+      lin_rscale R 0 1 a z, R.ofNat_zero, ofNat_one R.toCSemi]; ring
+
+theorem step_ok (R : OrdRing) (z : Nat → R.car) (n : Nat) (hn : z n = 1) (F : Facts) (hF : Good R z F) (s : Step) :
+    stepOk n F s = Bool.true → Good R z (stepAdd n F s) :=
+  have h1 : lin R (unitRow n) z = 1 := Eq.trans (lin_unit R n z) hn;
+  induction s with
+  | lin g p => fun h => good_cons R z (Fact.ge g) F (proves_row R z (unitRow n) h1 F hF g p h) hF
+  | rng i lp ln hp hq p q => fun h =>
+      let w := vw (fnth F i); let a := va (fnth F i); let b := vb (fnth F i);
+      have e : lin R w z = lin R a z * lin R b z := vprod_ok R z (fnth F i) (hF i);
+      have g1 : 0 ≤ lin R (above n a lp ln) z := proves_row R z (unitRow n) h1 F hF (above n a lp ln) p (band_elim h).1;
+      have g2 : 0 ≤ lin R (below n a hp hq) z := proves_row R z (unitRow n) h1 F hF (below n a hp hq) q (band_elim h).2;
+      have f1 : 0 ≤ lin R a z - (R.ofNat lp - R.ofNat ln) := nn_eq R (Eq.symm (lin_above R z n hn a lp ln)) g1;
+      have f2 : 0 ≤ (R.ofNat hp - R.ofNat hq) - lin R a z := nn_eq R (Eq.symm (lin_below R z n hn a hp hq)) g2;
+      have u : lin R (rapp w (rscale ln lp b)) z = (lin R a z - (R.ofNat lp - R.ofNat ln)) * lin R b z :=
+        rw [lin_rapp R w (rscale ln lp b) z, lin_rscale R ln lp b z, e]; ring;
+      have v : lin R (rapp (rscale hp hq b) (rscale 0 1 w)) z = ((R.ofNat hp - R.ofNat hq) - lin R a z) * lin R b z :=
+        rw [lin_rapp R (rscale hp hq b) (rscale 0 1 w) z, lin_rscale R hp hq b z, lin_rscale R 0 1 w z, e,
+            R.ofNat_zero, ofNat_one R.toCSemi]; ring;
+      have t : 0 ≤ (lin R a z - (R.ofNat lp - R.ofNat ln)) * ((R.ofNat hp - R.ofNat hq) - lin R a z) * (lin R b z * lin R b z) :=
+        nn_mul R (nn_mul R f1 f2) (R.sq_nonneg (lin R b z));
+      have sec : 0 ≤ sem R (sector w b lp ln hp hq) z :=
+        nn_eq R (Eq.trans (sem_sym R (rapp w (rscale ln lp b)) (rapp (rscale hp hq b) (rscale 0 1 w)) z)
+          (rw [u, v];
+           (ring : (lin R a z - (R.ofNat lp - R.ofNat ln)) * lin R b z * (((R.ofNat hp - R.ofNat hq) - lin R a z) * lin R b z)
+                 + (lin R a z - (R.ofNat lp - R.ofNat ln)) * lin R b z * (((R.ofNat hp - R.ofNat hq) - lin R a z) * lin R b z)
+               = (lin R a z - (R.ofNat lp - R.ofNat ln)) * ((R.ofNat hp - R.ofNat hq) - lin R a z) * (lin R b z * lin R b z)
+                 + (lin R a z - (R.ofNat lp - R.ofNat ln)) * ((R.ofNat hp - R.ofNat hq) - lin R a z) * (lin R b z * lin R b z))))
+          (nn_add R t t);
+      good_cons R z (Fact.ge (above n a lp ln)) (Facts.cons (Fact.ge (below n a hp hq)) (Facts.cons (Fact.qge (sector w b lp ln hp hq)) F)) g1
+        (good_cons R z (Fact.ge (below n a hp hq)) (Facts.cons (Fact.qge (sector w b lp ln hp hq)) F) g2
+          (good_cons R z (Fact.qge (sector w b lp ln hp hq)) F sec hF))
+
+def stepsOk (n : Nat) (L : Steps) : Facts → Bool :=
+  induction L with | nil => fun F => Bool.true | cons s t ih => fun F => band (stepOk n F s) (ih (stepAdd n F s))
+
+def stepsAdd (n : Nat) (L : Steps) : Facts → Facts :=
+  induction L with | nil => fun F => F | cons s t ih => fun F => ih (stepAdd n F s)
+
+theorem steps_ok (R : OrdRing) (z : Nat → R.car) (n : Nat) (hn : z n = 1) (L : Steps) :
+    ∀ (F : Facts), Good R z F → stepsOk n L F = Bool.true → Good R z (stepsAdd n L F) :=
+  induction L with
+  | nil => fun F hF h => hF
+  | cons s t ih => fun F hF h => ih (stepAdd n F s) (step_ok R z n hn F hF s (band_elim h).1) (band_elim h).2
+
+end Lifted

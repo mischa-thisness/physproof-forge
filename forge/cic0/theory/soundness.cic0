@@ -1,0 +1,348 @@
+-- From one certified step to all time: the circuit facts, the energy identity, and the theorem.
+
+namespace Lifted
+
+-- Rows only see variables below a bound, so later registers cannot change earlier values.
+
+def rbound (a : Row) (r : Nat) : Bool :=
+  induction a with | nil => Bool.true | cons i p n t ih => band (Nat.ble (Nat.succ i) r) ih
+
+theorem lin_congr (R : OrdRing) (r : Nat) (y z : Nat → R.car) (h : ∀ (i : Nat), i < r → y i = z i) (a : Row) :
+    rbound a r = Bool.true → lin R a y = lin R a z :=
+  induction a with
+  | nil => fun g => rfl
+  | cons i p n t ih => fun g =>
+      show (R.ofNat p - R.ofNat n) * y i + lin R t y = (R.ofNat p - R.ofNat n) * z i + lin R t z;
+      rw [h i (band_elim g).1, ih (band_elim g).2]; rfl
+
+theorem upd_same (R : OrdRing) (z : Nat → R.car) (r : Nat) (v : R.car) : upd R z r v r = v :=
+  show cond (Nat.beq r r) v (z r) = v; rw [Nat.beq_refl r]; rfl
+
+theorem upd_low (R : OrdRing) (z : Nat → R.car) (r : Nat) (v : R.car) (i : Nat) (h : i < r) : upd R z r v i = z i :=
+  show cond (Nat.beq i r) v (z i) = z i; rw [Nat.beq_lt i r h]; rfl
+
+theorem run_low (R : OrdRing) (d : R.car) (ops : Ops) :
+    ∀ (z : Nat → R.car) (r : Nat) (w : Nat → R.car) (i : Nat), i < r → run R d ops z r w i = z i :=
+  induction ops with
+  | nil => fun z r w i h => rfl
+  | cons o t ih => fun z r w i h =>
+      Eq.trans (ih (upd R z r (opval R d o z (w r))) (Nat.succ r) w i (Nat.lt_succ i r h))
+        (upd_low R z r (opval R d o z (w r)) i h)
+
+def obound (o : Op) (r : Nat) : Bool :=
+  induction o with | relu a => rbound a r | mul a b => band (rbound a r) (rbound b r) | inp lp ln hp hn => Bool.true
+
+def opsbound (ops : Ops) : Nat → Bool :=
+  induction ops with | nil => fun r => Bool.true | cons o t ih => fun r => band (obound o r) (ih (Nat.succ r))
+
+theorem opval_congr (R : OrdRing) (d : R.car) (r : Nat) (y z : Nat → R.car) (h : ∀ (i : Nat), i < r → y i = z i)
+    (o : Op) (v : R.car) : obound o r = Bool.true → opval R d o y v = opval R d o z v :=
+  induction o with
+  | relu a => fun g => congrArg (fun (x : R.car) => R.relu (d * x)) (lin_congr R r y z h a g)
+  | mul a b => fun g =>
+      show d * lin R a y * (d * lin R b y) = d * lin R a z * (d * lin R b z);
+      rw [lin_congr R r y z h a (band_elim g).1, lin_congr R r y z h b (band_elim g).2]; rfl
+  | inp lp ln hp hn => fun g => rfl
+
+-- Facts contributed by each operation (register r, scale 2^e, constant at n).
+
+def opFacts (n e r : Nat) (o : Op) (F : Facts) : Facts :=
+  induction o with
+  | relu a =>
+      Facts.cons (Fact.ge (unitRow r))
+      (Facts.cons (Fact.ge (Row.cons r (2 ^ e) 0 (rscale 0 1 a)))
+      (Facts.cons (Fact.prod Row.nil (unitRow r) (Row.cons r (2 ^ e) 0 (rscale 0 1 a))) F))
+  | mul a b => Facts.cons (Fact.prod (Row.cons r (2 ^ e * 2 ^ e) 0 Row.nil) a b) F
+  | inp lp ln hp hn =>
+      Facts.cons (Fact.ge (Row.cons r (2 ^ e) 0 (Row.cons n ln lp Row.nil)))
+      (Facts.cons (Fact.ge (Row.cons r 0 (2 ^ e) (Row.cons n hp hn Row.nil))) F)
+
+def opsFacts (n e : Nat) (ops : Ops) : Nat → Facts → Facts :=
+  induction ops with | nil => fun r F => F | cons o t ih => fun r F => ih (Nat.succ r) (opFacts n e r o F)
+
+theorem lin_pos (R : OrdRing) (r q : Nat) (t : Row) (z : Nat → R.car) :
+    lin R (Row.cons r q 0 t) z = R.ofNat q * z r + lin R t z :=
+  show (R.ofNat q - R.ofNat 0) * z r + lin R t z = R.ofNat q * z r + lin R t z; rw [R.ofNat_zero]; ring
+
+theorem lin_neg (R : OrdRing) (r q : Nat) (t : Row) (z : Nat → R.car) :
+    lin R (Row.cons r 0 q t) z = lin R t z - R.ofNat q * z r :=
+  show (R.ofNat 0 - R.ofNat q) * z r + lin R t z = lin R t z - R.ofNat q * z r; rw [R.ofNat_zero]; ring
+
+-- Q·v − A for a rectifier output v = relu (d·A), with Q·d = 1.
+theorem relu_gap (R : OrdRing) (Q d A : R.car) (hQ : Q * d = 1) (nQ : 0 ≤ Q) :
+    0 ≤ Q * R.relu (d * A) - A ∧ 0 = R.relu (d * A) * (Q * R.relu (d * A) - A) :=
+  have e : A = Q * (d * A) := Eq.trans (Eq.trans (ring : A = 1 * A) (congrArg (fun (x : R.car) => x * A) (Eq.symm hQ))) (ring : Q * d * A = Q * (d * A));
+  have p : 0 ≤ Q * (R.relu (d * A) - d * A) := nn_mul R nQ (sub_nonneg R (R.le_relu (d * A)));
+  ⟨nn_eq R (Eq.trans (congrArg (fun (x : R.car) => Q * R.relu (d * A) - x) e)
+       (ring : Q * R.relu (d * A) - Q * (d * A) = Q * (R.relu (d * A) - d * A))) p,
+   induction R.relu_or (d * A) with
+   | inl h => rw [h]; ring
+   | inr h => rw [h, ← e]; ring⟩
+
+theorem op_ok (R : OrdRing) (z : Nat → R.car) (n e r : Nat) (hn : z n = 1) (d : R.car) (hd : R.ofNat (2 ^ e) * d = 1)
+    (o : Op) (v : R.car) (F : Facts) (hF : Good R z F) :
+    z r = opval R d o z v → opAdm R d o v → Good R z (opFacts n e r o F) :=
+  have nQ : 0 ≤ R.ofNat (2 ^ e) := nn_ofNat R (2 ^ e);
+  induction o with
+  | relu a => fun h g =>
+      let T := Row.cons r (2 ^ e) 0 (rscale 0 1 a);
+      have t : lin R T z = R.ofNat (2 ^ e) * R.relu (d * lin R a z) - lin R a z :=
+        rw [lin_pos R r (2 ^ e) (rscale 0 1 a) z, lin_rscale R 0 1 a z, R.ofNat_zero, ofNat_one R.toCSemi, h];
+        show R.ofNat (2 ^ e) * R.relu (d * lin R a z) + (0 - 1) * lin R a z = R.ofNat (2 ^ e) * R.relu (d * lin R a z) - lin R a z;
+        ring;
+      have u : lin R (unitRow r) z = R.relu (d * lin R a z) := Eq.trans (lin_unit R r z) h;
+      have gap : 0 ≤ R.ofNat (2 ^ e) * R.relu (d * lin R a z) - lin R a z
+          ∧ 0 = R.relu (d * lin R a z) * (R.ofNat (2 ^ e) * R.relu (d * lin R a z) - lin R a z) :=
+        relu_gap R (R.ofNat (2 ^ e)) d (lin R a z) hd nQ;
+      good_cons R z (Fact.ge (unitRow r)) (Facts.cons (Fact.ge T) (Facts.cons (Fact.prod Row.nil (unitRow r) T) F))
+        (nn_eq R u (R.relu_nonneg (d * lin R a z)))
+        (good_cons R z (Fact.ge T) (Facts.cons (Fact.prod Row.nil (unitRow r) T) F) (nn_eq R t gap.1)
+          (good_cons R z (Fact.prod Row.nil (unitRow r) T) F
+            (show (0 : R.car) = lin R (unitRow r) z * lin R T z; rw [t, u]; gap.2) hF))
+  | mul a b => fun h g =>
+      good_cons R z (Fact.prod (Row.cons r (2 ^ e * 2 ^ e) 0 Row.nil) a b) F
+        (show lin R (Row.cons r (2 ^ e * 2 ^ e) 0 Row.nil) z = lin R a z * lin R b z;
+         rw [lin_pos R r (2 ^ e * 2 ^ e) Row.nil z, ofNat_mul R.toCSemi (2 ^ e) (2 ^ e), h];
+         show R.ofNat (2 ^ e) * R.ofNat (2 ^ e) * (d * lin R a z * (d * lin R b z)) + 0 = lin R a z * lin R b z;
+         rw [(ring : R.ofNat (2 ^ e) * R.ofNat (2 ^ e) * (d * lin R a z * (d * lin R b z)) + 0
+               = R.ofNat (2 ^ e) * d * (R.ofNat (2 ^ e) * d) * (lin R a z * lin R b z)), hd];
+         ring) hF
+  | inp lp ln hp hq => fun h g =>
+      have hz : z r = v := h;
+      good_cons R z (Fact.ge (Row.cons r (2 ^ e) 0 (Row.cons n ln lp Row.nil)))
+        (Facts.cons (Fact.ge (Row.cons r 0 (2 ^ e) (Row.cons n hp hq Row.nil))) F)
+        (nn_eq R (Eq.trans (lin_pos R r (2 ^ e) (Row.cons n ln lp Row.nil) z)
+            (rw [lin_const R z n hn ln lp, hz];
+             Eq.trans (ring : R.ofNat (2 ^ e) * v + (R.ofNat ln - R.ofNat lp) = R.ofNat (2 ^ e) * v - 1 * (R.ofNat lp - R.ofNat ln))
+               (rw [← hd]; (ring : R.ofNat (2 ^ e) * v - R.ofNat (2 ^ e) * d * (R.ofNat lp - R.ofNat ln)
+                    = R.ofNat (2 ^ e) * (v - (R.ofNat lp - R.ofNat ln) * d)))))
+          (nn_mul R nQ (sub_nonneg R g.1)))
+        (good_cons R z (Fact.ge (Row.cons r 0 (2 ^ e) (Row.cons n hp hq Row.nil))) F
+          (nn_eq R (Eq.trans (lin_neg R r (2 ^ e) (Row.cons n hp hq Row.nil) z)
+              (rw [lin_const R z n hn hp hq, hz];
+               Eq.trans (ring : (R.ofNat hp - R.ofNat hq) - R.ofNat (2 ^ e) * v = 1 * (R.ofNat hp - R.ofNat hq) - R.ofNat (2 ^ e) * v)
+                 (rw [← hd]; (ring : R.ofNat (2 ^ e) * d * (R.ofNat hp - R.ofNat hq) - R.ofNat (2 ^ e) * v
+                      = R.ofNat (2 ^ e) * ((R.ofNat hp - R.ofNat hq) * d - v)))))
+            (nn_mul R nQ (sub_nonneg R g.2))) hF)
+
+theorem ops_ok (R : OrdRing) (n e : Nat) (d : R.car) (hd : R.ofNat (2 ^ e) * d = 1) (w : Nat → R.car) (ops : Ops) :
+    ∀ (y : Nat → R.car) (r : Nat) (F : Facts), opsbound ops r = Bool.true → adm R d ops r w → n < r → y n = 1 →
+      Good R (run R d ops y r w) F → Good R (run R d ops y r w) (opsFacts n e ops r F) :=
+  induction ops with
+  | nil => fun y r F hb ha hr h1 hF => hF
+  | cons o t ih => fun y r F hb ha hr h1 hF =>
+      let v := opval R d o y (w r); let y2 := upd R y r v; let z := run R d t y2 (Nat.succ r) w;
+      have zr : z r = v := Eq.trans (run_low R d t y2 (Nat.succ r) w r (Nat.lt_self r)) (upd_same R y r v);
+      have low : ∀ (i : Nat), i < r → y i = z i := fun i hi =>
+        Eq.symm (Eq.trans (run_low R d t y2 (Nat.succ r) w i (Nat.lt_succ i r hi)) (upd_low R y r v i hi));
+      have zn : z n = 1 := Eq.trans (Eq.symm (low n hr)) h1;
+      ih y2 (Nat.succ r) (opFacts n e r o F) (band_elim hb).2 ha.2 (Nat.lt_succ n r hr)
+        (Eq.trans (upd_low R y r v n hr) h1)
+        (op_ok R z n e r zn d hd o (w r) F hF (Eq.trans zr (opval_congr R d r y z low o (w r) (band_elim hb).1)) ha.1)
+
+-- The energy as a form in the lifted variables: Σ_i Σ_j P_ij·(O_i)(O_j).
+
+def qrow (O : Nat → Row) (g : Row) (a : Row) : Form :=
+  induction a with | nil => Form.zero | cons j p n t ih => Form.add (Form.smul p n (Form.out g (O j))) ih
+
+def qform (O : Nat → Row) (P : Rows) : Nat → Form :=
+  induction P with | nil => fun i => Form.zero | cons a t ih => fun i => Form.add (qrow O (O i) a) (ih (Nat.succ i))
+
+theorem sem_qrow (R : OrdRing) (z : Nat → R.car) (O : Nat → Row) (g : Row) (a : Row) :
+    sem R (qrow O g a) z = lin R g z * lin R a (fun (j : Nat) => lin R (O j) z) :=
+  induction a with
+  | nil => Eq.trans (sem_zero R z) (ring : (0 : R.car) = lin R g z * 0)
+  | cons j p n t ih =>
+      show sem R (Form.add (Form.smul p n (Form.out g (O j))) (qrow O g t)) z
+        = lin R g z * ((R.ofNat p - R.ofNat n) * lin R (O j) z + lin R t (fun (j : Nat) => lin R (O j) z));
+      rw [sem_add R (Form.smul p n (Form.out g (O j))) (qrow O g t) z, sem_smul R p n (Form.out g (O j)) z,
+          sem_out R g (O j) z, ih];
+      ring
+
+theorem sem_qform (R : OrdRing) (z : Nat → R.car) (O : Nat → Row) (P : Rows) :
+    ∀ (i : Nat), sem R (qform O P i) z = quad R (fun (j : Nat) => lin R (O j) z) P i :=
+  induction P with
+  | nil => fun i => sem_zero R z
+  | cons a t ih => fun i =>
+      show sem R (Form.add (qrow O (O i) a) (qform O t (Nat.succ i))) z
+        = lin R (O i) z * lin R a (fun (j : Nat) => lin R (O j) z) + quad R (fun (j : Nat) => lin R (O j) z) t (Nat.succ i);
+      rw [sem_add R (qrow O (O i) a) (qform O t (Nat.succ i)) z, sem_qrow R z O (O i) a, ih (Nat.succ i)]; rfl
+
+def pbound (n : Nat) (P : Rows) : Nat → Bool :=
+  induction P with
+  | nil => fun i => Bool.true
+  | cons a t ih => fun i => band (Nat.ble (Nat.succ i) n) (band (rbound a n) (ih (Nat.succ i)))
+
+theorem quad_congr (R : OrdRing) (n : Nat) (f g : Nat → R.car) (h : ∀ (i : Nat), i < n → f i = g i) (P : Rows) :
+    ∀ (i : Nat), pbound n P i = Bool.true → quad R f P i = quad R g P i :=
+  induction P with
+  | nil => fun i b => rfl
+  | cons a t ih => fun i b =>
+      show f i * lin R a f + quad R f t (Nat.succ i) = g i * lin R a g + quad R g t (Nat.succ i);
+      rw [h i (band_elim b).1, lin_congr R n f g h a (band_elim (band_elim b).2).1,
+          ih (Nat.succ i) (band_elim (band_elim b).2).2]; rfl
+
+theorem lin_scaled (R : OrdRing) (d : R.car) (g : Nat → R.car) (a : Row) :
+    lin R a (fun (i : Nat) => d * g i) = d * lin R a g :=
+  induction a with
+  | nil => show (0 : R.car) = d * 0; ring
+  | cons i p n t ih =>
+      show (R.ofNat p - R.ofNat n) * (d * g i) + lin R t (fun (i : Nat) => d * g i)
+        = d * ((R.ofNat p - R.ofNat n) * g i + lin R t g);
+      rw [ih]; ring
+
+theorem quad_scaled (R : OrdRing) (d : R.car) (g : Nat → R.car) (P : Rows) :
+    ∀ (i : Nat), quad R (fun (i : Nat) => d * g i) P i = d * d * quad R g P i :=
+  induction P with
+  | nil => fun i => show (0 : R.car) = d * d * 0; ring
+  | cons a t ih => fun i =>
+      show d * g i * lin R a (fun (i : Nat) => d * g i) + quad R (fun (i : Nat) => d * g i) t (Nat.succ i)
+        = d * d * (g i * lin R a g + quad R g t (Nat.succ i));
+      rw [lin_scaled R d g a, ih (Nat.succ i)]; ring
+
+-- The checker
+
+inductive Prfs : Type
+  | nil : Prfs
+  | cons (p : Prf) (t : Prfs) : Prfs
+
+structure Cert : Type where
+  steps : Steps
+  main : Prf
+  safe : Prfs
+
+-- Known before any operation: the energy bound c − V ≥ 0 and 1 ≥ 0.
+def base (S : Sys) : Facts :=
+  Facts.cons (Fact.qge (Form.add (Form.smul S.c 0 (Form.out (unitRow S.n) (unitRow S.n))) (Form.smul 0 1 (qform unitRow S.P 0))))
+    (Facts.cons (Fact.ge (unitRow S.n)) Facts.nil)
+
+def facts (S : Sys) (C : Cert) : Facts := stepsAdd S.n C.steps (opsFacts S.n S.e S.ops (Nat.succ S.n) (base S))
+
+-- With Q = 2^e:  rn·Q²·V(s) + eps·(2^m − rn)·Q² − 2^m·Q²·V(s⁺),  where Q·s⁺_i = next_i.
+def target (S : Sys) : Form :=
+  Form.add (Form.smul (S.rn * (2 ^ S.e * 2 ^ S.e)) 0 (qform unitRow S.P 0))
+  (Form.add (Form.smul (S.eps * 2 ^ S.m * (2 ^ S.e * 2 ^ S.e)) (S.eps * S.rn * (2 ^ S.e * 2 ^ S.e)) (Form.out (unitRow S.n) (unitRow S.n)))
+    (Form.smul 0 (2 ^ S.m) (qform (nth S.next) S.P 0)))
+
+def safeOk (n : Nat) (F : Facts) (L : Rows) : Prfs → Bool :=
+  induction L with
+  | nil => fun p => Bool.true
+  | cons g t ih => fun p => induction p with
+    | nil => Bool.false
+    | cons q u x => band (proves (unitRow n) F (sym g (unitRow n)) q) (ih u)
+
+def check (S : Sys) (C : Cert) : Bool :=
+  band (Nat.ble S.rn (2 ^ S.m))
+  (band (Nat.ble S.eps S.c)
+  (band (opsbound S.ops (Nat.succ S.n))
+  (band (pbound S.n S.P 0)
+  (band (stepsOk S.n C.steps (opsFacts S.n S.e S.ops (Nat.succ S.n) (base S)))
+  (band (proves (unitRow S.n) (facts S C) (target S) C.main)
+    (safeOk S.n (facts S C) S.safe C.safe))))))
+
+theorem safe_ok (R : OrdRing) (z : Nat → R.car) (n : Nat) (h1 : lin R (unitRow n) z = 1) (F : Facts) (hF : Good R z F) (L : Rows) :
+    ∀ (p : Prfs), safeOk n F L p = Bool.true → ∀ (i : Nat), 0 ≤ lin R (nth L i) z :=
+  induction L with
+  | nil => fun p h i => R.le_refl 0
+  | cons g t ih => fun p => (induction p with
+    | nil => fun h => ff_elim h
+    | cons q u x => fun h i => (induction i with
+      | zero => proves_row R z (unitRow n) h1 F hF g q (band_elim h).1
+      | succ j y => ih u (band_elim h).2 j))
+
+-- One step: the decay inequality and the safety rows.
+
+def OneStep (S : Sys) (R : OrdRing) (s : Nat → R.car) (w : Nat → R.car) : Prop :=
+  0 ≤ R.ofNat S.eps + rate S R * (energy S R s - R.ofNat S.eps) - energy S R (step S R s w)
+  ∧ (∀ (i : Nat), 0 ≤ lin R (nth S.safe i) (env S R s w))
+
+theorem one_step (S : Sys) (C : Cert) (h : check S C = Bool.true) (R : OrdRing) (s : Nat → R.car) (w : Nat → R.car)
+    (ha : adm R (scale S R) S.ops (Nat.succ S.n) w) (hs : energy S R s ≤ R.ofNat S.c) : OneStep S R s w :=
+  let n := S.n; let r := Nat.succ S.n; let d := scale S R; let y := upd R s n 1; let z := env S R s w; let Q := R.ofNat (2 ^ S.e);
+  have c3 : opsbound S.ops r = Bool.true ∧ _ := band_elim (band_elim (band_elim h).2).2;
+  have c4 : pbound n S.P 0 = Bool.true ∧ _ := band_elim c3.2;
+  have c5 : stepsOk n C.steps (opsFacts n S.e S.ops r (base S)) = Bool.true ∧ _ := band_elim c4.2;
+  have c6 : proves (unitRow n) (facts S C) (target S) C.main = Bool.true ∧ _ := band_elim c5.2;
+  have hd : Q * d = 1 := pow_half R S.e;
+  have low : ∀ (i : Nat), i < n → lin R (unitRow i) z = s i := fun i hi =>
+    Eq.trans (lin_unit R i z) (Eq.trans (run_low R d S.ops y r w i (Nat.lt_succ i n hi)) (upd_low R s n 1 i hi));
+  have zn : z n = 1 := Eq.trans (run_low R d S.ops y r w n (Nat.lt_self n)) (upd_same R s n 1);
+  have h1 : lin R (unitRow n) z = 1 := Eq.trans (lin_unit R n z) zn;
+  have V : sem R (qform unitRow S.P 0) z = energy S R s :=
+    Eq.trans (sem_qform R z unitRow S.P 0) (quad_congr R n (fun (j : Nat) => lin R (unitRow j) z) s low S.P 0 c4.1);
+  have b1 : 0 ≤ sem R (Form.add (Form.smul S.c 0 (Form.out (unitRow n) (unitRow n))) (Form.smul 0 1 (qform unitRow S.P 0))) z :=
+    nn_eq R (rw [sem_add R (Form.smul S.c 0 (Form.out (unitRow n) (unitRow n))) (Form.smul 0 1 (qform unitRow S.P 0)) z,
+                 sem_pos R S.c (Form.out (unitRow n) (unitRow n)) z, sem_out R (unitRow n) (unitRow n) z,
+                 sem_minus R 1 (qform unitRow S.P 0) z, V, h1, ofNat_one R.toCSemi];
+             (ring : R.ofNat S.c * (1 * 1) + R.neg (1 * energy S R s) = R.ofNat S.c - energy S R s))
+      (sub_nonneg R hs);
+  have gb : Good R z (base S) :=
+    good_cons R z (Fact.qge (Form.add (Form.smul S.c 0 (Form.out (unitRow n) (unitRow n))) (Form.smul 0 1 (qform unitRow S.P 0))))
+      (Facts.cons (Fact.ge (unitRow n)) Facts.nil) b1
+      (good_cons R z (Fact.ge (unitRow n)) Facts.nil (nn_eq R h1 (nn_one R)) (good_nil R z));
+  have go : Good R z (opsFacts n S.e S.ops r (base S)) :=
+    ops_ok R n S.e d hd w S.ops y r (base S) c3.1 ha (Nat.lt_self n) (upd_same R s n 1) gb;
+  have gf : Good R z (facts S C) := steps_ok R z n zn C.steps (opsFacts n S.e S.ops r (base S)) go c5.1;
+  have t : 0 ≤ sem R (target S) z := proves_ok R z (unitRow n) h1 (facts S C) gf (target S) C.main c6.1;
+  let X := quad R (fun (j : Nat) => lin R (nth S.next j) z) S.P 0; let E := R.ofNat S.eps; let V0 := energy S R s; let N := R.ofNat S.rn;
+  have V1 : energy S R (step S R s w) = d * d * X := quad_scaled R d (fun (j : Nat) => lin R (nth S.next j) z) S.P 0;
+  have T : sem R (target S) z = N * (Q * Q) * V0 + ((E * R.ofNat (2 ^ S.m) * (Q * Q) - E * N * (Q * Q)) * (1 * 1) + R.neg (R.ofNat (2 ^ S.m) * X)) :=
+    rw [sem_add R (Form.smul (S.rn * (2 ^ S.e * 2 ^ S.e)) 0 (qform unitRow S.P 0))
+          (Form.add (Form.smul (S.eps * 2 ^ S.m * (2 ^ S.e * 2 ^ S.e)) (S.eps * S.rn * (2 ^ S.e * 2 ^ S.e)) (Form.out (unitRow S.n) (unitRow S.n)))
+            (Form.smul 0 (2 ^ S.m) (qform (nth S.next) S.P 0))) z,
+        sem_add R (Form.smul (S.eps * 2 ^ S.m * (2 ^ S.e * 2 ^ S.e)) (S.eps * S.rn * (2 ^ S.e * 2 ^ S.e)) (Form.out (unitRow S.n) (unitRow S.n)))
+          (Form.smul 0 (2 ^ S.m) (qform (nth S.next) S.P 0)) z,
+        sem_pos R (S.rn * (2 ^ S.e * 2 ^ S.e)) (qform unitRow S.P 0) z,
+        sem_smul R (S.eps * 2 ^ S.m * (2 ^ S.e * 2 ^ S.e)) (S.eps * S.rn * (2 ^ S.e * 2 ^ S.e)) (Form.out (unitRow S.n) (unitRow S.n)) z,
+        sem_minus R (2 ^ S.m) (qform (nth S.next) S.P 0) z, sem_out R (unitRow S.n) (unitRow S.n) z, V, h1,
+        sem_qform R z (nth S.next) S.P 0,
+        ofNat_mul R.toCSemi S.rn (2 ^ S.e * 2 ^ S.e), ofNat_mul R.toCSemi (S.eps * 2 ^ S.m) (2 ^ S.e * 2 ^ S.e),
+        ofNat_mul R.toCSemi (S.eps * S.rn) (2 ^ S.e * 2 ^ S.e), ofNat_mul R.toCSemi (2 ^ S.e) (2 ^ S.e),
+        ofNat_mul R.toCSemi S.eps (2 ^ S.m), ofNat_mul R.toCSemi S.eps S.rn];
+    rfl;
+  let H := rpow R R.half S.m; let M := R.ofNat (2 ^ S.m);
+  have hM : M * H = 1 := pow_half R S.m;
+  have nd : 0 ≤ d := nn_rpow R R.half (nn_half R) S.e;
+  have nH : 0 ≤ H := nn_rpow R R.half (nn_half R) S.m;
+  have e1 : sem R (target S) z * (d * d * H) = Q * d * (Q * d) * (N * H * V0 + E * (M * H) - E * (N * H)) - M * H * (d * d * X) :=
+    rw [T]; ring;
+  have e2 : Q * d * (Q * d) * (N * H * V0 + E * (M * H) - E * (N * H)) - M * H * (d * d * X)
+      = E + N * H * (V0 - E) - energy S R (step S R s w) :=
+    rw [hd, hM, V1]; ring;
+  have main : 0 ≤ E + rate S R * (V0 - E) - energy S R (step S R s w) :=
+    nn_eq R (Eq.symm (Eq.trans e1 e2)) (nn_mul R t (nn_mul R (nn_mul R nd nd) nH));
+  ⟨main, safe_ok R z n h1 (facts S C) gf S.safe C.safe c6.2⟩
+
+-- All time
+
+theorem ofNat_le (R : OrdRing) (a b : Nat) (h : a ≤ b) : R.ofNat a ≤ R.ofNat b :=
+  induction Nat.le_elim a b h with
+  | intro k g => rw [g, ofNat_add R.toCSemi a k];
+      le_of_sub R (nn_eq R (ring : R.ofNat a + R.ofNat k - R.ofNat a = R.ofNat k) (nn_ofNat R k))
+
+theorem rate_le_one (S : Sys) (R : OrdRing) (h : S.rn ≤ 2 ^ S.m) : 0 ≤ 1 - rate S R :=
+  let H := rpow R R.half S.m;
+  nn_eq R (Eq.trans (congrArg (fun (x : R.car) => x - rate S R) (Eq.symm (pow_half R S.m)))
+      (ring : R.ofNat (2 ^ S.m) * H - R.ofNat S.rn * H = (R.ofNat (2 ^ S.m) - R.ofNat S.rn) * H))
+    (nn_mul R (sub_nonneg R (ofNat_le R S.rn (2 ^ S.m) h)) (nn_rpow R R.half (nn_half R) S.m))
+
+theorem safe_of_check (S : Sys) (C : Cert) (h : check S C = Bool.true) : Claim S := fun R s W hW hs =>
+  let c := R.ofNat S.c; let E := R.ofNat S.eps; let q := rate S R; let V0 := energy S R s;
+  have c1 : S.rn ≤ 2 ^ S.m ∧ _ := band_elim h;
+  have c2 : S.eps ≤ S.c ∧ _ := band_elim c1.2;
+  have nq : 0 ≤ q := nn_mul R (nn_ofNat R S.rn) (nn_rpow R R.half (nn_half R) S.m);
+  have nq1 : 0 ≤ 1 - q := rate_le_one S R c1.1;
+  have nE : 0 ≤ c - E := sub_nonneg R (ofNat_le R S.eps S.c c2.1);
+  have inv : ∀ (k : Nat), energy S R (traj S R s W k) ≤ c ∧ energy S R (traj S R s W k) ≤ E + rpow R q k * (V0 - E) := fun k =>
+    induction k with
+    | zero => ⟨hs, le_of_sub R (nn_eq R (ring : E + 1 * (V0 - E) - V0 = 0) (R.le_refl 0))⟩
+    | succ j ih =>
+        let V := energy S R (traj S R s W j); let V2 := energy S R (traj S R s W (Nat.succ j)); let p := rpow R q j;
+        have o : 0 ≤ E + q * (V - E) - V2 := (one_step S C h R (traj S R s W j) (W j) (hW j) ih.1).1;
+        ⟨le_of_sub R (nn_eq R (ring : c - V2 = (E + q * (V - E) - V2) + (q * (c - V) + (1 - q) * (c - E)))
+            (nn_add R o (nn_add R (nn_mul R nq (sub_nonneg R ih.1)) (nn_mul R nq1 nE)))),
+         le_of_sub R (nn_eq R (ring : E + p * q * (V0 - E) - V2 = (E + q * (V - E) - V2) + q * (E + p * (V0 - E) - V))
+            (nn_add R o (nn_mul R nq (sub_nonneg R ih.2))))⟩;
+  fun k => ⟨(inv k).1, (inv k).2, (one_step S C h R (traj S R s W k) (W k) (hW k) (inv k).1).2⟩
+
+end Lifted

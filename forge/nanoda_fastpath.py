@@ -6,31 +6,40 @@ Pure Python >= 3.10 standard-library module (`schema: "physproof-nanoda-fastpath
   1. Verifies any exported `lean4export 3.1.0` `.ndjson.gz` closure against
      `guards.ndjson_pin.audit_closure(..., tier="zero_axiom")` (strictly 0 axioms,
      0 Quot, 0 opaque, `thm`-only, exact `kernel_statement_and_type_cone_sha256`).
-  2. Runs unmodified Rust `nanoda_lib 0.4.33` (`physproof-live/public/kernel.wasm` via
-     Node WebAssembly runtime) directly on the decompressed NDJSON bytes to independently
-     typecheck every declaration and confirm `standard_axioms_only == True` and `axioms == []`.
-  3. Emits a zero-PII, `#verify`-ready `physproof-nanoda-fastpath/v1` receipt with exact
-     `gz_bytes`, `raw_bytes`, `gz_sha256`, `decls_checked`, `wasm_elapsed_ms`, and
-     `kernel_statement_and_type_cone_sha256`.
+  2. Checks with `guards.kernel_primitives` that the functions the kernel computes natively
+     (`Nat.add`, `Nat.mul`, ...) and the literals mean what the kernel assumes. Without this a
+     closure can redefine `Nat.add` and "prove" `False` without any axiom.
+  3. Runs unmodified Rust `nanoda_lib 0.4.33` (`physproof-live/public/kernel.wasm` via
+     Node WebAssembly runtime) on the equations of those functions and then on the audited
+     closure itself, to independently typecheck every declaration and confirm `axioms == []`.
+  4. Emits a zero-PII, `#verify`-ready `physproof-nanoda-fastpath/v1` receipt with exact
+     `gz_bytes`, `raw_bytes`, `gz_sha256`, `checked_sha256` (the bytes the kernel saw),
+     `decls_checked`, `wasm_elapsed_ms`, and `kernel_statement_and_type_cone_sha256`.
 """
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import zlib
 from typing import Any, Sequence
 
+from guards.kernel_primitives import prepare_primitive_audit
 from guards.ndjson_pin import audit_closure
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_NANODA_FASTPATH = "physproof-nanoda-fastpath/v1"
 KERNEL_AUTHORITY = 0
 REQUIRED_CIC0_TIER = "zero_axiom"
+# What reading a file that is no export may raise
+UNREADABLE = (ValueError, LookupError, TypeError, AttributeError, RecursionError)
 
 _NODE_NANODA_RUNNER = r"""
 const fs = require('node:fs');
@@ -91,6 +100,63 @@ def resolve_default_kernel_wasm(forge_repo: Path | None = None) -> Path | None:
     return None
 
 
+def locate_kernel(kernel_wasm_path: Path | None = None) -> tuple[str, Path]:
+    """Node.js and `kernel.wasm`, or an error that says which of them is missing."""
+    wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
+    if wasm_p is None or not wasm_p.is_file():
+        raise NanodaFastPathError("Unable to locate unmodified nanoda_lib kernel.wasm.")
+    node_bin = shutil.which("node")
+    if not node_bin:
+        raise NanodaFastPathError("Node.js runtime not found in PATH for nanoda_lib kernel.wasm execution.")
+    return node_bin, wasm_p
+
+
+def run_nanoda_kernel(text: str, decl: str, kernel_wasm_path: Path | None = None, timeout_s: int = 60) -> dict[str, Any]:
+    """Typecheck every declaration of an NDJSON closure with `kernel.wasm`; raise unless `decl` is proved axiom-free."""
+    node_bin, wasm_p = locate_kernel(kernel_wasm_path)
+    with tempfile.TemporaryDirectory(prefix="pp-nanoda-") as td:
+        closure = Path(td) / "closure.ndjson"
+        closure.write_text(text, encoding="utf-8", newline="\n")
+        try:
+            proc = subprocess.run(
+                [node_bin, "-e", _NODE_NANODA_RUNNER, str(wasm_p), str(closure), decl],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise NanodaFastPathError(f"nanoda_lib kernel.wasm gave no answer about {decl} in {timeout_s} s") from exc
+    if proc.returncode != 0:  # a wrong proof makes the kernel abort; the first line says as much as there is
+        reason = (proc.stderr or proc.stdout).strip().partition("\n")[0]
+        raise NanodaFastPathError(f"nanoda_lib kernel.wasm REJECTED {decl} (rc={proc.returncode}): {reason[:400]}")
+    wasm_out = json.loads(proc.stdout)
+    rep = wasm_out.get("report") or {}
+    if not rep.get("ok") or not rep.get("target_found") or not rep.get("target_is_proof"):
+        raise NanodaFastPathError(f"nanoda_lib kernel REJECTED {decl}: {rep}")
+    if rep.get("axioms"):
+        raise NanodaFastPathError(
+            f"nanoda_lib kernel detected non-empty axioms for pure-CIC_0 {decl}: {rep.get('axioms')}"
+        )
+    return wasm_out
+
+
+def read_closure_file(path: Path) -> tuple[bytes, str]:
+    """A `.ndjson` or `.ndjson.gz` file: its bytes as stored, and its text."""
+    try:
+        stored = path.read_bytes()
+    except OSError as exc:
+        raise NanodaFastPathError(f"cannot read {path.name}: {exc.strerror}") from exc
+    try:
+        return stored, (gzip.decompress(stored) if path.suffix == ".gz" else stored).decode("utf-8")
+    except (OSError, EOFError, zlib.error) as exc:
+        raise NanodaFastPathError(f"{path.name} is not a gzip file: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise NanodaFastPathError(f"{path.name} is not a text file: {exc}") from exc
+
+
 def verify_cic0_closure_with_nanoda(
     ndjson_path: Path,
     target_decl: str,
@@ -104,14 +170,20 @@ def verify_cic0_closure_with_nanoda(
         raise NanodaFastPathError(
             f"CIC_0 nanoda fast-path requires tier={REQUIRED_CIC0_TIER!r} (got {tier!r})."
         )
-    if not ndjson_path.is_file():
-        raise NanodaFastPathError(f"NDJSON closure file not found: {ndjson_path}")
     decl = str(target_decl or "").strip()
     if not decl:
         raise NanodaFastPathError("target_decl must be a non-empty Lean declaration name.")
+    if "«" in decl or "»" in decl:
+        raise NanodaFastPathError(f"{decl}: ndjson_pin and the kernel read quoted names differently.")
+
+    # The file is read once: every stage has to judge the same bytes
+    gz, text = read_closure_file(ndjson_path)
 
     # Stage 1: Kernel-level NDJSON DAG pin & pure-CIC_0 zero-axiom policy check
-    pin_report = audit_closure(ndjson_path, decl, tier=tier)
+    try:
+        pin_report = audit_closure(text.split("\n"), decl, tier=tier)
+    except UNREADABLE as exc:
+        raise NanodaFastPathError(f"{ndjson_path.name}: ndjson_pin finds no readable {decl}: {exc}"[:400]) from exc
     if not pin_report.get("policy_ok"):
         raise NanodaFastPathError(
             f"ndjson_pin --tier {tier} REJECTED {decl}: {pin_report.get('policy_violations')}"
@@ -122,37 +194,28 @@ def verify_cic0_closure_with_nanoda(
             f"quots={pin_report.get('quots_used')} opaques={pin_report.get('opaques_used')}"
         )
 
-    # Stage 2: Unmodified nanoda_lib 0.4.33 Wasm independent typecheck
-    wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
-    if wasm_p is None or not wasm_p.is_file():
-        raise NanodaFastPathError("Unable to locate unmodified nanoda_lib kernel.wasm.")
-    node_bin = shutil.which("node")
-    if not node_bin:
-        raise NanodaFastPathError("Node.js runtime not found in PATH for nanoda_lib kernel.wasm execution.")
+    # Stage 2: the kernel computes some functions natively by name; make sure this file means the same
+    primitives = prepare_primitive_audit(text)
+    if primitives.violations:
+        raise NanodaFastPathError(f"kernel primitives REJECTED {decl}: {primitives.violations}")
 
+    # Stage 3: Unmodified nanoda_lib 0.4.33 Wasm independent typecheck
+    _, wasm_p = locate_kernel(kernel_wasm_path)
     t0 = time.perf_counter()
-    proc = subprocess.run(
-        [node_bin, "-e", _NODE_NANODA_RUNNER, str(wasm_p), str(ndjson_path), decl],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        timeout=timeout_s,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise NanodaFastPathError(
-            f"nanoda_lib kernel.wasm invocation failed (rc={proc.returncode}): {(proc.stderr or proc.stdout).strip()[:400]}"
-        )
-    wasm_out = json.loads(proc.stdout)
-    rep = wasm_out.get("report") or {}
-    if not rep.get("ok") or not rep.get("target_found") or not rep.get("target_is_proof"):
-        raise NanodaFastPathError(f"nanoda_lib kernel REJECTED {decl}: {rep}")
-    if rep.get("axioms"):
-        raise NanodaFastPathError(
-            f"nanoda_lib kernel detected non-empty axioms for pure-CIC_0 {decl}: {rep.get('axioms')}"
-        )
+    if primitives.audit_text:  # one run checks every declaration of the audit closure
+        try:
+            run_nanoda_kernel(primitives.audit_text, primitives.audit_targets[-1], wasm_p, timeout_s)
+        except NanodaFastPathError as exc:
+            suspects = primitives.law_checked or "the string functions"
+            raise NanodaFastPathError(f"{decl}: the kernel does not confirm the definitions of {suspects}: {exc}") from exc
+    try:
+        wasm_out = run_nanoda_kernel(primitives.kernel_text, decl, wasm_p, timeout_s)
+    except NanodaFastPathError as exc:
+        slow = primitives.deaccelerated
+        hint = f" (without native arithmetic for {', '.join(slow)}, which an honest proof may need)" if slow else ""
+        raise NanodaFastPathError(f"{exc}{hint}") from exc
+    rep = wasm_out["report"]
 
-    gz_sha256 = hashlib.sha256(ndjson_path.read_bytes()).hexdigest()
     receipt: dict[str, Any] = {
         "schema": SCHEMA_NANODA_FASTPATH,
         "kernel_authority": KERNEL_AUTHORITY,
@@ -160,11 +223,14 @@ def verify_cic0_closure_with_nanoda(
         "decl": decl,
         "tier": tier,
         "export_format_version": str(pin_report.get("export_format_version") or "3.1.0"),
-        "lean_version": str(pin_report.get("lean_version") or "4.37.0"),
+        "lean_version": str(pin_report.get("lean_version") or "unknown"),
         "nanoda_version": "0.4.33",
-        "gz_bytes": int(wasm_out.get("gz_bytes", 0)),
-        "raw_bytes": int(wasm_out.get("raw_bytes", 0)),
-        "gz_sha256": gz_sha256,
+        "kernel_wasm_sha256": hashlib.sha256(wasm_p.read_bytes()).hexdigest(),
+        "gz_bytes": len(gz),
+        "raw_bytes": len(text.encode("utf-8")),
+        "gz_sha256": hashlib.sha256(gz).hexdigest(),
+        "checked_sha256": hashlib.sha256(primitives.kernel_text.encode("utf-8")).hexdigest(),
+        "primitives": primitives.report(),
         "kernel_statement_sha256": str(pin_report.get("kernel_statement_sha256") or ""),
         "kernel_statement_and_type_cone_sha256": str(
             pin_report.get("kernel_statement_and_type_cone_sha256") or ""
@@ -184,7 +250,8 @@ def verify_cic0_closure_with_nanoda(
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
-        description="Verify a pure-CIC_0 NDJSON closure via ndjson_pin --tier zero_axiom + nanoda_lib kernel.wasm."
+        description="Verify a pure-CIC_0 NDJSON closure: ndjson_pin --tier zero_axiom, then the equations of "
+        "natively computed functions and the closure itself in nanoda_lib kernel.wasm."
     )
     ap.add_argument("--ndjson", required=True, help="Path to lean4export 3.1.0 .ndjson or .ndjson.gz closure")
     ap.add_argument("--decl", required=True, help="Fully qualified Lean theorem name")
@@ -192,11 +259,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out", default="", help="Optional path to write JSON receipt")
     args = ap.parse_args(argv)
 
-    rec = verify_cic0_closure_with_nanoda(
-        Path(args.ndjson),
-        args.decl,
-        kernel_wasm_path=Path(args.kernel_wasm) if args.kernel_wasm else None,
-    )
+    try:
+        rec = verify_cic0_closure_with_nanoda(
+            Path(args.ndjson),
+            args.decl,
+            kernel_wasm_path=Path(args.kernel_wasm) if args.kernel_wasm else None,
+        )
+    except NanodaFastPathError as exc:
+        print(f"REJECTED {exc}", file=sys.stderr)
+        return 1
     if args.out:
         out_p = Path(args.out)
         out_p.parent.mkdir(parents=True, exist_ok=True)

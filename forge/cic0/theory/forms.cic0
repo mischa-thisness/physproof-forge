@@ -1,0 +1,448 @@
+-- Integer linear and quadratic forms, and a zero test for quadratic forms that is one
+-- big-number computation.
+
+namespace Lifted
+
+-- Order facts used later.
+
+theorem le_of_sub (R : OrdRing) {a b : R.car} (h : 0 ≤ b - a) : a ≤ b :=
+  have g : 0 + a ≤ b - a + a := R.add_le_add 0 (b - a) a h;
+  rwr (ring : a = 0 + a) (fun (x : R.car) => x ≤ b) (rwr (ring : b = b - a + a) (fun (x : R.car) => 0 + a ≤ x) g)
+
+theorem sub_nonneg (R : OrdRing) {a b : R.car} (h : a ≤ b) : 0 ≤ b - a :=
+  have g : a + R.neg a ≤ b + R.neg a := R.add_le_add a b (R.neg a) h;
+  rwr (ring : 0 = a - a) (fun (x : R.car) => x ≤ b - a) g
+
+theorem nn_add (R : OrdRing) {a b : R.car} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a + b :=
+  R.le_trans 0 b (a + b) hb
+    (rwr (ring : b = 0 + b) (fun (x : R.car) => x ≤ a + b) (R.add_le_add 0 a b ha))
+
+theorem nn_mul (R : OrdRing) {a b : R.car} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a * b := R.mul_nonneg a b ha hb
+
+theorem nn_eq (R : OrdRing) {a b : R.car} (h : a = b) (hb : 0 ≤ b) : 0 ≤ a := rw [h]; hb
+
+theorem nn_one (R : OrdRing) : (0 : R.car) ≤ 1 := nn_eq R (ring : (1 : R.car) = 1 * 1) (R.sq_nonneg 1)
+
+theorem nn_half (R : OrdRing) : 0 ≤ R.half :=
+  nn_eq R (Eq.trans (ring : R.half = (1 : R.car) * R.half)
+      (Eq.trans (congrArg (fun (x : R.car) => x * R.half) (Eq.symm R.half_add))
+        (ring : (R.half + R.half) * R.half = R.half * R.half + R.half * R.half)))
+    (nn_add R (R.sq_nonneg R.half) (R.sq_nonneg R.half))
+
+theorem nn_ofNat (R : OrdRing) (n : Nat) : 0 ≤ R.ofNat n :=
+  induction n with
+  | zero => nn_eq R R.ofNat_zero (R.le_refl 0)
+  | succ k ih => nn_eq R (R.ofNat_succ k) (nn_add R ih (nn_one R))
+
+theorem ofNat_add (S : CSemi) (m n : Nat) : S.ofNat (m + n) = S.ofNat m + S.ofNat n :=
+  induction n with
+  | zero => rw [S.ofNat_zero]; ring
+  | succ k ih => show S.ofNat (Nat.succ (m + k)) = S.ofNat m + S.ofNat (Nat.succ k);
+      rw [S.ofNat_succ (m + k), S.ofNat_succ k, ih]; ring
+
+theorem ofNat_mul (S : CSemi) (m n : Nat) : S.ofNat (m * n) = S.ofNat m * S.ofNat n :=
+  induction n with
+  | zero => show S.ofNat 0 = S.ofNat m * S.ofNat 0; rw [S.ofNat_zero]; ring
+  | succ k ih => show S.ofNat (m * k + m) = S.ofNat m * S.ofNat (Nat.succ k);
+      rw [ofNat_add S (m * k) m, S.ofNat_succ k, ih]; ring
+
+theorem ofNat_one (S : CSemi) : S.ofNat 1 = 1 :=
+  Eq.trans (S.ofNat_succ 0) (rw [S.ofNat_zero]; ring)
+
+-- The positive (s = true) and negative parts, separately, in any semiring.
+def rv (S : CSemi) (a : Row) (u : Nat → S.car) (s : Bool) : S.car :=
+  induction a with
+  | nil => 0
+  | cons i p n t ih => S.ofNat (cond s p n) * u i + ih
+
+theorem lin_rv (R : OrdRing) (a : Row) (z : Nat → R.car) :
+    lin R a z = rv R.toCSemi a z Bool.true - rv R.toCSemi a z Bool.false :=
+  induction a with
+  | nil => show (0 : R.car) = 0 - 0; ring
+  | cons i p n t ih =>
+    show (R.ofNat p - R.ofNat n) * z i + lin R t z
+      = (R.ofNat p * z i + rv R.toCSemi t z Bool.true) - (R.ofNat n * z i + rv R.toCSemi t z Bool.false);
+    ring [ih]
+
+-- Quadratic forms as sums of products of two linear forms.
+
+inductive Form : Type
+  | zero : Form
+  | out (a b : Row) : Form
+  | smul (p n : Nat) (q : Form) : Form
+  | add (q r : Form) : Form
+
+def fv (S : CSemi) (q : Form) (u v : Nat → S.car) : Bool → S.car :=
+  induction q with
+  | zero => fun s => 0
+  | out a b => fun s => cond s
+      (rv S a u Bool.true * rv S b v Bool.true + rv S a u Bool.false * rv S b v Bool.false)
+      (rv S a u Bool.false * rv S b v Bool.true + rv S a u Bool.true * rv S b v Bool.false)
+  | smul p n q ih => fun s => cond s
+      (S.ofNat p * ih Bool.true + S.ofNat n * ih Bool.false)
+      (S.ofNat p * ih Bool.false + S.ofNat n * ih Bool.true)
+  | add q r iq ir => fun s => iq s + ir s
+
+-- The value of a quadratic form at z.
+def sem (R : OrdRing) (q : Form) (z : Nat → R.car) : R.car :=
+  fv R.toCSemi q z z Bool.true - fv R.toCSemi q z z Bool.false
+
+theorem sem_out (R : OrdRing) (a b : Row) (z : Nat → R.car) : sem R (Form.out a b) z = lin R a z * lin R b z :=
+  rw [lin_rv R a z, lin_rv R b z];
+  show (rv R.toCSemi a z Bool.true * rv R.toCSemi b z Bool.true + rv R.toCSemi a z Bool.false * rv R.toCSemi b z Bool.false)
+      - (rv R.toCSemi a z Bool.false * rv R.toCSemi b z Bool.true + rv R.toCSemi a z Bool.true * rv R.toCSemi b z Bool.false)
+    = (rv R.toCSemi a z Bool.true - rv R.toCSemi a z Bool.false) * (rv R.toCSemi b z Bool.true - rv R.toCSemi b z Bool.false);
+  ring
+
+theorem sem_smul (R : OrdRing) (p n : Nat) (q : Form) (z : Nat → R.car) :
+    sem R (Form.smul p n q) z = (R.ofNat p - R.ofNat n) * sem R q z :=
+  show (R.ofNat p * fv R.toCSemi q z z Bool.true + R.ofNat n * fv R.toCSemi q z z Bool.false)
+      - (R.ofNat p * fv R.toCSemi q z z Bool.false + R.ofNat n * fv R.toCSemi q z z Bool.true)
+    = (R.ofNat p - R.ofNat n) * (fv R.toCSemi q z z Bool.true - fv R.toCSemi q z z Bool.false);
+  ring
+
+theorem sem_add (R : OrdRing) (q r : Form) (z : Nat → R.car) : sem R (Form.add q r) z = sem R q z + sem R r z :=
+  show (fv R.toCSemi q z z Bool.true + fv R.toCSemi r z z Bool.true)
+      - (fv R.toCSemi q z z Bool.false + fv R.toCSemi r z z Bool.false)
+    = (fv R.toCSemi q z z Bool.true - fv R.toCSemi q z z Bool.false)
+      + (fv R.toCSemi r z z Bool.true - fv R.toCSemi r z z Bool.false);
+  ring
+
+theorem sem_zero (R : OrdRing) (z : Nat → R.car) : sem R Form.zero z = 0 := show (0 : R.car) - 0 = 0; ring
+
+-- The same evaluation written directly on numbers, at u i = x^i and v j = y^j. The kernel runs this.
+
+def rval (a : Row) (x : Nat) (s : Bool) : Nat :=
+  induction a with
+  | nil => 0
+  | cons i p n t ih => cond s p n * x ^ i + ih
+
+def fval (q : Form) (x y : Nat) : Bool → Nat :=
+  induction q with
+  | zero => fun s => 0
+  | out a b => fun s => cond s
+      (rval a x Bool.true * rval b y Bool.true + rval a x Bool.false * rval b y Bool.false)
+      (rval a x Bool.false * rval b y Bool.true + rval a x Bool.true * rval b y Bool.false)
+  | smul p n q ih => fun s => cond s
+      (p * ih Bool.true + n * ih Bool.false)
+      (p * ih Bool.false + n * ih Bool.true)
+  | add q r iq ir => fun s => iq s + ir s
+
+def pw (x : Nat) : Nat → Nat := fun i => x ^ i
+
+theorem rval_eq (a : Row) (x : Nat) (s : Bool) : rval a x s = rv natSemi a (pw x) s :=
+  induction a with
+  | nil => rfl
+  | cons i p n t ih => congrArg (fun (k : Nat) => cond s p n * x ^ i + k) ih
+
+theorem fval_eq (q : Form) (x y : Nat) : ∀ (s : Bool), fval q x y s = fv natSemi q (pw x) (pw y) s :=
+  induction q with
+  | zero => fun s => rfl
+  | out a b => fun s =>
+      show cond s
+          (rval a x Bool.true * rval b y Bool.true + rval a x Bool.false * rval b y Bool.false)
+          (rval a x Bool.false * rval b y Bool.true + rval a x Bool.true * rval b y Bool.false)
+        = fv natSemi (Form.out a b) (pw x) (pw y) s;
+      rw [rval_eq a x Bool.true, rval_eq a x Bool.false, rval_eq b y Bool.true, rval_eq b y Bool.false]; rfl
+  | smul p n q ih => fun s =>
+      show cond s (p * fval q x y Bool.true + n * fval q x y Bool.false)
+          (p * fval q x y Bool.false + n * fval q x y Bool.true)
+        = fv natSemi (Form.smul p n q) (pw x) (pw y) s;
+      rw [ih Bool.true, ih Bool.false]; rfl
+  | add q r iq ir => fun s =>
+      show fval q x y s + fval r x y s = fv natSemi (Form.add q r) (pw x) (pw y) s;
+      rw [iq s, ir s]; rfl
+
+-- Coefficient lists and matrices. They are never computed; they carry the uniqueness proof.
+
+inductive Vec : Type
+  | nil : Vec
+  | cons (a : Nat) (t : Vec) : Vec
+
+def ev (S : CSemi) (a : Vec) (u : Nat → S.car) : Nat → S.car :=
+  induction a with
+  | nil => fun k => 0
+  | cons c t ih => fun k => S.ofNat c * u k + ih (Nat.succ k)
+
+def vadd (a : Vec) : Vec → Vec :=
+  induction a with
+  | nil => fun b => b
+  | cons x t ih => fun b => induction b with | nil => Vec.cons x t | cons y v w => Vec.cons (x + y) (ih v)
+
+theorem ev_vadd (S : CSemi) (u : Nat → S.car) (a : Vec) :
+    ∀ (b : Vec) (k : Nat), ev S (vadd a b) u k = ev S a u k + ev S b u k :=
+  induction a with
+  | nil => fun b k => Eq.symm (ring_zero_add S (ev S b u k))
+  | cons x t ih => fun b => (induction b with
+    | nil => fun k => Eq.symm (ring_add_zero S (ev S (Vec.cons x t) u k))
+    | cons y v w => fun k =>
+        show S.ofNat (x + y) * u k + ev S (vadd t v) u (Nat.succ k)
+          = (S.ofNat x * u k + ev S t u (Nat.succ k)) + (S.ofNat y * u k + ev S v u (Nat.succ k));
+        ring [ofNat_add S x y, ih v (Nat.succ k)])
+
+def unit (i c : Nat) : Vec := induction i with | zero => Vec.cons c Vec.nil | succ j ih => Vec.cons 0 ih
+
+theorem ev_unit (S : CSemi) (u : Nat → S.car) (c i : Nat) :
+    ∀ (k : Nat), ev S (unit i c) u k = S.ofNat c * u (i + k) :=
+  induction i with
+  | zero => fun k => show S.ofNat c * u k + 0 = S.ofNat c * u (0 + k); rw [Nat.zero_add k]; ring
+  | succ j ih => fun k =>
+      show S.ofNat 0 * u k + ev S (unit j c) u (Nat.succ k) = S.ofNat c * u (Nat.succ j + k);
+      rw [ih (Nat.succ k), S.ofNat_zero, Nat.succ_add j k]; ring
+
+def vscale (c : Nat) (a : Vec) : Vec := induction a with | nil => Vec.nil | cons x t ih => Vec.cons (c * x) ih
+
+theorem ev_vscale (S : CSemi) (u : Nat → S.car) (c : Nat) (a : Vec) :
+    ∀ (k : Nat), ev S (vscale c a) u k = S.ofNat c * ev S a u k :=
+  induction a with
+  | nil => fun k => show (0 : S.car) = S.ofNat c * 0; ring
+  | cons x t ih => fun k =>
+      show S.ofNat (c * x) * u k + ev S (vscale c t) u (Nat.succ k)
+        = S.ofNat c * (S.ofNat x * u k + ev S t u (Nat.succ k));
+      ring [ofNat_mul S c x, ih (Nat.succ k)]
+
+inductive Mat : Type
+  | nil : Mat
+  | cons (a : Vec) (t : Mat) : Mat
+
+def ev2 (S : CSemi) (M : Mat) (u v : Nat → S.car) : Nat → S.car :=
+  induction M with
+  | nil => fun k => 0
+  | cons a t ih => fun k => ev S a u 0 * v k + ih (Nat.succ k)
+
+def madd (M : Mat) : Mat → Mat :=
+  induction M with
+  | nil => fun N => N
+  | cons a t ih => fun N => induction N with | nil => Mat.cons a t | cons b v w => Mat.cons (vadd a b) (ih v)
+
+theorem ev2_madd (S : CSemi) (u v : Nat → S.car) (M : Mat) :
+    ∀ (N : Mat) (k : Nat), ev2 S (madd M N) u v k = ev2 S M u v k + ev2 S N u v k :=
+  induction M with
+  | nil => fun N k => Eq.symm (ring_zero_add S (ev2 S N u v k))
+  | cons a t ih => fun N => (induction N with
+    | nil => fun k => Eq.symm (ring_add_zero S (ev2 S (Mat.cons a t) u v k))
+    | cons b w x => fun k =>
+        show ev S (vadd a b) u 0 * v k + ev2 S (madd t w) u v (Nat.succ k)
+          = (ev S a u 0 * v k + ev2 S t u v (Nat.succ k)) + (ev S b u 0 * v k + ev2 S w u v (Nat.succ k));
+        ring [ev_vadd S u a b 0, ih w (Nat.succ k)])
+
+def munit (i : Nat) (a : Vec) : Mat := induction i with | zero => Mat.cons a Mat.nil | succ j ih => Mat.cons Vec.nil ih
+
+theorem ev2_munit (S : CSemi) (u v : Nat → S.car) (a : Vec) (i : Nat) :
+    ∀ (k : Nat), ev2 S (munit i a) u v k = ev S a u 0 * v (i + k) :=
+  induction i with
+  | zero => fun k => show ev S a u 0 * v k + 0 = ev S a u 0 * v (0 + k); rw [Nat.zero_add k]; ring
+  | succ j ih => fun k =>
+      show 0 * v k + ev2 S (munit j a) u v (Nat.succ k) = ev S a u 0 * v (Nat.succ j + k);
+      rw [ih (Nat.succ k), Nat.succ_add j k]; ring
+
+def mscale (c : Nat) (M : Mat) : Mat := induction M with | nil => Mat.nil | cons a t ih => Mat.cons (vscale c a) ih
+
+theorem ev2_mscale (S : CSemi) (u v : Nat → S.car) (c : Nat) (M : Mat) :
+    ∀ (k : Nat), ev2 S (mscale c M) u v k = S.ofNat c * ev2 S M u v k :=
+  induction M with
+  | nil => fun k => show (0 : S.car) = S.ofNat c * 0; ring
+  | cons a t ih => fun k =>
+      show ev S (vscale c a) u 0 * v k + ev2 S (mscale c t) u v (Nat.succ k)
+        = S.ofNat c * (ev S a u 0 * v k + ev2 S t u v (Nat.succ k));
+      ring [ev_vscale S u c a 0, ih (Nat.succ k)]
+
+-- The coefficient matrix of a form, and the fact that it evaluates to the form in every semiring.
+
+def rvec (a : Row) (s : Bool) : Vec :=
+  induction a with | nil => Vec.nil | cons i p n t ih => vadd (unit i (cond s p n)) ih
+
+theorem ev_rvec (S : CSemi) (u : Nat → S.car) (s : Bool) (a : Row) : ev S (rvec a s) u 0 = rv S a u s :=
+  induction a with
+  | nil => rfl
+  | cons i p n t ih =>
+      show ev S (vadd (unit i (cond s p n)) (rvec t s)) u 0 = S.ofNat (cond s p n) * u i + rv S t u s;
+      rw [ev_vadd S u (unit i (cond s p n)) (rvec t s) 0, ev_unit S u (cond s p n) i 0, ih]; rfl
+
+def outm (a : Vec) (b : Row) (s : Bool) : Mat :=
+  induction b with | nil => Mat.nil | cons j p n t ih => madd (munit j (vscale (cond s p n) a)) ih
+
+theorem ev2_outm (S : CSemi) (u v : Nat → S.car) (a : Vec) (s : Bool) (b : Row) :
+    ev2 S (outm a b s) u v 0 = ev S a u 0 * rv S b v s :=
+  induction b with
+  | nil => show (0 : S.car) = ev S a u 0 * 0; ring
+  | cons j p n t ih =>
+      show ev2 S (madd (munit j (vscale (cond s p n) a)) (outm a t s)) u v 0
+        = ev S a u 0 * (S.ofNat (cond s p n) * v j + rv S t v s);
+      rw [ev2_madd S u v (munit j (vscale (cond s p n) a)) (outm a t s) 0,
+          ev2_munit S u v (vscale (cond s p n) a) j 0, ev_vscale S u (cond s p n) a 0, ih];
+      show S.ofNat (cond s p n) * ev S a u 0 * v j + ev S a u 0 * rv S t v s
+        = ev S a u 0 * (S.ofNat (cond s p n) * v j + rv S t v s);
+      ring
+
+def fmat (q : Form) : Bool → Mat :=
+  induction q with
+  | zero => fun s => Mat.nil
+  | out a b => fun s => cond s
+      (madd (outm (rvec a Bool.true) b Bool.true) (outm (rvec a Bool.false) b Bool.false))
+      (madd (outm (rvec a Bool.false) b Bool.true) (outm (rvec a Bool.true) b Bool.false))
+  | smul p n q ih => fun s => cond s
+      (madd (mscale p (ih Bool.true)) (mscale n (ih Bool.false)))
+      (madd (mscale p (ih Bool.false)) (mscale n (ih Bool.true)))
+  | add q r iq ir => fun s => madd (iq s) (ir s)
+
+theorem ev2_pair (S : CSemi) (u v : Nat → S.car) (a b : Row) (s t : Bool) :
+    ev2 S (madd (outm (rvec a s) b Bool.true) (outm (rvec a t) b Bool.false)) u v 0
+      = rv S a u s * rv S b v Bool.true + rv S a u t * rv S b v Bool.false :=
+  rw [ev2_madd S u v (outm (rvec a s) b Bool.true) (outm (rvec a t) b Bool.false) 0,
+      ev2_outm S u v (rvec a s) Bool.true b, ev2_outm S u v (rvec a t) Bool.false b,
+      ev_rvec S u s a, ev_rvec S u t a]; rfl
+
+theorem ev2_comb (S : CSemi) (u v : Nat → S.car) (p n : Nat) (M N : Mat) (x y : S.car)
+    (h : ev2 S M u v 0 = x) (g : ev2 S N u v 0 = y) :
+    ev2 S (madd (mscale p M) (mscale n N)) u v 0 = S.ofNat p * x + S.ofNat n * y :=
+  rw [ev2_madd S u v (mscale p M) (mscale n N) 0, ev2_mscale S u v p M 0, ev2_mscale S u v n N 0, h, g]; rfl
+
+theorem ev2_fmat (S : CSemi) (u v : Nat → S.car) (q : Form) : ∀ (s : Bool), ev2 S (fmat q s) u v 0 = fv S q u v s :=
+  induction q with
+  | zero => fun s => rfl
+  | out a b => fun s => (induction s with
+    | false => ev2_pair S u v a b Bool.false Bool.true
+    | true => ev2_pair S u v a b Bool.true Bool.false)
+  | smul p n q ih => fun s => (induction s with
+    | false => ev2_comb S u v p n (fmat q Bool.false) (fmat q Bool.true) (fv S q u v Bool.false) (fv S q u v Bool.true) (ih Bool.false) (ih Bool.true)
+    | true => ev2_comb S u v p n (fmat q Bool.true) (fmat q Bool.false) (fv S q u v Bool.true) (fv S q u v Bool.false) (ih Bool.true) (ih Bool.false))
+  | add q r iq ir => fun s =>
+      show ev2 S (madd (fmat q s) (fmat r s)) u v 0 = fv S q u v s + fv S r u v s;
+      rw [ev2_madd S u v (fmat q s) (fmat r s) 0, iq s, ir s]; rfl
+
+-- Uniqueness: a list of naturals below B is determined by its value in base B.
+
+def hd (a : Vec) : Nat := induction a with | nil => 0 | cons c t x => c
+def tl (a : Vec) : Vec := induction a with | nil => Vec.nil | cons c t x => t
+
+theorem ev_split (S : CSemi) (u : Nat → S.car) (a : Vec) (k : Nat) :
+    ev S a u k = S.ofNat (hd a) * u k + ev S (tl a) u (Nat.succ k) :=
+  induction a with
+  | nil => show (0 : S.car) = S.ofNat 0 * u k + 0; rw [S.ofNat_zero]; ring
+  | cons c t x => rfl
+
+theorem ev_shift (B : Nat) (a : Vec) : ∀ (k : Nat), ev natSemi a (pw B) (Nat.succ k) = B * ev natSemi a (pw B) k :=
+  induction a with
+  | nil => fun k => rfl
+  | cons c t ih => fun k =>
+      show c * (B ^ k * B) + ev natSemi t (pw B) (Nat.succ (Nat.succ k)) = B * (c * B ^ k + ev natSemi t (pw B) (Nat.succ k));
+      rw [ih (Nat.succ k)]; ring
+
+theorem ev_digits (B : Nat) (a : Vec) : ev natSemi a (pw B) 0 = hd a + B * ev natSemi (tl a) (pw B) 0 :=
+  rw [ev_split natSemi (pw B) a 0, ev_shift B (tl a) 0];
+  show hd a * 1 + B * ev natSemi (tl a) (pw B) 0 = hd a + B * ev natSemi (tl a) (pw B) 0; ring
+
+def Agree (B : Nat) (a b : Vec) : Prop :=
+  ev natSemi a (pw B) 0 = ev natSemi b (pw B) 0 → ev natSemi a (pw 1) 0 < B → ev natSemi b (pw 1) 0 < B →
+    ∀ (S : CSemi) (u : Nat → S.car) (k : Nat), ev S a u k = ev S b u k
+
+theorem bounds (a : Vec) (B : Nat) (h : ev natSemi a (pw 1) 0 < B) : hd a < B ∧ ev natSemi (tl a) (pw 1) 0 < B :=
+  have g : hd a + ev natSemi (tl a) (pw 1) 0 < B :=
+    rwr (Eq.trans (ring : hd a + ev natSemi (tl a) (pw 1) 0 = hd a + 1 * ev natSemi (tl a) (pw 1) 0) (Eq.symm (ev_digits 1 a)))
+      (fun (x : Nat) => x < B) h;
+  ⟨Nat.lt_left (hd a) (ev natSemi (tl a) (pw 1) 0) B g, Nat.lt_right (hd a) (ev natSemi (tl a) (pw 1) 0) B g⟩
+
+theorem agree_step (B : Nat) (a b : Vec) (ih : Agree B (tl a) (tl b)) : Agree B a b := fun h ha hb S u k =>
+  have g : hd a = hd b ∧ ev natSemi (tl a) (pw B) 0 = ev natSemi (tl b) (pw B) 0 :=
+    Nat.digit_unique B (hd a) (hd b) (bounds a B ha).1 (bounds b B hb).1
+      (ev natSemi (tl a) (pw B) 0) (ev natSemi (tl b) (pw B) 0)
+      (Eq.trans (Eq.symm (ev_digits B a)) (Eq.trans h (ev_digits B b)));
+  rw [ev_split S u a k, ev_split S u b k, g.1, ih g.2 (bounds a B ha).2 (bounds b B hb).2 S u (Nat.succ k)]; rfl
+
+theorem agree (B : Nat) (a : Vec) : ∀ (b : Vec), Agree B a b :=
+  induction a with
+  | nil => fun b => (induction b with
+    | nil => fun h ha hb S u k => rfl
+    | cons c t ih => agree_step B Vec.nil (Vec.cons c t) ih)
+  | cons c t ih => fun b => agree_step B (Vec.cons c t) b (ih (tl b))
+
+def mhd (M : Mat) : Vec := induction M with | nil => Vec.nil | cons a t x => a
+def mtl (M : Mat) : Mat := induction M with | nil => Mat.nil | cons a t x => t
+
+theorem ev2_split (S : CSemi) (u v : Nat → S.car) (M : Mat) (k : Nat) :
+    ev2 S M u v k = ev S (mhd M) u 0 * v k + ev2 S (mtl M) u v (Nat.succ k) :=
+  induction M with
+  | nil => show (0 : S.car) = 0 * v k + 0; ring
+  | cons a t x => rfl
+
+theorem ev2_shift (B C : Nat) (M : Mat) :
+    ∀ (k : Nat), ev2 natSemi M (pw B) (pw C) (Nat.succ k) = C * ev2 natSemi M (pw B) (pw C) k :=
+  induction M with
+  | nil => fun k => rfl
+  | cons a t ih => fun k =>
+      show ev natSemi a (pw B) 0 * (C ^ k * C) + ev2 natSemi t (pw B) (pw C) (Nat.succ (Nat.succ k))
+        = C * (ev natSemi a (pw B) 0 * C ^ k + ev2 natSemi t (pw B) (pw C) (Nat.succ k));
+      rw [ih (Nat.succ k)]; ring
+
+theorem ev2_digits (B C : Nat) (M : Mat) :
+    ev2 natSemi M (pw B) (pw C) 0 = ev natSemi (mhd M) (pw B) 0 + C * ev2 natSemi (mtl M) (pw B) (pw C) 0 :=
+  rw [ev2_split natSemi (pw B) (pw C) M 0, ev2_shift B C (mtl M) 0];
+  show ev natSemi (mhd M) (pw B) 0 * 1 + C * ev2 natSemi (mtl M) (pw B) (pw C) 0
+    = ev natSemi (mhd M) (pw B) 0 + C * ev2 natSemi (mtl M) (pw B) (pw C) 0; ring
+
+-- total x M C: the sum of all rows of M, each read in base x, is below C.
+def total (x : Nat) (M : Mat) (C : Nat) : Prop := ev2 natSemi M (pw x) (pw 1) 0 < C
+
+theorem mbounds (x : Nat) (M : Mat) (C : Nat) (h : total x M C) :
+    ev natSemi (mhd M) (pw x) 0 < C ∧ total x (mtl M) C :=
+  have g : ev natSemi (mhd M) (pw x) 0 + ev2 natSemi (mtl M) (pw x) (pw 1) 0 < C :=
+    rwr (Eq.trans (ring : ev natSemi (mhd M) (pw x) 0 + ev2 natSemi (mtl M) (pw x) (pw 1) 0
+            = ev natSemi (mhd M) (pw x) 0 + 1 * ev2 natSemi (mtl M) (pw x) (pw 1) 0) (Eq.symm (ev2_digits x 1 M)))
+      (fun (y : Nat) => y < C) h;
+  ⟨Nat.lt_left (ev natSemi (mhd M) (pw x) 0) (ev2 natSemi (mtl M) (pw x) (pw 1) 0) C g,
+   Nat.lt_right (ev natSemi (mhd M) (pw x) 0) (ev2 natSemi (mtl M) (pw x) (pw 1) 0) C g⟩
+
+def Agree2 (B C : Nat) (M N : Mat) : Prop :=
+  ev2 natSemi M (pw B) (pw C) 0 = ev2 natSemi N (pw B) (pw C) 0 →
+  total 1 M B → total 1 N B → total B M C → total B N C →
+    ∀ (S : CSemi) (u v : Nat → S.car) (k : Nat), ev2 S M u v k = ev2 S N u v k
+
+theorem agree2_step (B C : Nat) (M N : Mat) (ih : Agree2 B C (mtl M) (mtl N)) : Agree2 B C M N :=
+  fun h ha hb hc hd S u v k =>
+  have g : ev natSemi (mhd M) (pw B) 0 = ev natSemi (mhd N) (pw B) 0
+      ∧ ev2 natSemi (mtl M) (pw B) (pw C) 0 = ev2 natSemi (mtl N) (pw B) (pw C) 0 :=
+    Nat.digit_unique C (ev natSemi (mhd M) (pw B) 0) (ev natSemi (mhd N) (pw B) 0) (mbounds B M C hc).1 (mbounds B N C hd).1
+      (ev2 natSemi (mtl M) (pw B) (pw C) 0) (ev2 natSemi (mtl N) (pw B) (pw C) 0)
+      (Eq.trans (Eq.symm (ev2_digits B C M)) (Eq.trans h (ev2_digits B C N)));
+  rw [ev2_split S u v M k, ev2_split S u v N k,
+      agree B (mhd M) (mhd N) g.1 (mbounds 1 M B ha).1 (mbounds 1 N B hb).1 S u 0,
+      ih g.2 (mbounds 1 M B ha).2 (mbounds 1 N B hb).2 (mbounds B M C hc).2 (mbounds B N C hd).2 S u v (Nat.succ k)]; rfl
+
+theorem agree2 (B C : Nat) (M : Mat) : ∀ (N : Mat), Agree2 B C M N :=
+  induction M with
+  | nil => fun N => (induction N with
+    | nil => fun h ha hb hc hd S u v k => rfl
+    | cons c t ih => agree2_step B C Mat.nil (Mat.cons c t) ih)
+  | cons c t ih => fun N => agree2_step B C (Mat.cons c t) N (ih (mtl N))
+
+-- The zero test and its meaning.
+
+def isZero (q : Form) (B C : Nat) : Bool :=
+  band (Nat.ble (Nat.succ (fval q 1 1 Bool.true)) B)
+  (band (Nat.ble (Nat.succ (fval q 1 1 Bool.false)) B)
+  (band (Nat.ble (Nat.succ (fval q B 1 Bool.true)) C)
+  (band (Nat.ble (Nat.succ (fval q B 1 Bool.false)) C)
+    (Nat.beq (fval q B C Bool.true) (fval q B C Bool.false)))))
+
+theorem fval_mat (q : Form) (x y : Nat) (s : Bool) : ev2 natSemi (fmat q s) (pw x) (pw y) 0 = fval q x y s :=
+  Eq.trans (ev2_fmat natSemi (pw x) (pw y) q s) (Eq.symm (fval_eq q x y s))
+
+theorem isZero_sound (q : Form) (B C : Nat) (h : isZero q B C = Bool.true) (R : OrdRing) (z : Nat → R.car) : sem R q z = 0 :=
+  have h1 : fval q 1 1 Bool.true < B ∧ _ := band_elim h;
+  have h2 : fval q 1 1 Bool.false < B ∧ _ := band_elim h1.2;
+  have h3 : fval q B 1 Bool.true < C ∧ _ := band_elim h2.2;
+  have h4 : fval q B 1 Bool.false < C ∧ _ := band_elim h3.2;
+  have low : ∀ (x : Nat) (D : Nat) (s : Bool), fval q x 1 s < D → total x (fmat q s) D := fun x D s g =>
+    rwr (fval_mat q x 1 s) (fun (y : Nat) => y < D) g;
+  have e : fv R.toCSemi q z z Bool.true = fv R.toCSemi q z z Bool.false :=
+    rw [← ev2_fmat R.toCSemi z z q Bool.true, ← ev2_fmat R.toCSemi z z q Bool.false];
+    agree2 B C (fmat q Bool.true) (fmat q Bool.false)
+      (rw [fval_mat q B C Bool.true, fval_mat q B C Bool.false];
+        Nat.beq_eq (fval q B C Bool.true) (fval q B C Bool.false) h4.2)
+      (low 1 B Bool.true h1.1) (low 1 B Bool.false h2.1) (low B C Bool.true h3.1) (low B C Bool.false h4.1)
+      R.toCSemi z z 0;
+  show fv R.toCSemi q z z Bool.true - fv R.toCSemi q z z Bool.false = 0;
+  rw [e]; ring
+
+end Lifted

@@ -1,0 +1,116 @@
+-- What a certificate talks about: closed loops, their trajectories, and the safety claim.
+--
+-- This file and `OrdRing` in algebra.cic0 are the whole statement. Everything else is proof.
+
+namespace Lifted
+
+-- A row is a sparse linear form Σ (p − n)·z_i with natural numbers p, n.
+
+inductive Row : Type
+  | nil : Row
+  | cons (i p n : Nat) (t : Row) : Row
+
+def lin (R : OrdRing) (a : Row) (z : Nat → R.car) : R.car :=
+  induction a with
+  | nil => 0
+  | cons i p n t ih => (R.ofNat p - R.ofNat n) * z i + ih
+
+inductive Rows : Type
+  | nil : Rows
+  | cons (a : Row) (t : Rows) : Rows
+
+-- Row number i; the zero row past the end.
+def nth (L : Rows) : Nat → Row :=
+  induction L with
+  | nil => fun i => Row.nil
+  | cons a t ih => fun i => induction i with | zero => a | succ j x => ih j
+
+-- One step of the loop is a straight-line program. Its operands are rows, scaled by d = 2^-e.
+--   relu a            max(d·a, 0)
+--   mul a b           (d·a)·(d·b)
+--   inp lp ln hp hn   an unknown disturbance between d·(lp − ln) and d·(hp − hn)
+
+inductive Op : Type
+  | relu (a : Row) : Op
+  | mul (a b : Row) : Op
+  | inp (lp ln hp hn : Nat) : Op
+
+inductive Ops : Type
+  | nil : Ops
+  | cons (o : Op) (t : Ops) : Ops
+
+def rpow (R : OrdRing) (x : R.car) (k : Nat) : R.car := induction k with | zero => 1 | succ j ih => ih * x
+
+def opval (R : OrdRing) (d : R.car) (o : Op) (z : Nat → R.car) (w : R.car) : R.car :=
+  induction o with
+  | relu a => R.relu (d * lin R a z)
+  | mul a b => (d * lin R a z) * (d * lin R b z)
+  | inp lp ln hp hn => w
+
+def upd (R : OrdRing) (z : Nat → R.car) (r : Nat) (v : R.car) : Nat → R.car := fun i => cond (Nat.beq i r) v (z i)
+
+-- Run the program from environment z, writing results to z_r, z_(r+1), ...; w holds the disturbances.
+def run (R : OrdRing) (d : R.car) (ops : Ops) : (Nat → R.car) → Nat → (Nat → R.car) → Nat → R.car :=
+  induction ops with
+  | nil => fun z r w => z
+  | cons o t ih => fun z r w => ih (upd R z r (opval R d o z (w r))) (Nat.succ r) w
+
+def opAdm (R : OrdRing) (d : R.car) (o : Op) (v : R.car) : Prop :=
+  induction o with
+  | relu a => True
+  | mul a b => True
+  | inp lp ln hp hn => (R.ofNat lp - R.ofNat ln) * d ≤ v ∧ v ≤ (R.ofNat hp - R.ofNat hn) * d
+
+def adm (R : OrdRing) (d : R.car) (ops : Ops) : Nat → (Nat → R.car) → Prop :=
+  induction ops with
+  | nil => fun r w => True
+  | cons o t ih => fun r w => opAdm R d o (w r) ∧ ih (Nat.succ r) w
+
+-- Σ_i g_i · (P_i · g), starting at row number i.
+def quad (R : OrdRing) (g : Nat → R.car) (P : Rows) : Nat → R.car :=
+  induction P with
+  | nil => fun i => 0
+  | cons a t ih => fun i => g i * lin R a g + ih (Nat.succ i)
+
+-- A closed loop together with the energy bound that is claimed for it.
+--   n state variables z_0 .. z_(n−1); z_n is the constant 1; registers start at z_(n+1)
+--   next: rows for the next state (times 2^-e);  P: the energy matrix
+--   the claim: energy ≤ c is preserved, and energy − eps shrinks by rn/2^m per step
+--   safe: rows that must stay nonnegative (states, registers and the constant may appear)
+structure Sys : Type where
+  n e : Nat
+  ops : Ops
+  next : Rows
+  P : Rows
+  c eps rn m : Nat
+  safe : Rows
+
+def scale (S : Sys) (R : OrdRing) : R.car := rpow R R.half S.e
+
+-- Everything computed during one step from state s under disturbance w.
+def env (S : Sys) (R : OrdRing) (s : Nat → R.car) (w : Nat → R.car) : Nat → R.car :=
+  run R (scale S R) S.ops (upd R s S.n 1) (Nat.succ S.n) w
+
+def step (S : Sys) (R : OrdRing) (s : Nat → R.car) (w : Nat → R.car) : Nat → R.car :=
+  fun i => scale S R * lin R (nth S.next i) (env S R s w)
+
+def traj (S : Sys) (R : OrdRing) (s : Nat → R.car) (W : Nat → Nat → R.car) (k : Nat) : Nat → R.car :=
+  induction k with | zero => s | succ j ih => step S R ih (W j)
+
+def energy (S : Sys) (R : OrdRing) (s : Nat → R.car) : R.car := quad R s S.P 0
+
+def rate (S : Sys) (R : OrdRing) : R.car := R.ofNat S.rn * rpow R R.half S.m
+
+-- The safety claim: from every state of energy at most c, under every allowed disturbance, at
+-- every later time the energy is at most c, it has decayed at the stated rate, and every safety
+-- row is nonnegative.
+def Claim (S : Sys) : Prop :=
+  ∀ (R : OrdRing) (s : Nat → R.car) (W : Nat → Nat → R.car),
+    (∀ (k : Nat), adm R (scale S R) S.ops (Nat.succ S.n) (W k)) →
+    energy S R s ≤ R.ofNat S.c →
+    ∀ (k : Nat),
+      energy S R (traj S R s W k) ≤ R.ofNat S.c
+      ∧ energy S R (traj S R s W k) ≤ R.ofNat S.eps + rpow R (rate S R) k * (energy S R s - R.ofNat S.eps)
+      ∧ (∀ (i : Nat), 0 ≤ lin R (nth S.safe i) (env S R (traj S R s W k) (W k)))
+
+end Lifted
