@@ -31,7 +31,7 @@ from forge.lean_check import LEAN_DIR, LEAN_VERSION, LeanCheckError, LeanRunner,
 from forge.lifted_theory import PIN, PUBLISHED, THEORY_DIR, ClaimMismatch, compiled_theory, export_certificate, export_claim
 from forge.lifted_theory import export_theory, statement_pin, theorem_name
 from guards.kernel_primitives import prepare_primitive_audit
-from tests.test_kernel_primitives import LOGIC, NAT
+from tests.test_kernel_primitives import LOGIC, NAT, with_literal
 from tests.test_lifted_certificate import toy
 
 try:
@@ -189,6 +189,16 @@ class TestDriver(Files):
                 self.check(runner)
         self.assertEqual(runner.files, [])
 
+    def test_strings_are_refused(self) -> None:
+        """Their check is a text of its own, and nobody would have run it."""
+        runner, audit = StandIn(), prepare_primitive_audit(self.text)
+        self.assertEqual(audit.string_text, "")
+        audit.string_text = "the expansion of string literals"
+        with mock.patch("forge.lean_check.prepare_primitive_audit", return_value=audit):
+            with self.assertRaisesRegex(LeanCheckError, "string literals are not accepted"):
+                self.check(runner)
+        self.assertEqual(runner.files, [])
+
     def test_only_the_axioms_of_lean_itself(self) -> None:
         for axioms in ("[propext, sorryAx]", "[propext, Classical.choice, Quot.sound, RealLoops.trust_me]"):
             with self.subTest(axioms), self.assertRaisesRegex(LeanCheckError, "sorryAx|trust_me"):
@@ -276,6 +286,8 @@ class TestWithLean(Files):
     def setUpClass(cls) -> None:
         build = tempfile.TemporaryDirectory()
         cls.addClassCleanup(build.cleanup)
+        cls.addClassCleanup(os.chdir, os.getcwd())
+        os.chdir(build.name)  # it must not matter where the command is started
         cls.runner = LeanRunner(LEAN, Path(build.name))
         cls.system, cls.cert = SYSTEM, certificate()
         cls.text = export_certificate(cls.system, cls.cert)
@@ -317,6 +329,9 @@ class TestWithLean(Files):
 
     def test_a_statement_without_proof(self) -> None:
         self.refused(export_claim(self.system), "declarations of kind axiom are not accepted")
+
+    def test_the_reader_knows_no_strings(self) -> None:
+        self.refused(with_literal(self.text), "terms of kind strVal are not accepted")
 
     def test_the_audit_notices_a_redefined_addition(self) -> None:
         """Lean's kernel adds natively as well, so it needs the audit just as nanoda_lib does."""

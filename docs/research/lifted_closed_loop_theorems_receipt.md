@@ -82,12 +82,12 @@ They are not better than linear laws either. With the same energies, regions, ra
 - **The two new plants are nearly linear on their regions.** The largest nonlinear contribution seen in one step was 2.0e-5 in 8D and 5.1e-4 in 12D, while single coordinates move by up to 0.15 and 0.21.
 - **The circuits have no clamp.** The real controllers cut commands off at 4. The circuits leave this out, because the theorem says that no command goes beyond 4.
 - **Only the `_robust` and `_strict` loops allow for rounding.** The integer controller that would run on hardware rounds its results. Its error is at most 1/7,873 per command in 12D and 1/24,537 in 8D, well below the 1/1024 that these four theorems allow. The other five are about exact arithmetic.
-- **CI does not run Lean.** The checks with Lean below were run on one desktop. Without Lean, 8 of the 24 tests in `tests/test_lean_check.py` are skipped. The others test the program around Lean and compare the Lean definitions with the theory of the Forge.
+- **CI does not run Lean.** The checks with Lean below were run on one desktop. Without Lean, 9 of the 26 tests in `tests/test_lean_check.py` are skipped. The others test the program around Lean and compare the Lean definitions with the theory of the Forge.
 - **The guard of Section 5.1 can still reject an honest proof**, namely one that needs `Nat.gcd`, right shifts or bitwise functions on large numbers. It rejects none of the 125 published files.
 
 **Closed on 2026-12-22.** The first version of this receipt listed three more gaps: only one kernel had checked the files, nobody had checked that the theorems apply to the real numbers, and the guard of Section 5.1 had never met real Lean exports.
 
-- **Lean accepts all nine files.** The kernel of Lean `v4.37.0` (commit `8ace68f13a4e`) checked every declaration, starting from an empty environment: 389 per file, 151 of them theorems, no axioms. That takes two to five seconds per file. Lean derives constructors and recursors itself, and they have to agree with the file. Before that it accepted the arithmetic equations of Section 5.1. It rejects altered files: a changed number in a certificate, a proof under the wrong statement, swapped rules of a recursor, an added axiom.
+- **Lean accepts all nine files.** The kernel of Lean `v4.37.0` (commit `8ace68f13a4e`) checked every declaration, starting from an empty environment: 389 per file, 151 of them theorems, no axioms. That takes two to five seconds per file. Lean derives constructors and recursors itself, and they have to agree with the file. Before that it accepted the arithmetic equations of Section 5.1. It rejects altered files: a changed number in a certificate, a proof under the wrong statement, swapped rules of a recursor, an added axiom. Files with string literals are refused as well, because the Lean reader does not know them. None of the nine has any.
 - **The Lean bug [lean4#17202](https://github.com/leanprover/lean4/issues/17202) plays no role.** It is still in `v4.37.0` and needs a `Bool` with universe parameters. None of the nine files has one, and the reader refuses files that do.
 - **The theorems hold for the real numbers.** `Lifted.realOrdRing` (`forge/cic0/lean/OrdRing.lean`) proves with Mathlib that the real numbers with `max(x, 0)` satisfy all laws of `OrdRing`. `forge/cic0/lean/RealLoops.lean` then loads each file on top of Mathlib, where the kernel checks it again with Lean's own natural numbers, and derives the claim of Section 2 in ordinary Lean. The results are nine theorems, `RealLoops.quadrotor6d` to `RealLoops.quadrotor3d12d_strict`. There is no `sorry`. Each theorem uses exactly the three standard axioms of Lean, `propext`, `Classical.choice` and `Quot.sound`, as does `Lifted.realOrdRing`. They come from Mathlib, not from the files.
 - **The guard accepts all 125 published files.** Its first version wrongly rejected 91 of them. Section 5.1 says why, and what was changed.
@@ -111,7 +111,7 @@ The guard now accepts all 125 files. For the 55 files without axioms this is als
 
 The guard costs time and memory. With up to 12 files at once on a desktop with 24 cores, a typical file took 12 seconds instead of 2, and the slowest 98 instead of 37. Three quarters of that is Python reading and rewriting the file. The largest file (116 MB unpacked) needs 5 GB of memory.
 
-Nothing became easier for a dishonest file. Six altered versions of Lean's own division were all refused, and the tests contain a wrong definition for each new equation.
+Nothing became easier for a dishonest file. Six altered versions of Lean's own division were all refused, and the tests contain a wrong definition for each new equation. A second test built 46 forged files from the definitions in six published ones. In each, one function gives a wrong result for a single first argument. The kernel alone accepted a false equation from every one of them; with the guard, all 46 were refused. Lean's kernel needs the guard just as much. It was given 12 files forged in the same way, with a wrong division, remainder or left shift, and accepted them all. It refused the guard's equations for each of the 12, and accepted them for the six published files behind these.
 
 **Limits:**
 
@@ -162,10 +162,10 @@ The files of 2026-12-17 ask Lean to check the specification, the trap ball and t
 - **The integer runtime keeps the claims.** 144,000 simulated steps of the two new loops, with the Forge's own integer controller and plant, never violated a `_robust` or `_strict` claim.
 - **The Python checker agrees with the kernel.** CI has no `kernel.wasm` and relies on a checker written in Python. While testing it against the kernel, four gaps turned up, one of which allowed a proof of `0 = 1`. A review then found that it judged only the theorem asked for, not the lemmas behind it. All are fixed and covered by tests. After that, both gave the same verdict on 3,986 randomly altered terms.
 - **The search does not depend on one machine's rounding.** All nine certificates are also found with the float summation of older Python versions, and with random errors of up to 1e-15 in every inner product.
-- **52 new guard mutants**, all killed, also without `kernel.wasm` and without Lean.
+- **53 new guard mutants**, all killed, also without `kernel.wasm` and without Lean.
 - **Two reviews by other Claude instances** tried to get false claims accepted and compared this text with the code. Neither found a way. They did find safety limits five to six times wider than those of the old certificates, coordinates without any bound, and guard tests that covered only half of the equations. All of that is fixed.
 
-The numbers of steps, inputs and altered terms come from larger runs by hand. The test suite repeats these checks on a smaller scale. The proof files are not stored in the repository. Building them takes about a minute, and the command compares their fingerprints with those in Section 1.
+The numbers of steps, inputs, altered terms and forged files come from larger runs by hand. The test suite repeats these checks on a smaller scale. The proof files are not stored in the repository. Building them takes about a minute, and the command compares their fingerprints with those in Section 1.
 
 ## 7. Reproduce
 

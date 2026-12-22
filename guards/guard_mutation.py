@@ -1759,6 +1759,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Gives Lean a file whose Nat does not fit its native arithmetic",
     ),
     GuardMutant(
+        mutant_id="lean_check_string_check_ignored",
+        rel_path="forge/lean_check.py",
+        anchor="    if primitives.string_text:",
+        replacement="    if False and primitives.string_text:",
+        positive_test="tests.test_lean_check.TestDriver.test_accepted_file",
+        negative_test="tests.test_lean_check.TestDriver.test_strings_are_refused",
+        description="Ignores that the check of string literals has not been run",
+    ),
+    GuardMutant(
         mutant_id="lean_check_rejection_ignored",
         rel_path="forge/lean_check.py",
         anchor="        if refused:",

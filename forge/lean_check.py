@@ -93,7 +93,7 @@ class LeanRunner:
         self.lean, self.build = lean, build
         self.libraries = mathlib_folders(mathlib) if mathlib else []
         for module in ["ClosureReader"] + (["OrdRing"] if mathlib else []):
-            code, out = self.run("-o", str(build / f"{module}.olean"), str(LEAN_DIR / f"{module}.lean"))
+            code, out = self.run(f"--root={LEAN_DIR}", "-o", str(build / f"{module}.olean"), str(LEAN_DIR / f"{module}.lean"))
             if code != 0:
                 raise LeanCheckError(f"Lean does not compile {module}.lean: {out[:400]}")
 
@@ -147,6 +147,8 @@ def check_file(runner: LeanRunner, path: Path, loop: str, system: Optional[Lifte
     primitives = prepare_primitive_audit(text)
     if primitives.violations:
         raise LeanCheckError(f"kernel primitives REJECTED {loop}: {primitives.violations}")
+    if primitives.string_text:  # Lean would have to check this, too, but ClosureReader.lean cannot read strings
+        raise LeanCheckError(f"{loop}: files with string literals are not accepted")
     with tempfile.TemporaryDirectory(prefix="pp-lean-") as td:
         audit, closure = Path(td) / "audit.ndjson", Path(td) / f"{loop}.ndjson"
         audit.write_text(primitives.audit_text, encoding="utf-8", newline="\n")
