@@ -1386,6 +1386,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_axiom_burndown_sim.TestAxiomBurndownSim.test_protected_permanent_sorry_guard_fails_closed",
         description="Disables PermanentSorryRegistry.lean protection guard in campaigns.axiom_burndown_sim",
     ),
+    GuardMutant(
+        mutant_id="wave3_partition_area_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor="    if area_sum != root_area:",
+        replacement="    if False and area_sum != root_area:",
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_partition_completeness_valid_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_partition_completeness_rejects_overlap_and_gap",
+        description="Disables exact integer area completeness check in campaigns.wave3_kernel_replay_loop.check_partition_completeness",
+    ),
+    GuardMutant(
+        mutant_id="wave3_partition_overlap_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor="            if ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:",
+        replacement="            if False and ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:",
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_partition_completeness_valid_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_partition_completeness_rejects_overlap_and_gap",
+        description="Disables pairwise interior overlap check in campaigns.wave3_kernel_replay_loop.check_partition_completeness",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")
