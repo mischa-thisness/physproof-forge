@@ -12,37 +12,50 @@ This guard removes the assumption instead of trusting a hash:
 2. For functions with simple defining equations (``LAWS``) it writes a small *audit closure*:
    the file's own definitions with every accelerated name renamed, so that nothing is computed
    natively, plus one theorem per equation, stated for free variables. If the kernel accepts
-   it, induction on numerals shows that native arithmetic agrees with the file.
-3. Accelerated functions without such equations (``Nat.div``, ``Nat.gcd``, ...) are renamed in
-   the closure that is checked, so the kernel has to use the file's own definition.
+   it, induction on numerals shows that native arithmetic agrees with the file. ``Nat.div`` and
+   ``Nat.mod`` do not unfold for free variables. Their equations come with a proof by induction
+   (``_division_proof``), written for the definitions of Lean v4.37.0. Nobody has to trust it:
+   if it does not fit the file, the kernel refuses the audit closure. It makes both results
+   provably equal, which is enough: a proof may replace a closed number by an equal one.
+3. Accelerated functions without equations (``Nat.gcd``, ``Nat.land``, ...) are renamed in the
+   closure that is checked, so the kernel has to use the file's own definition. This also holds
+   for a ``Nat.div`` or ``Nat.mod`` that is not built from the parts the proof is about.
 4. If string literals occur, their expansion ``String.ofList [Char.ofNat c, ...]`` has to be
-   well typed. That is one more theorem of the audit closure.
+   well typed. That is a closure of its own (``string_text``). Lean's ``Char`` rests on proofs such
+   as ``55296 < 1114112``, so there the functions of step 2 may be computed natively. No step may
+   rest on a later one: what steps 2 and 4 look at must not contain string literals itself.
 
 Renaming a constant does not change what a file proves. The other names ``nanoda_lib`` knows are
 harmless: it reduces ``Quot.lift`` only if a ``quot`` record declares it, and ``eagerReduce`` only
 changes the order of evaluation.
 
-The price: an honest proof that needs fast ``Nat.div`` or ``Nat.mod`` may be rejected. Standard
+The price: an honest proof that needs fast ``Nat.gcd`` or bit operations may be rejected. Standard
 library only, ``KERNEL_AUTHORITY == 0``: this module gives no verdict of its own. A kernel has to
 judge both texts, and ``python -m forge.nanoda_fastpath`` does the whole check.
 """
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, Iterator, List, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Sequence, Set, Tuple, Union
 
 KERNEL_AUTHORITY = 0
 SCHEMA_KERNEL_PRIMITIVES = "physproof-kernel-primitives/v1"
 AUDIT_PREFIX = "_forge_audit"
 
 # Defining equations (left side, right side) over variables n, m. Terms: "n", "m", "0",
-# ("s", t) successor, ("p", t) predecessor by recursion, (function, a, b), "true", "false".
+# ("s", t) successor, ("p", t) predecessor by recursion, (function, a, b), "true", "false",
+# ("quot", k, x, y) and ("rest", k, x, y): subtract y from x at most k times, as long as y <= x.
 LAWS: Dict[str, Tuple[Tuple[Any, Any], ...]] = {
     "Nat.add": ((("Nat.add", "n", "0"), "n"), (("Nat.add", "n", ("s", "m")), ("s", ("Nat.add", "n", "m")))),
     "Nat.sub": ((("Nat.sub", "n", "0"), "n"), (("Nat.sub", "n", ("s", "m")), ("p", ("Nat.sub", "n", "m")))),
     "Nat.mul": ((("Nat.mul", "n", "0"), "0"), (("Nat.mul", "n", ("s", "m")), ("Nat.add", ("Nat.mul", "n", "m"), "n"))),
     "Nat.pow": ((("Nat.pow", "n", "0"), ("s", "0")), (("Nat.pow", "n", ("s", "m")), ("Nat.mul", ("Nat.pow", "n", "m"), "n"))),
+    "Nat.shiftLeft": (
+        (("Nat.shiftLeft", "n", "0"), "n"),
+        (("Nat.shiftLeft", "n", ("s", "m")), ("Nat.shiftLeft", ("Nat.mul", ("s", ("s", "0")), "n"), "m")),
+    ),
     "Nat.beq": (
         (("Nat.beq", "0", "0"), "true"),
         (("Nat.beq", "0", ("s", "m")), "false"),
@@ -55,11 +68,28 @@ LAWS: Dict[str, Tuple[Tuple[Any, Any], ...]] = {
         (("Nat.ble", ("s", "n"), "0"), "false"),
         (("Nat.ble", ("s", "n"), ("s", "m")), ("Nat.ble", "n", "m")),
     ),
+    # x < k and 0 < y, so quot and rest never run out of steps
+    "Nat.div": (
+        (("Nat.div", "n", "0"), "0"),
+        (("Nat.div", "n", ("s", "m")), ("quot", ("s", "n"), "n", ("s", "m"))),
+    ),
+    "Nat.mod": (
+        (("Nat.mod", "0", "m"), "0"),
+        (("Nat.mod", ("s", "n"), "0"), ("s", "n")),
+        (("Nat.mod", ("s", "n"), ("s", "m")), ("rest", ("s", ("s", "n")), ("s", "n"), ("s", "m"))),
+    ),
 }
-# Computed natively by at least one Lean kernel, but without equations that hold by unfolding.
-UNVERIFIED = (
-    "Nat.div", "Nat.mod", "Nat.gcd", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftLeft", "Nat.shiftRight", "Nat.log2",
+# What the proofs of these equations are about. If a part is missing, the function loses its special name.
+_DIVISION_PARTS = (
+    "Nat.sub", "Nat.ble", "Nat.le", "Nat.decLe", "Nat.decLt", "Nat.lt_succ_self", "Nat.div_rec_fuel_lemma", "Not",
+    "Decidable", "Decidable.decide", "Decidable.reflects_decide", "Bool.Reflects", "dite",
 )
+PARTS: Dict[str, Tuple[str, ...]] = {
+    "Nat.div": (*_DIVISION_PARTS, "Nat.div.go"),
+    "Nat.mod": (*_DIVISION_PARTS, "Nat.modCore.go", "ite"),
+}
+# Computed natively by at least one Lean kernel, but without equations here.
+UNVERIFIED = ("Nat.gcd", "Nat.land", "Nat.lor", "Nat.xor", "Nat.shiftRight", "Nat.log2")
 # What the expansion of a string literal is made of.
 STRING_NAMES = ("String", "String.ofList", "List", "List.nil", "List.cons", "Char", "Char.ofNat")
 
@@ -87,6 +117,8 @@ class PrimitiveAudit:
     string_literals: bool = False
     audit_text: str = ""  # the equations, with nothing accelerated; empty if none are needed
     audit_targets: List[str] = field(default_factory=list)
+    string_text: str = ""  # the expansion of string literals, to be judged after the equations
+    string_targets: List[str] = field(default_factory=list)
     kernel_text: str = ""  # the closure as it was read here, to be checked in place of the file
 
     def report(self) -> Dict[str, Any]:
@@ -210,19 +242,34 @@ class _Closure:
             fn = self.expr({"app": {"fn": fn, "arg": a}})
         return fn
 
-    def var(self, index: int) -> int:
-        return self.expr({"bvar": index})
+    def term(self, text: str, spelled: Dict[str, str]) -> int:
+        """Read ``(f a b)``, ``(fun x T t)``, ``(all x T t)`` for a product, and ``Prop``. ``c:0`` and ``c:1``
+        are constants at universe level 0 and 1. ``spelled`` gives the names used in this closure."""
+        tokens = iter(re.findall(r"[()]|[^\s()]+", text))
 
-    def binder(self, kind: str, name: str, ty: int, body: int) -> int:
-        return self.expr({kind: {"name": self.name((name,)), "type": ty, "body": body, "binderInfo": "default"}})
+        def tree(token: str) -> Any:
+            return [tree(t) for t in iter(lambda: next(tokens), ")")] if token == "(" else token
 
-    def identity_theorem(self, dotted: str, binders: Sequence[Tuple[str, int]], hyp: int, goal: int) -> None:
-        """``theorem : forall binders, hyp -> goal``, proved by the identity: both must be convertible."""
-        ty, val = self.binder("forallE", "h", hyp, goal), self.binder("lam", "h", hyp, self.var(0))
-        for name, dom in reversed(binders):
-            ty, val = self.binder("forallE", name, dom, ty), self.binder("lam", name, dom, val)
-        me = self.name(_name(dotted))
+        def build(t: Any, scope: Tuple[str, ...]) -> int:
+            if isinstance(t, list) and t[0] in ("fun", "all"):
+                kind, (_, x, ty, body) = "lam" if t[0] == "fun" else "forallE", t
+                names = {"name": self.name((x,)), "type": build(ty, scope), "body": build(body, (x, *scope))}
+                return self.expr({kind: {**names, "binderInfo": "default"}})
+            if isinstance(t, list):
+                return self.app(*(build(x, scope) for x in t))
+            if t in scope:
+                return self.expr({"bvar": scope.index(t)})
+            if t == "Prop":
+                return self.expr({"sort": 0})
+            name, _, level = t.partition(":")
+            return self.const(spelled.get(name, name), *([self.level({"succ": 0}) if level == "1" else 0] if level else []))
+
+        return build(tree(next(tokens)), ())
+
+    def theorem(self, dotted: str, statement: str, proof: str, spelled: Dict[str, str]) -> str:
+        me, ty, val = self.name(_name(dotted)), self.term(statement, spelled), self.term(proof, spelled)
         self.read({"thm": {"all": [me], "levelParams": [], "name": me, "type": ty, "value": val}})
+        return dotted
 
     def text(self) -> str:
         out = "".join(json.dumps(r, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n" for r in self.records)
@@ -329,50 +376,131 @@ def _enum_problem(c: _Closure, name: str, ctors: Sequence[Tuple[str, bool]]) -> 
     return ""
 
 
+def _spell(t: Any) -> str:
+    """A term of ``LAWS`` in the notation of ``_Closure.term``."""
+    if isinstance(t, str):
+        return {"0": "Nat.zero", "true": "Bool.true", "false": "Bool.false"}.get(t, t)
+    head, args = t[0], [_spell(x) for x in t[1:]]
+    if head == "p":  # by the recursor of the file's own Nat
+        return f"(Nat.rec:1 (fun _ Nat Nat) Nat.zero (fun k Nat (fun _ Nat k)) {args[0]})"
+    if head in ("quot", "rest"):
+        steps, x, y = args
+        less, more = _DIVISION[head]
+        body = f"(Bool.rec:1 (fun _ Bool Nat) {less('x_')} {more(f'(r_ (Nat.sub x_ {y}))')} (Nat.ble {y} x_))"
+        step = f"(fun k_ Nat (fun r_ (all _ Nat Nat) (fun x_ Nat {body})))"
+        return f"(Nat.rec:1 (fun _ Nat (all _ Nat Nat)) (fun x_ Nat {less('x_')}) {step} {steps} {x})"
+    return f"({'Nat.succ' if head == 's' else head} {' '.join(args)})"
+
+
+# The result if x < y, and what one subtraction adds to the result for x - y.
+_DIVISION = {"quot": (lambda x: "Nat.zero", lambda r: f"(Nat.succ {r})"), "rest": (lambda x: x, lambda r: r)}
+_PREDICATE = "(all _ Nat Prop)"
+
+
+def _division_lemmas(kind: str, go: str) -> Iterator[Tuple[str, str, str]]:
+    """Name, statement and proof: the file's loop ``go`` computes ``quot`` or ``rest``."""
+    # Case distinction on a decision
+    false, true = (f"(all r (Bool.Reflects Bool.{b} c) (S (Decidable.intro c Bool.{b} r)))" for b in ("false", "true"))
+    on_bool = f"(Bool.rec:0 (fun b Bool (all r (Bool.Reflects b c) (S (Decidable.intro c b r)))) hf ht b)"
+    yield (
+        "cases",
+        f"(all c Prop (all S (all _ (Decidable c) Prop) (all _ {false} (all _ {true} (all d (Decidable c) (S d))))))",
+        f"(fun c Prop (fun S (all _ (Decidable c) Prop) (fun hf {false} (fun ht {true} (fun d (Decidable c) "
+        f"(Decidable.rec:0 c S (fun b Bool {on_bool}) d))))))",
+    )
+    # Nothing is less than zero
+    trivial, proof = "(all p Prop (all _ p p))", "(fun p Prop (fun q p q))"
+    motive = f"(Nat.rec:1 (fun _ Nat Prop) G (fun _ Nat (fun _ Prop {trivial})) m)"
+    below = "(Nat.le (Nat.succ x) {})".format
+    yield (
+        "no_steps_left",
+        f"(all x Nat (all G Prop (all _ {below('Nat.zero')} G)))",
+        f"(fun x Nat (fun G Prop (fun h {below('Nat.zero')} (Nat.le.rec (Nat.succ x) "
+        f"(fun m Nat (fun _ {below('m')} {motive})) {proof} (fun m Nat (fun _ {below('m')} (fun _ {motive} {proof}))) Nat.zero h))))",
+    )
+
+    # Induction on the number of steps k
+    def claim(k: str, x: str = "x") -> str:
+        return f"(all P {_PREDICATE} (all _ (P {_spell((kind, k, x, 'y'))}) (P ({go} y hy {k} {x} h))))"
+
+    positive = "(Nat.le (Nat.succ Nat.zero) y)"
+    all_x = "(all x Nat (all h {} {}))".format
+    fuel = "(Nat.div_rec_fuel_lemma x y k hy r h)"
+    less, more = _DIVISION[kind]
+    again = more(f"({go} y hy k (Nat.sub x y) {fuel})")
+    loop = f"(dite:1 Nat (Nat.le y x) d (fun r (Nat.le y x) {again}) (fun _ (Not (Nat.le y x)) {less('x')}))"
+    step = _by_cases(kind, "k", "x", "y", loop, f"(ih (Nat.sub x y) {fuel} (fun v Nat (P {more('v')})) p)")
+    yield (
+        "go",
+        f"(all y Nat (all hy {positive} (all k Nat {all_x(below('k'), claim('k'))})))",
+        f"(fun y Nat (fun hy {positive} (fun k Nat (Nat.rec:0 (fun k Nat {all_x(below('k'), claim('k'))}) "
+        f"(fun x Nat (fun h {below('Nat.zero')} ({AUDIT_PREFIX}.{kind}.no_steps_left x {claim('Nat.zero')} h))) "
+        f"(fun k Nat (fun ih {all_x(below('k'), claim('k'))} (fun x Nat (fun h {below('(Nat.succ k)')} "
+        f"(fun P {_PREDICATE} {step}))))) k))))",
+    )
+
+
+def _by_cases(kind: str, k: str, x: str, y: str, value: str, if_true: str) -> str:
+    """Proof of ``P (quot (k+1) x y) -> P value`` by deciding y <= x. ``value`` depends on the decision ``d``,
+    and ``if_true`` proves the case y <= x from ``r : y <= x`` and ``p``. For x < y both sides are equal."""
+    le, (less, more) = f"(Nat.le {y} {x})", _DIVISION[kind]
+    again = more(_spell((kind, k, f"(Nat.sub {x} {y})", y)))
+    both = f"(P (Bool.rec:1 (fun _ Bool Nat) {less(x)} {again} (Decidable.decide {le} d)))"
+    return (
+        f"({AUDIT_PREFIX}.{kind}.cases {le} (fun d (Decidable {le}) (all _ {both} (P {value}))) "
+        f"(fun r (Bool.Reflects Bool.false {le}) (fun p (P {less(x)}) p)) "
+        f"(fun r (Bool.Reflects Bool.true {le}) (fun p (P {again}) {if_true})) (Nat.decLe {y} {x}))"
+    )
+
+
+def _division_proof(function: str, claim: Callable[[str], str]) -> str:
+    """Proof of the equation with ``quot`` or ``rest``. ``claim(m)`` is that equation for m."""
+    kind = "quot" if function == "Nat.div" else "rest"
+
+    def case(m: str) -> str:
+        y = f"(Nat.succ {m})"
+        positive = f"(Decidable.reflects_decide (Nat.le (Nat.succ Nat.zero) {y}) (Nat.decLt Nat.zero {y}))"
+        if kind == "quot":
+            start = _spell(("quot", ("s", "n"), "n", y))
+            return f"(fun p (P {start}) ({AUDIT_PREFIX}.quot.go {y} {positive} (Nat.succ n) n (Nat.lt_succ_self n) P p))"
+        x = "(Nat.succ n)"  # Nat.mod asks y <= x once more before it starts the loop
+        rest = f"{y} {positive} {x} (Nat.sub {x} {y}) (Nat.div_rec_fuel_lemma {x} {y} {x} {positive} r (Nat.lt_succ_self {x}))"
+        le = f"(Nat.le {y} {x})"
+        loop = f"(dite:1 Nat {le} d (fun r {le} (Nat.modCore.go {rest})) (fun _ (Not {le}) {x}))"
+        return _by_cases("rest", x, x, y, f"(ite:1 Nat {le} d {loop} {x})", f"({AUDIT_PREFIX}.rest.go {rest} P p)")
+
+    # Whether 0 < m + 1 is only computed for a number that is visibly 1 or more than 1
+    return (
+        f"(fun P {_PREDICATE} (fun n Nat (fun m Nat (Nat.rec:0 (fun m Nat {claim('m')}) {case('Nat.zero')} "
+        f"(fun m Nat (fun _ {claim('m')} {case('(Nat.succ m)')})) m))))"
+    )
+
+
 def _add_law_theorems(c: _Closure, function: str, spelled: Dict[str, str]) -> List[str]:
     """Append the equations of ``function``; ``spelled`` gives the names used in this closure."""
-    nat, one = c.const("Nat"), c.level({"succ": 0})
-    value = c.const("Bool") if function in ("Nat.beq", "Nat.ble") else nat
-
-    def term(t: Any, depth: int) -> int:
-        """Below the binders P, n, m and ``depth`` more."""
-        if t in ("n", "m"):
-            return c.var(depth + (t == "n"))
-        if t == "0":
-            return c.const("Nat.zero")
-        if t in ("true", "false"):
-            return c.const(f"Bool.{t}")
-        if t[0] == "s":
-            return c.app(c.const("Nat.succ"), term(t[1], depth))
-        if t[0] == "p":  # predecessor, by the recursor of the file's own Nat
-            motive = c.binder("lam", "x", nat, nat)
-            step = c.binder("lam", "k", nat, c.binder("lam", "x", nat, c.var(1)))
-            return c.app(c.const("Nat.rec", one), motive, c.const("Nat.zero"), step, term(t[1], depth))
-        return c.app(c.const(spelled[t[0]]), term(t[1], depth), term(t[2], depth))
-
-    binders = [("P", c.binder("forallE", "x", value, c.expr({"sort": 0}))), ("n", nat), ("m", nat)]
+    predicate = "(all _ Bool Prop)" if function in ("Nat.beq", "Nat.ble") else _PREDICATE
+    if function in PARTS:
+        kind, go = ("quot", "Nat.div.go") if function == "Nat.div" else ("rest", "Nat.modCore.go")
+        for lemma, statement, proof in _division_lemmas(kind, go):
+            c.theorem(f"{AUDIT_PREFIX}.{kind}.{lemma}", statement, proof, spelled)
     added = []
     for k, (left, right) in enumerate(LAWS[function]):
-        added.append(f"{AUDIT_PREFIX}.{function}.law{k}")
-        c.identity_theorem(added[-1], binders, c.app(c.var(2), term(right, 0)), c.app(c.var(3), term(left, 1)))
+        claim = lambda m: re.sub(r"\bm\b", m, f"(all _ (P {_spell(right)}) (P {_spell(left)}))")
+        proof = f"(fun P {predicate} (fun n Nat (fun m Nat (fun h (P {_spell(right)}) h))))"
+        if right[0] in _DIVISION:  # does not unfold
+            proof = _division_proof(function, claim)
+        statement = f"(all P {predicate} (all n Nat (all m Nat {claim('m')})))"
+        added.append(c.theorem(f"{AUDIT_PREFIX}.{function}.law{k}", statement, proof, spelled))
     return added
 
 
 def _add_string_theorems(c: _Closure) -> List[str]:
     """``String.ofList []`` and ``String.ofList (Char.ofNat k :: l)`` are strings."""
-    char, text = c.const("Char"), c.const("String")
-    chars = c.app(c.const("List", 0), char)
-    binders = [("P", c.binder("forallE", "x", text, c.expr({"sort": 0}))), ("k", c.const("Nat")), ("l", chars)]
-    empty = c.app(c.const("String.ofList"), c.app(c.const("List.nil", 0), char))
-
-    def word(depth: int) -> int:
-        head = c.app(c.const("Char.ofNat"), c.var(depth + 1))
-        return c.app(c.const("String.ofList"), c.app(c.const("List.cons", 0), char, head, c.var(depth)))
-
     added = []
-    for k, make in enumerate((lambda depth: empty, word)):
-        added.append(f"{AUDIT_PREFIX}.String.law{k}")
-        c.identity_theorem(added[-1], binders, c.app(c.var(2), make(0)), c.app(c.var(3), make(1)))
+    for k, chars in enumerate(("(List.nil:0 Char)", "(List.cons:0 Char (Char.ofNat k) l)")):
+        word = f"(P (String.ofList {chars}))"
+        frame = "({0} P (all _ String Prop) ({0} k Nat ({0} l (List:0 Char) ({0} h {1} {2}))))".format
+        added.append(c.theorem(f"{AUDIT_PREFIX}.String.law{k}", frame("all", word, word), frame("fun", word, "h"), {}))
     return added
 
 
@@ -392,7 +520,7 @@ def _prepare(text: str, audit: PrimitiveAudit) -> None:
     has = lambda dotted: _name(dotted) in c.decls
     audit.nat_literals = any("natVal" in e for e in c.exprs)
     audit.string_literals = any("strVal" in e for e in c.exprs)
-    lawful = [n for n in LAWS if has(n)]
+    lawful = [n for n in LAWS if has(n) and all(map(has, PARTS.get(n, ())))]
 
     if audit.nat_literals and not has("Nat"):
         audit.violations.append("number literals are used but Nat is not declared")
@@ -404,18 +532,26 @@ def _prepare(text: str, audit: PrimitiveAudit) -> None:
         return
 
     fresh = _fresh_names(c)
-    if lawful or audit.string_literals:
-        roots = lawful + (list(STRING_NAMES) if audit.string_literals else [])
-        small = c.extract(c.cone(_name(n) for n in roots), fresh)
+    audit.law_checked = lawful
+    audit.deaccelerated = [n for n in (*LAWS, *UNVERIFIED) if has(n) and n not in lawful]
+    slow = {_name(n): fresh[_name(n)] for n in audit.deaccelerated}
+
+    def part(roots: Iterable[str], rename: Dict[Name, Name]) -> _Closure:
+        small = c.extract(c.cone(map(_name, roots)), rename)
+        if any("strVal" in e for e in small.exprs):
+            raise KernelPrimitivesError("numbers or strings are defined with string literals")
+        return small
+
+    if lawful:
+        small = part([*lawful, *(x for n in lawful for x in PARTS.get(n, ()))], fresh)
         for n in lawful:
             audit.audit_targets += _add_law_theorems(small, n, {d: _show(fresh[_name(d)]) for d in LAWS})
-        if audit.string_literals:
-            audit.audit_targets += _add_string_theorems(small)
         audit.audit_text = small.text()
-    audit.law_checked = lawful
-    audit.deaccelerated = [n for n in UNVERIFIED if has(n)]
-    if audit.deaccelerated:
-        slow = {_name(n): fresh[_name(n)] for n in audit.deaccelerated}
+    if audit.string_literals:
+        small = part(STRING_NAMES, slow)
+        audit.string_targets = _add_string_theorems(small)
+        audit.string_text = small.text()
+    if slow:
         c = c.extract([r for r in c.records if any(k in r for k in _DECL_KEYS)], slow)
     audit.kernel_text = c.text()
 

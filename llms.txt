@@ -8,7 +8,7 @@
 - **Team Provenance (`M-Gemini`):** Built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity); AI stays strictly outside every formal verification TCB.
 - **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`121` live closures: `78` `PhysProof` + `43` `physproof-system`).
 - **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`496/496` zero-dep stdlib unit tests** across `55` `tests/test_*.py` files, and **`181/181` single-guard weakening mutants killed**.
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`512/512` zero-dep stdlib unit tests** across `56` `tests/test_*.py` files, and **`188/188` single-guard weakening mutants killed**.
 
 ## Fastest Machine & LLM Ingestion Paths (Live Observatory — Zero Auth · Open CORS)
 - **Complete Single-GET Dossier:** https://physproof.thisness.us/llms-full.txt
@@ -35,15 +35,15 @@
   - `kernel_primitives.py` — Rejects closures that redefine functions the kernel computes natively (`Nat.add`, `Nat.mul`, …).
   - `spdx_audit.py` — Root `dependencies = []`, transitive wheel/binary/bundled-data audit, 4-tier dataset/surface firewall, and fail-closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` clean-room provenance guard (`DR-20261215-97B8`).
   - `spec_amendment_critic.py` — Standalone proof-blind spec-amendment review gate with `ESCALATE_BUG_CANDIDATE` on weakening and SHA-256 hash-chained `amendments.jsonl` logs (`CNL-20261209-2612`).
-  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`181/181` mutants killed across `42` modules: `9` `guards/` + `19` `campaigns/` + `9` `forge/` + `3` `control/` + `2` `wave2/`).
+  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`188/188` mutants killed across `42` modules: `9` `guards/` + `19` `campaigns/` + `9` `forge/` + `3` `control/` + `2` `wave2/`).
   - `pple_receipt.py`, `saturation.py`, `blind_review.py` — Split `PPLE v1` binary encoder + Class-C receipt validator, order-invariant saturation stoppers, and fail-closed 3-mode blind audit + clean-room reproduction gate.
 - **`wave2/` (SMEFT/WET UV Falsification & `G2-Phase2` Benchmarks):** `grammar.py`, `uv_models.py`, `likelihood.py`, `occam.py`, `emit_theory_cert.py`, `run_mvw2_pilot.py`, `run_uv_sweep.py`, `benchmarks/{colab_class_smelli_bench,rtx5090_sbi_calibration}.py`.
 - **`campaigns/` (Waves 0–3, Tri-Ultra Shared Fleet & Overnight Discovery, `18` files):** `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `overnight_sidecar.py`, `rtx5090_cegis_crypto.py`, `lyapunov_swingup_discovery.py`, `purity_graduation_worker.py`, `purity_overnight_runner.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
-python -m unittest discover -s tests -v                         # 496/496 PASS across 55 test files
-python -m guards.guard_mutation --repo . --workers 4            # 181/181 mutants killed across 42 modules (100%)
+python -m unittest discover -s tests -v                         # 512/512 PASS across 56 test files
+python -m guards.guard_mutation --repo . --workers 4            # 188/188 mutants killed across 42 modules (100%)
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
 

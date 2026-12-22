@@ -202,11 +202,15 @@ def verify_cic0_closure_with_nanoda(
     # Stage 3: Unmodified nanoda_lib 0.4.33 Wasm independent typecheck
     _, wasm_p = locate_kernel(kernel_wasm_path)
     t0 = time.perf_counter()
-    if primitives.audit_text:  # one run checks every declaration of the audit closure
-        try:
-            run_nanoda_kernel(primitives.audit_text, primitives.audit_targets[-1], wasm_p, timeout_s)
+    for suspects, part, theorems in (
+        (primitives.law_checked, primitives.audit_text, primitives.audit_targets),
+        ("the string functions", primitives.string_text, primitives.string_targets),
+    ):
+        if not part:
+            continue
+        try:  # one run checks every declaration of the part
+            run_nanoda_kernel(part, theorems[-1], wasm_p, timeout_s)
         except NanodaFastPathError as exc:
-            suspects = primitives.law_checked or "the string functions"
             raise NanodaFastPathError(f"{decl}: the kernel does not confirm the definitions of {suspects}: {exc}") from exc
     try:
         wasm_out = run_nanoda_kernel(primitives.kernel_text, decl, wasm_p, timeout_s)

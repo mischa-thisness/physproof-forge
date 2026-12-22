@@ -92,11 +92,39 @@ They are not better than linear laws either. With the same energies, regions, ra
 
 `nanoda_lib` computes `Nat.add`, `Nat.mul` and other functions natively, by name, without looking at how the file defines them. This is a known risk, and the Lean Kernel Arena has [a test for it](https://arena.lean-lang.org/test/bad-prelude/nat-add-native/). The Forge did not guard against it: a file with a fake `Nat.add` proved `False` without axioms, passed `--tier zero_axiom` and was accepted by the kernel.
 
-`guards/kernel_primitives.py` closes this for `forge/nanoda_fastpath.py`. It writes the defining equations of these functions as theorems about renamed copies, so that the kernel cannot use its own arithmetic to prove them, and rejects the file if one fails. Functions without equations here (`Nat.div`, `Nat.gcd` and others) lose their special name, so the kernel has to use the definition in the file. Files that two readers could understand differently, for example because a record has the same key twice, are refused.
+`guards/kernel_primitives.py` closes this for `forge/nanoda_fastpath.py`. For nine functions it writes the defining equations, 23 in all, as theorems about renamed copies, so that the kernel cannot use its own arithmetic to prove them. If one fails, the file is rejected. The other five (`Nat.gcd`, `Nat.land`, `Nat.lor`, `Nat.xor`, `Nat.shiftRight`) lose their special name, so the kernel has to use the definition in the file. Files that two readers could understand differently, for example because a record has the same key twice, are refused.
 
 The list of these functions was compared with the source of `nanoda_lib` at the pinned revision `7aa17cf`.
 
-**Still open:** the browser verifier in `physproof-live` and the export scripts of `physproof-system` run the same kernel without such a check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+**Tested on the published files (2026-12-22).** The kernel alone accepts all 125 proof files on `physproof.thisness.us`. The first version of the guard accepted only 34 of them, and no file had redefined anything. There were two causes, and 38 files had both:
+
+- **Strings (71 files).** The kernel expands a string literal by name too, so the guard checks that expansion. It did so with all fast arithmetic switched off. Lean's `Char` rests on proofs such as `55296 < 1114112`, and counting that far crashed the kernel. The check now runs after the equations, as a closure of its own, and may use the functions whose equations have just been proved.
+- **Division (58 files).** Their proofs need fast `Nat.div`, `Nat.mod` or `Nat.shiftLeft`, for which the guard had no equations. Now it has them. Division in Lean `v4.37.0` does not simply unfold, so the guard also writes a proof by induction. Nobody has to trust that proof: if it does not fit the file, the kernel refuses it.
+
+The guard now accepts all 125 files. For the 55 files without axioms this is also the verdict of the whole command, `python -m forge.nanoda_fastpath`. [The table](live_closures_primitive_guard.md) shows every file with both verdicts and its times.
+
+The guard costs time and memory. With up to 12 files at once on a desktop with 24 cores, a typical file took 12 seconds instead of 2, and the slowest 98 instead of 37. Three quarters of that is Python reading and rewriting the file. The largest file (116 MB unpacked) needs 5 GB of memory.
+
+Nothing became easier for a dishonest file. Six altered versions of Lean's own division were all refused, and the tests contain a wrong definition for each new equation.
+
+**Limits:**
+
+- An honest proof that needs one of the five functions above on large numbers may still be rejected. None of the 125 files is, but four `leanos_*` files keep the kernel busy 4 to 7 times as long.
+- The division proof fits the definitions of Lean `v4.37.0`. If a later version defines division differently, the guard rejects honest files again until the proof is adapted. It does not accept wrong ones.
+
+**Still open:** the browser verifier in `physproof-live` and the export script of `physproof-system` run the same kernel without this check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+
+**What the other repositories would need.** Neither was changed. Both could check out the Forge at a fixed commit; the guard needs only Python's standard library.
+
+- **`physproof-system`, `scripts/export_proofs.py`:** the place is in `main()`, right after the signature check (`nsg.audit_ndjson_bytes`).
+  1. Call `prepare_primitive_audit(raw.decode("utf-8"))` and stop if it reports `violations`.
+  2. Run the kernel on `audit_text` and on `string_text`, unless they are empty. The theorem to ask for is the last entry of `audit_targets` or `string_targets`.
+  3. Run the kernel on `kernel_text` too, with the same axiom rules. This run counts, not the one on the exported file. It needs a limit of its own, because four files take up to 28 seconds. The present limits, such as 5 seconds in `kernel.wasm`, describe what a browser has to do. They should keep measuring the original file, which is also the one to publish.
+  4. Record the result in `wasm-gate-report.json`. `--publish-only` reads only that report and the checksums, so it would not notice a missing check otherwise.
+- **`physproof-live`:** it has no step that checks a proof file before it goes online. `src/worker.ts` stores what an authorised upload sends. The check therefore belongs before the upload.
+  1. For the files of `physproof-system`, the change above is enough. For the others, no export script was found in `PhysProof`, so whoever uploads them has to run the first three steps too.
+  2. `scripts/engine_attest.mjs` already runs the kernel on proof files, if it is given any. Its workflow sets up Python, so the guard could run just before it.
+  3. The browser verifier cannot run Python. It could show that a file passed the guard, if `proofs.json` listed the SHA-256 of each checked file.
 
 ### 5.2 The 8D and 12D certificates of 2026-12-20 were not closed-loop proofs
 

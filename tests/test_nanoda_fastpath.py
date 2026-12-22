@@ -19,7 +19,7 @@ from forge.nanoda_fastpath import (
     verify_cic0_closure_with_nanoda,
 )
 from guards.kernel_primitives import LAWS
-from tests.test_kernel_primitives import HONEST, LOGIC, NAT, closure, definition
+from tests.test_kernel_primitives import BASIC, HONEST, LOGIC, NAT, STRINGS, closure, definition, with_literal
 
 SAME = "theorem same (P : Prop) (h : P) : P := h"
 
@@ -183,13 +183,28 @@ class TestNanodaFastPath(unittest.TestCase):
 
         with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions of .*'Nat.add'.*refuted"):
             self._verify(text, "two", kernel)
-        self.assertEqual(seen, ["_forge_audit.Nat.ble.law3"])
+        self.assertEqual(seen, ["_forge_audit.Nat.mod.law2"])
         if resolve_default_kernel_wasm() is not None:
             receipt = self._verify(text, "two")
             self.assertEqual(receipt["primitives"]["law_checked"], list(LAWS))
             self.assertRegex(receipt["kernel_wasm_sha256"], "^[0-9a-f]{64}$")
             with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions"):
                 self._verify(closure(LOGIC, NAT, definition("Nat.add", 1), "theorem zero : Nat.add 0 0 = 0 := rfl"), "zero")
+
+    def test_kernel_has_to_accept_string_literals_too(self) -> None:
+        text = closure(LOGIC, NAT, *BASIC.values(), STRINGS, "inductive String : Type | ofList (l : List Char) : String", SAME)
+        seen = []
+
+        def kernel(checked, decl, *_):
+            seen.append(decl)
+            if decl.startswith("_forge_audit.String."):
+                raise NanodaFastPathError("refuted")
+            return {"report": {"ok": True, "decls_checked": 1}}
+
+        with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions of the string functions: refuted"):
+            self._verify(with_literal(text), "same", kernel)
+        self.assertEqual(seen, ["_forge_audit.Nat.ble.law3", "_forge_audit.String.law1"])
+        self.assertTrue(self._verify(text, "same", lambda *_: {"report": {"ok": True, "decls_checked": 1}})["verify_ready"])
 
 
 if __name__ == "__main__":
