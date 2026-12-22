@@ -24,6 +24,13 @@ All runs executed strictly inside `campaigns/tri_ultra_swarm_runner.py` (`<= 25.
 
 ## 2. Track A — Co-Trained Non-Quadratic Neural CLF–CBF (8D & 12D), Multi-GPU Shards, Lean `v4.37.0` `CIC_0` & Dual-ISA `.pcbm`
 
+> **Correction (2026-12-21).** Read this section with four changes. Details and evidence are in [Sections 5.2 to 5.4 of the closed-loop receipt](lifted_closed_loop_theorems_receipt.md#52-the-8d-and-12d-certificates-of-2026-12-20-were-not-closed-loop-proofs).
+>
+> 1. **Two different controllers.** Table 2.1 describes networks trained on the GPU, measured on samples. Table 2.2 describes a linear controller written by hand. The trained networks were never certified.
+> 2. **Not a closed-loop proof.** The Lean files compare typed-in numbers and mention neither the plant nor a controller. The leaves bound one step from a thin box that this step can leave.
+> 3. **The AArch64 programs were wrong.** They gave a wrong result on every test input, and "PASS" did not cover their results. The hashes `95cb26a9…` and `5d66a245…` belong to the wrong code. The RV64IM programs were right.
+> 4. **There are closed-loop theorems now.** Both plants have kernel-checked ones with trained controllers, built by `python -m forge.lifted_theory`. The `_strict` ones keep to the unsafe set of these certificates (0.038), the others only to the wider one of the training script (0.22 and 0.2).
+
 ### 2.1 GPU Co-Training Result (`2,000` STE-QAT + PGD-CEGIS Steps, `262,144`-Sample Evaluation on `NVIDIA L4`)
 
 | System | Dim / Actuators | Pure Quadratic Baseline $V_{\text{quad}}$ Contraction | Co-Trained Composite Neural $V_\theta$ Contraction | CBF Forward Invariance | Unsafe-Set Separation ($\mathcal{C}\cap\mathcal{U}=\emptyset$) | GPU Train Time |

@@ -1,0 +1,136 @@
+-- Commutative semirings and ordered rings, and the lemmas the `ring` tactic is made of.
+--
+-- One evaluation function is used twice: over natural numbers it is the computation the kernel
+-- performs, over an ordered ring it is the mathematical meaning. That is why semirings appear.
+
+namespace Lifted
+
+structure CSemi : Type 1 where
+  car : Type
+  zero one : car
+  add mul : car → car → car
+  ofNat : Nat → car
+  add_assoc : ∀ (a b c : car), add (add a b) c = add a (add b c)
+  add_comm : ∀ (a b : car), add a b = add b a
+  zero_add : ∀ (a : car), add zero a = a
+  mul_assoc : ∀ (a b c : car), mul (mul a b) c = mul a (mul b c)
+  mul_comm : ∀ (a b : car), mul a b = mul b a
+  one_mul : ∀ (a : car), mul one a = a
+  mul_add : ∀ (a b c : car), mul a (add b c) = add (mul a b) (mul a c)
+  mul_zero : ∀ (a : car), mul a zero = zero
+  ofNat_zero : ofNat 0 = zero
+  ofNat_succ : ∀ (n : Nat), ofNat (Nat.succ n) = add (ofNat n) one
+
+-- A commutative ring with an order, one half, and a rectifier. The real numbers are one, with
+-- `relu a = max a 0`. The three relu laws say exactly that: the value is 0 or a, and it is an
+-- upper bound of both.
+structure OrdRing : Type 1 where
+  toCSemi : CSemi
+  neg : toCSemi.car → toCSemi.car
+  half : toCSemi.car
+  le : toCSemi.car → toCSemi.car → Prop
+  relu : toCSemi.car → toCSemi.car
+  add_neg : ∀ (a : toCSemi.car), a + neg a = 0
+  half_add : half + half = 1
+  le_refl : ∀ (a : toCSemi.car), le a a
+  le_trans : ∀ (a b c : toCSemi.car), le a b → le b c → le a c
+  add_le_add : ∀ (a b c : toCSemi.car), le a b → le (a + c) (b + c)
+  mul_nonneg : ∀ (a b : toCSemi.car), le 0 a → le 0 b → le 0 (a * b)
+  sq_nonneg : ∀ (a : toCSemi.car), le 0 (a * a)
+  relu_nonneg : ∀ (a : toCSemi.car), le 0 (relu a)
+  le_relu : ∀ (a : toCSemi.car), le a (relu a)
+  relu_or : ∀ (a : toCSemi.car), relu a = 0 ∨ relu a = a
+
+def natSemi : CSemi :=
+  ⟨Nat, 0, 1, Nat.add, Nat.mul, fun (n : Nat) => n,
+   Nat.add_assoc, Nat.add_comm, Nat.zero_add, Nat.mul_assoc, Nat.mul_comm, Nat.one_mul, Nat.mul_add,
+   fun (a : Nat) => rfl, rfl, fun (n : Nat) => rfl⟩
+
+-- Steps of the ring tactic. Polynomials are m1 + (m2 + ... + 0), monomials a1 * (a2 * ... * 1).
+
+theorem ring_zero_add (S : CSemi) (a : S.car) : 0 + a = a := S.zero_add a
+theorem ring_add_zero (S : CSemi) (a : S.car) : a + 0 = a := Eq.trans (S.add_comm a 0) (S.zero_add a)
+theorem ring_one_mul (S : CSemi) (a : S.car) : 1 * a = a := S.one_mul a
+theorem ring_mul_one (S : CSemi) (a : S.car) : a * 1 = a := Eq.trans (S.mul_comm a 1) (S.one_mul a)
+theorem ring_mul_zero (S : CSemi) (a : S.car) : a * 0 = 0 := S.mul_zero a
+theorem ring_zero_mul (S : CSemi) (a : S.car) : 0 * a = 0 := Eq.trans (S.mul_comm 0 a) (S.mul_zero a)
+
+theorem ring_add_l (S : CSemi) (m p q r : S.car) (h : p + q = r) : m + p + q = m + r :=
+  rw [S.add_assoc m p q, h]; rfl
+
+theorem ring_add_r (S : CSemi) (m p q r : S.car) (h : p + q = r) : p + (m + q) = m + r :=
+  rw [← S.add_assoc p m q, S.add_comm p m, S.add_assoc m p q, h]; rfl
+
+theorem ring_mul_l (S : CSemi) (a m n r : S.car) (h : m * n = r) : a * m * n = a * r :=
+  rw [S.mul_assoc a m n, h]; rfl
+
+theorem ring_mul_r (S : CSemi) (a m n r : S.car) (h : m * n = r) : m * (a * n) = a * r :=
+  rw [← S.mul_assoc m a n, S.mul_comm m a, S.mul_assoc a m n, h]; rfl
+
+theorem ring_mul_add (S : CSemi) (m n q x y r : S.car) (h1 : m * n = x) (h2 : m * q = y) (h3 : x + y = r) :
+    m * (n + q) = r :=
+  rw [S.mul_add m n q, h1, h2]; h3
+
+theorem ring_add_mul (S : CSemi) (m p q x y r : S.car) (h1 : m * q = x) (h2 : p * q = y) (h3 : x + y = r) :
+    (m + p) * q = r :=
+  rw [S.mul_comm (m + p) q, S.mul_add q m p, S.mul_comm q m, S.mul_comm q p, h1, h2]; h3
+
+theorem ring_add_congr (S : CSemi) (a b x y r : S.car) (h1 : a = x) (h2 : b = y) (h3 : x + y = r) : a + b = r :=
+  rw [h1, h2]; h3
+
+theorem ring_mul_congr (S : CSemi) (a b x y r : S.car) (h1 : a = x) (h2 : b = y) (h3 : x * y = r) : a * b = r :=
+  rw [h1, h2]; h3
+
+theorem ring_atom_nf (S : CSemi) (a : S.car) : a = a * 1 + 0 :=
+  Eq.symm (Eq.trans (ring_add_zero S (a * 1)) (ring_mul_one S a))
+
+theorem ring_one_nf (S : CSemi) : (1 : S.car) = 1 + 0 := Eq.symm (ring_add_zero S 1)
+
+theorem ring_add_mul_rev (S : CSemi) (a b n : S.car) (h : a + b = 0) : a * n + b * n = 0 :=
+  rw [S.mul_comm a n, S.mul_comm b n, ← S.mul_add n a b, h]; S.mul_zero n
+
+-- Negation
+
+theorem neg_unique (R : OrdRing) (a b : R.car) (h : a + b = 0) : R.neg a = b :=
+  rw [← ring_add_zero R.toCSemi (R.neg a), ← h, ← R.add_assoc (R.neg a) a b, R.add_comm (R.neg a) a, R.add_neg a];
+  R.zero_add b
+
+theorem ring_neg_zero (R : OrdRing) : R.neg 0 = 0 := neg_unique R 0 0 (R.zero_add 0)
+
+theorem ring_neg_neg (R : OrdRing) (a : R.car) : R.neg (R.neg a) = a :=
+  neg_unique R (R.neg a) a (Eq.trans (R.add_comm (R.neg a) a) (R.add_neg a))
+
+theorem ring_neg_add (R : OrdRing) (m p x y : R.car) (h1 : R.neg m = x) (h2 : R.neg p = y) : R.neg (m + p) = x + y :=
+  neg_unique R (m + p) (x + y)
+    (rw [← h1, ← h2, ring_add_r R.toCSemi (R.neg m) (m + p) (R.neg p) m
+           (rw [R.add_assoc m p (R.neg p), R.add_neg p]; ring_add_zero R.toCSemi m),
+         R.add_comm (R.neg m) m];
+     R.add_neg m)
+
+theorem ring_neg_congr (R : OrdRing) (a x r : R.car) (h1 : a = x) (h2 : R.neg x = r) : R.neg a = r := rw [h1]; h2
+
+theorem ring_neg_mul (R : OrdRing) (m n r : R.car) (h : m * n = r) : R.neg m * n = R.neg r :=
+  Eq.symm (neg_unique R r (R.neg m * n)
+    (rw [← h]; ring_add_mul_rev R.toCSemi m (R.neg m) n (R.add_neg m)))
+
+theorem ring_mul_neg (R : OrdRing) (m n r : R.car) (h : m * n = r) : m * R.neg n = R.neg r :=
+  rw [R.mul_comm m (R.neg n)]; ring_neg_mul R n m r (Eq.trans (R.mul_comm n m) h)
+
+theorem ring_neg_mul_neg (R : OrdRing) (m n r : R.car) (h : m * n = r) : R.neg m * R.neg n = r :=
+  Eq.trans (ring_neg_mul R m (R.neg n) (R.neg r) (ring_mul_neg R m n r h)) (ring_neg_neg R r)
+
+theorem ring_insert_pn (R : OrdRing) (m q : R.car) : m + (R.neg m + q) = q :=
+  rw [← R.add_assoc m (R.neg m) q, R.add_neg m]; R.zero_add q
+
+theorem ring_insert_np (R : OrdRing) (m q : R.car) : R.neg m + (m + q) = q :=
+  rw [← R.add_assoc (R.neg m) m q, R.add_comm (R.neg m) m, R.add_neg m]; R.zero_add q
+
+theorem ring_cancel_pn (R : OrdRing) (m p q r : R.car) (h : p + q = r) : m + p + (R.neg m + q) = r :=
+  rw [ring_add_l R.toCSemi m p (R.neg m + q) (R.neg m + r) (ring_add_r R.toCSemi (R.neg m) p q r h)];
+  ring_insert_pn R m r
+
+theorem ring_cancel_np (R : OrdRing) (m p q r : R.car) (h : p + q = r) : R.neg m + p + (m + q) = r :=
+  rw [ring_add_l R.toCSemi (R.neg m) p (m + q) (m + r) (ring_add_r R.toCSemi m p q r h)];
+  ring_insert_np R m r
+
+end Lifted

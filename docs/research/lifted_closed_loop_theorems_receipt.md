@@ -1,0 +1,151 @@
+# Receipt: Kernel-Checked Safety Theorems for Five Closed Loops (4D to 12D)
+
+> **Date:** 2026-12-21 · **Compute:** one desktop CPU, `0 CU` · **Dependencies:** Python standard library · **Forge authority:** `0` · **Checked by:** `nanoda_lib 0.4.33` (`kernel.wasm`, SHA-256 `a127108cf0668045e3647020a04c3c74344e90df80ffef68ebce6fb340203036`), `0` axioms · **Provenance:** written by Claude in one session at Mischa's request, not yet reviewed by a person
+
+## 1. Result
+
+Five neural controllers now have theorems about the whole closed loop, for all time and every starting state in a stated region. The kernel checks the proofs completely, and no part of them rests on a Python replay. Section 4 lists what still has to be trusted.
+
+Each loop has an energy `V`, and its region is `V ≤ c`. In every step the energy above the final level shrinks to at most "rate" times its value.
+
+| Loop | States | Network | Rate | Final level | Disturbance covered | Statement fingerprint |
+| :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| `quadrotor6d` | 6 | 12 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `a65e886ef17cafcc1ddbe540e90f7b03d5a7b92165e8e2018c0087669ae46aec` |
+| `symplectic4d` | 4 | 8 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `e471df01823bf321e63c262afd810fa30d7e7ad1eaaefffc076a26aaf7bd4d7c` |
+| `lindblad2q4d` | 4 | 8 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `a8899c9df177ae8be074a862b5e6c13f42bd5509e5d3600bda02438d1ac178f9` |
+| `plaquette4q8d` | 8 | 5 ReLU, new | 13/16 | 0 (the origin) | none | `5224ff087f21788d5b9aaafaba499c81b9813586bef1a3cc68b0c792c1b9fefb` |
+| `plaquette4q8d_robust` | 8 | the same 5 ReLU | 7/8 | 0.1% of `c` | command error up to 1/1024 | `871a4d5a29c25483c348e571e08402a4928722495c9d1bd3eb5b7b44cdef05cd` |
+| `plaquette4q8d_strict` | 8 | the same 5 ReLU | 7/8 | 3.3% of `c` | command error up to 1/1024 | `568985e05daa2734138f6c066f3371ca6411a298207c007671c049a3038586f8` |
+| `quadrotor3d12d` | 12 | 5 ReLU, new | 61/64 | 0 (the origin) | none | `3ac8167e63c7ea3ae251f4f517a9719cfbb9e7e95a161ca30d6b78359845b5e1` |
+| `quadrotor3d12d_robust` | 12 | the same 5 ReLU | 61/64 | 0.1% of `c` | command error up to 1/1024 | `e51ecc7e3fbe009d4e19460835aed0660eaff3e1b0c2c540a37a74c652253f7e` |
+| `quadrotor3d12d_strict` | 12 | the same 5 ReLU | 61/64 | 2.7% of `c` | command error up to 1/1024 | `73d2842bb7fb9f2dbc7ada77069c4cee8fdd0e21ce46b4fef1b83e30841172d7` |
+
+The general theorem behind all nine has the fingerprint `8cfabe4f409bdf7800ddef4e2290627a290a5e7e443d3bb27bdd1bbbe365f083`. A fingerprint covers the statement and every definition it uses: weights, plant constants, region, limits and rate. The test suite recomputes all ten and looks for them in this file.
+
+## 2. What the theorems say
+
+The energy is `V(s) = sᵀ P s`. `eps` is the final level. For every starting state in the region, every sequence of allowed disturbances and every number of steps `k`:
+
+1. `V(s_k) ≤ c`: the loop never leaves the region.
+2. `V(s_k) ≤ eps + rate^k · (V(s_0) − eps)`: the energy decays to the final level at the stated rate.
+3. Every command stays within the actuator limit of 4, and every coordinate within a limit of its own. So the theorem itself says that the region is bounded.
+
+How far each coordinate can be from the origin inside the region (the limits in the theorems are at most 2.5% larger):
+
+| Loop | Reach of the region |
+| :--- | :--- |
+| `quadrotor6d` | position 0.130 / 0.138, tilt 0.102, velocity 0.358 / 0.560, tilt rate 0.602 |
+| `symplectic4d` | positions 0.254 / 0.120, momenta 0.587 / 0.313 |
+| `lindblad2q4d` | 0.275 / 0.215 / 0.275 / 0.215 |
+| `plaquette4q8d`, `plaquette4q8d_robust` | `x` 0.219, `y` 0.105 |
+| `plaquette4q8d_strict` | `x` 0.038, `y` 0.018 |
+| `quadrotor3d12d`, `quadrotor3d12d_robust` | position 1.00 / 1.00 / 1.08, tilt 0.199, yaw 0.302, velocity 0.51 / 0.51 / 0.80, body rates 0.31 / 0.31 / 0.39 |
+| `quadrotor3d12d_strict` | position 0.19 / 0.19 / 0.21, tilt 0.038, yaw 0.058, velocity 0.097 / 0.097 / 0.152, body rates 0.059 / 0.059 / 0.075 |
+
+These are the extents of an ellipsoid. A state at the limit in several coordinates at once lies outside. The three older loops keep the regions of their certificates of 2026-12-17. For comparison, the certificates of 2026-12-20 looked at boxes of 0.048 on one axis by 0.0019 on the other seven (8D) and 0.048 by 0.001 on the other eleven (12D).
+
+**Two safety limits.** The repository uses two different unsafe sets for the new loops. Its GPU training script calls a state unsafe from 0.22 (`x1` to `x4`) or 0.2 (roll and pitch) on, its certificates from 0.038 (`x1` or roll) on. The first two theorems per plant only keep the wide limits. The `_strict` theorems stay below 0.038 in all of these coordinates, on a region that is smaller by about the same factor.
+
+## 3. How it works
+
+Branch and bound cuts the region into boxes, and their number explodes with the dimension: the 6D loop took 16,726. The new method uses one certificate for the whole region.
+
+- **Lift.** One step of the loop is a short program of ReLUs and products. Each intermediate value becomes its own coordinate, which gives 21 to 34 coordinates. In these coordinates everything known is quadratic: `r = relu(a)` means `r ≥ 0`, `r ≥ a` and `r(r − a) = 0`.
+- **Search.** A small semidefinite solver in plain Python (`control/lifted_sdp.py`) looks for multipliers that write the claim as a sum of squares plus known facts. This part uses floating point and is not trusted.
+- **Round and check.** The multipliers are rounded to integers. What remains are 29 to 57 identities between integer matrices: one for the energy, one for each limit, and two for each product inside the plant.
+- **Prove.** `Lifted.safe_of_check` in `forge/cic0/theory/` proves once and for all that a certificate which passes the check implies the claim. For a concrete loop the proof is `safe_of_check system certificate rfl`: the kernel has to run the check itself.
+
+There is no Lean toolchain on the machine this was built on. `forge/cic0/` compiles the theory files (386 declarations, 150 of them theorems) to the `lean4export` format. The header of each file names the Forge as its source. A mistake in this compiler cannot turn a wrong proof into a right one, but it could change what is claimed. Section 6 says how that was tested.
+
+| Loop | Search | Kernel | File |
+| :--- | ---: | ---: | ---: |
+| `quadrotor6d` | 19.2 s | 1.2 s | 2.5 MB |
+| `symplectic4d` | 11.6 s | 1.9 s | 2.7 MB |
+| `lindblad2q4d` | 12.8 s | 1.9 s | 2.5 MB |
+| `plaquette4q8d` | 15.7 s | 2.9 s | 2.9 MB |
+| `plaquette4q8d_robust` | 23.2 s | 2.5 s | 3.0 MB |
+| `plaquette4q8d_strict` | 23.3 s | 2.6 s | 3.1 MB |
+| `quadrotor3d12d` | 4.8 s | 2.5 s | 2.5 MB |
+| `quadrotor3d12d_robust` | 8.7 s | 1.8 s | 2.6 MB |
+| `quadrotor3d12d_strict` | 7.4 s | 1.8 s | 2.4 MB |
+
+The times are from one run that built all nine in parallel, in 29 seconds on a desktop.
+
+The two new networks train in about 10 seconds together (`python -m control.lifted_train`). They have five neurons and no biases. Without biases five is the minimum for these energies: without control the energy grows in four dimensions, and four neurons would all be silent in at least one of those directions. Without biases a linear law would even need eight neurons, so these controllers are not linear laws in disguise.
+
+They are not better than linear laws either. With the same energies, regions, rates and limits, a linear law from a textbook formula passes the same search and the kernel. So does a network of four neurons with biases that copies it (checked with a final level of 0.1%).
+
+## 4. What it does not say
+
+- **What has to be trusted.** A kernel only checks that a proof fits its statement. So one still trusts `nanoda_lib`, the definitions behind the statement, and the compiler that wrote them down. For a file from someone else, one also trusts the Python checks that run before the kernel: they compare its statement with the registered claim and look for redefined arithmetic (Section 5.1).
+- **The plants are models.** They are the repository's idealised discrete-time equations. Nothing here is about a physical quadrotor or a real qubit device. The theorems do not cover measurement errors, delays, wrong model constants or the motion between two time steps.
+- **The two new plants are nearly linear on their regions.** The largest nonlinear contribution seen in one step was 2.0e-5 in 8D and 5.1e-4 in 12D, while single coordinates move by up to 0.15 and 0.21.
+- **The circuits have no clamp.** The real controllers cut commands off at 4. The circuits leave this out, because the theorem says that no command goes beyond 4.
+- **Only the `_robust` and `_strict` loops allow for rounding.** The integer controller that would run on hardware rounds its results. Its error is at most 1/7,873 per command in 12D and 1/24,537 in 8D, well below the 1/1024 that these four theorems allow. The other five are about exact arithmetic.
+- **The real numbers enter on paper.** The theorem holds for every structure that satisfies the laws of `OrdRing` (`forge/cic0/theory/algebra.cic0`). That the real numbers with `max(x, 0)` satisfy them is standard, but no kernel checked it. The tests check the laws on rational samples only.
+- **One kernel.** The files were checked by `nanoda_lib` only: as `kernel.wasm`, and by its own command-line program built from the same source. A second check with Lean `v4.37.0` is still open.
+- **The guard of Section 5.1 has not met real Lean exports yet.** It was tested on hand-built files and on this theory, not on the live closures. It can also reject honest proofs, namely those that need fast division, remainders or bit operations on large numbers.
+
+## 5. Problems found on the way
+
+### 5.1 A closure could redefine arithmetic
+
+`nanoda_lib` computes `Nat.add`, `Nat.mul` and other functions natively, by name, without looking at how the file defines them. This is a known risk, and the Lean Kernel Arena has [a test for it](https://arena.lean-lang.org/test/bad-prelude/nat-add-native/). The Forge did not guard against it: a file with a fake `Nat.add` proved `False` without axioms, passed `--tier zero_axiom` and was accepted by the kernel.
+
+`guards/kernel_primitives.py` closes this for `forge/nanoda_fastpath.py`. It writes the defining equations of these functions as theorems about renamed copies, so that the kernel cannot use its own arithmetic to prove them, and rejects the file if one fails. Functions without equations here (`Nat.div`, `Nat.gcd` and others) lose their special name, so the kernel has to use the definition in the file. Files that two readers could understand differently, for example because a record has the same key twice, are refused.
+
+The list of these functions was compared with the source of `nanoda_lib` at the pinned revision `7aa17cf`.
+
+**Still open:** the browser verifier in `physproof-live` and the export scripts of `physproof-system` run the same kernel without such a check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+
+### 5.2 The 8D and 12D certificates of 2026-12-20 were not closed-loop proofs
+
+- The Lean files only compare typed-in numbers: three margins with their bounds, and a few parameter ranges. Neither the plant nor the controller occurs in them. Some theorems read `true = true`.
+- The controller behind the margins is linear feedback written by hand. The networks trained on the GPU were sampled, never certified.
+- The leaf checks bound one step from a thin box, and that step can leave the box. A test now shows such a state.
+
+The leaf arithmetic itself is correct. `control/clf_cbf_crown_nd.py` now labels its output Class C and says what is missing.
+
+### 5.3 The AArch64 code of both controllers was wrong
+
+A register that the shift instructions need (`X25`, the sign mask) was never set. On 332 test inputs the RV64IM code was right every time and the AArch64 code never. The report still said `ok`, because its "parity check" never ran the machine code. The published AArch64 hashes `95cb26a9…` and `5d66a245…` belong to the wrong code. The register is now set, both programs are executed on every report, and `ok` requires bit-exact agreement.
+
+### 5.4 Overlapping leaves went unnoticed in large trees
+
+The shard merge compares volumes, so a duplicated leaf can hide a gap. The overlap check that prevents this was skipped above 1,024 leaves. It now covers any number.
+
+### 5.5 The 4D and 6D Lean files check one leaf each
+
+The files of 2026-12-17 ask Lean to check the specification, the trap ball and the single tightest leaf. The other leaves (762, 1,669 and 16,725) were replayed in Python only. That replay is exact, but it is not a kernel proof. It also stops at a trap ball with 50% to 92% of the region's energy level, where the new theorems go down to 1%.
+
+## 6. How it was tested
+
+- **The statement means what it should.** A kernel only says that a proof fits its statement. `tests/cic_semantics.py` evaluates the exported definitions on rational numbers. The trajectories agree exactly with an independent simulator, and the claim comes out false for loops that are unstable, too slow or disturbed.
+- **The circuits are the Forge's plants.** On random states inside the regions they agree with the existing step functions up to integer rounding.
+- **Wrong files are rejected.** Hollow theorems under the right name, other weights, statements without proof, and certificates with any single multiplier changed.
+- **CI notices a broken export without a kernel.** The tests also run the formal checker itself, `Lifted.check`, on a small exported certificate that contains every building block of the large ones.
+- **Each equation of the guard is needed.** For each of the 16 there is a definition that breaks only this one, and exactly this one has to fail.
+- **The integer runtime keeps the claims.** 144,000 simulated steps of the two new loops, with the Forge's own integer controller and plant, never violated a `_robust` or `_strict` claim.
+- **The Python checker agrees with the kernel.** CI has no `kernel.wasm` and relies on a checker written in Python. While testing it against the kernel, four gaps turned up, one of which allowed a proof of `0 = 1`. A review then found that it judged only the theorem asked for, not the lemmas behind it. All are fixed and covered by tests. After that, both gave the same verdict on 3,986 randomly altered terms.
+- **The search does not depend on one machine's rounding.** All nine certificates are also found with the float summation of older Python versions, and with random errors of up to 1e-15 in every inner product.
+- **36 new guard mutants**, all killed, also without `kernel.wasm`.
+- **Two reviews by other Claude instances** tried to get false claims accepted and compared this text with the code. Neither found a way. They did find safety limits five to six times wider than those of the old certificates, coordinates without any bound, and guard tests that covered only half of the equations. All of that is fixed.
+
+The numbers of steps, inputs and altered terms come from larger runs in this session. The test suite repeats these checks on a smaller scale. The proof files are not stored in the repository. Building them takes about a minute, and the command compares their fingerprints with those in Section 1.
+
+## 7. Reproduce
+
+```bash
+# Search, write and check all nine theorems (about a minute; needs Node.js and kernel.wasm)
+python -m forge.lifted_theory --out-dir out/lifted
+
+# Check a file someone gave you: compares the statement first, then asks the kernel
+python -m forge.lifted_theory --loop quadrotor3d12d --check out/lifted/quadrotor3d12d.ndjson
+
+# Train the two new networks again
+python -m control.lifted_train --out out/lifted_networks.json
+```
+
+The first two commands print one line per loop and say whether its claim is the published one. They end with exit code 0 only if the kernel accepts every loop and every claim is as published. Building also writes the details to `<loop>.receipt.json`.
+
+`kernel.wasm` is `physproof-live/public/kernel.wasm` in a sibling checkout, or any path given with `--kernel-wasm`.

@@ -1,0 +1,213 @@
+-- Logic, booleans and natural numbers.
+--
+-- Eq, And, Or, Exists, Bool, Nat and the Nat operations have Lean core's names and equations.
+-- External kernels compute Nat.add and friends natively, *by name*, so these definitions must be
+-- the real ones; `guards/kernel_primitives.py` makes the kernel check that.
+
+inductive Eq.{u} {α : Sort u} (a : α) : α → Prop
+  | refl : Eq a a
+
+inductive False : Prop
+
+inductive True : Prop
+  | intro : True
+
+inductive And (a b : Prop) : Prop
+  | intro (left : a) (right : b) : And a b
+
+inductive Or (a b : Prop) : Prop
+  | inl (h : a) : Or a b
+  | inr (h : b) : Or a b
+
+inductive Exists.{u} {α : Sort u} (p : α → Prop) : Prop
+  | intro (w : α) (h : p w) : Exists p
+
+theorem Eq.symm.{u} {α : Sort u} {a b : α} (h : a = b) : b = a :=
+  induction h with | refl => rfl
+
+theorem Eq.trans.{u} {α : Sort u} {a b c : α} (h : a = b) (g : b = c) : a = c :=
+  induction g with | refl => h
+
+theorem congrArg.{u, v} {α : Sort u} {β : Sort v} (f : α → β) {a b : α} (h : a = b) : f a = f b :=
+  induction h with | refl => rfl
+
+theorem And.left {a b : Prop} (h : a ∧ b) : a := induction h with | intro l r => l
+theorem And.right {a b : Prop} (h : a ∧ b) : b := induction h with | intro l r => r
+
+theorem False.elim {P : Prop} (h : False) : P := induction h with
+
+-- Rewriting: to prove P a from a = b, prove P b.
+theorem rwr.{u} {α : Sort u} {a b : α} (h : a = b) (P : α → Prop) : P b → P a :=
+  induction h with | refl => fun x => x
+
+inductive Bool : Type
+  | false : Bool
+  | true : Bool
+
+inductive Nat : Type
+  | zero : Nat
+  | succ (n : Nat) : Nat
+
+def Nat.add (n m : Nat) : Nat := induction m with | zero => n | succ k ih => Nat.succ ih
+def Nat.mul (n m : Nat) : Nat := induction m with | zero => Nat.zero | succ k ih => Nat.add ih n
+def Nat.pow (n m : Nat) : Nat := induction m with | zero => Nat.succ Nat.zero | succ k ih => Nat.mul ih n
+
+def Nat.ble (n : Nat) : Nat → Bool :=
+  induction n with
+  | zero => fun m => Bool.true
+  | succ k ih => fun m => induction m with | zero => Bool.false | succ j x => ih j
+
+def Nat.beq (n : Nat) : Nat → Bool :=
+  induction n with
+  | zero => fun m => (induction m with | zero => Bool.true | succ j x => Bool.false)
+  | succ k ih => fun m => (induction m with | zero => Bool.false | succ j x => ih j)
+
+namespace Lifted
+
+def cond.{u} {α : Sort u} (b : Bool) (x y : α) : α := induction b with | false => y | true => x
+def bnot (b : Bool) : Bool := induction b with | false => Bool.true | true => Bool.false
+def band (a b : Bool) : Bool := induction a with | false => Bool.false | true => b
+
+def isTrue (b : Bool) : Prop := induction b with | false => False | true => True
+
+theorem ff_elim {P : Prop} (h : Bool.false = Bool.true) : P :=
+  False.elim (rwr h isTrue True.intro)
+
+theorem band_elim {a b : Bool} : band a b = Bool.true → a = Bool.true ∧ b = Bool.true :=
+  induction a with
+  | false => fun h => ff_elim h
+  | true => fun h => ⟨rfl, h⟩
+
+-- Arithmetic
+
+theorem Nat.zero_add (n : Nat) : 0 + n = n :=
+  induction n with | zero => rfl | succ k ih => congrArg Nat.succ ih
+
+theorem Nat.succ_add (n m : Nat) : Nat.succ n + m = Nat.succ (n + m) :=
+  induction m with | zero => rfl | succ k ih => congrArg Nat.succ ih
+
+theorem Nat.add_comm (n m : Nat) : n + m = m + n :=
+  induction m with
+  | zero => Eq.symm (Nat.zero_add n)
+  | succ k ih => Eq.trans (congrArg Nat.succ ih) (Eq.symm (Nat.succ_add k n))
+
+theorem Nat.add_assoc (a b c : Nat) : a + b + c = a + (b + c) :=
+  induction c with | zero => rfl | succ k ih => congrArg Nat.succ ih
+
+theorem Nat.zero_mul (n : Nat) : 0 * n = 0 :=
+  induction n with | zero => rfl | succ k ih => ih
+
+theorem Nat.succ_mul (n m : Nat) : Nat.succ n * m = n * m + m :=
+  induction m with
+  | zero => rfl
+  | succ k ih =>
+    show Nat.succ (Nat.succ n * k + n) = Nat.succ (n * k + n + k);
+    rw [ih, Nat.add_assoc (n * k) k n, Nat.add_comm k n, ← Nat.add_assoc (n * k) n k];
+    rfl
+
+theorem Nat.mul_comm (n m : Nat) : n * m = m * n :=
+  induction m with
+  | zero => Eq.symm (Nat.zero_mul n)
+  | succ k ih => show n * k + n = Nat.succ k * n; rw [Nat.succ_mul k n, ih]; rfl
+
+theorem Nat.mul_add (a b c : Nat) : a * (b + c) = a * b + a * c :=
+  induction c with
+  | zero => rfl
+  | succ k ih => show a * (b + k) + a = a * b + (a * k + a); rw [ih]; Nat.add_assoc (a * b) (a * k) a
+
+theorem Nat.mul_assoc (a b c : Nat) : a * b * c = a * (b * c) :=
+  induction c with
+  | zero => rfl
+  | succ k ih => show a * b * k + a * b = a * (b * k + b); rw [ih]; Eq.symm (Nat.mul_add a (b * k) b)
+
+theorem Nat.one_mul (n : Nat) : 1 * n = n := Eq.trans (Nat.mul_comm 1 n) (Nat.zero_add n)
+
+def Nat.pred (n : Nat) : Nat := induction n with | zero => 0 | succ k x => k
+theorem Nat.succ_inj {a b : Nat} (h : Nat.succ a = Nat.succ b) : a = b := congrArg Nat.pred h
+
+def Nat.isSucc (n : Nat) : Prop := induction n with | zero => False | succ k x => True
+theorem Nat.zero_ne_succ {n : Nat} (h : 0 = Nat.succ n) : False := rwr h Nat.isSucc True.intro
+
+theorem Nat.ne_add_succ (a k : Nat) : a = Nat.succ (a + k) → False :=
+  induction a with
+  | zero => fun h => Nat.zero_ne_succ h
+  | succ j ih => fun h => ih (Eq.trans (Nat.succ_inj h) (Nat.succ_add j k))
+
+theorem Nat.add_right_cancel (a b c : Nat) : a + c = b + c → a = b :=
+  induction c with | zero => fun h => h | succ k ih => fun h => ih (Nat.succ_inj h)
+
+-- Order. `a ≤ b` is notation for `Nat.ble a b = true` and `a < b` for `Nat.ble (succ a) b = true`.
+
+theorem Nat.le_add (a : Nat) (k : Nat) : a ≤ a + k :=
+  induction a with
+  | zero => rfl
+  | succ j ih => rw [Nat.succ_add j k]; ih
+
+theorem Nat.le_elim (a : Nat) : ∀ (b : Nat), a ≤ b → Exists (fun (k : Nat) => b = a + k) :=
+  induction a with
+  | zero => fun b h => Exists.intro b (Eq.symm (Nat.zero_add b))
+  | succ j ih => fun b => (induction b with
+    | zero => fun h => ff_elim h
+    | succ i x => fun h =>
+      induction ih i h with
+      | intro k g => Exists.intro k (Eq.trans (congrArg Nat.succ g) (Eq.symm (Nat.succ_add j k))))
+
+theorem Nat.beq_eq (a : Nat) : ∀ (b : Nat), Nat.beq a b = Bool.true → a = b :=
+  induction a with
+  | zero => fun b => (induction b with | zero => fun h => rfl | succ j x => fun h => ff_elim h)
+  | succ k ih => fun b => (induction b with
+    | zero => fun h => ff_elim h
+    | succ j x => fun h => congrArg Nat.succ (ih j h))
+
+theorem Nat.beq_refl (a : Nat) : Nat.beq a a = Bool.true := induction a with | zero => rfl | succ k ih => ih
+
+theorem Nat.beq_lt (a : Nat) : ∀ (b : Nat), a < b → Nat.beq a b = Bool.false :=
+  induction a with
+  | zero => fun b => (induction b with | zero => fun h => ff_elim h | succ j x => fun h => rfl)
+  | succ k ih => fun b => (induction b with | zero => fun h => ff_elim h | succ j x => fun h => ih j h)
+
+theorem Nat.lt_succ (a : Nat) : ∀ (b : Nat), a < b → a < Nat.succ b := fun b h =>
+  induction Nat.le_elim (Nat.succ a) b h with
+  | intro k g => rw [g]; Nat.le_add (Nat.succ a) (Nat.succ k)
+
+theorem Nat.lt_self (a : Nat) : a < Nat.succ a := Nat.le_add (Nat.succ a) 0
+
+theorem Nat.le_trans (a b c : Nat) (h : a ≤ b) (g : b ≤ c) : a ≤ c :=
+  induction Nat.le_elim a b h with
+  | intro i p => induction Nat.le_elim b c g with
+    | intro j q => rw [q, p, Nat.add_assoc a i j]; Nat.le_add a (i + j)
+
+theorem Nat.lt_left (a b c : Nat) (h : a + b < c) : a < c :=
+  induction Nat.le_elim (Nat.succ (a + b)) c h with
+  | intro k g => rw [g, ← Nat.succ_add a b, Nat.add_assoc (Nat.succ a) b k]; Nat.le_add (Nat.succ a) (b + k)
+
+theorem Nat.lt_right (a b c : Nat) (h : a + b < c) : b < c :=
+  Nat.lt_left b a c (rwr (Nat.add_comm b a) (fun (x : Nat) => x < c) h)
+
+theorem Nat.not_lt_add (a c x : Nat) (h : a < c) (g : a = x + c) : False :=
+  induction Nat.le_elim (Nat.succ a) c h with
+  | intro k p =>
+    Nat.ne_add_succ a (x + k)
+      (Eq.trans g (rwr p (fun (y : Nat) => x + y = Nat.succ (a + (x + k)))
+        (rwr (Nat.succ_add a k) (fun (y : Nat) => x + y = Nat.succ (a + (x + k)))
+          (congrArg Nat.succ (Eq.trans (Eq.symm (Nat.add_assoc x a k))
+            (Eq.trans (congrArg (fun (y : Nat) => y + k) (Nat.add_comm x a)) (Nat.add_assoc a x k)))))))
+
+-- Digits in base c are unique.
+theorem Nat.digit_unique (c a b : Nat) (ha : a < c) (hb : b < c) (x : Nat) :
+    ∀ (y : Nat), a + c * x = b + c * y → a = b ∧ x = y :=
+  induction x with
+  | zero => fun y => (induction y with
+    | zero => fun h => ⟨h, rfl⟩
+    | succ j q => fun h =>
+      False.elim (Nat.not_lt_add a c (b + c * j) ha (Eq.trans h (Eq.symm (Nat.add_assoc b (c * j) c)))))
+  | succ i ih => fun y => (induction y with
+    | zero => fun h =>
+      False.elim (Nat.not_lt_add b c (a + c * i) hb
+        (Eq.trans (Eq.symm h) (Eq.symm (Nat.add_assoc a (c * i) c))))
+    | succ j q => fun h =>
+      have g : a = b ∧ i = j := ih j (Nat.add_right_cancel (a + c * i) (b + c * j) c
+        (Eq.trans (Nat.add_assoc a (c * i) c) (Eq.trans h (Eq.symm (Nat.add_assoc b (c * j) c)))));
+      ⟨g.1, congrArg Nat.succ g.2⟩)
+
+end Lifted
