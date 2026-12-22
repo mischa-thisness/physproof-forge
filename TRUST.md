@@ -29,7 +29,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | :--- | :--- | :--- |
 | `pinned_sha` | `99860bc06296ef032f6d18410fd7861c470bb977` | `physproof-forge` `HEAD` |
 | `core_runtime` | `Python >= 3.10 stdlib (0 third-party deps)` | `pyproject.toml` |
-| `guard_mutants_killed` | `145` | `guards/guard_mutation.py` (`145/145` killed, incl. `zero_axiom`, `prelude`, `CC-BY-4.0`, Kraft-MDL, MDL-596 canary, `Neon` model-policy, `ForgeSIM` firewall/subtractive-lock/α-canary, `P5->P8` interlock, audit-distiller, SIM-bridge, `nanoda_lib` fast-path & protected-sorry guards) |
+| `guard_mutants_killed` | `147` | `guards/guard_mutation.py` (`147/147` killed, incl. `zero_axiom`, `prelude`, `CC-BY-4.0`, Kraft-MDL, MDL-596 canary, `Neon` model-policy, `ForgeSIM` firewall/subtractive-lock/α-canary, `P5->P8` interlock, audit-distiller, SIM-bridge, `nanoda_lib` fast-path, protected-sorry & Wave 3 CROWN-BaB partition guards) |
 | `planted_z233_transpose_mutant_rejected` | `true` | `docs/research/W3_campaign_receipts.md` |
 | `docs_count` | `26` | `physproof-forge/docs/**/*.md` |
 | `duffing_certified_cells` | `592` | `PP-0034` (`16` zero-Mathlib Lean 4 shards) |
