@@ -102,7 +102,7 @@ They are not better than linear laws either. With the same energies, regions, ra
 
 The list of these functions was compared with the source of `nanoda_lib` at the pinned revision `7aa17cf`.
 
-**Tested on the published files (2026-12-22).** The kernel alone accepts all 125 proof files on `physproof.thisness.us`. The first version of the guard accepted only 34 of them, and no file had redefined anything. There were two causes, and 38 files had both:
+**Tested on the published files (2026-12-22).** The kernel alone accepts all 125 proof files that were on `physproof.thisness.us` at the time. The first version of the guard accepted only 34 of them, and no file had redefined anything. There were two causes, and 38 files had both:
 
 - **Strings (71 files).** The kernel expands a string literal by name too, so the guard checks that expansion. It did so with all fast arithmetic switched off. Lean's `Char` rests on proofs such as `55296 < 1114112`, and counting that far crashed the kernel. The check now runs after the equations, as a closure of its own, and may use the functions whose equations have just been proved.
 - **Division (58 files).** Their proofs need fast `Nat.div`, `Nat.mod` or `Nat.shiftLeft`, for which the guard had no equations. Now it has them. Division in Lean `v4.37.0` does not simply unfold, so the guard also writes a proof by induction. Nobody has to trust that proof: if it does not fit the file, the kernel refuses it.
@@ -117,6 +117,7 @@ Nothing became easier for a dishonest file. Six altered versions of Lean's own d
 
 - An honest proof that needs one of the five functions above on large numbers may still be rejected. None of the 125 files is, but four `leanos_*` files keep the kernel busy 4 to 7 times as long.
 - The division proof fits the definitions of Lean `v4.37.0`. If a later version defines division differently, the guard rejects honest files again until the proof is adapted. It does not accept wrong ones.
+- `wave3_unstable_ctrl_cic0` was published after this test and is not covered by it.
 
 **Still open:** the browser verifier in `physproof-live` and the export script of `physproof-system` run the same kernel without this check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
 
