@@ -43,7 +43,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `CRSI-SIM-Wave3` (2026-12-21) | `Campaign` · Executed | `U1` High-RAM (`0.016 CU`) · `145/145` Mutants · `8/12` α-Blind · `nanoda` `29.6 ms` | [Wave 3 Receipt: Audit Distiller (`90` Catches), Real-Corpus Frontier (`80` Non-Permanent Obligations), `SystemSIM ↔ ForgeSIM` Bridge, Subtractive Lock + α-Blindness Proof & `nanoda_lib 0.4.33` `CIC_0` Fast Path](research/2026-12-21_crsi_sim_wave3_five_proposals_receipt.md) |
 | `LabSweep-Wave3` (2026-12-21) | `Campaign` · `Auth=1` | `U3` T4 + Lean `v4.37.0` (`~0.35 CU`) · `147/147` Mutants · `249/249` Leaves | [Wave 3 Creative-Intelligence `#lab/sweep` Receipt: Closing 12D–20D `Q4.11` CROWN-BaB GPU→Lean `v4.37.0` Pure-`CIC_0` KernelReplay (`kernel_authority: 0 -> 1`, `96 s`, `12/12` Tamper Mutants) & Live Interactive Toggles](research/2026-12-21_wave3_creative_lab_sweep_receipt.md) |
 | `Lifted-Loops` (2026-12-21) | `Theorems` · Kernel-Checked | `0 CU` · `9` Closures · `0` Axioms · `198/198` Mutants | [Receipt: Kernel-Checked Safety Theorems for Five Closed Loops (4D to 12D), the Fake-Primitive Guard & Corrections to the 2026-12-20 `8D`/`12D` Certificates](research/lifted_closed_loop_theorems_receipt.md) |
-| `Primitive-Guard-Live` (2026-12-22) | `Audit` · `125/125` accepted | `0 CU` · `198/198` Mutants | [The Primitive Guard on All 125 Published Proof Files](research/live_closures_primitive_guard.md) |
+| `Primitive-Guard-Live` (2026-12-22) | `Audit` · `126/126` accepted | `0 CU` · `198/198` Mutants | [The Primitive Guard on All 126 Published Proof Files](research/live_closures_primitive_guard.md) |
 
 ---
 

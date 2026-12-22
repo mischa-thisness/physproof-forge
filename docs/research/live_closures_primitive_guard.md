@@ -1,4 +1,4 @@
-# The Primitive Guard on All 125 Published Proof Files
+# The Primitive Guard on All 126 Published Proof Files
 
 > **Date:** 2026-12-22 · **Files:** `https://physproof.thisness.us/proofs.json`, exported by `lean4export 3.1.0` from Lean `v4.37.0` · **Kernel:** `nanoda_lib 0.4.33` (`kernel.wasm`) · **Compute:** one desktop CPU, `0 CU`
 
@@ -8,7 +8,7 @@ What this means, and what was changed to get here, is in [Section 5.1 of the rec
 - **Axioms:** how many of the three standard axioms (`propext`, `Classical.choice`, `Quot.sound`) the kernel reports.
 - **First guard:** the verdict of the guard of 2026-12-21. *Strings* means that its check of string literals crashed the kernel. *Division* means that the proof needs fast division, remainders or left shifts, which that guard had switched off.
 - **Kernel, With guard:** seconds for the kernel alone and for everything together. The guard's own part is Python. Up to 12 files ran at the same time, so one file alone is faster.
-- **Not in the table:** `wave3_unstable_ctrl_cic0`, which was published after this run.
+- `wave3_unstable_ctrl_cic0` went online after this run. It was tested on its own the same day.
 
 | File | Theorem | SHA-256 | Axioms | First guard | Now | Kernel | With guard |
 | :--- | :--- | :--- | :---: | :--- | :--- | ---: | ---: |
@@ -133,6 +133,7 @@ What this means, and what was changed to get here, is in [Section 5.1 of the rec
 | `theory_cert_mvw2_pilot` | `PhysProof.TheoryCerts.Mvw2Pilot.cert_bundle_all_controls_pass` | `2a004457735e` | 0 | accepted | accepted | 0.5 | 1.1 |
 | `theory_cert_uv_zprime_leptoquark` | `PhysProof.TheoryCerts.UvZPrimeLeptoquark.cert_bundle_all_controls_pass` | `c422e3f09629` | 0 | accepted | accepted | 0.5 | 1.4 |
 | `toffoli3q6d_crown_e4` | `PhysProof.NeuralControl.KernelReplay.Toffoli3Q6DCert.toffoli3q6d_crown_e4_certificate` | `ca4759ebf750` | 0 | rejected: division | accepted | 3.0 | 4.3 |
+| `wave3_unstable_ctrl_cic0` | `PhysProof.NeuralControl.KernelReplay.Wave3UnstableCtrlCert.wave3_unstable_12d_16d_20d_crown_kernel_replay_cert` | `f6f53ed24a6b` | 0 | rejected: division | accepted | 34.0 | 32.8 |
 | `zeta_bsd_benchmark_curves` | `PhysProof.NumberTheory.Zeta.HasseWeilSpectralBridge.bsd_benchmark_curves_11a1_37a1_hasse_verified` | `46d4fb822def` | 0 | accepted | accepted | 1.1 | 2.6 |
 | `zeta_frobenius_cassini_positivity` | `PhysProof.NumberTheory.Zeta.HasseWeilSpectralBridge.frobenius_newton_trace_cassini_positivity` | `c18c2fc5c9c8` | 0 | accepted | accepted | 0.4 | 1.2 |
 | `zeta_frobenius_gram_unitarity` | `PhysProof.NumberTheory.Zeta.HasseWeilSpectralBridge.frobenius_gram_conformal_unitarity_iff_hasse` | `bd84d4b11de8` | 0 | accepted | accepted | 0.3 | 1.3 |
