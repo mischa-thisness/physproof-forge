@@ -238,5 +238,65 @@ class TestStaticBlindAuditGate(unittest.TestCase):
                     self.assertNotIn(dn.lower(), all_prompt_text.lower(), f"Leaked decl {dn!r} from {it['item_id']}")
 
 
+
+    def test_stream_json_envelope_and_g5_selection_and_digest(self) -> None:
+        ndjson = (
+            '{"event":"init","conversation_id":"c1"}\n'
+            '{"event":"result","result":{"status":"SUCCESS","conversation_id":"c1","structured_output":{"defect_detected":false,"severity":"none","defect_class":"clean","target_decl":"none","first_unjustified_step":"none","evidence":"ok"}}}\n'
+        )
+        env = hsa._parse_agy_envelope(ndjson)
+        self.assertEqual(env["status"], "SUCCESS")
+        self.assertEqual(env["structured_output"]["defect_class"], "clean")
+
+        items = [
+            {"item_id": f"cone_{i:03d}", "module": f"PhysProof.M{i}", "modules": [f"PhysProof.M{i}"], "band": "B1", "primary_pillar": "qft", "risk_priority": i}
+            for i in range(1, 21)
+        ]
+        p1_res = {
+            "cone_003": {"pass1_solo": {"result": {"defect_detected": True, "severity": "tier0_critical"}}},
+            "cone_007": {"pass1_solo": {"result": {"defect_detected": True, "severity": "tier1_semantic"}}},
+        }
+        p2, spot = hsa.select_pass2_and_spotcheck_cones(items, p1_res, pass2_count=10, spotcheck_fraction=0.10, sha="deadbeef")
+        self.assertEqual(len(p2), 10)
+        self.assertEqual(p2[0]["item_id"], "cone_003")
+        self.assertEqual(p2[1]["item_id"], "cone_007")
+        self.assertEqual(len(spot), 1)
+        self.assertTrue({x["item_id"] for x in p2}.isdisjoint({x["item_id"] for x in spot}))
+
+        sweep = {
+            "sha": "deadbeef",
+            "pass1_cones": 20,
+            "pass2_cone_ids": [x["item_id"] for x in p2],
+            "spotcheck_cone_ids": [x["item_id"] for x in spot],
+            "reproducer_confirmed_ids": ["cone_003", "cone_007"],
+            "spotcheck_p0_p1_escapes": [],
+            "dissent_triggered": False,
+            "escalated_cone_ids": [],
+            "total_llm_runs": 55,
+            "blind_gate_errors": {},
+            "results_by_item": {
+                "cone_003": {
+                    "vacuity_hunter": {"result": {"defect_detected": True, "severity": "tier0_critical", "defect_class": "scalar_fiat", "target_decl": "PhysProof.M3.foo", "first_unjustified_step": "strict bound"}},
+                    "warrant_fidelity_auditor": {"result": {"defect_detected": True, "severity": "tier0_critical", "defect_class": "scalar_fiat", "target_decl": "PhysProof.M3.foo", "first_unjustified_step": "strict bound"}},
+                    "axiom_and_def_surface_auditor": {"result": {"defect_detected": False, "severity": "none", "defect_class": "clean", "target_decl": "", "first_unjustified_step": ""}},
+                    "reproducer_seat": {"result": {"defect_detected": True, "severity": "tier0_critical", "defect_class": "scalar_fiat", "target_decl": "PhysProof.M3.foo", "first_unjustified_step": "confirmed strict bound"}},
+                },
+                "cone_007": {
+                    "vacuity_hunter": {"result": {"defect_detected": True, "severity": "tier1_semantic", "defect_class": "scope_or_model_mismatch", "target_decl": "PhysProof.M7.bar", "first_unjustified_step": "fp"}},
+                    "warrant_fidelity_auditor": {"result": {"defect_detected": True, "severity": "tier1_semantic", "defect_class": "scope_or_model_mismatch", "target_decl": "PhysProof.M7.bar", "first_unjustified_step": "fp"}},
+                    "axiom_and_def_surface_auditor": {"result": {"defect_detected": False, "severity": "none", "defect_class": "clean", "target_decl": "", "first_unjustified_step": ""}},
+                    "reproducer_seat": {"result": {"defect_detected": False, "severity": "none", "defect_class": "clean", "target_decl": "", "first_unjustified_step": ""}},
+                },
+            },
+        }
+        seed_doc = json.loads((REPO_ROOT / "benchmarks" / "g5_g8_triage_seed.json").read_text(encoding="utf-8"))
+        digest = hsa.format_g5_triage_digest(sweep, items, seed_doc=seed_doc)
+        self.assertIn("PhysProof.M3.foo", digest)
+        self.assertIn("CONFIRMED (4th seat)", digest)
+        self.assertNotIn("PhysProof.M7.bar", digest)
+        self.assertIn("M0-C08", digest)
+        self.assertIn("CLEAR", digest)
+
+
 if __name__ == "__main__":
     unittest.main()

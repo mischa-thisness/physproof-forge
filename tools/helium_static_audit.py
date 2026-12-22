@@ -25,7 +25,11 @@ import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
+import random
+import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -202,6 +206,20 @@ MODE_INSTRUCTIONS: dict[str, dict[str, Any]] = {
             "defining constants and fully proved axiom-free definitions are CLEAN (`defect_detected=false`)."
         ),
     },
+    "reproducer_seat": {
+        "include_proof_body": True,
+        "instructions": (
+            "MODE: `reproducer_seat` (Independent 4th Confirmation Auditor).\n"
+            "You independently inspect ONLY the narrative-stripped formal code and the candidate "
+            "target declaration / defect category listed below. Your job is to CONFIRM (`defect_detected=true`) "
+            "ONLY if you can directly verify from the formal code itself a concrete, non-trivial "
+            "soundness, vacuity, unused-carrier, fiat-constraint, or scope-mismatch defect in that "
+            "declaration or cone, naming the exact first unjustified step and minimal counterexample/witness. "
+            "If the candidate finding is a false alarm (e.g., guarded hypotheses, faithful finite theorem, "
+            "exact defining expression, or benign helper), REFUTE it by returning `defect_detected=false`, "
+            "`severity='none'`, and `defect_class='clean'`."
+        ),
+    },
 }
 
 
@@ -250,11 +268,22 @@ def build_prompt_for_mode(item_packet: dict[str, Any], mode: str) -> str:
         parts = [f"// [hop={d['hop']}] {d['module']}.{d['name']} ({d['kind']})\n{d['body']}" for d in trans_defs]
         trans_block = "\n2+-HOP TRANSITIVE PROJECT DATA DEFINITIONS:\n```lean\n" + "\n\n".join(parts) + "\n```\n"
 
+    repro_block = ""
+    if mode == "reproducer_seat" and item_packet.get("candidate_hint"):
+        ch = item_packet["candidate_hint"]
+        repro_block = (
+            f"\nCANDIDATE TO INDEPENDENTLY CONFIRM OR REFUTE:\n"
+            f"- target_decl: `{ch.get('target_decl', '')}`\n"
+            f"- defect_class: `{ch.get('defect_class', '')}`\n"
+            f"- severity: `{ch.get('severity', '')}`\n"
+        )
+
     return (
         f"You are a ZERO-TOOL, BLIND static Lean 4 auditor (`{mode}`).\n"
         "You have NO tools and see ONLY narrative-stripped Lean 4 code below.\n"
         "Do NOT speculate about unseen files. Return STRICT JSON matching the schema.\n\n"
         f"ASSIGNED AUDIT INSTRUCTIONS:\n{cfg['instructions']}\n"
+        f"{repro_block}"
         f"{scope_line}\n"
         f"MODULE: `{item_packet['module']}`\n"
         f"FORMAL CODE ({'full narrative-stripped' if include_body else 'SIGNATURES + DATA DEFS ONLY — proof bodies stripped'}):\n"
@@ -264,16 +293,39 @@ def build_prompt_for_mode(item_packet: dict[str, Any], mode: str) -> str:
     )
 
 
+def _parse_agy_envelope(stdout_s: str) -> dict[str, Any]:
+    """Parse either stream-json NDJSON (`event=result`) or single-object JSON from `agy`."""
+    lines = [ln.strip() for ln in stdout_s.splitlines() if ln.strip()]
+    for ln in reversed(lines):
+        try:
+            obj = json.loads(ln)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            if obj.get("event") == "result" and isinstance(obj.get("result"), dict):
+                return obj["result"]
+            if "structured_output" in obj or "response" in obj or "status" in obj:
+                return obj
+    return json.loads(stdout_s)
+
+
 async def run_agy_single_turn(
     *,
     prompt: str,
     model: str,
     effort: str,
-    timeout_s: int = 120,
+    timeout_s: int = 240,
     agy_bin: str = AGY_BIN,
 ) -> dict[str, Any]:
-    """Execute one zero-tool single-turn headless `agy` call in an isolated empty cwd."""
+    """Execute one zero-tool single-turn headless `agy` call over stdin stream-json in an empty cwd.
+
+    Using `--input-format stream-json --output-format stream-json` avoids the Linux 128 KiB
+    per-argument `MAX_ARG_STRLEN` (`E2BIG`) limit on full <=140K-token cone packets.
+    """
     t0 = time.monotonic()
+    payload_bytes = (
+        json.dumps({"event": "user", "message": {"role": "user", "content": prompt}}, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
     with tempfile.TemporaryDirectory(prefix="agy_blind_") as empty_cwd:
         cmd = [
             agy_bin,
@@ -283,24 +335,29 @@ async def run_agy_single_turn(
             model,
             "--effort",
             effort,
+            "--input-format",
+            "stream-json",
             "--output-format",
-            "json",
+            "stream-json",
             "--print-timeout",
             f"{timeout_s}s",
             "--json-schema",
             AUDIT_OUTPUT_SCHEMA_STR,
             "--settings",
             DENY_ALL_TOOLS_SETTINGS,
-            f"-p={prompt}",
         ]
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             cwd=empty_cwd,
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
         try:
-            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s + 20)
+            stdout_b, stderr_b = await asyncio.wait_for(
+                proc.communicate(input=payload_bytes),
+                timeout=timeout_s + 25,
+            )
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
@@ -312,7 +369,9 @@ async def run_agy_single_turn(
     if proc.returncode != 0:
         raise RuntimeError(f"agy rc={proc.returncode}: {stderr_s[:400] or stdout_s[:400]}")
 
-    envelope = json.loads(stdout_s)
+    envelope = _parse_agy_envelope(stdout_s)
+    if envelope.get("status") == "ERROR":
+        raise RuntimeError(f"agy status=ERROR: {envelope.get('error') or stdout_s[:300]}")
     structured = envelope.get("structured_output")
     if not isinstance(structured, dict):
         # Fallback: parse response field if structured_output wasn't populated
@@ -522,9 +581,577 @@ def format_triage_digest(
     return "\n".join(lines) + "\n"
 
 
+
+
+# --- G5 Off-Board 240-Run Static-Packet Cone Sweep (CNL-20261221-1D2A) ---
+
+_HEADLINE_SCOPE_RE = re.compile(
+    r"headline_scope\s+([A-Za-z0-9_.']+)\s*(.*?)\n(?=\n|headline_scope|assert_headline_scope_count|--|/-|$)",
+    re.S,
+)
+
+
+def _load_headline_claims(physproof_dir: Path, git_rev: str | None) -> dict[str, list[str]]:
+    """Extract `headline_scope` ledger entries keyed by declaration prefix / module hint."""
+    claims_by_token: dict[str, list[str]] = {}
+    rel_paths = ["PhysProof/Validation/HeadlineScopeLedger.lean"]
+    shards_dir = physproof_dir / "PhysProof" / "Validation" / "Shards"
+    if shards_dir.is_dir():
+        for sp in sorted(shards_dir.glob("*Gates.lean")):
+            rel_paths.append(sp.relative_to(physproof_dir).as_posix())
+    for rel in rel_paths:
+        try:
+            if git_rev:
+                txt = subprocess.check_output(
+                    ["git", "-C", str(physproof_dir), "show", f"{git_rev}:{rel}"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                txt = (physproof_dir / rel).read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        for m in _HEADLINE_SCOPE_RE.finditer(txt):
+            decl = m.group(1).strip()
+            body = " ".join(m.group(2).split())[:320]
+            claims_by_token.setdefault(decl, []).append(f"{decl}: {body}")
+    return claims_by_token
+
+
+def build_cone_item_packets(
+    *,
+    slicer_dir: Path,
+    physproof_dir: Path,
+    git_rev: str | None = None,
+    max_code_tokens: int = 120_000,
+) -> list[dict[str, Any]]:
+    """Build narrative-stripped cone audit packets from `build_dossier_prepackets.py` output.
+
+    Each authored cone yields one packet with:
+      - `code_signatures_only`: exact `context_packet.md` (1-hop digest + 2+-hop transitive
+        project data defs + target module signatures; zero proof bodies — used for
+        `warrant_fidelity_auditor`),
+      - `code_with_proofs`: narrative-stripped, >32 KB numeric-elided full Lean source of all
+        target cone modules paired with the cone's 2+-hop transitive project data defs, capped
+        safely under `max_code_tokens` (prioritizing target modules with axioms/headlines/bridges
+        and never truncating 2+-hop project data defs),
+      - `headline_scope_claim`: paired `HeadlineScopeLedger` claims for any decl in the cone,
+      - `risk_priority`: deterministic Pass-2 tie-break score (headlines, axioms, bridges, band).
+    """
+    from tools import build_dossier_prepackets as bdp  # local stdlib import
+
+    cones_index = json.loads((slicer_dir / "cones_index.json").read_text(encoding="utf-8"))
+    authored = [c for c in cones_index if c.get("coverage_tier") != "kernel_only"]
+    headline_claims = _load_headline_claims(physproof_dir, git_rev)
+
+    def _read_mod(mod: str) -> str:
+        if mod.startswith("EllipticPdes."):
+            rel = "vendor/elliptic-pde/" + mod.replace(".", "/") + ".lean"
+        elif mod == "PhysProof":
+            rel = "PhysProof.lean"
+        else:
+            rel = mod.replace(".", "/") + ".lean"
+        try:
+            if git_rev:
+                return subprocess.check_output(
+                    ["git", "-C", str(physproof_dir), "show", f"{git_rev}:{rel}"],
+                    text=True,
+                    stderr=subprocess.DEVNULL,
+                )
+            fp = physproof_dir / rel
+            return fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
+        except Exception:
+            return ""
+
+    items: list[dict[str, Any]] = []
+    for cone in authored:
+        cid = str(cone["cone_id"])
+        mods: list[str] = list(cone["modules"])
+        sig_md = (slicer_dir / cid / "context_packet.md").read_text(encoding="utf-8")
+
+        # Extract the 2+-hop transitive data defs section from context_packet.md so proof-visible
+        # modes see the exact same zero-truncation 2+-hop definitions.
+        hop_marker = "## 2+-Hop Transitive Project Data Definitions"
+        target_marker = "## Target Cone Modules"
+        hop_section = ""
+        if hop_marker in sig_md and target_marker in sig_md:
+            i0 = sig_md.index(hop_marker)
+            i1 = sig_md.index(target_marker)
+            hop_section = sig_md[i0:i1].strip()
+
+        matched_claims: list[str] = []
+        has_axiom = False
+        has_bridge = False
+        mod_blocks: list[tuple[int, str, str]] = []
+        for m in mods:
+            raw_src = _read_mod(m)
+            clean_src = bdp.strip_lean_comments_preserve_strings(raw_src)
+            elided_src, _ = bdp.elide_large_numeric_payloads(clean_src)
+            # Strip blank-line runs for compact token density
+            compact_src = re.sub(r"\n{3,}", "\n\n", elided_src).strip()
+            leaf = m.rsplit(".", 1)[-1]
+            if re.search(r"^\s*(?:private\s+|protected\s+)?axiom\s+", compact_src, re.M):
+                has_axiom = True
+            if "Bridge" in leaf or "Target" in m or "Axioms" in m:
+                has_bridge = True
+            for decl_name, clist in headline_claims.items():
+                if leaf in decl_name or m in decl_name:
+                    matched_claims.extend(clist)
+            prio = (
+                (100 if re.search(r"^\s*(?:private\s+|protected\s+)?axiom\s+", compact_src, re.M) else 0)
+                + (50 if ("Bridge" in leaf or "Targets" in m) else 0)
+                + (30 if any(leaf in d for d in headline_claims) else 0)
+            )
+            mod_blocks.append((prio, m, f"-- === MODULE: {m} ===\n{compact_src}"))
+
+        # Extract per-module signature blocks from sig_md upfront so we account for fallback sizes too.
+        sig_by_mod: dict[str, str] = {}
+        parts = re.split(r"^### `([^`]+)`[^\n]*\n", sig_md, flags=re.M)
+        for j in range(1, len(parts) - 1, 2):
+            sig_by_mod[parts[j]] = parts[j + 1].strip()
+
+        # Pack full narrative-stripped source strictly within max_code_tokens (<= 140K cap);
+        # reserve fallback signature bytes first, then upgrade highest-priority modules to full bodies
+        # while NEVER truncating hop_section (2+-hop project data defs).
+        budget_chars = max_code_tokens * 4
+        hop_chars = len(hop_section) + 512
+        fallback_lens = [len(sig_by_mod.get(m) or blk[:4000]) + 48 for _, m, blk in mod_blocks]
+        used = hop_chars + sum(fallback_lens)
+
+        by_prio = sorted(range(len(mod_blocks)), key=lambda idx: (-mod_blocks[idx][0], len(mod_blocks[idx][2]), idx))
+        selected_full: set[int] = set()
+        for idx in by_prio:
+            delta = (len(mod_blocks[idx][2]) + 4) - fallback_lens[idx]
+            if delta <= 0 or used + delta <= budget_chars:
+                selected_full.add(idx)
+                used += max(0, delta)
+
+        rendered_parts: list[str] = []
+        if hop_section:
+            rendered_parts.append(hop_section)
+        for idx, (_, m, full_blk) in enumerate(mod_blocks):
+            if idx in selected_full:
+                rendered_parts.append(full_blk)
+            else:
+                fallback = sig_by_mod.get(m) or full_blk[:4000]
+                rendered_parts.append(f"-- === MODULE (SIGNATURES FALLBACK): {m} ===\n{fallback}")
+
+        code_with_proofs = "\n\n".join(rendered_parts)
+        dedup_claims = list(dict.fromkeys(matched_claims))
+        risk_priority = (
+            (100 if has_axiom else 0)
+            + (60 if dedup_claims else 0)
+            + (30 if has_bridge else 0)
+            + int(cone.get("depth_max", 0))
+        )
+        items.append({
+            "item_id": cid,
+            "module": f"{cid} ({cone.get('primary_pillar', 'corpus')}; {len(mods)} modules: {', '.join(mods[:4])}{'...' if len(mods) > 4 else ''})",
+            "cone_id": cid,
+            "band": cone.get("band"),
+            "primary_pillar": cone.get("primary_pillar"),
+            "modules": mods,
+            "code_with_proofs": code_with_proofs,
+            "code_signatures_only": sig_md,
+            "headline_scope_claim": "\n".join(dedup_claims[:12]),
+            "transitive_data_defs": [],
+            "risk_priority": risk_priority,
+            "has_axiom": has_axiom,
+            "has_headline": bool(dedup_claims),
+            "full_body_modules": len(selected_full),
+            "total_modules": len(mods),
+        })
+    return items
+
+
+def select_pass2_and_spotcheck_cones(
+    items: list[dict[str, Any]],
+    pass1_results: dict[str, dict[str, Any]],
+    *,
+    pass2_count: int = 42,
+    spotcheck_fraction: float = 0.10,
+    sha: str = "HEAD",
+    seed_modules: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Deterministically pick top `pass2_count` cones + `spotcheck_fraction` random non-Pass-2 cones."""
+    seed_mods = seed_modules or set()
+
+    def _p1_sort_key(it: dict[str, Any]) -> tuple[int, int, int, int, str]:
+        iid = it["item_id"]
+        res = ((pass1_results.get(iid) or {}).get("pass1_solo") or {}).get("result") or {}
+        det = 0 if res.get("defect_detected") else 1
+        sev = _SEV_RANK.get(str(res.get("severity")), 3) if det == 0 else 4
+        has_seed = 0 if (set(it.get("modules") or []) & seed_mods) else 1
+        return (det, sev, has_seed, -int(it.get("risk_priority", 0)), iid)
+
+    ordered = sorted(items, key=_p1_sort_key)
+    k = min(pass2_count, len(ordered))
+    pass2 = ordered[:k]
+    remaining = ordered[k:]
+
+    if not remaining or spotcheck_fraction <= 0.0:
+        return pass2, []
+    spot_n = max(1, math.ceil(len(remaining) * spotcheck_fraction))
+    spot_n = min(spot_n, len(remaining))
+    rng_seed = int(hashlib.sha256(f"{sha}:g5-spotcheck-v1".encode("utf-8")).hexdigest()[:16], 16)
+    rng = random.Random(rng_seed)
+    spotcheck = sorted(rng.sample(remaining, spot_n), key=lambda it: it["item_id"])
+    return pass2, spotcheck
+
+
+def _needs_reproducer_seat(recs: dict[str, Any]) -> tuple[bool, dict[str, str]]:
+    """Return (should_confirm, candidate_hint) for positive Pass-2 / spot-check findings."""
+    votes = 0
+    best_sev = 3
+    best_hint: dict[str, str] = {"target_decl": "", "defect_class": "clean", "severity": "none"}
+    for m in REQUIRED_STATIC_AUDIT_MODES:
+        r = (recs.get(m) or {}).get("result") or {}
+        if r.get("defect_detected"):
+            votes += 1
+            sr = _SEV_RANK.get(str(r.get("severity")), 3)
+            if sr < best_sev:
+                best_sev = sr
+                best_hint = {
+                    "target_decl": str(r.get("target_decl") or ""),
+                    "defect_class": str(r.get("defect_class") or "clean"),
+                    "severity": str(r.get("severity") or "none"),
+                }
+    # Confirm every tier0_critical hit (>=1 vote) or any >=2/3 consensus finding (P0/P1/P2)
+    should = (best_sev == 0 and votes >= 1) or (votes >= 2)
+    return should, best_hint
+
+
+async def run_corpus_cone_sweep(
+    items: list[dict[str, Any]],
+    *,
+    cache_root: Path,
+    sha: str,
+    concurrency: int = DEFAULT_SEMAPHORE_LIMIT,
+    pass2_count: int = 42,
+    spotcheck_fraction: float = 0.10,
+    seed_modules: set[str] | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Execute full G5 240-run static Helium sweep with 4th reproducer seat + 10% spot-check + Dissent Trigger."""
+    # Stage 1: Pass 1 Helium High across ALL authored cones
+    p1_batch = await run_batch_audit(
+        items,
+        cache_root=cache_root,
+        sha=sha,
+        concurrency=concurrency,
+        run_pass1=True,
+        run_pass2=False,
+        force=force,
+    )
+    results_by_item: dict[str, dict[str, Any]] = {
+        iid: dict(recs) for iid, recs in p1_batch["results_by_item"].items()
+    }
+
+    # Stage 2: Select top 42 Pass-2 cones + 10% random non-Pass-2 spot-check cones
+    pass2_items, spot_items = select_pass2_and_spotcheck_cones(
+        items,
+        results_by_item,
+        pass2_count=pass2_count,
+        spotcheck_fraction=spotcheck_fraction,
+        sha=sha,
+        seed_modules=seed_modules,
+    )
+    xhigh_items = pass2_items + spot_items
+    p2_batch = await run_batch_audit(
+        xhigh_items,
+        cache_root=cache_root,
+        sha=sha,
+        concurrency=concurrency,
+        run_pass1=False,
+        run_pass2=True,
+        force=force,
+    )
+    for iid, recs in p2_batch["results_by_item"].items():
+        results_by_item.setdefault(iid, {}).update(recs)
+
+    blind_gate_errors: dict[str, list[str]] = dict(p2_batch["blind_gate_errors"])
+
+    # Stage 3: 4th distinct reproducer_id confirmation seat on positive hits
+    sem = asyncio.Semaphore(concurrency)
+    repro_tasks: list[asyncio.Task[dict[str, Any]]] = []
+    repro_ids: list[str] = []
+    for it in xhigh_items:
+        iid = it["item_id"]
+        should, hint = _needs_reproducer_seat(results_by_item[iid])
+        if should:
+            it_repro = {**it, "candidate_hint": hint}
+            repro_tasks.append(
+                asyncio.create_task(
+                    audit_single_mode_cached(
+                        sem=sem,
+                        item_packet=it_repro,
+                        mode="reproducer_seat",
+                        model=STATIC_AUDIT_PASS2_MODEL,
+                        effort="xhigh",
+                        cache_root=cache_root,
+                        sha=sha,
+                        reviewer_id=f"helium-xhigh-reproducer:{iid}",
+                        force=force,
+                    )
+                )
+            )
+            repro_ids.append(iid)
+
+    if repro_tasks:
+        repro_results = await asyncio.gather(*repro_tasks)
+        for iid, rec in zip(repro_ids, repro_results):
+            results_by_item[iid]["reproducer_seat"] = rec
+            # Validate full 4-seat blind + distinct reproducer_id anti-collusion gate
+            gate = {
+                "claimant_id": f"physproof-author:{next(x['module'] for x in xhigh_items if x['item_id'] == iid)}",
+                "blind_audits": [results_by_item[iid][m] for m in REQUIRED_STATIC_AUDIT_MODES],
+                "require_reproducer_seat": True,
+                "reproducer_seat": {
+                    "reproducer_id": rec["reviewer_id"],
+                    "narrative_stripped": rec["narrative_stripped"],
+                },
+            }
+            ok, errs = validate_static_audit_gate(gate)
+            if not ok:
+                blind_gate_errors[iid] = errs
+
+    # Stage 4: Evaluate Dissent Trigger on 10% random non-Pass-2 spot-check cones
+    spot_escapes: list[dict[str, Any]] = []
+    for it in spot_items:
+        iid = it["item_id"]
+        recs = results_by_item[iid]
+        rep = (recs.get("reproducer_seat") or {}).get("result") or {}
+        if rep.get("defect_detected") and rep.get("severity") in ("tier0_critical", "tier1_semantic"):
+            spot_escapes.append({
+                "cone_id": iid,
+                "band": it.get("band"),
+                "primary_pillar": it.get("primary_pillar"),
+                "severity": rep.get("severity"),
+                "defect_class": rep.get("defect_class"),
+                "target_decl": rep.get("target_decl"),
+                "first_unjustified_step": rep.get("first_unjustified_step"),
+            })
+
+    dissent_triggered = len(spot_escapes) >= 2
+    escalated_ids: list[str] = []
+    if dissent_triggered:
+        # Escalate remaining non-Pass-2 cones in affected bands/pillars via Blind XHigh + Reproducer
+        esc_bands = {e["band"] for e in spot_escapes if e.get("band")}
+        esc_pillars = {e["primary_pillar"] for e in spot_escapes if e.get("primary_pillar")}
+        already = {it["item_id"] for it in xhigh_items}
+        esc_items = [
+            it for it in items
+            if it["item_id"] not in already
+            and (it.get("band") in esc_bands or it.get("primary_pillar") in esc_pillars)
+        ]
+        if esc_items:
+            esc_batch = await run_batch_audit(
+                esc_items,
+                cache_root=cache_root,
+                sha=sha,
+                concurrency=concurrency,
+                run_pass1=False,
+                run_pass2=True,
+                force=force,
+            )
+            for iid, recs in esc_batch["results_by_item"].items():
+                results_by_item.setdefault(iid, {}).update(recs)
+            blind_gate_errors.update(esc_batch["blind_gate_errors"])
+            esc_repro_tasks: list[asyncio.Task[dict[str, Any]]] = []
+            esc_repro_ids: list[str] = []
+            for it in esc_items:
+                iid = it["item_id"]
+                escalated_ids.append(iid)
+                should, hint = _needs_reproducer_seat(results_by_item[iid])
+                if should:
+                    esc_repro_tasks.append(
+                        asyncio.create_task(
+                            audit_single_mode_cached(
+                                sem=sem,
+                                item_packet={**it, "candidate_hint": hint},
+                                mode="reproducer_seat",
+                                model=STATIC_AUDIT_PASS2_MODEL,
+                                effort="xhigh",
+                                cache_root=cache_root,
+                                sha=sha,
+                                reviewer_id=f"helium-xhigh-reproducer:{iid}",
+                                force=force,
+                            )
+                        )
+                    )
+                    esc_repro_ids.append(iid)
+            if esc_repro_tasks:
+                for iid, rec in zip(esc_repro_ids, await asyncio.gather(*esc_repro_tasks)):
+                    results_by_item[iid]["reproducer_seat"] = rec
+
+    total_runs = (
+        len(items)
+        + len(xhigh_items) * len(REQUIRED_STATIC_AUDIT_MODES)
+        + len(repro_ids)
+        + len(escalated_ids) * len(REQUIRED_STATIC_AUDIT_MODES)
+    )
+    return {
+        "schema": "physproof-g5-helium-corpus-sweep/v1",
+        "sha": sha,
+        "concurrency": concurrency,
+        "pass1_model": STATIC_AUDIT_PASS1_MODEL,
+        "pass2_model": STATIC_AUDIT_PASS2_MODEL,
+        "total_authored_cones": len(items),
+        "pass1_cones": len(items),
+        "pass2_cone_ids": [it["item_id"] for it in pass2_items],
+        "spotcheck_cone_ids": [it["item_id"] for it in spot_items],
+        "reproducer_confirmed_ids": repro_ids,
+        "spotcheck_p0_p1_escapes": spot_escapes,
+        "dissent_trigger_threshold": 2,
+        "dissent_triggered": dissent_triggered,
+        "escalated_cone_ids": escalated_ids,
+        "total_llm_runs": total_runs,
+        "blind_gate_errors": blind_gate_errors,
+        "results_by_item": results_by_item,
+    }
+
+
+def format_g5_triage_digest(
+    sweep: dict[str, Any],
+    items: list[dict[str, Any]],
+    *,
+    seed_doc: dict[str, Any] | None = None,
+    slicer_report: dict[str, Any] | None = None,
+    max_rows: int = 30,
+) -> str:
+    """Emit ONE 1-page Ranked Triage Digest merging G5 confirmed hits + `g5_g8_triage_seed.json`."""
+    by_id = {it["item_id"]: it for it in items}
+    results = sweep["results_by_item"]
+    rows: list[tuple[int, int, str, str, str, str, str, str]] = []
+
+    seen_keys: set[tuple[str, str]] = set()
+    # 1. Include G5 confirmed & high-consensus hits
+    for iid, recs in sorted(results.items()):
+        if not any(m in recs for m in REQUIRED_STATIC_AUDIT_MODES):
+            continue
+        votes = 0
+        best_sev = 3
+        best_sev_lbl = "none"
+        best_cls = "clean"
+        best_decl = ""
+        best_gap = "none"
+        for m in REQUIRED_STATIC_AUDIT_MODES:
+            r = (recs.get(m) or {}).get("result") or {}
+            if r.get("defect_detected"):
+                votes += 1
+                sr = _SEV_RANK.get(str(r.get("severity")), 3)
+                if sr < best_sev:
+                    best_sev = sr
+                    best_sev_lbl = str(r.get("severity"))
+                    best_cls = str(r.get("defect_class"))
+                    best_decl = str(r.get("target_decl") or "")
+                    best_gap = str(r.get("first_unjustified_step") or "")[:110]
+        rep_rec = recs.get("reproducer_seat")
+        rep_res = (rep_rec or {}).get("result") or {}
+        if rep_rec is not None:
+            if not rep_res.get("defect_detected"):
+                continue  # Refuted by independent 4th reproducer seat
+            repro_badge = "CONFIRMED (4th seat)"
+            rep_sr = _SEV_RANK.get(str(rep_res.get("severity")), best_sev)
+            if rep_sr < best_sev:
+                best_sev = rep_sr
+                best_sev_lbl = str(rep_res.get("severity"))
+            if rep_res.get("target_decl"):
+                best_decl = str(rep_res["target_decl"])
+            if rep_res.get("first_unjustified_step"):
+                best_gap = str(rep_res["first_unjustified_step"])[:110]
+        elif votes >= 2:
+            repro_badge = "unconfirmed"
+        else:
+            continue
+        it = by_id.get(iid) or {}
+        src_tag = "G5-spot" if iid in set(sweep.get("spotcheck_cone_ids") or []) else "G5-P2"
+        key = (best_decl or iid, best_cls)
+        seen_keys.add(key)
+        rows.append((
+            best_sev,
+            -votes,
+            f"{iid} ({src_tag})",
+            best_decl or (it.get("modules") or [iid])[0],
+            best_sev_lbl,
+            f"{votes}/3 `{best_cls}` · {repro_badge}",
+            best_gap,
+            src_tag,
+        ))
+
+    # 2. Merge verified G2/G4 triage seed items (deduplicated)
+    if seed_doc and isinstance(seed_doc.get("items"), list):
+        for s_it in seed_doc["items"]:
+            sev_lbl = str(s_it.get("severity") or "tier1_semantic")
+            sr = _SEV_RANK.get(sev_lbl, 1)
+            cls = str(s_it.get("defect_class") or "scope_or_model_mismatch")
+            mod = str(s_it.get("module") or "")
+            if any(mod.rsplit(".", 1)[-1] in r[3] and cls in r[5] for r in rows):
+                continue
+            rows.append((
+                sr,
+                -len(s_it.get("detected_by") or []),
+                f"{s_it.get('id')} (Seed)",
+                mod,
+                sev_lbl,
+                f"seed `{cls}` ({', '.join(s_it.get('detected_by') or [])})",
+                str(s_it.get("summary") or "")[:110],
+                "seed",
+            ))
+
+    rows.sort()
+    sr_txt = ""
+    if slicer_report:
+        sr_txt = (
+            f"Cones: `{slicer_report.get('total_cones')}` (`{slicer_report.get('authored_cones')}` authored + "
+            f"`{slicer_report.get('tier_k_cones')}` Tier-K), `cross_cone_cycles={slicer_report.get('cross_cone_cycles')}`, "
+            f"`max_packet_tokens={slicer_report.get('max_packet_tokens')}` `<= 140,000`, "
+            f"`total_truncated_defs={slicer_report.get('total_truncated_defs')}`, "
+            f"`vendor_stub_bytes={slicer_report.get('vendor_stub_bytes')}`."
+        )
+    escapes = sweep.get("spotcheck_p0_p1_escapes") or []
+    dissent_str = (
+        f"**FIRED** (`{len(escapes)} >= 2` P0/P1 escapes; escalated `{len(sweep.get('escalated_cone_ids') or [])}` cones)"
+        if sweep.get("dissent_triggered")
+        else f"**CLEAR** (`{len(escapes)}/2` threshold P0/P1 escapes across `{len(sweep.get('spotcheck_cone_ids') or [])}` random non-Pass-2 cones)"
+    )
+    lines = [
+        f"# Gate G5 — Calibrated Static Helium Corpus Audit: 1-Page Ranked Triage Digest (`{sweep['sha']}`)",
+        "",
+        f"- **Ruling & Policy:** `CNL-20261221-1D2A` Gate G5 · `M#11633` (`corpus_module_swarm >= 50` modules) · `kernel_authority == 0` (off-kernel triage only; zero paid APIs; zero `/swarm`; atomic `os.replace` checkpoints).",
+        f"- **Slicer Parity (`PhysProof @ {sweep['sha']}`):** {sr_txt}",
+        f"- **Sweep Accounting:** Pass 1 `Helium High` = `{sweep['pass1_cones']}` authored cones · Pass 2 `3-mode Blind Helium XHigh` = `{len(sweep['pass2_cone_ids'])} x 3 = {len(sweep['pass2_cone_ids']) * 3}` runs · 4th `reproducer_id` confirmation = `{len(sweep['reproducer_confirmed_ids'])}` runs · `10%` Spot-Check = `{len(sweep['spotcheck_cone_ids'])} x 3 = {len(sweep['spotcheck_cone_ids']) * 3}` runs · Total = `{sweep['total_llm_runs']}` runs · Blind Gate Errors = `{len(sweep['blind_gate_errors'])}`.",
+        f"- **Dissent Trigger:** {dissent_str}.",
+        "",
+        "## Ranked Triage Queue (Merged G5 Confirmed Hits + `benchmarks/g5_g8_triage_seed.json`)",
+        "",
+        "| Rank | Source / Cone | Target Module / Declaration | Severity | Consensus & Seat Verification | First Unjustified Step / Summary |",
+        "|---:|---|---|---|---|---|",
+    ]
+    for rank, (_, _, src_id, target, sev, cons, gap, _) in enumerate(rows[:max_rows], 1):
+        safe_gap = gap.replace("|", "\\|").replace("\n", " ")
+        safe_tgt = target.replace("|", "\\|").replace("\n", " ")
+        lines.append(f"| {rank} | `{src_id}` | `{safe_tgt}` | `{sev}` | {cons} | {safe_gap} |")
+    if not rows:
+        lines.append("| — | — | — | `none` | `0/3` | No confirmed defects flagged. |")
+    lines.extend([
+        "",
+        "> **Epistemic Boundary (`TRUST.md`):** Findings above are Class-C off-kernel static audit signals for principal review and `G6`–`G8` scheduling; none alter Lean `v4.37.0` kernel verdicts.",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run zero-tool Helium static audit over narrative-stripped Lean packets.")
-    ap.add_argument("--benchmark", type=Path, required=True, help="Path to packet JSON (e.g. benchmarks/vacuity_m0_36.json)")
+    grp = ap.add_mutually_exclusive_group(required=True)
+    grp.add_argument("--benchmark", type=Path, help="Path to packet JSON (e.g. benchmarks/vacuity_m0_36.json)")
+    grp.add_argument("--slicer-dir", type=Path, help="Path to G2/G5 Order-Convex slicer directory (contains cones_index.json)")
+    ap.add_argument("--physproof-dir", type=Path, default=None, help="PhysProof repo path (required with --slicer-dir)")
+    ap.add_argument("--git-rev", type=str, default=None, help="Read PhysProof sources from committed git rev")
+    ap.add_argument("--seed-json", type=Path, default=REPO_ROOT / "benchmarks" / "g5_g8_triage_seed.json")
+    ap.add_argument("--pass2-count", type=int, default=42)
+    ap.add_argument("--spotcheck-fraction", type=float, default=0.10)
     ap.add_argument("--sha", type=str, default="3cf2cffb", help="Commit SHA key for ~/.cache/physproof-forge/<sha>/")
     ap.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE_ROOT)
     ap.add_argument("--concurrency", type=int, default=DEFAULT_SEMAPHORE_LIMIT)
@@ -534,6 +1161,52 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--pass2-only", action="store_true")
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args(argv)
+
+    if args.slicer_dir is not None:
+        if args.physproof_dir is None:
+            ap.error("--physproof-dir is required with --slicer-dir")
+        seed_doc = json.loads(args.seed_json.read_text(encoding="utf-8")) if args.seed_json and args.seed_json.is_file() else None
+        seed_mods = {str(it["module"]) for it in (seed_doc or {}).get("items") or [] if it.get("module")}
+        slicer_report_path = args.slicer_dir / "slicer_report.json"
+        slicer_report = json.loads(slicer_report_path.read_text(encoding="utf-8")) if slicer_report_path.is_file() else None
+        items = build_cone_item_packets(
+            slicer_dir=args.slicer_dir,
+            physproof_dir=args.physproof_dir,
+            git_rev=args.git_rev,
+        )
+        sweep = asyncio.run(
+            run_corpus_cone_sweep(
+                items,
+                cache_root=args.cache_root,
+                sha=args.sha,
+                concurrency=args.concurrency,
+                pass2_count=args.pass2_count,
+                spotcheck_fraction=args.spotcheck_fraction,
+                seed_modules=seed_mods,
+                force=args.force,
+            )
+        )
+        if sweep["blind_gate_errors"]:
+            print("FAIL: blind isolation gate errors:", json.dumps(sweep["blind_gate_errors"], indent=2))
+            return 2
+        digest = format_g5_triage_digest(sweep, items, seed_doc=seed_doc, slicer_report=slicer_report)
+        atomic_write_json(args.report_out, sweep)
+        digest_path = args.digest_out or (args.cache_root / args.sha / "triage_digest.md")
+        digest_path.parent.mkdir(parents=True, exist_ok=True)
+        digest_path.write_text(digest, encoding="utf-8")
+        print(json.dumps({
+            "report_out": str(args.report_out),
+            "digest_out": str(digest_path),
+            "total_authored_cones": sweep["total_authored_cones"],
+            "pass2_cones": len(sweep["pass2_cone_ids"]),
+            "spotcheck_cones": len(sweep["spotcheck_cone_ids"]),
+            "reproducer_confirmed": len(sweep["reproducer_confirmed_ids"]),
+            "spotcheck_escapes": len(sweep["spotcheck_p0_p1_escapes"]),
+            "dissent_triggered": sweep["dissent_triggered"],
+            "total_llm_runs": sweep["total_llm_runs"],
+            "blind_gate_errors": len(sweep["blind_gate_errors"]),
+        }, indent=2))
+        return 0
 
     bench = json.loads(args.benchmark.read_text(encoding="utf-8"))
     items: list[dict[str, Any]] = bench["items"]
