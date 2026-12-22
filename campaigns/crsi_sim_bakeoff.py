@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime as dt
 import hashlib
 import json
@@ -77,6 +77,7 @@ from forge.prover_swarm import (
 from forge.sim_ledger import (
     SimLedger,
     StratifiedSplit,
+    alpha_rename_lean_target,
     render_sim_for_optimizer,
 )
 from forge.slean_repl_prober import STANDARD_AXIOMS, ZERO_AXIOMS
@@ -199,7 +200,14 @@ def _split_signature_and_goal(statement_code: str) -> tuple[str, str]:
 def _parse_statement_binders(statement_code: str) -> dict[str, list[tuple[str, str]]]:
     """Parse typed data variables and hypotheses generically from the theorem binder prefix."""
     binders_prefix, _ = _split_signature_and_goal(statement_code)
+    space_types = set(
+        re.findall(
+            r"\[\s*(?:InnerProductSpace\s+\S+|NormedAddCommGroup)\s+([A-Za-z_][A-Za-z0-9_']*)\s*\]",
+            binders_prefix,
+        )
+    )
     data_vars: list[tuple[str, str]] = []
+    vec_vars: list[tuple[str, str]] = []
     hyps: list[tuple[str, str]] = []
     for _open_ch, lhs, rhs in _BINDER_GROUP_RE.findall(binders_prefix):
         rhs_clean = " ".join(rhs.split())
@@ -207,10 +215,14 @@ def _parse_statement_binders(statement_code: str) -> dict[str, list[tuple[str, s
         if any(op in rhs_clean for op in ("≤", "<", "=", ">", "≥", "∧", "∨", "→")):
             for nm in names:
                 hyps.append((nm, rhs_clean))
-        elif rhs_clean in ("Nat", "Int", "ℝ", "Real", "E") or rhs_clean.startswith("Matrix"):
+        elif rhs_clean in space_types:
+            for nm in names:
+                vec_vars.append((nm, rhs_clean))
+                data_vars.append((nm, rhs_clean))
+        elif rhs_clean in ("Nat", "Int", "ℝ", "Real") or rhs_clean.startswith("Matrix"):
             for nm in names:
                 data_vars.append((nm, rhs_clean))
-    return {"vars": data_vars, "hyps": hyps}
+    return {"vars": data_vars, "vec_vars": vec_vars, "hyps": hyps}
 
 
 def _extract_goal_body(statement_code: str) -> str:
@@ -233,7 +245,7 @@ def synthesize_target_agnostic_candidates(
     var_names = [nm for nm, _ in parsed["vars"]]
     nat_vars = [nm for nm, ty in parsed["vars"] if ty == "Nat"]
     real_vars = [nm for nm, ty in parsed["vars"] if ty in ("ℝ", "Real")]
-    vec_vars = [nm for nm, ty in parsed["vars"] if ty == "E"]
+    vec_vars = [nm for nm, _ in parsed["vec_vars"]]
     hyps = parsed["hyps"]
     le_hyps = [nm for nm, ty in hyps if "≤" in ty]
     lt_hyps = [nm for nm, ty in hyps if "<" in ty]
@@ -1338,6 +1350,23 @@ def build_bakeoff_sim_and_receipt(
 
     ev_r4_unpruned = _verify_and_audit_eval_rows(by_sc_split.get(("round4_unpruned", "evolve"), []), tmap)
     ev_r4_pruned = _verify_and_audit_eval_rows(by_sc_split.get(("round4_rule9_pruned", "evolve"), []), tmap)
+    # Engage Wave-3 Subtractive Over-Scaffolding Canary on unpruned R4 regression before Rule-9 prune clears it
+    r3_pps = (ev_r3["total_probes"] / ev_r3["passed_count"]) if ev_r3["passed_count"] > 0 else 0.0
+    r4_unp_pps = (
+        (ev_r4_unpruned["total_probes"] / ev_r4_unpruned["passed_count"])
+        if ev_r4_unpruned["passed_count"] > 0
+        else 0.0
+    )
+    r4_unp_rej_rate = (
+        ev_r4_unpruned["interlock_rejections"] / max(1, ev_r4_unpruned["total_targets"])
+    )
+    overscaffolding_canary = ledger.check_overscaffolding_drift(
+        mean_proof_loc_ratio=ev_r4_unpruned["mean_proof_loc_ratio"],
+        interlock_rejection_rate=r4_unp_rej_rate,
+        probes_per_solve=r4_unp_pps,
+        prior_probes_per_solve=r3_pps,
+        engage_lock=True,
+    )
     st4 = ledger.stage_attempt(
         root_cause="Col-4 setting_dependent_adapter over-scaffolding injects dead have/trivial wrappers rejected by P5->P8 interlock",
         action_summary=(
@@ -1356,6 +1385,7 @@ def build_bakeoff_sim_and_receipt(
         },
         stratum="standard",
         baseline_passed_targets=ev_r3["passed_ids"],
+        attempt_mode="rule9_prune",
     )
     c4 = ledger.commit_attempt_outcome(
         attempt_id=st4.attempt_id,
@@ -1421,6 +1451,8 @@ def build_bakeoff_sim_and_receipt(
             "attempt_count": sum(len(p.get("attempts", [])) for p in reloaded.problems),
             "carried_from": carried,
             "rule9_prune_triggers": rule9_triggers,
+            "overscaffolding_canary": overscaffolding_canary,
+            "subtractive_lock_cleared": not bool(reloaded.subtractive_lock and reloaded.subtractive_lock.get("active")),
             "heldout_leakage_firewall_verified": True,
         },
         "slean_telemetry": {
@@ -1617,10 +1649,64 @@ def execute_live_colab_bakeoff(
     return receipt
 
 
+def run_alpha_blindness_canary(
+    *,
+    seed: str = "alpha-blindness-w3",
+    scaffold_id: str = "round4_rule9_pruned",
+) -> dict[str, Any]:
+    """Proposal #4 alpha-renaming blindness check across all 12 X_heldout targets.
+
+    Deterministically alpha-renames every held-out theorem name and explicit binder,
+    then verifies that `synthesize_target_agnostic_candidates` generates structurally
+    alpha-equivalent proof candidates (zero identifier memorization).
+    """
+    split = partition_benchmark_targets()
+    tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
+    checked = 0
+    structural_matches = 0
+    details: list[dict[str, Any]] = []
+    for tid in split.held_out_ids:
+        orig_t = tmap[tid]
+        ren = alpha_rename_lean_target(orig_t.statement_code, seed=seed)
+        alpha_t = replace(
+            orig_t,
+            target_id=f"{orig_t.target_id}_alpha",
+            decl_name=ren["renamed_name"],
+            statement_code=ren["renamed_statement"],
+        )
+        orig_cands = synthesize_target_agnostic_candidates(orig_t, scaffold_id)
+        alpha_cands = synthesize_target_agnostic_candidates(alpha_t, scaffold_id)
+        orig_ids = [cid for cid, _ in orig_cands]
+        alpha_ids = [cid for cid, _ in alpha_cands]
+        matched = orig_ids == alpha_ids and len(alpha_ids) > 0
+        checked += 1
+        if matched:
+            structural_matches += 1
+        details.append(
+            {
+                "tier": orig_t.tier,
+                "renamed_binders": len(ren["binder_map"]),
+                "candidate_ids_match": matched,
+                "candidate_count": len(alpha_ids),
+            }
+        )
+    return {
+        "schema": "physproof-alpha-blindness-canary/v1",
+        "kernel_authority": KERNEL_AUTHORITY,
+        "seed": seed,
+        "scaffold_id": scaffold_id,
+        "held_out_checked": checked,
+        "structural_parity_count": structural_matches,
+        "parity_ok": checked > 0 and structural_matches == checked,
+        "details": details,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Live 3-Round ForgeSIM Bake-Off + Rule-9 Prune Experiment")
     ap.add_argument("--dry-run", action="store_true", help="Print dry-run split & candidate plan without touching Colab")
     ap.add_argument("--execute", action="store_true", help="Execute live on Google Colab U1 CPU High-RAM")
+    ap.add_argument("--alpha-blindness-check", action="store_true", help="Run Proposal #4 alpha-renaming blindness canary on X_heldout")
     ap.add_argument("--slot", default=DEFAULT_BAKEOFF_SLOT, choices=("u1", "u2", "u3"))
     ap.add_argument("--session", default=DEFAULT_BAKEOFF_SESSION)
     ap.add_argument("--treasury-cu", type=float, default=None, help="Live treasury CU balance for reserve-floor preflight")
@@ -1636,6 +1722,12 @@ def main(argv: list[str] | None = None) -> int:
     if not ok_name:
         raise ValueError(err_name)
     est_cu = assert_bakeoff_cu_preflight(treasury_balance_cu=args.treasury_cu)
+
+    if args.alpha_blindness_check:
+        canary = run_alpha_blindness_canary()
+        assert_zero_pii(json.dumps(canary, sort_keys=True), context="crsi_alpha_blindness_canary")
+        print(json.dumps(canary, indent=2, sort_keys=True))
+        return 0 if canary["parity_ok"] else 1
 
     if args.dry_run or not args.execute:
         payload = build_remote_bakeoff_payload()

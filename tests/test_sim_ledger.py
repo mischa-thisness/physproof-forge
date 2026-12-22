@@ -10,8 +10,10 @@ from forge.sim_ledger import (
     KERNEL_AUTHORITY,
     SCHEMA_FORGE_SIM,
     HeldOutLeakageError,
+    OverScaffoldingLockError,
     SimFirewallError,
     SimLedger,
+    alpha_rename_lean_target,
     assert_sim_touched_components_allowed,
     partition_evolve_heldout,
     render_sim_for_optimizer,
@@ -318,6 +320,113 @@ class TestSimLedger(unittest.TestCase):
                 )
 
         self.assertEqual(len(ALLOWED_TABLE4_CATEGORIES), 4)
+
+    def test_overscaffolding_subtractive_lock_engages_blocks_additive_and_clears_on_rule9_prune(self) -> None:
+        split = partition_evolve_heldout(_sample_items())
+        ledger = SimLedger.from_split(split)
+        ev0, ev1 = split.evolve_ids[:2]
+
+        # Healthy run does NOT engage lock
+        ok_drift = ledger.check_overscaffolding_drift(
+            mean_proof_loc_ratio=1.08,
+            interlock_rejection_rate=0.0,
+        )
+        self.assertFalse(ok_drift["drift_detected"])
+        self.assertFalse(ok_drift["subtractive_lock_active"])
+
+        # Seed baseline attempt + upgrade capability tier
+        s0 = ledger.stage_attempt(
+            root_cause="Initial CIC_0 tactic chain",
+            action_summary="Add baseline tactic",
+            predicted_targets=[ev0],
+            touched_components=["forge/prover_swarm.py"],
+            table4_category="reused_directly",
+            provenance=_valid_prov("Gemini Neon (High)", round_num=1),
+        )
+        ledger.commit_attempt_outcome(
+            attempt_id=s0.attempt_id,
+            passed_targets=[ev0],
+            total=12,
+            observation_summary="ev0 verified",
+        )
+        ledger.carry_forward(next_policy_model="Gemini Neon (XHigh)", session_tag="wave3-upgrade")
+
+        # Trigger over-scaffolding drift (LOC bloat + interlock spike + post-upgrade probe regression)
+        drift = ledger.check_overscaffolding_drift(
+            mean_proof_loc_ratio=1.48,
+            interlock_rejection_rate=0.17,
+            probes_per_solve=5.2,
+            prior_probes_per_solve=1.8,
+        )
+        self.assertTrue(drift["drift_detected"])
+        self.assertTrue(drift["subtractive_lock_active"])
+        self.assertEqual(len(drift["triggers"]), 3)
+        self.assertIn("SUBTRACTIVE_LOCK_ACTIVE", render_sim_for_optimizer(ledger))
+
+        # Additive attempts are now BLOCKED fail-closed
+        with self.assertRaises(OverScaffoldingLockError):
+            ledger.stage_attempt(
+                root_cause="More scaffolding",
+                action_summary="Add redundant adapter",
+                predicted_targets=[ev1],
+                touched_components=["forge/prover_swarm.py"],
+                table4_category="setting_dependent_adapter",
+                provenance=_valid_prov("Gemini Neon (XHigh)", round_num=2),
+                attempt_mode="additive",
+            )
+
+        # Rule-9 prune attempt is allowed and clears the lock when non-regressing
+        prune_staged = ledger.stage_attempt(
+            root_cause="Rule-9 prune pass after Neon XHigh upgrade",
+            action_summary="Remove bloated adapter scaffolding",
+            predicted_targets=[ev1],
+            touched_components=["forge/prover_swarm.py"],
+            table4_category="reused_with_adaptation",
+            provenance=_valid_prov("Gemini Neon (XHigh)", round_num=2),
+            baseline_passed_targets=[ev0],
+            attempt_mode="rule9_prune",
+        )
+        ledger.commit_attempt_outcome(
+            attempt_id=prune_staged.attempt_id,
+            passed_targets=[ev0, ev1],
+            total=12,
+            observation_summary="Pruned scaffolding cleanly; 0 regressions",
+        )
+        self.assertFalse(ledger.subtractive_lock["active"])
+        self.assertEqual(ledger.subtractive_lock["cleared_by_attempt_id"], prune_staged.attempt_id)
+
+        # Additive attempts succeed again after clearing
+        after = ledger.stage_attempt(
+            root_cause="Post-prune clean refinement",
+            action_summary="Targeted lemma hint",
+            predicted_targets=[ev1],
+            touched_components=["forge/prover_swarm.py"],
+            table4_category="reused_directly",
+            provenance=_valid_prov("Gemini Neon (XHigh)", round_num=3),
+            attempt_mode="additive",
+        )
+        self.assertTrue(after.attempt_id)
+
+    def test_alpha_rename_lean_target_preserves_structure_and_rejects_invalid_decl(self) -> None:
+        stmt = "theorem q411_scale (x y : Int) (hx : 0 <= x) : x + y = y + x"
+        r1 = alpha_rename_lean_target(stmt, seed="alpha-w3")
+        r2 = alpha_rename_lean_target(stmt, seed="alpha-w3")
+        self.assertEqual(r1, r2)
+        self.assertNotEqual(r1["renamed_name"], "q411_scale")
+        self.assertIn("x", r1["binder_map"])
+        self.assertIn("y", r1["binder_map"])
+        self.assertIn("hx", r1["binder_map"])
+        self.assertNotEqual(r1["renamed_statement"], stmt)
+        self.assertIn(r1["binder_map"]["x"], r1["renamed_statement"])
+        self.assertIn(r1["binder_map"]["y"], r1["renamed_statement"])
+        # Dotted projections must not be corrupted
+        stmt_dot = "theorem mat_tr (M : Matrix (Fin 2) (Fin 2) Real) : Matrix.trace M = Matrix.trace M"
+        rd = alpha_rename_lean_target(stmt_dot, seed="alpha-w3")
+        self.assertIn("Matrix.trace", rd["renamed_statement"])
+        self.assertIn(rd["binder_map"]["M"], rd["renamed_statement"])
+        # Invalid non-theorem input fails closed
+        with self.assertRaises(SimFirewallError):
+            alpha_rename_lean_target("def not_a_theorem := 1")
 
 
 if __name__ == "__main__":

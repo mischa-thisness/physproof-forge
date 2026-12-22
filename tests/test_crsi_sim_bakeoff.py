@@ -23,6 +23,7 @@ from campaigns.crsi_sim_bakeoff import (
     build_remote_bakeoff_payload,
     main as bakeoff_main,
     render_remote_bakeoff_worker_script,
+    run_alpha_blindness_canary,
     synthesize_target_agnostic_candidates,
 )
 from forge.prover_swarm import BENCHMARK_TARGETS, partition_benchmark_targets
@@ -222,6 +223,13 @@ class TestCrsiSimBakeoff(unittest.TestCase):
         self.assertEqual(plan["evolve_count"], 12)
         self.assertEqual(plan["held_out_count"], 12)
         assert_zero_pii(buf.getvalue(), context="test_bakeoff_cli_dry_run")
+
+    def test_alpha_blindness_canary_passes_12_of_12_heldout(self) -> None:
+        canary = run_alpha_blindness_canary()
+        self.assertEqual(canary["held_out_checked"], 12)
+        self.assertEqual(canary["structural_parity_count"], 12)
+        self.assertTrue(canary["parity_ok"])
+        assert_zero_pii(json.dumps(canary, sort_keys=True), context="test_alpha_blindness_canary")
 
 
 if __name__ == "__main__":

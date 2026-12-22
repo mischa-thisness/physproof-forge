@@ -33,6 +33,7 @@ from dataclasses import asdict, dataclass
 import datetime as dt
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
@@ -53,6 +54,9 @@ ALLOWED_TABLE4_CATEGORIES: tuple[str, ...] = (
     "inherited_and_extended",
     "setting_dependent_adapter",
 )
+ALLOWED_ATTEMPT_MODES: tuple[str, ...] = ("additive", "rule9_prune")
+DEFAULT_MAX_LOC_RATIO: float = 1.35
+DEFAULT_MAX_INTERLOCK_REJECTION_RATE: float = 0.10
 
 _FORBIDDEN_COMPONENT_EXACT: frozenset[str] = frozenset(
     {
@@ -127,6 +131,10 @@ class HeldOutLeakageError(SimFirewallError):
     """Fail-closed exception raised when any held-out target leaks into SIM."""
 
 
+class OverScaffoldingLockError(SimFirewallError):
+    """Fail-closed exception raised when subtractive Rule-9 lock blocks additive edits."""
+
+
 @dataclass(frozen=True)
 class StratifiedSplit:
     seed: str
@@ -160,6 +168,7 @@ class StagedAttempt:
     provenance: dict[str, Any]
     baseline_passed_targets: tuple[str, ...]
     staged_utc: str
+    attempt_mode: str = "additive"
 
 
 def _utc_now() -> str:
@@ -330,6 +339,7 @@ class SimLedger:
         next_id: int = 1,
         aliases: dict[str, str] | None = None,
         problems: list[dict[str, Any]] | None = None,
+        subtractive_lock: dict[str, Any] | None = None,
     ) -> None:
         self.next_id: int = max(1, int(next_id))
         self.carried_from: dict[str, Any] | None = dict(carried_from) if carried_from else None
@@ -337,6 +347,7 @@ class SimLedger:
         self.heldout_split_sha256: str = str(heldout_split_sha256 or "")
         self.aliases: dict[str, str] = dict(aliases or {})
         self.problems: list[dict[str, Any]] = [dict(p) for p in (problems or [])]
+        self.subtractive_lock: dict[str, Any] | None = dict(subtractive_lock) if subtractive_lock else None
 
         self._evolve_ids: set[str] = {str(x).strip() for x in evolve_ids if str(x).strip()}
         self._held_out_ids: set[str] = {str(x).strip() for x in held_out_ids if str(x).strip()}
@@ -474,8 +485,19 @@ class SimLedger:
         stratum: str = "default",
         problem_id: str | None = None,
         baseline_passed_targets: Sequence[str] = (),
+        attempt_mode: str = "additive",
     ) -> StagedAttempt:
         """Pre-evaluation lock: validate targets, model provenance, TCB firewall, and zero-PII."""
+        if attempt_mode not in ALLOWED_ATTEMPT_MODES:
+            raise SimFirewallError(
+                f"Invalid attempt_mode={attempt_mode!r}; expected one of {ALLOWED_ATTEMPT_MODES}."
+            )
+        if self.subtractive_lock and self.subtractive_lock.get("active") and attempt_mode != "rule9_prune":
+            raise OverScaffoldingLockError(
+                "Over-scaffolding subtractive lock ACTIVE "
+                f"(triggers={self.subtractive_lock.get('triggers')}): additive edits are BLOCKED "
+                "until a non-regressing attempt_mode='rule9_prune' simplification pass clears the lock."
+            )
         if not isinstance(root_cause, str) or not root_cause.strip():
             raise SimFirewallError("root_cause must be a non-empty string.")
         if not isinstance(action_summary, str) or not action_summary.strip():
@@ -582,6 +604,7 @@ class SimLedger:
             provenance=clean_prov,
             baseline_passed_targets=base_list,
             staged_utc=_utc_now(),
+            attempt_mode=attempt_mode,
         )
         self._staged[attempt_id] = staged
         return staged
@@ -634,6 +657,7 @@ class SimLedger:
             "staged_utc": staged.staged_utc,
             "committed_utc": _utc_now(),
             "action": staged.action_summary,
+            "attempt_mode": staged.attempt_mode,
             "touched_components": list(staged.touched_components),
             "table4_category": staged.table4_category,
             "predicted_targets": list(staged.predicted_targets),
@@ -660,7 +684,73 @@ class SimLedger:
             raise SimFirewallError(f"Problem {staged.problem_id!r} missing during commit.")
         prob["attempts"].append(record)
         del self._staged[attempt_id]
+        if (
+            staged.attempt_mode == "rule9_prune"
+            and self.subtractive_lock
+            and self.subtractive_lock.get("active")
+            and len(source_regressions) == 0
+            and len(passed_set) >= len(base_set)
+        ):
+            self.subtractive_lock["active"] = False
+            self.subtractive_lock["cleared_by_attempt_id"] = staged.attempt_id
+            self.subtractive_lock["cleared_utc"] = _utc_now()
         return record
+
+    def check_overscaffolding_drift(
+        self,
+        *,
+        mean_proof_loc_ratio: float,
+        interlock_rejection_rate: float,
+        probes_per_solve: float | None = None,
+        prior_probes_per_solve: float | None = None,
+        max_loc_ratio: float = DEFAULT_MAX_LOC_RATIO,
+        max_interlock_rejection_rate: float = DEFAULT_MAX_INTERLOCK_REJECTION_RATE,
+        engage_lock: bool = True,
+    ) -> dict[str, Any]:
+        """Detect Table-1 over-scaffolding drift and engage the Rule-9 subtractive lock."""
+        for lbl, val in (
+            ("mean_proof_loc_ratio", mean_proof_loc_ratio),
+            ("interlock_rejection_rate", interlock_rejection_rate),
+            ("max_loc_ratio", max_loc_ratio),
+            ("max_interlock_rejection_rate", max_interlock_rejection_rate),
+        ):
+            fv = float(val)
+            if not math.isfinite(fv) or fv < 0.0:
+                raise SimFirewallError(f"{lbl} must be a finite non-negative float (got {val!r}).")
+
+        triggers: list[str] = []
+        if float(mean_proof_loc_ratio) > float(max_loc_ratio):
+            triggers.append(f"loc_bloat:{float(mean_proof_loc_ratio):.2f}>{float(max_loc_ratio):.2f}")
+        if float(interlock_rejection_rate) > float(max_interlock_rejection_rate):
+            triggers.append(
+                f"interlock_spike:{float(interlock_rejection_rate):.3f}>{float(max_interlock_rejection_rate):.3f}"
+            )
+        if probes_per_solve is not None and prior_probes_per_solve is not None:
+            p_cur = float(probes_per_solve)
+            p_prev = float(prior_probes_per_solve)
+            if not math.isfinite(p_cur) or not math.isfinite(p_prev) or p_cur < 0.0 or p_prev < 0.0:
+                raise SimFirewallError("probes_per_solve values must be finite non-negative floats.")
+            if (
+                p_prev > 0.0
+                and p_cur > p_prev * 1.15
+                and bool(self.carried_from and self.carried_from.get("capability_upgraded"))
+            ):
+                triggers.append(f"post_upgrade_probe_regression:{p_cur:.2f}>{p_prev:.2f}*1.15")
+
+        drift_detected = bool(triggers)
+        if drift_detected and engage_lock:
+            self.subtractive_lock = {
+                "active": True,
+                "triggers": list(triggers),
+                "mean_proof_loc_ratio": round(float(mean_proof_loc_ratio), 4),
+                "interlock_rejection_rate": round(float(interlock_rejection_rate), 4),
+                "engaged_utc": _utc_now(),
+            }
+        return {
+            "drift_detected": drift_detected,
+            "subtractive_lock_active": bool(self.subtractive_lock and self.subtractive_lock.get("active")),
+            "triggers": triggers,
+        }
 
     def carry_forward(
         self,
@@ -753,6 +843,7 @@ class SimLedger:
             "held_out_id_hashes": sorted(self._held_out_id_hashes),
             "aliases": dict(sorted(self.aliases.items())),
             "problems": self.problems,
+            "subtractive_lock": self.subtractive_lock,
         }
 
     def ledger_sha256(self) -> str:
@@ -790,6 +881,7 @@ class SimLedger:
             next_id=int(doc.get("next_id", 1)),
             aliases=doc.get("aliases") or {},
             problems=doc.get("problems") or [],
+            subtractive_lock=doc.get("subtractive_lock"),
         )
         # Re-verify every stored problem/attempt against held-out firewall on load
         for p in ledger.problems:
@@ -831,6 +923,11 @@ def render_sim_for_optimizer(
         lines.append(f"- carried_from: {json.dumps(ledger.carried_from, sort_keys=True)}")
     if ledger.aliases:
         lines.append(f"- merged_aliases: {json.dumps(ledger.aliases, sort_keys=True)}")
+    if ledger.subtractive_lock and ledger.subtractive_lock.get("active"):
+        lines.append(
+            f"- SUBTRACTIVE_LOCK_ACTIVE: {json.dumps(ledger.subtractive_lock, sort_keys=True)} "
+            "(additive edits blocked until non-regressing attempt_mode='rule9_prune')"
+        )
 
     lines.append("")
     lines.append("## CRSI Operating Rules (Appendix A.2 Rules 1-8 + Rule 9 Frontier Prune Pass)")
@@ -884,3 +981,128 @@ def render_sim_for_optimizer(
             )
     _scrub_sim_payload(rendered, context="forge_sim_render_optimizer")
     return rendered
+
+
+_LEAN_RESERVED_TOKENS: frozenset[str] = frozenset(
+    {
+        "theorem", "lemma", "def", "example", "by", "fun", "forall", "exists",
+        "let", "in", "have", "show", "where", "match", "with", "if", "then", "else",
+        "true", "false", "True", "False", "Prop", "Type", "Sort", "Nat", "Int", "Real",
+        "Bool", "BitVec", "Fin", "Matrix", "List", "Option", "And", "Or", "Not",
+    }
+)
+_DECL_HEAD_RE = re.compile(r"^(\s*(?:theorem|lemma)\s+)([A-Za-z_][A-Za-z0-9_']*)([\s\S]*)$")
+
+
+def _split_top_level_sig_colon(tail: str) -> tuple[str, str]:
+    depth_p = depth_b = depth_s = 0
+    for i, ch in enumerate(tail):
+        if ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            depth_p = max(0, depth_p - 1)
+        elif ch == "{":
+            depth_b += 1
+        elif ch == "}":
+            depth_b = max(0, depth_b - 1)
+        elif ch == "[":
+            depth_s += 1
+        elif ch == "]":
+            depth_s = max(0, depth_s - 1)
+        elif ch == ":" and depth_p == 0 and depth_b == 0 and depth_s == 0:
+            if i + 1 < len(tail) and tail[i + 1] == "=":
+                continue
+            return tail[:i], tail[i + 1 :]
+    return tail, ""
+
+
+def alpha_rename_lean_target(statement: str, *, seed: str = "alpha-v1") -> dict[str, Any]:
+    """Deterministically alpha-rename theorem name & explicit binders for blindness verification.
+
+    Proves blind held-out gains reflect structural generalization rather than identifier
+    or template memorization. Fails closed if the rename would be a no-op.
+    """
+    m = _DECL_HEAD_RE.match(statement)
+    if not m:
+        raise SimFirewallError("alpha_rename_lean_target expects a `theorem` or `lemma` declaration.")
+    prefix, orig_name, rest = m.group(1), m.group(2), m.group(3)
+    sig_binders, goal_body = _split_top_level_sig_colon(rest)
+
+    tag = _sha256_text(f"{seed}|{orig_name}")[:6]
+    renamed_name = f"{orig_name}_alpha_{tag}"
+
+    # Collect explicit bound variable names from balanced top-level (...) and {...} binder groups
+    binder_map: dict[str, str] = {}
+    used_idx = 0
+    i = 0
+    n_sig = len(sig_binders)
+    while i < n_sig:
+        ch = sig_binders[i]
+        if ch in "({":
+            close_ch = ")" if ch == "(" else "}"
+            depth = 1
+            j = i + 1
+            while j < n_sig and depth > 0:
+                if sig_binders[j] == ch:
+                    depth += 1
+                elif sig_binders[j] == close_ch:
+                    depth -= 1
+                j += 1
+            inner = sig_binders[i + 1 : j - 1]
+            # Split inner at first top-level ':'
+            col_idx = -1
+            d_p = d_b = d_s = 0
+            for k, ic in enumerate(inner):
+                if ic == "(":
+                    d_p += 1
+                elif ic == ")":
+                    d_p = max(0, d_p - 1)
+                elif ic == "{":
+                    d_b += 1
+                elif ic == "}":
+                    d_b = max(0, d_b - 1)
+                elif ic == "[":
+                    d_s += 1
+                elif ic == "]":
+                    d_s = max(0, d_s - 1)
+                elif ic == ":" and d_p == 0 and d_b == 0 and d_s == 0:
+                    col_idx = k
+                    break
+            if col_idx > 0:
+                raw_names = inner[:col_idx].strip().split()
+                for tok in raw_names:
+                    if not re.match(r"^[a-zA-Z][a-zA-Z0-9_']*$", tok):
+                        continue
+                    if tok in _LEAN_RESERVED_TOKENS or tok in binder_map:
+                        continue
+                    binder_map[tok] = f"av_{tag}_{used_idx}"
+                    used_idx += 1
+            i = j
+        else:
+            i += 1
+
+    def _subst_idents(text: str, mapping: Mapping[str, str]) -> str:
+        if not mapping:
+            return text
+        out = text
+        # Replace longest identifiers first to prevent partial shadowing
+        for old in sorted(mapping.keys(), key=len, reverse=True):
+            new = mapping[old]
+            out = re.sub(rf"(?<![A-Za-z0-9_.']){re.escape(old)}(?![A-Za-z0-9_'])", new, out)
+        return out
+
+    new_sig = _subst_idents(sig_binders, binder_map)
+    new_goal = _subst_idents(goal_body, binder_map)
+    renamed_stmt = f"{prefix}{renamed_name}{new_sig}:{new_goal}" if goal_body else f"{prefix}{renamed_name}{new_sig}"
+
+    if renamed_stmt == statement or (renamed_name == orig_name and not binder_map):
+        raise SimFirewallError("alpha_rename_lean_target produced a no-op transformation.")
+
+    return {
+        "seed": seed,
+        "original_name": orig_name,
+        "renamed_name": renamed_name,
+        "binder_map": binder_map,
+        "renamed_statement": renamed_stmt,
+        "structural_changed": True,
+    }
