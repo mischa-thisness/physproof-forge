@@ -63,3 +63,7 @@ wave2-smelli-audit = [
 
 [tool.setuptools.packages.find]
 include = ["control*", "guards*", "wave2*", "campaigns*", "forge*"]
+
+[tool.setuptools.package-data]
+control = ["lifted_networks.json"]
+"forge.cic0" = ["theory/*.cic0", "lean/*.lean"]
