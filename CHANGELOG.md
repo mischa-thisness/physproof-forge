@@ -48,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   - Archived the verified zero-PII `REV #414` (`397` frames, `20` canaries) snapshot (`sha256=6241f649f2e618476e8210ab651195f5b6e3278b41fb1d4fa14b00c48255b6e0`) alongside its empirical campaign receipt.
 
 ### Changed
+- **Model policy: Claude may work in this repository directly (`AGENTS.md` — 2026-12-22):** Claude may implement, audit, commit, and push without a Neon hand-off, under the same invariants and verification gate. The Gemini model floor is unchanged. `guards/model_policy.py` is unchanged.
 - **Observatory & Public Read-Only Remote API Documentation Sync (`README.md`, `llms.txt` — 2026-12-21):**
   - Updated live observatory & agent access docs to reflect `physproof-live v0.19.7`: `22`-tool / `19`-resource Remote MCP `2025-11-25` (including dedicated Layer 6.5 `physproof_forge_status` & `physproof_engine_status` tools), direct zero-auth `GET /forge-status.json`, `GET /engine.json`, and `GET /lab-sweep.json` endpoints, `121` live browser closures, `112/112` guard mutants killed, and `357/357` zero-dep stdlib unit tests.
 
