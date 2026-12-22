@@ -118,17 +118,13 @@ Nothing became easier for a dishonest file. Six altered versions of Lean's own d
 - An honest proof that needs one of the five functions above on large numbers may still be rejected. None of the 126 files is, but four `leanos_*` files keep the kernel busy 4 to 7 times as long.
 - The division proof fits the definitions of Lean `v4.37.0`. If a later version defines division differently, the guard rejects honest files again until the proof is adapted. It does not accept wrong ones.
 
-**Still open:** the browser verifier in `physproof-live` and the export script of `physproof-system` run the same kernel without this check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+**Also in `physproof-system` (2026-12-22).** Its proof export runs the same check (`scripts/arithmetic_gate.py`, commit `7991b92`). Every export first has to refuse two files that it forges itself. Then each of its 41 files has to pass, and the upload step refuses files without a matching result. The guard there is an unchanged copy of `guards/kernel_primitives.py`, pinned by its SHA-256. After a change here it has to be copied again; until then that export keeps the old version.
 
-**What the other repositories would need.** Neither was changed. Both could check out the Forge at a fixed commit; the guard needs only Python's standard library.
+**Still open:** the browser verifier in `physproof-live` runs the same kernel without this check, and nothing enforces the check for the other 85 published files, although all of them pass it. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
 
-- **`physproof-system`, `scripts/export_proofs.py`:** the place is in `main()`, right after the signature check (`nsg.audit_ndjson_bytes`).
-  1. Call `prepare_primitive_audit(raw.decode("utf-8"))` and stop if it reports `violations`.
-  2. Run the kernel on `audit_text` and on `string_text`, unless they are empty. The theorem to ask for is the last entry of `audit_targets` or `string_targets`.
-  3. Run the kernel on `kernel_text` too, with the same axiom rules. This run counts, not the one on the exported file. It needs a limit of its own, because four files take up to 28 seconds. The present limits, such as 5 seconds in `kernel.wasm`, describe what a browser has to do. They should keep measuring the original file, which is also the one to publish.
-  4. Record the result in `wasm-gate-report.json`. `--publish-only` reads only that report and the checksums, so it would not notice a missing check otherwise.
-- **`physproof-live`:** it has no step that checks a proof file before it goes online. `src/worker.ts` stores what an authorised upload sends. The check therefore belongs before the upload.
-  1. For the files of `physproof-system`, the change above is enough. For the others, no export script was found in `PhysProof`, so whoever uploads them has to run the first three steps too.
+**What `physproof-live` would need.** It has no step that checks a proof file before it goes online. `src/worker.ts` stores what an authorised upload sends. The check therefore belongs before the upload.
+
+  1. No script that exports these 85 files was found in `PhysProof` or `physproof-system`, so whoever uploads them has to run the check. `scripts/arithmetic_gate.py` in `physproof-system` shows how: stop if `prepare_primitive_audit` reports `violations`, then run the kernel on `audit_text`, `string_text` and `kernel_text`. The guard needs only Python's standard library.
   2. `scripts/engine_attest.mjs` already runs the kernel on proof files, if it is given any. Its workflow sets up Python, so the guard could run just before it.
   3. The browser verifier cannot run Python. It could show that a file passed the guard, if `proofs.json` listed the SHA-256 of each checked file.
 
