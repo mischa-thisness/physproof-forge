@@ -8,7 +8,7 @@
 - **Team Provenance (`M-Gemini`):** Built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity); AI stays strictly outside every formal verification TCB.
 - **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`121` live closures: `78` `PhysProof` + `43` `physproof-system`).
 - **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`496/496` zero-dep stdlib unit tests** across `55` `tests/test_*.py` files, and **`181/181` single-guard weakening mutants killed**.
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`529/529` zero-dep stdlib unit tests** across `57` `tests/test_*.py` files, and **`190/190` single-guard weakening mutants killed**.
 
 ## Fastest Machine & LLM Ingestion Paths (Live Observatory — Zero Auth · Open CORS)
 - **Complete Single-GET Dossier:** https://physproof.thisness.us/llms-full.txt
@@ -28,22 +28,22 @@
 
 ## Subsystems & Exact Module Map
 - **`control/` (Exact Neural Control Synthesis & Lean Emission):** `q411_crown.py` (bit-exact `2^20` `Aff2` / `Q4.11` mirror of Lean 4), `cegis_duffing.py` (GPU PyTorch Quantize-Before-Verify CEGIS certifying `PP-0034` `592` cells), `emit_lean_shards.py` (`16` balanced zero-Mathlib shards + Canvas2D JSON), `verify_cert.py`, `alpha_crown_synth.py` (`PP-0156`), `sdp_crown_synth.py` (`PP-0036`, `PP-0155`), `lifted_{certificate,search,sdp,systems,train}.py` (one certificate per closed loop, 4D to 12D).
-- **`forge/lifted_theory.py` + `forge/cic0/` (Closed-Loop Theorems):** `python -m forge.lifted_theory` builds and checks `9` axiom-free `nanoda_lib` closures about whole closed loops; `forge/cic0/theory/*.cic0` holds the general theorem `Lifted.safe_of_check`. Statement, limits and fingerprints: `docs/research/lifted_closed_loop_theorems_receipt.md`.
+- **`forge/lifted_theory.py` + `forge/cic0/` (Closed-Loop Theorems):** `python -m forge.lifted_theory` builds and checks `9` axiom-free `nanoda_lib` closures about whole closed loops; `forge/cic0/theory/*.cic0` holds the general theorem `Lifted.safe_of_check`. `python -m forge.lean_check` has Lean `v4.37.0` check the same files and, with `--mathlib`, proves the claims over the real numbers (`forge/cic0/lean/`). Statement, limits and fingerprints: `docs/research/lifted_closed_loop_theorems_receipt.md`.
 - **`guards/` (Gate 0 Anti-Goodhart & Clean-Room Firewalls):**
   - `rsi_guard.py` — Case-insensitive `..`-traversal-proof `IMMUTABLE_PATHS`, `TheoryCerts/<Id>/` allowlist, fail-closed `prelude` header rejection (`lean4#17202`), and `v2` transitive BFS `statement_and_defs_sha256` cone pinning.
   - `ndjson_pin.py` — Linear `O(|V|)` ID-invariant `lean4export 3.1.0` NDJSON Merkle-DAG pinning, `--tier zero_axiom` (`CIC_0`, `CNL-20261214-7FEF`), computational `def` value & recursor-rule hashing, and statement-origin separation.
   - `kernel_primitives.py` — Rejects closures that redefine functions the kernel computes natively (`Nat.add`, `Nat.mul`, …).
   - `spdx_audit.py` — Root `dependencies = []`, transitive wheel/binary/bundled-data audit, 4-tier dataset/surface firewall, and fail-closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` clean-room provenance guard (`DR-20261215-97B8`).
   - `spec_amendment_critic.py` — Standalone proof-blind spec-amendment review gate with `ESCALATE_BUG_CANDIDATE` on weakening and SHA-256 hash-chained `amendments.jsonl` logs (`CNL-20261209-2612`).
-  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`181/181` mutants killed across `42` modules: `9` `guards/` + `19` `campaigns/` + `9` `forge/` + `3` `control/` + `2` `wave2/`).
+  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`190/190` mutants killed across `43` modules: `9` `guards/` + `19` `campaigns/` + `10` `forge/` + `3` `control/` + `2` `wave2/`).
   - `pple_receipt.py`, `saturation.py`, `blind_review.py` — Split `PPLE v1` binary encoder + Class-C receipt validator, order-invariant saturation stoppers, and fail-closed 3-mode blind audit + clean-room reproduction gate.
 - **`wave2/` (SMEFT/WET UV Falsification & `G2-Phase2` Benchmarks):** `grammar.py`, `uv_models.py`, `likelihood.py`, `occam.py`, `emit_theory_cert.py`, `run_mvw2_pilot.py`, `run_uv_sweep.py`, `benchmarks/{colab_class_smelli_bench,rtx5090_sbi_calibration}.py`.
 - **`campaigns/` (Waves 0–3, Tri-Ultra Shared Fleet & Overnight Discovery, `18` files):** `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `overnight_sidecar.py`, `rtx5090_cegis_crypto.py`, `lyapunov_swingup_discovery.py`, `purity_graduation_worker.py`, `purity_overnight_runner.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
-python -m unittest discover -s tests -v                         # 496/496 PASS across 55 test files
-python -m guards.guard_mutation --repo . --workers 4            # 181/181 mutants killed across 42 modules (100%)
+python -m unittest discover -s tests -v                         # 529/529 PASS across 57 test files
+python -m guards.guard_mutation --repo . --workers 4            # 190/190 mutants killed across 43 modules (100%)
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
 

@@ -1,6 +1,6 @@
 # Receipt: Kernel-Checked Safety Theorems for Five Closed Loops (4D to 12D)
 
-> **Date:** 2026-12-21 · **Compute:** one desktop CPU, `0 CU` · **Dependencies:** Python standard library · **Forge authority:** `0` · **Checked by:** `nanoda_lib 0.4.33` (`kernel.wasm`, SHA-256 `a127108cf0668045e3647020a04c3c74344e90df80ffef68ebce6fb340203036`), `0` axioms · **Provenance:** written by Claude in one session at Mischa's request, not yet reviewed by a person
+> **Date:** 2026-12-21 · **Compute:** one desktop CPU, `0 CU` · **Dependencies:** Python standard library · **Forge authority:** `0` · **Checked by:** `nanoda_lib 0.4.33` (`kernel.wasm`, SHA-256 `a127108cf0668045e3647020a04c3c74344e90df80ffef68ebce6fb340203036`), `0` axioms, and since 2026-12-22 by the kernel of Lean `v4.37.0` (Section 4) · **Provenance:** written by Claude in one session at Mischa's request, not yet reviewed by a person
 
 ## 1. Result
 
@@ -55,7 +55,7 @@ Branch and bound cuts the region into boxes, and their number explodes with the 
 - **Round and check.** The multipliers are rounded to integers. What remains are 29 to 57 identities between integer matrices: one for the energy, one for each limit, and two for each product inside the plant.
 - **Prove.** `Lifted.safe_of_check` in `forge/cic0/theory/` proves once and for all that a certificate which passes the check implies the claim. For a concrete loop the proof is `safe_of_check system certificate rfl`: the kernel has to run the check itself.
 
-There is no Lean toolchain on the machine this was built on. `forge/cic0/` compiles the theory files (386 declarations, 150 of them theorems) to the `lean4export` format. The header of each file names the Forge as its source. A mistake in this compiler cannot turn a wrong proof into a right one, but it could change what is claimed. Section 6 says how that was tested.
+There was no Lean toolchain on the machine this was built on. `forge/cic0/` compiles the theory files (386 declarations, 150 of them theorems) to the `lean4export` format. The header of each file names the Forge as its source. A mistake in this compiler cannot turn a wrong proof into a right one, but it could change what is claimed. Section 6 says how that was tested.
 
 | Loop | Search | Kernel | File |
 | :--- | ---: | ---: | ---: |
@@ -77,14 +77,19 @@ They are not better than linear laws either. With the same energies, regions, ra
 
 ## 4. What it does not say
 
-- **What has to be trusted.** A kernel only checks that a proof fits its statement. So one still trusts `nanoda_lib`, the definitions behind the statement, and the compiler that wrote them down. For a file from someone else, one also trusts the Python checks that run before the kernel: they compare its statement with the registered claim and look for redefined arithmetic (Section 5.1).
+- **What has to be trusted.** Two kernels accept all nine files, so a mistake in only one of them would not be enough to let a wrong proof through. But a kernel only checks that a proof fits its statement. So one still trusts the definitions behind the statement and the compiler that wrote them down. The version over the real numbers (below) says the claim again in ordinary Lean. Whoever relies on that version trusts Lean, Mathlib's definition of the real numbers, the program that reads the file into Lean, and the comparison of the loop's numbers with the registered loop, but no longer the compiler. For a file from someone else, one also trusts the Python checks that run before the kernels: they compare its statement with the registered claim and look for redefined arithmetic (Section 5.1). Lean's kernel needs the second check too, because it also computes `Nat.add` and other functions by name. It accepted `1 + 1 = 2` from a file whose `Nat.add` always returns 0.
 - **The plants are models.** They are the repository's idealised discrete-time equations. Nothing here is about a physical quadrotor or a real qubit device. The theorems do not cover measurement errors, delays, wrong model constants or the motion between two time steps.
 - **The two new plants are nearly linear on their regions.** The largest nonlinear contribution seen in one step was 2.0e-5 in 8D and 5.1e-4 in 12D, while single coordinates move by up to 0.15 and 0.21.
 - **The circuits have no clamp.** The real controllers cut commands off at 4. The circuits leave this out, because the theorem says that no command goes beyond 4.
 - **Only the `_robust` and `_strict` loops allow for rounding.** The integer controller that would run on hardware rounds its results. Its error is at most 1/7,873 per command in 12D and 1/24,537 in 8D, well below the 1/1024 that these four theorems allow. The other five are about exact arithmetic.
-- **The real numbers enter on paper.** The theorem holds for every structure that satisfies the laws of `OrdRing` (`forge/cic0/theory/algebra.cic0`). That the real numbers with `max(x, 0)` satisfy them is standard, but no kernel checked it. The tests check the laws on rational samples only.
-- **One kernel.** The files were checked by `nanoda_lib` only: as `kernel.wasm`, and by its own command-line program built from the same source. A second check with Lean `v4.37.0` is still open.
+- **CI does not run Lean.** The checks with Lean below were run on one desktop. Without Lean, 8 of the 24 tests in `tests/test_lean_check.py` are skipped. The others test the program around Lean and compare the Lean definitions with the theory of the Forge.
 - **The guard of Section 5.1 has not met real Lean exports yet.** It was tested on hand-built files and on this theory, not on the live closures. It can also reject honest proofs, namely those that need fast division, remainders or bit operations on large numbers.
+
+**Closed on 2026-12-22.** The first version of this receipt listed two more gaps: only one kernel had checked the files, and nobody had checked that the theorems apply to the real numbers.
+
+- **Lean accepts all nine files.** The kernel of Lean `v4.37.0` (commit `8ace68f13a4e`) checked every declaration, starting from an empty environment: 389 per file, 151 of them theorems, no axioms. That takes two to five seconds per file. Lean derives constructors and recursors itself, and they have to agree with the file. Before that it accepted the arithmetic equations of Section 5.1. It rejects altered files: a changed number in a certificate, a proof under the wrong statement, swapped rules of a recursor, an added axiom.
+- **The Lean bug [lean4#17202](https://github.com/leanprover/lean4/issues/17202) plays no role.** It is still in `v4.37.0` and needs a `Bool` with universe parameters. None of the nine files has one, and the reader refuses files that do.
+- **The theorems hold for the real numbers.** `Lifted.realOrdRing` (`forge/cic0/lean/OrdRing.lean`) proves with Mathlib that the real numbers with `max(x, 0)` satisfy all laws of `OrdRing`. `forge/cic0/lean/RealLoops.lean` then loads each file on top of Mathlib, where the kernel checks it again with Lean's own natural numbers, and derives the claim of Section 2 in ordinary Lean. The results are nine theorems, `RealLoops.quadrotor6d` to `RealLoops.quadrotor3d12d_strict`. There is no `sorry`. Each theorem uses exactly the three standard axioms of Lean, `propext`, `Classical.choice` and `Quot.sound`, as does `Lifted.realOrdRing`. They come from Mathlib, not from the files.
 
 ## 5. Problems found on the way
 
@@ -149,3 +154,19 @@ python -m control.lifted_train --out out/lifted_networks.json
 The first two commands print one line per loop and say whether its claim is the published one. They end with exit code 0 only if the kernel accepts every loop and every claim is as published. Building also writes the details to `<loop>.receipt.json`.
 
 `kernel.wasm` is `physproof-live/public/kernel.wasm` in a sibling checkout, or any path given with `--kernel-wasm`.
+
+The second check of Section 4 needs Lean `v4.37.0`, and Mathlib for the real numbers:
+
+```bash
+# Lean's kernel on the nine files (less than half a minute)
+python -m forge.lean_check --dir out/lifted
+
+# Mathlib: the source and only the compiled modules that are needed (about 1.6 GB)
+git clone --depth 1 --branch v4.37.0 https://github.com/leanprover-community/mathlib4.git ../mathlib4
+(cd ../mathlib4 && lake exe cache get Mathlib/Basic/Real/Basic.lean)
+
+# The same check, and the nine theorems about real numbers (less than half a minute)
+python -m forge.lean_check --dir out/lifted --mathlib ../mathlib4
+```
+
+It prints one line per loop, writes `<loop>.lean_check.json`, and ends with exit code 0 only if Lean accepts every loop and every claim is as published.
