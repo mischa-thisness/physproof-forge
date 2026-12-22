@@ -1,6 +1,6 @@
 # Receipt: Kernel-Checked Safety Theorems for Five Closed Loops (4D to 12D)
 
-> **Date:** 2026-12-21 · **Compute:** one desktop CPU, `0 CU` · **Dependencies:** Python standard library · **Forge authority:** `0` · **Checked by:** `nanoda_lib 0.4.33` (`kernel.wasm`, SHA-256 `a127108cf0668045e3647020a04c3c74344e90df80ffef68ebce6fb340203036`), `0` axioms, and since 2026-12-22 by the kernel of Lean `v4.37.0` (Section 4) · **Provenance:** written by Claude in one session at Mischa's request, not yet reviewed by a person
+> **Date:** 2026-12-21 · **Compute:** one desktop CPU, `0 CU` · **Dependencies:** Python standard library · **Forge authority:** `0` · **Checked by:** `nanoda_lib 0.4.33` (`kernel.wasm`, SHA-256 `a127108cf0668045e3647020a04c3c74344e90df80ffef68ebce6fb340203036`), `0` axioms, and since 2026-12-22 by the kernel of Lean `v4.37.0` (Section 4) · **Provenance:** written by Claude in three sessions at Mischa's request, not yet reviewed by a person
 
 ## 1. Result
 
@@ -83,13 +83,14 @@ They are not better than linear laws either. With the same energies, regions, ra
 - **The circuits have no clamp.** The real controllers cut commands off at 4. The circuits leave this out, because the theorem says that no command goes beyond 4.
 - **Only the `_robust` and `_strict` loops allow for rounding.** The integer controller that would run on hardware rounds its results. Its error is at most 1/7,873 per command in 12D and 1/24,537 in 8D, well below the 1/1024 that these four theorems allow. The other five are about exact arithmetic.
 - **CI does not run Lean.** The checks with Lean below were run on one desktop. Without Lean, 8 of the 24 tests in `tests/test_lean_check.py` are skipped. The others test the program around Lean and compare the Lean definitions with the theory of the Forge.
-- **The guard of Section 5.1 has not met real Lean exports yet.** It was tested on hand-built files and on this theory, not on the live closures. It can also reject honest proofs, namely those that need fast division, remainders or bit operations on large numbers.
+- **The guard of Section 5.1 can still reject an honest proof**, namely one that needs `Nat.gcd`, right shifts or bitwise functions on large numbers. It rejects none of the 125 published files.
 
-**Closed on 2026-12-22.** The first version of this receipt listed two more gaps: only one kernel had checked the files, and nobody had checked that the theorems apply to the real numbers.
+**Closed on 2026-12-22.** The first version of this receipt listed three more gaps: only one kernel had checked the files, nobody had checked that the theorems apply to the real numbers, and the guard of Section 5.1 had never met real Lean exports.
 
 - **Lean accepts all nine files.** The kernel of Lean `v4.37.0` (commit `8ace68f13a4e`) checked every declaration, starting from an empty environment: 389 per file, 151 of them theorems, no axioms. That takes two to five seconds per file. Lean derives constructors and recursors itself, and they have to agree with the file. Before that it accepted the arithmetic equations of Section 5.1. It rejects altered files: a changed number in a certificate, a proof under the wrong statement, swapped rules of a recursor, an added axiom.
 - **The Lean bug [lean4#17202](https://github.com/leanprover/lean4/issues/17202) plays no role.** It is still in `v4.37.0` and needs a `Bool` with universe parameters. None of the nine files has one, and the reader refuses files that do.
 - **The theorems hold for the real numbers.** `Lifted.realOrdRing` (`forge/cic0/lean/OrdRing.lean`) proves with Mathlib that the real numbers with `max(x, 0)` satisfy all laws of `OrdRing`. `forge/cic0/lean/RealLoops.lean` then loads each file on top of Mathlib, where the kernel checks it again with Lean's own natural numbers, and derives the claim of Section 2 in ordinary Lean. The results are nine theorems, `RealLoops.quadrotor6d` to `RealLoops.quadrotor3d12d_strict`. There is no `sorry`. Each theorem uses exactly the three standard axioms of Lean, `propext`, `Classical.choice` and `Quot.sound`, as does `Lifted.realOrdRing`. They come from Mathlib, not from the files.
+- **The guard accepts all 125 published files.** Its first version wrongly rejected 91 of them. Section 5.1 says why, and what was changed.
 
 ## 5. Problems found on the way
 
@@ -97,11 +98,39 @@ They are not better than linear laws either. With the same energies, regions, ra
 
 `nanoda_lib` computes `Nat.add`, `Nat.mul` and other functions natively, by name, without looking at how the file defines them. This is a known risk, and the Lean Kernel Arena has [a test for it](https://arena.lean-lang.org/test/bad-prelude/nat-add-native/). The Forge did not guard against it: a file with a fake `Nat.add` proved `False` without axioms, passed `--tier zero_axiom` and was accepted by the kernel.
 
-`guards/kernel_primitives.py` closes this for `forge/nanoda_fastpath.py`. It writes the defining equations of these functions as theorems about renamed copies, so that the kernel cannot use its own arithmetic to prove them, and rejects the file if one fails. Functions without equations here (`Nat.div`, `Nat.gcd` and others) lose their special name, so the kernel has to use the definition in the file. Files that two readers could understand differently, for example because a record has the same key twice, are refused.
+`guards/kernel_primitives.py` closes this for `forge/nanoda_fastpath.py` and for the check with Lean, whose kernel computes the same functions by name. For nine functions it writes the defining equations, 23 in all, as theorems about renamed copies, so that the kernel cannot use its own arithmetic to prove them. If one fails, the file is rejected. The other five (`Nat.gcd`, `Nat.land`, `Nat.lor`, `Nat.xor`, `Nat.shiftRight`) lose their special name, so the kernel has to use the definition in the file. Files that two readers could understand differently, for example because a record has the same key twice, are refused.
 
 The list of these functions was compared with the source of `nanoda_lib` at the pinned revision `7aa17cf`.
 
-**Still open:** the browser verifier in `physproof-live` and the export scripts of `physproof-system` run the same kernel without such a check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+**Tested on the published files (2026-12-22).** The kernel alone accepts all 125 proof files on `physproof.thisness.us`. The first version of the guard accepted only 34 of them, and no file had redefined anything. There were two causes, and 38 files had both:
+
+- **Strings (71 files).** The kernel expands a string literal by name too, so the guard checks that expansion. It did so with all fast arithmetic switched off. Lean's `Char` rests on proofs such as `55296 < 1114112`, and counting that far crashed the kernel. The check now runs after the equations, as a closure of its own, and may use the functions whose equations have just been proved.
+- **Division (58 files).** Their proofs need fast `Nat.div`, `Nat.mod` or `Nat.shiftLeft`, for which the guard had no equations. Now it has them. Division in Lean `v4.37.0` does not simply unfold, so the guard also writes a proof by induction. Nobody has to trust that proof: if it does not fit the file, the kernel refuses it.
+
+The guard now accepts all 125 files. For the 55 files without axioms this is also the verdict of the whole command, `python -m forge.nanoda_fastpath`. [The table](live_closures_primitive_guard.md) shows every file with both verdicts and its times.
+
+The guard costs time and memory. With up to 12 files at once on a desktop with 24 cores, a typical file took 12 seconds instead of 2, and the slowest 98 instead of 37. Three quarters of that is Python reading and rewriting the file. The largest file (116 MB unpacked) needs 5 GB of memory.
+
+Nothing became easier for a dishonest file. Six altered versions of Lean's own division were all refused, and the tests contain a wrong definition for each new equation.
+
+**Limits:**
+
+- An honest proof that needs one of the five functions above on large numbers may still be rejected. None of the 125 files is, but four `leanos_*` files keep the kernel busy 4 to 7 times as long.
+- The division proof fits the definitions of Lean `v4.37.0`. If a later version defines division differently, the guard rejects honest files again until the proof is adapted. It does not accept wrong ones.
+
+**Still open:** the browser verifier in `physproof-live` and the export script of `physproof-system` run the same kernel without this check. The risk there is small. The site only loads files that it publishes itself, and a Lean source file can only redefine `Nat.add` with a `prelude` header or an empty environment, which the CI of `PhysProof` and `physproof-system` forbids. The Forge is different, because it accepts finished proof files from generators it does not trust.
+
+**What the other repositories would need.** Neither was changed. Both could check out the Forge at a fixed commit; the guard needs only Python's standard library.
+
+- **`physproof-system`, `scripts/export_proofs.py`:** the place is in `main()`, right after the signature check (`nsg.audit_ndjson_bytes`).
+  1. Call `prepare_primitive_audit(raw.decode("utf-8"))` and stop if it reports `violations`.
+  2. Run the kernel on `audit_text` and on `string_text`, unless they are empty. The theorem to ask for is the last entry of `audit_targets` or `string_targets`.
+  3. Run the kernel on `kernel_text` too, with the same axiom rules. This run counts, not the one on the exported file. It needs a limit of its own, because four files take up to 28 seconds. The present limits, such as 5 seconds in `kernel.wasm`, describe what a browser has to do. They should keep measuring the original file, which is also the one to publish.
+  4. Record the result in `wasm-gate-report.json`. `--publish-only` reads only that report and the checksums, so it would not notice a missing check otherwise.
+- **`physproof-live`:** it has no step that checks a proof file before it goes online. `src/worker.ts` stores what an authorised upload sends. The check therefore belongs before the upload.
+  1. For the files of `physproof-system`, the change above is enough. For the others, no export script was found in `PhysProof`, so whoever uploads them has to run the first three steps too.
+  2. `scripts/engine_attest.mjs` already runs the kernel on proof files, if it is given any. Its workflow sets up Python, so the guard could run just before it.
+  3. The browser verifier cannot run Python. It could show that a file passed the guard, if `proofs.json` listed the SHA-256 of each checked file.
 
 ### 5.2 The 8D and 12D certificates of 2026-12-20 were not closed-loop proofs
 
@@ -129,14 +158,14 @@ The files of 2026-12-17 ask Lean to check the specification, the trap ball and t
 - **The circuits are the Forge's plants.** On random states inside the regions they agree with the existing step functions up to integer rounding.
 - **Wrong files are rejected.** Hollow theorems under the right name, other weights, statements without proof, and certificates with any single multiplier changed.
 - **CI notices a broken export without a kernel.** The tests also run the formal checker itself, `Lifted.check`, on a small exported certificate that contains every building block of the large ones.
-- **Each equation of the guard is needed.** For each of the 16 there is a definition that breaks only this one, and exactly this one has to fail.
+- **Each equation of the guard is needed.** For each of the 18 that simply unfold there is a definition that breaks only this one, and exactly this one has to fail. For the five about division and remainder there are nine wrong definitions, and the tests say for each which step of the proof has to fail.
 - **The integer runtime keeps the claims.** 144,000 simulated steps of the two new loops, with the Forge's own integer controller and plant, never violated a `_robust` or `_strict` claim.
 - **The Python checker agrees with the kernel.** CI has no `kernel.wasm` and relies on a checker written in Python. While testing it against the kernel, four gaps turned up, one of which allowed a proof of `0 = 1`. A review then found that it judged only the theorem asked for, not the lemmas behind it. All are fixed and covered by tests. After that, both gave the same verdict on 3,986 randomly altered terms.
 - **The search does not depend on one machine's rounding.** All nine certificates are also found with the float summation of older Python versions, and with random errors of up to 1e-15 in every inner product.
-- **36 new guard mutants**, all killed, also without `kernel.wasm`.
+- **52 new guard mutants**, all killed, also without `kernel.wasm` and without Lean.
 - **Two reviews by other Claude instances** tried to get false claims accepted and compared this text with the code. Neither found a way. They did find safety limits five to six times wider than those of the old certificates, coordinates without any bound, and guard tests that covered only half of the equations. All of that is fixed.
 
-The numbers of steps, inputs and altered terms come from larger runs in this session. The test suite repeats these checks on a smaller scale. The proof files are not stored in the repository. Building them takes about a minute, and the command compares their fingerprints with those in Section 1.
+The numbers of steps, inputs and altered terms come from larger runs by hand. The test suite repeats these checks on a smaller scale. The proof files are not stored in the repository. Building them takes about a minute, and the command compares their fingerprints with those in Section 1.
 
 ## 7. Reproduce
 
