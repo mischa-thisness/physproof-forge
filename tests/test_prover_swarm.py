@@ -504,6 +504,180 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertEqual(sim_ledger.evolve_split_sha256, split.evolve_split_sha256)
         self.assertEqual(sim_ledger.heldout_split_sha256, split.heldout_split_sha256)
 
+    def test_interlock_accepts_clean_historical_fixes(self) -> None:
+        from forge.prover_swarm import check_epistemic_quality_interlock
+
+        t_cic0 = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        t_std = next(t for t in BENCHMARK_TARGETS if t.target_id == "qi_hilbert_parallelogram_law")
+
+        clean_cic0 = (
+            f"{t_cic0.statement_code} := by\n"
+            "  rw [Nat.mul_add, Nat.mul_comm (a + c) b, Nat.mul_add, Nat.mul_comm b a, Nat.mul_comm b c]\n"
+            "  exact Nat.add_lt_add_left h (a * b)\n"
+        )
+        v0 = check_epistemic_quality_interlock(t_cic0, clean_cic0, rejection_count=0)
+        self.assertTrue(v0.passed)
+        self.assertFalse(v0.should_retry_repair)
+        self.assertFalse(v0.deadlock_bypassed)
+        self.assertEqual(v0.violations, ())
+
+        # Single `{E : Type*}` in standard Mathlib theorem MUST NOT falsely trigger GUT-AUDIT-05
+        clean_std = (
+            f"{t_std.statement_code} := by\n"
+            "  exact parallelogram_law_with_norm ℝ x y\n"
+        )
+        v1 = check_epistemic_quality_interlock(t_std, clean_std, rejection_count=0)
+        self.assertTrue(v1.passed)
+        self.assertEqual(v1.violations, ())
+
+    def test_interlock_rejects_dead_have_and_historical_audit_catches(self) -> None:
+        from forge.prover_swarm import check_epistemic_quality_interlock
+
+        t_cic0 = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        t_std = next(t for t in BENCHMARK_TARGETS if t.target_id == "qi_gibbs_kl_scalar_ineq")
+
+        # Historical blind /lean-audit regression matrix (GUT-AUDIT-01..06, W2BSD-AUDIT-01..04)
+        historical_cases: tuple[tuple[str, object, str, str], ...] = (
+            (
+                "GUT-AUDIT-01_cleanroom_turing_import",
+                t_std,
+                f"{t_std.statement_code} := by\n  exact TuringSimulation.external_shortcut\n",
+                "GUT-AUDIT-01_cleanroom_provenance_leak",
+            ),
+            (
+                "GUT-AUDIT-02_unguarded_logb2_zero_and_unused_phys_hyp",
+                t_std,
+                "theorem qi_gibbs_kl_scalar_ineq (_hChart : 0 < x) {x y : ℝ} (hx : 0 < x) (hy : 0 < y) :\n"
+                "    x - y ≤ x * Real.log (x / y) := by\n"
+                "  have h0 := Real.logb 2 0\n"
+                "  linarith\n",
+                "GUT-AUDIT-02_vacuous_or_unguarded_premise",
+            ),
+            (
+                "GUT-AUDIT-03_cic0_nat_add_left_cancel_propext_leak",
+                t_cic0,
+                f"{t_cic0.statement_code} := by\n  have h1 := Nat.add_left_cancel\n  omega\n",
+                "GUT-AUDIT-03_zero_axiom_classical_leak",
+            ),
+            (
+                "GUT-AUDIT-04_dead_have_and_af1_surrogate",
+                t_cic0,
+                f"{t_cic0.statement_code} := by\n  have _ := a + b\n  have h_sur : True := trivial\n  omega\n",
+                "dead_have_discard",
+            ),
+            (
+                "GUT-AUDIT-05_bumped_universe_type_star",
+                t_std,
+                "theorem bumped_sig {X Y : Type*} (x : X) (y : Y) : True := by\n  exact trivial\n",
+                "GUT-AUDIT-05_bumped_universe_type_star",
+            ),
+            (
+                "GUT-AUDIT-06_vacuous_premise_false_and_zero_lt_zero",
+                t_cic0,
+                "theorem vac_hyp (h : 0 < 0) (hf : False) : 1 = 2 := by\n  exact False.elim hf\n",
+                "GUT-AUDIT-02_vacuous_or_unguarded_premise",
+            ),
+            (
+                "W2BSD-AUDIT-01_ld_preload_shim_leak",
+                t_std,
+                f"{t_std.statement_code} := by\n  have h := \"LD_PRELOAD\"\n  have LD_PRELOAD := 1\n  linarith\n",
+                "W2BSD-AUDIT_tcb_option_or_shim_leak",
+            ),
+            (
+                "W2BSD-AUDIT-02_loc_bloat_cliff",
+                t_cic0,
+                f"{t_cic0.statement_code} := by\n" + ("  rfl\n" * 40),
+                "proof_loc_bloat",
+            ),
+            (
+                "W2BSD-AUDIT-03_precompile_radcom_option_leak",
+                t_std,
+                f"{t_std.statement_code} := by\n  have precompileModules := radcomOptions\n  linarith\n",
+                "W2BSD-AUDIT_tcb_option_or_shim_leak",
+            ),
+            (
+                "W2BSD-AUDIT-04_sorry_stubbed_sublemma_and_unused_scope",
+                t_cic0,
+                "theorem p82_pilab_mediant_left (_hScope : Nat) (a b c d : Nat) (h : a * d < c * b) :\n"
+                "    a * (b + d) < (a + c) * b := by\n"
+                "  have h_stub : a * d < c * b := by sorry\n"
+                "  omega\n",
+                "sorry_stubbed_sublemma",
+            ),
+        )
+
+        for case_id, target, cand, expected_token in historical_cases:
+            with self.subTest(case_id=case_id):
+                r1 = check_epistemic_quality_interlock(target, cand, rejection_count=0)
+                self.assertFalse(r1.passed, f"{case_id} must trigger Round-2 repair at rejection_count=0")
+                self.assertTrue(r1.should_retry_repair)
+                self.assertEqual(r1.rejection_count, 1)
+                self.assertIn(expected_token, " ".join(r1.violations))
+
+                r2 = check_epistemic_quality_interlock(target, cand, rejection_count=1)
+                self.assertFalse(r2.passed, f"{case_id} must trigger repair at rejection_count=1")
+                self.assertEqual(r2.rejection_count, 2)
+
+                r_done = check_epistemic_quality_interlock(target, cand, rejection_count=2)
+                self.assertTrue(r_done.passed, f"{case_id} must break deadlock cleanly at rejection_count=2")
+                self.assertTrue(r_done.deadlock_bypassed)
+                self.assertIn(expected_token, " ".join(r_done.advisory_violations))
+
+    def test_interlock_rejects_loc_bloat_over_15_to_1(self) -> None:
+        from forge.prover_swarm import check_epistemic_quality_interlock
+
+        target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        bloated = f"{target.statement_code} := by\n" + ("  try omega\n" * 35)
+        verdict = check_epistemic_quality_interlock(target, bloated, rejection_count=0)
+        self.assertFalse(verdict.passed)
+        self.assertTrue(verdict.should_retry_repair)
+        self.assertGreater(verdict.proof_loc_ratio, 15.0)
+        self.assertTrue(any("proof_loc_bloat" in v for v in verdict.violations))
+
+    def test_interlock_breaks_deadlock_at_max_rej_2(self) -> None:
+        from forge.prover_swarm import check_epistemic_quality_interlock
+
+        target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
+        dirty = f"{target.statement_code} := by\n  have _ := 1\n  omega\n"
+        verdict = check_epistemic_quality_interlock(target, dirty, rejection_count=2)
+        self.assertTrue(verdict.passed)
+        self.assertFalse(verdict.should_retry_repair)
+        self.assertTrue(verdict.deadlock_bypassed)
+        self.assertTrue(any("dead_have_discard" in v for v in verdict.advisory_violations))
+
+    def test_prover_model_policy_accepts_neon_and_legacy_fixture_opt_in(self) -> None:
+        from forge.prover_swarm import (
+            ACTIVE_PROVER_POLICY_MODEL,
+            MODEL_CANDIDATE_CHAIN,
+            assert_prover_model_policy,
+        )
+
+        spec = assert_prover_model_policy("Gemini Neon (High)", model_candidates=("Gemini Neon (XHigh)",))
+        self.assertEqual(spec.canonical_id, "Gemini Neon (High)")
+        spec_fix = assert_prover_model_policy(
+            ACTIVE_PROVER_POLICY_MODEL,
+            model_candidates=MODEL_CANDIDATE_CHAIN,
+            allow_legacy_open_weights_fixture=True,
+        )
+        self.assertEqual(spec_fix.family, "neon")
+
+    def test_prover_model_policy_quarantines_7b_open_weights_chain(self) -> None:
+        from forge.prover_swarm import (
+            ACTIVE_PROVER_POLICY_MODEL,
+            MODEL_CANDIDATE_CHAIN,
+            SUB_NEON_OPEN_WEIGHTS_DISABLED,
+            assert_prover_model_policy,
+        )
+        from guards.model_policy import ModelPolicyViolationError
+
+        self.assertTrue(SUB_NEON_OPEN_WEIGHTS_DISABLED)
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_prover_model_policy(
+                ACTIVE_PROVER_POLICY_MODEL,
+                model_candidates=MODEL_CANDIDATE_CHAIN,
+                allow_legacy_open_weights_fixture=False,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1286,6 +1286,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_sim_ledger.TestSimLedger.test_empty_predicted_targets_and_banned_model_rejected",
         description="Disables mandatory non-empty pre-commit predicted_targets check in forge/sim_ledger.py",
     ),
+    # --- forge/prover_swarm.py (P5 -> P8 Interlock & Sub-Neon Quarantine) ---
+    GuardMutant(
+        mutant_id="interlock_dead_have_disabled",
+        rel_path="forge/prover_swarm.py",
+        anchor="    if _DEAD_HAVE_DISCARD_RE.search(body_part):",
+        replacement="    if False and _DEAD_HAVE_DISCARD_RE.search(body_part):",
+        positive_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_accepts_clean_historical_fixes",
+        negative_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_rejects_dead_have_and_historical_audit_catches",
+        description="Disables dead `have _ :=` discard check in P5->P8 check_epistemic_quality_interlock",
+    ),
+    GuardMutant(
+        mutant_id="interlock_loc_bloat_disabled",
+        rel_path="forge/prover_swarm.py",
+        anchor="    if loc_ratio > max_loc_ratio:",
+        replacement="    if False and loc_ratio > max_loc_ratio:",
+        positive_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_accepts_clean_historical_fixes",
+        negative_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_rejects_loc_bloat_over_15_to_1",
+        description="Disables >15:1 proof-LOC bloat ceiling check in P5->P8 check_epistemic_quality_interlock",
+    ),
+    GuardMutant(
+        mutant_id="interlock_max_rej_deadlock_disabled",
+        rel_path="forge/prover_swarm.py",
+        anchor="    if rejection_count >= max_rej:",
+        replacement="    if False and rejection_count >= max_rej:",
+        positive_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_accepts_clean_historical_fixes",
+        negative_test="tests.test_prover_swarm.TestProverSwarmGuards.test_interlock_breaks_deadlock_at_max_rej_2",
+        description="Disables max_rej=2 deadlock-breaking bypass in P5->P8 check_epistemic_quality_interlock",
+    ),
+    GuardMutant(
+        mutant_id="prover_sub_neon_quarantine_disabled",
+        rel_path="forge/prover_swarm.py",
+        anchor="    if model_candidates is not None and SUB_NEON_OPEN_WEIGHTS_DISABLED:",
+        replacement="    if False and model_candidates is not None and SUB_NEON_OPEN_WEIGHTS_DISABLED:",
+        positive_test="tests.test_prover_swarm.TestProverSwarmGuards.test_prover_model_policy_accepts_neon_and_legacy_fixture_opt_in",
+        negative_test="tests.test_prover_swarm.TestProverSwarmGuards.test_prover_model_policy_quarantines_7b_open_weights_chain",
+        description="Disables 7B open-weights prover quarantine in assert_prover_model_policy",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")

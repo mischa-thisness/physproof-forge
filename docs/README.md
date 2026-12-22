@@ -39,6 +39,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `Forge-Prover-Swarm` (2026-12-20) | `Campaign` · Executed | `U1` `L4` (`2.73 CU`) · `78.6×` REPL · `4/4` Mutants | [Option 1 Receipt: Forge Prover Swarm (`DeepSeek-Prover-V2-7B` + `22.79 ms` Shared `slean repl` + Stock `Lean v4.37.0` `14/14` Parity + `17` Zero-Axiom Leak Blocks)](research/forge_prover_swarm_receipt.md) |
 | `PQC-Superopt-v437` (2026-12-20) | `Campaign` · Executed | `U2` `L4` (`~0.45 CU`) · `140M` GPU Evals · `5/5` Mutants | [Option 4A+4B Receipt: Constant-Time PQC Superoptimization (`ML-KEM` / `X25519` / `Keccak-f[1600]` across 3 ISAs, `21/21` `Z3` `QF_BV` & Stock `Lean v4.37.0` `SuperoptPQC.lean`)](research/pqc_superopt_receipt.md) |
 | `Metal-SMT-RTL-Fuzz` (2026-12-20) | `Campaign` · Executed | `GCP U3` Spot 32-vCPU (`$0` Net) · `2M` LRAT + `81` RTL Mutants | [Option 4C Receipt: `2,000,000`-Query `metal-smt` + `100%` `stage0-lrat-check` Replay (`6/6` Forged Killed) & `physproof_soc.v` `81`-Mutant RTL / Yosys Equivalence Audit (`8` TB Gaps Discovered)](research/metal_smt_silicon_fuzz_receipt.md) |
+| `CRSI-SIM-Bakeoff` (2026-12-22) | `Campaign` · Executed | `U1` High-RAM (`0.01 CU`) · `138/138` Mutants · `+7` Blind `X_heldout` | [Wave 2 Receipt: Live Colab `U1` `ForgeSIM` 3-Round Bake-Off (`Neon High → XHigh` Rule-9 `-80.95%` Probes, `12/12` Evolve / `8/12` Blind Held-Out), Cross-ISA `SystemSIM` Transfer (`17.65%` Churn, `23/23` Mutants) & `138/138` Guard Mutants](research/2026-12-21_crsi_sim_bakeoff_and_cross_isa_receipt.md) |
 
 ---
 

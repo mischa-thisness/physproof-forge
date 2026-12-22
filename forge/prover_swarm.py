@@ -216,10 +216,32 @@ DEFAULT_TABLE4_COL4_ADAPTER = Table4ModelAdapter(policy_model=ACTIVE_PROVER_POLI
 _DEAD_HAVE_DISCARD_RE = re.compile(r"\bhave\s+_\s*(?::[^:\n]+)?\s*:=")
 _AF1_IDENTITY_SLACK_RE = re.compile(
     r"\b(?:have\s+\w+\s*:\s*True\s*:=\s*trivial|let\s+_\s*:=\s*0|Eq\.refl\s+0|rfl\s*;\s*trivial)\b"
+    r"|:\s*True\s*:=\s*trivial\b"
 )
 _AF2_UNUSED_DATA_BINDER_RE = re.compile(
-    r"\(\s*_[A-Za-z][A-Za-z0-9_']*\s*:\s*(?:Nat|Int|Real|ℝ|Rat|ℚ|Float|BitVec|Fin|Matrix|Complex|ℂ)\b"
+    r"[\(\{]\s*_[A-Za-z][A-Za-z0-9_']*\s*:[^)\}\n]+[\)\}]"
     r"|\bfun\s+_[A-Za-z][A-Za-z0-9_']*\s*=>"
+)
+_BUMPED_UNIVERSE_MULTI_TYPE_STAR_RE = re.compile(
+    r"[\(\{]\s*[A-Za-z][A-Za-z0-9_']*(?:\s+[A-Za-z][A-Za-z0-9_']*)+\s*:\s*Type\s*\*\s*[\)\}]"
+)
+_SINGLE_TYPE_STAR_RE = re.compile(r":\s*Type\s*\*")
+_VACUOUS_PREMISE_RE = re.compile(
+    r"[\(\{]\s*[A-Za-z0-9_']+\s*:\s*(?:False|0\s*<\s*0|1\s*=\s*0|0\s*=\s*1)\s*[\)\}]"
+    r"|\bReal\.logb\s+2\s+0\b"
+    r"|\*\s*0\s*=\s*0\b"
+)
+_SORRY_STUB_SUBLEMMA_RE = re.compile(
+    r"\b(?:have|lemma|suffices)\b[^\n]*:=\s*(?:by\s+)?sorry\b|\bsorry\b"
+)
+_ZERO_AXIOM_CLASSICAL_LEAK_RE = re.compile(
+    r"\b(?:Nat\.add_left_cancel|Classical\.[A-Za-z0-9_']+|open\s+Classical|by_contra|propext)\b"
+)
+_CLEANROOM_PROVENANCE_LEAK_RE = re.compile(
+    r"\b(?:TuringSimulation|CslibFrontier\.Computability\.CellProbe|SpecFloat)\b"
+)
+_W2BSD_TCB_OPTION_LEAK_RE = re.compile(
+    r"\b(?:LD_PRELOAD|precompileModules|radcomOptions|GLIBC_TUNABLES)\b"
 )
 _LEAN_FENCE_RE = re.compile(r"```(?:lean4?|lean)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
@@ -249,7 +271,7 @@ FORBIDDEN_TACTIC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("implemented_by", re.compile(r"\bimplemented_by\b")),
     ("extern", re.compile(r"\bextern\b")),
     ("csimp", re.compile(r"\bcsimp\b")),
-    ("trace", re.compile(r"\btrace(?:_state|M)?\b")),
+    ("trace", re.compile(r"(?<!\.)\btrace(?:_state|M)?\b")),
     ("logInfo", re.compile(r"\blogInfo\b")),
     ("run_cmd", re.compile(r"\brun_cmd\b")),
     ("run_tac", re.compile(r"\brun_tac\b")),
@@ -767,16 +789,13 @@ def assert_prover_model_policy(
         target_module_count=1,
         legacy_offline_fixture_only=False,
     )
-    if model_candidates is not None:
+    if model_candidates is not None and SUB_NEON_OPEN_WEIGHTS_DISABLED:
         for cand in model_candidates:
             assert_physproof_model_allowed(
                 cand,
                 run_scope="standard",
                 target_module_count=1,
-                legacy_offline_fixture_only=(
-                    bool(allow_legacy_open_weights_fixture) and not SUB_NEON_OPEN_WEIGHTS_DISABLED
-                )
-                or bool(allow_legacy_open_weights_fixture),
+                legacy_offline_fixture_only=bool(allow_legacy_open_weights_fixture),
             )
     return spec
 
@@ -825,8 +844,16 @@ def check_epistemic_quality_interlock(
     Flags:
       1. Dead `have _ :=` discards;
       2. Proof-LOC bloat exceeding `max_loc_ratio` (default 15:1 vs statement LOC);
-      3. `$0` AST anti-fiat patterns: `AF-1` identity-slack / trivial discard and
-         `AF-2` unused data binder (`(_x : Nat|Real|...)` or `fun _x =>`).
+      3. `$0` AST anti-fiat patterns distilled from historical blind `/lean-audit`
+         catches (`GUT-AUDIT-01..06`, `W2BSD-AUDIT-01..04`):
+         - `AF-1` identity-slack / `True := trivial`;
+         - `AF-2` unused `_`-prefixed physical/data hypothesis binders (`(_x : ...)`, `fun _x =>`);
+         - `GUT-AUDIT-05` bumped-universe multi-parameter `Type*` signatures;
+         - `GUT-AUDIT-02` / `vacuity_hunter` unguarded vacuous premises (`h : False`, `0 < 0`, `Real.logb 2 0`);
+         - `GUT-AUDIT-03` silent classical/`propext` pull in `zero_axiom` (`CIC_0`) targets;
+         - `GUT-AUDIT-01` clean-room provenance leaks (`TuringSimulation`, `SpecFloat`, etc.);
+         - `W2BSD-AUDIT-01..04` TCB option/shim leaks (`LD_PRELOAD`, `precompileModules`, `radcomOptions`)
+           and `sorry`-stubbed helper sub-lemmas.
 
     Deadlock-free: strictly bounded to `max_rej = 2` rejections. Once
     `rejection_count >= max_rej`, stops rejecting for repair (`deadlock_bypassed=True`)
@@ -851,10 +878,36 @@ def check_epistemic_quality_interlock(
         findings.append(
             f"proof_loc_bloat: proof_loc_ratio={loc_ratio:.2f} exceeds {max_loc_ratio:.1f}:1 ceiling"
         )
-    if _AF1_IDENTITY_SLACK_RE.search(body_part):
+    if _AF1_IDENTITY_SLACK_RE.search(body_part) or _AF1_IDENTITY_SLACK_RE.search(cleaned):
         findings.append("AF-1_identity_slack: tautological/identity-slack proof term detected")
     if _AF2_UNUSED_DATA_BINDER_RE.search(header_part) or _AF2_UNUSED_DATA_BINDER_RE.search(body_part):
-        findings.append("AF-2_unused_data_binder: silently discarded `_`-prefixed data binder detected")
+        findings.append("AF-2_unused_data_binder: silently discarded `_`-prefixed physical/data binder detected")
+    if _BUMPED_UNIVERSE_MULTI_TYPE_STAR_RE.search(header_part) or (
+        len(_SINGLE_TYPE_STAR_RE.findall(header_part)) >= 2 and ".{" not in header_part
+    ):
+        findings.append(
+            "GUT-AUDIT-05_bumped_universe_type_star: multi-parameter `Type*` signature risks max u_1 u_2 universe bump"
+        )
+    if _VACUOUS_PREMISE_RE.search(header_part) or _VACUOUS_PREMISE_RE.search(body_part):
+        findings.append(
+            "GUT-AUDIT-02_vacuous_or_unguarded_premise: contradictory/vacuous premise or unguarded `Real.logb 2 0` detected"
+        )
+    if _SORRY_STUB_SUBLEMMA_RE.search(body_part):
+        findings.append(
+            "sorry_stubbed_sublemma: unproved `sorry` stub detected inside proof body or helper sub-lemma"
+        )
+    if target.tier == "zero_axiom" and _ZERO_AXIOM_CLASSICAL_LEAK_RE.search(body_part):
+        findings.append(
+            "GUT-AUDIT-03_zero_axiom_classical_leak: classical/propext lemma (`Classical.*`, `Nat.add_left_cancel`) in CIC_0 target"
+        )
+    if _CLEANROOM_PROVENANCE_LEAK_RE.search(cleaned):
+        findings.append(
+            "GUT-AUDIT-01_cleanroom_provenance_leak: disallowed third-party provenance symbol detected"
+        )
+    if _W2BSD_TCB_OPTION_LEAK_RE.search(cleaned):
+        findings.append(
+            "W2BSD-AUDIT_tcb_option_or_shim_leak: disallowed runtime shim or scoped compiler option detected"
+        )
 
     if not findings:
         return EpistemicInterlockVerdict(
@@ -1498,7 +1551,7 @@ FORBIDDEN_PATTERNS = (
     ("implemented_by", re.compile(r"\bimplemented_by\b")),
     ("extern", re.compile(r"\bextern\b")),
     ("csimp", re.compile(r"\bcsimp\b")),
-    ("trace", re.compile(r"\btrace(?:_state|M)?\b")),
+    ("trace", re.compile(r"(?<!\.)\btrace(?:_state|M)?\b")),
     ("logInfo", re.compile(r"\blogInfo\b")),
     ("run_cmd", re.compile(r"\brun_cmd\b")),
     ("run_tac", re.compile(r"\brun_tac\b")),

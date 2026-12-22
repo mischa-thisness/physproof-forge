@@ -276,6 +276,183 @@ class TestPqcSuperoptSwarm(unittest.TestCase):
         self.assertFalse(ct_reg.ok)
         self.assertTrue(any("register_oob" in v for v in ct_reg.violations))
 
+    def test_cross_isa_system_sim_transfer_from_rv64im_seed_passes_churn_and_23_mutants(self) -> None:
+        from pathlib import Path
+        import tempfile
+        from campaigns.pqc_superopt_swarm import (
+            SCHEMA_SYSTEM_SIM,
+            apply_cross_isa_system_sim_transfer,
+            evaluate_cross_isa_repair_churn_gate,
+        )
+        from guards.model_policy import ModelPolicyViolationError
+
+        # Construct a realistic deterministic RV64IM SystemSIM seed covering 7 targets (SYS-P2 & SYS-P5)
+        seed_doc = {
+            "schema": SCHEMA_SYSTEM_SIM,
+            "kernel_authority": 0,
+            "policy_model": "Gemini Neon (High)",
+            "canonical_root_causes": ["SYS-P1", "SYS-P2", "SYS-P3", "SYS-P4", "SYS-P5", "SYS-P6"],
+            "carried_from": None,
+            "repair_churn_gate": evaluate_cross_isa_repair_churn_gate(total_attempts=10, repair_attempts=3),
+            "problems": [
+                {
+                    "id": "SYS-P2",
+                    "code": "POST_CODEGEN_CT_VIOLATION",
+                    "layer": "L2-OS/metal",
+                    "root_cause": "Post-codegen constant-time violation.",
+                    "opened_round": 1,
+                    "attempts": [
+                        {
+                            "attempt_id": "SYS-P2-A1",
+                            "target": "ct_eq64",
+                            "round": 1,
+                            "policy_model": "Gemini Neon (High)",
+                            "action": "CEGIS iter 1",
+                            "observation": "Refuted candidate",
+                            "touched_components": ["os/scripts/rv64_cegis_superopt.py"],
+                            "predicted_targets": ["ct_eq64"],
+                            "outcome": {
+                                "fixed": [],
+                                "missed": ["ct_eq64"],
+                                "source_regressions": [],
+                                "ct_ok": False,
+                                "abi_ok": True,
+                                "wasm_bytes_delta": 0,
+                                "reverted_or_replaced": True,
+                                "is_repair_attempt": False,
+                            },
+                        },
+                        {
+                            "attempt_id": "SYS-P2-A2",
+                            "target": "ct_eq64",
+                            "round": 2,
+                            "policy_model": "Gemini Neon (High)",
+                            "action": "CEGIS iter 2",
+                            "observation": "Verified branchless winner",
+                            "touched_components": ["os/scripts/rv64_cegis_superopt.py"],
+                            "predicted_targets": ["ct_eq64"],
+                            "outcome": {
+                                "fixed": ["ct_eq64"],
+                                "missed": [],
+                                "source_regressions": [],
+                                "ct_ok": True,
+                                "abi_ok": True,
+                                "wasm_bytes_delta": 0,
+                                "reverted_or_replaced": False,
+                                "is_repair_attempt": False,
+                            },
+                        },
+                        {
+                            "attempt_id": "SYS-P2-A3",
+                            "target": "ct_is_zero64",
+                            "round": 2,
+                            "policy_model": "Gemini Neon (High)",
+                            "action": "CEGIS iter 2 repair",
+                            "observation": "Refuted candidate",
+                            "touched_components": ["os/scripts/rv64_cegis_superopt.py"],
+                            "predicted_targets": ["ct_is_zero64"],
+                            "outcome": {
+                                "fixed": [],
+                                "missed": ["ct_is_zero64"],
+                                "source_regressions": [],
+                                "ct_ok": False,
+                                "abi_ok": True,
+                                "wasm_bytes_delta": 0,
+                                "reverted_or_replaced": True,
+                                "is_repair_attempt": True,
+                            },
+                        },
+                    ],
+                },
+                {
+                    "id": "SYS-P5",
+                    "code": "CROSS_ISA_PCBM_IDIOM_TRANSFER",
+                    "layer": "L1-metal",
+                    "root_cause": "Cross-ISA idiom transfer.",
+                    "opened_round": 1,
+                    "attempts": [
+                        {
+                            "attempt_id": f"SYS-P5-A{i}",
+                            "target": tname,
+                            "round": 1,
+                            "policy_model": "Gemini Neon (High)",
+                            "action": f"RV64IM seed {tname}",
+                            "observation": "Verified winner",
+                            "touched_components": ["os/scripts/rv64_cegis_superopt.py"],
+                            "predicted_targets": [tname],
+                            "outcome": {
+                                "fixed": [tname],
+                                "missed": [],
+                                "source_regressions": [],
+                                "ct_ok": True,
+                                "abi_ok": True,
+                                "wasm_bytes_delta": 0,
+                                "reverted_or_replaced": False,
+                                "is_repair_attempt": False,
+                            },
+                        }
+                        for i, tname in enumerate(
+                            ("wc_mac_block_p61", "p61_mul", "p61_mod_reduce", "p61_add_mod", "ct_select64"),
+                            start=1,
+                        )
+                    ],
+                },
+            ],
+        }
+
+        with tempfile.TemporaryDirectory() as td:
+            seed_p = Path(td) / "rv64_seed_sim.json"
+            out_p = Path(td) / "cross_isa_sim.json"
+            seed_p.write_text(json.dumps(seed_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+            receipt = run_pqc_superopt_campaign(
+                vectors_per_primitive=64,
+                carried_system_sim_path=seed_p,
+                system_sim_out_path=out_p,
+                policy_model="Gemini Neon (XHigh)",
+            )
+            self.assertTrue(receipt["ok"])
+            self.assertIn("system_sim_transfer", receipt)
+            xfer = receipt["system_sim_transfer"]
+            self.assertEqual(xfer["schema"], SCHEMA_SYSTEM_SIM)
+            self.assertEqual(xfer["kernel_authority"], 0)
+            self.assertEqual(xfer["source_isa"], "RV64IM")
+            self.assertEqual(xfer["target_isas"], ["AArch64", "x86_64"])
+            self.assertEqual(xfer["prior_rv64_targets_count"], 7)
+            self.assertEqual(xfer["transfer_verified_kernels"], 14)
+            self.assertEqual(xfer["wasm_bytes_delta"], 0)
+            self.assertEqual(xfer["pqc_mutants_killed"], 5)
+            gate = xfer["repair_churn_gate"]
+            self.assertTrue(gate["ok"])
+            self.assertLessEqual(gate["repair_churn_ratio"], 0.40)
+            self.assertEqual(gate["mutant_retention_rate"], 1.0)
+            self.assertEqual(gate["rtl_killed"], 11)
+            self.assertEqual(gate["cmos_killed"], 6)
+            self.assertEqual(gate["forged_lrat_killed"], 6)
+            self.assertTrue(out_p.is_file())
+            written = json.loads(out_p.read_text(encoding="utf-8"))
+            self.assertEqual(written["carried_from"]["source_isa"], "RV64IM")
+            self.assertEqual(written["policy_model"], "Gemini Neon (XHigh)")
+            assert_zero_pii(out_p.read_text(encoding="utf-8"), context="test_cross_isa_sim_out")
+
+            # Banned model fails closed on cross-ISA transfer
+            with self.assertRaises(ModelPolicyViolationError):
+                run_pqc_superopt_campaign(
+                    vectors_per_primitive=32,
+                    carried_system_sim_path=seed_p,
+                    policy_model="flash",
+                )
+
+            # Survived hardware mutant fails closed
+            with self.assertRaises(ValueError):
+                apply_cross_isa_system_sim_transfer(
+                    carried_system_sim_path=seed_p,
+                    kernels=receipt["kernels"],
+                    mutant_suite=receipt["mutant_suite"],
+                    policy_model="Gemini Neon (High)",
+                    rtl_killed=10,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
