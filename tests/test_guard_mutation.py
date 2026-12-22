@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from guards.guard_mutation import (
     GUARD_MUTANTS,
@@ -94,6 +96,14 @@ class TestGuardMutationEngine(unittest.TestCase):
         self.assertFalse(rep["ok"])
         self.assertEqual(rep["killed"], 0)
         self.assertEqual(rep["results"][0]["status"], "error_positive_control_failed")
+
+    def test_skipped_control_fails_closed(self) -> None:
+        """Meta-control: a control that is skipped where the suite runs MUST NOT count as passed."""
+        skipped = subprocess.CompletedProcess([], 0, "", "Ran 1 test in 0.000s\n\nOK (skipped=1)\n")
+        with mock.patch("guards.guard_mutation._run_unittest", return_value=skipped):
+            rep = run_guard_mutation_suite(REPO_ROOT, GUARD_MUTANTS[:1], workers=1)
+        self.assertEqual((rep["ok"], rep["baseline_ok"], rep["killed"]), (False, False, 0))
+        self.assertIn("skipped=1", rep["baseline_failures"][0]["detail"])
 
 
 if __name__ == "__main__":

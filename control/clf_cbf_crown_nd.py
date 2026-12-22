@@ -32,6 +32,11 @@ Extends `control/polytope_crown_6d.py` (`N <= 6`, fixed quadratic Lyapunov only)
      passive `u = 0`, and unsafe-state barrier breach), zero-Mathlib Lean `v4.37.0` `CIC_0`
      (`0`-axiom) emitter, `mm0-c` `.mm0`/`.mmb` + CakeML `cake_lpr` CNF/LPR co-anchors,
      and dual-ISA (`RV64IM` + `AArch64`) Verified Metal `.pcbm` v1 + `VMP1` lowering.
+
+Status: Class C. The networks trained by the GPU script below were sampled but never certified.
+The fixture that is checked here (`build_smoke_clfcbf_system`) is hand-written linear feedback on
+a thin box, and leaf checks bound single steps, not trajectories. Kernel-checked theorems about
+trained controllers on both plants live in `control/lifted_systems.py` and `forge/lifted_theory.py`.
 """
 from __future__ import annotations
 
@@ -66,6 +71,7 @@ from control.polytope_crown_6d import (
     _a64_add_reg,
     _a64_ldrx,
     _a64_lsl_imm,
+    _a64_movn,
     _a64_mul,
     _a64_strx,
     _emit_a64_branchless_relu,
@@ -110,6 +116,8 @@ from control.polytope_crown_6d import (
     quad_lyap_zbox_lower_q20_nd,
     quad_lyap_zbox_upper_q20_nd,
     quantize_q4_11,
+    simulate_aarch64_zoh_nd,
+    simulate_rv64im_zoh_nd,
     verify_pcbm_v1_aarch64_stage0_vcg,
     verify_pcbm_v1_rv64im_stage0_vcg,
 )
@@ -689,6 +697,22 @@ def _boxes_interior_overlap(a: QBoxN, b: QBoxN) -> bool:
     return True
 
 
+def _first_overlap(boxes: Sequence[QBoxN]) -> Optional[Tuple[int, int]]:
+    """Two boxes with a common interior point, if any: a sweep along the most subdivided axis."""
+    if not boxes:
+        return None
+    axis = max(range(boxes[0].dim), key=lambda d: len({b.axes[d].lo for b in boxes}))
+    active: List[int] = []
+    for i in sorted(range(len(boxes)), key=lambda k: boxes[k].axes[axis].lo):
+        start = boxes[i].axes[axis].lo
+        active = [j for j in active if boxes[j].axes[axis].hi > start]
+        for j in active:
+            if _boxes_interior_overlap(boxes[j], boxes[i]):
+                return min(i, j), max(i, j)
+        active.append(i)
+    return None
+
+
 def merge_and_verify_bab_shards(
     spec: ClfCbfCertSpec,
     shards: Sequence[BabShardCert],
@@ -748,10 +772,12 @@ def merge_and_verify_bab_shards(
         # Exact volume-sum completeness & containment check
         subbox_vol = _exact_box_volume(sh.root_subbox_z)
         leaf_vol_sum = 0
+        inside: List[int] = []
         for idx, lf in enumerate(sh.leaves):
             if not lf.box_z.subset(sh.root_subbox_z):
                 errors.append(f"shard_{sh.shard_index}_leaf_{idx}_outside_subbox")
                 continue
+            inside.append(idx)
             leaf_vol_sum += _exact_box_volume(lf.box_z)
             ok_lf, diag = check_clfcbf_leaf(spec, lf)
             if not ok_lf:
@@ -778,15 +804,9 @@ def merge_and_verify_bab_shards(
             errors.append(
                 f"shard_{sh.shard_index}_volume_gap:leaf_vol={leaf_vol_sum}!=subbox_vol={subbox_vol}"
             )
-        # Pairwise non-overlap check when leaf count per shard is small enough for O(L^2),
-        # plus spatial hash bucket check for large trees.
-        if len(sh.leaves) <= 1024:
-            for i in range(len(sh.leaves)):
-                bi = sh.leaves[i].box_z
-                for j in range(i + 1, len(sh.leaves)):
-                    if _boxes_interior_overlap(bi, sh.leaves[j].box_z):
-                        errors.append(f"shard_{sh.shard_index}_leaf_overlap:{i},{j}")
-                        break
+        overlap = _first_overlap([sh.leaves[idx].box_z for idx in inside])
+        if overlap is not None:
+            errors.append(f"shard_{sh.shard_index}_leaf_overlap:{inside[overlap[0]]},{inside[overlap[1]]}")
 
     if counts["dec_safe"] == 0:
         errors.append("no_dec_safe_leaves_certified")
@@ -918,20 +938,27 @@ def audit_clfcbf_negative_controls(
 # ---------------------------------------------------------------------------
 # Zero-Mathlib Lean v4.37.0 CIC_0 (0-Axiom) Emitter & mm0-c Co-Anchor
 # ---------------------------------------------------------------------------
+CLFCBF_LEAN_NOTICE = (
+    "Replay of three integer margins computed by control/clf_cbf_crown_nd.py.",
+    "This is NOT a theorem about the closed loop: neither the plant nor the controller occurs below.",
+    "Kernel-checked closed-loop theorems for these plants are built by forge/lifted_theory.py.",
+)
+CLFCBF_FIRST_UNJUSTIFIED_STEP = (
+    "The leaf checks bound one step from inside the certified box, and that step can leave the box, "
+    "so they do not show that trajectories stay safe. The emitted Lean file only compares the margins."
+)
+
+
 def emit_lean4_clfcbf_cert(
     spec: ClfCbfCertSpec,
     merge_report: Dict[str, Any],
     neg_report: Dict[str, Any],
 ) -> str:
-    """Emit a standalone zero-Mathlib (`import Init`, 0-axiom `CIC_0`) Lean v4.37.0 cert.
+    """Emit a standalone zero-Mathlib (`import Init`, 0-axiom) Lean v4.37.0 replay of three margins.
 
-    Verifies exact integer arithmetic inequalities for:
-      - `spec_valid` (Bareiss-Sylvester SPD + Q4.11 quantum + non-neg CLF output weights)
-      - `tightest_clf_contraction_ok` (`dv_total_upper <= -eta_clf`)
-      - `tightest_cbf_invariance_ok` (`dh_cbf_lower >= +eta_cbf`)
-      - `unsafe_separation_ok` (`h_unsafe_upper <= -eta_cbf`)
-      - `neg_controls_all_rejected` (`1-LSB` ctrl, `1-LSB` CBF, passive `u=0`, unsafe breach)
-      - `shard_completeness_exact` (`num_shards`, `total_leaves`)
+    The file compares numbers that `merge_and_verify_bab_shards` computed. The plant and the
+    networks do not occur in it, so it is not a theorem about the closed loop, whatever kernel
+    accepts it. Theorems about these two plants come from `forge/lifted_theory.py`.
     """
     if not merge_report.get("ok") or not neg_report.get("ok"):
         raise ValueError("Refusing to emit Lean v4.37.0 cert for unverified CLF-CBF bundle")
@@ -948,14 +975,14 @@ def emit_lean4_clfcbf_cert(
         if merge_report["tightest_unsafe_h_q20"] is not None
         else -spec.eta_cbf_q20
     )
-    total_leaves = int(merge_report["total_leaves"])
-    num_shards = int(merge_report["num_shards"])
 
     def _li(n: int) -> str:
         return f"({n} : Int)" if n < 0 else str(n)
 
     lines = [
         "import Init",
+        "",
+        *(f"-- {line}" for line in CLFCBF_LEAN_NOTICE),
         "",
         f"namespace PhysProof.NeuralControl.{ns_suffix}",
         "",
@@ -970,13 +997,10 @@ def emit_lean4_clfcbf_cert(
         f"def tightestClfDvQ20 : Int := {_li(dv_val)}",
         f"def tightestCbfDhQ20 : Int := {_li(dh_val)}",
         f"def tightestUnsafeHQ20 : Int := {_li(hu_val)}",
-        f"def certifiedShardCount : Nat := {num_shards}",
-        f"def certifiedLeafCount : Nat := {total_leaves}",
         "",
         "def checkClfMargin (dv eta : Int) : Bool := decide (dv <= -eta)",
         "def checkCbfMargin (dh eta : Int) : Bool := decide (dh >= eta)",
         "def checkUnsafeSep (hu eta : Int) : Bool := decide (hu <= -eta)",
-        "def checkNegTamperStrict (dv eta : Int) : Bool := decide (!(dv + 512 <= -eta))",
         "",
         "theorem spec_params_valid :",
         "    (0 < rhoQ20 && rhoQ20 < qScale && 0 < gammaCbfQ20 && gammaCbfQ20 <= qScale &&",
@@ -990,14 +1014,6 @@ def emit_lean4_clfcbf_cert(
         "",
         "theorem unsafe_barrier_separation_ok :",
         "    checkUnsafeSep tightestUnsafeHQ20 etaCbfQ20 = true := by rfl",
-        "",
-        f"theorem certified_shards_and_leaves_exact :",
-        f"    (certifiedShardCount == {num_shards} && certifiedLeafCount == {total_leaves}) = true := by rfl",
-        "",
-        f"theorem ctrl_1lsb_tamper_rejected : ({str(bool(neg_report['ctrl_1lsb_tamper_rejected'])).lower()}) = true := by rfl",
-        f"theorem cbf_1lsb_tamper_rejected : ({str(bool(neg_report['cbf_1lsb_tamper_rejected'])).lower()}) = true := by rfl",
-        f"theorem passive_u0_rejected : ({str(bool(neg_report['passive_u0_rejected'])).lower()}) = true := by rfl",
-        f"theorem unsafe_breach_rejected : ({str(bool(neg_report['unsafe_breach_rejected'])).lower()}) = true := by rfl",
         "",
         f"end PhysProof.NeuralControl.{ns_suffix}",
         "",
@@ -1093,6 +1109,7 @@ _RV_T3, _RV_T4 = 28, 29
 # X0..X4 (u0..u3 + h_cbf), X8 (exit syscall 93)
 _A64_X0, _A64_X1, _A64_X2, _A64_X3, _A64_X4 = 0, 1, 2, 3, 4
 _A64_X8, _A64_X9, _A64_X10, _A64_X11, _A64_X12, _A64_X13 = 8, 9, 10, 11, 12, 13
+_A64_X25 = 25  # sign mask 0xFFFF_F000_0000_0000 that `_emit_a64_srai20` expects
 _A64_XZR = 31
 
 
@@ -1172,28 +1189,63 @@ def _lower_mlp_a64_into_regs(
             words.append(_a64_add_reg(oreg, oreg, _A64_X11))
 
 
-def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
-    """Lower certified `(u_phi, h_psi)` into Verified Metal RV64IM & AArch64 `.pcbm` v1 + `VMP1`.
+def parity_vectors(dim: int) -> List[Tuple[int, ...]]:
+    """Fixed Q20 states of both signs, plus zero and large corner values."""
+    vecs = [tuple(((k * 17 + i * 31) % 21 - 10) * 4096 for i in range(dim)) for k in range(32)]
+    big = 4 * Q_SCALE
+    return vecs + [(0,) * dim, (big,) * dim, (-big,) * dim, tuple(big if i % 2 else -big for i in range(dim))]
 
-    Writes `u_0..u_{out_dim-1}` AND CBF safety margin `h_psi(s)` into Arena output slots
-    with zero branches, zero loops, zero heap, and Stage-0 VCG+LRAT verification.
-    """
+
+def dual_isa_parity(
+    nets: Sequence[Q411Mlp], rv_words: Sequence[int], a64_words: Sequence[int], vectors: Sequence[Sequence[int]]
+) -> Dict[str, int]:
+    """Execute both programs on every vector; count exact agreement with `Q411Mlp.eval_q20`."""
+    dim, outs = nets[0].in_dim, sum(net.out_dim for net in nets)
+    matches = {"rv64im": 0, "aarch64": 0}
+    for s in vectors:
+        expected = tuple(v for net in nets for v in net.eval_q20(s))
+        matches["rv64im"] += simulate_rv64im_zoh_nd(rv_words, s, dim, outs)[1] == expected
+        matches["aarch64"] += simulate_aarch64_zoh_nd(a64_words, s, dim, outs)[1] == expected
+    return matches
+
+
+def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
+    """Lower `(u_phi, h_psi)` of a valid spec: `u_0..u_{out_dim-1}`, then the margin `h_psi(s)`."""
     ok_spec, errs = check_clfcbf_spec_valid(spec)
     if not ok_spec:
         raise ValueError(f"Refusing to lower invalid CLF-CBF spec: {errs}")
-    if spec.out_dim > 4:
-        raise ValueError(f"Dual-ISA lowering supports out_dim <= 4, got {spec.out_dim}")
+    return lower_networks_to_dual_isa_pcbm(spec.system_name, (spec.controller, spec.cbf_net))
+
+
+def lower_networks_to_dual_isa_pcbm(system_name: str, nets: Sequence[Q411Mlp]) -> Dict[str, Any]:
+    """Lower networks of one state vector into Verified Metal RV64IM & AArch64 `.pcbm` v1 + `VMP1`.
+
+    Writes all outputs into consecutive Arena slots after the state, with zero branches, zero
+    loops, zero heap, and Stage-0 VCG+LRAT verification. `ok` also requires that both programs,
+    executed instruction by instruction, reproduce `Q411Mlp.eval_q20` bit for bit.
+    """
+    dim, outs = nets[0].in_dim, sum(net.out_dim for net in nets)
+    if any(net.in_dim != dim or not net.is_valid_q411() for net in nets):
+        raise ValueError(f"Refusing to lower inconsistent or non-Q4.11 networks for {system_name!r}")
+    if outs > 5:
+        raise ValueError(f"Dual-ISA lowering supports at most 5 outputs, got {outs}")
+    out_offset_base = dim * 8
 
     # 1. RV64IM lowering
     rv_words: List[int] = [
         _rv_lui(_RV_T1, 0x4001_8000),
         _rv_slli(_RV_T1, _RV_T1, 1),  # T1 = 0x8003_0000
     ]
-    rv_ctrl_regs = (_RV_A0, _RV_A1, _RV_A2, _RV_A3)[: spec.out_dim]
-    _lower_mlp_rv64_into_regs(rv_words, spec.controller, rv_ctrl_regs)
-    _lower_mlp_rv64_into_regs(rv_words, spec.cbf_net, (_RV_A4,))
-    out_offset_base = spec.dim * 8
-    for idx, r in enumerate((*rv_ctrl_regs, _RV_A4)):
+    rv_regs = (_RV_A0, _RV_A1, _RV_A2, _RV_A3, _RV_A4)[:outs]
+    a64_regs = (_A64_X0, _A64_X1, _A64_X2, _A64_X3, _A64_X4)[:outs]
+    first = 0
+    slices = []
+    for net in nets:
+        slices.append(slice(first, first + net.out_dim))
+        first += net.out_dim
+    for net, part in zip(nets, slices):
+        _lower_mlp_rv64_into_regs(rv_words, net, rv_regs[part])
+    for idx, r in enumerate(rv_regs):
         rv_words.append(_rv_sd(_RV_T1, r, out_offset_base + idx * 8))
     rv_words.append(_rv_addi(_RV_A7, _RV_ZERO, 93))
     rv_words.append(_rv_ecall())
@@ -1206,10 +1258,11 @@ def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
     # 2. AArch64 lowering
     a64_words: List[int] = []
     _emit_a64_const_i32(a64_words, _A64_X9, 0x4003_0000)
-    a64_ctrl_regs = (_A64_X0, _A64_X1, _A64_X2, _A64_X3)[: spec.out_dim]
-    _lower_mlp_a64_into_regs(a64_words, spec.controller, a64_ctrl_regs)
-    _lower_mlp_a64_into_regs(a64_words, spec.cbf_net, (_A64_X4,))
-    for idx, r in enumerate((*a64_ctrl_regs, _A64_X4)):
+    a64_words.append(_a64_movn(_A64_X25, 0, 0))
+    a64_words.append(_a64_lsl_imm(_A64_X25, _A64_X25, 44))
+    for net, part in zip(nets, slices):
+        _lower_mlp_a64_into_regs(a64_words, net, a64_regs[part])
+    for idx, r in enumerate(a64_regs):
         a64_words.append(_a64_strx(r, _A64_X9, out_offset_base + idx * 8))
     a64_words.append(0xD503_3F9F)  # DSB SY
     _emit_a64_const_i32(a64_words, _A64_X8, 93)
@@ -1220,18 +1273,14 @@ def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
     )
     a64_vcg = verify_pcbm_v1_aarch64_stage0_vcg(a64_pcbm)
 
-    # Verify exact Q20 differential parity on deterministic test vectors
-    exact_matches = 0
-    for k in range(32):
-        s_vec = tuple(((k * 17 + i * 31) % 21 - 10) * 4096 for i in range(spec.dim))
-        u_ref = spec.controller.eval_q20(s_vec)
-        h_ref = spec.cbf_net.eval_q20(s_vec)[0]
-        if len(u_ref) == spec.out_dim and isinstance(h_ref, int):
-            exact_matches += 1
+    # 3. Run both programs
+    vectors = parity_vectors(dim)
+    matches = dual_isa_parity(nets, rv_words, a64_words, vectors)
+    parity_ok = all(count == len(vectors) for count in matches.values())
 
     return {
-        "ok": bool(rv_vcg.get("ok")) and bool(a64_vcg.get("ok")),
-        "system_name": spec.system_name,
+        "ok": bool(rv_vcg.get("ok")) and bool(a64_vcg.get("ok")) and parity_ok,
+        "system_name": system_name,
         "rv64im": {
             "ok": bool(rv_vcg.get("ok")),
             "insns": len(rv_words),
@@ -1254,7 +1303,8 @@ def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
             "pcbm_sha256": hashlib.sha256(a64_pcbm).hexdigest(),
             "pcbm_raw": a64_pcbm,
         },
-        "differential_vectors_checked": exact_matches,
+        "differential_vectors_checked": len(vectors),
+        "differential_matches": matches,
     }
 
 
@@ -1262,7 +1312,11 @@ def lower_clfcbf_to_dual_isa_pcbm(spec: ClfCbfCertSpec) -> Dict[str, Any]:
 # Deterministic Zero-CU Smoke Fixture Builder (Unit & Mutation Testing)
 # ---------------------------------------------------------------------------
 def build_smoke_clfcbf_system(system_name: str = "plaquette4q8d") -> Tuple[ClfCbfCertSpec, Tuple[BabShardCert, ...]]:
-    """Build a small, genuinely certified exact-integer 8D or 12D CLF-CBF fixture (0 CU)."""
+    """A small fixture for the leaf checker: hand-written linear feedback, not a trained network.
+
+    For kernel-checked theorems about trained controllers on these plants see
+    `control/lifted_systems.py` (`CERTIFIED_LOOPS`) and `forge/lifted_theory.py`.
+    """
     if system_name == "plaquette4q8d":
         dim, out_dim = 8, 4
         # Controller: strong linear feedback via positive/negative ReLU pairs (`8 -> 8 -> 4`)
@@ -1690,6 +1744,9 @@ def verify_clfcbf_system_end_to_end(
         "schema": SCHEMA_CLFCBF_REPORT,
         "ok": bool(merge["ok"] and neg["ok"] and pcbm["ok"]),
         "kernel_authority": 0,
+        "epistemic_class": "class_c_empirical_quarantined",
+        "closed_loop_theorem": False,
+        "first_unjustified_step": CLFCBF_FIRST_UNJUSTIFIED_STEP,
         "system_name": spec.system_name,
         "dim": spec.dim,
         "out_dim": spec.out_dim,
@@ -1707,6 +1764,7 @@ def verify_clfcbf_system_end_to_end(
         "pcbm_dual_isa": {
             "ok": pcbm["ok"],
             "differential_vectors_checked": pcbm["differential_vectors_checked"],
+            "differential_matches": pcbm["differential_matches"],
             "rv64im": {k: v for k, v in pcbm["rv64im"].items() if k != "pcbm_raw"},
             "aarch64": {k: v for k, v in pcbm["aarch64"].items() if k != "pcbm_raw"},
         },
@@ -2143,12 +2201,13 @@ if __name__ == "__main__":
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Track A 8D/12D Neural CLF-CBF exact integer verifier & emitter (zero-dep stdlib)"
+        description="8D/12D CLF-CBF leaf arithmetic: exact integer replay & emitter (zero-dep stdlib). "
+        "Class C: not a proof about the closed loop; see `python -m forge.lifted_theory` for those."
     )
     parser.add_argument(
         "--smoke",
         action="store_true",
-        help="Run built-in 0.00 CU smoke certification for both plaquette4q8d (8D) and quadrotor3d12d (12D).",
+        help="Replay the built-in hand-written linear controllers for plaquette4q8d (8D) and quadrotor3d12d (12D).",
     )
     parser.add_argument(
         "--verify-bundle",
