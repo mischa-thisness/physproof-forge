@@ -1,0 +1,1570 @@
+-- Zero-axiom pure-CIC_0 falsification of the Werner-Holevo d = 3 Renyi-5
+-- Minimum Output Entropy Multiplicativity Conjecture (J. Math. Phys. 43, 4353, 2002).
+--
+-- Proved over every nontrivial ordered Q-algebra `Lifted.OrdRing` (including R) with:
+--   * Strictly 0 axioms, 0 Quot, 0 opaque constants;
+--   * Strictly ZERO native Nat arithmetic shortcuts (`Nat.add`, `Nat.mul`, `Nat.pow`,
+--     `Nat.ble`, `Nat.beq`, and non-zero `natVal` literals never appear in the closure);
+--   * Universal pure-algebraic single-copy bound Tr(Phi_3(sigma)^5) <= 1/16 via
+--     the 3-pair Lagrange PSD identity + backward Pascal-triangle sandwich trace telescope;
+--   * Exact binary `Pos`/`BNat`/`ZInt` verification of the 9x9 entangled witness rho_AB.
+
+namespace ForgeFalsifier.WernerHolevoRenyi5
+
+-- ---------------------------------------------------------------------------
+-- 1. Compact direct-rewrite ring & order lemmas (zero `ring` bloat, zero Nat ops)
+-- ---------------------------------------------------------------------------
+theorem add_swap23 (R : Lifted.OrdRing) (a b c d : R.car) :
+    (a + b) + (c + d) = (a + c) + (b + d) :=
+  rw [R.add_assoc a b (c + d), ← R.add_assoc b c d, R.add_comm b c,
+      R.add_assoc c b d, ← R.add_assoc a c (b + d)]; rfl
+
+theorem add_r_comm (R : Lifted.OrdRing) (a b c : R.car) :
+    (a + b) + c = (a + c) + b :=
+  rw [R.add_assoc a b c, R.add_comm b c, ← R.add_assoc a c b]; rfl
+
+theorem mul_swap23 (R : Lifted.OrdRing) (a b c d : R.car) :
+    (a * b) * (c * d) = (a * c) * (b * d) :=
+  rw [R.mul_assoc a b (c * d), ← R.mul_assoc b c d, R.mul_comm b c,
+      R.mul_assoc c b d, ← R.mul_assoc a c (b * d)]; rfl
+
+theorem add_mul_r (R : Lifted.OrdRing) (a b c : R.car) :
+    (a + b) * c = a * c + b * c :=
+  rw [R.mul_comm (a + b) c, R.mul_add c a b, R.mul_comm c a, R.mul_comm c b]; rfl
+
+theorem sub_zero (R : Lifted.OrdRing) (a : R.car) : a - 0 = a :=
+  rw [Lifted.ring_neg_zero R, Lifted.ring_add_zero R.toCSemi a]; rfl
+
+theorem add_sub_cancel (R : Lifted.OrdRing) (a b : R.car) : (a + b) - b = a :=
+  rw [R.add_assoc a b (R.neg b), R.add_neg b, Lifted.ring_add_zero R.toCSemi a]; rfl
+
+theorem add_right_cancel (R : Lifted.OrdRing) (a b c : R.car) (h : a + c = b + c) : a = b :=
+  rw [← add_sub_cancel R a c, h, add_sub_cancel R b c]; rfl
+
+theorem sub_add_cancel (R : Lifted.OrdRing) (a b : R.car) : (a - b) + b = a :=
+  rw [R.add_assoc a (R.neg b) b, R.add_comm (R.neg b) b, R.add_neg b, Lifted.ring_add_zero R.toCSemi a]; rfl
+
+theorem mul_sub (R : Lifted.OrdRing) (a b c : R.car) : a * (b - c) = a * b - a * c :=
+  rw [R.mul_add a b (R.neg c), Lifted.ring_mul_neg R a c (a * c) rfl]; rfl
+
+theorem sub_mul (R : Lifted.OrdRing) (a b c : R.car) : (a - b) * c = a * c - b * c :=
+  rw [add_mul_r R a (R.neg b) c, Lifted.ring_neg_mul R b c (b * c) rfl]; rfl
+
+theorem neg_sub (R : Lifted.OrdRing) (a b : R.car) : R.neg (a - b) = b - a :=
+  rw [Lifted.ring_neg_add R a (R.neg b) (R.neg a) b rfl (Lifted.ring_neg_neg R b), R.add_comm (R.neg a) b]; rfl
+
+theorem sub_add_sub (R : Lifted.OrdRing) (a b c d : R.car) :
+    (a - b) + (c - d) = (a + c) - (b + d) :=
+  rw [add_swap23 R a (R.neg b) c (R.neg d), ← Lifted.ring_neg_add R b d (R.neg b) (R.neg d) rfl rfl]; rfl
+
+theorem sub_mul_sub (R : Lifted.OrdRing) (a b c d : R.car) :
+    (a - b) * (c - d) = (a * c + b * d) - (a * d + b * c) :=
+  rw [sub_mul R a b (c - d), mul_sub R a c d, mul_sub R b c d, neg_sub R (b * c) (b * d),
+      sub_add_sub R (a * c) (a * d) (b * d) (b * c)]; rfl
+
+theorem nn_add (R : Lifted.OrdRing) {a b : R.car} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a + b :=
+  R.le_trans 0 b (a + b) hb
+    (rwr (Eq.symm (R.zero_add b)) (fun (x : R.car) => x ≤ a + b) (R.add_le_add 0 a b ha))
+
+theorem nn_mul (R : Lifted.OrdRing) {a b : R.car} (ha : 0 ≤ a) (hb : 0 ≤ b) : 0 ≤ a * b :=
+  R.mul_nonneg a b ha hb
+
+theorem nn_eq (R : Lifted.OrdRing) {a b : R.car} (h : a = b) (hb : 0 ≤ b) : 0 ≤ a :=
+  rw [h]; hb
+
+theorem sub_nonneg (R : Lifted.OrdRing) {a b : R.car} (h : a ≤ b) : 0 ≤ b - a :=
+  have g : a + R.neg a ≤ b + R.neg a := R.add_le_add a b (R.neg a) h;
+  rwr (Eq.symm (R.add_neg a)) (fun (x : R.car) => x ≤ b - a) g
+
+theorem le_of_sub (R : Lifted.OrdRing) {a b : R.car} (h : 0 ≤ b - a) : a ≤ b :=
+  have g : 0 + a ≤ b - a + a := R.add_le_add 0 (b - a) a h;
+  rwr (Eq.symm (R.zero_add a)) (fun (x : R.car) => x ≤ b)
+    (rwr (Eq.symm (sub_add_cancel R b a)) (fun (x : R.car) => 0 + a ≤ x) g)
+
+theorem nn_one (R : Lifted.OrdRing) : (0 : R.car) ≤ 1 :=
+  nn_eq R (Eq.symm (R.one_mul 1)) (R.sq_nonneg 1)
+
+theorem le_add_nn (R : Lifted.OrdRing) {a b : R.car} (hb : 0 ≤ b) : a ≤ a + b :=
+  rw [R.add_comm a b];
+  rwr (Eq.symm (R.zero_add a)) (fun (x : R.car) => x ≤ b + a) (R.add_le_add 0 b a hb)
+
+theorem add_le_add_both (R : Lifted.OrdRing) {a b c d : R.car} (hab : a ≤ b) (hcd : c ≤ d) :
+    a + c ≤ b + d :=
+  R.le_trans (a + c) (b + c) (b + d)
+    (R.add_le_add a b c hab)
+    (rwr (R.add_comm b c) (fun (x : R.car) => x ≤ b + d)
+      (rwr (R.add_comm b d) (fun (x : R.car) => c + b ≤ x) (R.add_le_add c d b hcd)))
+
+theorem mul_le_of_le (R : Lifted.OrdRing) {k a b : R.car} (hk : 0 ≤ k) (hab : a ≤ b) : k * a ≤ k * b :=
+  le_of_sub R (nn_eq R (Eq.symm (mul_sub R k b a)) (nn_mul R hk (sub_nonneg R hab)))
+
+theorem mul_le_mul_nn (R : Lifted.OrdRing) {a b c d : R.car}
+    (ha : 0 ≤ a) (hd : 0 ≤ d) (hab : a ≤ b) (hcd : c ≤ d) : a * c ≤ b * d :=
+  have hid : b * d - a * c = (b - a) * d + a * (d - c) :=
+    rw [sub_mul R b a d, mul_sub R a d c, R.add_assoc (b * d) (R.neg (a * d)) (a * d - a * c),
+        ← R.add_assoc (R.neg (a * d)) (a * d) (R.neg (a * c)), R.add_comm (R.neg (a * d)) (a * d),
+        R.add_neg (a * d), R.zero_add (R.neg (a * c))]; rfl;
+  le_of_sub R (nn_eq R hid (nn_add R (nn_mul R (sub_nonneg R hab) hd) (nn_mul R ha (sub_nonneg R hcd))))
+
+theorem ord_le_zero_or_zero_le (R : Lifted.OrdRing) (a : R.car) : a ≤ 0 ∨ 0 ≤ a :=
+  induction R.relu_or a with
+  | inl h0 => Or.inl (rw [← h0]; R.le_relu a)
+  | inr ha => Or.inr (rw [← ha]; R.relu_nonneg a)
+
+theorem nn_half (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False) : 0 ≤ R.half :=
+  induction ord_le_zero_or_zero_le R R.half with
+  | inl hle =>
+    have hsum : R.half + R.half ≤ 0 + 0 := add_le_add_both R hle hle;
+    False.elim (h01 (rwr (Eq.symm R.half_add) (fun (x : R.car) => x ≤ 0)
+      (rwr (Eq.symm (R.zero_add 0)) (fun (x : R.car) => R.half + R.half ≤ x) hsum)))
+  | inr hge => hge
+
+theorem two_mul_half (R : Lifted.OrdRing) : ((1 : R.car) + 1) * R.half = 1 :=
+  rw [R.mul_comm ((1 : R.car) + 1) R.half, R.mul_add R.half 1 1, Lifted.ring_mul_one R.toCSemi R.half];
+  R.half_add
+
+theorem nn_of_half_mul_nn (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False) {z : R.car}
+    (h : 0 ≤ R.half * z) : 0 ≤ z :=
+  have h2 := nn_mul R (nn_add R (nn_one R) (nn_one R)) h;
+  have heq : z = ((1 : R.car) + 1) * (R.half * z) :=
+    rw [← R.mul_assoc ((1 : R.car) + 1) R.half z, two_mul_half R, R.one_mul z]; rfl;
+  nn_eq R heq h2
+
+theorem not_le_add_one (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False) {x : R.car} (h : x + 1 ≤ x) : False :=
+  have g : (x + 1) + R.neg x ≤ x + R.neg x := R.add_le_add (x + 1) x (R.neg x) h;
+  have hL : (1 : R.car) = (x + 1) + R.neg x :=
+    rw [R.add_comm x 1, add_sub_cancel R 1 x]; rfl;
+  h01 (rwr hL (fun (z : R.car) => z ≤ 0) (rwr (Eq.symm (R.add_neg x)) (fun (z : R.car) => (x + 1) + R.neg x ≤ z) g))
+
+theorem inv_nonneg_of_ge_one (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False)
+    (d y : R.car) (hd : (1 : R.car) ≤ d) (hy : d * y = 1) : 0 ≤ y :=
+  induction ord_le_zero_or_zero_le R y with
+  | inl hle =>
+    have hny : 0 ≤ R.neg y := nn_eq R (Eq.symm (R.zero_add (R.neg y))) (sub_nonneg R hle);
+    have hd_nn : 0 ≤ d := R.le_trans 0 1 d (nn_one R) hd;
+    have hprod : 0 ≤ d * R.neg y := nn_mul R hd_nn hny;
+    have hneg1 : 0 ≤ R.neg 1 :=
+      nn_eq R (Eq.symm (Lifted.ring_mul_neg R d y 1 hy)) hprod;
+    have h1le0 : (1 : R.car) ≤ 0 := le_of_sub R (nn_eq R (R.zero_add (R.neg 1)) hneg1);
+    False.elim (h01 h1le0)
+  | inr hge => hge
+
+theorem bool_cases (P : Bool → Prop) :
+    ∀ (b : Bool), P Bool.true → P Bool.false → P b :=
+  fun b => induction b with | false => fun _ hf => hf | true => fun ht _ => ht
+
+-- ---------------------------------------------------------------------------
+-- 2. Finite 3-element index type Idx3, Mat3, Mat9, Werner-Holevo Phi_3 & Conjecture
+-- ---------------------------------------------------------------------------
+inductive Idx3 : Type
+  | c0 : Idx3
+  | c1 : Idx3
+  | c2 : Idx3
+
+def eqIdx3 (i : Idx3) : Idx3 → Bool :=
+  induction i with
+  | c0 => fun j => (induction j with | c0 => Bool.true | c1 => Bool.false | c2 => Bool.false)
+  | c1 => fun j => (induction j with | c0 => Bool.false | c1 => Bool.true | c2 => Bool.false)
+  | c2 => fun j => (induction j with | c0 => Bool.false | c1 => Bool.false | c2 => Bool.true)
+
+def delta3 (R : Lifted.OrdRing) (i j : Idx3) : R.car :=
+  Lifted.cond (eqIdx3 i j) 1 0
+
+def sum3 (R : Lifted.OrdRing) (f : Idx3 → R.car) : R.car :=
+  f Idx3.c0 + f Idx3.c1 + f Idx3.c2
+
+def sum9 (R : Lifted.OrdRing) (f : Idx3 → Idx3 → R.car) : R.car :=
+  sum3 R (fun a => sum3 R (fun b => f a b))
+
+def Mat3 (R : Lifted.OrdRing) : Type := Idx3 → Idx3 → R.car
+def Mat9 (R : Lifted.OrdRing) : Type := Idx3 → Idx3 → Idx3 → Idx3 → R.car
+
+def mat3Mul (R : Lifted.OrdRing) (A B : Mat3 R) (i j : Idx3) : R.car :=
+  sum3 R (fun k => A i k * B k j)
+
+def mat3Tr (R : Lifted.OrdRing) (A : Mat3 R) : R.car :=
+  sum3 R (fun i => A i i)
+
+def mat3Pow5 (R : Lifted.OrdRing) (M : Mat3 R) : Mat3 R :=
+  mat3Mul R (mat3Mul R (mat3Mul R (mat3Mul R M M) M) M) M
+
+def quad3 (R : Lifted.OrdRing) (M : Mat3 R) (v : Idx3 → R.car) : R.car :=
+  sum3 R (fun i => sum3 R (fun j => v i * M i j * v j))
+
+def isSym3 (R : Lifted.OrdRing) (M : Mat3 R) : Prop :=
+  ∀ (i j : Idx3), M j i = M i j
+
+def isPsd3 (R : Lifted.OrdRing) (M : Mat3 R) : Prop :=
+  ∀ (v : Idx3 → R.car), 0 ≤ quad3 R M v
+
+def isDensity3 (R : Lifted.OrdRing) (M : Mat3 R) : Prop :=
+  isSym3 R M ∧ isPsd3 R M ∧ mat3Tr R M = 1
+
+def mat9Mul (R : Lifted.OrdRing) (A B : Mat9 R) (a b a' b' : Idx3) : R.car :=
+  sum9 R (fun x y => A a b x y * B x y a' b')
+
+def mat9Tr (R : Lifted.OrdRing) (A : Mat9 R) : R.car :=
+  sum9 R (fun a b => A a b a b)
+
+def mat9Pow5 (R : Lifted.OrdRing) (M : Mat9 R) : Mat9 R :=
+  mat9Mul R (mat9Mul R (mat9Mul R (mat9Mul R M M) M) M) M
+
+def quad9 (R : Lifted.OrdRing) (M : Mat9 R) (v : Idx3 → Idx3 → R.car) : R.car :=
+  sum9 R (fun a b => sum9 R (fun a' b' => v a b * M a b a' b' * v a' b'))
+
+def isSym9 (R : Lifted.OrdRing) (M : Mat9 R) : Prop :=
+  ∀ (a b a' b' : Idx3), M a' b' a b = M a b a' b'
+
+def isPsd9 (R : Lifted.OrdRing) (M : Mat9 R) : Prop :=
+  ∀ (v : Idx3 → Idx3 → R.car), 0 ≤ quad9 R M v
+
+def isDensity9 (R : Lifted.OrdRing) (M : Mat9 R) : Prop :=
+  isSym9 R M ∧ isPsd9 R M ∧ mat9Tr R M = 1
+
+-- d = 3 Werner-Holevo channel Phi_3(rho) = (1/2) * (Tr(rho) * I_3 - rho^T)
+def wh3 (R : Lifted.OrdRing) (rho : Mat3 R) (i j : Idx3) : R.car :=
+  R.half * (delta3 R i j * mat3Tr R rho - rho j i)
+
+-- Tensor product channel (Phi_3 \otimes Phi_3)(rho_AB) on 9x9 matrices
+def wh3Tensor (R : Lifted.OrdRing) (rho : Mat9 R) (a b a' b' : Idx3) : R.car :=
+  (R.half * R.half) *
+    (delta3 R a a' * delta3 R b b' * mat9Tr R rho
+     - delta3 R a a' * sum3 R (fun x => rho x b' x b)
+     - delta3 R b b' * sum3 R (fun y => rho a' y a y)
+     + rho a' b' a b)
+
+def WernerHolevoRenyi5Conjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (rho : Mat9 R), isDensity9 R rho →
+    Exists (fun (sigA : Mat3 R) =>
+      Exists (fun (sigB : Mat3 R) =>
+        isDensity3 R sigA ∧ isDensity3 R sigB ∧
+        mat9Tr R (mat9Pow5 R (wh3Tensor R rho))
+          ≤ mat3Tr R (mat3Pow5 R (wh3 R sigA)) * mat3Tr R (mat3Pow5 R (wh3 R sigB))))
+
+def WernerHolevoRenyi5RefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    WernerHolevoRenyi5Conjecture R → False
+
+-- ---------------------------------------------------------------------------
+-- 3. Universal Single-Copy Bound: 0 <= Tr(Phi_3(sigma)^5) <= (1/2)^4 = 1/16
+-- ---------------------------------------------------------------------------
+theorem eqIdx3_sym (i j : Idx3) : eqIdx3 j i = eqIdx3 i j :=
+  induction i with
+  | c0 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+  | c1 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+  | c2 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+
+theorem delta3_sym (R : Lifted.OrdRing) (i j : Idx3) : delta3 R j i = delta3 R i j :=
+  show Lifted.cond (eqIdx3 j i) (1 : R.car) 0 = Lifted.cond (eqIdx3 i j) 1 0;
+  rw [eqIdx3_sym i j]; rfl
+
+theorem sum3_congr (R : Lifted.OrdRing) (f g : Idx3 → R.car) (h : ∀ (i : Idx3), f i = g i) :
+    sum3 R f = sum3 R g :=
+  show f Idx3.c0 + f Idx3.c1 + f Idx3.c2 = g Idx3.c0 + g Idx3.c1 + g Idx3.c2;
+  rw [h Idx3.c0, h Idx3.c1, h Idx3.c2]; rfl
+
+theorem sum3_add (R : Lifted.OrdRing) (f g : Idx3 → R.car) :
+    sum3 R (fun i => f i + g i) = sum3 R f + sum3 R g :=
+  show ((f Idx3.c0 + g Idx3.c0) + (f Idx3.c1 + g Idx3.c1)) + (f Idx3.c2 + g Idx3.c2)
+     = ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) + ((g Idx3.c0 + g Idx3.c1) + g Idx3.c2);
+  rw [add_swap23 R (f Idx3.c0) (g Idx3.c0) (f Idx3.c1) (g Idx3.c1),
+      add_swap23 R (f Idx3.c0 + f Idx3.c1) (g Idx3.c0 + g Idx3.c1) (f Idx3.c2) (g Idx3.c2)]; rfl
+
+theorem sum3_mul_left (R : Lifted.OrdRing) (c : R.car) (f : Idx3 → R.car) :
+    c * sum3 R f = sum3 R (fun i => c * f i) :=
+  show c * ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) = (c * f Idx3.c0 + c * f Idx3.c1) + c * f Idx3.c2;
+  rw [R.mul_add c (f Idx3.c0 + f Idx3.c1) (f Idx3.c2), R.mul_add c (f Idx3.c0) (f Idx3.c1)]; rfl
+
+theorem sum3_mul_right (R : Lifted.OrdRing) (f : Idx3 → R.car) (c : R.car) :
+    sum3 R f * c = sum3 R (fun i => f i * c) :=
+  show ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) * c = (f Idx3.c0 * c + f Idx3.c1 * c) + f Idx3.c2 * c;
+  rw [add_mul_r R (f Idx3.c0 + f Idx3.c1) (f Idx3.c2) c, add_mul_r R (f Idx3.c0) (f Idx3.c1) c]; rfl
+
+theorem sum3_swap (R : Lifted.OrdRing) (f : Idx3 → Idx3 → R.car) :
+    sum3 R (fun i => sum3 R (fun j => f i j)) = sum3 R (fun j => sum3 R (fun i => f i j)) :=
+  show sum3 R (fun j => f Idx3.c0 j) + sum3 R (fun j => f Idx3.c1 j) + sum3 R (fun j => f Idx3.c2 j)
+     = sum3 R (fun j => f Idx3.c0 j + f Idx3.c1 j + f Idx3.c2 j);
+  rw [← sum3_add R (fun j => f Idx3.c0 j) (fun j => f Idx3.c1 j),
+      ← sum3_add R (fun j => f Idx3.c0 j + f Idx3.c1 j) (fun j => f Idx3.c2 j)]; rfl
+
+theorem sum3_nonneg (R : Lifted.OrdRing) (f : Idx3 → R.car) (h : ∀ (i : Idx3), 0 ≤ f i) :
+    0 ≤ sum3 R f :=
+  nn_add R (nn_add R (h Idx3.c0) (h Idx3.c1)) (h Idx3.c2)
+
+theorem mat3Mul_congr (R : Lifted.OrdRing) (A A' B B' : Mat3 R)
+    (hA : ∀ (i j : Idx3), A i j = A' i j) (hB : ∀ (i j : Idx3), B i j = B' i j) (i j : Idx3) :
+    mat3Mul R A B i j = mat3Mul R A' B' i j :=
+  sum3_congr R (fun k => A i k * B k j) (fun k => A' i k * B' k j)
+    (fun k => rw [hA i k, hB k j]; rfl)
+
+theorem mat3Mul_assoc (R : Lifted.OrdRing) (A B C : Mat3 R) (i j : Idx3) :
+    mat3Mul R (mat3Mul R A B) C i j = mat3Mul R A (mat3Mul R B C) i j :=
+  have h1 : sum3 R (fun k => sum3 R (fun m => A i m * B m k) * C k j)
+      = sum3 R (fun k => sum3 R (fun m => (A i m * B m k) * C k j)) :=
+    sum3_congr R _ _ (fun k => sum3_mul_right R (fun m => A i m * B m k) (C k j));
+  have h2 : sum3 R (fun k => sum3 R (fun m => (A i m * B m k) * C k j))
+      = sum3 R (fun m => sum3 R (fun k => (A i m * B m k) * C k j)) :=
+    sum3_swap R (fun k m => (A i m * B m k) * C k j);
+  have h3 : sum3 R (fun m => sum3 R (fun k => (A i m * B m k) * C k j))
+      = sum3 R (fun m => A i m * sum3 R (fun k => B m k * C k j)) :=
+    sum3_congr R _ _ (fun m =>
+      Eq.trans (sum3_congr R _ _ (fun k => R.mul_assoc (A i m) (B m k) (C k j)))
+        (Eq.symm (sum3_mul_left R (A i m) (fun k => B m k * C k j))));
+  Eq.trans h1 (Eq.trans h2 h3)
+
+theorem mat3Mul_add_left (R : Lifted.OrdRing) (A B C : Mat3 R) (i j : Idx3) :
+    mat3Mul R A (fun x y => B x y + C x y) i j = mat3Mul R A B i j + mat3Mul R A C i j :=
+  Eq.trans
+    (sum3_congr R _ _ (fun k => R.mul_add (A i k) (B k j) (C k j)))
+    (sum3_add R (fun k => A i k * B k j) (fun k => A i k * C k j))
+
+theorem mat3Mul_add_right (R : Lifted.OrdRing) (A B C : Mat3 R) (i j : Idx3) :
+    mat3Mul R (fun x y => A x y + B x y) C i j = mat3Mul R A C i j + mat3Mul R B C i j :=
+  Eq.trans
+    (sum3_congr R _ _ (fun k => add_mul_r R (A i k) (B i k) (C k j)))
+    (sum3_add R (fun k => A i k * C k j) (fun k => B i k * C k j))
+
+theorem mat3Mul_scale_left (R : Lifted.OrdRing) (c : R.car) (A B : Mat3 R) (i j : Idx3) :
+    mat3Mul R (fun x y => c * A x y) B i j = c * mat3Mul R A B i j :=
+  Eq.trans
+    (sum3_congr R _ _ (fun k => R.mul_assoc c (A i k) (B k j)))
+    (Eq.symm (sum3_mul_left R c (fun k => A i k * B k j)))
+
+theorem mat3Mul_scale_right (R : Lifted.OrdRing) (c : R.car) (A B : Mat3 R) (i j : Idx3) :
+    mat3Mul R A (fun x y => c * B x y) i j = c * mat3Mul R A B i j :=
+  Eq.trans
+    (sum3_congr R _ _ (fun k =>
+      rw [← R.mul_assoc (A i k) c (B k j), R.mul_comm (A i k) c, R.mul_assoc c (A i k) (B k j)]; rfl))
+    (Eq.symm (sum3_mul_left R c (fun k => A i k * B k j)))
+
+theorem sum3_delta (R : Lifted.OrdRing) (p : Idx3) (f : Idx3 → R.car) :
+    sum3 R (fun k => delta3 R k p * f k) = f p :=
+  induction p with
+  | c0 =>
+    show (1 : R.car) * f Idx3.c0 + 0 * f Idx3.c1 + 0 * f Idx3.c2 = f Idx3.c0;
+    rw [R.one_mul, Lifted.ring_zero_mul R.toCSemi, Lifted.ring_zero_mul R.toCSemi,
+        Lifted.ring_add_zero R.toCSemi, Lifted.ring_add_zero R.toCSemi]; rfl
+  | c1 =>
+    show (0 : R.car) * f Idx3.c0 + 1 * f Idx3.c1 + 0 * f Idx3.c2 = f Idx3.c1;
+    rw [R.one_mul, Lifted.ring_zero_mul R.toCSemi, Lifted.ring_zero_mul R.toCSemi,
+        R.zero_add, Lifted.ring_add_zero R.toCSemi]; rfl
+  | c2 =>
+    show (0 : R.car) * f Idx3.c0 + 0 * f Idx3.c1 + 1 * f Idx3.c2 = f Idx3.c2;
+    rw [R.one_mul, Lifted.ring_zero_mul R.toCSemi, Lifted.ring_zero_mul R.toCSemi,
+        R.zero_add 0, R.zero_add]; rfl
+
+theorem mat3Mul_delta_left (R : Lifted.OrdRing) (A : Mat3 R) (i j : Idx3) :
+    mat3Mul R (delta3 R) A i j = A i j :=
+  Eq.trans (sum3_congr R _ _ (fun k => rw [delta3_sym R k i]; rfl)) (sum3_delta R i (fun k => A k j))
+
+theorem mat3Mul_delta_right (R : Lifted.OrdRing) (A : Mat3 R) (i j : Idx3) :
+    mat3Mul R A (delta3 R) i j = A i j :=
+  Eq.trans (sum3_congr R _ _ (fun k => R.mul_comm (A i k) (delta3 R k j))) (sum3_delta R j (fun k => A i k))
+
+theorem mat3Tr_congr (R : Lifted.OrdRing) (A B : Mat3 R) (h : ∀ (i j : Idx3), A i j = B i j) :
+    mat3Tr R A = mat3Tr R B :=
+  sum3_congr R (fun i => A i i) (fun i => B i i) (fun i => h i i)
+
+theorem mat3_sym_of_comm (R : Lifted.OrdRing) (A B : Mat3 R)
+    (hA : isSym3 R A) (hB : isSym3 R B)
+    (hcomm : ∀ (i j : Idx3), mat3Mul R A B i j = mat3Mul R B A i j) :
+    isSym3 R (mat3Mul R A B) :=
+  fun i j =>
+    have h1 : mat3Mul R A B j i = mat3Mul R B A i j :=
+      sum3_congr R (fun k => A j k * B k i) (fun k => B i k * A k j)
+        (fun k => rw [hA k j, hB i k, R.mul_comm (A k j) (B i k)]; rfl);
+    Eq.trans h1 (Eq.symm (hcomm i j))
+
+theorem mat3_sandwich_tr_nonneg (R : Lifted.OrdRing) (M P : Mat3 R)
+    (hM : isSym3 R M) (hP : isPsd3 R P) :
+    0 ≤ mat3Tr R (mat3Mul R (mat3Mul R M P) M) :=
+  sum3_nonneg R (fun k => mat3Mul R (mat3Mul R M P) M k k) (fun k =>
+    have h1 : sum3 R (fun j => sum3 R (fun i => M k i * P i j) * M j k)
+        = sum3 R (fun j => sum3 R (fun i => (M k i * P i j) * M j k)) :=
+      sum3_congr R _ _ (fun j => sum3_mul_right R (fun i => M k i * P i j) (M j k));
+    have h2 : sum3 R (fun j => sum3 R (fun i => (M k i * P i j) * M j k))
+        = sum3 R (fun i => sum3 R (fun j => (M k i * P i j) * M j k)) :=
+      sum3_swap R (fun j i => (M k i * P i j) * M j k);
+    have h3 : sum3 R (fun i => sum3 R (fun j => (M k i * P i j) * M j k))
+        = quad3 R P (fun i => M i k) :=
+      sum3_congr R _ _ (fun i => sum3_congr R _ _ (fun j => rw [hM i k]; rfl));
+    nn_eq R (Eq.trans h1 (Eq.trans h2 h3)) (hP (fun i => M i k)))
+
+-- Compact factored 3-pair Lagrange identity proving Phi_3(sigma) is PSD
+theorem quad3_scale (R : Lifted.OrdRing) (c : R.car) (M : Mat3 R) (v : Idx3 → R.car) :
+    quad3 R (fun i j => c * M i j) v = c * quad3 R M v :=
+  have hinner : ∀ (i : Idx3), sum3 R (fun j => v i * (c * M i j) * v j)
+      = c * sum3 R (fun j => v i * M i j * v j) :=
+    fun i => Eq.trans
+      (sum3_congr R _ _ (fun j =>
+        rw [← R.mul_assoc (v i) c (M i j), R.mul_comm (v i) c, R.mul_assoc c (v i) (M i j),
+            R.mul_assoc c (v i * M i j) (v j)]; rfl))
+      (Eq.symm (sum3_mul_left R c (fun j => v i * M i j * v j)));
+  Eq.trans (sum3_congr R _ _ hinner) (Eq.symm (sum3_mul_left R c (fun i => sum3 R (fun j => v i * M i j * v j))))
+
+def pairVec (R : Lifted.OrdRing) (p q : Idx3) (a b : R.car) (k : Idx3) : R.car :=
+  a * delta3 R k p + b * delta3 R k q
+
+theorem sum3_pairVec (R : Lifted.OrdRing) (p q : Idx3) (a b : R.car) (f : Idx3 → R.car) :
+    sum3 R (fun k => pairVec R p q a b k * f k) = a * f p + b * f q :=
+  have h1 : sum3 R (fun k => (a * delta3 R k p + b * delta3 R k q) * f k)
+      = sum3 R (fun k => a * (delta3 R k p * f k)) + sum3 R (fun k => b * (delta3 R k q * f k)) :=
+    Eq.trans
+      (sum3_congr R _ _ (fun k =>
+        rw [add_mul_r R (a * delta3 R k p) (b * delta3 R k q) (f k),
+            R.mul_assoc a (delta3 R k p) (f k), R.mul_assoc b (delta3 R k q) (f k)]; rfl))
+      (sum3_add R (fun k => a * (delta3 R k p * f k)) (fun k => b * (delta3 R k q * f k)));
+  rw [h1, ← sum3_mul_left R a (fun k => delta3 R k p * f k),
+      ← sum3_mul_left R b (fun k => delta3 R k q * f k),
+      sum3_delta R p f, sum3_delta R q f]; rfl
+
+theorem sum3_pairVec_r (R : Lifted.OrdRing) (p q : Idx3) (a b : R.car) (f : Idx3 → R.car) :
+    sum3 R (fun k => f k * pairVec R p q a b k) = f p * a + f q * b :=
+  Eq.trans (sum3_congr R _ _ (fun k => R.mul_comm (f k) (pairVec R p q a b k)))
+    (Eq.trans (sum3_pairVec R p q a b f) (rw [R.mul_comm a (f p), R.mul_comm b (f q)]; rfl))
+
+theorem add_congr (R : Lifted.OrdRing) {a1 a2 b1 b2 : R.car} (ha : a1 = a2) (hb : b1 = b2) :
+    a1 + b1 = a2 + b2 :=
+  rw [ha, hb]; rfl
+
+theorem sum3_neg (R : Lifted.OrdRing) (f : Idx3 → R.car) :
+    sum3 R (fun i => R.neg (f i)) = R.neg (sum3 R f) :=
+  show R.neg (f Idx3.c0) + R.neg (f Idx3.c1) + R.neg (f Idx3.c2)
+     = R.neg ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2);
+  rw [← Lifted.ring_neg_add R (f Idx3.c0) (f Idx3.c1) (R.neg (f Idx3.c0)) (R.neg (f Idx3.c1)) rfl rfl,
+      ← Lifted.ring_neg_add R (f Idx3.c0 + f Idx3.c1) (f Idx3.c2) (R.neg (f Idx3.c0 + f Idx3.c1)) (R.neg (f Idx3.c2)) rfl rfl]; rfl
+
+theorem sum3_neg2 (R : Lifted.OrdRing) (f : Idx3 → Idx3 → R.car) :
+    sum3 R (fun i => sum3 R (fun j => R.neg (f i j))) = R.neg (sum3 R (fun i => sum3 R (fun j => f i j))) :=
+  Eq.trans (sum3_congr R _ _ (fun i => sum3_neg R (fun j => f i j)))
+    (sum3_neg R (fun i => sum3 R (fun j => f i j)))
+
+theorem sum3_add4 (R : Lifted.OrdRing) (f1 f2 f3 f4 : Idx3 → R.car) :
+    sum3 R (fun i => (f1 i + f2 i) + (f3 i + f4 i))
+    = (sum3 R f1 + sum3 R f2) + (sum3 R f3 + sum3 R f4) :=
+  Eq.trans (sum3_add R (fun i => f1 i + f2 i) (fun i => f3 i + f4 i))
+    (add_congr R (sum3_add R f1 f2) (sum3_add R f3 f4))
+
+theorem half_sq_dbl (R : Lifted.OrdRing) (z : R.car) :
+    (R.half * R.half) * (z + z) = R.half * z :=
+  rw [R.mul_assoc R.half R.half (z + z), R.mul_add R.half z z,
+      ← add_mul_r R R.half R.half z, R.half_add, R.one_mul z]; rfl
+
+theorem lagrange_pair (R : Lifted.OrdRing) (v0 v1 s00 s01 s11 : R.car) :
+    (v1 * s00 * v1 + v1 * s01 * R.neg v0) + (R.neg v0 * s01 * v1 + R.neg v0 * s11 * R.neg v0)
+    = (v1 * s00 * v1 + v0 * s11 * v0) + (R.neg (v0 * s01 * v1) + R.neg (v1 * s01 * v0)) :=
+  rw [Lifted.ring_mul_neg R (v1 * s01) v0 (v1 * s01 * v0) rfl,
+      Lifted.ring_neg_mul R v0 s01 (v0 * s01) rfl,
+      Lifted.ring_neg_mul R (v0 * s01) v1 (v0 * s01 * v1) rfl,
+      Lifted.ring_neg_mul R v0 s11 (v0 * s11) rfl,
+      Lifted.ring_neg_mul_neg R (v0 * s11) v0 (v0 * s11 * v0) rfl,
+      R.add_comm (R.neg (v0 * s01 * v1)) (v0 * s11 * v0),
+      add_swap23 R (v1 * s00 * v1) (R.neg (v1 * s01 * v0)) (v0 * s11 * v0) (R.neg (v0 * s01 * v1)),
+      R.add_comm (R.neg (v1 * s01 * v0)) (R.neg (v0 * s01 * v1))]; rfl
+
+theorem quad3_pair (R : Lifted.OrdRing) (sig : Mat3 R) (hsym : isSym3 R sig)
+    (p q : Idx3) (a b : R.car) :
+    quad3 R sig (pairVec R p q a b)
+    = (a * sig p p * a + a * sig p q * b) + (b * sig p q * a + b * sig q q * b) :=
+  have hinner : ∀ (i : Idx3),
+      sum3 R (fun j => pairVec R p q a b i * sig i j * pairVec R p q a b j)
+      = pairVec R p q a b i * (sig i p * a + sig i q * b) :=
+    fun i =>
+      Eq.trans (sum3_pairVec_r R p q a b (fun j => pairVec R p q a b i * sig i j))
+        (rw [R.mul_assoc (pairVec R p q a b i) (sig i p) a,
+             R.mul_assoc (pairVec R p q a b i) (sig i q) b,
+             ← R.mul_add (pairVec R p q a b i) (sig i p * a) (sig i q * b)]; rfl);
+  Eq.trans (sum3_congr R _ _ hinner)
+    (Eq.trans (sum3_pairVec R p q a b (fun i => sig i p * a + sig i q * b))
+      (show a * (sig p p * a + sig p q * b) + b * (sig q p * a + sig q q * b)
+          = (a * sig p p * a + a * sig p q * b) + (b * sig p q * a + b * sig q q * b);
+       rw [hsym p q, R.mul_add a (sig p p * a) (sig p q * b), R.mul_add b (sig p q * a) (sig q q * b),
+           ← R.mul_assoc a (sig p p) a, ← R.mul_assoc a (sig p q) b,
+           ← R.mul_assoc b (sig p q) a, ← R.mul_assoc b (sig q q) b]; rfl))
+
+theorem wh3_sym (R : Lifted.OrdRing) (sig : Mat3 R) (hsym : isSym3 R sig) :
+    isSym3 R (wh3 R sig) :=
+  fun i j =>
+    show R.half * (delta3 R j i * mat3Tr R sig - sig i j)
+       = R.half * (delta3 R i j * mat3Tr R sig - sig j i);
+    rw [delta3_sym R i j, hsym i j]; rfl
+
+theorem wh3_tr_alg (R : Lifted.OrdRing) (h a b c : R.car) (hsum : a + b + c = 1) (hh : h + h = 1) :
+    h * (1 * (a + b + c) - a) + h * (1 * (a + b + c) - b) + h * (1 * (a + b + c) - c) = 1 :=
+  rw [hsum, R.one_mul 1, ← R.mul_add h (1 - a) (1 - b), ← R.mul_add h ((1 - a) + (1 - b)) (1 - c),
+      sub_add_sub R 1 a 1 b, sub_add_sub R (1 + 1) (a + b) 1 c, hsum, add_sub_cancel R (1 + 1) 1,
+      R.mul_add h 1 1, Lifted.ring_mul_one R.toCSemi h, hh]; rfl
+
+theorem wh3_tr (R : Lifted.OrdRing) (sig : Mat3 R) (htr : mat3Tr R sig = 1) :
+    mat3Tr R (wh3 R sig) = 1 :=
+  wh3_tr_alg R R.half (sig Idx3.c0 Idx3.c0) (sig Idx3.c1 Idx3.c1) (sig Idx3.c2 Idx3.c2) htr R.half_add
+
+theorem quad3_wh3_core (R : Lifted.OrdRing) (sig : Mat3 R) (hsym : isSym3 R sig) (v : Idx3 → R.car) :
+    quad3 R (fun i j => delta3 R i j * mat3Tr R sig - sig j i) v
+    = sum3 R (fun i => v i * mat3Tr R sig * v i) - quad3 R sig v :=
+  have hterm : ∀ (i j : Idx3),
+      v i * (delta3 R i j * mat3Tr R sig - sig j i) * v j
+      = v i * (delta3 R i j * mat3Tr R sig) * v j + R.neg (v i * sig i j * v j) :=
+    fun i j =>
+      rw [hsym i j, mul_sub R (v i) (delta3 R i j * mat3Tr R sig) (sig i j),
+          sub_mul R (v i * (delta3 R i j * mat3Tr R sig)) (v i * sig i j) (v j)]; rfl;
+  have hsplit : quad3 R (fun i j => delta3 R i j * mat3Tr R sig - sig j i) v
+      = sum3 R (fun i => sum3 R (fun j => v i * (delta3 R i j * mat3Tr R sig) * v j))
+        + sum3 R (fun i => sum3 R (fun j => R.neg (v i * sig i j * v j))) :=
+    Eq.trans (sum3_congr R _ _ (fun i =>
+      Eq.trans (sum3_congr R _ _ (fun j => hterm i j))
+        (sum3_add R (fun j => v i * (delta3 R i j * mat3Tr R sig) * v j) (fun j => R.neg (v i * sig i j * v j)))))
+      (sum3_add R _ _);
+  have hdiag : sum3 R (fun i => sum3 R (fun j => v i * (delta3 R i j * mat3Tr R sig) * v j))
+      = sum3 R (fun i => v i * mat3Tr R sig * v i) :=
+    sum3_congr R _ _ (fun i =>
+      Eq.trans
+        (sum3_congr R _ _ (fun j =>
+          rw [delta3_sym R j i, ← R.mul_assoc (v i) (delta3 R j i) (mat3Tr R sig),
+              R.mul_comm (v i) (delta3 R j i), R.mul_assoc (delta3 R j i) (v i) (mat3Tr R sig),
+              R.mul_assoc (delta3 R j i) (v i * mat3Tr R sig) (v j)]; rfl))
+        (sum3_delta R i (fun j => (v i * mat3Tr R sig) * v j)));
+  Eq.trans hsplit (add_congr R hdiag (sum3_neg2 R (fun i j => v i * sig i j * v j)))
+
+theorem wh3_psd (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False)
+    (sig : Mat3 R) (hsym : isSym3 R sig) (hpsd : isPsd3 R sig) :
+    isPsd3 R (wh3 R sig) :=
+  fun v =>
+    let T := sum3 R (fun i => v i * mat3Tr R sig * v i);
+    let Q := quad3 R sig v;
+    have hnn_dbl : 0 ≤ sum3 R (fun i => sum3 R (fun j => quad3 R sig (pairVec R i j (v j) (R.neg (v i))))) :=
+      sum3_nonneg R _ (fun i => sum3_nonneg R _ (fun j => hpsd (pairVec R i j (v j) (R.neg (v i)))));
+    have hS2 : sum3 R (fun i => sum3 R (fun j => v i * sig j j * v i)) = T :=
+      sum3_congr R _ _ (fun i =>
+        Eq.trans (Eq.symm (sum3_mul_right R (fun j => v i * sig j j) (v i)))
+          (congrArg (fun (z : R.car) => z * v i) (Eq.symm (sum3_mul_left R (v i) (fun j => sig j j)))));
+    have hS1 : sum3 R (fun i => sum3 R (fun j => v j * sig i i * v j)) = T :=
+      Eq.trans (sum3_swap R (fun i j => v j * sig i i * v j)) hS2;
+    have hN1 : sum3 R (fun i => sum3 R (fun j => R.neg (v i * sig i j * v j))) = R.neg Q :=
+      sum3_neg2 R (fun i j => v i * sig i j * v j);
+    have hN2 : sum3 R (fun i => sum3 R (fun j => R.neg (v j * sig i j * v i))) = R.neg Q :=
+      Eq.trans (sum3_swap R (fun i j => R.neg (v j * sig i j * v i)))
+        (Eq.trans
+          (sum3_congr R _ (fun j => sum3 R (fun i => R.neg (v j * sig j i * v i)))
+            (fun j => sum3_congr R _ (fun i => R.neg (v j * sig j i * v i))
+              (fun i => congrArg (fun (z : R.car) => R.neg (v j * z * v i)) (hsym j i))))
+          hN1);
+    have h1 : sum3 R (fun i => sum3 R (fun j => quad3 R sig (pairVec R i j (v j) (R.neg (v i)))))
+        = (sum3 R (fun i => sum3 R (fun j => v j * sig i i * v j)) + sum3 R (fun i => sum3 R (fun j => v i * sig j j * v i)))
+          + (sum3 R (fun i => sum3 R (fun j => R.neg (v i * sig i j * v j))) + sum3 R (fun i => sum3 R (fun j => R.neg (v j * sig i j * v i)))) :=
+      Eq.trans
+        (sum3_congr R _ _ (fun i =>
+          Eq.trans (sum3_congr R _ _ (fun j =>
+            Eq.trans (quad3_pair R sig hsym i j (v j) (R.neg (v i)))
+              (lagrange_pair R (v i) (v j) (sig i i) (sig i j) (sig j j))))
+            (sum3_add4 R (fun j => v j * sig i i * v j) (fun j => v i * sig j j * v i)
+              (fun j => R.neg (v i * sig i j * v j)) (fun j => R.neg (v j * sig i j * v i)))))
+        (sum3_add4 R
+          (fun i => sum3 R (fun j => v j * sig i i * v j))
+          (fun i => sum3 R (fun j => v i * sig j j * v i))
+          (fun i => sum3 R (fun j => R.neg (v i * sig i j * v j)))
+          (fun i => sum3 R (fun j => R.neg (v j * sig i j * v i))));
+    have hsum_eq := Eq.trans h1
+      (Eq.trans (add_congr R (add_congr R hS1 hS2) (add_congr R hN1 hN2))
+        (add_swap23 R T T (R.neg Q) (R.neg Q)));
+    have hq_eq := Eq.trans (quad3_scale R R.half (fun i j => delta3 R i j * mat3Tr R sig - sig j i) v)
+      (Eq.trans (congrArg (fun (z : R.car) => R.half * z) (quad3_wh3_core R sig hsym v))
+        (Eq.trans (Eq.symm (half_sq_dbl R (T - Q)))
+          (congrArg (fun (z : R.car) => (R.half * R.half) * z) (Eq.symm hsum_eq))));
+    nn_eq R hq_eq (nn_mul R (nn_mul R (nn_half R h01) (nn_half R h01)) hnn_dbl)
+
+theorem wh3_entry_split_alg (R : Lifted.OrdRing) (h d s : R.car) :
+    h * (d * 1 - s) = h * d - h * s :=
+  rw [Lifted.ring_mul_one R.toCSemi d, mul_sub R h d s]; rfl
+
+theorem mat3Mul_congr_l (R : Lifted.OrdRing) (A A' B : Mat3 R)
+    (h : ∀ (i j : Idx3), A i j = A' i j) (i j : Idx3) :
+    mat3Mul R A B i j = mat3Mul R A' B i j :=
+  mat3Mul_congr R A A' B B h (fun _ _ => rfl) i j
+
+theorem mat3Mul_sum_right (R : Lifted.OrdRing) (X B : Mat3 R)
+    (hsum : ∀ (i j : Idx3), X i j + B i j = R.half * delta3 R i j) (A : Mat3 R) (i j : Idx3) :
+    mat3Mul R A X i j + mat3Mul R A B i j = R.half * A i j :=
+  Eq.trans (Eq.symm (mat3Mul_add_left R A X B i j))
+    (Eq.trans (mat3Mul_congr R A A _ _ (fun _ _ => rfl) hsum i j)
+      (Eq.trans (mat3Mul_scale_right R R.half A (delta3 R) i j)
+        (congrArg (fun (z : R.car) => R.half * z) (mat3Mul_delta_right R A i j))))
+
+theorem wh3_comm_of_sum (R : Lifted.OrdRing) (X B : Mat3 R)
+    (hsum : ∀ (i j : Idx3), X i j + B i j = R.half * delta3 R i j) (i j : Idx3) :
+    mat3Mul R X B i j = mat3Mul R B X i j :=
+  have hL : mat3Mul R X B i j + mat3Mul R B B i j = R.half * B i j :=
+    Eq.trans (Eq.symm (mat3Mul_add_right R X B B i j))
+      (Eq.trans (mat3Mul_congr_l R _ _ B hsum i j)
+        (Eq.trans (mat3Mul_scale_left R R.half (delta3 R) B i j)
+          (congrArg (fun (z : R.car) => R.half * z) (mat3Mul_delta_left R B i j))));
+  add_right_cancel R (mat3Mul R X B i j) (mat3Mul R B X i j) (mat3Mul R B B i j)
+    (Eq.trans hL (Eq.symm (mat3Mul_sum_right R X B hsum B i j)))
+
+theorem mat3Mul_comm_r (R : Lifted.OrdRing) (A X B : Mat3 R)
+    (hcomm : ∀ (i j : Idx3), mat3Mul R X B i j = mat3Mul R B X i j) (i j : Idx3) :
+    mat3Mul R (mat3Mul R A B) X i j = mat3Mul R (mat3Mul R A X) B i j :=
+  Eq.trans (mat3Mul_assoc R A B X i j)
+    (Eq.trans (mat3Mul_congr R A A (mat3Mul R B X) (mat3Mul R X B) (fun _ _ => rfl) (fun x y => Eq.symm (hcomm x y)) i j)
+      (Eq.symm (mat3Mul_assoc R A X B i j)))
+
+theorem mat3_mul_r_pair (R : Lifted.OrdRing) (A U V C D : Mat3 R)
+    (h1 : ∀ (i j : Idx3), mat3Mul R A U i j = C i j)
+    (h2 : ∀ (i j : Idx3), mat3Mul R C V i j = D i j) (i j : Idx3) :
+    mat3Mul R A (mat3Mul R U V) i j = D i j :=
+  Eq.trans (Eq.symm (mat3Mul_assoc R A U V i j))
+    (Eq.trans (mat3Mul_congr_l R (mat3Mul R A U) C V h1 i j) (h2 i j))
+
+theorem mat3Tr_sandwich_symm (R : Lifted.OrdRing) (T M P : Mat3 R)
+    (hM : isSym3 R M) (hP : isPsd3 R P)
+    (heq : ∀ (i j : Idx3), mat3Mul R (mat3Mul R M P) M i j = T i j) :
+    0 ≤ mat3Tr R T :=
+  nn_eq R (mat3Tr_congr R T (mat3Mul R (mat3Mul R M P) M) (fun i j => Eq.symm (heq i j)))
+    (mat3_sandwich_tr_nonneg R M P hM hP)
+
+theorem tr_nn_back (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False) (A X B C : Mat3 R)
+    (hstep : R.half * mat3Tr R A = mat3Tr R (mat3Mul R A X) + mat3Tr R (mat3Mul R A B))
+    (hC : ∀ (i j : Idx3), mat3Mul R A X i j = C i j)
+    (h1 : 0 ≤ mat3Tr R C) (h2 : 0 ≤ mat3Tr R (mat3Mul R A B)) : 0 ≤ mat3Tr R A :=
+  nn_of_half_mul_nn R h01
+    (nn_eq R (Eq.trans hstep (congrArg (fun (z : R.car) => z + mat3Tr R (mat3Mul R A B)) (mat3Tr_congr R _ _ hC)))
+      (nn_add R h1 h2))
+
+theorem tr_le_half_step (R : Lifted.OrdRing) (A X B : Mat3 R)
+    (hstep : R.half * mat3Tr R A = mat3Tr R (mat3Mul R A X) + mat3Tr R (mat3Mul R A B))
+    (hnn : 0 ≤ mat3Tr R (mat3Mul R A B)) :
+    mat3Tr R (mat3Mul R A X) ≤ R.half * mat3Tr R A :=
+  rwr hstep (fun (z : R.car) => mat3Tr R (mat3Mul R A X) ≤ z) (le_add_nn R hnn)
+
+theorem wh3_tr_step_of_sum (R : Lifted.OrdRing) (X B : Mat3 R)
+    (hsum : ∀ (i j : Idx3), X i j + B i j = R.half * delta3 R i j) (A : Mat3 R) :
+    R.half * mat3Tr R A = mat3Tr R (mat3Mul R A X) + mat3Tr R (mat3Mul R A B) :=
+  Eq.trans (sum3_mul_left R R.half (fun i => A i i))
+    (Eq.trans (sum3_congr R _ _ (fun i => Eq.symm (mat3Mul_sum_right R X B hsum A i i)))
+      (sum3_add R (fun i => mat3Mul R A X i i) (fun i => mat3Mul R A B i i)))
+
+theorem wh3_binomial_of_comm (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False) (X B : Mat3 R)
+    (hXsym : isSym3 R X) (hXpsd : isPsd3 R X) (hXtr : mat3Tr R X = 1)
+    (hBsym : isSym3 R B) (hBpsd : isPsd3 R B)
+    (hsum : ∀ (i j : Idx3), X i j + B i j = R.half * delta3 R i j) :
+    0 ≤ mat3Tr R (mat3Pow5 R X)
+    ∧ mat3Tr R (mat3Pow5 R X) ≤ R.half * R.half * R.half * R.half :=
+  let X2 := mat3Mul R X X;
+  let XB := mat3Mul R X B;
+  let X3 := mat3Mul R X2 X;
+  let X2B := mat3Mul R X2 B;
+  let X4 := mat3Mul R X3 X;
+  let X3B := mat3Mul R X3 B;
+  let X5 := mat3Mul R X4 X;
+  let X4B := mat3Mul R X4 B;
+  let X3B2 := mat3Mul R X3B B;
+  have hcomm := wh3_comm_of_sum R X B hsum;
+  have hst := wh3_tr_step_of_sum R X B hsum;
+  have hXBX := mat3Mul_comm_r R X X B hcomm;
+  have hX2BX := mat3Mul_comm_r R X2 X B hcomm;
+  have hX3BX := mat3Mul_comm_r R X3 X B hcomm;
+  have hX2sym : isSym3 R X2 := mat3_sym_of_comm R X X hXsym hXsym (fun _ _ => rfl);
+  have hXBsym : isSym3 R XB := mat3_sym_of_comm R X B hXsym hBsym hcomm;
+  have hnnX5 : 0 ≤ mat3Tr R X5 :=
+    mat3Tr_sandwich_symm R X5 X2 X hX2sym hXpsd (fun i j => Eq.symm (mat3Mul_assoc R X3 X X i j));
+  have hnnX2B : 0 ≤ mat3Tr R X2B :=
+    mat3Tr_sandwich_symm R X2B X B hXsym hBpsd hXBX;
+  have hnnXB2 : 0 ≤ mat3Tr R (mat3Mul R XB B) :=
+    mat3Tr_sandwich_symm R (mat3Mul R XB B) B X hBsym hXpsd
+      (mat3Mul_congr_l R (mat3Mul R B X) XB B (fun x y => Eq.symm (hcomm x y)));
+  have hnnX4B : 0 ≤ mat3Tr R X4B :=
+    mat3Tr_sandwich_symm R X4B X2 B hX2sym hBpsd (mat3_mul_r_pair R X2B X X X3B X4B hX2BX hX3BX);
+  have hnnX3B2 : 0 ≤ mat3Tr R X3B2 :=
+    mat3Tr_sandwich_symm R X3B2 XB X hXBsym hXpsd
+      (mat3_mul_r_pair R (mat3Mul R XB X) X B X3B X3B2
+        (fun i j => Eq.trans (mat3Mul_congr_l R _ X2B X hXBX i j) (hX2BX i j)) (fun _ _ => rfl));
+  have hnnXB := tr_nn_back R h01 XB X B X2B (hst XB) hXBX hnnX2B hnnXB2;
+  have hnnX3B := tr_nn_back R h01 X3B X B X4B (hst X3B) hX3BX hnnX4B hnnX3B2;
+  have hh_nn : 0 ≤ R.half := nn_half R h01;
+  have hle1 : mat3Tr R X2 ≤ R.half :=
+    rwr (Eq.trans (Eq.symm (Lifted.ring_mul_one R.toCSemi R.half)) (congrArg (fun (z : R.car) => R.half * z) (Eq.symm hXtr)))
+      (fun (z : R.car) => mat3Tr R X2 ≤ z) (tr_le_half_step R X X B (hst X) hnnXB);
+  have ht2 : mat3Tr R X3 ≤ R.half * R.half :=
+    R.le_trans _ _ _ (tr_le_half_step R X2 X B (hst X2) hnnX2B) (mul_le_of_le R hh_nn hle1);
+  have ht3 : mat3Tr R X4 ≤ R.half * (R.half * R.half) :=
+    R.le_trans _ _ _ (tr_le_half_step R X3 X B (hst X3) hnnX3B) (mul_le_of_le R hh_nn ht2);
+  have ht4 : mat3Tr R X5 ≤ R.half * (R.half * (R.half * R.half)) :=
+    R.le_trans _ _ _ (tr_le_half_step R X4 X B (hst X4) hnnX4B) (mul_le_of_le R hh_nn ht3);
+  have hassoc : R.half * R.half * R.half * R.half = R.half * (R.half * (R.half * R.half)) :=
+    rw [R.mul_assoc (R.half * R.half) R.half R.half, R.mul_assoc R.half R.half (R.half * R.half)]; rfl;
+  ⟨hnnX5, rwr hassoc (fun (z : R.car) => mat3Tr R X5 ≤ z) ht4⟩
+
+theorem wh3_single_copy_bounds (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False)
+    (sig : Mat3 R) (hd : isDensity3 R sig) :
+    0 ≤ mat3Tr R (mat3Pow5 R (wh3 R sig))
+    ∧ mat3Tr R (mat3Pow5 R (wh3 R sig)) ≤ R.half * R.half * R.half * R.half :=
+  have hsym : isSym3 R sig := hd.1;
+  have hpsd : isPsd3 R sig := hd.2.1;
+  have htr : mat3Tr R sig = 1 := hd.2.2;
+  wh3_binomial_of_comm R h01 (wh3 R sig) (fun i j => R.half * sig i j)
+    (wh3_sym R sig hsym) (wh3_psd R h01 sig hsym hpsd) (wh3_tr R sig htr)
+    (fun i j => congrArg (fun (z : R.car) => R.half * z) (hsym i j))
+    (fun v => nn_eq R (quad3_scale R R.half sig v) (nn_mul R (nn_half R h01) (hpsd v)))
+    (fun i j => show R.half * (delta3 R i j * mat3Tr R sig - sig j i) + R.half * sig i j = R.half * delta3 R i j;
+                rw [htr, hsym i j, wh3_entry_split_alg R R.half (delta3 R i j) (sig i j),
+                    sub_add_cancel R (R.half * delta3 R i j) (R.half * sig i j)]; rfl)
+
+-- ---------------------------------------------------------------------------
+-- 4. Pure Structural Binary Arithmetic (Pos / BNat / ZInt) — ZERO Nat Shortcuts!
+-- ---------------------------------------------------------------------------
+inductive Pos : Type
+  | xH : Pos
+  | xO (p : Pos) : Pos
+  | xI (p : Pos) : Pos
+
+inductive BNat : Type
+  | zero : BNat
+  | pos (p : Pos) : BNat
+
+def posSucc (p : Pos) : Pos :=
+  induction p with
+  | xH => Pos.xO Pos.xH
+  | xO q ih => Pos.xI q
+  | xI q ih => Pos.xO ih
+
+def posAdd (a : Pos) : Pos → Pos :=
+  induction a with
+  | xH => fun b => posSucc b
+  | xO a' iha => fun b =>
+      (induction b with
+      | xH => Pos.xI a'
+      | xO b' _ => Pos.xO (iha b')
+      | xI b' _ => Pos.xI (iha b'))
+  | xI a' iha => fun b =>
+      (induction b with
+      | xH => Pos.xO (posSucc a')
+      | xO b' _ => Pos.xI (iha b')
+      | xI b' _ => Pos.xO (posSucc (iha b')))
+
+def posMul (a b : Pos) : Pos :=
+  induction a with
+  | xH => b
+  | xO a' ih => Pos.xO ih
+  | xI a' ih => posAdd b (Pos.xO ih)
+
+def posEq (a : Pos) : Pos → Bool :=
+  induction a with
+  | xH => fun b => (induction b with | xH => Bool.true | xO _ _ => Bool.false | xI _ _ => Bool.false)
+  | xO a' iha => fun b => (induction b with | xH => Bool.false | xO b' _ => iha b' | xI _ _ => Bool.false)
+  | xI a' iha => fun b => (induction b with | xH => Bool.false | xO _ _ => Bool.false | xI b' _ => iha b')
+
+def posLtB (a : Pos) : Pos → Bool → Bool :=
+  induction a with
+  | xH => fun b strict =>
+      (induction b with
+      | xH => Lifted.cond strict Bool.false Bool.true
+      | xO _ _ => Bool.true
+      | xI _ _ => Bool.true)
+  | xO a' iha => fun b strict =>
+      (induction b with
+      | xH => Bool.false
+      | xO b' _ => iha b' strict
+      | xI b' _ => iha b' Bool.false)
+  | xI a' iha => fun b strict =>
+      (induction b with
+      | xH => Bool.false
+      | xO b' _ => iha b' Bool.true
+      | xI b' _ => iha b' strict)
+
+def posLt (a b : Pos) : Bool := posLtB a b Bool.true
+
+def b0 : BNat := BNat.zero
+def b1 : BNat := BNat.pos Pos.xH
+def b4 : BNat := BNat.pos (Pos.xO (Pos.xO Pos.xH))
+
+def bAdd (a b : BNat) : BNat :=
+  induction a with
+  | zero => b
+  | pos pa => (induction b with | zero => BNat.pos pa | pos pb => BNat.pos (posAdd pa pb))
+
+def bMul (a b : BNat) : BNat :=
+  induction a with
+  | zero => BNat.zero
+  | pos pa => (induction b with | zero => BNat.zero | pos pb => BNat.pos (posMul pa pb))
+
+def bEq (a b : BNat) : Bool :=
+  induction a with
+  | zero => (induction b with | zero => Bool.true | pos pb => Bool.false)
+  | pos pa => (induction b with | zero => Bool.false | pos pb => posEq pa pb)
+
+def bLt (a b : BNat) : Bool :=
+  induction a with
+  | zero => (induction b with | zero => Bool.false | pos pb => Bool.true)
+  | pos pa => (induction b with | zero => Bool.false | pos pb => posLt pa pb)
+
+structure ZInt : Type where
+  p n : BNat
+
+def z0 : ZInt := ZInt.mk BNat.zero BNat.zero
+def z1 : ZInt := ZInt.mk b1 BNat.zero
+
+def zAdd (a b : ZInt) : ZInt := ZInt.mk (bAdd a.p b.p) (bAdd a.n b.n)
+def zNeg (a : ZInt) : ZInt := ZInt.mk a.n a.p
+def zSub (a b : ZInt) : ZInt := zAdd a (zNeg b)
+def zMul (a b : ZInt) : ZInt :=
+  ZInt.mk (bAdd (bMul a.p b.p) (bMul a.n b.n)) (bAdd (bMul a.p b.n) (bMul a.n b.p))
+
+def zEq (a b : ZInt) : Bool := bEq (bAdd a.p b.n) (bAdd b.p a.n)
+def zLt (a b : ZInt) : Bool := bLt (bAdd a.p b.n) (bAdd b.p a.n)
+
+-- Direct structural interpretation into any Lifted.OrdRing (ZERO Nat arithmetic!)
+def posVal (R : Lifted.OrdRing) (p : Pos) : R.car :=
+  induction p with
+  | xH => 1
+  | xO q ih => ih + ih
+  | xI q ih => ih + ih + 1
+
+def bVal (R : Lifted.OrdRing) (a : BNat) : R.car :=
+  induction a with | zero => 0 | pos p => posVal R p
+
+def zVal (R : Lifted.OrdRing) (a : ZInt) : R.car :=
+  bVal R a.p - bVal R a.n
+
+theorem posVal_ge_one (R : Lifted.OrdRing) (p : Pos) : (1 : R.car) ≤ posVal R p :=
+  induction p with
+  | xH => R.le_refl 1
+  | xO q ih =>
+    have hq_nn : 0 ≤ posVal R q := R.le_trans 0 1 (posVal R q) (nn_one R) ih;
+    R.le_trans 1 (posVal R q) (posVal R q + posVal R q) ih (le_add_nn R hq_nn)
+  | xI q ih =>
+    have hq_nn : 0 ≤ posVal R q := R.le_trans 0 1 (posVal R q) (nn_one R) ih;
+    have h2 : (1 : R.car) ≤ posVal R q + posVal R q :=
+      R.le_trans 1 (posVal R q) (posVal R q + posVal R q) ih (le_add_nn R hq_nn);
+    R.le_trans 1 (posVal R q + posVal R q) (posVal R q + posVal R q + 1) h2 (le_add_nn R (nn_one R))
+
+theorem posVal_nonneg (R : Lifted.OrdRing) (p : Pos) : 0 ≤ posVal R p :=
+  R.le_trans 0 1 (posVal R p) (nn_one R) (posVal_ge_one R p)
+
+theorem dbl_succ_core (R : Lifted.OrdRing) (x : R.car) :
+    (x + 1) + (x + 1) = (x + x + 1) + 1 :=
+  rw [add_swap23 R x 1 x 1, ← R.add_assoc (x + x) 1 1]; rfl
+
+theorem dbl_add_11_base (R : Lifted.OrdRing) (x y : R.car) :
+    (x + y + 1) + (x + y + 1) = (x + x + 1) + (y + y + 1) :=
+  rw [add_swap23 R (x + y) 1 (x + y) 1, add_swap23 R x y x y, add_swap23 R (x + x) 1 (y + y) 1]; rfl
+
+theorem posVal_succ (R : Lifted.OrdRing) (p : Pos) :
+    posVal R (posSucc p) = posVal R p + 1 :=
+  induction p with
+  | xH => rfl
+  | xO q ih => rfl
+  | xI q ih =>
+    show posVal R (posSucc q) + posVal R (posSucc q) = (posVal R q + posVal R q + 1) + 1;
+    rw [ih]; dbl_succ_core R (posVal R q)
+
+theorem posVal_add (R : Lifted.OrdRing) (a : Pos) :
+    ∀ (b : Pos), posVal R (posAdd a b) = posVal R a + posVal R b :=
+  induction a with
+  | xH => fun b =>
+    show posVal R (posSucc b) = 1 + posVal R b;
+    rw [posVal_succ R b, R.add_comm 1 (posVal R b)]; rfl
+  | xO a' iha => fun b =>
+    (induction b with
+    | xH => rfl
+    | xO b' _ =>
+      show posVal R (posAdd a' b') + posVal R (posAdd a' b')
+         = (posVal R a' + posVal R a') + (posVal R b' + posVal R b');
+      rw [iha b']; add_swap23 R (posVal R a') (posVal R b') (posVal R a') (posVal R b')
+    | xI b' _ =>
+      show posVal R (posAdd a' b') + posVal R (posAdd a' b') + 1
+         = (posVal R a' + posVal R a') + (posVal R b' + posVal R b' + 1);
+      rw [iha b', add_swap23 R (posVal R a') (posVal R b') (posVal R a') (posVal R b'),
+          R.add_assoc (posVal R a' + posVal R a') (posVal R b' + posVal R b') 1]; rfl)
+  | xI a' iha => fun b =>
+    (induction b with
+    | xH =>
+      show posVal R (posSucc a') + posVal R (posSucc a') = (posVal R a' + posVal R a' + 1) + 1;
+      rw [posVal_succ R a']; dbl_succ_core R (posVal R a')
+    | xO b' _ =>
+      show posVal R (posAdd a' b') + posVal R (posAdd a' b') + 1
+         = (posVal R a' + posVal R a' + 1) + (posVal R b' + posVal R b');
+      rw [iha b', add_swap23 R (posVal R a') (posVal R b') (posVal R a') (posVal R b'),
+          add_r_comm R (posVal R a' + posVal R a') 1 (posVal R b' + posVal R b')]; rfl
+    | xI b' _ =>
+      show posVal R (posSucc (posAdd a' b')) + posVal R (posSucc (posAdd a' b'))
+         = (posVal R a' + posVal R a' + 1) + (posVal R b' + posVal R b' + 1);
+      rw [posVal_succ R (posAdd a' b'), iha b']; dbl_add_11_base R (posVal R a') (posVal R b'))
+
+theorem posVal_mul (R : Lifted.OrdRing) (a b : Pos) :
+    posVal R (posMul a b) = posVal R a * posVal R b :=
+  induction a with
+  | xH => Eq.symm (R.one_mul (posVal R b))
+  | xO a' ih =>
+    show posVal R (posMul a' b) + posVal R (posMul a' b) = (posVal R a' + posVal R a') * posVal R b;
+    rw [ih, add_mul_r R (posVal R a') (posVal R a') (posVal R b)]; rfl
+  | xI a' ih =>
+    show posVal R (posAdd b (Pos.xO (posMul a' b))) = (posVal R a' + posVal R a' + 1) * posVal R b;
+    rw [posVal_add R b (Pos.xO (posMul a' b))];
+    show posVal R b + (posVal R (posMul a' b) + posVal R (posMul a' b)) = (posVal R a' + posVal R a' + 1) * posVal R b;
+    rw [ih, add_mul_r R (posVal R a' + posVal R a') 1 (posVal R b),
+        add_mul_r R (posVal R a') (posVal R a') (posVal R b), R.one_mul (posVal R b),
+        R.add_comm (posVal R b) (posVal R a' * posVal R b + posVal R a' * posVal R b)]; rfl
+
+theorem posEq_eq (a : Pos) : ∀ (b : Pos), posEq a b = Bool.true → a = b :=
+  induction a with
+  | xH => fun b =>
+      (induction b with
+      | xH => fun _ => rfl
+      | xO _ _ => fun h => Lifted.ff_elim h
+      | xI _ _ => fun h => Lifted.ff_elim h)
+  | xO a' iha => fun b =>
+      (induction b with
+      | xH => fun h => Lifted.ff_elim h
+      | xO b' _ => fun h => congrArg Pos.xO (iha b' h)
+      | xI _ _ => fun h => Lifted.ff_elim h)
+  | xI a' iha => fun b =>
+      (induction b with
+      | xH => fun h => Lifted.ff_elim h
+      | xO _ _ => fun h => Lifted.ff_elim h
+      | xI b' _ => fun h => congrArg Pos.xI (iha b' h))
+
+def ltBound (R : Lifted.OrdRing) (strict : Bool) (x y : R.car) : Prop :=
+  induction strict with
+  | false => x ≤ y
+  | true => x + 1 ≤ y
+
+theorem ltBound_of_succ_le (R : Lifted.OrdRing) (strict : Bool) {x y : R.car} (h : x + 1 ≤ y) :
+    ltBound R strict x y :=
+  induction strict with
+  | false => R.le_trans x (x + 1) y (le_add_nn R (nn_one R)) h
+  | true => h
+
+theorem double_le (R : Lifted.OrdRing) {x y : R.car} (h : x ≤ y) : x + x ≤ y + y :=
+  add_le_add_both R h h
+
+theorem double_succ_le (R : Lifted.OrdRing) {x y : R.car} (h : x + 1 ≤ y) :
+    (x + x + 1) + 1 ≤ y + y :=
+  rwr (Eq.symm (dbl_succ_core R x)) (fun (z : R.car) => z ≤ y + y) (add_le_add_both R h h)
+
+theorem posLtB_sound (R : Lifted.OrdRing) (a : Pos) :
+    ∀ (b : Pos) (strict : Bool), posLtB a b strict = Bool.true → ltBound R strict (posVal R a) (posVal R b) :=
+  induction a with
+  | xH => fun b =>
+      (induction b with
+      | xH => fun strict =>
+        (induction strict with
+        | false => fun _ => R.le_refl 1
+        | true => fun h => Lifted.ff_elim h)
+      | xO q _ => fun strict _ =>
+        ltBound_of_succ_le R strict (add_le_add_both R (posVal_ge_one R q) (posVal_ge_one R q))
+      | xI q _ => fun strict _ =>
+        ltBound_of_succ_le R strict
+          (R.le_trans (1 + 1) (posVal R q + posVal R q) (posVal R q + posVal R q + 1)
+            (add_le_add_both R (posVal_ge_one R q) (posVal_ge_one R q)) (le_add_nn R (nn_one R))))
+  | xO a' iha => fun b =>
+      (induction b with
+      | xH => fun _ h => Lifted.ff_elim h
+      | xO b' _ => fun strict =>
+        (induction strict with
+        | false => fun h => double_le R (iha b' Bool.false h)
+        | true => fun h =>
+          R.le_trans (posVal R a' + posVal R a' + 1) ((posVal R a' + posVal R a' + 1) + 1) (posVal R b' + posVal R b')
+            (le_add_nn R (nn_one R)) (double_succ_le R (iha b' Bool.true h)))
+      | xI b' _ => fun strict h =>
+        ltBound_of_succ_le R strict
+          (R.add_le_add (posVal R a' + posVal R a') (posVal R b' + posVal R b') 1 (double_le R (iha b' Bool.false h))))
+  | xI a' iha => fun b =>
+      (induction b with
+      | xH => fun _ h => Lifted.ff_elim h
+      | xO b' _ => fun strict h =>
+        ltBound_of_succ_le R strict (double_succ_le R (iha b' Bool.true h))
+      | xI b' _ => fun strict =>
+        (induction strict with
+        | false => fun h => R.add_le_add (posVal R a' + posVal R a') (posVal R b' + posVal R b') 1 (double_le R (iha b' Bool.false h))
+        | true => fun h =>
+          R.le_trans ((posVal R a' + posVal R a' + 1) + 1) (posVal R b' + posVal R b') (posVal R b' + posVal R b' + 1)
+            (double_succ_le R (iha b' Bool.true h)) (le_add_nn R (nn_one R))))
+
+theorem posLt_sound (R : Lifted.OrdRing) (a b : Pos) (h : posLt a b = Bool.true) :
+    posVal R a + 1 ≤ posVal R b :=
+  posLtB_sound R a b Bool.true h
+
+theorem bVal_add (R : Lifted.OrdRing) (a b : BNat) :
+    bVal R (bAdd a b) = bVal R a + bVal R b :=
+  induction a with
+  | zero => Eq.symm (R.zero_add (bVal R b))
+  | pos pa =>
+      (induction b with
+      | zero => Eq.symm (Lifted.ring_add_zero R.toCSemi (posVal R pa))
+      | pos pb => posVal_add R pa pb)
+
+theorem bVal_mul (R : Lifted.OrdRing) (a b : BNat) :
+    bVal R (bMul a b) = bVal R a * bVal R b :=
+  induction a with
+  | zero => Eq.symm (Lifted.ring_zero_mul R.toCSemi (bVal R b))
+  | pos pa =>
+      (induction b with
+      | zero => Eq.symm (R.mul_zero (posVal R pa))
+      | pos pb => posVal_mul R pa pb)
+
+theorem bEq_eq (a : BNat) : ∀ (b : BNat), bEq a b = Bool.true → a = b :=
+  induction a with
+  | zero => fun b =>
+      (induction b with
+      | zero => fun _ => rfl
+      | pos _ => fun h => Lifted.ff_elim h)
+  | pos pa => fun b =>
+      (induction b with
+      | zero => fun h => Lifted.ff_elim h
+      | pos pb => fun h => congrArg BNat.pos (posEq_eq pa pb h))
+
+theorem bLt_sound (R : Lifted.OrdRing) (a : BNat) : ∀ (b : BNat), bLt a b = Bool.true →
+    bVal R a + 1 ≤ bVal R b :=
+  induction a with
+  | zero => fun b =>
+      (induction b with
+      | zero => fun h => Lifted.ff_elim h
+      | pos pb => fun _ =>
+        rwr (R.zero_add 1) (fun (x : R.car) => x ≤ posVal R pb) (posVal_ge_one R pb))
+  | pos pa => fun b =>
+      (induction b with
+      | zero => fun h => Lifted.ff_elim h
+      | pos pb => fun h => posLt_sound R pa pb h)
+
+theorem zVal_add (R : Lifted.OrdRing) (a b : ZInt) : zVal R (zAdd a b) = zVal R a + zVal R b :=
+  show bVal R (bAdd a.p b.p) - bVal R (bAdd a.n b.n) = (bVal R a.p - bVal R a.n) + (bVal R b.p - bVal R b.n);
+  rw [bVal_add R a.p b.p, bVal_add R a.n b.n, sub_add_sub R (bVal R a.p) (bVal R a.n) (bVal R b.p) (bVal R b.n)]; rfl
+
+theorem zVal_neg (R : Lifted.OrdRing) (a : ZInt) : zVal R (zNeg a) = R.neg (zVal R a) :=
+  Eq.symm (neg_sub R (bVal R a.p) (bVal R a.n))
+
+theorem zVal_sub (R : Lifted.OrdRing) (a b : ZInt) : zVal R (zSub a b) = zVal R a - zVal R b :=
+  rw [zVal_add R a (zNeg b), zVal_neg R b]; rfl
+
+theorem zVal_mul (R : Lifted.OrdRing) (a b : ZInt) : zVal R (zMul a b) = zVal R a * zVal R b :=
+  show bVal R (bAdd (bMul a.p b.p) (bMul a.n b.n)) - bVal R (bAdd (bMul a.p b.n) (bMul a.n b.p))
+     = (bVal R a.p - bVal R a.n) * (bVal R b.p - bVal R b.n);
+  rw [bVal_add R (bMul a.p b.p) (bMul a.n b.n), bVal_add R (bMul a.p b.n) (bMul a.n b.p),
+      bVal_mul R a.p b.p, bVal_mul R a.n b.n, bVal_mul R a.p b.n, bVal_mul R a.n b.p,
+      sub_mul_sub R (bVal R a.p) (bVal R a.n) (bVal R b.p) (bVal R b.n)]; rfl
+
+theorem zEq_val (R : Lifted.OrdRing) (a b : ZInt) (h : zEq a b = Bool.true) :
+    zVal R a = zVal R b :=
+  have heq : bAdd a.p b.n = bAdd b.p a.n := bEq_eq (bAdd a.p b.n) (bAdd b.p a.n) h;
+  have hr : bVal R a.p + bVal R b.n = bVal R b.p + bVal R a.n :=
+    rw [← bVal_add R a.p b.n, ← bVal_add R b.p a.n]; congrArg (bVal R) heq;
+  have gL : bVal R a.p - bVal R a.n = ((bVal R a.p + bVal R b.n) - bVal R a.n) - bVal R b.n :=
+    rw [add_r_comm R (bVal R a.p) (bVal R b.n) (R.neg (bVal R a.n)),
+        add_sub_cancel R (bVal R a.p - bVal R a.n) (bVal R b.n)]; rfl;
+  have gR : ((bVal R b.p + bVal R a.n) - bVal R a.n) - bVal R b.n = bVal R b.p - bVal R b.n :=
+    rw [add_sub_cancel R (bVal R b.p) (bVal R a.n)]; rfl;
+  Eq.trans gL (Eq.trans (congrArg (fun (z : R.car) => (z - bVal R a.n) - bVal R b.n) hr) gR)
+
+theorem zLt_sound (R : Lifted.OrdRing) (a b : ZInt) (h : zLt a b = Bool.true) :
+    zVal R a + 1 ≤ zVal R b :=
+  have h1 : bVal R (bAdd a.p b.n) + 1 ≤ bVal R (bAdd b.p a.n) := bLt_sound R (bAdd a.p b.n) (bAdd b.p a.n) h;
+  have h2 : (bVal R a.p + bVal R b.n) + 1 ≤ bVal R b.p + bVal R a.n :=
+    rwr (Eq.symm (bVal_add R a.p b.n)) (fun (x : R.car) => x + 1 ≤ bVal R b.p + bVal R a.n)
+      (rwr (Eq.symm (bVal_add R b.p a.n)) (fun (y : R.car) => bVal R (bAdd a.p b.n) + 1 ≤ y) h1);
+  have h3 := R.add_le_add ((bVal R a.p + bVal R b.n) + 1) (bVal R b.p + bVal R a.n) (R.neg (bVal R a.n + bVal R b.n)) h2;
+  have hL : (bVal R a.p - bVal R a.n) + 1 = ((bVal R a.p + bVal R b.n) + 1) + R.neg (bVal R a.n + bVal R b.n) :=
+    rw [Lifted.ring_neg_add R (bVal R a.n) (bVal R b.n) (R.neg (bVal R a.n)) (R.neg (bVal R b.n)) rfl rfl,
+        add_r_comm R (bVal R a.p + bVal R b.n) 1 (R.neg (bVal R a.n) + R.neg (bVal R b.n)),
+        add_swap23 R (bVal R a.p) (bVal R b.n) (R.neg (bVal R a.n)) (R.neg (bVal R b.n)),
+        R.add_neg (bVal R b.n), Lifted.ring_add_zero R.toCSemi (bVal R a.p - bVal R a.n)]; rfl;
+  have hR : bVal R b.p - bVal R b.n = (bVal R b.p + bVal R a.n) + R.neg (bVal R a.n + bVal R b.n) :=
+    rw [Lifted.ring_neg_add R (bVal R a.n) (bVal R b.n) (R.neg (bVal R a.n)) (R.neg (bVal R b.n)) rfl rfl,
+        R.add_comm (R.neg (bVal R a.n)) (R.neg (bVal R b.n)),
+        add_swap23 R (bVal R b.p) (bVal R a.n) (R.neg (bVal R b.n)) (R.neg (bVal R a.n)),
+        R.add_neg (bVal R a.n), Lifted.ring_add_zero R.toCSemi (bVal R b.p - bVal R b.n)]; rfl;
+  rwr hL (fun (x : R.car) => x ≤ zVal R b)
+    (rwr hR (fun (y : R.car) => ((bVal R a.p + bVal R b.n) + 1) + R.neg (bVal R a.n + bVal R b.n) ≤ y) h3)
+
+-- Pure existential bridge from Pos to hdiv (private recursion, zero Nat.add primitive!)
+def pNatAdd (n m : Nat) : Nat :=
+  induction m with | zero => n | succ k ih => Nat.succ ih
+
+theorem ofNat_pNatAdd (S : Lifted.CSemi) (n m : Nat) :
+    S.ofNat (pNatAdd n m) = S.ofNat n + S.ofNat m :=
+  induction m with
+  | zero => rw [S.ofNat_zero, Lifted.ring_add_zero S (S.ofNat n)]; rfl
+  | succ k ih =>
+    show S.ofNat (Nat.succ (pNatAdd n k)) = S.ofNat n + S.ofNat (Nat.succ k);
+    rw [S.ofNat_succ (pNatAdd n k), S.ofNat_succ k, ih, S.add_assoc (S.ofNat n) (S.ofNat k) 1]; rfl
+
+theorem posVal_is_ofNat_succ (R : Lifted.OrdRing) (p : Pos) :
+    Exists (fun (k : Nat) => posVal R p = R.ofNat (Nat.succ k)) :=
+  induction p with
+  | xH =>
+    Exists.intro Nat.zero
+      (show (1 : R.car) = R.ofNat (Nat.succ Nat.zero);
+       rw [R.ofNat_succ Nat.zero, R.ofNat_zero, R.zero_add 1]; rfl)
+  | xO q ih =>
+    (induction ih with
+    | intro k hk =>
+      Exists.intro (Nat.succ (pNatAdd k k))
+        (show posVal R q + posVal R q = R.ofNat (Nat.succ (Nat.succ (pNatAdd k k)));
+         rw [hk, R.ofNat_succ (Nat.succ (pNatAdd k k)), R.ofNat_succ (pNatAdd k k),
+             ofNat_pNatAdd R.toCSemi k k, R.ofNat_succ k,
+             add_swap23 R (R.ofNat k) 1 (R.ofNat k) 1, ← R.add_assoc (R.ofNat k + R.ofNat k) 1 1]; rfl))
+  | xI q ih =>
+    (induction ih with
+    | intro k hk =>
+      Exists.intro (Nat.succ (Nat.succ (pNatAdd k k)))
+        (show posVal R q + posVal R q + 1 = R.ofNat (Nat.succ (Nat.succ (Nat.succ (pNatAdd k k))));
+         rw [hk, R.ofNat_succ (Nat.succ (Nat.succ (pNatAdd k k))), R.ofNat_succ (Nat.succ (pNatAdd k k)),
+             R.ofNat_succ (pNatAdd k k), ofNat_pNatAdd R.toCSemi k k, R.ofNat_succ k,
+             add_swap23 R (R.ofNat k) 1 (R.ofNat k) 1, ← R.add_assoc (R.ofNat k + R.ofNat k) 1 1]; rfl))
+
+theorem pos_inv (R : Lifted.OrdRing)
+    (hdiv : ∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1))
+    (p : Pos) : Exists (fun (y : R.car) => posVal R p * y = 1) :=
+  induction posVal_is_ofNat_succ R p with
+  | intro k hk =>
+    (induction hdiv k with
+    | intro y hy => Exists.intro y (rw [hk]; hy))
+
+-- ---------------------------------------------------------------------------
+-- 5. O(1) 3x3x3x3 Tabulated Binary Witness Checker & Mat9 Reflection
+-- ---------------------------------------------------------------------------
+structure Z3 (α : Type) : Type where
+  v0 v1 v2 : α
+
+def z3Get {α : Type} (t : Z3 α) (i : Idx3) : α :=
+  induction i with | c0 => t.v0 | c1 => t.v1 | c2 => t.v2
+
+def z3Tab {α : Type} (f : Idx3 → α) : Z3 α :=
+  ⟨f Idx3.c0, f Idx3.c1, f Idx3.c2⟩
+
+theorem z3Get_tab {α : Type} (f : Idx3 → α) (i : Idx3) : z3Get (z3Tab f) i = f i :=
+  induction i with | c0 => rfl | c1 => rfl | c2 => rfl
+
+def z3Eq {α : Type} (eqA : α → α → Bool) (x y : Z3 α) : Bool :=
+  Lifted.band (eqA x.v0 y.v0) (Lifted.band (eqA x.v1 y.v1) (eqA x.v2 y.v2))
+
+theorem z3Eq_elim {α : Type} (eqA : α → α → Bool) (x y : Z3 α)
+    (h : z3Eq eqA x y = Bool.true) (i : Idx3) : eqA (z3Get x i) (z3Get y i) = Bool.true :=
+  have g0 := Lifted.band_elim h;
+  have g1 := Lifted.band_elim g0.2;
+  induction i with | c0 => g0.1 | c1 => g1.1 | c2 => g1.2
+
+def ZVec9 : Type := Z3 (Z3 ZInt)
+def ZMat9T : Type := Z3 (Z3 (Z3 (Z3 ZInt)))
+
+def zVec9Get (w : ZVec9) (a b : Idx3) : ZInt := z3Get (z3Get w a) b
+
+def zMat9Get (M : ZMat9T) (a b a' b' : Idx3) : ZInt :=
+  z3Get (z3Get (z3Get (z3Get M a) b) a') b'
+
+def zMat9Tab (f : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) : ZMat9T :=
+  z3Tab (fun a => z3Tab (fun b => z3Tab (fun a' => z3Tab (fun b' => f a b a' b'))))
+
+theorem zMat9Get_tab (f : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) (a b a' b' : Idx3) :
+    zMat9Get (zMat9Tab f) a b a' b' = f a b a' b' :=
+  show z3Get (z3Get (z3Get (z3Get (z3Tab (fun x => z3Tab (fun y => z3Tab (fun u => z3Tab (fun v => f x y u v))))) a) b) a') b' = f a b a' b';
+  rw [z3Get_tab _ a, z3Get_tab _ b, z3Get_tab _ a', z3Get_tab _ b']; rfl
+
+def zMat9Eq (A B : ZMat9T) : Bool :=
+  z3Eq (z3Eq (z3Eq (z3Eq zEq))) A B
+
+theorem zMat9Eq_val (R : Lifted.OrdRing) (A B : ZMat9T)
+    (h : zMat9Eq A B = Bool.true) (a b a' b' : Idx3) :
+    zVal R (zMat9Get A a b a' b') = zVal R (zMat9Get B a b a' b') :=
+  have h1 := z3Eq_elim (z3Eq (z3Eq (z3Eq zEq))) A B h a;
+  have h2 := z3Eq_elim (z3Eq (z3Eq zEq)) (z3Get A a) (z3Get B a) h1 b;
+  have h3 := z3Eq_elim (z3Eq zEq) (z3Get (z3Get A a) b) (z3Get (z3Get B a) b) h2 a';
+  have h4 := z3Eq_elim zEq (z3Get (z3Get (z3Get A a) b) a') (z3Get (z3Get (z3Get B a) b) a') h3 b';
+  zEq_val R (zMat9Get A a b a' b') (zMat9Get B a b a' b') h4
+
+def zSum3 (f : Idx3 → ZInt) : ZInt :=
+  zAdd (zAdd (f Idx3.c0) (f Idx3.c1)) (f Idx3.c2)
+
+def zSum9 (f : Idx3 → Idx3 → ZInt) : ZInt :=
+  zSum3 (fun a => zSum3 (fun b => f a b))
+
+def zDelta3 (i j : Idx3) : ZInt := Lifted.cond (eqIdx3 i j) z1 z0
+
+def zVec9NormSq (w : ZVec9) : ZInt :=
+  zSum9 (fun a b => zMul (zVec9Get w a b) (zVec9Get w a b))
+
+def zWh3TensorScaledFn (w : ZVec9) (dPos : Pos) (a b a' b' : Idx3) : ZInt :=
+  let dZ := ZInt.mk (BNat.pos dPos) BNat.zero;
+  let t1 := zMul (zMul (zDelta3 a a') (zDelta3 b b')) dZ;
+  let t2 := zMul (zDelta3 a a') (zSum3 (fun x => zMul (zVec9Get w x b') (zVec9Get w x b)));
+  let t3 := zMul (zDelta3 b b') (zSum3 (fun y => zMul (zVec9Get w a' y) (zVec9Get w a y)));
+  let t4 := zMul (zVec9Get w a' b') (zVec9Get w a b);
+  zAdd (zSub (zSub t1 t2) t3) t4
+
+def zMat9MulFn (A B : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) (a b a' b' : Idx3) : ZInt :=
+  zSum9 (fun x y => zMul (A a b x y) (B x y a' b'))
+
+def zMat9TrMul (A B : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) : ZInt :=
+  zSum9 (fun a b => zMat9MulFn A B a b a b)
+
+structure WernerHolevoCertData : Type where
+  dPos : Pos
+  w : ZVec9
+  m1 : ZMat9T
+  m2 : ZMat9T
+  m3 : ZMat9T
+  m4 : ZMat9T
+
+def bPow5 (x : BNat) : BNat :=
+  bMul (bMul (bMul (bMul x x) x) x) x
+
+def checkWernerHolevoWitness (c : WernerHolevoCertData) : Bool :=
+  let dBNat := BNat.pos c.dPos;
+  let dZ := ZInt.mk dBNat BNat.zero;
+  let thresh := ZInt.mk (bMul b4 (bPow5 dBNat)) BNat.zero;
+  Lifted.band (zEq (zVec9NormSq c.w) dZ)
+  (Lifted.band (zMat9Eq c.m1 (zMat9Tab (zWh3TensorScaledFn c.w c.dPos)))
+  (Lifted.band (zMat9Eq c.m2 (zMat9Tab (zMat9MulFn (zMat9Get c.m1) (zMat9Get c.m1))))
+  (Lifted.band (zMat9Eq c.m3 (zMat9Tab (zMat9MulFn (zMat9Get c.m2) (zMat9Get c.m1))))
+  (Lifted.band (zMat9Eq c.m4 (zMat9Tab (zMat9MulFn (zMat9Get c.m3) (zMat9Get c.m1))))
+               (zLt thresh (zMat9TrMul (zMat9Get c.m4) (zMat9Get c.m1)))))))
+
+-- ---------------------------------------------------------------------------
+-- 6. Mat9 Algebra & Reflection Lemmas (Zero 81-Term `ring` Blowup)
+-- ---------------------------------------------------------------------------
+theorem sum9_congr (R : Lifted.OrdRing) (f g : Idx3 → Idx3 → R.car)
+    (h : ∀ (a b : Idx3), f a b = g a b) : sum9 R f = sum9 R g :=
+  sum3_congr R _ _ (fun a => sum3_congr R _ _ (fun b => h a b))
+
+theorem sum9_mul_left (R : Lifted.OrdRing) (c : R.car) (f : Idx3 → Idx3 → R.car) :
+    c * sum9 R f = sum9 R (fun a b => c * f a b) :=
+  Eq.trans (sum3_mul_left R c (fun a => sum3 R (fun b => f a b)))
+    (sum3_congr R _ _ (fun a => sum3_mul_left R c (fun b => f a b)))
+
+theorem sum9_mul_right (R : Lifted.OrdRing) (f : Idx3 → Idx3 → R.car) (c : R.car) :
+    sum9 R f * c = sum9 R (fun a b => f a b * c) :=
+  Eq.trans (sum3_mul_right R (fun a => sum3 R (fun b => f a b)) c)
+    (sum3_congr R _ _ (fun a => sum3_mul_right R (fun b => f a b) c))
+
+theorem mat9Mul_congr (R : Lifted.OrdRing) (A A' B B' : Mat9 R)
+    (hA : ∀ (a b c d : Idx3), A a b c d = A' a b c d)
+    (hB : ∀ (a b c d : Idx3), B a b c d = B' a b c d) (a b a' b' : Idx3) :
+    mat9Mul R A B a b a' b' = mat9Mul R A' B' a b a' b' :=
+  sum9_congr R _ _ (fun x y => rw [hA a b x y, hB x y a' b']; rfl)
+
+theorem mat9Tr_congr (R : Lifted.OrdRing) (A B : Mat9 R)
+    (h : ∀ (a b c d : Idx3), A a b c d = B a b c d) : mat9Tr R A = mat9Tr R B :=
+  sum9_congr R (fun a b => A a b a b) (fun a b => B a b a b) (fun a b => h a b a b)
+
+theorem zSum3_val (R : Lifted.OrdRing) (s : R.car) (f : Idx3 → ZInt) :
+    sum3 R (fun i => s * zVal R (f i)) = s * zVal R (zSum3 f) :=
+  show s * zVal R (f Idx3.c0) + s * zVal R (f Idx3.c1) + s * zVal R (f Idx3.c2)
+     = s * zVal R (zAdd (zAdd (f Idx3.c0) (f Idx3.c1)) (f Idx3.c2));
+  rw [zVal_add R (zAdd (f Idx3.c0) (f Idx3.c1)) (f Idx3.c2),
+      zVal_add R (f Idx3.c0) (f Idx3.c1),
+      R.mul_add s (zVal R (f Idx3.c0) + zVal R (f Idx3.c1)) (zVal R (f Idx3.c2)),
+      R.mul_add s (zVal R (f Idx3.c0)) (zVal R (f Idx3.c1))]; rfl
+
+theorem zSum9_val (R : Lifted.OrdRing) (s : R.car) (f : Idx3 → Idx3 → ZInt) :
+    sum9 R (fun a b => s * zVal R (f a b)) = s * zVal R (zSum9 f) :=
+  Eq.trans
+    (sum3_congr R _ _ (fun a => zSum3_val R s (fun b => f a b)))
+    (zSum3_val R s (fun a => zSum3 (fun b => f a b)))
+
+theorem zDelta3_val (R : Lifted.OrdRing) (i j : Idx3) :
+    delta3 R i j = zVal R (zDelta3 i j) :=
+  bool_cases (fun (b : Bool) => Lifted.cond b (1 : R.car) 0 = zVal R (Lifted.cond b z1 z0))
+    (eqIdx3 i j)
+    (Eq.symm (sub_zero R 1))
+    (Eq.symm (sub_zero R 0))
+
+def zMat9 (R : Lifted.OrdRing) (M : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) (s : R.car) : Mat9 R :=
+  fun a b a' b' => s * zVal R (M a b a' b')
+
+theorem zMat9Mul_val (R : Lifted.OrdRing)
+    (A B : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) (sa sb : R.car) (a b a' b' : Idx3) :
+    mat9Mul R (zMat9 R A sa) (zMat9 R B sb) a b a' b'
+      = (sa * sb) * zVal R (zMat9MulFn A B a b a' b') :=
+  have hterm : ∀ (x y : Idx3),
+      (sa * zVal R (A a b x y)) * (sb * zVal R (B x y a' b'))
+      = (sa * sb) * zVal R (zMul (A a b x y) (B x y a' b')) :=
+    fun x y => rw [zVal_mul R (A a b x y) (B x y a' b')];
+      mul_swap23 R sa (zVal R (A a b x y)) sb (zVal R (B x y a' b'));
+  Eq.trans (sum9_congr R _ _ hterm) (zSum9_val R (sa * sb) (fun x y => zMul (A a b x y) (B x y a' b')))
+
+theorem zMat9TrMul_val (R : Lifted.OrdRing)
+    (A B : Idx3 → Idx3 → Idx3 → Idx3 → ZInt) (sa sb : R.car) :
+    mat9Tr R (mat9Mul R (zMat9 R A sa) (zMat9 R B sb))
+      = (sa * sb) * zVal R (zMat9TrMul A B) :=
+  Eq.trans
+    (sum9_congr R _ _ (fun a b => zMat9Mul_val R A B sa sb a b a b))
+    (zSum9_val R (sa * sb) (fun a b => zMat9MulFn A B a b a b))
+
+-- ---------------------------------------------------------------------------
+-- 7. Pure-State Density Matrix Verification & Universal Refutation Theorem
+-- ---------------------------------------------------------------------------
+def pureState9 (R : Lifted.OrdRing) (w : ZVec9) (s : R.car) : Mat9 R :=
+  fun a b a' b' => s * (zVal R (zVec9Get w a b) * zVal R (zVec9Get w a' b'))
+
+theorem quad_term_alg (R : Lifted.OrdRing) (s v1 v2 w1 w2 : R.car) :
+    v1 * (s * (w1 * w2)) * v2 = s * ((v1 * w1) * (v2 * w2)) :=
+  rw [← R.mul_assoc v1 s (w1 * w2), R.mul_comm v1 s, R.mul_assoc s v1 (w1 * w2),
+      R.mul_assoc s (v1 * (w1 * w2)) v2, ← R.mul_assoc v1 w1 w2, R.mul_assoc (v1 * w1) w2 v2,
+      R.mul_comm w2 v2]; rfl
+
+theorem quad9_outer_prod (R : Lifted.OrdRing) (s : R.car) (u v : Idx3 → Idx3 → R.car) :
+    quad9 R (fun a b a' b' => s * (u a b * u a' b')) v
+    = s * (sum9 R (fun a b => v a b * u a b) * sum9 R (fun a b => v a b * u a b)) :=
+  have h1 : quad9 R (fun a b a' b' => s * (u a b * u a' b')) v
+      = sum9 R (fun a b => sum9 R (fun a' b' => s * ((v a b * u a b) * (v a' b' * u a' b')))) :=
+    sum9_congr R _ _ (fun a b => sum9_congr R _ _ (fun a' b' =>
+      quad_term_alg R s (v a b) (v a' b') (u a b) (u a' b')));
+  have h2 : sum9 R (fun a b => sum9 R (fun a' b' => s * ((v a b * u a b) * (v a' b' * u a' b'))))
+      = s * sum9 R (fun a b => (v a b * u a b) * sum9 R (fun a' b' => v a' b' * u a' b')) :=
+    Eq.trans
+      (sum9_congr R _ _ (fun a b => Eq.symm (sum9_mul_left R s (fun a' b' => (v a b * u a b) * (v a' b' * u a' b')))))
+      (Eq.trans
+        (Eq.symm (sum9_mul_left R s (fun a b => sum9 R (fun a' b' => (v a b * u a b) * (v a' b' * u a' b')))))
+        (congrArg (fun (z : R.car) => s * z)
+          (sum9_congr R _ _ (fun a b => Eq.symm (sum9_mul_left R (v a b * u a b) (fun a' b' => v a' b' * u a' b'))))));
+  Eq.trans h1 (Eq.trans h2 (congrArg (fun (z : R.car) => s * z)
+    (Eq.symm (sum9_mul_right R (fun a b => v a b * u a b) (sum9 R (fun a' b' => v a' b' * u a' b'))))))
+
+theorem pureState9_density (R : Lifted.OrdRing) (w : ZVec9) (dPos : Pos) (s : R.car)
+    (hs_nn : 0 ≤ s) (hs_inv : posVal R dPos * s = 1)
+    (hnorm : zEq (zVec9NormSq w) (ZInt.mk (BNat.pos dPos) BNat.zero) = Bool.true) :
+    isDensity9 R (pureState9 R w s) :=
+  have hsym : isSym9 R (pureState9 R w s) :=
+    fun a b a' b' =>
+      congrArg (fun (z : R.car) => s * z) (R.mul_comm (zVal R (zVec9Get w a' b')) (zVal R (zVec9Get w a b)));
+  have hpsd : isPsd9 R (pureState9 R w s) :=
+    fun v =>
+      nn_eq R (quad9_outer_prod R s (fun a b => zVal R (zVec9Get w a b)) v)
+        (nn_mul R hs_nn (R.sq_nonneg (sum9 R (fun a b => v a b * zVal R (zVec9Get w a b)))));
+  have htr : mat9Tr R (pureState9 R w s) = 1 :=
+    have h1 := Eq.trans
+      (sum9_congr R _ _ (fun a b => congrArg (fun (z : R.car) => s * z) (Eq.symm (zVal_mul R (zVec9Get w a b) (zVec9Get w a b)))))
+      (zSum9_val R s (fun a b => zMul (zVec9Get w a b) (zVec9Get w a b)));
+    have h2 := Eq.trans (zEq_val R (zVec9NormSq w) (ZInt.mk (BNat.pos dPos) BNat.zero) hnorm) (sub_zero R (posVal R dPos));
+    Eq.trans h1 (Eq.trans (congrArg (fun (z : R.car) => s * z) h2) (Eq.trans (R.mul_comm s (posVal R dPos)) hs_inv));
+  ⟨hsym, ⟨hpsd, htr⟩⟩
+
+theorem mul_scale_comm_alg (R : Lifted.OrdRing) (a s x : R.car) :
+    a * (s * x) = s * (a * x) :=
+  rw [← R.mul_assoc a s x, R.mul_comm a s, R.mul_assoc s a x]; rfl
+
+theorem mul_inv_one_r (R : Lifted.OrdRing) (a d s : R.car) (h : d * s = 1) :
+    a * 1 = s * (a * d) :=
+  rw [Lifted.ring_mul_one R.toCSemi a, R.mul_comm s (a * d), R.mul_assoc a d s, h, Lifted.ring_mul_one R.toCSemi a]; rfl
+
+theorem sum3_pure_prod (R : Lifted.OrdRing) (s : R.car) (f g : Idx3 → ZInt) :
+    sum3 R (fun k => s * (zVal R (f k) * zVal R (g k)))
+    = s * zVal R (zSum3 (fun k => zMul (f k) (g k))) :=
+  Eq.trans
+    (sum3_congr R _ _ (fun k => congrArg (fun (z : R.car) => s * z) (Eq.symm (zVal_mul R (f k) (g k)))))
+    (zSum3_val R s (fun k => zMul (f k) (g k)))
+
+theorem wh3_combine4_alg (R : Lifted.OrdRing) (h s a1 a2 a3 a4 x1 x2 x3 x4 : R.car)
+    (e1 : a1 = s * x1) (e2 : a2 = s * x2) (e3 : a3 = s * x3) (e4 : a4 = s * x4) :
+    (h * h) * (a1 - a2 - a3 + a4) = ((h * h) * s) * (x1 - x2 - x3 + x4) :=
+  rw [e1, e2, e3, e4,
+      ← Lifted.ring_mul_neg R s x2 (s * x2) rfl,
+      ← Lifted.ring_mul_neg R s x3 (s * x3) rfl,
+      ← R.mul_add s x1 (R.neg x2),
+      ← R.mul_add s (x1 - x2) (R.neg x3),
+      ← R.mul_add s (x1 - x2 - x3) x4,
+      ← R.mul_assoc (h * h) s (x1 - x2 - x3 + x4)]; rfl
+
+theorem zMul_delta_val (R : Lifted.OrdRing) (i j : Idx3) (x : ZInt) :
+    zVal R (zMul (zDelta3 i j) x) = delta3 R i j * zVal R x :=
+  rw [zVal_mul R (zDelta3 i j) x, ← zDelta3_val R i j]; rfl
+
+theorem wh3Tensor_pureState9_eq (R : Lifted.OrdRing) (w : ZVec9) (dPos : Pos) (s : R.car)
+    (hs_inv : posVal R dPos * s = 1) (htr : mat9Tr R (pureState9 R w s) = 1) (a b a' b' : Idx3) :
+    wh3Tensor R (pureState9 R w s) a b a' b'
+      = ((R.half * R.half) * s) * zVal R (zWh3TensorScaledFn w dPos a b a' b') :=
+  let dZ := ZInt.mk (BNat.pos dPos) BNat.zero;
+  let s2 := zSum3 (fun x => zMul (zVec9Get w x b') (zVec9Get w x b));
+  let s3 := zSum3 (fun y => zMul (zVec9Get w a' y) (zVec9Get w a y));
+  let t1 := zMul (zMul (zDelta3 a a') (zDelta3 b b')) dZ;
+  let t2 := zMul (zDelta3 a a') s2;
+  let t3 := zMul (zDelta3 b b') s3;
+  let t4 := zMul (zVec9Get w a' b') (zVec9Get w a b);
+  have hdZ : zVal R dZ = posVal R dPos := sub_zero R (posVal R dPos);
+  have hT1 : delta3 R a a' * delta3 R b b' * mat9Tr R (pureState9 R w s) = s * zVal R t1 :=
+    have hzt1 : zVal R t1 = delta3 R a a' * delta3 R b b' * posVal R dPos :=
+      rw [zVal_mul R (zMul (zDelta3 a a') (zDelta3 b b')) dZ, zMul_delta_val R a a' (zDelta3 b b'),
+          ← zDelta3_val R b b', hdZ]; rfl;
+    rw [htr, hzt1]; mul_inv_one_r R (delta3 R a a' * delta3 R b b') (posVal R dPos) s hs_inv;
+  have hT2 : delta3 R a a' * sum3 R (fun x => pureState9 R w s x b' x b) = s * zVal R t2 :=
+    rw [sum3_pure_prod R s (fun x => zVec9Get w x b') (fun x => zVec9Get w x b), zMul_delta_val R a a' s2];
+    mul_scale_comm_alg R (delta3 R a a') s (zVal R s2);
+  have hT3 : delta3 R b b' * sum3 R (fun y => pureState9 R w s a' y a y) = s * zVal R t3 :=
+    rw [sum3_pure_prod R s (fun y => zVec9Get w a' y) (fun y => zVec9Get w a y), zMul_delta_val R b b' s3];
+    mul_scale_comm_alg R (delta3 R b b') s (zVal R s3);
+  have hT4 : pureState9 R w s a' b' a b = s * zVal R t4 :=
+    congrArg (fun (z : R.car) => s * z) (Eq.symm (zVal_mul R (zVec9Get w a' b') (zVec9Get w a b)));
+  have hz_all : zVal R (zAdd (zSub (zSub t1 t2) t3) t4)
+      = zVal R t1 - zVal R t2 - zVal R t3 + zVal R t4 :=
+    rw [zVal_add R (zSub (zSub t1 t2) t3) t4, zVal_sub R (zSub t1 t2) t3, zVal_sub R t1 t2]; rfl;
+  Eq.trans
+    (wh3_combine4_alg R R.half s
+      (delta3 R a a' * delta3 R b b' * mat9Tr R (pureState9 R w s))
+      (delta3 R a a' * sum3 R (fun x => pureState9 R w s x b' x b))
+      (delta3 R b b' * sum3 R (fun y => pureState9 R w s a' y a y))
+      (pureState9 R w s a' b' a b)
+      (zVal R t1) (zVal R t2) (zVal R t3) (zVal R t4)
+      hT1 hT2 hT3 hT4)
+    (congrArg (fun (z : R.car) => ((R.half * R.half) * s) * z) (Eq.symm hz_all))
+
+def rPow4 (R : Lifted.OrdRing) (x : R.car) : R.car :=
+  x * x * x * x
+
+def rPow5 (R : Lifted.OrdRing) (x : R.car) : R.car :=
+  (((x * x) * x) * x) * x
+
+theorem rPow5_nn (R : Lifted.OrdRing) {x : R.car} (hx : 0 ≤ x) : 0 ≤ rPow5 R x :=
+  nn_mul R (nn_mul R (nn_mul R (nn_mul R hx hx) hx) hx) hx
+
+theorem bVal_pow5 (R : Lifted.OrdRing) (x : BNat) :
+    bVal R (bPow5 x) = rPow5 R (bVal R x) :=
+  rw [bVal_mul R _ x, bVal_mul R _ x, bVal_mul R _ x, bVal_mul R x x]; rfl
+
+theorem mul_inv_right_cancel (R : Lifted.OrdRing) (a b c : R.car) (h : a * c = 1) :
+    (a * b) * c = b :=
+  rw [R.mul_comm a b, R.mul_assoc b a c, h, Lifted.ring_mul_one R.toCSemi b]; rfl
+
+theorem pow2_inv_cancel (R : Lifted.OrdRing) {a b : R.car} (h : a * b = 1) :
+    (a * a) * (b * b) = 1 :=
+  rw [mul_swap23 R a a b b, h, R.one_mul 1]; rfl
+
+theorem pow5_inv_cancel (R : Lifted.OrdRing) {a b : R.car} (h : a * b = 1) :
+    rPow5 R a * rPow5 R b = 1 :=
+  have h2 := pow2_inv_cancel R h;
+  have h3 : ((a * a) * a) * ((b * b) * b) = 1 :=
+    rw [mul_swap23 R (a * a) a (b * b) b, h2, h, R.one_mul 1]; rfl;
+  have h4 : (((a * a) * a) * a) * (((b * b) * b) * b) = 1 :=
+    rw [mul_swap23 R ((a * a) * a) a ((b * b) * b) b, h3, h, R.one_mul 1]; rfl;
+  show ((((a * a) * a) * a) * a) * ((((b * b) * b) * b) * b) = 1;
+  rw [mul_swap23 R (((a * a) * a) * a) a (((b * b) * b) * b) b, h4, h, R.one_mul 1]; rfl
+
+theorem pow5_mul_split (R : Lifted.OrdRing) (x y : R.car) :
+    rPow5 R (x * y) = rPow5 R x * rPow5 R y :=
+  show ((((x * y) * (x * y)) * (x * y)) * (x * y)) * (x * y)
+     = ((((x * x) * x) * x) * x) * ((((y * y) * y) * y) * y);
+  rw [mul_swap23 R x y x y, mul_swap23 R (x * x) (y * y) x y,
+      mul_swap23 R ((x * x) * x) ((y * y) * y) x y,
+      mul_swap23 R (((x * x) * x) * x) (((y * y) * y) * y) x y]; rfl
+
+theorem scale_cancel_5 (R : Lifted.OrdRing) (two D s t : R.car)
+    (h2h : two * R.half = 1) (hDs : D * s = 1) :
+    (rPow5 R (two * two) * rPow5 R D) * (rPow5 R ((R.half * R.half) * s) * t) = t
+    ∧ (rPow5 R (two * two) * rPow5 R D) * (rPow4 R R.half * rPow4 R R.half) = (two * two) * rPow5 R D :=
+  let two2 : R.car := two * two;
+  let h2 : R.car := R.half * R.half;
+  have h2h2 : two2 * h2 = 1 := pow2_inv_cancel R h2h;
+  have h4eq : rPow4 R R.half = h2 * h2 := R.mul_assoc h2 R.half R.half;
+  have h2h4 : (two2 * two2) * rPow4 R R.half = 1 :=
+    rw [h4eq]; pow2_inv_cancel R h2h2;
+  have h2h8 : ((two2 * two2) * (two2 * two2)) * (rPow4 R R.half * rPow4 R R.half) = 1 :=
+    pow2_inv_cancel R h2h4;
+  have h2h10 : rPow5 R two2 * rPow5 R h2 = 1 := pow5_inv_cancel R h2h2;
+  have hD5s5 : rPow5 R D * rPow5 R s = 1 := pow5_inv_cancel R hDs;
+  have hL : (rPow5 R two2 * rPow5 R D) * (rPow5 R (h2 * s) * t) = t :=
+    rw [pow5_mul_split R h2 s, ← R.mul_assoc (rPow5 R two2 * rPow5 R D),
+        mul_swap23 R (rPow5 R two2) (rPow5 R D) (rPow5 R h2) (rPow5 R s),
+        h2h10, hD5s5, R.one_mul 1, R.one_mul t]; rfl;
+  have hR : (rPow5 R two2 * rPow5 R D) * (rPow4 R R.half * rPow4 R R.half) = two2 * rPow5 R D :=
+    have h5split : rPow5 R two2 = ((two2 * two2) * (two2 * two2)) * two2 :=
+      congrArg (fun (z : R.car) => z * two2) (R.mul_assoc (two2 * two2) two2 two2);
+    rw [h5split, R.mul_assoc ((two2 * two2) * (two2 * two2)) two2 (rPow5 R D)];
+    mul_inv_right_cancel R ((two2 * two2) * (two2 * two2)) (two2 * rPow5 R D) (rPow4 R R.half * rPow4 R R.half) h2h8;
+  ⟨hL, hR⟩
+
+theorem upper_bound_of_scaled (R : Lifted.OrdRing) (two D s trY trM5 : R.car)
+    (h2_nn : 0 ≤ two) (hD_nn : 0 ≤ D)
+    (h2h : two * R.half = 1) (hDs : D * s = 1)
+    (htrY_eq : trY = rPow5 R ((R.half * R.half) * s) * trM5)
+    (htrY_le : trY ≤ rPow4 R R.half * rPow4 R R.half) :
+    trM5 ≤ (two * two) * rPow5 R D :=
+  have hsc := mul_le_of_le R (nn_mul R (rPow5_nn R (nn_mul R h2_nn h2_nn)) (rPow5_nn R hD_nn)) htrY_le;
+  have hcancel := scale_cancel_5 R two D s trM5 h2h hDs;
+  rwr (Eq.symm (Eq.trans (congrArg (fun (z : R.car) => (rPow5 R (two * two) * rPow5 R D) * z) htrY_eq) hcancel.1))
+    (fun (x : R.car) => x ≤ (two * two) * rPow5 R D)
+    (rwr (Eq.symm hcancel.2) (fun (y : R.car) => (rPow5 R (two * two) * rPow5 R D) * trY ≤ y) hsc)
+
+theorem mat9Mul_zMat9_step (R : Lifted.OrdRing) (A B : Mat9 R)
+    (ma mb mc : ZMat9T) (sa sb : R.car)
+    (hA : ∀ (a b c d : Idx3), A a b c d = zMat9 R (zMat9Get ma) sa a b c d)
+    (hB : ∀ (a b c d : Idx3), B a b c d = zMat9 R (zMat9Get mb) sb a b c d)
+    (hmc : zMat9Eq mc (zMat9Tab (zMat9MulFn (zMat9Get ma) (zMat9Get mb))) = Bool.true)
+    (a b a' b' : Idx3) :
+    mat9Mul R A B a b a' b' = zMat9 R (zMat9Get mc) (sa * sb) a b a' b' :=
+  have e1 := mat9Mul_congr R A (zMat9 R (zMat9Get ma) sa) B (zMat9 R (zMat9Get mb) sb) hA hB a b a' b';
+  have e2 := zMat9Mul_val R (zMat9Get ma) (zMat9Get mb) sa sb a b a' b';
+  have e3 := zMat9Eq_val R mc (zMat9Tab (zMat9MulFn (zMat9Get ma) (zMat9Get mb))) hmc a b a' b';
+  have e4 := zMat9Get_tab (zMat9MulFn (zMat9Get ma) (zMat9Get mb)) a b a' b';
+  Eq.trans e1 (Eq.trans e2 (congrArg (fun (z : R.car) => (sa * sb) * z) (Eq.symm (Eq.trans e3 (congrArg (zVal R) e4)))))
+
+theorem mat9_pow5_tr_reflect (R : Lifted.OrdRing) (Y : Mat9 R)
+    (m1 m2 m3 m4 : ZMat9T) (alpha : R.car)
+    (hY_eq : ∀ (a b a' b' : Idx3), Y a b a' b' = zMat9 R (zMat9Get m1) alpha a b a' b')
+    (hm2 : zMat9Eq m2 (zMat9Tab (zMat9MulFn (zMat9Get m1) (zMat9Get m1))) = Bool.true)
+    (hm3 : zMat9Eq m3 (zMat9Tab (zMat9MulFn (zMat9Get m2) (zMat9Get m1))) = Bool.true)
+    (hm4 : zMat9Eq m4 (zMat9Tab (zMat9MulFn (zMat9Get m3) (zMat9Get m1))) = Bool.true) :
+    mat9Tr R (mat9Pow5 R Y)
+      = rPow5 R alpha * zVal R (zMat9TrMul (zMat9Get m4) (zMat9Get m1)) :=
+  have hY2_eq := mat9Mul_zMat9_step R Y Y m1 m1 m2 alpha alpha hY_eq hY_eq hm2;
+  have hY3_eq := mat9Mul_zMat9_step R (mat9Mul R Y Y) Y m2 m1 m3 (alpha * alpha) alpha hY2_eq hY_eq hm3;
+  have hY4_eq := mat9Mul_zMat9_step R (mat9Mul R (mat9Mul R Y Y) Y) Y m3 m1 m4 ((alpha * alpha) * alpha) alpha hY3_eq hY_eq hm4;
+  Eq.trans
+    (mat9Tr_congr R (mat9Pow5 R Y)
+      (mat9Mul R (zMat9 R (zMat9Get m4) (((alpha * alpha) * alpha) * alpha)) (zMat9 R (zMat9Get m1) alpha))
+      (mat9Mul_congr R (mat9Mul R (mat9Mul R (mat9Mul R Y Y) Y) Y) _ Y _ hY4_eq hY_eq))
+    (zMat9TrMul_val R (zMat9Get m4) (zMat9Get m1) (((alpha * alpha) * alpha) * alpha) alpha)
+
+theorem thresh_val_eq (R : Lifted.OrdRing) (dPos : Pos) :
+    zVal R (ZInt.mk (bMul b4 (bPow5 (BNat.pos dPos))) BNat.zero)
+    = (((1 : R.car) + 1) * ((1 : R.car) + 1)) * rPow5 R (posVal R dPos) :=
+  have h4 : bVal R b4 = ((1 : R.car) + 1) * ((1 : R.car) + 1) :=
+    show ((1 : R.car) + 1) + ((1 : R.car) + 1) = ((1 : R.car) + 1) * ((1 : R.car) + 1);
+    rw [R.mul_add ((1 : R.car) + 1) 1 1, Lifted.ring_mul_one R.toCSemi ((1 : R.car) + 1)]; rfl;
+  Eq.trans (sub_zero R (bVal R (bMul b4 (bPow5 (BNat.pos dPos)))))
+    (Eq.trans (bVal_mul R b4 (bPow5 (BNat.pos dPos)))
+      (rw [bVal_pow5 R (BNat.pos dPos), h4]; rfl))
+
+theorem wh3_prod_bound (R : Lifted.OrdRing) (h01 : (1 : R.car) ≤ 0 → False)
+    (sigA sigB : Mat3 R) (hA : isDensity3 R sigA) (hB : isDensity3 R sigB) :
+    mat3Tr R (mat3Pow5 R (wh3 R sigA)) * mat3Tr R (mat3Pow5 R (wh3 R sigB))
+    ≤ rPow4 R R.half * rPow4 R R.half :=
+  have hAb := wh3_single_copy_bounds R h01 sigA hA;
+  have hBb := wh3_single_copy_bounds R h01 sigB hB;
+  have hh := nn_half R h01;
+  mul_le_mul_nn R hAb.1 (nn_mul R (nn_mul R (nn_mul R hh hh) hh) hh) hAb.2 hBb.2
+
+theorem werner_holevo_of_check (c : WernerHolevoCertData)
+    (hok : checkWernerHolevoWitness c = Bool.true) : WernerHolevoRenyi5RefutationClaim :=
+  have g0 := Lifted.band_elim hok;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  have g3 := Lifted.band_elim g2.2;
+  have g4 := Lifted.band_elim g3.2;
+  fun R h01 hdiv hconj =>
+    induction pos_inv R hdiv c.dPos with
+    | intro s hs_inv =>
+      have hrho := pureState9_density R c.w c.dPos s (inv_nonneg_of_ge_one R h01 (posVal R c.dPos) s (posVal_ge_one R c.dPos) hs_inv) hs_inv g0.1;
+      induction hconj (pureState9 R c.w s) hrho with
+      | intro sigA hrest =>
+        induction hrest with
+        | intro sigB hpair =>
+          have hY_eq : ∀ (a b a' b' : Idx3),
+              wh3Tensor R (pureState9 R c.w s) a b a' b' = zMat9 R (zMat9Get c.m1) ((R.half * R.half) * s) a b a' b' :=
+            fun a b a' b' =>
+              Eq.trans (wh3Tensor_pureState9_eq R c.w c.dPos s hs_inv hrho.2.2 a b a' b')
+                (congrArg (fun (z : R.car) => ((R.half * R.half) * s) * z)
+                  (Eq.symm (Eq.trans (zMat9Eq_val R c.m1 (zMat9Tab (zWh3TensorScaledFn c.w c.dPos)) g1.1 a b a' b')
+                    (congrArg (zVal R) (zMat9Get_tab (zWh3TensorScaledFn c.w c.dPos) a b a' b')))));
+          have hupper := upper_bound_of_scaled R ((1 : R.car) + 1) (posVal R c.dPos) s
+            (mat9Tr R (mat9Pow5 R (wh3Tensor R (pureState9 R c.w s))))
+            (zVal R (zMat9TrMul (zMat9Get c.m4) (zMat9Get c.m1)))
+            (nn_add R (nn_one R) (nn_one R)) (posVal_nonneg R c.dPos)
+            (two_mul_half R) hs_inv
+            (mat9_pow5_tr_reflect R (wh3Tensor R (pureState9 R c.w s)) c.m1 c.m2 c.m3 c.m4 ((R.half * R.half) * s) hY_eq g2.1 g3.1 g4.1)
+            (R.le_trans _ _ _ hpair.2.2 (wh3_prod_bound R h01 sigA sigB hpair.1 hpair.2.1));
+          have hlower := rwr (Eq.symm (thresh_val_eq R c.dPos))
+            (fun (x : R.car) => x + 1 ≤ zVal R (zMat9TrMul (zMat9Get c.m4) (zMat9Get c.m1)))
+            (zLt_sound R (ZInt.mk (bMul b4 (bPow5 (BNat.pos c.dPos))) BNat.zero) (zMat9TrMul (zMat9Get c.m4) (zMat9Get c.m1)) g4.2);
+          not_le_add_one R h01 (R.le_trans _ _ _ hlower hupper)
+
+end ForgeFalsifier.WernerHolevoRenyi5

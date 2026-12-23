@@ -82,6 +82,7 @@ ALLOWED_EXPEDITION_PREFIXES: tuple[str, ...] = (
     "exp-metal-",
     "exp-uv-",
     "exp-soc-",
+    "exp-falsifier-",
 )
 
 PROTECTED_SIBLING_SESSIONS: frozenset[str] = frozenset(

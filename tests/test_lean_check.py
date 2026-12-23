@@ -99,7 +99,7 @@ class TestLeanText(unittest.TestCase):
             r"\bunsafe\s+(def|theorem)\b", r"^\s*prelude\b", r"\b(implemented_by|extern)\b", r"\bset_option\b",
         )
         files = sorted(LEAN_DIR.glob("*.lean"))
-        self.assertEqual([p.stem for p in files], ["CheckClosure", "ClosureReader", "OrdRing", "RealLoops"])
+        self.assertEqual([p.stem for p in files], ["CheckClosure", "ClosureReader", "OrdRing", "RatFalsifier", "RealFalsifier", "RealLoops"])
         for path in files:
             for pattern in forbidden:
                 self.assertIsNone(re.search(pattern, without_comments(path.read_text(encoding="utf-8")), re.M), (path.name, pattern))
