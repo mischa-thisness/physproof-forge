@@ -1,19 +1,20 @@
 """Tests for `guards.kernel_primitives`: closures cannot redefine what a kernel computes natively.
 
 The audit closures are judged by the Python checker in `forge/cic0`, which never computes natively,
-so these tests need no `kernel.wasm`. Where the wasm kernel is present it has to agree.
+so these tests need no `kernel.wasm`. Where the wasm kernel is present and passes its self-test, it has to agree.
 """
 from __future__ import annotations
 
+from functools import lru_cache, wraps
 import json
 import unittest
 
-from forge.cic0.core import L1, CicError, Decl, app, const, lit
+from forge.cic0.core import APP, L0, L1, PI, PROP, CicError, Decl, app, bvar, const, lam, lit, pi
 from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
-from forge.cic0.importer import rejected_declarations
-from forge.nanoda_fastpath import NanodaFastPathError, resolve_default_kernel_wasm, run_nanoda_kernel
-from guards.kernel_primitives import LAWS, PARTS, UNVERIFIED, prepare_primitive_audit
+from forge.cic0.importer import read_closure, rejected_declarations
+from forge.nanoda_fastpath import NanodaFastPathError, locate_kernel, run_nanoda_kernel
+from guards.kernel_primitives import LAWS, PARTS, UNVERIFIED, counting_probe, prepare_primitive_audit
 
 LOGIC = """
 inductive Eq.{u} {α : Sort u} (a : α) : α → Prop | refl : Eq a a
@@ -179,6 +180,27 @@ inductive List.{u} (α : Type u) : Type u | nil : List α | cons (x : α) (l : L
 """
 
 
+@lru_cache(maxsize=None)
+def missing_kernel() -> str:
+    """Why `kernel.wasm` cannot give a second opinion here. Empty if it can."""
+    try:
+        locate_kernel()
+    except NanodaFastPathError as exc:
+        return str(exc)
+    return ""
+
+
+def needs_kernel(test):
+    """Skip a test where there is no `kernel.wasm`, or only one that fails its self-test."""
+    @wraps(test)
+    def run(self):
+        if missing_kernel():
+            self.skipTest(missing_kernel())
+        test(self)
+
+    return run
+
+
 def closure(*parts: str, extra: tuple[Decl, ...] = ()) -> str:
     """Compile a prelude and export all of it. ``extra`` declarations are added unchecked."""
     el = Elaborator()
@@ -189,8 +211,30 @@ def closure(*parts: str, extra: tuple[Decl, ...] = ()) -> str:
     return export_closure(el.env, el.env.order)
 
 
+def forged_successor() -> str:
+    """Proves ``anything : ∀ p, p`` with a kernel that takes ``Nat.succ Nat.zero`` for 1 because of the names.
+
+    ``Nat.succ.{u} q`` says that any two elements of any ``A : Sort u`` are equal. For u = 0 they are proofs, and that is
+    true. For u = 1 they can be ``True`` and ``False``, but the kernel ignores the universe level: 1 is 1.
+    """
+    el, zero = Elaborator(), const("Nat.zero")
+    all_equal = lambda level: app(const("Nat.succ", [level]), bvar(0))
+    el.load("""
+    inductive True : Prop | intro : True
+    inductive Nat.zero : Prop
+    def Nat.succ.{u} (q : Prop) : Prop := ∀ (A : Sort u) (a b : A) (P : A → Prop), P a → P b
+    theorem proofs (q A : Prop) (a b : A) (P : A → Prop) (h : P a) : P b := h""")
+    el.env.add(Decl("thm", "at_zero", (), pi("q", PROP, all_equal(L0)), const("proofs")))
+    el.env.add(Decl("def", "AtOne", (), pi("q", PROP, PROP), lam("q", PROP, all_equal(L1)), height=2))
+    el.load("theorem use (q : Prop) (h : AtOne q) (p : Prop) : p := h Prop True p (fun r => r) True.intro")
+    # Only here q becomes Nat.zero, and what holds for u = 0 is passed on as if it held for u = 1
+    false_step = app(const("use"), zero, app(const("at_zero"), zero))
+    el.env.add(Decl("thm", "anything", (), pi("p", PROP, bvar(0)), false_step))
+    return export_closure(el.env, ["anything"])
+
+
 def refuted(text: str) -> list[str]:
-    """Theorems of the audit closures that do not hold. The wasm kernel must agree if present."""
+    """Theorems of the audit closures that do not hold. The wasm kernel must agree if there is a sound one."""
     audit = prepare_primitive_audit(text)
     if audit.violations:
         raise AssertionError(audit.violations)
@@ -200,7 +244,7 @@ def refuted(text: str) -> list[str]:
             continue
         bad = rejected_declarations(part, theorems)
         refuted_here += bad
-        if resolve_default_kernel_wasm() is not None:
+        if not missing_kernel():
             try:
                 run_nanoda_kernel(part, theorems[-1])
                 accepted = True
@@ -302,7 +346,7 @@ class TestKernelPrimitives(unittest.TestCase):
         text = closure(LOGIC, NAT, *HONEST.values(), extra=tuple(claims))
         audit = prepare_primitive_audit(text)
         self.assertEqual((audit.deaccelerated, audit.kernel_text), ([], text))
-        if resolve_default_kernel_wasm() is not None:
+        if not missing_kernel():
             for claim in claims:
                 run_nanoda_kernel(audit.kernel_text, claim.name)
 
@@ -342,7 +386,7 @@ class TestKernelPrimitives(unittest.TestCase):
         self.assertEqual((audit.violations, audit.deaccelerated), ([], ["Nat.div"]))
         self.assertNotIn("Nat.div", constants(audit.kernel_text))
         self.assertIn("Nat.div_as_defined_here", constants(audit.kernel_text))
-        if resolve_default_kernel_wasm() is not None:
+        if not missing_kernel():
             run_nanoda_kernel(text, "four_over_two")  # the kernel alone is fooled ...
             with self.assertRaises(NanodaFastPathError):  # ... but not by the audited text
                 run_nanoda_kernel(audit.kernel_text, "four_over_two")
@@ -368,6 +412,40 @@ class TestKernelPrimitives(unittest.TestCase):
         no_nat = closure("inductive Eq.{u} {α : Sort u} (a : α) : α → Prop | refl : Eq a a").splitlines()
         no_nat.append(json.dumps({"ie": sum('"ie"' in x for x in no_nat), "natVal": "5"}))
         self.assertIn("Nat is not declared", " ".join(prepare_primitive_audit("\n".join(no_nat)).violations))
+
+    def test_special_names_need_their_type(self) -> None:
+        text = forged_successor()
+        self.assertEqual([bad.partition(":")[0] for bad in rejected_declarations(text, ["anything"])], ["anything"])
+        if not missing_kernel():
+            run_nanoda_kernel(text, "anything")  # the kernel alone is fooled
+        self.assertEqual(
+            prepare_primitive_audit(text).violations, [f"Nat.{name} is declared but Nat is not" for name in ("zero", "succ")]
+        )
+        for name in ("Nat.zero", "Nat.succ", "Bool.false", "Bool.true", *LAWS, *UNVERIFIED):
+            with self.subTest(name):
+                alone = closure(f"theorem {name} (P : Prop) (h : P) : P := h")
+                owner = name.partition(".")[0]
+                self.assertEqual(prepare_primitive_audit(alone).violations, [f"{name} is declared but {owner} is not"])
+
+    def test_counting_probe_tells_a_kernel_that_miscounts(self) -> None:
+        for bits in (2, 5, 8):  # small enough for the Python checker, which knows its variables by themselves
+            for honest in (True, False):
+                with self.subTest(bits=bits, honest=honest):
+                    text, theorem = counting_probe(honest, bits)
+                    self.assertEqual(rejected_declarations(text, [theorem]) == [], honest)
+        # The kernel's numbers have 16 bits. With one variable more or less, even one that starts again at 0 would refuse.
+        definitions = read_closure(counting_probe(honest=False)[0]).decls
+
+        @lru_cache(maxsize=None)
+        def variables(name: str) -> int:
+            """How many unused variables a definition puts in front of p."""
+            term, found = definitions[name].value.b, 0
+            while term.k in (APP, PI):
+                found += variables(term.a.a) if term.k == APP else 1
+                term = term.b
+            return found
+
+        self.assertEqual([variables("Left8"), variables("Right8")], [2**16 - 1] * 2)
 
     def test_bool_must_have_its_two_constructors(self) -> None:
         source = "inductive Bool : Type | false : Bool | true : Bool | maybe : Bool"
@@ -402,7 +480,7 @@ class TestKernelPrimitives(unittest.TestCase):
         self.assertEqual(constants(audit.string_text) & {*LAWS, *UNVERIFIED}, {"Nat.ble"})
         self.assertEqual(constants(audit.audit_text) & {*LAWS, *UNVERIFIED}, set())
         self.assertIn("Nat.ble", audit.law_checked)
-        if resolve_default_kernel_wasm() is not None:
+        if not missing_kernel():
             run_nanoda_kernel(audit.string_text, audit.string_targets[-1])
 
     def test_numbers_and_strings_are_not_defined_with_string_literals(self) -> None:

@@ -25,13 +25,11 @@ from forge.lifted_theory import (
     PIN, PUBLISHED, THEOREM, ClaimMismatch, check_loop_file, compare_with_claim, compiled_theory, export_certificate,
     export_claim, export_theory, main, statement_pin, theorem_name,
 )
-from forge.nanoda_fastpath import NanodaFastPathError, resolve_default_kernel_wasm, run_nanoda_kernel
+from forge.nanoda_fastpath import NanodaFastPathError, run_nanoda_kernel
 from guards.ndjson_pin import audit_closure
 from tests.cic_semantics import Interpreter, failing_laws, rational_numbers, truth
-from tests.test_kernel_primitives import LOGIC
+from tests.test_kernel_primitives import LOGIC, needs_kernel
 from tests.test_lifted_certificate import toy
-
-needs_kernel = unittest.skipUnless(resolve_default_kernel_wasm(), "kernel.wasm is not available")
 
 # Fingerprint of the general theorem with every definition it uses; those of the loops are in PUBLISHED
 THEORY_PIN = "8cfabe4f409bdf7800ddef4e2290627a290a5e7e443d3bb27bdd1bbbe365f083"

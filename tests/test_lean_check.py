@@ -23,7 +23,7 @@ from unittest import mock
 from control.lifted_certificate import Certificate
 from control.lifted_search import find_certificate
 from control.lifted_systems import CERTIFIED_LOOPS
-from forge.cic0.core import L1, Decl, app, const, lit, show
+from forge.cic0.core import L1, PROP, Decl, app, bvar, const, lam, lit, pi, show
 from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
 from forge.cic0.importer import read_closure
@@ -344,6 +344,19 @@ class TestWithLean(Files):
         self.assertTrue(self.runner.check([(self.file(text), "lie")])[0]["accepted"])
         audit = prepare_primitive_audit(text)
         self.refused(audit.audit_text, "the kernel rejects _forge_audit.Nat.add", audit.audit_targets[-1])
+
+    def test_lean_goes_by_names_even_without_nat(self) -> None:
+        """Here ``Nat.zero`` is false and every sum is true, but Lean's kernel knows that 0 + 0 is 0."""
+        el, zero = Elaborator(), const("Nat.zero")
+        el.load("""
+        inductive Nat.zero : Prop
+        def Nat.add (n m : Prop) : Prop := ∀ (p : Prop), p → p
+        theorem use (n m : Prop) (P : Prop → Prop) (h : P (Nat.add n m)) : P (∀ (p : Prop), p → p) := h""")
+        false_step = app(const("use"), zero, zero, lam("r", PROP, pi("h", bvar(0), zero)), lam("h", zero, bvar(0)))
+        el.env.add(Decl("thm", "lie", (), zero, app(false_step, lam("p", PROP, lam("h", bvar(0), bvar(0))))))
+        text = export_closure(el.env, ["lie"])
+        self.assertTrue(self.runner.check([(self.file(text), "lie")])[0]["accepted"])
+        self.assertIn("Nat.add is declared but Nat is not", prepare_primitive_audit(text).violations)
 
 
 @needs_mathlib

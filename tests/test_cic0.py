@@ -8,7 +8,8 @@ from forge.cic0.core import L0, L1, TYPE, CicError, Decl, app, bvar, const, lam,
 from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
 from forge.cic0.importer import read_closure, rejected_declarations
-from forge.nanoda_fastpath import NanodaFastPathError, resolve_default_kernel_wasm, run_nanoda_kernel
+from forge.nanoda_fastpath import NanodaFastPathError, run_nanoda_kernel
+from tests.test_kernel_primitives import missing_kernel
 
 PRELUDE = """
 inductive Eq.{u} {α : Sort u} (a : α) : α → Prop | refl : Eq a a
@@ -163,7 +164,7 @@ class TestCompiler(unittest.TestCase):
             with self.subTest(what):
                 text = compiled(source)
                 self.assertEqual(rejected_declarations(text, ["t"]), [])
-                if resolve_default_kernel_wasm():
+                if not missing_kernel():
                     self.assertTrue(kernel_accepts(text))
 
     def test_wrong_proofs_do_not_compile(self) -> None:
@@ -191,7 +192,7 @@ class TestPythonChecker(unittest.TestCase):
 
     def assertRejected(self, text: str, culprit: str = "t") -> None:
         self.assertEqual([line.partition(":")[0] for line in rejected_declarations(text, ["Eq.symm"])], [culprit])
-        if resolve_default_kernel_wasm():
+        if not missing_kernel():
             self.assertFalse(kernel_accepts(text))
 
     def test_forged_terms(self) -> None:
@@ -235,7 +236,7 @@ class TestPythonChecker(unittest.TestCase):
             text = compiled("", *decls)
             with self.assertRaisesRegex(CicError, "before it is declared"):
                 rejected_declarations(text, ["t"])
-            if resolve_default_kernel_wasm():
+            if not missing_kernel():
                 self.assertFalse(kernel_accepts(text))
 
 

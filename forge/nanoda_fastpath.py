@@ -9,16 +9,20 @@ Pure Python >= 3.10 standard-library module (`schema: "physproof-nanoda-fastpath
   2. Checks with `guards.kernel_primitives` that the functions the kernel computes natively
      (`Nat.add`, `Nat.mul`, ...) and the literals mean what the kernel assumes. Without this a
      closure can redefine `Nat.add` and "prove" `False` without any axiom.
-  3. Runs unmodified Rust `nanoda_lib 0.4.33` (`physproof-live/public/kernel.wasm` via
+  3. Tests the kernel itself. Older builds of `kernel.wasm` have no overflow checks and prove
+     `False` with 65,536 open variables, which no look at a closure can rule out. Such a build is
+     refused, whatever the closure is.
+  4. Runs unmodified Rust `nanoda_lib 0.4.33` (`physproof-live/public/kernel.wasm` via
      Node WebAssembly runtime) on the equations of those functions and then on the audited
      closure itself, to independently typecheck every declaration and confirm `axioms == []`.
-  4. Emits a zero-PII, `#verify`-ready `physproof-nanoda-fastpath/v1` receipt with exact
+  5. Emits a zero-PII, `#verify`-ready `physproof-nanoda-fastpath/v1` receipt with exact
      `gz_bytes`, `raw_bytes`, `gz_sha256`, `checked_sha256` (the bytes the kernel saw),
      `decls_checked`, `wasm_elapsed_ms`, and `kernel_statement_and_type_cone_sha256`.
 """
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache
 import gzip
 import hashlib
 import json
@@ -31,7 +35,7 @@ import time
 import zlib
 from typing import Any, Sequence
 
-from guards.kernel_primitives import prepare_primitive_audit
+from guards.kernel_primitives import counting_probe, prepare_primitive_audit
 from guards.ndjson_pin import audit_closure
 from guards.pple_receipt import assert_zero_pii
 
@@ -87,6 +91,10 @@ class NanodaFastPathError(ValueError):
     """Fail-closed exception when a CIC_0 closure fails ndjson_pin or nanoda_lib verification."""
 
 
+class KernelRefusal(NanodaFastPathError):
+    """The kernel does not accept a proof. If it crashes or does not answer, that says nothing about the proof."""
+
+
 def resolve_default_kernel_wasm(forge_repo: Path | None = None) -> Path | None:
     """Locate `physproof-live/public/kernel.wasm` in sibling workspaces."""
     base = (forge_repo or Path(__file__).resolve().parent.parent).resolve()
@@ -101,19 +109,45 @@ def resolve_default_kernel_wasm(forge_repo: Path | None = None) -> Path | None:
 
 
 def locate_kernel(kernel_wasm_path: Path | None = None) -> tuple[str, Path]:
-    """Node.js and `kernel.wasm`, or an error that says which of them is missing."""
+    """Node.js and a `kernel.wasm` that passes the self-test, or an error that says what is wrong."""
     wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
     if wasm_p is None or not wasm_p.is_file():
         raise NanodaFastPathError("Unable to locate unmodified nanoda_lib kernel.wasm.")
     node_bin = shutil.which("node")
     if not node_bin:
         raise NanodaFastPathError("Node.js runtime not found in PATH for nanoda_lib kernel.wasm execution.")
+    _self_test(node_bin, wasm_p, hashlib.sha256(wasm_p.read_bytes()).hexdigest())
     return node_bin, wasm_p
+
+
+@lru_cache(maxsize=None)
+def _self_test(node_bin: str, wasm_p: Path, sha256: str) -> None:
+    """Does this build notice when it runs out of numbers for its variables? Asked once per process and content."""
+
+    def accepts(honest: bool) -> bool:
+        try:
+            _run_kernel(node_bin, wasm_p, *counting_probe(honest))
+        except KernelRefusal:
+            return False
+        except NanodaFastPathError as exc:
+            raise NanodaFastPathError(f"{wasm_p.name} does not finish its self-test: {exc}") from exc
+        return True
+
+    if accepts(honest=False):
+        raise NanodaFastPathError(
+            f"{wasm_p.name} accepts a forged proof: this build loses count of its variables, so it can prove anything. "
+            "The build in physproof-live has overflow checks since v0.19.26; --kernel-wasm takes the path of another one."
+        )
+    if not accepts(honest=True):
+        raise NanodaFastPathError(f"{wasm_p.name} refuses an honest proof in its self-test, so its answers mean nothing")
 
 
 def run_nanoda_kernel(text: str, decl: str, kernel_wasm_path: Path | None = None, timeout_s: int = 60) -> dict[str, Any]:
     """Typecheck every declaration of an NDJSON closure with `kernel.wasm`; raise unless `decl` is proved axiom-free."""
-    node_bin, wasm_p = locate_kernel(kernel_wasm_path)
+    return _run_kernel(*locate_kernel(kernel_wasm_path), text, decl, timeout_s)
+
+
+def _run_kernel(node_bin: str, wasm_p: Path, text: str, decl: str, timeout_s: int = 60) -> dict[str, Any]:
     with tempfile.TemporaryDirectory(prefix="pp-nanoda-") as td:
         closure = Path(td) / "closure.ndjson"
         closure.write_text(text, encoding="utf-8", newline="\n")
@@ -131,13 +165,14 @@ def run_nanoda_kernel(text: str, decl: str, kernel_wasm_path: Path | None = None
             raise NanodaFastPathError(f"nanoda_lib kernel.wasm gave no answer about {decl} in {timeout_s} s") from exc
     if proc.returncode != 0:  # a wrong proof makes the kernel abort; the first line says as much as there is
         reason = (proc.stderr or proc.stdout).strip().partition("\n")[0]
-        raise NanodaFastPathError(f"nanoda_lib kernel.wasm REJECTED {decl} (rc={proc.returncode}): {reason[:400]}")
+        error = KernelRefusal if reason == "RuntimeError: unreachable" else NanodaFastPathError
+        raise error(f"nanoda_lib kernel.wasm REJECTED {decl} (rc={proc.returncode}): {reason[:400]}")
     wasm_out = json.loads(proc.stdout)
     rep = wasm_out.get("report") or {}
     if not rep.get("ok") or not rep.get("target_found") or not rep.get("target_is_proof"):
-        raise NanodaFastPathError(f"nanoda_lib kernel REJECTED {decl}: {rep}")
+        raise KernelRefusal(f"nanoda_lib kernel REJECTED {decl}: {rep}")
     if rep.get("axioms"):
-        raise NanodaFastPathError(
+        raise KernelRefusal(
             f"nanoda_lib kernel detected non-empty axioms for pure-CIC_0 {decl}: {rep.get('axioms')}"
         )
     return wasm_out

@@ -11,6 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
+from forge.cic0.core import PROP, Decl, app, bvar, const, pi
+from forge.cic0.elab import Elaborator
+from forge.cic0.export import export_closure
 from forge.nanoda_fastpath import (
     SCHEMA_NANODA_FASTPATH,
     NanodaFastPathError,
@@ -18,10 +21,50 @@ from forge.nanoda_fastpath import (
     resolve_default_kernel_wasm,
     verify_cic0_closure_with_nanoda,
 )
-from guards.kernel_primitives import LAWS
-from tests.test_kernel_primitives import BASIC, HONEST, LOGIC, NAT, STRINGS, closure, definition, with_literal
+from guards.kernel_primitives import LAWS, counting_probe, prepare_primitive_audit
+from tests.test_kernel_primitives import (
+    BASIC, HONEST, LOGIC, NAT, STRINGS, closure, definition, missing_kernel, needs_kernel, with_literal,
+)
 
 SAME = "theorem same (P : Prop) (h : P) : P := h"
+# What Node.js answers: its exit code and its error message
+ACCEPTED, REFUSED = (0, ""), (1, "RuntimeError: unreachable\n    at wasm://wasm/0")
+
+
+def sound_kernel(text: str) -> tuple[int, str]:
+    """Stands in for a kernel that knows a forged proof when it sees one, or rather the one of the self-test."""
+    return REFUSED if text == counting_probe(honest=False)[0] else ACCEPTED
+
+
+def forged_variables() -> str:
+    """Proves ``anything : ∀ p, p`` with a kernel that numbers open variables with 16 bits and starts again at 0.
+
+    ``Left8 p`` and ``Right8 p`` put 65,535 unused variables in front of ``p``. After them ``b`` gets the number that ``a``
+    has, so ``a → b`` looks like ``a → a``. The file itself nests no more than 257 variables.
+    """
+    many = "x " * 255
+    el = Elaborator()
+    el.load(f"""
+    inductive True : Prop | intro : True
+    def Left0 (p : Prop) : Prop := ∀ ({many}: Prop), p
+    def Right0 (p : Prop) : Prop := ∀ ({many}: Prop), p
+    theorem enter0 (p : Prop) (h : p) : Left0 p := fun {many}=> h
+    theorem leave0 (p : Prop) (h : Right0 p) : p := h {"True " * 255}""")
+    for k in range(8):
+        el.load(f"""
+        def Left{k + 1} (p : Prop) : Prop := ∀ (x : Prop), Left{k} (Left{k} p)
+        def Right{k + 1} (p : Prop) : Prop := ∀ (x : Prop), Right{k} (Right{k} p)
+        theorem enter{k + 1} (p : Prop) (h : p) : Left{k + 1} p := fun x => enter{k} (Left{k} p) (enter{k} p h)
+        theorem leave{k + 1} (p : Prop) (h : Right{k + 1} p) : p := leave{k} p (leave{k} (Right{k} p) (h True))""")
+    el.load("""
+    def Same (a : Prop) : Prop := ∀ (b : Prop), a → a
+    def Other (a : Prop) : Prop := ∀ (b : Prop), a → b
+    theorem honest (a : Prop) : Left8 (Same a) := enter8 (Same a) (fun b h => h)""")
+    false_claim = pi("a", PROP, app(const("Right8"), app(const("Other"), bvar(0))))
+    el.env.add(Decl("thm", "false_step", (), false_claim, const("honest")))
+    el.load("""theorem anything (p : Prop) : p :=
+      have all : Other True := leave8 (Other True) (false_step True); all p True.intro""")
+    return export_closure(el.env, ["anything"])
 
 
 def _write_pure_cic0_id_prop_closure(path: Path) -> str:
@@ -55,14 +98,12 @@ def _write_pure_cic0_id_prop_closure(path: Path) -> str:
 
 
 class TestNanodaFastPath(unittest.TestCase):
+    @needs_kernel
     def test_verifies_real_cic0_closure_with_nanoda_wasm(self) -> None:
-        wasm_p = resolve_default_kernel_wasm()
-        if wasm_p is None:
-            self.skipTest("physproof-live kernel.wasm not present locally")
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "id_prop_cic0.ndjson.gz"
             decl = _write_pure_cic0_id_prop_closure(p)
-            rec = verify_cic0_closure_with_nanoda(p, decl, kernel_wasm_path=wasm_p)
+            rec = verify_cic0_closure_with_nanoda(p, decl)
             self.assertEqual(rec["schema"], SCHEMA_NANODA_FASTPATH)
             self.assertEqual(rec["kernel_authority"], 0)
             self.assertTrue(rec["verify_ready"])
@@ -161,15 +202,64 @@ class TestNanodaFastPath(unittest.TestCase):
                 self._verify(text, "two")
 
     def test_kernel_that_does_not_answer(self) -> None:
+        def stuck(text):
+            if "counting-probe" in text:
+                return sound_kernel(text)
+            raise subprocess.TimeoutExpired("node", 60)
+
         text = closure(LOGIC, NAT, "def Nat.mod (n m : Nat) : Nat := n", SAME)
-        stuck = mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("node", 60))
-        with mock.patch("shutil.which", return_value="node"), stuck, self.assertRaisesRegex(
-            NanodaFastPathError, "no answer about same in 60 s .without native arithmetic for Nat.mod"
-        ), tempfile.TemporaryDirectory() as td:
+        with self.assertRaisesRegex(NanodaFastPathError, "no answer about same in 60 s .without native arithmetic for Nat.mod"):
+            self._verify_with_node(stuck, text)
+
+    def _verify_with_node(self, answer, *texts: str) -> None:
+        """Look for the theorem ``same`` in each text, one after the other. ``answer`` stands in for Node.js."""
+        def run(command, **_):
+            code, error = answer(Path(command[-2]).read_text(encoding="utf-8"))
+            report = {"ok": True, "target_found": True, "target_is_proof": True, "axioms": [], "decls_checked": 1}
+            return subprocess.CompletedProcess(command, code, "" if code else json.dumps({"report": report}), error)
+
+        node = mock.patch("shutil.which", return_value="node"), mock.patch("subprocess.run", side_effect=run)
+        with node[0], node[1], tempfile.TemporaryDirectory() as td:
             closure_path, wasm = Path(td) / "closure.ndjson", Path(td) / "kernel.wasm"
-            closure_path.write_text(text, encoding="utf-8")
             wasm.write_bytes(b"")
-            verify_cic0_closure_with_nanoda(closure_path, "same", kernel_wasm_path=wasm)
+            for text in texts:
+                closure_path.write_text(text, encoding="utf-8")
+                verify_cic0_closure_with_nanoda(closure_path, "same", kernel_wasm_path=wasm)
+
+    def test_a_sound_kernel_is_tested_once(self) -> None:
+        asked = []
+
+        def kernel(text):
+            asked.append(text)
+            return sound_kernel(text)
+
+        text = closure(LOGIC, NAT, SAME)
+        self._verify_with_node(kernel, text, text)
+        self.assertEqual(asked, [counting_probe(honest=False)[0], counting_probe(honest=True)[0], text, text])
+
+    def test_a_kernel_that_accepts_everything_is_noticed(self) -> None:
+        with self.assertRaisesRegex(NanodaFastPathError, "^kernel.wasm accepts a forged proof"):
+            self._verify_with_node(lambda text: ACCEPTED, closure(LOGIC, NAT, SAME))
+
+    def test_a_kernel_that_refuses_everything_is_noticed(self) -> None:
+        with self.assertRaisesRegex(NanodaFastPathError, "^kernel.wasm refuses an honest proof"):
+            self._verify_with_node(lambda text: REFUSED, closure(LOGIC, NAT, SAME))
+
+    def test_a_crash_in_the_self_test_is_no_refusal(self) -> None:
+        def out_of_stack(text):
+            return ACCEPTED if sound_kernel(text) == ACCEPTED else (1, "RangeError: Maximum call stack size exceeded")
+
+        with self.assertRaisesRegex(NanodaFastPathError, "^kernel.wasm does not finish its self-test: .* RangeError"):
+            self._verify_with_node(out_of_stack, closure(LOGIC, NAT, SAME))
+
+    def test_miscounted_variables_prove_nothing(self) -> None:
+        text = forged_variables()
+        self.assertEqual(prepare_primitive_audit(text).violations, [])  # nothing in the file gives it away
+        old_build = "kernel.wasm accepts a forged proof"
+        if missing_kernel() and old_build not in missing_kernel():
+            self.skipTest(missing_kernel())
+        with self.assertRaisesRegex(NanodaFastPathError, f"^{old_build}|REJECTED anything .*unreachable"):
+            self._verify(text, "anything")
 
     def test_kernel_has_to_accept_the_arithmetic_first(self) -> None:
         text = closure(LOGIC, NAT, *HONEST.values(), "theorem two : Nat.add 1 1 = 2 := rfl")
@@ -184,7 +274,7 @@ class TestNanodaFastPath(unittest.TestCase):
         with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions of .*'Nat.add'.*refuted"):
             self._verify(text, "two", kernel)
         self.assertEqual(seen, ["_forge_audit.Nat.mod.law2"])
-        if resolve_default_kernel_wasm() is not None:
+        if not missing_kernel():
             receipt = self._verify(text, "two")
             self.assertEqual(receipt["primitives"]["law_checked"], list(LAWS))
             self.assertRegex(receipt["kernel_wasm_sha256"], "^[0-9a-f]{64}$")

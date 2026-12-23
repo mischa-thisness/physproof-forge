@@ -9,6 +9,7 @@ What this means, and what was changed to get here, is in [Section 5.1 of the rec
 - **First guard:** the verdict of the guard of 2026-12-21. *Strings* means that its check of string literals crashed the kernel. *Division* means that the proof needs fast division, remainders or left shifts, which that guard had switched off.
 - **Kernel, With guard:** seconds for the kernel alone and for everything together. The guard's own part is Python. Up to 12 files ran at the same time, so one file alone is faster.
 - `wave3_unstable_ctrl_cic0` went online after this run. It was tested on its own the same day.
+- **After the last change of the guard, also on 2026-12-22** (names without their type, kernels built with overflow checks), all 127 files that were online by then passed again: the 126 below, unchanged, and `spectral_gap_tiles_iff_halts`. That run used the native `nanoda-verify` of `physproof-system`, so the times below are those of the first run.
 
 | File | Theorem | SHA-256 | Axioms | First guard | Now | Kernel | With guard |
 | :--- | :--- | :--- | :---: | :--- | :--- | ---: | ---: |
