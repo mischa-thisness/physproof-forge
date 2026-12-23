@@ -2140,6 +2140,30 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_pr_loc_cap_rejects_oversized_slice",
         description="Disables 2,500-LOC per-PR slice cap enforcement in tools.export_tauceti_pr",
     ),
+    GuardMutant(
+        mutant_id="tauceti_source_guard_lean_import_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="    if TAUCETI_FORBIDDEN_IMPORT_RE.search(no_comm):",
+        replacement="    if False and TAUCETI_FORBIDDEN_IMPORT_RE.search(no_comm):",
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_tauceti_source_guard_rejects_lean_import_eval_and_nonlocal_macro",
+        description="Disables forbidden Lean/Lake/Mathlib.Lean import guard in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_source_guard_transpile_gate_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor=(
+            "            source_guard_errs = check_tauceti_source_guard(tname, final_src)\n"
+            "            if source_guard_errs:"
+        ),
+        replacement=(
+            "            source_guard_errs = check_tauceti_source_guard(tname, final_src)\n"
+            "            if False and source_guard_errs:"
+        ),
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_tauceti_source_guard_rejects_lean_import_eval_and_nonlocal_macro",
+        description="Disables TauCeti source-guard fail-closed gate in transpile_slice",
+    ),
     # --- tools/build_dossier_prepackets.py ---
     GuardMutant(
         mutant_id="dossier_prepackets_ghost_pillar_fallback",

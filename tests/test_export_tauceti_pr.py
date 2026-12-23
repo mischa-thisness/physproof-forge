@@ -596,6 +596,111 @@ class TestExportTauCetiPr(unittest.TestCase):
             self.assertFalse(rep["ok"])
             self.assertTrue(any("PR-LOC-CAP" in e for e in rep["errors"]), rep)
 
+    def test_tauceti_source_guard_rejects_lean_import_eval_and_nonlocal_macro(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            (root / "PhysProof" / "Mathlib" / "BadLeanImport.lean").write_text(
+                "import Lean.Elab.Command\n"
+                "/-! BadLeanImport — Forbidden Lean import. -/\n"
+                "theorem ok_thm : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            rep_imp = etp.transpile_slice(
+                slice_id="bad-lean-imp",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.Bad",
+                seed_mods=["PhysProof.Mathlib.BadLeanImport"],
+                physproof_dir=root,
+                out_dir=root / "out",
+            )
+            self.assertFalse(rep_imp["ok"])
+            self.assertTrue(any("TAUCETI-SOURCE-GUARD" in e for e in rep_imp["errors"]), rep_imp)
+
+            (root / "PhysProof" / "Mathlib" / "BadEval.lean").write_text(
+                "import Mathlib.Data.Nat.Basic\n"
+                "/-! BadEval — Forbidden #eval command. -/\n"
+                "#eval 1 + 1\n"
+                "theorem ok_thm : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            rep_eval = etp.transpile_slice(
+                slice_id="bad-eval",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.Bad",
+                seed_mods=["PhysProof.Mathlib.BadEval"],
+                physproof_dir=root,
+                out_dir=root / "out",
+            )
+            self.assertFalse(rep_eval["ok"])
+            self.assertTrue(any("TAUCETI-SOURCE-GUARD" in e for e in rep_eval["errors"]), rep_eval)
+
+            (root / "PhysProof" / "Mathlib" / "BadMacro.lean").write_text(
+                "import Mathlib.Data.Nat.Basic\n"
+                "/-! BadMacro — Nonlocal macro declaration. -/\n"
+                "macro \"my_bad_tac\" : tactic => `(tactic| rfl)\n"
+                "theorem ok_thm : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            rep_mac = etp.transpile_slice(
+                slice_id="bad-macro",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.Bad",
+                seed_mods=["PhysProof.Mathlib.BadMacro"],
+                physproof_dir=root,
+                out_dir=root / "out",
+            )
+            self.assertFalse(rep_mac["ok"])
+            self.assertTrue(any("TAUCETI-SOURCE-GUARD" in e for e in rep_mac["errors"]), rep_mac)
+
+            # Positive: local macro and whole-line set_option doc.verso true are permitted by TauCeti/AGENTS.md
+            self.assertEqual(
+                etp.check_tauceti_source_guard(
+                    "TauCeti.Good",
+                    "module\npublic import Mathlib.Data.Nat.Basic\nset_option doc.verso true\n"
+                    "local macro \"ok_tac\" : tactic => `(tactic| rfl)\n",
+                ),
+                [],
+            )
+
+    def test_emitted_docstrings_and_headers_wrap_within_100_chars_and_audit_long_decls(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            long_name = "canonical_symplectic_hamiltonian_euler_lagrange_equiv"
+            long_proof = "\n".join(["  have h : n + 0 = n := Nat.add_zero n"] * 205)
+            (root / "PhysProof" / "Mathlib" / "StyleCheck.lean").write_text(
+                "import Mathlib.Data.Nat.Basic\n"
+                "/-! Style Check — Very long module thesis sentence that would exceed one hundred characters "
+                "when emitted unwrapped inside a TauCeti module header docstring block. -/\n"
+                f"theorem {long_name} (n : Nat) : n + 0 = n := by\n"
+                f"{long_proof}\n"
+                "  exact Nat.add_zero n\n",
+                encoding="utf-8",
+            )
+            out_d = root / "out"
+            rep = etp.transpile_slice(
+                slice_id="style-check",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OneStepMethodsForODEs",
+                target_prefix="TauCeti.Style",
+                seed_mods=["PhysProof.Mathlib.StyleCheck"],
+                physproof_dir=root,
+                out_dir=out_d,
+            )
+            self.assertTrue(rep["ok"], rep)
+            self.assertTrue(rep["tauceti_source_guard_verified"])
+            self.assertEqual(rep["long_lines_gt_100_total"], 0)
+            self.assertEqual(rep["long_declarations_gt_200_total"], 1)
+            emitted = (out_d / "style-check" / rep["files"][0]["relpath"]).read_text(encoding="utf-8")
+            self.assertTrue(all(len(ln) <= 100 for ln in emitted.splitlines()))
+            pr_md = (out_d / "style-check" / "PR_DESCRIPTION.md").read_text(encoding="utf-8")
+            self.assertIn("Quality pass:\n- Q1 Mathlib duplicates:", pr_md)
+            self.assertIn("- Q5 Proofs of at most 50 lines: declined", pr_md)
+
 
 if __name__ == "__main__":
     unittest.main()
