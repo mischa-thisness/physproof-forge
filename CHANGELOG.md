@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+- **TauCeti Tier-1 (`T1-1..T1-7`) Lean `v4.37.0` `module`-Mode Verification & Transpiler Fixes (`tools/export_tauceti_pr.py`, `tests/test_export_tauceti_pr.py`, `docs/research/2026-12-23_tauceti_t1_pr_readiness_receipt.md` — 2026-12-23):**
+  - Fixed three Lean `v4.37.0` `module`-mode edge cases surfaced during standalone Colab `U3` (`exp-tauceti-u3`) compilation of `T1-5..T1-7`: (1) preserved indented continuation lines on multi-line top-level `variable` directives across topological splits while excluding single-declaration `open ... in` lines from persistent scope replay; (2) restricted reopened split directives to file-local declarations (`open`, `variable`, `universe`, `local notation`) so global `notation` is emitted once in `Part1` without ambiguous downstream collisions; and (3) synthesized explicit `public import Mathlib.Analysis.CStarAlgebra.ContinuousLinearMap` (for `StarOrder` `CFC.sqrt`) and `public import Mathlib.Data.Fin.Tuple.Sort` (for `Tuple.sort`) that Mathlib privately imports in `module` mode.
+  - Added regression tests in `tests/test_export_tauceti_pr.py` and published the scrubbed `7/7` verification receipt (`56/56` Lean `v4.37.0` `module` files, `24,005` LOC, max `743 <= 750` LOC, `2,187` declarations, `0` non-modules, `0` custom axioms / `sorryAx` / `ofReduceBool`, `0 / 61,891` upstream `TauCeti` collisions, `external_pr_opened: false`).
+
 ### Changed
 - **Shorter Compute Section (`AGENTS.md` — 2026-12-23):** replaced operational details with a short rule that points to the maintainer's private configuration.
 

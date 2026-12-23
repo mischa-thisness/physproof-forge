@@ -99,6 +99,84 @@ class TestExportTauCetiPr(unittest.TestCase):
             part2 = (out_d / "split-slice" / rep["files"][1]["relpath"]).read_text(encoding="utf-8")
             self.assertIn("public import TauCeti.Split.LargeModPart1", part2)
 
+    def test_topological_split_preserves_multiline_variable_and_avoids_duplicate_global_notation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            decls = [
+                f"theorem helper_{i} (x : a) : x = x := by\n"
+                + "  have h0 : x = x := rfl\n" * 6
+                + "  exact h0\n"
+                for i in range(110)
+            ]
+            src = (
+                "import Mathlib.Data.Nat.Basic\n"
+                "import Mathlib.Analysis.InnerProductSpace.StarOrder\n"
+                "/-! Multi-line Directives — Split & module-import test. -/\n"
+                'notation "𝐔[" n "]" => n\n'
+                'local notation "𝐋[" n "]" => n\n'
+                "namespace Demo\n"
+                "section MultiVar\n"
+                "variable {d : Type*} [Fintype d]\n"
+                "  {a : Type*} [DecidableEq a]\n\n"
+                + "\n".join(decls)
+                + "\nopen Nat in\n"
+                "theorem tuple_sort_marker : 1 = 1 := by\n"
+                "  -- Tuple.sort marker check\n"
+                "  rfl\n"
+                "end MultiVar\n"
+                "end Demo\n"
+            )
+            (root / "PhysProof" / "Mathlib" / "MultiDir.lean").write_text(src, encoding="utf-8")
+            out_d = root / "out"
+            rep = etp.transpile_slice(
+                slice_id="multidir-slice",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.MultiDir",
+                seed_mods=["PhysProof.Mathlib.MultiDir"],
+                physproof_dir=root,
+                out_dir=out_d,
+                max_loc=750,
+            )
+            self.assertTrue(rep["ok"], rep)
+            self.assertGreaterEqual(rep["file_count"], 2)
+            part1 = (out_d / "multidir-slice" / rep["files"][0]["relpath"]).read_text(encoding="utf-8")
+            part2 = (out_d / "multidir-slice" / rep["files"][1]["relpath"]).read_text(encoding="utf-8")
+            # Explicit module-mode Mathlib import synthesized for StarOrder -> CStarAlgebra.ContinuousLinearMap
+            self.assertIn("public import Mathlib.Analysis.CStarAlgebra.ContinuousLinearMap", part1)
+            # Multi-line variable continuation preserved in Part 2
+            self.assertIn("variable {d : Type*} [Fintype d]\n  {a : Type*} [DecidableEq a]", part2)
+            # Global notation emitted in Part 1 only (no ambiguous collision in Part 2)
+            self.assertIn('notation "𝐔[" n "]" => n', part1)
+            self.assertNotIn('\nnotation "𝐔[" n "]" => n', part2)
+            # Local notation IS preserved in Part 2
+            self.assertIn('local notation "𝐋[" n "]" => n', part2)
+
+    def test_module_mode_adds_tuple_sort_import(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            (root / "PhysProof" / "Mathlib" / "SortUser.lean").write_text(
+                "import Mathlib.Data.Fin.Basic\n"
+                "/-! Sort User — Uses Tuple.sort. -/\n"
+                "def useSort (f : Fin 2 → Nat) := Tuple.sort f\n",
+                encoding="utf-8",
+            )
+            rep = etp.transpile_slice(
+                slice_id="sort-slice",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.Sort",
+                seed_mods=["PhysProof.Mathlib.SortUser"],
+                physproof_dir=root,
+                out_dir=root / "out",
+                max_loc=750,
+            )
+            self.assertTrue(rep["ok"], rep)
+            emitted = (root / "out" / "sort-slice" / rep["files"][0]["relpath"]).read_text(encoding="utf-8")
+            self.assertIn("public import Mathlib.Data.Fin.Tuple.Sort", emitted)
+
     def test_spdx_firewall_rejects_protected_manifest_vendored_and_non_cc0_headers(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

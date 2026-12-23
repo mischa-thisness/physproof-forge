@@ -106,7 +106,7 @@ PUBLIC_DOC_DECL_RE = re.compile(
     r"(theorem|lemma|def|abbrev|structure|class|inductive)\s+([A-Za-z0-9_']+)"
 )
 
-DIRECTIVE_RE = re.compile(r"^\s*(?:open\b|variable\b|universe\b|notation\b|local\s+notation\b)")
+DIRECTIVE_RE = re.compile(r"^\s*(?:open\b|variable\b|universe\b|local\s+notation\b)")
 
 DEFAULT_SCAN_PREFIXES: tuple[str, ...] = (
     "PhysProof/Mathlib",
@@ -338,7 +338,7 @@ def _update_scope_stack(
                     while parts and scopes and scopes[-1]["name"] == parts[-1]:
                         scopes.pop()
                         parts.pop()
-    elif DIRECTIVE_RE.match(ln) and (ln == ln.lstrip()):
+    elif DIRECTIVE_RE.match(ln) and (ln == ln.lstrip()) and not re.search(r"\bin\s*$", ln):
         if scopes:
             scopes[-1]["directives"].append(ln)
         else:
@@ -406,6 +406,14 @@ def _partition_top_level_blocks(lines: list[str]) -> list[tuple[bool, list[str]]
             blocks.append((True, lines[start:i]))
             continue
 
+        if ln and not ln[0].isspace() and DIRECTIVE_RE.match(ln) and not re.search(r"\bin\s*$", ln):
+            start = i
+            i += 1
+            while i < n and lines[i] and lines[i][0].isspace():
+                i += 1
+            blocks.append((False, lines[start:i]))
+            continue
+
         blocks.append((False, [ln]))
         i += 1
     return blocks
@@ -442,8 +450,19 @@ def split_body_topologically(body: str, max_body_loc: int = 620) -> list[str]:
             cur_has_decl = False
 
         if not is_decl:
-            for ln in blk_lines:
-                _update_scope_stack(ln, scopes, root_directives)
+            if (
+                blk_lines
+                and DIRECTIVE_RE.match(blk_lines[0])
+                and blk_lines[0] == blk_lines[0].lstrip()
+                and not re.search(r"\bin\s*$", blk_lines[0])
+            ):
+                if scopes:
+                    scopes[-1]["directives"].extend(blk_lines)
+                else:
+                    root_directives.extend(blk_lines)
+            else:
+                for ln in blk_lines:
+                    _update_scope_stack(ln, scopes, root_directives)
         else:
             cur_has_decl = True
         cur_lines.extend(blk_lines)
@@ -623,6 +642,16 @@ def transpile_slice(
             and "Mathlib.Analysis.Calculus.Deriv.Prod" not in mapped_imps
         ):
             mapped_imps.append("Mathlib.Analysis.Calculus.Deriv.Prod")
+        if (
+            "Mathlib.Analysis.InnerProductSpace.StarOrder" in mapped_imps
+            and "Mathlib.Analysis.CStarAlgebra.ContinuousLinearMap" not in mapped_imps
+        ):
+            mapped_imps.append("Mathlib.Analysis.CStarAlgebra.ContinuousLinearMap")
+        if (
+            "Tuple.sort" in mod_cleaned
+            and "Mathlib.Data.Fin.Tuple.Sort" not in mapped_imps
+        ):
+            mapped_imps.append("Mathlib.Data.Fin.Tuple.Sort")
         mapped_imps = list(dict.fromkeys(mapped_imps))
 
         for idx_p, (tname, chunk_body) in enumerate(zip(target_names, parts_chunks)):
