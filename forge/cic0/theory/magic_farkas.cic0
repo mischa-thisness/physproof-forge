@@ -1,0 +1,468 @@
+-- Pure CIC_0 (0 axioms, 0 quots, 0 opaques) Rational Farkas Polytope Separation Theory
+-- for Quantum Magic-State Certificates (1-, 2-, and 3-qubit stabilizer polytopes).
+--
+-- Signed integers are encoded as pairs (p, n) : Z representing p - n without subtraction or Int.
+-- Proves once and for all:
+--   MagicFarkas.farkas_sound :
+--     ∀ V x Dx y B, checkFarkas V x Dx y B = Bool.true → InScaledHull V x Dx → False
+
+namespace MagicFarkas
+
+-- Signed integer pair (p - n)
+
+structure Z : Type where
+  p : Nat
+  n : Nat
+
+def zZero : Z := Z.mk 0 0
+
+def zAdd (a b : Z) : Z := Z.mk (a.p + b.p) (a.n + b.n)
+
+def zMul (a b : Z) : Z := Z.mk (a.p * b.p + a.n * b.n) (a.p * b.n + a.n * b.p)
+
+def zScale (c : Nat) (a : Z) : Z := Z.mk (c * a.p) (c * a.n)
+
+def zEq (a b : Z) : Prop := a.p + b.n = b.p + a.n
+
+def zLe (a b : Z) : Prop := a.p + b.n ≤ b.p + a.n
+
+def zLt (a b : Z) : Prop := Nat.succ (a.p + b.n) ≤ b.p + a.n
+
+def zBle (a b : Z) : Bool := Nat.ble (a.p + b.n) (b.p + a.n)
+
+def zBlt (a b : Z) : Bool := Nat.ble (Nat.succ (a.p + b.n)) (b.p + a.n)
+
+-- Nat order helpers
+
+theorem nat_le_refl (a : Nat) : a ≤ a :=
+  rw [← (ring : a + 0 = a)]; Lifted.Nat.le_add a 0
+
+theorem nat_le_add_le (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) : a + c ≤ b + d :=
+  induction Lifted.Nat.le_elim a b h1 with
+  | intro i hi =>
+      induction Lifted.Nat.le_elim c d h2 with
+      | intro j hj =>
+          rw [hi, hj, (ring : a + i + (c + j) = a + c + (i + j))];
+          Lifted.Nat.le_add (a + c) (i + j)
+
+theorem nat_le_add_right_cancel (a b c : Nat) (h : a + c ≤ b + c) : a ≤ b :=
+  induction Lifted.Nat.le_elim (a + c) (b + c) h with
+  | intro k hk =>
+      have heq : b = a + k :=
+        Lifted.Nat.add_right_cancel b (a + k) c
+          (Eq.trans hk (ring : a + c + k = a + k + c));
+      rw [heq];
+      Lifted.Nat.le_add a k
+
+theorem nat_mul_le_mul_left (c a b : Nat) (h : a ≤ b) : c * a ≤ c * b :=
+  induction Lifted.Nat.le_elim a b h with
+  | intro k hk =>
+      rw [hk, (ring : c * (a + k) = c * a + c * k)];
+      Lifted.Nat.le_add (c * a) (c * k)
+
+theorem nat_mul_lt_mul_pos_left (c a b : Nat) (hc : 1 ≤ c) (hab : Nat.succ a ≤ b) :
+    Nat.succ (c * a) ≤ c * b :=
+  induction Lifted.Nat.le_elim 1 c hc with
+  | intro k hk =>
+      induction Lifted.Nat.le_elim (Nat.succ a) b hab with
+      | intro m hm =>
+          have hstep : Nat.succ (c * a) + (k + c * m) = c * b :=
+            rw [hm, hk];
+            show Nat.succ ((1 + k) * a) + (k + (1 + k) * m) = (1 + k) * (Nat.succ a + m);
+            rw [(ring : (1 + k) * a = a + k * a),
+                Lifted.Nat.succ_add (a + k * a) (k + (1 + k) * m),
+                Lifted.Nat.succ_add a m];
+            ring;
+          rw [← hstep];
+          Lifted.Nat.le_add (Nat.succ (c * a)) (k + c * m)
+
+theorem nat_not_lt_of_le (a b : Nat) (hle : a ≤ b) (hlt : Nat.succ b ≤ a) : False :=
+  induction Lifted.Nat.le_elim a b hle with
+  | intro i hi =>
+      induction Lifted.Nat.le_elim (Nat.succ b) a hlt with
+      | intro j hj =>
+          have hloop : a = Nat.succ (a + (i + j)) :=
+            Eq.trans hj (rw [hi, Lifted.Nat.succ_add (a + i) j];
+              congrArg Nat.succ (ring : a + i + j = a + (i + j)));
+          Lifted.Nat.ne_add_succ a (i + j) hloop
+
+-- Z algebra & order laws
+
+theorem zEq_refl (a : Z) : zEq a a := rfl
+
+theorem zEq_symm (a b : Z) (h : zEq a b) : zEq b a := Eq.symm h
+
+theorem zEq_trans (a b c : Z) (h1 : zEq a b) (h2 : zEq b c) : zEq a c :=
+  Lifted.Nat.add_right_cancel (a.p + c.n) (c.p + a.n) (b.p + b.n)
+    (have hs : (a.p + b.n) + (b.p + c.n) = (b.p + a.n) + (c.p + b.n) :=
+       rw [h1, h2]; rfl;
+     Eq.trans (ring : a.p + c.n + (b.p + b.n) = a.p + b.n + (b.p + c.n))
+       (Eq.trans hs (ring : b.p + a.n + (c.p + b.n) = c.p + a.n + (b.p + b.n))))
+
+theorem zEq_add (a b c d : Z) (h1 : zEq a b) (h2 : zEq c d) : zEq (zAdd a c) (zAdd b d) :=
+  show (a.p + c.p) + (b.n + d.n) = (b.p + d.p) + (a.n + c.n);
+  have hs : (a.p + b.n) + (c.p + d.n) = (b.p + a.n) + (d.p + c.n) :=
+    rw [h1, h2]; rfl;
+  Eq.trans (ring : a.p + c.p + (b.n + d.n) = a.p + b.n + (c.p + d.n))
+    (Eq.trans hs (ring : b.p + a.n + (d.p + c.n) = b.p + d.p + (a.n + c.n)))
+
+theorem zEq_mul_left (c a b : Z) (h : zEq a b) : zEq (zMul c a) (zMul c b) :=
+  show (c.p * a.p + c.n * a.n) + (c.p * b.n + c.n * b.p)
+     = (c.p * b.p + c.n * b.n) + (c.p * a.n + c.n * a.p);
+  have hs : c.p * (a.p + b.n) + c.n * (b.p + a.n) = c.p * (b.p + a.n) + c.n * (a.p + b.n) :=
+    rw [h]; rfl;
+  Eq.trans (ring : c.p * a.p + c.n * a.n + (c.p * b.n + c.n * b.p)
+                 = c.p * (a.p + b.n) + c.n * (b.p + a.n))
+    (Eq.trans hs (ring : c.p * (b.p + a.n) + c.n * (a.p + b.n)
+                       = c.p * b.p + c.n * b.n + (c.p * a.n + c.n * a.p)))
+
+theorem zEq_scale (c : Nat) (a b : Z) (h : zEq a b) : zEq (zScale c a) (zScale c b) :=
+  show c * a.p + c * b.n = c * b.p + c * a.n;
+  Eq.trans (ring : c * a.p + c * b.n = c * (a.p + b.n))
+    (Eq.trans (congrArg (fun (x : Nat) => c * x) h) (ring : c * (b.p + a.n) = c * b.p + c * a.n))
+
+theorem zMul_zAdd_right (a b c : Z) : zEq (zMul a (zAdd b c)) (zAdd (zMul a b) (zMul a c)) :=
+  show (a.p * (b.p + c.p) + a.n * (b.n + c.n)) + ((a.p * b.n + a.n * b.p) + (a.p * c.n + a.n * c.p))
+     = ((a.p * b.p + a.n * b.n) + (a.p * c.p + a.n * c.n)) + (a.p * (b.n + c.n) + a.n * (b.p + c.p));
+  ring
+
+theorem zMul_zScale_right (a : Z) (c : Nat) (b : Z) : zEq (zMul a (zScale c b)) (zScale c (zMul a b)) :=
+  show (a.p * (c * b.p) + a.n * (c * b.n)) + c * (a.p * b.n + a.n * b.p)
+     = c * (a.p * b.p + a.n * b.n) + (a.p * (c * b.n) + a.n * (c * b.p));
+  ring
+
+theorem zScale_zAdd (c : Nat) (a b : Z) : zEq (zScale c (zAdd a b)) (zAdd (zScale c a) (zScale c b)) :=
+  show c * (a.p + b.p) + (c * a.n + c * b.n) = (c * a.p + c * b.p) + c * (a.n + b.n);
+  ring
+
+theorem zScale_add (c d : Nat) (a : Z) : zEq (zAdd (zScale c a) (zScale d a)) (zScale (c + d) a) :=
+  show (c * a.p + d * a.p) + (c + d) * a.n = (c + d) * a.p + (c * a.n + d * a.n);
+  ring
+
+theorem zScale_comm (c d : Nat) (a : Z) : zEq (zScale c (zScale d a)) (zScale d (zScale c a)) :=
+  show c * (d * a.p) + d * (c * a.n) = d * (c * a.p) + c * (d * a.n);
+  ring
+
+theorem zAdd_assoc_comm4 (a b c d : Z) :
+    zEq (zAdd (zAdd a b) (zAdd c d)) (zAdd (zAdd a c) (zAdd b d)) :=
+  show ((a.p + b.p) + (c.p + d.p)) + ((a.n + c.n) + (b.n + d.n))
+     = ((a.p + c.p) + (b.p + d.p)) + ((a.n + b.n) + (c.n + d.n));
+  ring
+
+theorem zLe_refl (a : Z) : zLe a a := nat_le_refl (a.p + a.n)
+
+theorem zLe_add (a b c d : Z) (h1 : zLe a b) (h2 : zLe c d) : zLe (zAdd a c) (zAdd b d) :=
+  show (a.p + c.p) + (b.n + d.n) ≤ (b.p + d.p) + (a.n + c.n);
+  rw [(ring : a.p + c.p + (b.n + d.n) = a.p + b.n + (c.p + d.n)),
+      (ring : b.p + d.p + (a.n + c.n) = b.p + a.n + (d.p + c.n))];
+  nat_le_add_le (a.p + b.n) (b.p + a.n) (c.p + d.n) (d.p + c.n) h1 h2
+
+theorem zLe_scale (c : Nat) (a b : Z) (h : zLe a b) : zLe (zScale c a) (zScale c b) :=
+  show c * a.p + c * b.n ≤ c * b.p + c * a.n;
+  rw [(ring : c * a.p + c * b.n = c * (a.p + b.n)),
+      (ring : c * b.p + c * a.n = c * (b.p + a.n))];
+  nat_mul_le_mul_left c (a.p + b.n) (b.p + a.n) h
+
+theorem zLt_scale (c : Nat) (a b : Z) (hc : 1 ≤ c) (h : zLt a b) : zLt (zScale c a) (zScale c b) :=
+  show Nat.succ (c * a.p + c * b.n) ≤ c * b.p + c * a.n;
+  rw [(ring : c * a.p + c * b.n = c * (a.p + b.n)),
+      (ring : c * b.p + c * a.n = c * (b.p + a.n))];
+  nat_mul_lt_mul_pos_left c (a.p + b.n) (b.p + a.n) hc h
+
+theorem zEq_le_left (a b c : Z) (heq : zEq a b) (hle : zLe b c) : zLe a c :=
+  nat_le_add_right_cancel (a.p + c.n) (c.p + a.n) (b.p + b.n)
+    (rw [(ring : a.p + c.n + (b.p + b.n) = a.p + b.n + (b.p + c.n)),
+         (ring : c.p + a.n + (b.p + b.n) = b.p + a.n + (c.p + b.n)),
+         heq];
+     nat_le_add_le (b.p + a.n) (b.p + a.n) (b.p + c.n) (c.p + b.n) (nat_le_refl (b.p + a.n)) hle)
+
+theorem zEq_le_right (a b c : Z) (hle : zLe a b) (heq : zEq b c) : zLe a c :=
+  nat_le_add_right_cancel (a.p + c.n) (c.p + a.n) (b.p + b.n)
+    (rw [(ring : a.p + c.n + (b.p + b.n) = a.p + b.n + (b.p + c.n)),
+         (ring : c.p + a.n + (b.p + b.n) = b.p + a.n + (c.p + b.n)),
+         heq];
+     nat_le_add_le (a.p + b.n) (b.p + a.n) (c.p + b.n) (c.p + b.n) hle (nat_le_refl (c.p + b.n)))
+
+theorem zLe_not_lt (a b : Z) (hle : zLe a b) (hlt : zLt b a) : False :=
+  have hlt2 : Nat.succ (b.p + a.n) ≤ a.p + b.n := hlt;
+  nat_not_lt_of_le (a.p + b.n) (b.p + a.n) hle hlt2
+
+-- Vectors, Polytope Vertices, and Nonnegative Integer Weights
+
+inductive Vec : Type
+  | nil : Vec
+  | cons (z : Z) (t : Vec) : Vec
+
+inductive Verts : Type
+  | nil : Verts
+  | cons (v : Vec) (t : Verts) : Verts
+
+inductive Weights : Type
+  | nil : Weights
+  | cons (w : Nat) (t : Weights) : Weights
+
+def vecAt (v : Vec) : Nat → Z :=
+  induction v with
+  | nil => fun k => zZero
+  | cons z t ih => fun k => (induction k with | zero => z | succ j _ => ih j)
+
+def sumW (ws : Weights) : Nat :=
+  induction ws with
+  | nil => 0
+  | cons w t ih => w + ih
+
+def sameLen (ws : Weights) : Verts → Bool :=
+  induction ws with
+  | nil => fun V => (induction V with | nil => Bool.true | cons v Vt _ => Bool.false)
+  | cons w wt ih => fun V => (induction V with | nil => Bool.false | cons v Vt _ => ih Vt)
+
+def combAt (ws : Weights) : Verts → Nat → Z :=
+  induction ws with
+  | nil => fun V k => zZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => zZero
+      | cons v Vt _ => zAdd (zScale w (vecAt v k)) (ih Vt k))
+
+def dotFrom (y : Vec) : (Nat → Z) → Nat → Z :=
+  induction y with
+  | nil => fun f k => zZero
+  | cons a ys ih => fun f k => zAdd (zMul a (f k)) (ih f (Nat.succ k))
+
+def wDotFrom (y : Vec) (ws : Weights) : Verts → Nat → Z :=
+  induction ws with
+  | nil => fun V k => zZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => zZero
+      | cons v Vt _ => zAdd (zScale w (dotFrom y (vecAt v) k)) (ih Vt k))
+
+def InScaledHull (V : Verts) (x : Vec) (Dx : Nat) : Prop :=
+  Exists (fun (ws : Weights) =>
+    sameLen ws V = Bool.true ∧
+    (1 ≤ sumW ws) ∧
+    (∀ (k : Nat), zEq (zScale (sumW ws) (vecAt x k)) (zScale Dx (combAt ws V k))))
+
+-- Bilinearity and Fubini swap for dotFrom
+
+theorem dotFrom_congr (y : Vec) (f g : Nat → Z) (h : ∀ (k : Nat), zEq (f k) (g k)) :
+    ∀ (j : Nat), zEq (dotFrom y f j) (dotFrom y g j) :=
+  induction y with
+  | nil => fun j => zEq_refl zZero
+  | cons a ys ih => fun j =>
+      zEq_add (zMul a (f j)) (zMul a (g j)) (dotFrom ys f (Nat.succ j)) (dotFrom ys g (Nat.succ j))
+        (zEq_mul_left a (f j) (g j) (h j)) (ih (Nat.succ j))
+
+theorem dotFrom_scale (y : Vec) (c : Nat) (f : Nat → Z) :
+    ∀ (j : Nat), zEq (dotFrom y (fun (k : Nat) => zScale c (f k)) j) (zScale c (dotFrom y f j)) :=
+  induction y with
+  | nil => fun j => show 0 + c * 0 = c * 0 + 0; ring
+  | cons a ys ih => fun j =>
+      zEq_trans
+        (zAdd (zMul a (zScale c (f j))) (dotFrom ys (fun (k : Nat) => zScale c (f k)) (Nat.succ j)))
+        (zAdd (zScale c (zMul a (f j))) (zScale c (dotFrom ys f (Nat.succ j))))
+        (zScale c (zAdd (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+        (zEq_add (zMul a (zScale c (f j))) (zScale c (zMul a (f j)))
+          (dotFrom ys (fun (k : Nat) => zScale c (f k)) (Nat.succ j)) (zScale c (dotFrom ys f (Nat.succ j)))
+          (zMul_zScale_right a c (f j)) (ih (Nat.succ j)))
+        (zEq_symm (zScale c (zAdd (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+          (zAdd (zScale c (zMul a (f j))) (zScale c (dotFrom ys f (Nat.succ j))))
+          (zScale_zAdd c (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+
+theorem dotFrom_add (y : Vec) (f g : Nat → Z) :
+    ∀ (j : Nat), zEq (dotFrom y (fun (k : Nat) => zAdd (f k) (g k)) j) (zAdd (dotFrom y f j) (dotFrom y g j)) :=
+  induction y with
+  | nil => fun j => zEq_refl zZero
+  | cons a ys ih => fun j =>
+      zEq_trans
+        (zAdd (zMul a (zAdd (f j) (g j))) (dotFrom ys (fun (k : Nat) => zAdd (f k) (g k)) (Nat.succ j)))
+        (zAdd (zAdd (zMul a (f j)) (zMul a (g j))) (zAdd (dotFrom ys f (Nat.succ j)) (dotFrom ys g (Nat.succ j))))
+        (zAdd (zAdd (zMul a (f j)) (dotFrom ys f (Nat.succ j))) (zAdd (zMul a (g j)) (dotFrom ys g (Nat.succ j))))
+        (zEq_add (zMul a (zAdd (f j) (g j))) (zAdd (zMul a (f j)) (zMul a (g j)))
+          (dotFrom ys (fun (k : Nat) => zAdd (f k) (g k)) (Nat.succ j))
+          (zAdd (dotFrom ys f (Nat.succ j)) (dotFrom ys g (Nat.succ j)))
+          (zMul_zAdd_right a (f j) (g j)) (ih (Nat.succ j)))
+        (zAdd_assoc_comm4 (zMul a (f j)) (zMul a (g j)) (dotFrom ys f (Nat.succ j)) (dotFrom ys g (Nat.succ j)))
+
+theorem dotFrom_zero (y : Vec) : ∀ (j : Nat), zEq (dotFrom y (fun (k : Nat) => zZero) j) zZero :=
+  induction y with
+  | nil => fun j => zEq_refl zZero
+  | cons a ys ih => fun j =>
+      zEq_trans
+        (zAdd (zMul a zZero) (dotFrom ys (fun (k : Nat) => zZero) (Nat.succ j)))
+        (zAdd zZero zZero)
+        zZero
+        (zEq_add (zMul a zZero) zZero (dotFrom ys (fun (k : Nat) => zZero) (Nat.succ j)) zZero
+          (show (a.p * 0 + a.n * 0) + 0 = 0 + (a.p * 0 + a.n * 0); ring)
+          (ih (Nat.succ j)))
+        (zEq_refl zZero)
+
+theorem dotFrom_comb (y : Vec) (ws : Weights) :
+    ∀ (V : Verts) (j : Nat), zEq (dotFrom y (combAt ws V) j) (wDotFrom y ws V j) :=
+  induction ws with
+  | nil => fun V j => dotFrom_zero y j
+  | cons w wt ih => fun V j =>
+      (induction V with
+      | nil => dotFrom_zero y j
+      | cons v Vt _ =>
+          zEq_trans
+            (dotFrom y (fun (k : Nat) => zAdd (zScale w (vecAt v k)) (combAt wt Vt k)) j)
+            (zAdd (dotFrom y (fun (k : Nat) => zScale w (vecAt v k)) j) (dotFrom y (combAt wt Vt) j))
+            (zAdd (zScale w (dotFrom y (vecAt v) j)) (wDotFrom y wt Vt j))
+            (dotFrom_add y (fun (k : Nat) => zScale w (vecAt v k)) (combAt wt Vt) j)
+            (zEq_add
+              (dotFrom y (fun (k : Nat) => zScale w (vecAt v k)) j) (zScale w (dotFrom y (vecAt v) j))
+              (dotFrom y (combAt wt Vt) j) (wDotFrom y wt Vt j)
+              (dotFrom_scale y w (vecAt v) j) (ih Vt j)))
+
+-- Fast O(d) structural dot product for the computational checker
+
+def dotVec (y : Vec) : Vec → Z :=
+  induction y with
+  | nil => fun v => zZero
+  | cons a ys ih => fun v =>
+      (induction v with
+      | nil => zZero
+      | cons b vs _ => zAdd (zMul a b) (ih vs))
+
+theorem dotFrom_shift (y : Vec) (f : Nat → Z) :
+    ∀ (j : Nat), dotFrom y (fun (k : Nat) => f (Nat.succ k)) j = dotFrom y f (Nat.succ j) :=
+  induction y with
+  | nil => fun j => rfl
+  | cons a ys ih => fun j => congrArg (zAdd (zMul a (f (Nat.succ j)))) (ih (Nat.succ j))
+
+theorem dotVec_zEq_dotFrom (y : Vec) : ∀ (v : Vec), zEq (dotVec y v) (dotFrom y (vecAt v) 0) :=
+  induction y with
+  | nil => fun v => zEq_refl zZero
+  | cons a ys ih => fun v =>
+      (induction v with
+      | nil => zEq_symm (dotFrom (Vec.cons a ys) (vecAt Vec.nil) 0) zZero (dotFrom_zero (Vec.cons a ys) 0)
+      | cons b vs _ =>
+          have hsh : dotFrom ys (vecAt vs) 0 = dotFrom ys (vecAt (Vec.cons b vs)) 1 :=
+            dotFrom_shift ys (vecAt (Vec.cons b vs)) 0;
+          show zEq (zAdd (zMul a b) (dotVec ys vs)) (zAdd (zMul a b) (dotFrom ys (vecAt (Vec.cons b vs)) 1));
+          rw [← hsh];
+          zEq_add (zMul a b) (zMul a b) (dotVec ys vs) (dotFrom ys (vecAt vs) 0)
+            (zEq_refl (zMul a b)) (ih vs))
+
+-- Checker and Soundness
+
+def checkVerts (y : Vec) (B : Z) (V : Verts) : Bool :=
+  induction V with
+  | nil => Bool.true
+  | cons v Vt ih => Lifted.band (zBle (dotVec y v) B) ih
+
+def checkFarkas (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (B : Z) : Bool :=
+  Lifted.band (Nat.ble 1 Dx) (Lifted.band (checkVerts y B V) (zBlt (zScale Dx B) (dotVec y x)))
+
+theorem wDot_le_bound (y : Vec) (B : Z) (ws : Weights) :
+    ∀ (V : Verts), sameLen ws V = Bool.true → checkVerts y B V = Bool.true →
+      zLe (wDotFrom y ws V 0) (zScale (sumW ws) B) :=
+  induction ws with
+  | nil => fun V =>
+      (induction V with
+      | nil => fun hsl hcv =>
+          show 0 + 0 * B.n ≤ 0 * B.p + 0;
+          rw [(ring : 0 * B.n = 0), (ring : 0 * B.p = 0)];
+          nat_le_refl 0
+      | cons v Vt _ => fun hsl hcv => Lifted.ff_elim hsl)
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => fun hsl hcv => Lifted.ff_elim hsl
+      | cons v Vt _ => fun hsl hcv =>
+          have hpair : zBle (dotVec y v) B = Bool.true ∧ checkVerts y B Vt = Bool.true :=
+            Lifted.band_elim hcv;
+          have hv0 : zLe (dotFrom y (vecAt v) 0) B :=
+            zEq_le_left (dotFrom y (vecAt v) 0) (dotVec y v) B
+              (zEq_symm (dotVec y v) (dotFrom y (vecAt v) 0) (dotVec_zEq_dotFrom y v))
+              (And.left hpair);
+          have hv : zLe (zScale w (dotFrom y (vecAt v) 0)) (zScale w B) :=
+            zLe_scale w (dotFrom y (vecAt v) 0) B hv0;
+          have ht : zLe (wDotFrom y wt Vt 0) (zScale (sumW wt) B) :=
+            ih Vt hsl (And.right hpair);
+          zEq_le_right
+            (zAdd (zScale w (dotFrom y (vecAt v) 0)) (wDotFrom y wt Vt 0))
+            (zAdd (zScale w B) (zScale (sumW wt) B))
+            (zScale (w + sumW wt) B)
+            (zLe_add (zScale w (dotFrom y (vecAt v) 0)) (zScale w B)
+              (wDotFrom y wt Vt 0) (zScale (sumW wt) B) hv ht)
+            (zScale_add w (sumW wt) B))
+
+theorem farkas_sound (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (B : Z)
+    (hcheck : checkFarkas V x Dx y B = Bool.true) : InScaledHull V x Dx → False :=
+  have hp1 : (1 ≤ Dx) ∧ Lifted.band (checkVerts y B V) (zBlt (zScale Dx B) (dotVec y x)) = Bool.true :=
+    Lifted.band_elim hcheck;
+  have hp2 : checkVerts y B V = Bool.true ∧ zLt (zScale Dx B) (dotVec y x) :=
+    Lifted.band_elim (And.right hp1);
+  have hlt_x : zLt (zScale Dx B) (dotFrom y (vecAt x) 0) :=
+    have hlt_orig : zLt (zScale Dx B) (dotVec y x) := And.right hp2;
+    have heqx : zEq (dotVec y x) (dotFrom y (vecAt x) 0) := dotVec_zEq_dotFrom y x;
+    show Nat.succ ((zScale Dx B).p + (dotFrom y (vecAt x) 0).n) ≤ (dotFrom y (vecAt x) 0).p + (zScale Dx B).n;
+    nat_le_add_right_cancel
+      (Nat.succ ((zScale Dx B).p + (dotFrom y (vecAt x) 0).n))
+      ((dotFrom y (vecAt x) 0).p + (zScale Dx B).n)
+      ((dotVec y x).p + (dotVec y x).n)
+      (have hs1 : Nat.succ ((zScale Dx B).p + (dotFrom y (vecAt x) 0).n) + ((dotVec y x).p + (dotVec y x).n)
+                  = Nat.succ ((zScale Dx B).p + (dotVec y x).n) + ((dotVec y x).p + (dotFrom y (vecAt x) 0).n) :=
+         rw [Lifted.Nat.succ_add ((zScale Dx B).p + (dotFrom y (vecAt x) 0).n) ((dotVec y x).p + (dotVec y x).n),
+             Lifted.Nat.succ_add ((zScale Dx B).p + (dotVec y x).n) ((dotVec y x).p + (dotFrom y (vecAt x) 0).n)];
+         congrArg Nat.succ (ring : (zScale Dx B).p + (dotFrom y (vecAt x) 0).n + ((dotVec y x).p + (dotVec y x).n)
+                                 = (zScale Dx B).p + (dotVec y x).n + ((dotVec y x).p + (dotFrom y (vecAt x) 0).n));
+       have hs2 : ((dotFrom y (vecAt x) 0).p + (zScale Dx B).n) + ((dotVec y x).p + (dotVec y x).n)
+                  = ((dotVec y x).p + (zScale Dx B).n) + ((dotFrom y (vecAt x) 0).p + (dotVec y x).n) :=
+         ring;
+       rw [hs1, hs2, heqx];
+       nat_le_add_le (Nat.succ ((zScale Dx B).p + (dotVec y x).n)) ((dotVec y x).p + (zScale Dx B).n)
+         ((dotFrom y (vecAt x) 0).p + (dotVec y x).n) ((dotFrom y (vecAt x) 0).p + (dotVec y x).n)
+         hlt_orig (nat_le_refl ((dotFrom y (vecAt x) 0).p + (dotVec y x).n)));
+  fun hhull =>
+    induction hhull with
+    | intro ws hws =>
+        have hsl : sameLen ws V = Bool.true := And.left hws;
+        have hpos : 1 ≤ sumW ws := And.left (And.right hws);
+        have hcomb : ∀ (k : Nat), zEq (zScale (sumW ws) (vecAt x k)) (zScale Dx (combAt ws V k)) :=
+          And.right (And.right hws);
+        have h1 : zEq (zScale (sumW ws) (dotFrom y (vecAt x) 0))
+                      (dotFrom y (fun (k : Nat) => zScale (sumW ws) (vecAt x k)) 0) :=
+          zEq_symm (dotFrom y (fun (k : Nat) => zScale (sumW ws) (vecAt x k)) 0)
+            (zScale (sumW ws) (dotFrom y (vecAt x) 0))
+            (dotFrom_scale y (sumW ws) (vecAt x) 0);
+        have h2 : zEq (dotFrom y (fun (k : Nat) => zScale (sumW ws) (vecAt x k)) 0)
+                      (dotFrom y (fun (k : Nat) => zScale Dx (combAt ws V k)) 0) :=
+          dotFrom_congr y (fun (k : Nat) => zScale (sumW ws) (vecAt x k))
+            (fun (k : Nat) => zScale Dx (combAt ws V k)) hcomb 0;
+        have h3 : zEq (dotFrom y (fun (k : Nat) => zScale Dx (combAt ws V k)) 0)
+                      (zScale Dx (dotFrom y (combAt ws V) 0)) :=
+          dotFrom_scale y Dx (combAt ws V) 0;
+        have h4 : zEq (zScale Dx (dotFrom y (combAt ws V) 0))
+                      (zScale Dx (wDotFrom y ws V 0)) :=
+          zEq_scale Dx (dotFrom y (combAt ws V) 0) (wDotFrom y ws V 0) (dotFrom_comb y ws V 0);
+        have hEqAll : zEq (zScale (sumW ws) (dotFrom y (vecAt x) 0)) (zScale Dx (wDotFrom y ws V 0)) :=
+          zEq_trans (zScale (sumW ws) (dotFrom y (vecAt x) 0))
+            (dotFrom y (fun (k : Nat) => zScale (sumW ws) (vecAt x k)) 0)
+            (zScale Dx (wDotFrom y ws V 0))
+            h1
+            (zEq_trans (dotFrom y (fun (k : Nat) => zScale (sumW ws) (vecAt x k)) 0)
+              (dotFrom y (fun (k : Nat) => zScale Dx (combAt ws V k)) 0)
+              (zScale Dx (wDotFrom y ws V 0))
+              h2
+              (zEq_trans (dotFrom y (fun (k : Nat) => zScale Dx (combAt ws V k)) 0)
+                (zScale Dx (dotFrom y (combAt ws V) 0))
+                (zScale Dx (wDotFrom y ws V 0))
+                h3 h4));
+        have hle1 : zLe (zScale Dx (wDotFrom y ws V 0)) (zScale Dx (zScale (sumW ws) B)) :=
+          zLe_scale Dx (wDotFrom y ws V 0) (zScale (sumW ws) B)
+            (wDot_le_bound y B ws V hsl (And.left hp2));
+        have hle2 : zLe (zScale (sumW ws) (dotFrom y (vecAt x) 0)) (zScale (sumW ws) (zScale Dx B)) :=
+          zEq_le_right
+            (zScale (sumW ws) (dotFrom y (vecAt x) 0))
+            (zScale Dx (zScale (sumW ws) B))
+            (zScale (sumW ws) (zScale Dx B))
+            (zEq_le_left (zScale (sumW ws) (dotFrom y (vecAt x) 0))
+              (zScale Dx (wDotFrom y ws V 0)) (zScale Dx (zScale (sumW ws) B)) hEqAll hle1)
+            (zScale_comm Dx (sumW ws) B);
+        have hlt : zLt (zScale (sumW ws) (zScale Dx B)) (zScale (sumW ws) (dotFrom y (vecAt x) 0)) :=
+          zLt_scale (sumW ws) (zScale Dx B) (dotFrom y (vecAt x) 0) hpos hlt_x;
+        zLe_not_lt (zScale (sumW ws) (dotFrom y (vecAt x) 0)) (zScale (sumW ws) (zScale Dx B)) hle2 hlt
+
+end MagicFarkas
