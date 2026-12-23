@@ -75,7 +75,7 @@ class TestChaChaPolyCoanchor(unittest.TestCase):
             self.assertIn(tok, bnd.lower())
 
     def test_chacha_poly_and_frontier_mm0_mmb_v1(self) -> None:
-        self.assertEqual(len(CANONICAL_COANCHOR_CLAIMS), 8)
+        self.assertEqual(len(CANONICAL_COANCHOR_CLAIMS), 10)
         self.assertEqual(POLY1305_PRIME_P130, (1 << 130) - 5)
         self.assertEqual(len(CHACHA_POLY_AND_FRONTIER_MM0_CLAIMS), 9)
 

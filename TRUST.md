@@ -29,7 +29,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | :--- | :--- | :--- |
 | `pinned_sha` | `99860bc06296ef032f6d18410fd7861c470bb977` | `physproof-forge` `HEAD` |
 | `core_runtime` | `Python >= 3.10 stdlib (0 third-party deps)` | `pyproject.toml` |
-| `guard_mutants_killed` | `216` | `guards/guard_mutation.py` (`216/216` killed, incl. kernel primitives, closed-loop claims, `zero_axiom`, `prelude`, `CC-BY-4.0`, Kraft-MDL, MDL-596 canary, `Neon` model-policy, `ForgeSIM` firewall/subtractive-lock/α-canary, `P5->P8` interlock, audit-distiller, SIM-bridge, `nanoda_lib` fast-path, protected-sorry, Wave 3 CROWN-BaB partition & PhysProof-Bench 3-axis arena guards) |
+| `guard_mutants_killed` | `238` | `guards/guard_mutation.py` (`238/238` killed, incl. `PP-0260` `simplex_pcbm_emit.py` `PCA1`/Ed25519/VCG/ODE-margin/replay/PCC/TOPLOC guards, kernel primitives, closed-loop claims, `zero_axiom`, `prelude`, `CC-BY-4.0`, Kraft-MDL, MDL-596 canary, `Neon` model-policy, `ForgeSIM`, `P5->P8` interlock, audit-distiller, SIM-bridge, `nanoda_lib` fast-path, protected-sorry, Wave 3 CROWN-BaB partition, magic-farkas & PhysProof-Bench Wave 2 guards) |
 | `planted_z233_transpose_mutant_rejected` | `true` | `docs/research/W3_campaign_receipts.md` |
 | `docs_count` | `30` | `physproof-forge/docs/**/*.md` |
 | `duffing_certified_cells` | `592` | `PP-0034` (`16` zero-Mathlib Lean 4 shards) |

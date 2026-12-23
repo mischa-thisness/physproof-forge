@@ -457,6 +457,22 @@ CANONICAL_COANCHOR_CLAIMS: list[MulLtClaim] = [
         d=39,
         description="Autophysis OED Class A LO-HVP 3.9-sigma BranchedConstant tension (39^2 > 9*10^2)",
     ),
+    MulLtClaim(
+        name="soc015_q411_i64_headroom",
+        a=4096,
+        b=1073741824,
+        c=9223372036854775807,
+        d=1,
+        description="SOC-015 Q411MacTile 4096-term worst-case (-32768)^2 sum fits strictly inside signed Int64 max",
+    ),
+    MulLtClaim(
+        name="pcc_wire_pow2_53_distinct",
+        a=9007199254740992,
+        b=1,
+        c=9007199254740993,
+        d=1,
+        description="PccWireGate0 exact 64-bit integer separation 2^53 < 2^53 + 1 lost by IEEE-754 JSON Number",
+    ),
 ]
 
 
