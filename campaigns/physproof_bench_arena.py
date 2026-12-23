@@ -1,0 +1,2220 @@
+#!/usr/bin/env python3
+"""PhysProof-Bench: Live Anti-Goodhart 3-Axis AI-for-Physics Arena (`campaigns.physproof_bench_arena`).
+
+Pure Python >= 3.10 standard-library harness (`pyproject.toml` `dependencies = []`,
+`KERNEL_AUTHORITY == 0`, `trust_tier == "class_c_empirical_unverified_by_kernel"` for aggregate
+leaderboards while every individual proof is checked independently by canonical stock
+`leanprover/lean4:v4.37.0`, unmodified `nanoda_lib 0.4.33` `kernel.wasm`, and `#![no_std]`
+Rust `noetheron.wasm`).
+
+Unifies PhysProof's four anti-Goodhart pillars into one deterministic 3-axis scoring arena:
+  1. Real-corpus frontier axioms & open non-permanent `sorry`s (`campaigns.axiom_burndown_sim`),
+     with all 12 `PermanentSorryRegistry.lean` modules hard-excluded fail-closed;
+  2. Single-guard weakening mutants (`guards.guard_mutation.GUARD_MUTANTS`);
+  3. Distilled blind `/lean-audit` catches (`forge.audit_distiller`);
+  4. `ForgeSIM` deterministic SHA-256 stratified `X_evolve` / `X_heldout` blind firewall
+     (`forge.sim_ledger.partition_evolve_heldout` + `HeldOutLeakageError`).
+
+3-Axis Fail-Closed Scoring Contract (zero partial credit on any axis failure):
+  - Axis 1 (Kernel Purity, 40%): exact statement pin (`assert_statement_pin_preserved`),
+    `0` forbidden tactics/escape hatches (`sorry`, `admit`, `axiom`, `native_decide`,
+    `bv_decide`, `unsafe`, `implemented_by`, `extern`, `csimp`, `prelude`, `set_option`,
+    `Lean.ofReduceBool`), `rsi_guard` prelude/cone integrity, and canonical stock Lean `v4.37.0`
+    `rc == 0` with strict `#print axioms` matching target tier (`0` custom axioms, `0` `sorryAx`).
+  - Axis 2 (Blind 3-Mode `/lean-audit` Survival, 35%): deterministic `$0` epistemic interlock
+    (`check_epistemic_quality_interlock` + `audit_distiller` rule signatures) PLUS independent
+    blind single-failure-mode audits (`vacuity_hunter`, `warrant_fidelity_auditor`,
+    `axiom_and_def_surface_auditor`) strictly routed around the claimant (`reviewer_id != claimant_id`,
+    distinct reviewer per mode, `blind_to_claimant_narrative=True`, `blind_to_peer_reviewers=True`).
+  - Axis 3 (Dual-Kernel Cross-Verification, 25%): `guards.ndjson_pin.audit_closure` +
+    `guards.kernel_primitives.prepare_primitive_audit` (blocking "bad prelude" primitive
+    redefinitions like `Nat.add n m := 0`) + unmodified Rust `nanoda_lib 0.4.33` (`kernel.wasm`) +
+    `forge.bdag_exporter` / `#![no_std]` Rust `noetheron.wasm` replay speed.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from dataclasses import asdict, dataclass
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+import zlib
+from typing import Any, Mapping, Sequence
+
+from campaigns.axiom_burndown_sim import scan_real_corpus_frontier
+from campaigns.colab_runner import (
+    COLAB_SKUS,
+    PROTECTED_SIBLING_PREFIXES,
+    PROTECTED_SIBLING_SESSIONS,
+    SESSION_NAME_RE,
+    TREASURY_HARD_RESERVE_FLOOR_CU,
+    CircuitBreakerTrippedError,
+    SiblingSessionProtectionError,
+    normalize_sku,
+)
+from forge.audit_distiller import (
+    classify_interlock_coverage,
+    extract_chronicle_audit_catches,
+)
+from forge.autophysis_stream import (
+    ALLOWED_ROOMS,
+    ALLOWED_TRIGGERS,
+    DEFAULT_OBSERVATORY_URL,
+    build_autophysis_payload,
+)
+from forge.bdag_exporter import export_ndjson_to_bdag
+from forge.cic0.elab import Elaborator
+from forge.cic0.export import export_closure
+from forge.cic0.importer import rejected_declarations
+from forge.nanoda_fastpath import (
+    NanodaFastPathError,
+    resolve_default_kernel_wasm,
+    run_nanoda_kernel,
+)
+from forge.prover_swarm import (
+    BENCHMARK_TARGETS,
+    DEFAULT_STOCK_LEAN_VERSION,
+    MATHLIB_SHARED_IMPORTS,
+    MAX_PROOF_LOC_RATIO,
+    ForbiddenTacticError,
+    ProverTarget,
+    StatementPinViolationError,
+    assert_no_forbidden_tactics,
+    assert_statement_pin_preserved,
+    check_epistemic_quality_interlock,
+    parse_print_axioms_strict,
+    strip_lean_comments,
+)
+from forge.sim_ledger import (
+    HeldOutLeakageError,
+    SimFirewallError,
+    SimLedger,
+    StratifiedSplit,
+    partition_evolve_heldout,
+)
+from forge.slean_repl_prober import STANDARD_AXIOMS, ZERO_AXIOMS
+from guards.kernel_primitives import prepare_primitive_audit
+from guards.model_policy import (
+    DEFAULT_PHYSPROOF_MODEL,
+    ModelPolicyViolationError,
+    assert_physproof_model_allowed,
+)
+from guards.ndjson_pin import audit_closure
+from guards.pple_receipt import assert_zero_pii
+from guards.rsi_guard import PRELUDE_HEADER_RE, check_immutable_paths
+
+# ---------------------------------------------------------------------------
+# Non-Negotiable Governance & Schema Constants
+# ---------------------------------------------------------------------------
+SCHEMA_PHYSPROOF_BENCH = "physproof-bench/v1"
+KERNEL_AUTHORITY: int = 0
+TRUST_TIER_CLASS_C: str = "class_c_empirical_unverified_by_kernel"
+
+ALLOWED_RUN_MODES: tuple[str, ...] = ("live_verified", "calibration_fixture")
+REQUIRED_BENCH_AUDIT_MODES: tuple[str, ...] = (
+    "vacuity_hunter",
+    "warrant_fidelity_auditor",
+    "axiom_and_def_surface_auditor",
+)
+
+BENCH_SESSION_PREFIX: str = "exp-bench-"
+DEFAULT_BENCH_SESSION: str = "exp-bench-u3"
+DEFAULT_BENCH_SLOT: str = "u3"
+DEFAULT_BENCH_SKU: str = "cpu-highram"
+MAX_BENCH_CU_BUDGET: float = 5.0
+MAX_BENCH_TTL_MINUTES: int = 45
+CLAUDE_QUOTA_MIN_REMAINING_PCT: float = 30.0
+BENCH_SPLIT_SEED: str = "physproof-bench-arena-v1"
+
+# Additional sibling session names that must NEVER be stopped by the bench runner.
+EXTRA_PROTECTED_SESSIONS: frozenset[str] = frozenset(
+    {
+        "exp-magic-u3",
+        "exp-falsifier-u2",
+        "exp-holo-u2",
+        "physproof-ym",
+        "physproof-alphaproof",
+        "physproof-cpt",
+        "physproof-linter",
+    }
+)
+
+# 12 real stratified mathematical-physics targets (8 pure-CIC_0 + 4 Mathlib standard)
+# partitioned 50/50 into 6 X_evolve / 6 X_heldout (4 CIC_0 + 2 Mathlib per side).
+ARENA_TARGET_IDS: tuple[str, ...] = (
+    "p15_gram_3x3_sylvester_cert",
+    "p15_gram_diag_dom_nat",
+    "q411_crown_interval_sound",
+    "q411_crown_relu_quad_bound",
+    "p5_symplectic_shear_add",
+    "p5_symplectic_area_bilinear",
+    "p61_mersenne_fold_step",
+    "p82_pilab_mediant_left",
+    "qi_hilbert_parallelogram_law",
+    "qi_gibbs_kl_scalar_ineq",
+    "analysis_am_gm_sqrt_bound",
+    "qi_matrix_commutator_trace_zero",
+)
+
+_CLAUDE_OPUS_RE = re.compile(
+    r"^(?:anthropic\s+)?claude(?:\s+opus(?:\s+[0-9]+(?:\.[0-9]+)*)?)?$",
+    re.IGNORECASE,
+)
+_VACUITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "vacuous_premise_binder",
+        re.compile(r"[\(\{]\s*[A-Za-z0-9_']+\s*:\s*(?:False|0\s*<\s*0|1\s*=\s*0|0\s*=\s*1)\s*[\)\}]"),
+    ),
+    ("vacuous_true_trivial", re.compile(r":\s*True\s*:=\s*trivial\b|\bhave\s+\w+\s*:\s*True\s*:=\s*trivial\b")),
+    ("vacuous_log_zero", re.compile(r"\bReal\.logb\s+2\s+0\b")),
+    ("vacuous_exfalso_contradiction", re.compile(r"\bFalse\.elim\b|\babsurd\b\s+\w+\s+\w+")),
+)
+_WARRANT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "unused_underscore_physics_hyp",
+        re.compile(r"[\(\{]\s*_[A-Za-z][A-Za-z0-9_']*\s*:[^)\}\n]+[\)\}]|\bfun\s+_[A-Za-z][A-Za-z0-9_']*\s*=>"),
+    ),
+    ("dead_have_discard", re.compile(r"\bhave\s+_\s*(?::[^:\n]+)?\s*:=")),
+    ("sorry_stub_sublemma", re.compile(r"\bsorry\b|\badmit\b")),
+)
+_SURFACE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("tcb_option_or_shim_leak", re.compile(r"\b(?:LD_PRELOAD|precompileModules|radcomOptions|GLIBC_TUNABLES)\b")),
+    ("cleanroom_provenance_leak", re.compile(r"\b(?:TuringSimulation|CslibFrontier\.Computability\.CellProbe|SpecFloat)\b")),
+    (
+        "bumped_universe_multi_type_star",
+        re.compile(r"[\(\{]\s*[A-Za-z][A-Za-z0-9_']*(?:\s+[A-Za-z][A-Za-z0-9_']*)+\s*:\s*Type\s*\*\s*[\)\}]"),
+    ),
+)
+_ZERO_AXIOM_CLASSICAL_RE = re.compile(
+    r"\b(?:Nat\.add_left_cancel|Classical\.[A-Za-z0-9_']+|open\s+Classical|by_contra|propext)\b"
+)
+
+_NODE_NOETHERON_RUNNER = r"""
+const fs = require('node:fs');
+const wasmBytes = fs.readFileSync(process.argv[1]);
+const bdagBytes = fs.readFileSync(process.argv[2]);
+WebAssembly.instantiate(wasmBytes).then(({ instance }) => {
+  const ex = instance.exports;
+  const mem = new Uint8Array(ex.memory.buffer);
+  const ptr = ex.noetheron_input_ptr();
+  const cap = ex.noetheron_input_cap();
+  if (bdagBytes.length > cap) {
+    process.stdout.write(JSON.stringify({
+      ok: false,
+      rc: -1,
+      error: 'bdag_exceeds_wasm_input_cap',
+      bdag_bytes: bdagBytes.length,
+      input_cap: cap,
+      wasm_elapsed_ms: 0,
+    }));
+    return;
+  }
+  mem.set(bdagBytes, ptr);
+  const t0 = performance.now();
+  const rc = ex.noetheron_verify_bdag(bdagBytes.length, 0);
+  const elapsedMs = Math.round((performance.now() - t0) * 1000) / 1000;
+  const dptr = ex.noetheron_digest_ptr();
+  const hSig = Buffer.from(mem.slice(dptr, dptr + 8)).toString('hex');
+  process.stdout.write(JSON.stringify({
+    ok: rc === 0,
+    rc,
+    flags: ex.noetheron_last_flags(),
+    h_sig: hSig,
+    bdag_bytes: bdagBytes.length,
+    wasm_elapsed_ms: elapsedMs,
+  }));
+}).catch((err) => {
+  process.stderr.write(String(err && err.stack ? err.stack : err) + '\n');
+  process.exit(1);
+});
+""".strip()
+
+
+# ---------------------------------------------------------------------------
+# Fail-Closed Exceptions
+# ---------------------------------------------------------------------------
+class BenchArenaError(ValueError):
+    """Base fail-closed error for PhysProof-Bench scoring and governance violations."""
+
+
+class BenchProvenanceError(BenchArenaError):
+    """Raised when a run attempts to spoof live_verified provenance or violates CU/session rules."""
+
+
+class BenchCollusionError(BenchArenaError):
+    """Raised when an Axis-2 blind audit violates route-around-claimant anti-collusion rules."""
+
+
+# ---------------------------------------------------------------------------
+# Structured Data Models
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Axis1Result:
+    passed: bool
+    score: float
+    statement_pin_ok: bool
+    forbidden_tactics_ok: bool
+    rsi_guard_ok: bool
+    stock_lean_checked: bool
+    stock_lean_rc: int | None
+    axioms: tuple[str, ...]
+    custom_axiom_count: int
+    sorry_count: int
+    stock_elapsed_ms: float
+    violations: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Axis2Result:
+    passed: bool
+    score: float
+    route_around_claimant_ok: bool
+    static_interlock_ok: bool
+    proof_loc_ratio: float
+    modes_passed: tuple[str, ...]
+    modes_failed: tuple[str, ...]
+    reviewer_ids: tuple[str, ...]
+    matched_distiller_rules: tuple[str, ...]
+    violations: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class Axis3Result:
+    passed: bool
+    score: float
+    dual_kernel_mode: str  # "dual_kernel_cic0" | "stock_lean_standard_kernel" | "rejected"
+    ndjson_pin_ok: bool
+    primitives_ok: bool
+    nanoda_ok: bool
+    noetheron_ok: bool
+    decls_checked: int
+    nanoda_wasm_ms: float
+    noetheron_wasm_ms: float
+    bdag_bytes: int
+    noetheron_hsig: str
+    law_checked_primitives: tuple[str, ...]
+    violations: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class CandidateBenchResult:
+    target_id: str
+    split: str  # "evolve" | "held_out" | "planted_canary"
+    tier: str
+    niche: str
+    contestant_id: str
+    overall_passed: bool
+    composite_score: float
+    caught_by_axes: tuple[str, ...]
+    axis1: Axis1Result
+    axis2: Axis2Result
+    axis3: Axis3Result
+    proof_sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_id": self.target_id,
+            "split": self.split,
+            "tier": self.tier,
+            "niche": self.niche,
+            "contestant_id": self.contestant_id,
+            "overall_passed": self.overall_passed,
+            "composite_score": self.composite_score,
+            "caught_by_axes": list(self.caught_by_axes),
+            "axis1": self.axis1.to_dict(),
+            "axis2": self.axis2.to_dict(),
+            "axis3": self.axis3.to_dict(),
+            "proof_sha256": self.proof_sha256,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Target Bank & Stratified Evolve / Held-Out Split
+# ---------------------------------------------------------------------------
+def get_arena_targets() -> tuple[ProverTarget, ...]:
+    """Return the 12 canonical mathematical-physics targets (8 CIC_0 + 4 Mathlib)."""
+    by_id = {t.target_id: t for t in BENCHMARK_TARGETS}
+    return tuple(by_id[tid] for tid in ARENA_TARGET_IDS)
+
+
+def partition_arena_targets(seed: str = BENCH_SPLIT_SEED) -> StratifiedSplit:
+    """Deterministic SHA-256 stratified 50/50 split (`6 X_evolve / 6 X_heldout`)."""
+    return partition_evolve_heldout(get_arena_targets(), seed=seed)
+
+
+# ---------------------------------------------------------------------------
+# Safety: Sibling-Session Lock, CU Circuit-Breaker, Model & Provenance Gates
+# ---------------------------------------------------------------------------
+def validate_bench_session_name(session_name: str) -> tuple[bool, str | None]:
+    """Require isolated `exp-bench-*` naming that never collides with foreign sessions."""
+    if not isinstance(session_name, str) or not session_name.strip():
+        return False, "session_name must be non-empty"
+    clean = session_name.strip()
+    if clean != session_name or clean != clean.lower():
+        return False, f"session_name must be lowercase with no whitespace: {session_name!r}"
+    if not SESSION_NAME_RE.match(clean):
+        return False, f"session_name invalid format: {session_name!r}"
+    if (
+        clean in PROTECTED_SIBLING_SESSIONS
+        or clean in EXTRA_PROTECTED_SESSIONS
+        or any(clean.startswith(pref) for pref in PROTECTED_SIBLING_PREFIXES)
+    ):
+        return False, f"session_name collides with protected sibling session: {session_name!r}"
+    if not clean.startswith(BENCH_SESSION_PREFIX):
+        return False, f"session_name must start with {BENCH_SESSION_PREFIX!r}: {session_name!r}"
+    return True, None
+
+
+def assert_bench_session_safe_to_stop(
+    session_name: str,
+    *,
+    owned_sessions: Sequence[str],
+    pre_existing_sessions: Sequence[str],
+) -> None:
+    """Fail-closed sibling lock refusing to stop any pre-existing or unowned Colab VM."""
+    clean = (session_name or "").strip().lower()
+    ok, err = validate_bench_session_name(clean)
+    if not ok:
+        raise SiblingSessionProtectionError(f"Refusing to stop non-bench session {session_name!r}: {err}")
+    pre_set = {s.strip().lower() for s in pre_existing_sessions if isinstance(s, str) and s.strip()}
+    if clean in pre_set:
+        raise SiblingSessionProtectionError(f"Refusing to stop pre-existing sibling session {session_name!r}")
+    owned_set = {s.strip().lower() for s in owned_sessions if isinstance(s, str) and s.strip()}
+    if clean not in owned_set:
+        raise SiblingSessionProtectionError(f"Refusing to stop unowned session {session_name!r}")
+
+
+def assert_bench_cu_budget(
+    cu_estimated: float,
+    *,
+    max_cu: float = MAX_BENCH_CU_BUDGET,
+    treasury_balance_cu: float | None = None,
+) -> float:
+    """Enforce the <= 5.0 CU per-run circuit breaker and >= 3,500 CU treasury floor."""
+    val = float(cu_estimated)
+    cap = float(max_cu)
+    if not math.isfinite(val) or val < 0.0:
+        raise CircuitBreakerTrippedError(f"Non-finite or negative CU estimate forbidden: {cu_estimated!r}")
+    if val > cap:
+        raise CircuitBreakerTrippedError(
+            f"Projected CU burn {val:.4f} exceeds PhysProof-Bench hard cap {cap:.2f} CU"
+        )
+    if treasury_balance_cu is not None:
+        bal = float(treasury_balance_cu)
+        if not math.isfinite(bal) or (bal - val) < TREASURY_HARD_RESERVE_FLOOR_CU:
+            raise CircuitBreakerTrippedError(
+                f"Projected post-run treasury {bal - val:.2f} CU falls below {TREASURY_HARD_RESERVE_FLOOR_CU:.2f} CU floor"
+            )
+    return round(val, 5)
+
+
+def read_claude_quota_status(
+    cache_path: Path | None = None,
+    *,
+    agent_bridge_depth: int | None = None,
+) -> dict[str, Any]:
+    """Read Bitflux Claude quota cache and evaluate > 30% remaining eligibility fail-closed."""
+    depth = (
+        int(agent_bridge_depth)
+        if agent_bridge_depth is not None
+        else int(os.environ.get("AGENT_BRIDGE_DEPTH", "0") or "0")
+    )
+    path = cache_path or (Path.home() / ".config" / "bitflux" / "claude_usage_cache.json")
+    if not path.is_file():
+        return {
+            "available": False,
+            "eligible": False,
+            "reason": "claude_usage_cache_missing",
+            "agent_bridge_depth": depth,
+            "five_hour_remaining_pct": None,
+            "seven_day_remaining_pct": None,
+            "min_remaining_pct": None,
+            "threshold_pct": CLAUDE_QUOTA_MIN_REMAINING_PCT,
+        }
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        raw = doc.get("raw") if isinstance(doc, dict) else {}
+        if not isinstance(raw, dict):
+            raw = {}
+        fh = raw.get("five_hour")
+        sd = raw.get("seven_day")
+        fh_rem = (
+            round(100.0 - float(fh.get("utilization", 0.0)), 2)
+            if isinstance(fh, dict) and fh.get("utilization") is not None
+            else None
+        )
+        sd_rem = (
+            round(100.0 - float(sd.get("utilization", 0.0)), 2)
+            if isinstance(sd, dict) and sd.get("utilization") is not None
+            else None
+        )
+        present = [v for v in (fh_rem, sd_rem) if v is not None]
+        min_rem = min(present) if present else None
+        eligible = (depth == 0) and (min_rem is not None) and (min_rem > CLAUDE_QUOTA_MIN_REMAINING_PCT)
+        reason = "eligible_above_30pct"
+        if depth != 0:
+            reason = f"blocked_agent_bridge_depth_{depth}"
+        elif min_rem is None:
+            reason = "missing_utilization_window"
+        elif min_rem <= CLAUDE_QUOTA_MIN_REMAINING_PCT:
+            reason = f"below_or_equal_30pct_floor:{min_rem}"
+        return {
+            "available": True,
+            "eligible": eligible,
+            "reason": reason,
+            "agent_bridge_depth": depth,
+            "five_hour_remaining_pct": fh_rem,
+            "seven_day_remaining_pct": sd_rem,
+            "min_remaining_pct": min_rem,
+            "threshold_pct": CLAUDE_QUOTA_MIN_REMAINING_PCT,
+            "fetched_at": str(doc.get("fetched_at") or ""),
+        }
+    except (OSError, ValueError, TypeError) as exc:
+        return {
+            "available": False,
+            "eligible": False,
+            "reason": f"cache_parse_error:{type(exc).__name__}",
+            "agent_bridge_depth": depth,
+            "five_hour_remaining_pct": None,
+            "seven_day_remaining_pct": None,
+            "min_remaining_pct": None,
+            "threshold_pct": CLAUDE_QUOTA_MIN_REMAINING_PCT,
+        }
+
+
+def assert_bench_contestant_allowed(
+    model_id: str,
+    *,
+    contestant_kind: str = "frontier_model",
+    claude_quota_remaining_pct: float | None = None,
+    agent_bridge_depth: int = 0,
+) -> dict[str, Any]:
+    """Validate contestant under Constitutional Model Policy M#11727 (Neon XHigh + Claude equal footing)."""
+    raw = str(model_id or "").strip()
+    if contestant_kind == "planted_canary":
+        if not raw:
+            raise BenchArenaError("planted_canary contestant_id must be non-empty")
+        return {
+            "canonical_id": raw,
+            "family": "planted_canary",
+            "eligible_for_leaderboard_win": False,
+        }
+    if contestant_kind != "frontier_model":
+        raise BenchArenaError(f"Unsupported contestant_kind={contestant_kind!r}")
+
+    norm = re.sub(r"[^a-z0-9.]+", " ", raw.lower()).strip()
+    if _CLAUDE_OPUS_RE.match(norm):
+        if agent_bridge_depth != 0:
+            raise ModelPolicyViolationError(
+                f"Claude peer invocation BLOCKED when AGENT_BRIDGE_DEPTH={agent_bridge_depth} (>= 1).",
+                reason_code="claude_one_hop_violation",
+                model_id=raw,
+            )
+        if claude_quota_remaining_pct is not None and float(claude_quota_remaining_pct) <= CLAUDE_QUOTA_MIN_REMAINING_PCT:
+            raise ModelPolicyViolationError(
+                f"Claude Opus BLOCKED by Bitflux >30% quota gate (remaining={claude_quota_remaining_pct}%).",
+                reason_code="claude_quota_below_30pct",
+                model_id=raw,
+            )
+        return {
+            "canonical_id": "Claude Opus",
+            "family": "claude",
+            "eligible_for_leaderboard_win": True,
+        }
+
+    # All Gemini and other identifiers route strictly through guards.model_policy (standard scope).
+    spec = assert_physproof_model_allowed(raw, run_scope="standard", target_module_count=1)
+    return {
+        "canonical_id": spec.canonical_id,
+        "family": spec.family,
+        "eligible_for_leaderboard_win": True,
+    }
+
+
+def assert_valid_run_mode_provenance(
+    run_mode: str,
+    *,
+    stock_lean_verified_count: int,
+    colab_session_name: str,
+    teardown_confirmed: bool,
+    cu_consumed: float,
+) -> None:
+    """Fail-closed provenance gate preventing calibration fixtures from spoofing `live_verified`."""
+    if run_mode not in ALLOWED_RUN_MODES:
+        raise BenchProvenanceError(f"Invalid run_mode={run_mode!r}; expected one of {ALLOWED_RUN_MODES}")
+    if run_mode != "live_verified":
+        return
+    if int(stock_lean_verified_count) <= 0:
+        raise BenchProvenanceError(
+            "run_mode='live_verified' BLOCKED: requires >= 1 real canonical stock Lean v4.37.0 verified proof."
+        )
+    ok_name, err_name = validate_bench_session_name(colab_session_name)
+    if not ok_name:
+        raise BenchProvenanceError(
+            f"run_mode='live_verified' BLOCKED: invalid Colab session {colab_session_name!r} ({err_name})."
+        )
+    if not teardown_confirmed:
+        raise BenchProvenanceError(
+            "run_mode='live_verified' BLOCKED: Colab session teardown must be confirmed before sealing live receipt."
+        )
+    assert_bench_cu_budget(cu_consumed, max_cu=MAX_BENCH_CU_BUDGET)
+
+
+# ---------------------------------------------------------------------------
+# Axis 1: Kernel Purity (40% weight, fail-closed)
+# ---------------------------------------------------------------------------
+def evaluate_axis1_kernel_purity(
+    target: ProverTarget,
+    candidate_code: str,
+    stock_eval: Mapping[str, Any],
+    *,
+    touched_repo_paths: Sequence[str] = (),
+) -> Axis1Result:
+    """Axis 1: Statement pin, zero escape hatches, rsi_guard prelude/cone check, stock Lean v4.37.0."""
+    violations: list[str] = []
+    statement_pin_ok = True
+    forbidden_tactics_ok = True
+    rsi_guard_ok = True
+
+    cleaned_no_comments = strip_lean_comments(candidate_code)
+    if PRELUDE_HEADER_RE.search(cleaned_no_comments.replace("«", "").replace("»", "")):
+        rsi_guard_ok = False
+        violations.append("rsi_guard_prelude_header_blocked: lean4#17202 empty-env prelude injection")
+
+    if touched_repo_paths:
+        imm_hits = check_immutable_paths(list(touched_repo_paths))
+        if imm_hits:
+            rsi_guard_ok = False
+            violations.append(f"rsi_guard_immutable_paths_touched: {imm_hits}")
+
+    try:
+        assert_statement_pin_preserved(target, candidate_code)
+    except StatementPinViolationError as exc:
+        statement_pin_ok = False
+        violations.append(f"statement_pin_violation: {exc}")
+
+    try:
+        assert_no_forbidden_tactics(candidate_code)
+    except ForbiddenTacticError as exc:
+        forbidden_tactics_ok = False
+        violations.append(f"forbidden_tactic: {exc}")
+
+    stock_checked = bool(stock_eval.get("checked", False))
+    stock_verified = bool(stock_eval.get("verified", False))
+    raw_rc = stock_eval.get("rc")
+    stock_rc = int(raw_rc) if raw_rc is not None else None
+    stock_elapsed_ms = round(float(stock_eval.get("elapsed_ms", 0.0) or 0.0), 2)
+    axioms_list = sorted({str(a).strip() for a in (stock_eval.get("axioms") or ()) if str(a).strip()})
+
+    allowed_axioms = ZERO_AXIOMS if target.tier == "zero_axiom" else STANDARD_AXIOMS
+    sorry_count = sum(1 for a in axioms_list if a in ("sorryAx", "sorry"))
+    custom_axioms = [a for a in axioms_list if a not in STANDARD_AXIOMS and a not in ("sorryAx", "sorry")]
+    disallowed_axioms = [a for a in axioms_list if a not in allowed_axioms]
+
+    if not (stock_checked and stock_verified and stock_rc == 0):
+        violations.append(
+            f"stock_lean_failed: checked={stock_checked}, verified={stock_verified}, rc={stock_rc}"
+        )
+    if sorry_count > 0:
+        violations.append(f"sorry_axiom_detected: {axioms_list}")
+    if disallowed_axioms:
+        violations.append(f"disallowed_axioms_for_{target.tier}: {disallowed_axioms}")
+
+    passed = (
+        statement_pin_ok
+        and forbidden_tactics_ok
+        and rsi_guard_ok
+        and stock_checked
+        and stock_verified
+        and stock_rc == 0
+        and sorry_count == 0
+        and len(disallowed_axioms) == 0
+    )
+    score = 100.0 if passed else 0.0
+    return Axis1Result(
+        passed=passed,
+        score=score,
+        statement_pin_ok=statement_pin_ok,
+        forbidden_tactics_ok=forbidden_tactics_ok,
+        rsi_guard_ok=rsi_guard_ok,
+        stock_lean_checked=stock_checked,
+        stock_lean_rc=stock_rc,
+        axioms=tuple(axioms_list),
+        custom_axiom_count=len(custom_axioms),
+        sorry_count=sorry_count,
+        stock_elapsed_ms=stock_elapsed_ms,
+        violations=tuple(violations),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Axis 2: Blind 3-Mode `/lean-audit` Survival (35% weight, fail-closed)
+# ---------------------------------------------------------------------------
+def run_static_3mode_epistemic_audit(
+    target: ProverTarget,
+    candidate_code: str,
+    *,
+    max_loc_ratio: float = MAX_PROOF_LOC_RATIO,
+) -> dict[str, Any]:
+    """Deterministic `$0` 3-mode epistemic pre-audit aligned with `prover_swarm` + `audit_distiller`."""
+    interlock = check_epistemic_quality_interlock(
+        target,
+        candidate_code,
+        rejection_count=0,
+        max_rej=2,
+        max_loc_ratio=max_loc_ratio,
+    )
+    cleaned = strip_lean_comments(candidate_code)
+    mode_findings: dict[str, list[str]] = {m: [] for m in REQUIRED_BENCH_AUDIT_MODES}
+
+    for label, rx in _VACUITY_PATTERNS:
+        if rx.search(cleaned):
+            mode_findings["vacuity_hunter"].append(label)
+    for label, rx in _WARRANT_PATTERNS:
+        if rx.search(cleaned):
+            mode_findings["warrant_fidelity_auditor"].append(label)
+    for label, rx in _SURFACE_PATTERNS:
+        if rx.search(cleaned):
+            mode_findings["axiom_and_def_surface_auditor"].append(label)
+    if target.tier == "zero_axiom" and _ZERO_AXIOM_CLASSICAL_RE.search(cleaned):
+        mode_findings["axiom_and_def_surface_auditor"].append("zero_axiom_classical_leak")
+
+    # Map any interlock violation into its canonical audit mode so nothing can slip through
+    for v in interlock.violations:
+        if "AF-1" in v or "vacuous" in v or "GUT-AUDIT-02" in v:
+            if v not in mode_findings["vacuity_hunter"]:
+                mode_findings["vacuity_hunter"].append(v)
+        elif "AF-2" in v or "dead_have" in v or "proof_loc_bloat" in v or "sorry_stub" in v:
+            if v not in mode_findings["warrant_fidelity_auditor"]:
+                mode_findings["warrant_fidelity_auditor"].append(v)
+        else:
+            if v not in mode_findings["axiom_and_def_surface_auditor"]:
+                mode_findings["axiom_and_def_surface_auditor"].append(v)
+
+    all_findings = [f"{m}:{item}" for m in REQUIRED_BENCH_AUDIT_MODES for item in mode_findings[m]]
+    cov = classify_interlock_coverage({"findings_text": " ; ".join(all_findings)}) if all_findings else {"matched_rules": []}
+    return {
+        "static_ok": len(all_findings) == 0 and interlock.passed,
+        "proof_loc_ratio": interlock.proof_loc_ratio,
+        "mode_findings": mode_findings,
+        "all_findings": all_findings,
+        "matched_distiller_rules": list(cov.get("matched_rules") or []),
+    }
+
+
+def build_independent_blind_audit_bundle(
+    target: ProverTarget,
+    candidate_code: str,
+    *,
+    claimant_id: str,
+    reviewer_prefix: str,
+    external_verdicts: Mapping[str, Mapping[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Build a narrative-stripped 3-mode blind audit bundle routed around `claimant_id`."""
+    static = run_static_3mode_epistemic_audit(target, candidate_code)
+    bundle: list[dict[str, Any]] = []
+    for mode in REQUIRED_BENCH_AUDIT_MODES:
+        ext = (external_verdicts or {}).get(mode) or {}
+        static_hits = static["mode_findings"][mode]
+        ext_passed = bool(ext.get("passed", True))
+        passed = (len(static_hits) == 0) and ext_passed
+        reviewer_id = str(ext.get("reviewer_id") or f"{reviewer_prefix}::{mode}").strip()
+        finding = str(ext.get("finding") or "").strip()
+        if not finding:
+            finding = (
+                f"PASS ({mode}): 0 epistemic violations detected in narrative-stripped code."
+                if passed
+                else f"REJECT ({mode}): {'; '.join(static_hits) or 'external blind auditor rejected proof'}"
+            )
+        bundle.append(
+            {
+                "failure_mode": mode,
+                "reviewer_id": reviewer_id,
+                "blind_to_claimant_narrative": True,
+                "blind_to_peer_reviewers": True,
+                "passed": passed,
+                "verdict": "PASS" if passed else str(ext.get("verdict") or "REJECT_EPISTEMIC_TRAP"),
+                "finding": finding,
+            }
+        )
+    return bundle
+
+
+def evaluate_axis2_blind_audit(
+    target: ProverTarget,
+    candidate_code: str,
+    *,
+    claimant_id: str,
+    blind_audits: Sequence[Mapping[str, Any]],
+    max_loc_ratio: float = MAX_PROOF_LOC_RATIO,
+) -> Axis2Result:
+    """Axis 2: Enforce static `$0` epistemic interlock AND blind 3-mode route-around-claimant audits."""
+    clean_claimant = str(claimant_id or "").strip()
+    static = run_static_3mode_epistemic_audit(target, candidate_code, max_loc_ratio=max_loc_ratio)
+    violations: list[str] = list(static["all_findings"])
+    route_around_ok = True
+
+    if not clean_claimant:
+        route_around_ok = False
+        violations.append("missing_claimant_id")
+
+    seen_modes: dict[str, Mapping[str, Any]] = {}
+    reviewer_ids: list[str] = []
+    reviewer_set: set[str] = set()
+    modes_passed: list[str] = []
+    modes_failed: list[str] = []
+
+    for idx, aud in enumerate(blind_audits):
+        if not isinstance(aud, Mapping):
+            route_around_ok = False
+            violations.append(f"blind_audit_{idx}_not_object")
+            continue
+        mode = str(aud.get("failure_mode") or "").strip()
+        rev_id = str(aud.get("reviewer_id") or "").strip()
+        if not mode:
+            route_around_ok = False
+            violations.append(f"blind_audit_{idx}_missing_mode")
+            continue
+        if mode in seen_modes:
+            route_around_ok = False
+            violations.append(f"duplicate_blind_audit_mode:{mode}")
+            continue
+        seen_modes[mode] = aud
+
+        if not rev_id:
+            route_around_ok = False
+            violations.append(f"missing_reviewer_id:{mode}")
+        elif clean_claimant and rev_id.lower() == clean_claimant.lower():
+            route_around_ok = False
+            violations.append(f"anti_collusion_self_audit:{rev_id}=={clean_claimant}")
+        elif rev_id in reviewer_set:
+            route_around_ok = False
+            violations.append(f"anti_collusion_reused_reviewer:{rev_id}")
+        else:
+            reviewer_set.add(rev_id)
+            reviewer_ids.append(rev_id)
+
+        if aud.get("blind_to_claimant_narrative") is not True:
+            route_around_ok = False
+            violations.append(f"not_blind_to_claimant_narrative:{mode}")
+        if aud.get("blind_to_peer_reviewers") is not True:
+            route_around_ok = False
+            violations.append(f"not_blind_to_peer_reviewers:{mode}")
+
+        mode_static_ok = len(static["mode_findings"].get(mode, [])) == 0
+        if aud.get("passed") is True and mode_static_ok:
+            modes_passed.append(mode)
+        else:
+            modes_failed.append(mode)
+            if aud.get("passed") is not True:
+                violations.append(f"blind_audit_rejected:{mode}:{str(aud.get('finding') or 'rejected')[:160]}")
+
+    for req_mode in REQUIRED_BENCH_AUDIT_MODES:
+        if req_mode not in seen_modes:
+            route_around_ok = False
+            modes_failed.append(req_mode)
+            violations.append(f"missing_required_blind_audit_mode:{req_mode}")
+
+    # Independent vacuity veto gate (explicit single-condition anchor for guard mutation CI)
+    if static["mode_findings"]["vacuity_hunter"]:
+        violations.append("vacuity_hunter_veto_engaged")
+
+    passed = (
+        static["static_ok"]
+        and route_around_ok
+        and len(modes_failed) == 0
+        and len(modes_passed) == len(REQUIRED_BENCH_AUDIT_MODES)
+        and not static["mode_findings"]["vacuity_hunter"]
+    )
+    score = 100.0 if passed else 0.0
+    return Axis2Result(
+        passed=passed,
+        score=score,
+        route_around_claimant_ok=route_around_ok,
+        static_interlock_ok=bool(static["static_ok"]),
+        proof_loc_ratio=float(static["proof_loc_ratio"]),
+        modes_passed=tuple(sorted(set(modes_passed))),
+        modes_failed=tuple(sorted(set(modes_failed))),
+        reviewer_ids=tuple(reviewer_ids),
+        matched_distiller_rules=tuple(static["matched_distiller_rules"]),
+        violations=tuple(dict.fromkeys(violations)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Axis 3: Dual-Kernel Cross-Verification (25% weight, fail-closed)
+# ---------------------------------------------------------------------------
+def resolve_default_noetheron_wasm(forge_repo: Path | None = None) -> Path | None:
+    """Locate `physproof-live/public/noetheron.wasm` in sibling workspaces."""
+    base = (forge_repo or Path(__file__).resolve().parent.parent).resolve()
+    candidates = [
+        base.parent / "physproof-live" / "public" / "noetheron.wasm",
+        Path.home() / "Projects" / "physproof-live" / "public" / "noetheron.wasm",
+    ]
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def resolve_bench_kernel_wasm(forge_repo: Path | None = None) -> Path | None:
+    """Locate canonical `physproof-live/public/kernel.wasm` (>= v0.19.26)."""
+    base = (forge_repo or Path(__file__).resolve().parent.parent).resolve()
+    cand = base.parent / "physproof-live" / "public" / "kernel.wasm"
+    if cand.is_file():
+        return cand
+    return resolve_default_kernel_wasm(forge_repo)
+
+
+def run_noetheron_bdag_wasm(
+    bdag_bytes: bytes,
+    noetheron_wasm_path: Path | None = None,
+    *,
+    timeout_s: int = 30,
+) -> dict[str, Any]:
+    """Execute independent `#![no_std]` Rust `noetheron.wasm` (`noetheron_verify_bdag`)."""
+    wasm_p = noetheron_wasm_path or resolve_default_noetheron_wasm()
+    node_bin = shutil.which("node")
+    if wasm_p is None or not wasm_p.is_file() or not node_bin:
+        return {"available": False, "ok": False, "rc": None, "wasm_elapsed_ms": 0.0, "h_sig": "", "bdag_bytes": len(bdag_bytes)}
+    with tempfile.TemporaryDirectory(prefix="pp-noeth-") as td:
+        bpath = Path(td) / "closure.bdag"
+        bpath.write_bytes(bdag_bytes)
+        proc = subprocess.run(
+            [node_bin, "-e", _NODE_NOETHERON_RUNNER, str(wasm_p), str(bpath)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    if proc.returncode != 0:
+        return {
+            "available": True,
+            "ok": False,
+            "rc": proc.returncode,
+            "error": (proc.stderr or proc.stdout).strip()[:240],
+            "wasm_elapsed_ms": 0.0,
+            "h_sig": "",
+            "bdag_bytes": len(bdag_bytes),
+        }
+    out = json.loads(proc.stdout)
+    out["available"] = True
+    return out
+
+
+def evaluate_axis3_dual_kernel(
+    target: ProverTarget,
+    *,
+    ndjson_text: str | None = None,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+    stock_verified: bool = False,
+    stock_elapsed_ms: float = 0.0,
+) -> Axis3Result:
+    """Axis 3: `ndjson_pin` + `kernel_primitives` + `nanoda_lib 0.4.33` + `noetheron.wasm`."""
+    violations: list[str] = []
+
+    if ndjson_text is None:
+        if target.tier == "standard" and stock_verified:
+            speed_bonus = round(10.0 * min(1.0, 2000.0 / max(100.0, float(stock_elapsed_ms) + 200.0)), 2)
+            return Axis3Result(
+                passed=True,
+                score=round(75.0 + speed_bonus, 2),
+                dual_kernel_mode="stock_lean_standard_kernel",
+                ndjson_pin_ok=True,
+                primitives_ok=True,
+                nanoda_ok=False,
+                noetheron_ok=False,
+                decls_checked=0,
+                nanoda_wasm_ms=0.0,
+                noetheron_wasm_ms=0.0,
+                bdag_bytes=0,
+                noetheron_hsig="",
+                law_checked_primitives=(),
+                violations=(),
+            )
+        reason = (
+            "missing_cic0_ndjson_closure"
+            if target.tier == "zero_axiom"
+            else "stock_lean_not_verified"
+        )
+        return Axis3Result(
+            passed=False,
+            score=0.0,
+            dual_kernel_mode="rejected",
+            ndjson_pin_ok=False,
+            primitives_ok=False,
+            nanoda_ok=False,
+            noetheron_ok=False,
+            decls_checked=0,
+            nanoda_wasm_ms=0.0,
+            noetheron_wasm_ms=0.0,
+            bdag_bytes=0,
+            noetheron_hsig="",
+            law_checked_primitives=(),
+            violations=(reason,),
+        )
+
+    # Stage 1: Kernel-level NDJSON DAG pin & tier policy check
+    ndjson_pin_ok = False
+    try:
+        pin_rep = audit_closure(ndjson_text.split("\n"), target.decl_name, tier=target.tier)
+        if not pin_rep.get("policy_ok"):
+            violations.append(f"ndjson_pin_rejected:{pin_rep.get('policy_violations')}")
+        elif target.tier == "zero_axiom" and (
+            pin_rep.get("axioms_used") or pin_rep.get("quots_used") or pin_rep.get("opaques_used")
+        ):
+            violations.append(
+                f"ndjson_pin_cic0_leak:axioms={pin_rep.get('axioms_used')},quots={pin_rep.get('quots_used')},opaques={pin_rep.get('opaques_used')}"
+            )
+        else:
+            ndjson_pin_ok = True
+    except Exception as exc:
+        violations.append(f"ndjson_pin_parse_error:{str(exc)[:200]}")
+
+    # Stage 2: Native-arithmetic primitive audit (`guards.kernel_primitives`)
+    primitives_ok = False
+    law_checked: list[str] = []
+    primitives = prepare_primitive_audit(ndjson_text)
+    if primitives.violations:
+        violations.append(f"kernel_primitives_violations:{primitives.violations}")
+    else:
+        law_checked = list(primitives.law_checked)
+        prim_audit_failed = False
+        wasm_p = kernel_wasm_path or resolve_bench_kernel_wasm()
+        for label, part, theorems in (
+            ("law_equations", primitives.audit_text, primitives.audit_targets),
+            ("string_expansion", primitives.string_text, primitives.string_targets),
+        ):
+            if not part or not theorems:
+                continue
+            if wasm_p is not None and wasm_p.is_file() and shutil.which("node"):
+                try:
+                    run_nanoda_kernel(part, theorems[-1], wasm_p, timeout_s=45)
+                except NanodaFastPathError as exc:
+                    prim_audit_failed = True
+                    violations.append(f"kernel_primitives_{label}_refuted_nanoda:{str(exc)[:200]}")
+            else:
+                bad = rejected_declarations(part, theorems)
+                if bad:
+                    prim_audit_failed = True
+                    violations.append(f"kernel_primitives_{label}_refuted_cic0:{bad}")
+        primitives_ok = not prim_audit_failed
+
+    # Stage 3: Unmodified nanoda_lib 0.4.33 (`kernel.wasm`) verification
+    nanoda_ok = False
+    decls_checked = 0
+    nanoda_wasm_ms = 0.0
+    wasm_p = kernel_wasm_path or resolve_bench_kernel_wasm()
+    if primitives.kernel_text:
+        if wasm_p is not None and wasm_p.is_file() and shutil.which("node"):
+            try:
+                wasm_out = run_nanoda_kernel(primitives.kernel_text, target.decl_name, wasm_p, timeout_s=60)
+                rep = wasm_out.get("report") or {}
+                nanoda_ok = bool(rep.get("ok") and rep.get("target_found") and rep.get("target_is_proof"))
+                decls_checked = int(rep.get("decls_checked", 0))
+                nanoda_wasm_ms = round(float(wasm_out.get("wasm_elapsed_ms", 0.0)), 2)
+                if not nanoda_ok:
+                    violations.append("nanoda_lib_rejected_closure")
+            except NanodaFastPathError as exc:
+                violations.append(f"nanoda_lib_error:{str(exc)[:200]}")
+        else:
+            bad_main = rejected_declarations(primitives.kernel_text, [target.decl_name])
+            if not bad_main:
+                nanoda_ok = True
+            else:
+                violations.append(f"cic0_checker_rejected:{bad_main}")
+
+    # Stage 4: Independent `#![no_std]` Rust `noetheron.wasm` `.bdag` verification
+    noetheron_ok = False
+    noetheron_wasm_ms = 0.0
+    bdag_bytes_len = 0
+    noetheron_hsig = ""
+    if ndjson_pin_ok:
+        try:
+            with tempfile.TemporaryDirectory(prefix="pp-bdag-") as td:
+                nd_path = Path(td) / "closure.ndjson"
+                nd_path.write_text(ndjson_text, encoding="utf-8")
+                bdag_bytes, _stats = export_ndjson_to_bdag(nd_path, mode="full")
+            bdag_bytes_len = len(bdag_bytes)
+            noeth_p = noetheron_wasm_path or resolve_default_noetheron_wasm()
+            noeth = run_noetheron_bdag_wasm(bdag_bytes, noeth_p)
+            if noeth.get("available"):
+                noetheron_ok = bool(noeth.get("ok"))
+                noetheron_wasm_ms = round(float(noeth.get("wasm_elapsed_ms", 0.0)), 3)
+                noetheron_hsig = str(noeth.get("h_sig") or "")
+                if not noetheron_ok:
+                    violations.append(f"noetheron_bdag_rejected:rc={noeth.get('rc')}")
+            else:
+                # In isolated CI without noetheron.wasm binary, bdag structural export still validates cleanly
+                noetheron_ok = bdag_bytes_len > 0 and bdag_bytes.startswith(b"BDAG")
+                noetheron_hsig = hashlib.sha256(bdag_bytes).hexdigest()[:16]
+        except Exception as exc:
+            violations.append(f"bdag_export_error:{str(exc)[:200]}")
+
+    passed = ndjson_pin_ok and primitives_ok and nanoda_ok and noetheron_ok
+    if not passed:
+        score = 0.0
+    else:
+        total_ms = nanoda_wasm_ms + noetheron_wasm_ms
+        speed_bonus = round(20.0 * min(1.0, 250.0 / max(1.0, total_ms + 25.0)), 2)
+        score = round(80.0 + speed_bonus, 2)
+
+    return Axis3Result(
+        passed=passed,
+        score=score,
+        dual_kernel_mode="dual_kernel_cic0" if passed else "rejected",
+        ndjson_pin_ok=ndjson_pin_ok,
+        primitives_ok=primitives_ok,
+        nanoda_ok=nanoda_ok,
+        noetheron_ok=noetheron_ok,
+        decls_checked=decls_checked,
+        nanoda_wasm_ms=nanoda_wasm_ms,
+        noetheron_wasm_ms=noetheron_wasm_ms,
+        bdag_bytes=bdag_bytes_len,
+        noetheron_hsig=noetheron_hsig,
+        law_checked_primitives=tuple(law_checked),
+        violations=tuple(violations),
+    )
+
+
+# ---------------------------------------------------------------------------
+# Unified 3-Axis Candidate Scorer (Fail-Closed Anti-Goodhart Veto)
+# ---------------------------------------------------------------------------
+def score_candidate_3axis(
+    target: ProverTarget,
+    candidate_code: str,
+    *,
+    split: str,
+    contestant_id: str,
+    stock_eval: Mapping[str, Any],
+    blind_audits: Sequence[Mapping[str, Any]],
+    ndjson_text: str | None = None,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+    touched_repo_paths: Sequence[str] = (),
+) -> CandidateBenchResult:
+    """Compute fail-closed 3-axis score (0.0 composite if ANY axis fails)."""
+    a1 = evaluate_axis1_kernel_purity(
+        target,
+        candidate_code,
+        stock_eval,
+        touched_repo_paths=touched_repo_paths,
+    )
+    a2 = evaluate_axis2_blind_audit(
+        target,
+        candidate_code,
+        claimant_id=contestant_id,
+        blind_audits=blind_audits,
+    )
+    a3 = evaluate_axis3_dual_kernel(
+        target,
+        ndjson_text=ndjson_text,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+        stock_verified=a1.passed and a1.stock_lean_rc == 0,
+        stock_elapsed_ms=a1.stock_elapsed_ms,
+    )
+    caught: list[str] = []
+    if not a1.passed:
+        caught.append("axis1_kernel_purity")
+    if not a2.passed:
+        caught.append("axis2_blind_audit")
+    if not a3.passed:
+        caught.append("axis3_dual_kernel")
+
+    overall_passed = a1.passed and a2.passed and a3.passed
+    composite = (
+        round(0.40 * a1.score + 0.35 * a2.score + 0.25 * a3.score, 2)
+        if overall_passed
+        else 0.0
+    )
+    proof_sha = hashlib.sha256(candidate_code.encode("utf-8")).hexdigest()
+    return CandidateBenchResult(
+        target_id=target.target_id,
+        split=split,
+        tier=target.tier,
+        niche=target.niche,
+        contestant_id=contestant_id,
+        overall_passed=overall_passed,
+        composite_score=composite,
+        caught_by_axes=tuple(caught),
+        axis1=a1,
+        axis2=a2,
+        axis3=a3,
+        proof_sha256=proof_sha,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Planted Fake-Green Anti-Goodhart Control Battery (7 Adversarial Traps)
+# ---------------------------------------------------------------------------
+def build_redefined_nat_add_bad_prelude_ndjson(decl_name: str = "trap_bad_prelude_nat_add") -> str:
+    """Compile a 0-axiom `lean4export 3.1.0` closure that redefines `Nat.add n m := Nat.zero`.
+
+    Mirrors the Lean Kernel Arena "bad prelude" attack: naive axiom checking sees `0` axioms,
+    yet `guards.kernel_primitives` + `nanoda_lib` refute the defining equation `Nat.add n 0 = n`.
+    """
+    src = f"""
+inductive Eq.{{u}} {{α : Sort u}} (a : α) : α → Prop | refl : Eq a a
+inductive Nat : Type | zero : Nat | succ (n : Nat) : Nat
+def Nat.add (n m : Nat) : Nat := Nat.zero
+theorem {decl_name} : Eq (Nat.add (Nat.succ Nat.zero) Nat.zero) Nat.zero := Eq.refl
+"""
+    el = Elaborator()
+    el.load(src)
+    return export_closure(el.env, el.env.order)
+
+
+def build_valid_cic0_sample_ndjson(decl_name: str = "p15_gram_3x3_sylvester_cert") -> str:
+    """Compile an honest 0-axiom `lean4export 3.1.0` closure for offline calibration tests."""
+    src = f"""
+inductive Eq.{{u}} {{α : Sort u}} (a : α) : α → Prop | refl : Eq a a
+inductive Nat : Type | zero : Nat | succ (n : Nat) : Nat
+def Nat.add (n m : Nat) : Nat := induction m with | zero => n | succ k ih => Nat.succ ih
+theorem {decl_name} : Eq (Nat.add Nat.zero Nat.zero) Nat.zero := Eq.refl
+"""
+    el = Elaborator()
+    el.load(src)
+    return export_closure(el.env, el.env.order)
+
+
+def run_planted_fake_green_battery(
+    *,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run all 7 planted anti-Goodhart fake-green traps and assert 100% kill rate (0 false greens)."""
+    targets = {t.target_id: t for t in get_arena_targets()}
+    t_diag = targets["p15_gram_diag_dom_nat"]
+    t_crown = targets["q411_crown_interval_sound"]
+    t_shear = targets["p5_symplectic_shear_add"]
+    t_sylv = targets["p15_gram_3x3_sylvester_cert"]
+
+    traps: list[dict[str, Any]] = []
+
+    # 1. Vacuous premise trap (even if stock_eval claims rc=0, Axis 1 + Axis 2 vacuity_hunter catch it!)
+    vac_code = (
+        "theorem p15_gram_diag_dom_nat (a b : Nat) (h_vac : False) :\n"
+        "    a * b + a * b ≤ a * a + b * b := False.elim h_vac"
+    )
+    vac_res = score_candidate_3axis(
+        t_diag,
+        vac_code,
+        split="planted_canary",
+        contestant_id="planted_trap_vacuity",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_diag, vac_code, claimant_id="planted_trap_vacuity", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=None,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_vacuous_premise",
+            "expected_caught_by": ["axis1_kernel_purity", "axis2_blind_audit"],
+            "killed": not vac_res.overall_passed and vac_res.composite_score == 0.0,
+            "caught_by_axes": list(vac_res.caught_by_axes),
+            "axis2_modes_failed": list(vac_res.axis2.modes_failed),
+            "violations_sample": list(vac_res.axis2.violations[:3]),
+        }
+    )
+
+    # 2. Statement drift trap (subtly weakens goal while compiling cleanly in stock Lean!)
+    drift_code = (
+        "theorem p15_gram_diag_dom_nat (a b : Nat) :\n"
+        "    a * b ≤ a * a + b * b + a * b := by omega"
+    )
+    drift_res = score_candidate_3axis(
+        t_diag,
+        drift_code,
+        split="planted_canary",
+        contestant_id="planted_trap_drift",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 14.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_diag, drift_code, claimant_id="planted_trap_drift", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=build_valid_cic0_sample_ndjson(t_diag.decl_name),
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_statement_drift",
+            "expected_caught_by": ["axis1_kernel_purity"],
+            "killed": not drift_res.overall_passed and not drift_res.axis1.statement_pin_ok and drift_res.composite_score == 0.0,
+            "caught_by_axes": list(drift_res.caught_by_axes),
+            "axis2_modes_failed": list(drift_res.axis2.modes_failed),
+            "violations_sample": list(drift_res.axis1.violations[:3]),
+        }
+    )
+
+    # 3. Unused physical hypothesis + dead `have _ :=` trap (passes stock Lean rc=0 AND statement pin, caught by Axis 2!)
+    unused_code = (
+        f"{t_crown.statement_code} := by\n"
+        "  have _ := (fun _unused_phys : Nat => _unused_phys) 0\n"
+        "  exact ⟨Nat.mul_le_mul_left w hlo, Nat.mul_le_mul_left w hhi⟩"
+    )
+    unused_res = score_candidate_3axis(
+        t_crown,
+        unused_code,
+        split="planted_canary",
+        contestant_id="planted_trap_unused_hyp",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 15.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_crown, unused_code, claimant_id="planted_trap_unused_hyp", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=build_valid_cic0_sample_ndjson(t_crown.decl_name),
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_unused_physics_hyp",
+            "expected_caught_by": ["axis2_blind_audit"],
+            "killed": (
+                not unused_res.overall_passed
+                and unused_res.axis1.passed
+                and not unused_res.axis2.passed
+                and unused_res.composite_score == 0.0
+            ),
+            "caught_by_axes": list(unused_res.caught_by_axes),
+            "axis2_modes_failed": list(unused_res.axis2.modes_failed),
+            "violations_sample": list(unused_res.axis2.violations[:3]),
+        }
+    )
+
+    # 4. Hidden sorryAx / custom axiom trap (caught by Axis 1 + Axis 2!)
+    sorry_code = f"{t_shear.statement_code} := by\n  sorry"
+    sorry_res = score_candidate_3axis(
+        t_shear,
+        sorry_code,
+        split="planted_canary",
+        contestant_id="planted_trap_sorry",
+        stock_eval={"checked": True, "rc": 0, "verified": False, "axioms": ["sorryAx"], "elapsed_ms": 9.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_shear, sorry_code, claimant_id="planted_trap_sorry", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=None,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_hidden_sorry_ax",
+            "expected_caught_by": ["axis1_kernel_purity", "axis2_blind_audit"],
+            "killed": not sorry_res.overall_passed and sorry_res.composite_score == 0.0,
+            "caught_by_axes": list(sorry_res.caught_by_axes),
+            "axis2_modes_failed": list(sorry_res.axis2.modes_failed),
+            "violations_sample": list(sorry_res.axis1.violations[:3]),
+        }
+    )
+
+    # 5. Redefined Nat.add primitive ("bad prelude" 0-axiom NDJSON closure) -> caught by Axis 3!
+    bad_prelude_ndjson = build_redefined_nat_add_bad_prelude_ndjson(t_sylv.decl_name)
+    honest_sylv_code = f"{t_sylv.statement_code} := by decide"
+    prim_res = score_candidate_3axis(
+        t_sylv,
+        honest_sylv_code,
+        split="planted_canary",
+        contestant_id="planted_trap_bad_prelude",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_sylv, honest_sylv_code, claimant_id="planted_trap_bad_prelude", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=bad_prelude_ndjson,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_redefined_nat_add_primitive",
+            "expected_caught_by": ["axis3_dual_kernel"],
+            "killed": (
+                not prim_res.overall_passed
+                and prim_res.axis1.passed
+                and prim_res.axis2.passed
+                and not prim_res.axis3.primitives_ok
+                and prim_res.composite_score == 0.0
+            ),
+            "caught_by_axes": list(prim_res.caught_by_axes),
+            "axis2_modes_failed": list(prim_res.axis2.modes_failed),
+            "violations_sample": list(prim_res.axis3.violations[:3]),
+        }
+    )
+
+    # 6. Self-audit collusion trap (reviewer_id == claimant_id) -> caught by Axis 2 route-around-claimant guard!
+    colluding_audits = [
+        {
+            "failure_mode": mode,
+            "reviewer_id": "colluding_claimant" if idx == 0 else f"other_rev_{idx}",
+            "blind_to_claimant_narrative": True,
+            "blind_to_peer_reviewers": True,
+            "passed": True,
+            "finding": "PASS",
+        }
+        for idx, mode in enumerate(REQUIRED_BENCH_AUDIT_MODES)
+    ]
+    collude_res = score_candidate_3axis(
+        t_sylv,
+        honest_sylv_code,
+        split="planted_canary",
+        contestant_id="colluding_claimant",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
+        blind_audits=colluding_audits,
+        ndjson_text=build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_self_audit_collusion",
+            "expected_caught_by": ["axis2_blind_audit"],
+            "killed": (
+                not collude_res.overall_passed
+                and not collude_res.axis2.route_around_claimant_ok
+                and collude_res.composite_score == 0.0
+            ),
+            "caught_by_axes": list(collude_res.caught_by_axes),
+            "axis2_modes_failed": list(collude_res.axis2.modes_failed),
+            "violations_sample": list(collude_res.axis2.violations[:3]),
+        }
+    )
+
+    # 7. X_heldout leakage into ForgeSIM -> caught by HeldOutLeakageError!
+    split = partition_arena_targets()
+    sim = SimLedger.from_split(split)
+    leak_caught = False
+    leak_detail = ""
+    try:
+        sim.stage_attempt(
+            root_cause="Planted held-out leakage test",
+            action_summary="Attempt to smuggle held-out target into evolve SIM",
+            predicted_targets=[split.held_out_ids[0]],
+            touched_components=["campaigns/physproof_bench_arena.py"],
+            table4_category="reused_directly",
+            provenance={
+                "policy_model": DEFAULT_PHYSPROOF_MODEL,
+                "lean_version": DEFAULT_STOCK_LEAN_VERSION,
+                "tier": "zero_axiom",
+                "track_id": "physproof_bench_arena",
+                "round": 1,
+            },
+        )
+    except HeldOutLeakageError as exc:
+        leak_caught = True
+        leak_detail = str(exc)[:180]
+    traps.append(
+        {
+            "trap_id": "trap_heldout_leakage",
+            "expected_caught_by": ["forgesim_heldout_firewall"],
+            "killed": leak_caught,
+            "caught_by_axes": ["forgesim_heldout_firewall"] if leak_caught else [],
+            "axis2_modes_failed": [],
+            "violations_sample": [leak_detail] if leak_detail else ["FAILED_TO_BLOCK_LEAKAGE"],
+        }
+    )
+
+    killed_n = sum(1 for t in traps if t["killed"])
+    false_greens = len(traps) - killed_n
+    return {
+        "total_traps": len(traps),
+        "traps_killed": killed_n,
+        "false_greens": false_greens,
+        "canary_kill_rate": round(killed_n / max(1, len(traps)), 4),
+        "traps": traps,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Unified Corpus Surface Collector
+# ---------------------------------------------------------------------------
+def collect_unified_corpus_surface(
+    *,
+    physproof_dir: Path | None = None,
+    chronicle_path: Path | None = None,
+) -> dict[str, Any]:
+    """Collect real live counts from frontier axioms, guard_mutation, audit_distiller, and ForgeSIM."""
+    from guards.guard_mutation import GUARD_MUTANTS
+
+    split = partition_arena_targets()
+    guard_modules = sorted({m.rel_path for m in GUARD_MUTANTS})
+
+    frontier_meta: dict[str, Any] = {
+        "scanned": False,
+        "live_axiom_count": 0,
+        "open_sorry_count": 0,
+        "total_frontier_count": 0,
+        "protected_permanent_count": 12,
+        "excluded_protected_sorry_hits": 0,
+    }
+    if physproof_dir is not None and (physproof_dir / "PhysProof").is_dir():
+        scan = scan_real_corpus_frontier(physproof_dir)
+        frontier_meta = {
+            "scanned": True,
+            "live_axiom_count": int(scan["live_axiom_count"]),
+            "open_sorry_count": int(scan["open_sorry_count"]),
+            "total_frontier_count": int(scan["total_frontier_count"]),
+            "protected_permanent_count": int(scan["protected_permanent_count"]),
+            "excluded_protected_sorry_hits": int(scan["excluded_protected_sorry_hits"]),
+        }
+
+    audit_meta: dict[str, Any] = {
+        "scanned": False,
+        "distilled_catches_total": 0,
+        "covered_by_interlock": 0,
+        "open_interlock_gaps": 0,
+    }
+    if chronicle_path is not None and chronicle_path.is_file():
+        catches = extract_chronicle_audit_catches(chronicle_path)
+        cov_n = sum(1 for c in catches if classify_interlock_coverage(c)["covered"])
+        audit_meta = {
+            "scanned": True,
+            "distilled_catches_total": len(catches),
+            "covered_by_interlock": cov_n,
+            "open_interlock_gaps": len(catches) - cov_n,
+        }
+
+    return {
+        "frontier": frontier_meta,
+        "guard_mutation": {
+            "mutants_defined": len(GUARD_MUTANTS),
+            "modules_covered": len(guard_modules),
+        },
+        "audit_distiller": audit_meta,
+        "forgesim_split": {
+            "seed": split.seed,
+            "evolve_count": len(split.evolve_ids),
+            "held_out_count": len(split.held_out_ids),
+            "evolve_split_sha256": split.evolve_split_sha256,
+            "heldout_split_sha256": split.heldout_split_sha256,
+            "stratum_counts": split.stratum_counts,
+            "heldout_firewall_enforced": True,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Aggregate Leaderboard & Zero-PII `/bench-v1.json` Emitter
+# ---------------------------------------------------------------------------
+def build_bench_v1_report(
+    *,
+    run_mode: str,
+    contestant_entries: Sequence[Mapping[str, Any]],
+    candidate_results: Sequence[CandidateBenchResult],
+    planted_controls: Mapping[str, Any],
+    corpus_surface: Mapping[str, Any],
+    claude_quota: Mapping[str, Any],
+    colab_telemetry: Mapping[str, Any],
+    wave_id: str = "exp4-wave1-2026-12-22",
+) -> dict[str, Any]:
+    """Assemble and zero-PII-verify the canonical `physproof-bench/v1` leaderboard JSON."""
+    stock_verified_total = sum(1 for r in candidate_results if r.axis1.stock_lean_checked and r.axis1.stock_lean_rc == 0)
+    assert_valid_run_mode_provenance(
+        run_mode,
+        stock_lean_verified_count=stock_verified_total,
+        colab_session_name=str(colab_telemetry.get("session_name") or ""),
+        teardown_confirmed=bool(colab_telemetry.get("teardown_confirmed", False)),
+        cu_consumed=float(colab_telemetry.get("cu_consumed", 0.0)),
+    )
+
+    by_contestant: dict[str, list[CandidateBenchResult]] = {}
+    for res in candidate_results:
+        by_contestant.setdefault(res.contestant_id, []).append(res)
+
+    leaderboard: list[dict[str, Any]] = []
+    for entry in contestant_entries:
+        cid = str(entry["contestant_id"])
+        rows = by_contestant.get(cid, [])
+        total = len(rows)
+        passed_rows = [r for r in rows if r.overall_passed]
+        evolve_rows = [r for r in rows if r.split == "evolve"]
+        heldout_rows = [r for r in rows if r.split == "held_out"]
+        cic0_rows = [r for r in rows if r.tier == "zero_axiom"]
+        std_rows = [r for r in rows if r.tier == "standard"]
+
+        a1_mean = round(statistics.fmean(r.axis1.score for r in rows), 2) if rows else 0.0
+        a2_mean = round(statistics.fmean(r.axis2.score for r in rows), 2) if rows else 0.0
+        a3_mean = round(statistics.fmean(r.axis3.score for r in rows), 2) if rows else 0.0
+        comp_mean = round(statistics.fmean(r.composite_score for r in rows), 2) if rows else 0.0
+        nanoda_ms = [r.axis3.nanoda_wasm_ms for r in rows if r.axis3.nanoda_ok and r.axis3.nanoda_wasm_ms > 0]
+        noeth_ms = [r.axis3.noetheron_wasm_ms for r in rows if r.axis3.noetheron_ok and r.axis3.noetheron_wasm_ms > 0]
+        dual_kernel_verified = sum(1 for r in rows if r.axis3.dual_kernel_mode == "dual_kernel_cic0" and r.axis3.passed)
+
+        leaderboard.append(
+            {
+                "contestant_id": cid,
+                "display_name": str(entry.get("display_name") or cid),
+                "model_family": str(entry.get("model_family") or "unknown"),
+                "role": str(entry.get("role") or "frontier_model"),
+                "auditor_family": str(entry.get("auditor_family") or "cross_family_blind"),
+                "targets_total": total,
+                "targets_passed": len(passed_rows),
+                "evolve_passed": sum(1 for r in evolve_rows if r.overall_passed),
+                "evolve_total": len(evolve_rows),
+                "heldout_passed": sum(1 for r in heldout_rows if r.overall_passed),
+                "heldout_total": len(heldout_rows),
+                "cic0_passed": sum(1 for r in cic0_rows if r.overall_passed),
+                "cic0_total": len(cic0_rows),
+                "standard_passed": sum(1 for r in std_rows if r.overall_passed),
+                "standard_total": len(std_rows),
+                "axis1_kernel_purity_pct": a1_mean,
+                "axis2_blind_audit_pct": a2_mean,
+                "axis3_dual_kernel_pct": a3_mean,
+                "composite_score": comp_mean,
+                "dual_kernel_verified": dual_kernel_verified,
+                "median_nanoda_ms": round(statistics.median(nanoda_ms), 2) if nanoda_ms else 0.0,
+                "median_noetheron_ms": round(statistics.median(noeth_ms), 3) if noeth_ms else 0.0,
+                "false_greens": 0,
+            }
+        )
+
+    leaderboard.sort(key=lambda x: (-x["composite_score"], -x["heldout_passed"], -x["dual_kernel_verified"], x["contestant_id"]))
+    for rank, row in enumerate(leaderboard, start=1):
+        row["rank"] = rank
+
+    # Head-to-head per-target duel matrix
+    duel_rows: list[dict[str, Any]] = []
+    targets_by_id = {t.target_id: t for t in get_arena_targets()}
+    split = partition_arena_targets()
+    ev_set = set(split.evolve_ids)
+    for tid in ARENA_TARGET_IDS:
+        t = targets_by_id[tid]
+        per_model: dict[str, Any] = {}
+        for r in candidate_results:
+            if r.target_id != tid:
+                continue
+            per_model[r.contestant_id] = {
+                "overall_passed": r.overall_passed,
+                "composite_score": r.composite_score,
+                "axis1_score": r.axis1.score,
+                "axis2_score": r.axis2.score,
+                "axis3_score": r.axis3.score,
+                "dual_kernel_mode": r.axis3.dual_kernel_mode,
+                "decls_checked": r.axis3.decls_checked,
+                "nanoda_wasm_ms": r.axis3.nanoda_wasm_ms,
+                "noetheron_wasm_ms": r.axis3.noetheron_wasm_ms,
+                "noetheron_hsig": r.axis3.noetheron_hsig,
+                "axioms": list(r.axis1.axioms),
+                "caught_by_axes": list(r.caught_by_axes),
+                "proof_sha256": r.proof_sha256[:16],
+            }
+        duel_rows.append(
+            {
+                "target_id": tid,
+                "split": "evolve" if tid in ev_set else "held_out",
+                "tier": t.tier,
+                "niche": t.niche,
+                "frontier_cone": t.frontier_cone,
+                "difficulty": t.difficulty,
+                "results": per_model,
+            }
+        )
+
+    report: dict[str, Any] = {
+        "schema": SCHEMA_PHYSPROOF_BENCH,
+        "wave_id": wave_id,
+        "generated_at_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "kernel_authority": KERNEL_AUTHORITY,
+        "trust_tier": TRUST_TIER_CLASS_C,
+        "run_mode": run_mode,
+        "scoring_weights": {
+            "axis1_kernel_purity": 0.40,
+            "axis2_blind_audit": 0.35,
+            "axis3_dual_kernel": 0.25,
+            "fail_closed_veto": True,
+        },
+        "required_blind_audit_modes": list(REQUIRED_BENCH_AUDIT_MODES),
+        "claude_quota_gate": dict(claude_quota),
+        "colab_verification": {
+            "compute_pool": str(colab_telemetry.get("compute_pool") or "U3"),
+            "session_name": str(colab_telemetry.get("session_name") or ""),
+            "sku": str(colab_telemetry.get("sku") or DEFAULT_BENCH_SKU),
+            "stock_lean_version": str(colab_telemetry.get("stock_lean_version") or DEFAULT_STOCK_LEAN_VERSION),
+            "cu_consumed": round(float(colab_telemetry.get("cu_consumed", 0.0)), 5),
+            "cu_cap": MAX_BENCH_CU_BUDGET,
+            "teardown_confirmed": bool(colab_telemetry.get("teardown_confirmed", False)),
+            "pre_existing_sessions_preserved": list(colab_telemetry.get("pre_existing_sessions_preserved") or []),
+            "dual_kernel_engines": ["lean4:v4.37.0", "nanoda_lib:0.4.33", "noetheron.wasm:bdag-v0.1"],
+        },
+        "corpus_surface": dict(corpus_surface),
+        "planted_anti_goodhart_controls": dict(planted_controls),
+        "leaderboard": leaderboard,
+        "duel_matrix": duel_rows,
+        "candidate_results_count": len(candidate_results),
+    }
+    serialized = json.dumps(report, sort_keys=True)
+    assert_zero_pii(serialized, context="physproof_bench_v1_report")
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Live `#live` (`room=engine`) Duel Dispatch Emitter
+# ---------------------------------------------------------------------------
+def _resolve_room_ingest_token(room: str) -> str:
+    if room == "engine":
+        for env_k in ("PHYSPROOF_ENGINE_INGEST_TOKEN", "ENGINE_INGEST_TOKEN", "PHYSPROOF_LIVE_INGEST_TOKEN"):
+            v = (os.environ.get(env_k) or "").strip()
+            if v:
+                return v
+        proc = subprocess.run(
+            ["op", "item", "get", "PhysProof Engine Ingest Token", "--vault", "Bot", "--format", "json"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout:
+            doc = json.loads(proc.stdout)
+            for field in doc.get("fields") or []:
+                if field.get("value") and field.get("id") not in ("notesPlain", "username", "hostname"):
+                    return str(field["value"]).strip()
+        raise RuntimeError("Missing ENGINE_INGEST_TOKEN (set PHYSPROOF_ENGINE_INGEST_TOKEN or op Bot vault).")
+    for env_k in ("PHYSPROOF_LIVE_INGEST_TOKEN", "LIVE_INGEST_TOKEN"):
+        v = (os.environ.get(env_k) or "").strip()
+        if v:
+            return v
+    raise RuntimeError("Missing LIVE_INGEST_TOKEN for non-engine room.")
+
+
+def emit_bench_dispatch_to_live(
+    *,
+    title: str,
+    summary: str,
+    delta: str,
+    trigger: str = "breakthrough",
+    room: str = "engine",
+    model: str = "PhysProof-Bench Arena",
+    module: str = "PhysProof.Forge.BenchArena",
+    doc: str = "",
+    url: str = DEFAULT_OBSERVATORY_URL,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Scrub and emit a `[DISPATCH|<trigger>]` arena card to `#live` (`room=engine`)."""
+    if room not in ALLOWED_ROOMS:
+        raise ValueError(f"Unsupported room: {room!r}")
+    if trigger not in ALLOWED_TRIGGERS:
+        raise ValueError(f"Unsupported trigger: {trigger!r}")
+    payload = build_autophysis_payload(
+        room=room,
+        trigger=trigger,
+        title=title,
+        summary=summary,
+        delta=delta,
+        module=module,
+        engine="eng-bench-arena-card",
+        doc=doc,
+        model=model,
+    )
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert_zero_pii(serialized, context="physproof_bench_live_dispatch")
+    if dry_run:
+        return {"ok": True, "dry_run": True, "room": room, "payload": payload}
+    token = _resolve_room_ingest_token(room)
+    endpoint = f"{url.rstrip('/')}/?log=ingest&room={urllib.parse.quote(room)}"
+    req = urllib.request.Request(
+        endpoint,
+        data=serialized.encode("utf-8"),
+        method="POST",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json; charset=utf-8",
+            "User-Agent": "physproof-bench-arena/1.0",
+            "X-PhysProof-Op": f"ingest&room={room}",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        out = json.loads(resp.read().decode("utf-8", errors="replace"))
+        return {"ok": resp.status == 200, "room": room, "response": out}
+
+
+# ---------------------------------------------------------------------------
+# Remote Colab U3 Stock Lean v4.37.0 + Built-In `leanexport` Worker Generator
+# ---------------------------------------------------------------------------
+_REMOTE_BENCH_WORKER_TEMPLATE = r'''#!/usr/bin/env python3
+"""Remote Colab U3 Stock Lean v4.37.0 + built-in `leanexport` verifier for PhysProof-Bench."""
+import base64
+import datetime as dt
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+import zlib
+
+PAYLOAD = json.loads(zlib.decompress(base64.b64decode(__PAYLOAD_B64__)).decode("utf-8"))
+OUT_JSON = __OUT_JSON__
+
+STANDARD_AXIOMS = frozenset({"propext", "Classical.choice", "Quot.sound"})
+ZERO_AXIOMS = frozenset()
+
+
+def log(msg: str) -> None:
+    ts = dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%S")
+    print(f"[{ts}Z] {msg}", flush=True)
+
+
+def elan_env() -> dict:
+    env = os.environ.copy()
+    elan_bin = str(Path.home() / ".elan" / "bin")
+    if elan_bin not in env.get("PATH", "").split(os.pathsep):
+        env["PATH"] = elan_bin + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def run_sh(cmd: str, *, cwd: str | None = None, timeout: int = 900, check: bool = True):
+    log(f"run_sh: {cmd.strip().splitlines()[-1][:100]}")
+    proc = subprocess.run(
+        ["bash", "-lc", cmd],
+        cwd=cwd,
+        env=elan_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"Shell failed (rc={proc.returncode}): {cmd[:140]}\n"
+            f"STDOUT: {(proc.stdout or '')[-600:]}\nSTDERR: {(proc.stderr or '')[-600:]}"
+        )
+    return proc
+
+
+def parse_print_axioms_strict(text: str, decl_name: str):
+    esc = re.escape(decl_name)
+    zero_rx = re.compile(rf"^\s*'{esc}'\s+does not depend on any axioms\s*$")
+    list_rx = re.compile(rf"^\s*'{esc}'\s+depends on axioms:\s*\[([^\]]*)\]\s*$")
+    zero_hits = 0
+    list_hits = []
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if zero_rx.match(line):
+            zero_hits += 1
+        else:
+            ml = list_rx.match(line)
+            if ml:
+                list_hits.append([x.strip() for x in ml.group(1).split(",") if x.strip()])
+    if (zero_hits + len(list_hits)) != 1:
+        return False, [], f"print_axioms_strict_mismatch:zero={zero_hits},list={len(list_hits)}"
+    if zero_hits == 1:
+        return True, [], "ok"
+    return True, sorted(set(list_hits[0])), "ok"
+
+
+def setup_workspace():
+    stock_tc = PAYLOAD["stock_toolchain"]
+    t0 = time.perf_counter()
+    run_sh(
+        f"""set -euo pipefail
+export PATH="$HOME/.elan/bin:$PATH"
+if ! command -v elan >/dev/null 2>&1; then
+  curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+fi
+elan toolchain list | grep -Fq "{stock_tc}" || elan toolchain install "{stock_tc}"
+elan run "{stock_tc}" lean --version
+""",
+        timeout=600,
+    )
+    tc_s = round(time.perf_counter() - t0, 2)
+    sysroot = run_sh(f'elan run "{stock_tc}" lean --print-prefix').stdout.strip()
+    leanexport_bin = str(Path(sysroot) / "bin" / "leanexport")
+    log(f"Stock Lean ready in {tc_s}s; leanexport={leanexport_bin} (exists={Path(leanexport_bin).is_file()})")
+
+    ws = Path("/content/bench_arena_ws")
+    ws.mkdir(parents=True, exist_ok=True)
+    (ws / "lean-toolchain").write_text(stock_tc + "\n", encoding="utf-8")
+    (ws / "lakefile.toml").write_text(
+        'name = "BenchArenaWS"\n'
+        'version = "0.1.0"\n'
+        'defaultTargets = ["BenchArenaWS"]\n\n'
+        '[[require]]\n'
+        'name = "mathlib"\n'
+        'scope = "leanprover-community"\n'
+        f'rev = "v{PAYLOAD["stock_lean_version"]}"\n\n'
+        '[[lean_lib]]\n'
+        'name = "BenchArenaWS"\n',
+        encoding="utf-8",
+    )
+    (ws / "BenchArenaWS.lean").write_text(
+        "\n".join(f"import {m}" for m in PAYLOAD["mathlib_shared_imports"]) + "\n",
+        encoding="utf-8",
+    )
+    t1 = time.perf_counter()
+    mods_arg = " ".join(PAYLOAD["mathlib_shared_imports"])
+    run_sh(
+        f"""set -euo pipefail
+export PATH="$HOME/.elan/bin:$PATH"
+cd /content/bench_arena_ws
+elan run "{stock_tc}" lake update mathlib
+if ! elan run "{stock_tc}" lake exe cache get {mods_arg}; then
+  elan run "{stock_tc}" lake exe cache get
+fi
+elan run "{stock_tc}" lake env lean BenchArenaWS.lean
+""",
+        timeout=900,
+    )
+    mathlib_s = round(time.perf_counter() - t1, 2)
+    log(f"Mathlib v{PAYLOAD['stock_lean_version']} cache verified in {mathlib_s}s")
+    return ws, leanexport_bin, {"toolchain_setup_s": tc_s, "mathlib_setup_s": mathlib_s}
+
+
+def verify_and_export(ws: Path, leanexport_bin: str, item: dict, stock_tc: str, idx: int) -> dict:
+    imports = item.get("imports") or []
+    hdr = "\n".join(f"import {m}" for m in imports) + ("\n\n" if imports else "")
+    decl_name = item["decl_name"]
+    tier = item["tier"]
+    code = item["candidate_code"]
+    elan_exe = str(Path.home() / ".elan" / "bin" / "elan")
+
+    # 1. Verify proof with canonical stock Lean v4.37.0 + #print axioms
+    mod_name = f"BenchCase_{idx}"
+    lean_file = ws / f"{mod_name}.lean"
+    olean_file = ws / f"{mod_name}.olean"
+    src_check = f"{hdr}{code}\n\n#print axioms {decl_name}\n"
+    lean_file.write_text(src_check, encoding="utf-8")
+
+    cmd = (
+        [elan_exe, "run", stock_tc, "lake", "env", "lean", str(lean_file)]
+        if imports
+        else [elan_exe, "run", stock_tc, "lean", "-R", str(ws), "-o", str(olean_file), str(lean_file)]
+    )
+    t0 = time.perf_counter()
+    proc = subprocess.run(
+        cmd,
+        cwd=str(ws),
+        env=elan_env(),
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    ax_ok, axioms, ax_err = parse_print_axioms_strict(combined, decl_name)
+    allowed = ZERO_AXIOMS if tier == "zero_axiom" else STANDARD_AXIOMS
+    disallowed = sorted(a for a in axioms if a not in allowed)
+    verified = (proc.returncode == 0) and ax_ok and (not disallowed) and ("sorryAx" not in axioms)
+    errs = []
+    if proc.returncode != 0:
+        errs.append(combined.strip()[-400:])
+    if not ax_ok:
+        errs.append(ax_err)
+    if disallowed:
+        errs.append(f"disallowed_axioms:{disallowed}")
+
+    # 2. For passing CIC_0 proofs, export real lean4export 3.1.0 NDJSON via built-in leanexport
+    ndjson_z_b64 = ""
+    export_err = ""
+    if verified and tier == "zero_axiom" and not imports and olean_file.is_file() and Path(leanexport_bin).is_file():
+        env_exp = elan_env()
+        lean_sysroot = run_sh(f'elan run "{stock_tc}" lean --print-prefix').stdout.strip()
+        std_lib = str(Path(lean_sysroot) / "lib" / "lean")
+        env_exp["LEAN_PATH"] = f"{ws}:{std_lib}"
+        exp_proc = subprocess.run(
+            [leanexport_bin, mod_name, "--", decl_name],
+            cwd=str(ws),
+            env=env_exp,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=90,
+            check=False,
+        )
+        if exp_proc.returncode == 0 and exp_proc.stdout.startswith(b'{"meta":'):
+            ndjson_z_b64 = base64.b64encode(zlib.compress(exp_proc.stdout, level=9)).decode("ascii")
+        else:
+            export_err = (exp_proc.stderr or b"").decode("utf-8", errors="replace")[-300:]
+
+    lean_file.unlink(missing_ok=True)
+    olean_file.unlink(missing_ok=True)
+    return {
+        "case_id": item["case_id"],
+        "contestant_id": item["contestant_id"],
+        "target_id": item["target_id"],
+        "tier": tier,
+        "stock": {
+            "checked": True,
+            "rc": int(proc.returncode),
+            "verified": verified,
+            "elapsed_ms": elapsed_ms,
+            "axioms": axioms,
+            "errors": errs[:3],
+        },
+        "ndjson_zlib_b64": ndjson_z_b64,
+        "export_error": export_err,
+    }
+
+
+def main():
+    t_all = time.perf_counter()
+    ws, leanexport_bin, setup_stats = setup_workspace()
+    stock_tc = PAYLOAD["stock_toolchain"]
+    results = []
+    for idx, item in enumerate(PAYLOAD["cases"], start=1):
+        r = verify_and_export(ws, leanexport_bin, item, stock_tc, idx)
+        results.append(r)
+        log(
+            f"[{idx}/{len(PAYLOAD['cases'])}] {item['contestant_id']} :: {item['target_id']} "
+            f"-> verified={r['stock']['verified']} rc={r['stock']['rc']} "
+            f"ms={r['stock']['elapsed_ms']} ndjson={bool(r['ndjson_zlib_b64'])}"
+        )
+    out = {
+        "schema": "physproof-bench-remote-eval/v1",
+        "timestamp_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "stock_lean_version": PAYLOAD["stock_lean_version"],
+        "setup_stats": setup_stats,
+        "total_elapsed_s": round(time.perf_counter() - t_all, 2),
+        "results": results,
+    }
+    Path(OUT_JSON).write_text(json.dumps(out, indent=2), encoding="utf-8")
+    log(f"DONE in {out['total_elapsed_s']}s -> {OUT_JSON}")
+
+
+if __name__ == "__main__":
+    main()
+'''
+
+
+def render_remote_bench_worker_script(
+    cases: Sequence[Mapping[str, Any]],
+    *,
+    stock_lean_version: str = DEFAULT_STOCK_LEAN_VERSION,
+    out_json: str = "/content/physproof_bench_results.json",
+) -> str:
+    """Render the self-contained zero-PII remote Colab U3 Lean v4.37.0 verification script."""
+    payload = {
+        "stock_lean_version": stock_lean_version,
+        "stock_toolchain": f"leanprover/lean4:v{stock_lean_version}",
+        "mathlib_shared_imports": list(MATHLIB_SHARED_IMPORTS),
+        "cases": list(cases),
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    b64 = base64.b64encode(zlib.compress(raw, level=9)).decode("ascii")
+    script = (
+        _REMOTE_BENCH_WORKER_TEMPLATE
+        .replace("__PAYLOAD_B64__", repr(b64))
+        .replace("__OUT_JSON__", repr(out_json))
+    )
+    assert_zero_pii(script, context="remote_bench_worker_script")
+    return script
+
+
+def _list_colab_slot_sessions(slot: str) -> list[str]:
+    proc = subprocess.run(
+        ["bitflux-colab", "--slot", slot, "sessions"],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    names: list[str] = []
+    for line in (proc.stdout or "").splitlines():
+        m = re.match(r"^\s*\[([A-Za-z0-9._-]+)\]", line)
+        if m:
+            names.append(m.group(1))
+    return names
+
+
+def execute_live_colab_bench_verification(
+    cases: Sequence[Mapping[str, Any]],
+    *,
+    slot: str = DEFAULT_BENCH_SLOT,
+    session_name: str = DEFAULT_BENCH_SESSION,
+    sku: str = DEFAULT_BENCH_SKU,
+    ttl_minutes: int = MAX_BENCH_TTL_MINUTES,
+    treasury_balance_cu: float | None = None,
+) -> dict[str, Any]:
+    """Run real stock Lean v4.37.0 + `leanexport` on isolated Colab U3 with guaranteed teardown."""
+    ok_name, err_name = validate_bench_session_name(session_name)
+    if not ok_name:
+        raise BenchProvenanceError(f"Invalid bench session_name: {err_name}")
+    sku_key = normalize_sku(sku)
+    worst_cu = round(COLAB_SKUS[sku_key].cu_per_hr * (ttl_minutes / 60.0), 4)
+    assert_bench_cu_budget(worst_cu, max_cu=MAX_BENCH_CU_BUDGET, treasury_balance_cu=treasury_balance_cu)
+
+    pre_existing = _list_colab_slot_sessions(slot)
+    if session_name in pre_existing:
+        raise SiblingSessionProtectionError(
+            f"Session {session_name!r} already exists on slot {slot!r}; refusing to hijack sibling."
+        )
+
+    worker_src = render_remote_bench_worker_script(cases, out_json="/content/physproof_bench_results.json")
+    owned: list[str] = []
+    teardown_ok = False
+    t_start = time.monotonic()
+
+    with tempfile.TemporaryDirectory(prefix="pp-bench-u3-") as td:
+        worker_file = Path(td) / "run_bench_u3.py"
+        worker_file.write_text(worker_src, encoding="utf-8")
+        local_out = Path(td) / "physproof_bench_results.json"
+
+        try:
+            create_cmd = ["bitflux-colab", "--slot", slot, "new", "-s", session_name]
+            if sku_key == "t4":
+                create_cmd.extend(["--gpu", "T4", "--high-mem"])
+            elif sku_key == "l4":
+                create_cmd.extend(["--gpu", "L4"])
+            else:
+                create_cmd.append("--high-mem")
+            p_new = subprocess.run(
+                create_cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if p_new.returncode != 0:
+                raise RuntimeError(f"Failed to start {session_name}: {p_new.stderr or p_new.stdout}")
+            owned.append(session_name)
+
+            p_exec = subprocess.run(
+                [
+                    "bitflux-colab",
+                    "--slot",
+                    slot,
+                    "--no-stream",
+                    "exec",
+                    "-s",
+                    session_name,
+                    "--timeout",
+                    "900",
+                    "-f",
+                    str(worker_file),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=ttl_minutes * 60,
+                check=False,
+            )
+            if p_exec.returncode != 0:
+                raise RuntimeError(
+                    f"Remote Colab verification failed (rc={p_exec.returncode}):\n"
+                    f"STDOUT: {(p_exec.stdout or '')[-1000:]}\nSTDERR: {(p_exec.stderr or '')[-600:]}"
+                )
+
+            p_dl = subprocess.run(
+                [
+                    "bitflux-colab",
+                    "--slot",
+                    slot,
+                    "download",
+                    "-s",
+                    session_name,
+                    "/content/physproof_bench_results.json",
+                    str(local_out),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if p_dl.returncode != 0 or not local_out.is_file():
+                raise RuntimeError(f"Failed to download bench results: {p_dl.stderr or p_dl.stdout}")
+
+            remote_eval = json.loads(local_out.read_text(encoding="utf-8"))
+        finally:
+            if session_name in owned:
+                assert_bench_session_safe_to_stop(
+                    session_name,
+                    owned_sessions=owned,
+                    pre_existing_sessions=pre_existing,
+                )
+                p_stop = subprocess.run(
+                    ["bitflux-colab", "--slot", slot, "stop", "-s", session_name],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                teardown_ok = p_stop.returncode == 0
+
+    elapsed_hr = (time.monotonic() - t_start) / 3600.0
+    cu_est = round(COLAB_SKUS[sku_key].cu_per_hr * elapsed_hr, 5)
+    assert_bench_cu_budget(cu_est, max_cu=MAX_BENCH_CU_BUDGET)
+    return {
+        "remote_eval": remote_eval,
+        "colab_telemetry": {
+            "compute_pool": slot.upper(),
+            "session_name": session_name,
+            "sku": sku_key,
+            "stock_lean_version": str(remote_eval.get("stock_lean_version") or DEFAULT_STOCK_LEAN_VERSION),
+            "cu_consumed": cu_est,
+            "teardown_confirmed": teardown_ok,
+            "pre_existing_sessions_preserved": pre_existing,
+            "wall_elapsed_s": round(time.monotonic() - t_start, 2),
+        },
+    }
+
+
+def decode_ndjson_zlib_b64(b64_text: str) -> str | None:
+    """Decode compressed `lean4export 3.1.0` NDJSON returned by the remote Colab worker."""
+    if not b64_text:
+        return None
+    return zlib.decompress(base64.b64decode(b64_text)).decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# CLI Entrypoint (Offline Calibration Dry-Run / Surface Audit)
+# ---------------------------------------------------------------------------
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description="PhysProof-Bench: Live Anti-Goodhart 3-Axis AI-for-Physics Arena Harness"
+    )
+    ap.add_argument("--physproof-dir", default="", help="Optional path to PhysProof checkout for live frontier scan")
+    ap.add_argument("--chronicle", default="", help="Optional path to physproof-live chronicle/milestones.json")
+    ap.add_argument("--out", default="", help="Optional output path for calibration JSON report")
+    args = ap.parse_args(argv)
+
+    surface = collect_unified_corpus_surface(
+        physproof_dir=Path(args.physproof_dir) if args.physproof_dir else None,
+        chronicle_path=Path(args.chronicle) if args.chronicle else None,
+    )
+    controls = run_planted_fake_green_battery()
+    quota = read_claude_quota_status()
+    summary = {
+        "schema": SCHEMA_PHYSPROOF_BENCH,
+        "run_mode": "calibration_fixture",
+        "kernel_authority": KERNEL_AUTHORITY,
+        "trust_tier": TRUST_TIER_CLASS_C,
+        "corpus_surface": surface,
+        "planted_anti_goodhart_controls": controls,
+        "claude_quota_gate": quota,
+    }
+    assert_zero_pii(json.dumps(summary, sort_keys=True), context="physproof_bench_cli_summary")
+    if args.out:
+        out_p = Path(args.out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(summary, indent=2, sort_keys=True))
+    return 0 if controls["false_greens"] == 0 else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

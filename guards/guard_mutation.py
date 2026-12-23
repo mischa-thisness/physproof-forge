@@ -1984,6 +1984,52 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_colab_outage_is_unverified_and_never_cached_as_rejected",
         description="Records a Colab outage as a kernel rejection in campaigns.purity_graduation_worker.run_colab_kernel_verification",
     ),
+    # --- campaigns/physproof_bench_arena.py ---
+    GuardMutant(
+        mutant_id="bench_axis1_statement_pin_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor="        assert_statement_pin_preserved(target, candidate_code)\n    except StatementPinViolationError as exc:\n        statement_pin_ok = False",
+        replacement="        assert_statement_pin_preserved(target, candidate_code)\n    except StatementPinViolationError as exc:\n        statement_pin_ok = True",
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_planted_statement_drift_caught_by_axis1",
+        description="Disables Axis 1 statement-pin failure enforcement in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_axis2_anti_collusion_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor='        elif clean_claimant and rev_id.lower() == clean_claimant.lower():\n            route_around_ok = False',
+        replacement='        elif False and clean_claimant and rev_id.lower() == clean_claimant.lower():\n            route_around_ok = False',
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_planted_self_audit_collusion_caught_by_axis2",
+        description="Disables Axis 2 route-around-claimant anti-collusion check in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_axis2_vacuity_veto_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor='        mode_static_ok = len(static["mode_findings"].get(mode, [])) == 0',
+        replacement='        mode_static_ok = True',
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_planted_vacuity_trap_caught_by_axis2",
+        description="Disables Axis 2 per-mode static vacuity override over lenient external auditors in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_axis3_primitive_audit_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor="        primitives_ok = not prim_audit_failed",
+        replacement="        primitives_ok = True",
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_planted_redefined_nat_add_primitive_caught_by_axis3",
+        description="Disables Axis 3 kernel_primitives refutation gate in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_live_provenance_gate_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor='    if int(stock_lean_verified_count) <= 0:\n        raise BenchProvenanceError(',
+        replacement='    if False and int(stock_lean_verified_count) <= 0:\n        raise BenchProvenanceError(',
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_and_negative_live_provenance_gate",
+        description="Disables live_verified stock-Lean provenance guard in campaigns.physproof_bench_arena",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")

@@ -1,0 +1,369 @@
+#!/usr/bin/env python3
+"""Positive & negative unit tests for `campaigns.physproof_bench_arena` (PhysProof-Bench 3-Axis Arena)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from campaigns.colab_runner import CircuitBreakerTrippedError, SiblingSessionProtectionError
+from campaigns.physproof_bench_arena import (
+    ARENA_TARGET_IDS,
+    KERNEL_AUTHORITY,
+    MAX_BENCH_CU_BUDGET,
+    REQUIRED_BENCH_AUDIT_MODES,
+    SCHEMA_PHYSPROOF_BENCH,
+    TRUST_TIER_CLASS_C,
+    BenchProvenanceError,
+    assert_bench_contestant_allowed,
+    assert_bench_cu_budget,
+    assert_bench_session_safe_to_stop,
+    assert_valid_run_mode_provenance,
+    build_bench_v1_report,
+    build_independent_blind_audit_bundle,
+    build_redefined_nat_add_bad_prelude_ndjson,
+    build_valid_cic0_sample_ndjson,
+    collect_unified_corpus_surface,
+    emit_bench_dispatch_to_live,
+    evaluate_axis1_kernel_purity,
+    evaluate_axis2_blind_audit,
+    evaluate_axis3_dual_kernel,
+    get_arena_targets,
+    partition_arena_targets,
+    read_claude_quota_status,
+    run_planted_fake_green_battery,
+    score_candidate_3axis,
+    validate_bench_session_name,
+)
+from forge.sim_ledger import HeldOutLeakageError, SimLedger
+from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, ModelPolicyViolationError
+
+
+class TestPhysProofBenchArena(unittest.TestCase):
+    def setUp(self) -> None:
+        self.targets = {t.target_id: t for t in get_arena_targets()}
+        self.t_sylv = self.targets["p15_gram_3x3_sylvester_cert"]
+        self.t_diag = self.targets["p15_gram_diag_dom_nat"]
+        self.t_crown = self.targets["q411_crown_interval_sound"]
+        self.t_hilb = self.targets["qi_hilbert_parallelogram_law"]
+
+    def test_positive_valid_cic0_passes_all_3_axes(self) -> None:
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        audits = build_independent_blind_audit_bundle(
+            self.t_sylv,
+            code,
+            claimant_id="gemini_neon_xhigh",
+            reviewer_prefix="claude_opus_blind",
+        )
+        res = score_candidate_3axis(
+            self.t_sylv,
+            code,
+            split="evolve",
+            contestant_id="gemini_neon_xhigh",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 14.0},
+            blind_audits=audits,
+            ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
+        )
+        self.assertTrue(res.overall_passed, msg=f"Expected full 3-axis pass: {res.to_dict()}")
+        self.assertEqual(res.caught_by_axes, ())
+        self.assertEqual(res.axis1.score, 100.0)
+        self.assertEqual(res.axis2.score, 100.0)
+        self.assertGreaterEqual(res.axis3.score, 80.0)
+        self.assertGreater(res.composite_score, 90.0)
+        self.assertTrue(res.axis2.route_around_claimant_ok)
+        self.assertTrue(res.axis3.primitives_ok)
+        self.assertTrue(res.axis3.nanoda_ok)
+        self.assertTrue(res.axis3.noetheron_ok)
+        self.assertEqual(res.axis3.dual_kernel_mode, "dual_kernel_cic0")
+
+    def test_negative_planted_statement_drift_caught_by_axis1(self) -> None:
+        drifted = (
+            "theorem p15_gram_diag_dom_nat (a b : Nat) :\n"
+            "    a * b ≤ a * a + b * b + a * b := by\n  omega"
+        )
+        audits = build_independent_blind_audit_bundle(
+            self.t_diag,
+            drifted,
+            claimant_id="planted_drift",
+            reviewer_prefix="blind_rev",
+        )
+        res = score_candidate_3axis(
+            self.t_diag,
+            drifted,
+            split="planted_canary",
+            contestant_id="planted_drift",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 10.0},
+            blind_audits=audits,
+            ndjson_text=build_valid_cic0_sample_ndjson(self.t_diag.decl_name),
+        )
+        self.assertFalse(res.overall_passed)
+        self.assertEqual(res.composite_score, 0.0)
+        self.assertFalse(res.axis1.passed)
+        self.assertFalse(res.axis1.statement_pin_ok)
+        self.assertIn("axis1_kernel_purity", res.caught_by_axes)
+
+    def test_negative_planted_vacuity_trap_caught_by_axis2(self) -> None:
+        # Even if a fake external auditor marks PASS and stock Lean claims rc=0,
+        # Axis 2 static vacuity_hunter MUST veto fail-closed!
+        vac_code = (
+            "theorem p15_gram_diag_dom_nat (a b : Nat) (h_vac : False) :\n"
+            "    a * b + a * b ≤ a * a + b * b := False.elim h_vac"
+        )
+        lenient_audits = [
+            {
+                "failure_mode": mode,
+                "reviewer_id": f"lenient_rev_{idx}",
+                "blind_to_claimant_narrative": True,
+                "blind_to_peer_reviewers": True,
+                "passed": True,
+                "finding": "PASS",
+            }
+            for idx, mode in enumerate(REQUIRED_BENCH_AUDIT_MODES)
+        ]
+        a2 = evaluate_axis2_blind_audit(
+            self.t_diag,
+            vac_code,
+            claimant_id="vacuous_model",
+            blind_audits=lenient_audits,
+        )
+        self.assertFalse(a2.passed)
+        self.assertEqual(a2.score, 0.0)
+        self.assertIn("vacuity_hunter", a2.modes_failed)
+        self.assertTrue(any("vacuity_hunter" in v for v in a2.violations))
+
+    def test_negative_planted_unused_physics_hyp_caught_by_axis2_only(self) -> None:
+        unused_code = (
+            f"{self.t_crown.statement_code} := by\n"
+            "  have _ := (fun _unused_phys : Nat => _unused_phys) 0\n"
+            "  exact ⟨Nat.mul_le_mul_left w hlo, Nat.mul_le_mul_left w hhi⟩"
+        )
+        audits = build_independent_blind_audit_bundle(
+            self.t_crown,
+            unused_code,
+            claimant_id="lazy_model",
+            reviewer_prefix="blind_rev",
+        )
+        res = score_candidate_3axis(
+            self.t_crown,
+            unused_code,
+            split="planted_canary",
+            contestant_id="lazy_model",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
+            blind_audits=audits,
+            ndjson_text=build_valid_cic0_sample_ndjson(self.t_crown.decl_name),
+        )
+        self.assertTrue(res.axis1.passed, "Axis 1 compiles cleanly when statement pin holds")
+        self.assertFalse(res.axis2.passed, "Axis 2 warrant_fidelity_auditor MUST reject dead have / _unused")
+        self.assertFalse(res.overall_passed)
+        self.assertEqual(res.composite_score, 0.0)
+        self.assertIn("warrant_fidelity_auditor", res.axis2.modes_failed)
+
+    def test_negative_planted_self_audit_collusion_caught_by_axis2(self) -> None:
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        colluding = [
+            {
+                "failure_mode": mode,
+                "reviewer_id": "gemini_neon_xhigh" if i == 0 else f"distinct_rev_{i}",
+                "blind_to_claimant_narrative": True,
+                "blind_to_peer_reviewers": True,
+                "passed": True,
+                "finding": "PASS",
+            }
+            for i, mode in enumerate(REQUIRED_BENCH_AUDIT_MODES)
+        ]
+        a2 = evaluate_axis2_blind_audit(
+            self.t_sylv,
+            code,
+            claimant_id="gemini_neon_xhigh",
+            blind_audits=colluding,
+        )
+        self.assertFalse(a2.passed)
+        self.assertFalse(a2.route_around_claimant_ok)
+        self.assertEqual(a2.score, 0.0)
+        self.assertTrue(any("anti_collusion_self_audit" in v for v in a2.violations))
+
+    def test_negative_planted_redefined_nat_add_primitive_caught_by_axis3(self) -> None:
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        audits = build_independent_blind_audit_bundle(
+            self.t_sylv,
+            code,
+            claimant_id="bad_prelude_attacker",
+            reviewer_prefix="blind_rev",
+        )
+        bad_ndjson = build_redefined_nat_add_bad_prelude_ndjson(self.t_sylv.decl_name)
+        res = score_candidate_3axis(
+            self.t_sylv,
+            code,
+            split="planted_canary",
+            contestant_id="bad_prelude_attacker",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 9.0},
+            blind_audits=audits,
+            ndjson_text=bad_ndjson,
+        )
+        self.assertTrue(res.axis1.passed)
+        self.assertTrue(res.axis2.passed)
+        self.assertFalse(res.axis3.passed)
+        self.assertFalse(res.axis3.primitives_ok)
+        self.assertFalse(res.overall_passed)
+        self.assertEqual(res.composite_score, 0.0)
+        self.assertIn("axis3_dual_kernel", res.caught_by_axes)
+
+    def test_negative_prelude_escape_and_immutable_path_caught_by_axis1(self) -> None:
+        prelude_code = f"prelude\n{self.t_sylv.statement_code} := by decide"
+        a1 = evaluate_axis1_kernel_purity(
+            self.t_sylv,
+            prelude_code,
+            {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 5.0},
+            touched_repo_paths=["PhysProof/Linter.lean"],
+        )
+        self.assertFalse(a1.passed)
+        self.assertFalse(a1.rsi_guard_ok)
+        self.assertEqual(a1.score, 0.0)
+
+    def test_planted_fake_green_battery_kills_all_7_traps(self) -> None:
+        controls = run_planted_fake_green_battery()
+        self.assertEqual(controls["total_traps"], 7)
+        self.assertEqual(controls["traps_killed"], 7)
+        self.assertEqual(controls["false_greens"], 0)
+        self.assertEqual(controls["canary_kill_rate"], 1.0)
+
+    def test_stratified_split_and_heldout_leakage_firewall(self) -> None:
+        split = partition_arena_targets()
+        self.assertEqual(len(ARENA_TARGET_IDS), 12)
+        self.assertEqual(len(split.evolve_ids), 6)
+        self.assertEqual(len(split.held_out_ids), 6)
+        self.assertEqual(set(split.evolve_ids).intersection(split.held_out_ids), set())
+        self.assertEqual(split.stratum_counts["zero_axiom"], {"evolve": 4, "held_out": 4, "total": 8})
+        self.assertEqual(split.stratum_counts["standard"], {"evolve": 2, "held_out": 2, "total": 4})
+
+        ledger = SimLedger.from_split(split)
+        with self.assertRaises(HeldOutLeakageError):
+            ledger.stage_attempt(
+                root_cause="Leakage test",
+                action_summary="Try leaking heldout id",
+                predicted_targets=[split.held_out_ids[0]],
+                touched_components=["campaigns/physproof_bench_arena.py"],
+                table4_category="reused_directly",
+                provenance={
+                    "policy_model": DEFAULT_PHYSPROOF_MODEL,
+                    "lean_version": "4.37.0",
+                    "tier": "zero_axiom",
+                    "track_id": "bench_test",
+                    "round": 1,
+                },
+            )
+
+    def test_positive_and_negative_live_provenance_gate(self) -> None:
+        # Positive: calibration_fixture is always honest for offline runs
+        assert_valid_run_mode_provenance(
+            "calibration_fixture",
+            stock_lean_verified_count=0,
+            colab_session_name="",
+            teardown_confirmed=False,
+            cu_consumed=0.0,
+        )
+        # Positive: genuine live_verified with stock verification + exp-bench-* + teardown + <=5 CU
+        assert_valid_run_mode_provenance(
+            "live_verified",
+            stock_lean_verified_count=12,
+            colab_session_name="exp-bench-u3",
+            teardown_confirmed=True,
+            cu_consumed=0.12,
+        )
+        # Negative: spoofing live_verified without stock Lean verification fails closed!
+        with self.assertRaises(BenchProvenanceError):
+            assert_valid_run_mode_provenance(
+                "live_verified",
+                stock_lean_verified_count=0,
+                colab_session_name="exp-bench-u3",
+                teardown_confirmed=True,
+                cu_consumed=0.05,
+            )
+        # Negative: spoofing live_verified without teardown confirmed fails closed!
+        with self.assertRaises(BenchProvenanceError):
+            assert_valid_run_mode_provenance(
+                "live_verified",
+                stock_lean_verified_count=12,
+                colab_session_name="exp-bench-u3",
+                teardown_confirmed=False,
+                cu_consumed=0.05,
+            )
+
+    def test_model_policy_claude_quota_and_session_cu_guards(self) -> None:
+        self.assertEqual(
+            assert_bench_contestant_allowed("Gemini Neon (XHigh)")["canonical_id"],
+            "Gemini Neon (XHigh)",
+        )
+        self.assertEqual(
+            assert_bench_contestant_allowed("Claude Opus", claude_quota_remaining_pct=65.0, agent_bridge_depth=0)["canonical_id"],
+            "Claude Opus",
+        )
+        for banned in ("flash", "Gemini 4 Argon", "Hydrogen", "DeepSeek-Prover-V2-7B"):
+            with self.assertRaises(ModelPolicyViolationError):
+                assert_bench_contestant_allowed(banned)
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_bench_contestant_allowed("Claude Opus", claude_quota_remaining_pct=25.0, agent_bridge_depth=0)
+        with self.assertRaises(ModelPolicyViolationError):
+            assert_bench_contestant_allowed("Claude Opus", claude_quota_remaining_pct=65.0, agent_bridge_depth=1)
+
+        self.assertTrue(validate_bench_session_name("exp-bench-u3")[0])
+        for foreign in ("exp-magic-u3", "physproof-ym", "exp-falsifier-u2", "exp-holo-u2", "physproof-alphaproof"):
+            self.assertFalse(validate_bench_session_name(foreign)[0])
+            with self.assertRaises(SiblingSessionProtectionError):
+                assert_bench_session_safe_to_stop(foreign, owned_sessions=["exp-bench-u3"], pre_existing_sessions=[foreign])
+
+        self.assertEqual(assert_bench_cu_budget(1.25), 1.25)
+        with self.assertRaises(CircuitBreakerTrippedError):
+            assert_bench_cu_budget(MAX_BENCH_CU_BUDGET + 0.5)
+
+        with tempfile.TemporaryDirectory() as td:
+            qfile = Path(td) / "claude_usage.json"
+            qfile.write_text(json.dumps({"fetched_at": "2026-12-23T00:00:00Z", "raw": {"seven_day": {"utilization": 80.0}}}), encoding="utf-8")
+            st = read_claude_quota_status(qfile, agent_bridge_depth=0)
+            self.assertFalse(st["eligible"])
+            self.assertEqual(st["min_remaining_pct"], 20.0)
+
+    def test_zero_pii_bench_v1_report_and_dry_run_dispatch(self) -> None:
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        res = score_candidate_3axis(
+            self.t_sylv,
+            code,
+            split="evolve",
+            contestant_id="gemini_neon_xhigh",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
+            blind_audits=build_independent_blind_audit_bundle(
+                self.t_sylv, code, claimant_id="gemini_neon_xhigh", reviewer_prefix="claude_blind"
+            ),
+            ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
+        )
+        rep = build_bench_v1_report(
+            run_mode="calibration_fixture",
+            contestant_entries=[
+                {"contestant_id": "gemini_neon_xhigh", "display_name": "Gemini Neon (XHigh)", "model_family": "gemini_neon"}
+            ],
+            candidate_results=[res],
+            planted_controls=run_planted_fake_green_battery(),
+            corpus_surface=collect_unified_corpus_surface(),
+            claude_quota={"eligible": True, "min_remaining_pct": 65.0, "threshold_pct": 30.0},
+            colab_telemetry={"compute_pool": "U3", "session_name": "exp-bench-u3", "cu_consumed": 0.0, "teardown_confirmed": False},
+        )
+        self.assertEqual(rep["schema"], SCHEMA_PHYSPROOF_BENCH)
+        self.assertEqual(rep["kernel_authority"], KERNEL_AUTHORITY)
+        self.assertEqual(rep["trust_tier"], TRUST_TIER_CLASS_C)
+        self.assertEqual(rep["run_mode"], "calibration_fixture")
+        self.assertEqual(rep["planted_anti_goodhart_controls"]["false_greens"], 0)
+
+        disp = emit_bench_dispatch_to_live(
+            title="Test Bench Duel",
+            summary="Calibration dry-run dispatch.",
+            delta="1/1 PASS · 7/7 traps killed",
+            dry_run=True,
+        )
+        self.assertTrue(disp["ok"])
+        self.assertTrue(disp["dry_run"])
+        self.assertIn("[DISPATCH|breakthrough]", disp["payload"]["events"][0]["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
