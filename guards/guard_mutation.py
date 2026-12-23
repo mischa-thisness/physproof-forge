@@ -2264,6 +2264,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_rejects_tampered_toploc_commitment",
         description="Disables 258-byte TOPLOC activation provenance commitment check in simplex_pcbm_emit",
     ),
+    # --- campaigns/ym_lattice_gribov_campaign.py (DR-20261223-49DF) ---
+    GuardMutant(
+        mutant_id="ym_campaign_fp64_sku_ban_disabled",
+        rel_path="campaigns/ym_lattice_gribov_campaign.py",
+        anchor='    if not jax_enable_x64:\n        raise YMCampaignGuardError("FP64 required: JAX_ENABLE_X64 must be enabled for lattice MC & Gribov.")',
+        replacement='    if False and not jax_enable_x64:\n        raise YMCampaignGuardError("FP64 required: JAX_ENABLE_X64 must be enabled for lattice MC & Gribov.")',
+        positive_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_valid_guards_pass",
+        negative_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_banned_fp64_sku_rejected",
+        description="Disables FP64 JAX_ENABLE_X64 guard in ym_lattice_gribov_campaign",
+    ),
+    GuardMutant(
+        mutant_id="ym_campaign_cu_cap_disabled",
+        rel_path="campaigns/ym_lattice_gribov_campaign.py",
+        anchor='    if est > cap:\n        raise YMCampaignGuardError(f"Estimated CU {est:.2f} exceeds hard expedition cap {cap:.2f} CU.")',
+        replacement='    if False and est > cap:\n        raise YMCampaignGuardError(f"Estimated CU {est:.2f} exceeds hard expedition cap {cap:.2f} CU.")',
+        positive_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_valid_guards_pass",
+        negative_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_cu_budget_cap_rejected",
+        description="Disables 8.0 CU hard expedition cap in ym_lattice_gribov_campaign",
+    ),
+    GuardMutant(
+        mutant_id="ym_campaign_sibling_teardown_guard_disabled",
+        rel_path="campaigns/ym_lattice_gribov_campaign.py",
+        anchor='    if name in PROTECTED_SIBLING_SESSIONS or name != owned_session:',
+        replacement='    if False and (name in PROTECTED_SIBLING_SESSIONS or name != owned_session):',
+        positive_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_valid_guards_pass",
+        negative_test="tests.test_ym_cic0_campaign.TestYMCic0AndCampaign.test_sibling_teardown_rejected",
+        description="Disables sibling-session teardown protection in ym_lattice_gribov_campaign",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
