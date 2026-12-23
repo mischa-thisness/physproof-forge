@@ -883,3 +883,331 @@ def build_canonical_quadrotor_simplex_spec(*, rogue_neural: bool = False) -> Sim
         lyap_u_coeff_q411=128,
         lyap_drift_q20=0,
     )
+
+
+# --- Byte-Exact Differential Lockstep with Lean Pure-CIC_0 `PhysProofOS.Q411PcbmCompiler0` (CI-4) ---
+# Exact ABI register mapping from `PhysProofOS.Q411PcbmCompiler0.RegId0`:
+Q411_C0_RZERO: int = 0   # x0
+Q411_C0_RT0: int = 5     # x5
+Q411_C0_RT1: int = 6     # x6
+Q411_C0_RT2: int = 7     # x7
+Q411_C0_RA0: int = 10    # x10 (accumulator & output u_safe)
+Q411_C0_RA1: int = 11    # x11 (certified fallback u_fb)
+Q411_C0_RA2: int = 12    # x12 (Lyapunov deltaV)
+Q411_C0_RX0IN: int = 13  # x13 (state x0)
+Q411_C0_RX1IN: int = 14  # x14 (state x1)
+Q411_C0_RA7: int = 17    # x17 (ECALL ABI id = 93)
+Q411_C0_ECALL_EXIT: int = 93
+
+_RV_OP_BRANCH: int = 0b110_0011
+_RV_OP_JALR: int = 0b110_0111
+_RV_OP_JAL: int = 0b110_1111
+
+
+@dataclass(frozen=True)
+class Q411Compiler0Spec:
+    """Exact mirror of `PhysProofOS.Q411PcbmCompiler0.Q411SimplexSpec`."""
+
+    w0: int
+    w1: int
+    bias: int
+    eps_ode: int
+
+
+Q411_COMPILER0_DEMO_SPEC = Q411Compiler0Spec(w0=-2048, w1=1024, bias=512, eps_ode=64)
+
+
+def eval_q411_compiler0_spec(
+    spec: Q411Compiler0Spec,
+    x0: int,
+    x1: int,
+    u_fb: int,
+    delta_v: int,
+) -> int:
+    """Exact mathematical semantics of `PhysProofOS.Q411PcbmCompiler0.evalQ411SimplexSpec`."""
+    raw = spec.bias + spec.w0 * x0 + spec.w1 * x1
+    u_nn = 0 if raw < 0 else raw
+    return u_nn if (delta_v + spec.eps_ode) < 0 else u_fb
+
+
+def compile_q411_compiler0_ir(spec: Q411Compiler0Spec) -> tuple[tuple[Any, ...], ...]:
+    """Exact 15-op `Rv64Op0` sequence matching `PhysProofOS.Q411PcbmCompiler0.compileQ411Simplex0`."""
+    return (
+        ("li", Q411_C0_RA0, spec.bias),
+        ("li", Q411_C0_RT0, spec.w0),
+        ("mul", Q411_C0_RT1, Q411_C0_RT0, Q411_C0_RX0IN),
+        ("add", Q411_C0_RA0, Q411_C0_RA0, Q411_C0_RT1),
+        ("li", Q411_C0_RT0, spec.w1),
+        ("mul", Q411_C0_RT1, Q411_C0_RT0, Q411_C0_RX1IN),
+        ("add", Q411_C0_RA0, Q411_C0_RA0, Q411_C0_RT1),
+        ("sltZero", Q411_C0_RT2, Q411_C0_RA0),
+        ("ctClampZero", Q411_C0_RA0, Q411_C0_RA0, Q411_C0_RT2),
+        ("li", Q411_C0_RT0, spec.eps_ode),
+        ("add", Q411_C0_RT1, Q411_C0_RA2, Q411_C0_RT0),
+        ("sltZero", Q411_C0_RT2, Q411_C0_RT1),
+        ("ctSelect", Q411_C0_RA0, Q411_C0_RT2, Q411_C0_RA0, Q411_C0_RA1),
+        ("li", Q411_C0_RA7, Q411_C0_ECALL_EXIT),
+        ("ecallExit",),
+    )
+
+
+def _rv_slti(rd: int, rs1: int, imm: int) -> int:
+    from control.polytope_crown_6d import _RV_OP_IMM, _rv_i
+
+    return _rv_i(_RV_OP_IMM, 0b010, rd, rs1, imm)
+
+
+def emit_q411_compiler0_rv64_words(spec: Q411Compiler0Spec) -> list[int]:
+    """Lower `PhysProofOS.Q411PcbmCompiler0.compileQ411Simplex0` into exact branchless RV64IM words."""
+    from control.polytope_crown_6d import (
+        _emit_rv_const_i32,
+        _rv_add,
+        _rv_and,
+        _rv_ecall,
+        _rv_mul,
+        _rv_sub,
+        _rv_xori,
+    )
+
+    words: list[int] = []
+    for op in compile_q411_compiler0_ir(spec):
+        kind = op[0]
+        if kind == "li":
+            _emit_rv_const_i32(words, op[1], op[2])
+        elif kind == "mul":
+            words.append(_rv_mul(op[1], op[2], op[3]))
+        elif kind == "add":
+            words.append(_rv_add(op[1], op[2], op[3]))
+        elif kind == "sltZero":
+            words.append(_rv_slti(op[1], op[2], 0))
+        elif kind == "ctClampZero":
+            rd, rs1, m = op[1], op[2], op[3]
+            words.append(_rv_sub(m, Q411_C0_RZERO, m))
+            words.append(_rv_xori(m, m, -1))
+            words.append(_rv_and(rd, rs1, m))
+        elif kind == "ctSelect":
+            rd, c, t_reg, f_reg = op[1], op[2], op[3], op[4]
+            words.append(_rv_sub(c, Q411_C0_RZERO, c))
+            words.append(_rv_and(Q411_C0_RT0, t_reg, c))
+            words.append(_rv_xori(c, c, -1))
+            words.append(_rv_and(Q411_C0_RT1, f_reg, c))
+            words.append(_rv_add(rd, Q411_C0_RT0, Q411_C0_RT1))
+        elif kind == "ecallExit":
+            words.append(_rv_ecall())
+        else:
+            raise SimplexPcbmError(f"Unsupported Q411PcbmCompiler0 IR op: {op!r}")
+    return words
+
+
+def emit_q411_compiler0_rv64_bytes(spec: Q411Compiler0Spec) -> bytes:
+    """Encode `Q411PcbmCompiler0` RV64IM words as canonical little-endian machine bytes."""
+    return b"".join(struct.pack("<I", w) for w in emit_q411_compiler0_rv64_words(spec))
+
+
+def _decode_compiler0_word(w: int) -> tuple[Any, ...]:
+    from control.polytope_crown_6d import (
+        _RV_OP_IMM,
+        _RV_OP_LUI,
+        _RV_OP_OP,
+        _RV_OP_SYSTEM,
+        _sext,
+    )
+
+    if (w & 0b11) != 0b11:
+        raise SimplexPcbmError(f"Compressed RVC word rejected by Q411PcbmCompiler0: 0x{w:08x}")
+    op = w & 0x7F
+    rd = (w >> 7) & 0x1F
+    f3 = (w >> 12) & 0x7
+    rs1 = (w >> 15) & 0x1F
+    rs2 = (w >> 20) & 0x1F
+    f7 = (w >> 25) & 0x7F
+    if op == _RV_OP_LUI:
+        return ("lui", rd, _sext(w & 0xFFFF_F000, 32))
+    if op == _RV_OP_IMM:
+        imm = _sext(w >> 20, 12)
+        if f3 == 0b000:
+            return ("addi", rd, rs1, imm)
+        if f3 == 0b010:
+            return ("slti", rd, rs1, imm)
+        if f3 == 0b100:
+            return ("xori", rd, rs1, imm)
+        raise SimplexPcbmError(f"Unsupported OP_IMM word in Q411PcbmCompiler0: 0x{w:08x}")
+    if op == _RV_OP_OP:
+        if (f7, f3) == (0, 0):
+            return ("add", rd, rs1, rs2)
+        if (f7, f3) == (0b010_0000, 0):
+            return ("sub", rd, rs1, rs2)
+        if (f7, f3) == (0, 0b111):
+            return ("and", rd, rs1, rs2)
+        if (f7, f3) == (1, 0):
+            return ("mul", rd, rs1, rs2)
+        raise SimplexPcbmError(f"Unsupported OP word in Q411PcbmCompiler0: 0x{w:08x}")
+    if op == _RV_OP_SYSTEM and w == 0x0000_0073:
+        return ("ecallExit",)
+    raise SimplexPcbmError(f"Unsupported RV64IM word in Q411PcbmCompiler0: 0x{w:08x}")
+
+
+def lift_rv64_words_to_compiler0_ir(words: Sequence[int]) -> tuple[tuple[Any, ...], ...]:
+    """Fail-closed lifter decoding raw 32-bit RV64IM machine words into `Q411PcbmCompiler0.Rv64Op0`."""
+    decoded = [_decode_compiler0_word(w) for w in words]
+    ir: list[tuple[Any, ...]] = []
+    i = 0
+    n = len(decoded)
+    while i < n:
+        cur = decoded[i]
+        # 5-word constant-time ctSelect pattern
+        if (
+            i + 4 < n
+            and cur[0] == "sub"
+            and cur[2] == Q411_C0_RZERO
+            and cur[1] == cur[3]
+            and decoded[i + 1][0] == "and"
+            and decoded[i + 1][1] == Q411_C0_RT0
+            and decoded[i + 1][3] == cur[1]
+            and decoded[i + 2] == ("xori", cur[1], cur[1], -1)
+            and decoded[i + 3][0] == "and"
+            and decoded[i + 3][1] == Q411_C0_RT1
+            and decoded[i + 3][3] == cur[1]
+            and decoded[i + 4][0] == "add"
+            and decoded[i + 4][2] == Q411_C0_RT0
+            and decoded[i + 4][3] == Q411_C0_RT1
+        ):
+            ir.append(("ctSelect", decoded[i + 4][1], cur[1], decoded[i + 1][2], decoded[i + 3][2]))
+            i += 5
+            continue
+        # 3-word constant-time ctClampZero pattern
+        if (
+            i + 2 < n
+            and cur[0] == "sub"
+            and cur[2] == Q411_C0_RZERO
+            and cur[1] == cur[3]
+            and decoded[i + 1] == ("xori", cur[1], cur[1], -1)
+            and decoded[i + 2][0] == "and"
+            and decoded[i + 2][3] == cur[1]
+        ):
+            ir.append(("ctClampZero", decoded[i + 2][1], decoded[i + 2][2], cur[1]))
+            i += 3
+            continue
+        # LUI [+ ADDI] -> li
+        if cur[0] == "lui":
+            if i + 1 < n and decoded[i + 1][0] == "addi" and decoded[i + 1][1] == cur[1] and decoded[i + 1][2] == cur[1]:
+                ir.append(("li", cur[1], cur[2] + decoded[i + 1][3]))
+                i += 2
+            else:
+                ir.append(("li", cur[1], cur[2]))
+                i += 1
+            continue
+        if cur[0] == "addi" and cur[2] == Q411_C0_RZERO:
+            ir.append(("li", cur[1], cur[3]))
+        elif cur[0] == "addi":
+            ir.append(cur)
+        elif cur[0] == "slti" and cur[3] == 0:
+            ir.append(("sltZero", cur[1], cur[2]))
+        elif cur[0] in ("add", "mul", "ecallExit"):
+            ir.append(cur)
+        else:
+            raise SimplexPcbmError(f"Unrecognized Q411PcbmCompiler0 instruction pattern at word {i}: {cur!r}")
+        i += 1
+    return tuple(ir)
+
+
+def simulate_q411_compiler0_rv64(
+    words: Sequence[int],
+    x0: int,
+    x1: int,
+    u_fb: int,
+    delta_v: int,
+) -> dict[str, int]:
+    """Bit-exact RV64IM machine-word interpreter matching `Q411PcbmCompiler0.RegFile0` ABI."""
+    from control.polytope_crown_6d import _sext
+
+    mask64 = (1 << 64) - 1
+    regs = [0] * 32
+    regs[Q411_C0_RX0IN] = int(x0) & mask64
+    regs[Q411_C0_RX1IN] = int(x1) & mask64
+    regs[Q411_C0_RA1] = int(u_fb) & mask64
+    regs[Q411_C0_RA2] = int(delta_v) & mask64
+    halted = False
+    for w in words:
+        ins = _decode_compiler0_word(w)
+        regs[0] = 0
+        kind = ins[0]
+        if kind == "lui":
+            regs[ins[1]] = ins[2] & mask64
+        elif kind == "addi":
+            regs[ins[1]] = (regs[ins[2]] + ins[3]) & mask64
+        elif kind == "slti":
+            regs[ins[1]] = 1 if _sext(regs[ins[2]], 64) < ins[3] else 0
+        elif kind == "xori":
+            regs[ins[1]] = (regs[ins[2]] ^ (ins[3] & mask64)) & mask64
+        elif kind == "add":
+            regs[ins[1]] = (regs[ins[2]] + regs[ins[3]]) & mask64
+        elif kind == "sub":
+            regs[ins[1]] = (regs[ins[2]] - regs[ins[3]]) & mask64
+        elif kind == "and":
+            regs[ins[1]] = (regs[ins[2]] & regs[ins[3]]) & mask64
+        elif kind == "mul":
+            regs[ins[1]] = (_sext(regs[ins[2]], 64) * _sext(regs[ins[3]], 64)) & mask64
+        elif kind == "ecallExit":
+            if regs[Q411_C0_RA7] != Q411_C0_ECALL_EXIT:
+                raise SimplexPcbmError(f"Unauthorized ECALL a7={regs[Q411_C0_RA7]}")
+            halted = True
+            break
+        regs[0] = 0
+    if not halted:
+        raise SimplexPcbmError("Q411PcbmCompiler0 RV64IM payload did not halt via ECALL")
+    return {"a0": _sext(regs[Q411_C0_RA0], 64), "a7": regs[Q411_C0_RA7], "insns": len(words)}
+
+
+def verify_q411_compiler0_lockstep(
+    spec: Q411Compiler0Spec,
+    candidate_bytes: bytes,
+    test_vectors: Sequence[tuple[int, int, int, int]],
+) -> dict[str, Any]:
+    """Fail-closed byte-exact differential lockstep validator against `PhysProofOS.Q411PcbmCompiler0`.
+
+    Enforces:
+      1. 4-byte aligned, non-empty, strictly branchless RV64IM stream (`isBranchlessProg0`);
+      2. Lifted `Rv64Op0` IR exact equality against `compileQ411Simplex0 spec` (`validateQ411Pcbm0`);
+      3. Raw little-endian machine-word byte-exact equality against canonical RV64IM lowering;
+      4. Differential execution parity against `evalQ411SimplexSpec` on all `test_vectors` with `a7 == 93`.
+    """
+    if not candidate_bytes or (len(candidate_bytes) & 3) != 0:
+        raise SimplexPcbmError(f"Unaligned or empty RV64IM byte stream: len={len(candidate_bytes)}")
+    if not test_vectors:
+        raise SimplexPcbmError("At least one differential test vector is required")
+
+    words = [struct.unpack_from("<I", candidate_bytes, off)[0] for off in range(0, len(candidate_bytes), 4)]
+    for w in words:
+        if (w & 0x7F) in (_RV_OP_BRANCH, _RV_OP_JAL, _RV_OP_JALR):
+            raise SimplexPcbmError(f"Branch or jump forbidden by Q411PcbmCompiler0.isBranchlessProg0: 0x{w:08x}")
+
+    expected_ir = compile_q411_compiler0_ir(spec)
+    lifted_ir = lift_rv64_words_to_compiler0_ir(words)
+    if lifted_ir != expected_ir:
+        raise SimplexPcbmError(
+            f"Q411PcbmCompiler0 IR lockstep mismatch: lifted {len(lifted_ir)} ops != expected {len(expected_ir)} ops"
+        )
+
+    expected_bytes = emit_q411_compiler0_rv64_bytes(spec)
+    if candidate_bytes != expected_bytes:
+        raise SimplexPcbmError("Q411PcbmCompiler0 byte-exact RV64IM encoding mismatch")
+
+    for idx, (x0, x1, u_fb, delta_v) in enumerate(test_vectors):
+        sim = simulate_q411_compiler0_rv64(words, x0, x1, u_fb, delta_v)
+        ref = eval_q411_compiler0_spec(spec, x0, x1, u_fb, delta_v)
+        if sim["a0"] != ref or sim["a7"] != Q411_C0_ECALL_EXIT:
+            raise SimplexPcbmError(
+                f"Q411PcbmCompiler0 differential execution mismatch at vector {idx}: got {sim}, expected a0={ref}"
+            )
+
+    return {
+        "ok": True,
+        "ir_ops": len(lifted_ir),
+        "rv64_words": len(words),
+        "rv64_bytes": len(candidate_bytes),
+        "branchless": True,
+        "byte_exact": True,
+        "vectors_verified": len(test_vectors),
+        "sha256": hashlib.sha256(candidate_bytes).hexdigest(),
+    }

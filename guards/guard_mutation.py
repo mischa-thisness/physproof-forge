@@ -2324,6 +2324,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_rejects_tampered_toploc_commitment",
         description="Disables 258-byte TOPLOC activation provenance commitment check in simplex_pcbm_emit",
     ),
+    GuardMutant(
+        mutant_id="simplex_compiler0_branchless_check_disabled",
+        rel_path="control/simplex_pcbm_emit.py",
+        anchor='        if (w & 0x7F) in (_RV_OP_BRANCH, _RV_OP_JAL, _RV_OP_JALR):\n            raise SimplexPcbmError(f"Branch or jump forbidden by Q411PcbmCompiler0.isBranchlessProg0: 0x{w:08x}")',
+        replacement='        if False and (w & 0x7F) in (_RV_OP_BRANCH, _RV_OP_JAL, _RV_OP_JALR):\n            raise SimplexPcbmError(f"Branch or jump forbidden by Q411PcbmCompiler0.isBranchlessProg0: 0x{w:08x}")',
+        positive_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_byte_exact_differential_lockstep_passes",
+        negative_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_rejects_mutants_c1_c2_c3_and_rogue_branch",
+        description="Disables early Q411PcbmCompiler0.isBranchlessProg0 branch/jump rejection gate",
+    ),
+    GuardMutant(
+        mutant_id="simplex_compiler0_ir_lockstep_disabled",
+        rel_path="control/simplex_pcbm_emit.py",
+        anchor='    if lifted_ir != expected_ir:\n        raise SimplexPcbmError(\n            f"Q411PcbmCompiler0 IR lockstep mismatch: lifted {len(lifted_ir)} ops != expected {len(expected_ir)} ops"\n        )',
+        replacement='    if False and lifted_ir != expected_ir:\n        raise SimplexPcbmError(\n            f"Q411PcbmCompiler0 IR lockstep mismatch: lifted {len(lifted_ir)} ops != expected {len(expected_ir)} ops"\n        )',
+        positive_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_byte_exact_differential_lockstep_passes",
+        negative_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_rejects_mutants_c1_c2_c3_and_rogue_branch",
+        description="Disables lifted Rv64Op0 IR structural lockstep check against PhysProofOS.Q411PcbmCompiler0",
+    ),
+    GuardMutant(
+        mutant_id="simplex_compiler0_byte_exact_check_disabled",
+        rel_path="control/simplex_pcbm_emit.py",
+        anchor='    if candidate_bytes != expected_bytes:\n        raise SimplexPcbmError("Q411PcbmCompiler0 byte-exact RV64IM encoding mismatch")',
+        replacement='    if False and candidate_bytes != expected_bytes:\n        raise SimplexPcbmError("Q411PcbmCompiler0 byte-exact RV64IM encoding mismatch")',
+        positive_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_byte_exact_differential_lockstep_passes",
+        negative_test="tests.test_simplex_pcbm_emit.TestSimplexPcbmEmit.test_q411_compiler0_rejects_semantically_equivalent_noncanonical_encoding",
+        description="Disables byte-exact RV64IM machine-word lockstep check against PhysProofOS.Q411PcbmCompiler0",
+    ),
     # --- campaigns/ym_lattice_gribov_campaign.py (DR-20261223-49DF) ---
     GuardMutant(
         mutant_id="ym_campaign_fp64_sku_ban_disabled",

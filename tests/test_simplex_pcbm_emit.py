@@ -12,22 +12,36 @@ from control.simplex_pcbm_emit import (
     P61,
     PCA1_BASE_LEN,
     PCA1_DUAL_LEN,
+    Q411_C0_RA0,
+    Q411_C0_RA1,
+    Q411_C0_RT0,
+    Q411_C0_RT1,
+    Q411_C0_RT2,
+    Q411_COMPILER0_DEMO_SPEC,
     QUADROTOR_6D_ODE_SPEC,
     TOPLOC_COMMIT_BYTES,
+    Q411Compiler0Spec,
     SimplexDualControllerSpec,
     SimplexPcbmError,
     WcP61Key,
     build_canonical_quadrotor_simplex_spec,
+    compile_q411_compiler0_ir,
     compute_toploc_commitment,
+    emit_q411_compiler0_rv64_bytes,
+    emit_q411_compiler0_rv64_words,
     emit_simplex_pcbm_bundle,
     encode_pca1_envelope,
     eps_ode_margin,
     eval_delta_v_q20,
+    eval_q411_compiler0_spec,
     eval_simplex_dual_controller,
+    lift_rv64_words_to_compiler0_ir,
     q411_mac_exact,
     sat_q411,
+    simulate_q411_compiler0_rv64,
     simulate_simplex_rv64im,
     verify_pca1_envelope,
+    verify_q411_compiler0_lockstep,
     verify_simplex_pcbm_bundle,
     verify_toploc_commitment,
 )
@@ -268,6 +282,83 @@ class TestSimplexPcbmEmit(unittest.TestCase):
         re_env = encode_pca1_envelope(bytes(corrupt_pcbm), TEST_KEY)
         with self.assertRaises(SimplexPcbmError):
             verify_simplex_pcbm_bundle(re_env, TEST_KEY, ctrl, TEST_STATES)
+
+    # --- CI-4: Byte-Exact Differential Lockstep with Pure-CIC_0 PhysProofOS.Q411PcbmCompiler0 ---
+
+    def test_q411_compiler0_byte_exact_differential_lockstep_passes(self) -> None:
+        vectors = (
+            (1, 1, -777, -100),   # deltaV + epsOde = -36 < 0 -> admits ReLU(512 - 2048 + 1024) = 0
+            (-2, 3, -777, -100),  # deltaV + epsOde < 0 -> admits ReLU(512 + 4096 + 3072) = 7680
+            (-2, 3, -777, -64),   # boundary deltaV + epsOde = 0 -> NOT < 0 -> selects fallback -777
+            (0, 0, -555, 200),    # positive deltaV -> selects fallback -555
+            (10, -5, 42, -500),   # negative pre-ReLU -> clamped to 0, admitted
+        )
+        for spec in (
+            Q411_COMPILER0_DEMO_SPEC,
+            Q411Compiler0Spec(w0=4096, w1=-3000, bias=12000, eps_ode=8192),  # exercises LUI+ADDI 32-bit li
+        ):
+            raw = emit_q411_compiler0_rv64_bytes(spec)
+            ver = verify_q411_compiler0_lockstep(spec, raw, vectors)
+            self.assertTrue(ver["ok"])
+            self.assertTrue(ver["branchless"])
+            self.assertTrue(ver["byte_exact"])
+            self.assertEqual(ver["ir_ops"], 15)
+            self.assertEqual(ver["vectors_verified"], len(vectors))
+            words = emit_q411_compiler0_rv64_words(spec)
+            self.assertEqual(lift_rv64_words_to_compiler0_ir(words), compile_q411_compiler0_ir(spec))
+            for x0, x1, u_fb, dv in vectors:
+                sim = simulate_q411_compiler0_rv64(words, x0, x1, u_fb, dv)
+                self.assertEqual(sim["a0"], eval_q411_compiler0_spec(spec, x0, x1, u_fb, dv))
+                self.assertEqual(sim["a7"], 93)
+
+    def test_q411_compiler0_rejects_mutants_c1_c2_c3_and_rogue_branch(self) -> None:
+        from control.polytope_crown_6d import _rv_addi, _rv_and
+
+        vectors = ((1, 1, -777, -100), (-2, 3, -777, 100), (2, 0, -777, -100))
+
+        # Mutant C1: 1-LSB weight tamper (w0 = -2047 instead of -2048)
+        c1_bytes = emit_q411_compiler0_rv64_bytes(
+            Q411Compiler0Spec(w0=-2047, w1=1024, bias=512, eps_ode=64)
+        )
+        with self.assertRaisesRegex(SimplexPcbmError, "IR lockstep mismatch"):
+            verify_q411_compiler0_lockstep(Q411_COMPILER0_DEMO_SPEC, c1_bytes, vectors)
+
+        # Mutant C2: Dropped branchless ReLU clamp (replace 3-word ctClampZero with addi a0, a0, 0)
+        base_words = emit_q411_compiler0_rv64_words(Q411_COMPILER0_DEMO_SPEC)
+        c2_words = base_words[:8] + [_rv_addi(Q411_C0_RA0, Q411_C0_RA0, 0)] + base_words[11:]
+        c2_bytes = b"".join(struct.pack("<I", w) for w in c2_words)
+        with self.assertRaisesRegex(SimplexPcbmError, "IR lockstep mismatch"):
+            verify_q411_compiler0_lockstep(Q411_COMPILER0_DEMO_SPEC, c2_bytes, vectors)
+
+        # Mutant C3: Bypassed Simplex fallback mux (and t1, a0, t2 instead of and t1, a1, t2)
+        c3_words = list(base_words)
+        # ctSelect starts at index 14: [sub, and t0 a0 t2, xori, and t1 a1 t2, add] -> index 17
+        c3_words[17] = _rv_and(Q411_C0_RT1, Q411_C0_RA0, Q411_C0_RT2)
+        c3_bytes = b"".join(struct.pack("<I", w) for w in c3_words)
+        with self.assertRaisesRegex(SimplexPcbmError, "IR lockstep mismatch"):
+            verify_q411_compiler0_lockstep(Q411_COMPILER0_DEMO_SPEC, c3_bytes, vectors)
+
+        # Mutant C4: Rogue conditional branch BEQ x0, x0, +4 (0x00000263)
+        c4_bytes = struct.pack("<I", 0x0000_0263) + emit_q411_compiler0_rv64_bytes(Q411_COMPILER0_DEMO_SPEC)
+        with self.assertRaisesRegex(SimplexPcbmError, "isBranchlessProg0"):
+            verify_q411_compiler0_lockstep(Q411_COMPILER0_DEMO_SPEC, c4_bytes, vectors)
+
+    def test_q411_compiler0_rejects_semantically_equivalent_noncanonical_encoding(self) -> None:
+        # Encodes bias=512 via LUI a0, 0 + ADDI a0, a0, 512 instead of canonical single-word ADDI a0, x0, 512:
+        # lifts to identical `("li", a0, 512)` IR AND produces identical outputs, so ONLY the
+        # byte-exact RV64IM lockstep check kills this non-canonical encoding mutant!
+        from control.polytope_crown_6d import _rv_addi, _rv_lui
+
+        vectors = ((1, 1, -777, -100), (-2, 3, -777, 100))
+        base_words = emit_q411_compiler0_rv64_words(Q411_COMPILER0_DEMO_SPEC)
+        noncanon_words = [_rv_lui(Q411_C0_RA0, 0), _rv_addi(Q411_C0_RA0, Q411_C0_RA0, 512)] + base_words[1:]
+        noncanon_bytes = b"".join(struct.pack("<I", w) for w in noncanon_words)
+        self.assertEqual(
+            lift_rv64_words_to_compiler0_ir(noncanon_words),
+            compile_q411_compiler0_ir(Q411_COMPILER0_DEMO_SPEC),
+        )
+        with self.assertRaisesRegex(SimplexPcbmError, "byte-exact RV64IM encoding mismatch"):
+            verify_q411_compiler0_lockstep(Q411_COMPILER0_DEMO_SPEC, noncanon_bytes, vectors)
 
 
 if __name__ == "__main__":
