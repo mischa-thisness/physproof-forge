@@ -428,7 +428,7 @@ class TestProverSwarmGuards(unittest.TestCase):
 
         # 1. Quarantine 7B HF open-weights chain and enforce >= Neon
         self.assertTrue(SUB_NEON_OPEN_WEIGHTS_DISABLED)
-        self.assertEqual(ACTIVE_PROVER_POLICY_MODEL, "Gemini Neon (High)")
+        self.assertEqual(ACTIVE_PROVER_POLICY_MODEL, "Gemini Neon (XHigh)")
         self.assertEqual(assert_prover_model_policy("Gemini Neon (XHigh)").family, "neon")
         with self.assertRaises(ModelPolicyViolationError):
             assert_prover_model_policy("flash")

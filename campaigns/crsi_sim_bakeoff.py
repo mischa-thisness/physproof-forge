@@ -95,7 +95,7 @@ BAKEOFF_SESSION_PREFIX: str = "exp-crsi-sim-"
 DEFAULT_BAKEOFF_SESSION: str = "exp-crsi-sim-bakeoff-u1"
 DEFAULT_BAKEOFF_SLOT: str = "u1"
 DEFAULT_BAKEOFF_SKU: str = "cpu-highram"
-DEFAULT_ROUND1_3_MODEL: str = DEFAULT_PHYSPROOF_MODEL  # "Gemini Neon (High)"
+DEFAULT_ROUND1_3_MODEL: str = "Gemini Neon (High)"  # Historical R1-R3 tier before R4 Neon XHigh Rule-9 prune
 DEFAULT_ROUND4_MODEL: str = "Gemini Neon (XHigh)"
 MAX_BAKEOFF_TTL_MINUTES: int = 45
 

@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Constitutional Model Policy — `Gemini Carbon` Research Scope & `Gemini Neon (XHigh)` Default (`guards/model_policy.py`, `guards/guard_mutation.py`, `campaigns/crsi_sim_bakeoff.py`, `tests/test_model_policy.py`, `AGENTS.md` — 2026-12-22):** Upgraded `DEFAULT_PHYSPROOF_MODEL` to `Gemini Neon (XHigh)` for swarms, coding, proving, and blind reviews; added `run_scope="research"` (`DEFAULT_RESEARCH_MODEL = "Gemini Carbon (High)"`) authorizing `Gemini Carbon` strictly for research/reconnaissance while rejecting `Carbon` fail-closed in `standard` and `corpus_module_swarm` (`+1` single-guard weakening mutant `model_carbon_non_research_scope_disabled`); kept `Gemini Helium` strictly restricted to `run_scope="corpus_module_swarm"` (`target_module_count >= 50`) and `Argon`/`Flash`/`Hydrogen`/`7B` hard-banned across all scopes.
+
 ### Security
 - **A proof file could redefine arithmetic (`guards/kernel_primitives.py`, `forge/nanoda_fastpath.py` — 2026-12-21):** `nanoda_lib` computes `Nat.add` and other functions natively, by name. A file with a fake `Nat.add` proved `False` without axioms, passed `--tier zero_axiom` and was accepted by the kernel. The fast path now has the kernel prove the defining equations of these functions on renamed copies first, and takes away the special name of those it has no equations for. It also reads a file only once, so all stages judge the same bytes, and refuses files that two readers could understand differently. The proof export of `physproof-system` has run the same check since 2026-12-22.
 

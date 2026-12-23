@@ -1247,7 +1247,16 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         replacement="    if False and (_SUB_NEON_GENERAL_RE.search(norm) or (\n        not legacy_offline_fixture_only and _OPEN_WEIGHTS_SUB_NEON_RE.search(norm)\n    )):",
         positive_test="tests.test_model_policy.TestModelPolicy.test_neon_models_allowed_across_standard_and_corpus_scopes",
         negative_test="tests.test_model_policy.TestModelPolicy.test_sub_neon_and_open_weights_models_hard_banned",
-        description="Disables sub-Neon Carbon/Hydrogen and 7B open-weights prover hard-ban in guards/model_policy.py",
+        description="Disables sub-Neon Hydrogen and 7B open-weights prover hard-ban in guards/model_policy.py",
+    ),
+    GuardMutant(
+        mutant_id="model_carbon_non_research_scope_disabled",
+        rel_path="guards/model_policy.py",
+        anchor='        if run_scope != "research":',
+        replacement='        if False and run_scope != "research":',
+        positive_test="tests.test_model_policy.TestModelPolicy.test_carbon_allowed_strictly_in_research_scope",
+        negative_test="tests.test_model_policy.TestModelPolicy.test_carbon_rejected_in_standard_and_corpus_swarm_scopes",
+        description="Disables research-only scope confinement for Gemini Carbon in guards/model_policy.py",
     ),
     GuardMutant(
         mutant_id="model_helium_standard_scope_disabled",

@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Constitutional Model-Floor Policy Gate (`guards.model_policy`).
 
-Mechanically enforces the PhysProof Constitutional Model Floor (`M#11633`):
-  1. Minimum Floor (`>= Neon`): Standard PhysProof runs MUST use `Gemini Neon`
-     (`Low` | `Medium` | `High` [default] | `XHigh` | `Orchestrator (Neon)`).
-  2. Sole Authorized Exception (`run_scope="corpus_module_swarm"`):
-     `Gemini Helium` (`Low` | `Medium` | `High` | `XHigh`) is permitted ONLY
-     for corpus-wide / every-module swarm runs with `target_module_count >= 50`.
-  3. Unconditionally Hard-Banned (`0` exceptions):
+Mechanically enforces the PhysProof Constitutional Model Floor (`M#11633`, amended):
+  1. Proving, Coding, Swarms & Blind Audits (`run_scope="standard"`):
+     MUST use `Gemini Neon` (`XHigh` [default] | `High` | `Medium` | `Low` |
+     `Orchestrator (Neon)`).
+  2. Research, Reconnaissance & Planning (`run_scope="research"`):
+     Allows `Gemini Carbon` (`High` [default] | `Medium` | `Low` |
+     `Orchestrator (Carbon)`) as well as `Gemini Neon`. `Carbon` is strictly
+     rejected in `standard` and `corpus_module_swarm` scopes.
+  3. Broad All-Module Corpus Sweeps (`run_scope="corpus_module_swarm"`):
+     `Gemini Helium` (`High` | `XHigh` | `Medium` | `Low`) is permitted ONLY
+     for broad corpus-wide / every-module swarm runs with `target_module_count >= 50`.
+  4. Unconditionally Hard-Banned Across All Scopes (`0` exceptions):
      `Argon` (`Gemini 4 Argon`), `Flash` (`flash`, `flash_lite`, `Gemini *-Flash`),
-     sub-Neon general models (`Carbon`, `Hydrogen`), ambiguous/unverified aliases
-     (`""`, `"inherit"`, `"default"`, `"auto"`, `"pro"`), and active 7B
-     open-weights provers (permitted strictly when `legacy_offline_fixture_only=True`
-     inside offline historical regression fixtures).
+     `Hydrogen`, ambiguous/unverified aliases (`""`, `"inherit"`, `"default"`,
+     `"auto"`, `"pro"`), and active 7B open-weights provers (permitted strictly
+     when `legacy_offline_fixture_only=True` inside offline historical regression
+     fixtures).
 
 Zero third-party dependencies (Python >= 3.10 standard library only).
 """
@@ -26,9 +31,10 @@ import sys
 from typing import Any
 
 POLICY_SCHEMA_VERSION = "physproof-model-policy/v1"
-DEFAULT_PHYSPROOF_MODEL = "Gemini Neon (High)"
+DEFAULT_PHYSPROOF_MODEL = "Gemini Neon (XHigh)"
+DEFAULT_RESEARCH_MODEL = "Gemini Carbon (High)"
 MIN_CORPUS_SWARM_MODULES = 50
-ALLOWED_RUN_SCOPES: frozenset[str] = frozenset({"standard", "corpus_module_swarm"})
+ALLOWED_RUN_SCOPES: frozenset[str] = frozenset({"standard", "research", "corpus_module_swarm"})
 
 _AMBIGUOUS_ALIASES: frozenset[str] = frozenset(
     {"", "inherit", "default", "auto", "none", "null", "pro", "standard"}
@@ -36,14 +42,18 @@ _AMBIGUOUS_ALIASES: frozenset[str] = frozenset(
 
 _FLASH_BAN_RE = re.compile(r"\bflash(?:\s+lite)?\b")
 _ARGON_BAN_RE = re.compile(r"\bargon\b")
-_SUB_NEON_GENERAL_RE = re.compile(r"\b(?:carbon|hydrogen)\b")
+_SUB_NEON_GENERAL_RE = re.compile(r"\bhydrogen\b")
 _OPEN_WEIGHTS_SUB_NEON_RE = re.compile(
     r"\b(?:deepseek\s+prover|kimina\s+prover|goedel\s+prover|qwen2\s*5?\s*coder|qwen|llama|mistral|7b|8b|3b|1\s*5b)\b"
 )
 
 _ORCHESTRATOR_NEON_RE = re.compile(r"^orchestrator\s+neon$")
+_ORCHESTRATOR_CARBON_RE = re.compile(r"^orchestrator\s+carbon$")
 _NEON_SPEC_RE = re.compile(
     r"^(?:gemini\s+(?:4\s+)?)?neon(?:\s+(low|medium|high|xhigh|extra(?:\s+high)?))?$"
+)
+_CARBON_SPEC_RE = re.compile(
+    r"^(?:gemini\s+(?:4\s+)?)?carbon(?:\s+(low|medium|high))?$"
 )
 _HELIUM_SPEC_RE = re.compile(
     r"^(?:gemini\s+(?:4\s+)?)?helium(?:\s+(low|medium|high|xhigh|extra(?:\s+high)?))?$"
@@ -146,7 +156,7 @@ def assert_physproof_model_allowed(
         not legacy_offline_fixture_only and _OPEN_WEIGHTS_SUB_NEON_RE.search(norm)
     ):
         raise ModelPolicyViolationError(
-            f"HARD-BANNED sub-Neon model {model_id!r}: Carbon, Hydrogen, and active 7B open-weights provers are forbidden on PhysProof.",
+            f"HARD-BANNED sub-Neon model {model_id!r}: Hydrogen and active 7B open-weights provers are forbidden on PhysProof.",
             reason_code="hard_ban_sub_neon",
             model_id=raw,
         )
@@ -157,6 +167,39 @@ def assert_physproof_model_allowed(
             canonical_id=raw,
             family="legacy_offline_fixture",
             tier="legacy_fixture",
+            run_scope=run_scope,
+            target_module_count=target_module_count,
+            is_corpus_swarm_exception=False,
+        )
+
+    m_orch_carbon = _ORCHESTRATOR_CARBON_RE.match(norm)
+    m_carbon = _CARBON_SPEC_RE.match(norm)
+    if m_orch_carbon or m_carbon:
+        if run_scope != "research":
+            raise ModelPolicyViolationError(
+                f"Gemini Carbon ({model_id!r}) is authorized strictly for run_scope='research' "
+                f"(got run_scope={run_scope!r}); swarms, coding, and theorem proving require '{DEFAULT_PHYSPROOF_MODEL}'.",
+                reason_code="carbon_forbidden_outside_research_scope",
+                model_id=raw,
+            )
+        if m_orch_carbon:
+            return CanonicalModelSpec(
+                raw_model_id=raw,
+                canonical_id="Orchestrator (Carbon)",
+                family="carbon",
+                tier="orchestrator",
+                run_scope=run_scope,
+                target_module_count=target_module_count,
+                is_corpus_swarm_exception=False,
+            )
+        assert m_carbon is not None
+        raw_ctier = m_carbon.group(1) or "high"
+        ctier_key, ctier_label = _TIER_CANONICAL_LABEL[raw_ctier]
+        return CanonicalModelSpec(
+            raw_model_id=raw,
+            canonical_id=f"Gemini Carbon ({ctier_label})",
+            family="carbon",
+            tier=ctier_key,
             run_scope=run_scope,
             target_module_count=target_module_count,
             is_corpus_swarm_exception=False,
@@ -175,7 +218,7 @@ def assert_physproof_model_allowed(
 
     m_neon = _NEON_SPEC_RE.match(norm)
     if m_neon:
-        raw_tier = m_neon.group(1) or "high"
+        raw_tier = m_neon.group(1) or "xhigh"
         tier_key, tier_label = _TIER_CANONICAL_LABEL[raw_tier]
         return CanonicalModelSpec(
             raw_model_id=raw,
@@ -216,8 +259,9 @@ def assert_physproof_model_allowed(
         )
 
     raise ModelPolicyViolationError(
-        f"Unrecognized or non-Neon model {model_id!r}: PhysProof requires '{DEFAULT_PHYSPROOF_MODEL}' "
-        f"(or 'Gemini Helium (High|XHigh)' strictly for corpus_module_swarm with >= {MIN_CORPUS_SWARM_MODULES} modules).",
+        f"Unrecognized or disallowed model {model_id!r}: PhysProof requires '{DEFAULT_PHYSPROOF_MODEL}' "
+        f"('Gemini Carbon' strictly for run_scope='research'; 'Gemini Helium (High|XHigh)' strictly for "
+        f"corpus_module_swarm with >= {MIN_CORPUS_SWARM_MODULES} modules).",
         reason_code="unrecognized_model",
         model_id=raw,
     )

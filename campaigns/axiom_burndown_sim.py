@@ -135,7 +135,11 @@ def parse_permanent_sorry_registry(physproof_dir: Path) -> frozenset[str]:
     if not reg_path.is_file():
         raise ProtectedPermanentSorryError(f"Missing PermanentSorryRegistry.lean under {physproof_dir}")
     src = reg_path.read_text(encoding="utf-8")
-    m = re.search(r"def\s+permanentSorryModules\s*:\s*List\s+Name\s*:=\s*\[(.*?)\]", src, re.S)
+    m = re.search(
+        r"(?:meta\s+)?def\s+permanentSorryModules\s*:\s*List\s+(?:Lean\.)?Name\s*:=\s*\[(.*?)\]",
+        src,
+        re.S,
+    )
     if not m:
         raise ProtectedPermanentSorryError("Could not parse permanentSorryModules list.")
     mods = frozenset(_PERM_MOD_RE.findall(m.group(1)))
