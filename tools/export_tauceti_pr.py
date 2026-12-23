@@ -11,8 +11,10 @@ Capabilities:
     `PhysProof/QuantumInfo/*`, and `Jentzsch`/`AnalyticVector`.
   - Enforces a fail-closed transitive firewall:
       * `[SPDX-FIREWALL]` blocks `LICENSES/third-party-manifest.json` protected files,
-        vendored `OAI.*`/`EllipticPdes.*`/`PhysProof.ThirdParty.*` imports, explicit
-        non-CC0 license headers, and third-party copyright notices.
+        vendored `OAI.*`/`EllipticPdes.*`/`PhysProof.ThirdParty.*`/`TauCeti.*` imports,
+        explicit non-CC0 license headers, and third-party copyright notices, exempting
+        strictly `EXACT_META_EXEMPT_MODULES` (`PhysProof.Linter`, `PhysProof.Util.PhysTagAttribute`)
+        while traversing all other `PhysProof.Util.*`, `PhysProof.Validation.*`, and `PhysProof.Axioms.*`.
       * `[PURITY-FIREWALL]` blocks `sorry`, `sorryAx`, `admit`, custom `axiom`/`opaque`,
         `partial def`, `native_decide`, `bv_decide`, `implemented_by`, `csimp`, `@[extern]`,
         `unsafe`, `debug.skipKernelTC`, `trustedArith`, and `ofReduceBool`.
@@ -21,6 +23,7 @@ Capabilities:
       * `[UNCLOSED-CONE]` blocks undeclared external `PhysProof.*` dependencies.
       * `[LOC-CAP]` enforces `<= 750` LOC per emitted Lean file via topological
         declaration-boundary splitting (`max_loc=750` default).
+      * `[PR-LOC-CAP]` enforces `<= 2,500` total LOC per staged PR slice (`max_pr_loc=2500` default).
   - Transpiles clean-room cones into upstream-compliant Lean `v4.37.0` `module` syntax
     (`public import`, `@[expose] public section`), Mathlib/TauCeti `/-! # ... -/` and
     `/-- ... -/` docstrings, `0` `set_option` overrides, `0` `PhysProof` meta hooks, and
@@ -44,19 +47,27 @@ from guards.pple_receipt import find_pii_or_local_paths
 from guards.spdx_audit import COPYLEFT_OR_RESTRICTED_RE, FORBIDDEN_LEAN_CLEANROOM_PATTERNS
 
 DEFAULT_MAX_LOC = 750
+DEFAULT_MAX_PR_LOC = 2500
 DEFAULT_TARGET_FORK = "mischa-thisness/TauCeti"
 
-PHYSPROOF_META_IMPORT_PREFIXES: tuple[str, ...] = (
+EXACT_META_EXEMPT_MODULES: frozenset[str] = frozenset({
     "PhysProof.Linter",
-    "PhysProof.Util.",
-    "PhysProof.Validation.",
-    "PhysProof.Axioms.",
-)
+    "PhysProof.Util.PhysTagAttribute",
+})
+
+STRIPPED_COMPILE_TIME_UTIL_MODULES: frozenset[str] = frozenset({
+    "PhysProof.Util.AssertPureKernel",
+    "PhysProof.Util.AssertNotVacuous",
+    "PhysProof.Util.ProbeDegenerate",
+    "PhysProof.Util.ProjectScope",
+    "PhysProof.Util.HeadlineScope",
+})
 
 VENDORED_FORBIDDEN_PREFIXES: tuple[str, ...] = (
     "OAI.",
     "EllipticPdes.",
     "PhysProof.ThirdParty.",
+    "TauCeti.",
 )
 
 META_LINE_RES: list[re.Pattern[str]] = [
@@ -228,7 +239,7 @@ def verify_transitive_spdx_and_purity(
             continue
         visited.add(mod)
 
-        if any(mod == p or mod.startswith(p) for p in PHYSPROOF_META_IMPORT_PREFIXES):
+        if mod in EXACT_META_EXEMPT_MODULES:
             continue
         if mod.startswith(VENDORED_FORBIDDEN_PREFIXES):
             errors.append(f"[SPDX-FIREWALL] Forbidden vendored/third-party import `{mod}`")
@@ -249,7 +260,7 @@ def verify_transitive_spdx_and_purity(
             errors.append(f"[MISSING-FILE] `{mod}` -> `{rel}` not found on disk")
             continue
 
-        if mod not in seed_set and mod not in allow_ext:
+        if mod not in seed_set and mod not in allow_ext and mod not in STRIPPED_COMPILE_TIME_UTIL_MODULES:
             errors.append(
                 f"[UNCLOSED-CONE] `{mod}` is transitively imported inside `PhysProof.*` "
                 "but excluded from target slice"
@@ -519,11 +530,20 @@ def transpile_slice(
     out_dir: Path,
     dossiers_by_mod: dict[str, dict[str, Any]] | None = None,
     drop_imports: set[str] | None = None,
+    part_ranges: dict[str, tuple[int, int | None]] | None = None,
     max_loc: int = DEFAULT_MAX_LOC,
+    max_pr_loc: int | None = None,
     target_fork: str = DEFAULT_TARGET_FORK,
 ) -> dict[str, Any]:
     dossiers_by_mod = dossiers_by_mod or {}
     drop_imps = drop_imports or set()
+    p_ranges = part_ranges or {}
+    file_max_loc = min(DEFAULT_MAX_LOC, max_loc)
+    pr_max_loc = (
+        max_pr_loc
+        if max_pr_loc is not None
+        else (max_loc if max_loc >= 1000 else DEFAULT_MAX_PR_LOC)
+    )
 
     ok, errors, sources = verify_transitive_spdx_and_purity(
         seed_mods,
@@ -583,7 +603,7 @@ def transpile_slice(
                 trap=trap,
             )
         )
-        body_budget = max(80, max_loc - est_header_lines - 6)
+        body_budget = max(80, file_max_loc - est_header_lines - 6)
 
         # Add docstrings on the clean body (stripping `private` upfront only if split is needed)
         doc_whole = add_declaration_docstrings(cleaned, title_clean)
@@ -615,7 +635,11 @@ def transpile_slice(
 
         mapped_imps: list[str] = []
         for imp in imps:
-            if imp in drop_imps or any(imp == p or imp.startswith(p) for p in PHYSPROOF_META_IMPORT_PREFIXES):
+            if (
+                imp in drop_imps
+                or imp in EXACT_META_EXEMPT_MODULES
+                or imp in STRIPPED_COMPILE_TIME_UTIL_MODULES
+            ):
                 continue
             if imp in mod_map:
                 mapped_imps.append(mod_map[imp][-1])
@@ -654,7 +678,25 @@ def transpile_slice(
             mapped_imps.append("Mathlib.Data.Fin.Tuple.Sort")
         mapped_imps = list(dict.fromkeys(mapped_imps))
 
+        if mod in p_ranges:
+            lo_part, hi_part = p_ranges[mod]
+            n_parts = len(target_names)
+            hi_eff = n_parts if hi_part is None else hi_part
+            if lo_part < 1 or hi_eff < lo_part or hi_eff > n_parts:
+                return {
+                    "ok": False,
+                    "slice_id": slice_id,
+                    "errors": [
+                        f"[PART-RANGE] `{mod}` requested parts {lo_part}..{hi_eff}, "
+                        f"but module split into {n_parts} parts"
+                    ],
+                }
+        else:
+            lo_part, hi_eff = 1, len(target_names)
+
         for idx_p, (tname, chunk_body) in enumerate(zip(target_names, parts_chunks)):
+            if not (lo_part <= idx_p + 1 <= hi_eff):
+                continue
             part_imps = list(mapped_imps)
             if idx_p > 0:
                 part_imps.append(target_names[idx_p - 1])
@@ -669,11 +711,11 @@ def transpile_slice(
             )
             final_src = "\n".join(header_lines + [chunk_body.strip(), "", "end", ""])
             loc = len(final_src.splitlines())
-            if loc > max_loc:
+            if loc > file_max_loc:
                 return {
                     "ok": False,
                     "slice_id": slice_id,
-                    "errors": [f"[LOC-CAP] `{tname}` is {loc} LOC (> {max_loc} LOC TauCeti limit)"],
+                    "errors": [f"[LOC-CAP] `{tname}` is {loc} LOC (> {file_max_loc} LOC TauCeti limit)"],
                 }
             if re.search(r"^\s*set_option\b", final_src, flags=re.MULTILINE):
                 return {
@@ -702,6 +744,15 @@ def transpile_slice(
                 )
             )
 
+    if total_loc > pr_max_loc:
+        return {
+            "ok": False,
+            "slice_id": slice_id,
+            "errors": [
+                f"[PR-LOC-CAP] `{slice_id}` is {total_loc} total LOC (> {pr_max_loc} LOC PR cap)"
+            ],
+        }
+
     slice_out.mkdir(parents=True, exist_ok=True)
     emitted_files: list[dict[str, Any]] = []
     for meta, dest_p, content in emitted_buffers:
@@ -718,14 +769,14 @@ def transpile_slice(
         "",
         "## Summary",
         f"- **Target Ecosystem:** `{target_repo}` (`{target_prefix}.*`) via staging fork `{target_fork}` (`{suggested_branch}`)",
-        f"- **Staged Files:** `{len(emitted_files)}` `.lean` files (`{total_loc:,}` total LOC; max file `{max_file_loc}` LOC <= `{max_loc}` LOC cap)",
+        f"- **Staged Files:** `{len(emitted_files)}` `.lean` files (`{total_loc:,}` total LOC <= `{pr_max_loc:,}` LOC PR cap; max file `{max_file_loc}` LOC <= `{file_max_loc}` LOC cap)",
         "- **Provenance & Clean-Room Audit:** `100%` original `CC0-1.0` `PhysProof` modules relicensed cleanly to `Apache-2.0` (`0` protected third-party files, `0` `sorry`, `0` custom axioms, `0` escape hatches, `0` PII/local paths, `0` `set_option`, Lean `v4.37.0` `module` + `@[expose] public section` enabled).",
         "- **Human Approval Gate:** Staged locally out-of-tree (`external_pr_opened = false`). Review and push/open PR only after explicit maintainer approval.",
         "",
         "## Quality pass:",
         "- **Q1 (No duplicate upstream declarations):** Verified against live `TauCeti` / `Mathlib4` trees.",
         "- **Q2 (Generality & Idiomatic Mathlib Types):** All theorem binders explicit; zero `PhysProof` meta attributes or domain-silencing shortcuts.",
-        f"- **Q3 (Module System & Hygiene):** Leading `module`, `public import`, `@[expose] public section`, `0 set_option`, `<= {max_loc}` LOC per file.",
+        f"- **Q3 (Module System & Hygiene):** Leading `module`, `public import`, `@[expose] public section`, `0 set_option`, `<= {file_max_loc}` LOC per file, `<= {pr_max_loc}` LOC per PR.",
         "- **Q4 (Documentation):** Mathlib-style `/-! # ... -/` module headers and `/-- ... -/` declaration docstrings.",
         "- **Q5 (Axiom & Kernel Purity):** Standard Lean axioms `[propext, Classical.choice, Quot.sound]` only; zero escape hatches.",
         "",
@@ -748,10 +799,12 @@ def transpile_slice(
         "external_pr_opened": False,
         "roadmap": roadmap,
         "target_prefix": target_prefix,
-        "max_loc_cap": max_loc,
+        "max_loc_cap": file_max_loc,
+        "max_pr_loc_cap": pr_max_loc,
         "max_file_loc": max_file_loc,
         "file_count": len(emitted_files),
         "total_loc": total_loc,
+        "within_2500_loc_pr_cap": total_loc <= 2500,
         "within_3000_loc_pr_cap": total_loc <= 3000,
         "spdx_cleanroom_verified": True,
         "zero_axioms_verified": True,
@@ -798,7 +851,7 @@ def scan_cleanroom_candidates(
                 imp
                 for imp in imps
                 if imp.startswith("PhysProof.")
-                and not any(imp == p or imp.startswith(p) for p in PHYSPROOF_META_IMPORT_PREFIXES)
+                and imp not in EXACT_META_EXEMPT_MODULES
             ]
             entry = {
                 "module": mod,
@@ -837,20 +890,28 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
         ],
         "drop_imports": set(),
     },
-    "T1-2-forward-cone-gluing": {
+    "T1-2a-forward-cone-laplace": {
         "target_repo": "TauCetiProject/TauCeti",
         "roadmap": "RelativisticQuantumFieldTheory",
         "target_prefix": "TauCeti.Analysis.Complex.ForwardTube",
         "seed_mods": [
             "PhysProof.Analysis.ComplexAnalysis.ForwardConeLaplace",
-            "PhysProof.Analysis.ComplexAnalysis.RealAxisGluing",
-            "PhysProof.Analysis.ComplexAnalysis.RealCenteredBallGluing",
-            "PhysProof.Analysis.ComplexAnalysis.AnalyticCollarDecay",
             "PhysProof.Analysis.ComplexAnalysis.UniformStripFourierExtension",
         ],
         "drop_imports": set(),
     },
-    "T1-3-symplectic-noether": {
+    "T1-2b-real-axis-gluing": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "RelativisticQuantumFieldTheory",
+        "target_prefix": "TauCeti.Analysis.Complex.ForwardTube",
+        "seed_mods": [
+            "PhysProof.Analysis.ComplexAnalysis.RealAxisGluing",
+            "PhysProof.Analysis.ComplexAnalysis.RealCenteredBallGluing",
+            "PhysProof.Analysis.ComplexAnalysis.AnalyticCollarDecay",
+        ],
+        "drop_imports": set(),
+    },
+    "T1-3a-symplectic-core": {
         "target_repo": "TauCetiProject/TauCeti",
         "roadmap": "OneStepMethodsForODEs",
         "target_prefix": "TauCeti.NumericalAnalysis.Symplectic",
@@ -860,12 +921,26 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
             "PhysProof.Physics.Classical.Hamiltonian",
             "PhysProof.Physics.Classical.Symplectic.Basic",
             "PhysProof.Physics.Classical.Symplectic.Integrators",
+        ],
+        "drop_imports": set(),
+    },
+    "T1-3b-symplectic-noether": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "OneStepMethodsForODEs",
+        "target_prefix": "TauCeti.NumericalAnalysis.Symplectic",
+        "seed_mods": [
             "PhysProof.Physics.Classical.Symplectic.ShadowHamiltonian",
             "PhysProof.Physics.Classical.Symplectic.NegativeControls",
             "PhysProof.Physics.Classical.DiscreteMechanics.Variational",
             "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether",
         ],
-        "drop_imports": set(),
+        "drop_imports": {
+            "PhysProof.Foundations.Units",
+            "PhysProof.Physics.Classical.Lagrangian",
+            "PhysProof.Physics.Classical.Hamiltonian",
+            "PhysProof.Physics.Classical.Symplectic.Basic",
+            "PhysProof.Physics.Classical.Symplectic.Integrators",
+        },
     },
     "T1-4-quantum-info-lieb-robinson": {
         "target_repo": "TauCetiProject/TauCeti",
@@ -876,23 +951,59 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
         ],
         "drop_imports": set(),
     },
-    "T1-5-quantum-info-core": {
+    "T1-5a-quantum-info-prob": {
         "target_repo": "TauCetiProject/TauCeti",
         "roadmap": "TraceInequalitiesAndQuantumEntropy",
         "target_prefix": "TauCeti.QuantumInfo.Core",
         "seed_mods": [
+            "PhysProof.QuantumInfo.Prob",
+        ],
+        "drop_imports": set(),
+    },
+    "T1-5b-quantum-info-hermitian": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "TraceInequalitiesAndQuantumEntropy",
+        "target_prefix": "TauCeti.QuantumInfo.Core",
+        "seed_mods": [
+            "PhysProof.QuantumInfo.HermitianMat",
+        ],
+        "drop_imports": {
+            "PhysProof.QuantumInfo.Prob",
+        },
+    },
+    "T1-5c-quantum-info-states": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "TraceInequalitiesAndQuantumEntropy",
+        "target_prefix": "TauCeti.QuantumInfo.Core",
+        "seed_mods": [
+            "PhysProof.QuantumInfo.Ket",
+            "PhysProof.QuantumInfo.MState",
+            "PhysProof.QuantumInfo.Qubit",
+            "PhysProof.QuantumInfo.TraceDistance",
+        ],
+        "drop_imports": {
+            "PhysProof.QuantumInfo.Prob",
+            "PhysProof.QuantumInfo.HermitianMat",
+        },
+    },
+    "T1-5d-quantum-info-channels": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "TraceInequalitiesAndQuantumEntropy",
+        "target_prefix": "TauCeti.QuantumInfo.Core",
+        "seed_mods": [
+            "PhysProof.QuantumInfo.Channel",
+            "PhysProof.QuantumInfo.DiamondSDP",
+        ],
+        "drop_imports": {
             "PhysProof.QuantumInfo.Prob",
             "PhysProof.QuantumInfo.HermitianMat",
             "PhysProof.QuantumInfo.Ket",
             "PhysProof.QuantumInfo.MState",
             "PhysProof.QuantumInfo.Qubit",
             "PhysProof.QuantumInfo.TraceDistance",
-            "PhysProof.QuantumInfo.Channel",
-            "PhysProof.QuantumInfo.DiamondSDP",
-        ],
-        "drop_imports": set(),
+        },
     },
-    "T1-6-jentzsch-spectral": {
+    "T1-6a-jentzsch-core": {
         "target_repo": "TauCetiProject/TauCeti",
         "roadmap": "OperatorTheory",
         "target_prefix": "TauCeti.Analysis.Spectral.Jentzsch",
@@ -901,12 +1012,25 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
             "PhysProof.Analysis.PerronFrobenius",
             "PhysProof.Analysis.ContinuousKernelCompact",
             "PhysProof.Analysis.JentzschSimplicity",
-            "PhysProof.Analysis.ContinuousKernelJentzsch",
-            "PhysProof.Analysis.RealComplexL2Jentzsch",
         ],
         "drop_imports": set(),
     },
-    "T1-7-analytic-vector": {
+    "T1-6b-jentzsch-l2": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "OperatorTheory",
+        "target_prefix": "TauCeti.Analysis.Spectral.Jentzsch",
+        "seed_mods": [
+            "PhysProof.Analysis.ContinuousKernelJentzsch",
+            "PhysProof.Analysis.RealComplexL2Jentzsch",
+        ],
+        "drop_imports": {
+            "PhysProof.Analysis.HilbertSchmidt",
+            "PhysProof.Analysis.PerronFrobenius",
+            "PhysProof.Analysis.ContinuousKernelCompact",
+            "PhysProof.Analysis.JentzschSimplicity",
+        },
+    },
+    "T1-7a-unbounded-operator-core": {
         "target_repo": "TauCetiProject/TauCeti",
         "roadmap": "OperatorTheory",
         "target_prefix": "TauCeti.Analysis.UnboundedOperator",
@@ -915,9 +1039,86 @@ PRESET_SLICES: dict[str, dict[str, Any]] = {
             "PhysProof.Analysis.UnboundedOperator.Adjoint",
             "PhysProof.Analysis.UnboundedOperator.Closure",
             "PhysProof.Analysis.UnboundedOperator.Spectrum",
-            "PhysProof.Analysis.UnboundedOperator.AnalyticVector",
         ],
         "drop_imports": set(),
+    },
+    "T1-7b-analytic-vector-part1": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "OperatorTheory",
+        "target_prefix": "TauCeti.Analysis.UnboundedOperator",
+        "seed_mods": [
+            "PhysProof.Analysis.UnboundedOperator.AnalyticVector",
+        ],
+        "drop_imports": {
+            "PhysProof.Analysis.UnboundedOperator.Basic",
+            "PhysProof.Analysis.UnboundedOperator.Adjoint",
+            "PhysProof.Analysis.UnboundedOperator.Closure",
+            "PhysProof.Analysis.UnboundedOperator.Spectrum",
+        },
+        "part_ranges": {
+            "PhysProof.Analysis.UnboundedOperator.AnalyticVector": (1, 3),
+        },
+    },
+    "T1-7c-analytic-vector-part2": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "OperatorTheory",
+        "target_prefix": "TauCeti.Analysis.UnboundedOperator",
+        "seed_mods": [
+            "PhysProof.Analysis.UnboundedOperator.AnalyticVector",
+        ],
+        "drop_imports": {
+            "PhysProof.Analysis.UnboundedOperator.Basic",
+            "PhysProof.Analysis.UnboundedOperator.Adjoint",
+            "PhysProof.Analysis.UnboundedOperator.Closure",
+            "PhysProof.Analysis.UnboundedOperator.Spectrum",
+        },
+        "part_ranges": {
+            "PhysProof.Analysis.UnboundedOperator.AnalyticVector": (4, 6),
+        },
+    },
+    "T1-8-variational-mdl": {
+        "target_repo": "TauCetiProject/TauCeti",
+        "roadmap": "InformationTheoryAndAlgorithmicMDL",
+        "target_prefix": "TauCeti.InformationTheory.MDL",
+        "seed_mods": [
+            "PhysProof.Foundations.InformationTheory.ProbBridge",
+            "PhysProof.Foundations.InformationTheory.VariationalMDLCode",
+            "PhysProof.Analysis.ModularTheory.CrossedProductEntropyBridge",
+            "PhysProof.Foundations.InformationTheory.VariationalGibbsMDL",
+        ],
+        "drop_imports": {
+            "Mathlib.Util.AssertNoSorry",
+            "PhysProof.Foundations.InformationTheory.ShannonEntropy",
+            "PhysProof.Foundations.InformationTheory.CrossEntropyKL",
+            "PhysProof.Foundations.InformationTheory.JointDistribution",
+            "PhysProof.Foundations.InformationTheory.SourceCoding",
+            "PhysProof.Foundations.InformationTheory.BayesMixture",
+            "PhysProof.Foundations.Interpretability.ParetoMDL",
+            "PhysProof.Foundations.InformationThermodynamics.QuantumLandauerErasure",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastInformationLoss",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastPointerDephasing",
+            "PhysProof.Foundations.QuantumDarwinism.FiniteQuantumHolevoSaturation",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastQuantumApproximation",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastQuantumCriterion",
+            "PhysProof.Foundations.QuantumDarwinism.FiniteQuantumRecordNondisturbance",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastDiagonalCriterion",
+            "PhysProof.Foundations.QuantumDarwinism.FiniteQuantumPerfectRecords",
+            "PhysProof.Foundations.QuantumDarwinism.SpectrumBroadcastIndependenceBoundary",
+            "PhysProof.Foundations.QuantumDarwinism.FiniteQuantumRecordDiscrimination",
+            "PhysProof.QuantumInfo.Prob",
+            "PhysProof.QuantumInfo.HermitianMat",
+            "PhysProof.QuantumInfo.Ket",
+            "PhysProof.QuantumInfo.MState",
+            "PhysProof.QuantumInfo.Qubit",
+            "PhysProof.QuantumInfo.TraceDistance",
+            "PhysProof.QuantumInfo.Channel",
+            "PhysProof.QuantumInfo.POVM",
+            "PhysProof.QuantumInfo.VonNeumann",
+            "PhysProof.QuantumInfo.Relative",
+            "PhysProof.QuantumInfo.DPI",
+            "PhysProof.QuantumInfo.SSA",
+            "PhysProof.QuantumInfo.Entanglement",
+        },
     },
 }
 
@@ -931,6 +1132,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-dir", type=Path, default=None)
     ap.add_argument("--preset", choices=sorted(PRESET_SLICES.keys()) + ["all"], default="all")
     ap.add_argument("--max-loc", type=int, default=DEFAULT_MAX_LOC)
+    ap.add_argument("--max-pr-loc", type=int, default=None)
     ap.add_argument("--target-fork", default=DEFAULT_TARGET_FORK)
     ap.add_argument("--scan", action="store_true", help="Scan candidate clean-room CC0-1.0 modules and exit")
     args = ap.parse_args(argv)
@@ -972,7 +1174,9 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=out_dir,
             dossiers_by_mod=dossiers_by_mod,
             drop_imports=cfg["drop_imports"],
+            part_ranges=cfg.get("part_ranges"),
             max_loc=args.max_loc,
+            max_pr_loc=args.max_pr_loc,
             target_fork=args.target_fork,
         )
         reports.append(rep)

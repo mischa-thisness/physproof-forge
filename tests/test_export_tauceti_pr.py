@@ -16,6 +16,16 @@ def _make_fake_repo(root: Path, protected: list[str] | None = None) -> None:
         encoding="utf-8",
     )
     (root / "PhysProof" / "Mathlib").mkdir(parents=True, exist_ok=True)
+    (root / "PhysProof" / "Util").mkdir(parents=True, exist_ok=True)
+    (root / "PhysProof" / "Util" / "ProjectScope.lean").write_text(
+        "/-! ProjectScope — stub. -/\ndef scopeStub : Nat := 0\n",
+        encoding="utf-8",
+    )
+    (root / "PhysProof" / "Util" / "AssertPureKernel.lean").write_text(
+        "import PhysProof.Util.ProjectScope\n"
+        "/-! AssertPureKernel — stub. -/\ndef pureStub : Nat := scopeStub\n",
+        encoding="utf-8",
+    )
 
 
 class TestExportTauCetiPr(unittest.TestCase):
@@ -314,6 +324,277 @@ class TestExportTauCetiPr(unittest.TestCase):
             self.assertEqual(scan["eligible_count"], 2)
             self.assertEqual(scan["rejected_count"], 1)
             self.assertEqual(scan["rejected"][0]["module"], "PhysProof.Mathlib.Dirty")
+
+    def test_exact_meta_exempt_and_t18_variational_mdl_positive(self) -> None:
+        self.assertEqual(
+            etp.EXACT_META_EXEMPT_MODULES,
+            frozenset({"PhysProof.Linter", "PhysProof.Util.PhysTagAttribute"}),
+        )
+        self.assertIn("T1-8-variational-mdl", etp.PRESET_SLICES)
+        cfg8 = etp.PRESET_SLICES["T1-8-variational-mdl"]
+        self.assertEqual(cfg8["target_repo"], "TauCetiProject/TauCeti")
+        self.assertEqual(cfg8["roadmap"], "InformationTheoryAndAlgorithmicMDL")
+        self.assertEqual(cfg8["target_prefix"], "TauCeti.InformationTheory.MDL")
+        for req_mod in (
+            "PhysProof.Foundations.InformationTheory.VariationalMDLCode",
+            "PhysProof.Analysis.ModularTheory.CrossedProductEntropyBridge",
+            "PhysProof.Foundations.InformationTheory.VariationalGibbsMDL",
+        ):
+            self.assertIn(req_mod, cfg8["seed_mods"])
+        self.assertNotIn("PhysProof.Analysis.ModularTheory.Model", cfg8["seed_mods"])
+        self.assertNotIn("PhysProof.Analysis.ModularTheory.Model", cfg8["drop_imports"])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(
+                root,
+                protected=[
+                    "PhysProof/Linter.lean",
+                    "PhysProof/Util/PhysTagAttribute.lean",
+                    "PhysProof/Analysis/ModularTheory/Model.lean",
+                ],
+            )
+            # Exact-meta exempt modules may be Apache-2.0 / protected without tainting clean seeds
+            (root / "PhysProof" / "Linter.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\ntheorem linter_stub : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Util" / "PhysTagAttribute.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\ntheorem tag_stub : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Analysis" / "ModularTheory").mkdir(parents=True, exist_ok=True)
+            (root / "PhysProof" / "Analysis" / "ModularTheory" / "Model.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\n"
+                "import Mathlib.Data.Nat.Basic\n"
+                "def standardModularModel : Nat := 1\n",
+                encoding="utf-8",
+            )
+
+            # Populate clean CC0-1.0 files for every module referenced by every preset
+            all_mods: set[str] = set()
+            for pcfg in etp.PRESET_SLICES.values():
+                all_mods.update(pcfg["seed_mods"])
+                for imp in pcfg["drop_imports"]:
+                    if imp.startswith("PhysProof."):
+                        all_mods.add(imp)
+            for mod in sorted(all_mods):
+                fp = root / etp.mod_to_relpath(mod)
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                if mod == "PhysProof.Analysis.UnboundedOperator.AnalyticVector":
+                    # Multi-part module exercising part_ranges=(1,3) and (4,6)
+                    decls = [
+                        f"theorem av_thm_{i} (n : Nat) : n + 0 = n := by\n"
+                        + "  have h : n + 0 = n := Nat.add_zero n\n" * 8
+                        + "  exact h\n"
+                        for i in range(360)
+                    ]
+                    src = (
+                        "import Mathlib.Data.Nat.Basic\n"
+                        "import PhysProof.Util.AssertPureKernel\n"
+                        "/-! AnalyticVector — Multi-part stub. -/\n"
+                        + "\n".join(decls)
+                    )
+                elif mod == "PhysProof.Foundations.InformationTheory.VariationalGibbsMDL":
+                    src = (
+                        "import PhysProof.Linter\n"
+                        "import PhysProof.Util.PhysTagAttribute\n"
+                        "import PhysProof.Util.AssertPureKernel\n"
+                        "import PhysProof.Foundations.InformationTheory.ProbBridge\n"
+                        "import PhysProof.Foundations.InformationTheory.VariationalMDLCode\n"
+                        "import PhysProof.Analysis.ModularTheory.CrossedProductEntropyBridge\n"
+                        "/-! VariationalGibbsMDL — Clean bridge. -/\n"
+                        "theorem gibbs_mdl_ok (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                    )
+                else:
+                    src = (
+                        "import Mathlib.Data.Nat.Basic\n"
+                        "import PhysProof.Util.AssertPureKernel\n"
+                        f"/-! {mod.rsplit('.', 1)[-1]} — Clean stub. -/\n"
+                        f"theorem ok_{mod.rsplit('.', 1)[-1]} (n : Nat) : n + 0 = n := Nat.add_zero n\n"
+                    )
+                fp.write_text(src, encoding="utf-8")
+
+            out_d = root / "out"
+            for pid, pcfg in sorted(etp.PRESET_SLICES.items()):
+                rep = etp.transpile_slice(
+                    slice_id=pid,
+                    target_repo=pcfg["target_repo"],
+                    roadmap=pcfg["roadmap"],
+                    target_prefix=pcfg["target_prefix"],
+                    seed_mods=pcfg["seed_mods"],
+                    physproof_dir=root,
+                    out_dir=out_d,
+                    drop_imports=pcfg["drop_imports"],
+                    part_ranges=pcfg.get("part_ranges"),
+                    max_loc=2500,
+                )
+                self.assertTrue(rep["ok"], f"{pid} failed: {rep}")
+                self.assertLessEqual(rep["total_loc"], 2500, f"{pid} exceeded 2500 total LOC")
+                self.assertTrue(rep["within_2500_loc_pr_cap"], pid)
+                self.assertTrue(rep["within_3000_loc_pr_cap"], pid)
+                self.assertEqual(rep["max_loc_cap"], 750)
+                self.assertEqual(rep["max_pr_loc_cap"], 2500)
+                self.assertLessEqual(rep["max_file_loc"], 750, f"{pid} exceeded 750 per-file LOC")
+
+            # Verify exact-meta and compiled-util imports were stripped in T1-8 output
+            t18_manifest = json.loads((out_d / "T1-8-variational-mdl" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertTrue(t18_manifest["within_2500_loc_pr_cap"])
+            gibbs_meta = next(
+                f for f in t18_manifest["files"]
+                if f["source_module"] == "PhysProof.Foundations.InformationTheory.VariationalGibbsMDL"
+            )
+            gibbs_src = (out_d / "T1-8-variational-mdl" / gibbs_meta["relpath"]).read_text(encoding="utf-8")
+            self.assertNotIn("PhysProof.Linter", gibbs_src)
+            self.assertNotIn("PhysTagAttribute", gibbs_src)
+            self.assertNotIn("AssertPureKernel", gibbs_src)
+
+            # Negative control (c): injecting Apache-2.0 Model.lean into CrossedProductEntropyBridge
+            # causes T1-8-variational-mdl to FAIL [SPDX-FIREWALL]
+            cpe_p = root / "PhysProof" / "Analysis" / "ModularTheory" / "CrossedProductEntropyBridge.lean"
+            cpe_p.write_text(
+                "import PhysProof.Analysis.ModularTheory.Model\n"
+                "import PhysProof.Util.AssertPureKernel\n"
+                "/-! CrossedProductEntropyBridge — Tainted with Model.lean. -/\n"
+                "theorem tainted_cpe : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            rep_tainted = etp.transpile_slice(
+                slice_id="T1-8-variational-mdl",
+                target_repo=cfg8["target_repo"],
+                roadmap=cfg8["roadmap"],
+                target_prefix=cfg8["target_prefix"],
+                seed_mods=cfg8["seed_mods"],
+                physproof_dir=root,
+                out_dir=root / "out_tainted",
+                drop_imports=cfg8["drop_imports"],
+                max_loc=2500,
+            )
+            self.assertFalse(rep_tainted["ok"])
+            self.assertTrue(
+                any("SPDX-FIREWALL" in e and "Model" in e for e in rep_tainted["errors"]),
+                rep_tainted["errors"],
+            )
+
+    def test_validation_and_util_prefix_bypass_rejected_by_spdx_firewall(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root, protected=["PhysProof/ThirdParty/ProtectedLeaf.lean"])
+            (root / "PhysProof" / "ThirdParty").mkdir(parents=True, exist_ok=True)
+            (root / "PhysProof" / "ThirdParty" / "ProtectedLeaf.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\ntheorem p : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Validation").mkdir(parents=True, exist_ok=True)
+            (root / "PhysProof" / "Validation" / "FakeTest.lean").write_text(
+                "import PhysProof.ThirdParty.ProtectedLeaf\n"
+                "/-! FakeTest — Leaks protected third-party import through Validation prefix. -/\n"
+                "theorem ft : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Mathlib" / "ViaValidation.lean").write_text(
+                "import PhysProof.Validation.FakeTest\n"
+                "/-! ViaValidation — Clean leaf importing Validation test. -/\n"
+                "theorem vv : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            ok_val, errs_val, _ = etp.verify_transitive_spdx_and_purity(
+                ["PhysProof.Mathlib.ViaValidation"],
+                root,
+                allow_external_physproof={"PhysProof.Validation.FakeTest"},
+            )
+            self.assertFalse(ok_val)
+            self.assertTrue(any("SPDX-FIREWALL" in e for e in errs_val), errs_val)
+
+            # Even a non-exempt PhysProof.Util.* helper importing an Apache-2.0 file must fail closed
+            (root / "PhysProof" / "Util" / "LeakingHelper.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\n"
+                "/-! LeakingHelper — Non-CC0 util file. -/\n"
+                "theorem lh : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Mathlib" / "ViaUtil.lean").write_text(
+                "import PhysProof.Util.LeakingHelper\n"
+                "/-! ViaUtil — Imports non-exempt Util helper. -/\n"
+                "theorem vu : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            ok_u, errs_u, _ = etp.verify_transitive_spdx_and_purity(
+                ["PhysProof.Mathlib.ViaUtil"],
+                root,
+                allow_external_physproof={"PhysProof.Util.LeakingHelper"},
+            )
+            self.assertFalse(ok_u)
+            self.assertTrue(any("SPDX-FIREWALL" in e for e in errs_u), errs_u)
+
+            # PhysProof.Axioms.* is also traversed fail-closed
+            (root / "PhysProof" / "Axioms").mkdir(parents=True, exist_ok=True)
+            (root / "PhysProof" / "Axioms" / "BadAx.lean").write_text(
+                "/- SPDX-License-Identifier: Apache-2.0 -/\ntheorem ba : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            (root / "PhysProof" / "Mathlib" / "ViaAxioms.lean").write_text(
+                "import PhysProof.Axioms.BadAx\ntheorem va : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            ok_ax, errs_ax, _ = etp.verify_transitive_spdx_and_purity(
+                ["PhysProof.Mathlib.ViaAxioms"],
+                root,
+                allow_external_physproof={"PhysProof.Axioms.BadAx"},
+            )
+            self.assertFalse(ok_ax)
+            self.assertTrue(any("SPDX-FIREWALL" in e for e in errs_ax), errs_ax)
+
+    def test_tauceti_vendored_import_rejected_by_spdx_firewall(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            (root / "PhysProof" / "Mathlib" / "UsesTauCeti.lean").write_text(
+                "import TauCeti.SU2\n"
+                "/-! UsesTauCeti — Direct vendored TauCeti import. -/\n"
+                "theorem t : 1 = 1 := rfl\n",
+                encoding="utf-8",
+            )
+            ok, errs, _ = etp.verify_transitive_spdx_and_purity(["PhysProof.Mathlib.UsesTauCeti"], root)
+            self.assertFalse(ok)
+            self.assertTrue(any("SPDX-FIREWALL" in e and "TauCeti.SU2" in e for e in errs), errs)
+
+            scan = etp.scan_cleanroom_candidates(root, prefixes=("PhysProof/Mathlib",))
+            self.assertEqual(scan["rejected_count"], 1)
+            self.assertEqual(scan["rejected"][0]["module"], "PhysProof.Mathlib.UsesTauCeti")
+
+    def test_pr_loc_cap_rejects_oversized_slice(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _make_fake_repo(root)
+            seeds: list[str] = []
+            for idx in range(4):
+                mod = f"PhysProof.Mathlib.BigMod{idx}"
+                seeds.append(mod)
+                decls = [
+                    f"theorem big_{idx}_{j} (n : Nat) : n + 0 = n := by\n"
+                    + "  have h : n + 0 = n := Nat.add_zero n\n" * 5
+                    + "  exact h\n"
+                    for j in range(95)
+                ]
+                (root / "PhysProof" / "Mathlib" / f"BigMod{idx}.lean").write_text(
+                    "import Mathlib.Data.Nat.Basic\n"
+                    f"/-! BigMod{idx} — PR cap test. -/\n"
+                    + "\n".join(decls),
+                    encoding="utf-8",
+                )
+            rep = etp.transpile_slice(
+                slice_id="too-big-pr",
+                target_repo="TauCetiProject/TauCeti",
+                roadmap="OperatorTheory",
+                target_prefix="TauCeti.Big",
+                seed_mods=seeds,
+                physproof_dir=root,
+                out_dir=root / "out",
+                max_loc=2500,
+            )
+            self.assertFalse(rep["ok"])
+            self.assertTrue(any("PR-LOC-CAP" in e for e in rep["errors"]), rep)
 
 
 if __name__ == "__main__":

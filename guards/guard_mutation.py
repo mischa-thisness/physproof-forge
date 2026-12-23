@@ -2094,11 +2094,71 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     GuardMutant(
         mutant_id="tauceti_loc_cap_firewall_disabled",
         rel_path="tools/export_tauceti_pr.py",
-        anchor="            if loc > max_loc:",
-        replacement="            if False and loc > max_loc:",
+        anchor="            if loc > file_max_loc:",
+        replacement="            if False and loc > file_max_loc:",
         positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
         negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_loc_cap_rejects_oversized_unsplittable_declaration",
         description="Disables 750-LOC per-file cap enforcement in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_exact_meta_traversal_prefix_bypass",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="        if mod in EXACT_META_EXEMPT_MODULES:\n            continue",
+        replacement='        if mod in EXACT_META_EXEMPT_MODULES or mod.startswith(("PhysProof.Util.", "PhysProof.Validation.", "PhysProof.Axioms.")):\n            continue',
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_exact_meta_exempt_and_t18_variational_mdl_positive",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_validation_and_util_prefix_bypass_rejected_by_spdx_firewall",
+        description="Re-introduces prefix-skipping bypass on PhysProof.Util./Validation./Axioms. in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_vendored_tauceti_prefix_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor=(
+            'VENDORED_FORBIDDEN_PREFIXES: tuple[str, ...] = (\n'
+            '    "OAI.",\n'
+            '    "EllipticPdes.",\n'
+            '    "PhysProof.ThirdParty.",\n'
+            '    "TauCeti.",\n'
+            ')'
+        ),
+        replacement=(
+            'VENDORED_FORBIDDEN_PREFIXES: tuple[str, ...] = (\n'
+            '    "OAI.",\n'
+            '    "EllipticPdes.",\n'
+            '    "PhysProof.ThirdParty.",\n'
+            ')'
+        ),
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_exact_meta_exempt_and_t18_variational_mdl_positive",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_tauceti_vendored_import_rejected_by_spdx_firewall",
+        description="Removes TauCeti. from VENDORED_FORBIDDEN_PREFIXES in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_pr_loc_cap_firewall_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="    if total_loc > pr_max_loc:",
+        replacement="    if False and total_loc > pr_max_loc:",
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_exact_meta_exempt_and_t18_variational_mdl_positive",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_pr_loc_cap_rejects_oversized_slice",
+        description="Disables 2,500-LOC per-PR slice cap enforcement in tools.export_tauceti_pr",
+    ),
+    # --- tools/build_dossier_prepackets.py ---
+    GuardMutant(
+        mutant_id="dossier_prepackets_ghost_pillar_fallback",
+        rel_path="tools/build_dossier_prepackets.py",
+        anchor=(
+            "        pil = Counter(\n"
+            "            pillar_by_mod[m] if pillar_by_mod.get(m) in PILLAR_TO_IDX else infer_canonical_pillar(m)\n"
+            "            for m in ms\n"
+            "        ).most_common(1)[0][0]"
+        ),
+        replacement=(
+            "        pil = Counter(\n"
+            '            pillar_by_mod.get(m, "foundations-algebra")\n'
+            "            for m in ms\n"
+            "        ).most_common(1)[0][0]"
+        ),
+        positive_test="tests.test_g2_slicer_and_helium_audit.TestOrderConvexSlicer.test_diamond_forbids_length_ge_2_merge_and_stays_acyclic",
+        negative_test="tests.test_dossier_prepackets.TestDossierPrepackets.test_canonical_9_pillars_eliminates_foundations_algebra_fallback",
+        description="Re-introduces non-canonical foundations-algebra ghost pillar fallback in tools.build_dossier_prepackets",
     ),
     # --- guards/magic_farkas_guard.py ---
     GuardMutant(

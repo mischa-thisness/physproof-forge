@@ -42,7 +42,7 @@ class TestOrderConvexSlicer(unittest.TestCase):
             mods,
             set(),
             imps,
-            {m: "foundations-algebra" for m in mods},
+            {m: bdp.infer_canonical_pillar(m) for m in mods},
             target_authored_cones=2,
             target_tier_k_cones=0,
         )

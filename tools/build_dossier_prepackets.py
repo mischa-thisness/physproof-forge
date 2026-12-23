@@ -74,6 +74,163 @@ def build_m0_vacuity_split(
 
 # --- Constants ---
 
+CANONICAL_PILLARS: tuple[str, ...] = (
+    "operator-spectral",     # P1 (0)
+    "quantum-info",          # P2 (1)
+    "qft-gauge-geometry",    # P3 (2)
+    "many-body-condensed",   # P4 (3)
+    "classical-pde",         # P5 (4)
+    "gravity-holography",    # P6 (5)
+    "compute-info-silicon",  # P7 (6)
+    "number-theory-zeta",    # P8 (7)
+    "empirical-epistemic",   # P9 (8)
+)
+PILLAR_TO_IDX: dict[str, int] = {p: i for i, p in enumerate(CANONICAL_PILLARS)}
+
+
+def infer_canonical_pillar(
+    mpath: str,
+    mod_scopes: Sequence[Mapping[str, Any]] | None = None,
+) -> str:
+    """Deterministically map any corpus module to its closed 9-element canonical GUT-PCI pillar (P1..P9)."""
+    if mod_scopes:
+        for sc in mod_scopes:
+            pil = str(sc.get("pillar") or "")
+            if pil in PILLAR_TO_IDX:
+                return pil
+    if mpath.startswith("EllipticPdes.") or mpath.startswith("PhysProof.Mathlib."):
+        return "operator-spectral"
+    if mpath in ("PhysProof", "PhysProof.All", "PhysProof.Linter") or mpath.startswith(
+        ("PhysProof.Validation.", "PhysProof.Util.", "PhysProof.Axioms.")
+    ):
+        return "empirical-epistemic"
+    if mpath.startswith((
+        "PhysProof.Foundations.Metatheory.",
+        "PhysProof.Foundations.ProofEconomy.",
+        "PhysProof.Foundations.Interpretability.",
+        "PhysProof.Foundations.Awareness.",
+        "PhysProof.Foundations.Cognition.",
+    )):
+        return "empirical-epistemic"
+    if mpath.startswith((
+        "PhysProof.ThirdParty.DeepMind.Lean4Lean",
+        "PhysProof.ThirdParty.DeepMind.Chaitin",
+    )):
+        return "empirical-epistemic"
+    if mpath.startswith((
+        "PhysProof.NumberTheory.",
+        "PhysProof.Combinatorics.",
+        "PhysProof.ThirdParty.DeepMind.BerryKeatingDilation",
+    )) or mpath == "PhysProof.Targets.RiemannHypothesis":
+        return "number-theory-zeta"
+    if mpath.startswith("PhysProof.Analysis.ComplexAnalysis.") and any(
+        k in mpath
+        for k in (
+            "Hadamard",
+            "Residue",
+            "Zeta",
+            "Rouche",
+            "Argument",
+            "Phragmen",
+            "Jensen",
+            "Cartan",
+            "BorelCaratheodory",
+            "Mertens",
+        )
+    ):
+        return "number-theory-zeta"
+    if mpath.startswith((
+        "PhysProof.QuantumInfo.",
+        "PhysProof.Foundations.QuantumDarwinism.",
+        "PhysProof.Foundations.QuantumCrypto.",
+        "PhysProof.ThirdParty.DeepMind.PaperLib.InformationTheory",
+    )) or any(k in mpath for k in (".QACParity", ".QMA")):
+        return "quantum-info"
+    if mpath.startswith((
+        "PhysProof.Physics.CondensedMatter.",
+        "PhysProof.Analysis.CoulombForm.",
+        "PhysProof.Computable.",
+        "PhysProof.Targets.Grid",
+        "PhysProof.ThirdParty.DeepMind.DobrushinSokal",
+        "PhysProof.ThirdParty.DeepMind.QuantumSpinKMS",
+    )) or mpath.endswith((".FKCRTBridge", ".GridState", ".GridEntropy", ".FermionSineDPP")):
+        return "many-body-condensed"
+    if mpath.startswith((
+        "PhysProof.Physics.Classical.",
+        "PhysProof.Targets.NeuralControl.",
+        "PhysProof.Foundations.ComputableAnalysis.",
+    )) or mpath == "PhysProof.Targets.NeuralVerification":
+        return "classical-pde"
+    if (
+        mpath.startswith((
+            "PhysProof.Physics.Gravity.",
+            "PhysProof.Physics.Cosmology.",
+            "PhysProof.Foundations.Holography.",
+            "PhysProof.Foundations.Pregeometry.",
+            "PhysProof.Geometry.Riemannian.",
+            "PhysProof.ThirdParty.DeepMind.HaPPYPerfectTensor",
+            "PhysProof.ThirdParty.DeepMind.QuantumRecurrence",
+            "PhysProof.ThirdParty.DeepMind.PaperLib.Geometry.Lorentzian",
+        ))
+        or mpath
+        in (
+            "PhysProof.Targets.HolographicEntropy",
+            "PhysProof.Targets.HolographicEntropyCone",
+            "PhysProof.Targets.PregeometryTarget",
+            "PhysProof.Physics.Quantum.JacobsonDerivation",
+            "PhysProof.Physics.Quantum.WheelerDeWitt",
+            "PhysProof.Physics.Quantum.BekensteinBound",
+        )
+        or "PageWootters" in mpath
+    ):
+        return "gravity-holography"
+    if mpath.startswith((
+        "PhysProof.Foundations.InformationThermodynamics.",
+        "PhysProof.Foundations.InformationTheory.",
+        "PhysProof.Foundations.AlgorithmicInfo.",
+        "PhysProof.Foundations.ConstructorTheory.",
+        "PhysProof.ThirdParty.DeepMind.ConstructorTheory",
+        "PhysProof.Foundations.Complexity.",
+        "PhysProof.Foundations.Computability.",
+        "PhysProof.Foundations.ItFromBit.",
+        "PhysProof.Wheeler.",
+        "PhysProof.Foundations.Probability.",
+    )) or mpath in (
+        "PhysProof.Foundations.ReversibleComputation",
+        "PhysProof.Foundations.BennettReversibility",
+        "PhysProof.Foundations.CellularAutomata",
+        "PhysProof.Foundations.Convention",
+        "PhysProof.Foundations.PhysicalConstants",
+        "PhysProof.Foundations.PhysicalConstantsSI",
+        "PhysProof.Foundations.TrianglePattern",
+        "PhysProof.Foundations.Units",
+        "PhysProof.Targets.DigitalPhysicsBootstrap",
+        "PhysProof.Targets.ItFromBitBridge",
+        "PhysProof.Targets.ItFromBitUAT",
+        "PhysProof.Targets.SpectralGapUndecidability",
+        "PhysProof.Targets.SpectralGapTilingBridge",
+    ):
+        return "compute-info-silicon"
+    if mpath.startswith("PhysProof.Physics.Quantum."):
+        return "quantum-info"
+    if mpath.startswith((
+        "PhysProof.Physics.QFT.",
+        "PhysProof.Physics.GUT.",
+        "PhysProof.Algebra.LieGroup.",
+        "PhysProof.Geometry.FiberBundle.",
+        "PhysProof.Topology.",
+        "PhysProof.CategoryTheory.",
+        "PhysProof.ThirdParty.DeepMind.AQFTDHR",
+        "PhysProof.ThirdParty.DeepMind.GaugePiThree",
+        "PhysProof.ThirdParty.DeepMind.GUTAnomaly",
+        "PhysProof.ThirdParty.DeepMind.BCHZassenhaus",
+    )) or mpath.startswith("PhysProof.Targets."):
+        return "qft-gauge-geometry"
+    if mpath.startswith(("PhysProof.Analysis.", "PhysProof.ThirdParty.DeepMind.")):
+        return "operator-spectral"
+    return "operator-spectral"
+
+
 DEPTH_BANDS: tuple[tuple[str, int, int], ...] = (
     ("B0", 0, 0),
     ("B1", 1, 2),
@@ -976,7 +1133,12 @@ def partition_order_convex_quotient_dag(
     alive = [True] * n
     members: list[list[int]] = [[i] for i in range(n)]
     member_subsector = [all_sorted[i].rsplit(".", 1)[0] for i in range(n)]
-    member_pillar = [pillar_by_mod.get(all_sorted[i], "foundations-algebra") for i in range(n)]
+    member_pillar = [
+        pillar_by_mod[all_sorted[i]]
+        if pillar_by_mod.get(all_sorted[i]) in PILLAR_TO_IDX
+        else infer_canonical_pillar(all_sorted[i])
+        for i in range(n)
+    ]
     mod_sig_tokens = [int((sig_tokens_by_mod or {}).get(all_sorted[i], 600)) for i in range(n)]
     band_live_count: dict[str, int] = dict(band_counts)
 
@@ -1141,7 +1303,10 @@ def partition_order_convex_quotient_dag(
         if not alive[i]:
             continue
         ms = sorted(all_sorted[j] for j in members[i])
-        pil = Counter(pillar_by_mod.get(m, "foundations-algebra") for m in ms).most_common(1)[0][0]
+        pil = Counter(
+            pillar_by_mod[m] if pillar_by_mod.get(m) in PILLAR_TO_IDX else infer_canonical_pillar(m)
+            for m in ms
+        ).most_common(1)[0][0]
         b = band_of[i]
         d_min = min(depths[m] for m in ms)
         d_max = max(depths[m] for m in ms)
@@ -1744,11 +1909,9 @@ def main() -> int:
 
     # Load optional live-dir metadata (pillars / pilots / skeletons)
     pilot_mods: set[str] = set()
-    pillar_by_mod: dict[str, str] = {m: "foundations-algebra" for m in all_mods}
+    pillar_by_mod: dict[str, str] = {m: infer_canonical_pillar(m) for m in all_mods}
     if args.live_dir:
         live_dir = args.live_dir.resolve()
-        sys.path.insert(0, str(live_dir / "scripts"))
-        import metadata_v2 as mv2  # type: ignore
         data_dir = live_dir / "public" / "data"
         env_doc = json.loads((data_dir / "env-manifest.json").read_text(encoding="utf-8"))
         tags_doc = json.loads((data_dir / "tags.json").read_text(encoding="utf-8"))
@@ -1757,7 +1920,7 @@ def main() -> int:
             if isinstance(h, dict) and h.get("module") and h.get("grade"):
                 hs_by_mod[str(h["module"])].append(h)
         for m in all_mods:
-            pillar_by_mod[m] = mv2.infer_canonical_pillar(m, hs_by_mod.get(m))
+            pillar_by_mod[m] = infer_canonical_pillar(m, hs_by_mod.get(m))
         dossiers_root = live_dir / "dossiers"
         if dossiers_root.is_dir():
             for dp in dossiers_root.rglob("*.json"):

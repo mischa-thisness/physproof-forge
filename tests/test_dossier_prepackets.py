@@ -100,6 +100,77 @@ class TestDossierPrepackets(unittest.TestCase):
         self.assertEqual(split.stratum_counts["P1"], {"evolve": 5, "held_out": 5, "total": 10})
         self.assertEqual(split.stratum_counts["P2"], {"evolve": 5, "held_out": 5, "total": 10})
 
+    def test_canonical_9_pillars_eliminates_foundations_algebra_fallback(self) -> None:
+        expected_pillars = (
+            "operator-spectral",
+            "quantum-info",
+            "qft-gauge-geometry",
+            "many-body-condensed",
+            "classical-pde",
+            "gravity-holography",
+            "compute-info-silicon",
+            "number-theory-zeta",
+            "empirical-epistemic",
+        )
+        self.assertEqual(bdp.CANONICAL_PILLARS, expected_pillars)
+        canonical_set = set(expected_pillars)
+        self.assertNotIn("foundations-algebra", canonical_set)
+
+        # Specific CNL-20261223-CA91 compute-info-silicon routing
+        self.assertEqual(
+            bdp.infer_canonical_pillar("PhysProof.Targets.SpectralGapTilingBridge"),
+            "compute-info-silicon",
+        )
+        self.assertEqual(
+            bdp.infer_canonical_pillar("PhysProof.Foundations.BennettReversibility"),
+            "compute-info-silicon",
+        )
+
+        # Representative checks across all 9 pillars + unknown modules
+        samples = {
+            "PhysProof.Mathlib.HilbertTensorProduct": "operator-spectral",
+            "PhysProof.QuantumInfo.LiebRobinson": "quantum-info",
+            "PhysProof.Physics.GUT.SO10": "qft-gauge-geometry",
+            "PhysProof.Physics.CondensedMatter.Ising": "many-body-condensed",
+            "PhysProof.Physics.Classical.Hamiltonian": "classical-pde",
+            "PhysProof.Physics.Gravity.Kerr": "gravity-holography",
+            "PhysProof.Foundations.InformationTheory.VariationalMDLCode": "compute-info-silicon",
+            "PhysProof.Targets.RiemannHypothesis": "number-theory-zeta",
+            "PhysProof.Validation.RootGates": "empirical-epistemic",
+            "PhysProof.Unclassified.CustomMod": "operator-spectral",
+        }
+        for mod, want in samples.items():
+            got = bdp.infer_canonical_pillar(mod)
+            self.assertEqual(got, want, mod)
+            self.assertIn(got, canonical_set)
+            self.assertNotEqual(got, "foundations-algebra")
+
+        # Partitioner must never emit ghost pillar even when pillar_by_mod is empty or carries legacy ghost values
+        mods = [
+            "PhysProof.Targets.SpectralGapTilingBridge",
+            "PhysProof.Foundations.BennettReversibility",
+            "PhysProof.QuantumInfo.Prob",
+            "PhysProof.Unknown.Leaf",
+        ]
+        imps = {m: [] for m in mods}
+        for bad_map in ({}, {m: "foundations-algebra" for m in mods}):
+            cones, _ = bdp.partition_order_convex_quotient_dag(
+                mods,
+                set(),
+                imps,
+                bad_map,
+                target_authored_cones=2,
+                target_tier_k_cones=0,
+            )
+            self.assertTrue(cones)
+            for cone in cones:
+                self.assertIn(cone["primary_pillar"], canonical_set)
+                self.assertNotEqual(cone["primary_pillar"], "foundations-algebra")
+
+        # Static source check: zero ghost pillar literals remain in tools/build_dossier_prepackets.py
+        bdp_src = (TOOLS_DIR / "build_dossier_prepackets.py").read_text(encoding="utf-8")
+        self.assertNotIn("foundations-algebra", bdp_src)
+
 
 if __name__ == "__main__":
     unittest.main()
