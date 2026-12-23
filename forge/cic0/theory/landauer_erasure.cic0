@@ -1,0 +1,494 @@
+-- Pure CIC_0 (0 axioms, 0 quots, 0 opaques) Finite Pigeonhole & Landauer Erasure Theory.
+--
+-- Proves constructively from pure Peano Nat.rec (with zero kernel arithmetic shortcuts once
+-- de-accelerated to Nat.peano_*):
+--   1. LandauerErasure.pigeonhole :
+--        ∀ n m f, (∀ i, i < m → f i < n) → (∀ i j, i < m → j < m → f i = f j → i = j) → m ≤ n
+--   2. LandauerErasure.landauer_fiber_bound :
+--        ∀ T y bIn bOut, ReversibleGateEmbedding T bIn bOut → fiberCount T y * bIn ≤ bOut
+--   3. LandauerErasure.landauer_sound :
+--        ∀ T y bIn bOut, checkLandauerViolation T y bIn bOut = Bool.true →
+--          ReversibleGateEmbedding T bIn bOut → False
+
+namespace LandauerErasure
+
+-- Pure Peano Bool & Nat helpers (zero axioms)
+
+theorem bool_em (b : Bool) : b = Bool.false ∨ b = Bool.true :=
+  induction b with
+  | false => Or.inl rfl
+  | true => Or.inr rfl
+
+theorem nat_le_refl (a : Nat) : a ≤ a :=
+  rw [← (ring : a + 0 = a)]; Lifted.Nat.le_add a 0
+
+theorem nat_not_lt_of_le (a b : Nat) (hle : a ≤ b) (hlt : b < a) : False :=
+  induction Lifted.Nat.le_elim a b hle with
+  | intro i hi =>
+      induction Lifted.Nat.le_elim (Nat.succ b) a hlt with
+      | intro j hj =>
+          have h1 : Nat.succ b + j = Nat.succ (a + (i + j)) :=
+            rw [hi, Lifted.Nat.succ_add (a + i) j];
+            congrArg Nat.succ (ring : a + i + j = a + (i + j));
+          Lifted.Nat.ne_add_succ a (i + j) (Eq.trans hj h1)
+
+theorem nat_lt_of_ble_false (a : Nat) : ∀ (b : Nat), Nat.ble a b = Bool.false → b < a :=
+  induction a with
+  | zero => fun b h => Lifted.ff_elim (Eq.symm h)
+  | succ k ih => fun b =>
+      (induction b with
+      | zero => fun h => rfl
+      | succ j _ => fun h => ih j h)
+
+theorem nat_lt_of_lt_succ_ne (x : Nat) : ∀ (n : Nat), x < Nat.succ n → Nat.beq x n = Bool.false → x < n :=
+  fun n hlt hne =>
+    induction Lifted.Nat.le_elim (Nat.succ x) (Nat.succ n) hlt with
+    | intro k hk =>
+        have heq0 : n = x + k := Lifted.Nat.succ_inj (Eq.trans hk (Lifted.Nat.succ_add x k));
+        have hstep : n = x + k → x < n :=
+          induction k with
+          | zero => fun heq =>
+              have hbt : Nat.beq x n = Bool.true := rw [heq]; Lifted.Nat.beq_refl x;
+              Lifted.ff_elim (Eq.trans (Eq.symm hne) hbt)
+          | succ k' _ => fun heq =>
+              have hns : n = Nat.succ x + k' :=
+                Eq.trans heq
+                  (Eq.trans (show x + Nat.succ k' = Nat.succ (x + k'); rfl)
+                    (Eq.symm (Lifted.Nat.succ_add x k')));
+              rw [hns];
+              Lifted.Nat.le_add (Nat.succ x) k';
+        hstep heq0
+
+theorem nat_lt_irrefl (a : Nat) (h : a < a) : False :=
+  nat_not_lt_of_le a a (nat_le_refl a) h
+
+theorem nat_lt_of_succ_lt (a b : Nat) (h : Nat.succ a < Nat.succ b) : a < b := h
+
+theorem nat_succ_le_of_le (a b : Nat) (h : a ≤ b) : Nat.succ a ≤ Nat.succ b := h
+
+-- Constructive Finite Pigeonhole Principle in Pure Peano CIC_0
+
+theorem pigeonhole (n : Nat) :
+    ∀ (m : Nat) (f : Nat → Nat),
+      (∀ (i : Nat), i < m → f i < n) →
+      (∀ (i j : Nat), i < m → j < m → f i = f j → i = j) →
+      m ≤ n :=
+  induction n with
+  | zero => fun m =>
+      (induction m with
+      | zero => fun f hlt hinj => rfl
+      | succ m' _ => fun f hlt hinj => Lifted.ff_elim (hlt 0 rfl))
+  | succ n' ih => fun m =>
+      (induction m with
+      | zero => fun f hlt hinj => rfl
+      | succ m' _ => fun f hlt hinj =>
+          have hglt : ∀ (i : Nat), i < m' → Lifted.cond (Nat.beq (f i) n') (f m') (f i) < n' :=
+            fun i hi =>
+              have him : i < Nat.succ m' := Lifted.Nat.lt_succ i m' hi;
+              have hfm : f m' < Nat.succ n' := hlt m' (Lifted.Nat.lt_self m');
+              have hfi : f i < Nat.succ n' := hlt i him;
+              induction bool_em (Nat.beq (f i) n') with
+              | inl hb =>
+                  rw [hb];
+                  show f i < n';
+                  nat_lt_of_lt_succ_ne (f i) n' hfi hb
+              | inr hb =>
+                  rw [hb];
+                  show f m' < n';
+                  have hfeq : f i = n' := Lifted.Nat.beq_eq (f i) n' hb;
+                  have hne : Nat.beq (f m') n' = Bool.false :=
+                    (induction bool_em (Nat.beq (f m') n') with
+                    | inl hbm => hbm
+                    | inr hbm =>
+                        have hm_eq : f m' = n' := Lifted.Nat.beq_eq (f m') n' hbm;
+                        have him_eq : i = m' :=
+                          hinj i m' him (Lifted.Nat.lt_self m') (Eq.trans hfeq (Eq.symm hm_eq));
+                        False.elim (nat_lt_irrefl m' (rwr (Eq.symm him_eq) (fun (x : Nat) => x < m') hi)));
+                  nat_lt_of_lt_succ_ne (f m') n' hfm hne;
+          have hginj : ∀ (i j : Nat), i < m' → j < m' →
+              Lifted.cond (Nat.beq (f i) n') (f m') (f i) =
+                Lifted.cond (Nat.beq (f j) n') (f m') (f j) → i = j :=
+            fun i j hi hj hge =>
+              have him : i < Nat.succ m' := Lifted.Nat.lt_succ i m' hi;
+              have hjm : j < Nat.succ m' := Lifted.Nat.lt_succ j m' hj;
+              (induction bool_em (Nat.beq (f i) n') with
+              | inl hbi =>
+                  have hge1 : f i = Lifted.cond (Nat.beq (f j) n') (f m') (f j) :=
+                    rwr (Eq.symm hbi)
+                      (fun (b : Bool) => Lifted.cond b (f m') (f i) = Lifted.cond (Nat.beq (f j) n') (f m') (f j))
+                      hge;
+                  (induction bool_em (Nat.beq (f j) n') with
+                  | inl hbj =>
+                      have hge2 : f i = f j :=
+                        rwr (Eq.symm hbj) (fun (b : Bool) => f i = Lifted.cond b (f m') (f j)) hge1;
+                      hinj i j him hjm hge2
+                  | inr hbj =>
+                      have hge2 : f i = f m' :=
+                        rwr (Eq.symm hbj) (fun (b : Bool) => f i = Lifted.cond b (f m') (f j)) hge1;
+                      have him_eq : i = m' := hinj i m' him (Lifted.Nat.lt_self m') hge2;
+                      False.elim (nat_lt_irrefl m' (rwr (Eq.symm him_eq) (fun (x : Nat) => x < m') hi)))
+              | inr hbi =>
+                  have hge1 : f m' = Lifted.cond (Nat.beq (f j) n') (f m') (f j) :=
+                    rwr (Eq.symm hbi)
+                      (fun (b : Bool) => Lifted.cond b (f m') (f i) = Lifted.cond (Nat.beq (f j) n') (f m') (f j))
+                      hge;
+                  (induction bool_em (Nat.beq (f j) n') with
+                  | inl hbj =>
+                      have hge2 : f m' = f j :=
+                        rwr (Eq.symm hbj) (fun (b : Bool) => f m' = Lifted.cond b (f m') (f j)) hge1;
+                      have hjm_eq : m' = j := hinj m' j (Lifted.Nat.lt_self m') hjm hge2;
+                      False.elim (nat_lt_irrefl m' (rwr hjm_eq (fun (x : Nat) => x < m') hj))
+                  | inr hbj =>
+                      have hfi_eq : f i = n' := Lifted.Nat.beq_eq (f i) n' hbi;
+                      have hfj_eq : f j = n' := Lifted.Nat.beq_eq (f j) n' hbj;
+                      hinj i j him hjm (Eq.trans hfi_eq (Eq.symm hfj_eq))));
+          nat_succ_le_of_le m' n'
+            (ih m' (fun (i : Nat) => Lifted.cond (Nat.beq (f i) n') (f m') (f i)) hglt hginj))
+
+-- Pure Peano subtraction for flat product indexing without div/mod
+
+def natSub (a b : Nat) : Nat :=
+  induction b with
+  | zero => a
+  | succ k ih => Lifted.Nat.pred ih
+
+theorem natSub_succ_succ (x y : Nat) : natSub (Nat.succ x) (Nat.succ y) = natSub x y :=
+  induction y with
+  | zero => rfl
+  | succ z ih => congrArg Lifted.Nat.pred ih
+
+theorem natSub_add_cancel (a : Nat) : ∀ (k : Nat), natSub (a + k) a = k :=
+  induction a with
+  | zero => fun k => Lifted.Nat.zero_add k
+  | succ a' ih => fun k =>
+      Eq.trans (congrArg (fun (z : Nat) => natSub z (Nat.succ a')) (Lifted.Nat.succ_add a' k))
+        (Eq.trans (natSub_succ_succ (a' + k) a') (ih k))
+
+theorem nat_add_natSub (a b : Nat) (h : a ≤ b) : a + natSub b a = b :=
+  induction Lifted.Nat.le_elim a b h with
+  | intro k hk =>
+      rw [hk, natSub_add_cancel a k]; rfl
+
+theorem natSub_lt_of_lt_add (a b p : Nat) (hle : a ≤ p) (hlt : p < a + b) : natSub p a < b :=
+  induction Lifted.Nat.le_elim a p hle with
+  | intro k hk =>
+      rw [hk, natSub_add_cancel a k];
+      induction Lifted.Nat.le_elim (Nat.succ p) (a + b) hlt with
+      | intro j hj =>
+          have hp_eq : Nat.succ p + j = Nat.succ k + j + a :=
+            rw [hk];
+            have hs1 : Nat.succ (a + k) = a + Nat.succ k := rfl;
+            rw [hs1];
+            ring;
+          have hba : b + a = Nat.succ k + j + a :=
+            Eq.trans (Lifted.Nat.add_comm b a) (Eq.trans hj hp_eq);
+          have hsum : b = Nat.succ k + j :=
+            Lifted.Nat.add_right_cancel b (Nat.succ k + j) a hba;
+          rw [hsum];
+          Lifted.Nat.le_add (Nat.succ k) j
+
+-- Flattening a 2-argument injective map (k × bIn) → bOut into (k * bIn) → bOut
+
+def flatMap (bIn : Nat) (phi : Nat → Nat → Nat) (k : Nat) : Nat → Nat :=
+  induction k with
+  | zero => fun p => 0
+  | succ k' ih => fun p =>
+      Lifted.cond (Nat.ble (k' * bIn) p)
+        (phi k' (natSub p (k' * bIn)))
+        (ih p)
+
+theorem flatMap_lt (bIn bOut : Nat) (phi : Nat → Nat → Nat) (k : Nat) :
+    (∀ (r b : Nat), r < k → b < bIn → phi r b < bOut) →
+    ∀ (p : Nat), p < k * bIn → flatMap bIn phi k p < bOut :=
+  induction k with
+  | zero => fun hphi p hp =>
+      have hp0 : p < 0 := rwr (Eq.symm (Lifted.Nat.zero_mul bIn)) (fun (x : Nat) => p < x) hp;
+      Lifted.ff_elim hp0
+  | succ k' ih => fun hphi p hp =>
+      have hp' : p < k' * bIn + bIn :=
+        rwr (Eq.symm (Lifted.Nat.succ_mul k' bIn)) (fun (x : Nat) => p < x) hp;
+      induction bool_em (Nat.ble (k' * bIn) p) with
+      | inl hble =>
+          show Lifted.cond (Nat.ble (k' * bIn) p) (phi k' (natSub p (k' * bIn))) (flatMap bIn phi k' p) < bOut;
+          rw [hble];
+          ih (fun r b hr hb => hphi r b (Lifted.Nat.lt_succ r k' hr) hb)
+            p (nat_lt_of_ble_false (k' * bIn) p hble)
+      | inr hble =>
+          show Lifted.cond (Nat.ble (k' * bIn) p) (phi k' (natSub p (k' * bIn))) (flatMap bIn phi k' p) < bOut;
+          rw [hble];
+          hphi k' (natSub p (k' * bIn)) (Lifted.Nat.lt_self k')
+            (natSub_lt_of_lt_add (k' * bIn) bIn p hble hp')
+
+theorem flatMap_mem (bIn : Nat) (phi : Nat → Nat → Nat) (k : Nat) :
+    ∀ (p : Nat), p < k * bIn →
+      Exists (fun (r : Nat) =>
+        Exists (fun (b : Nat) =>
+          r < k ∧ b < bIn ∧ p = r * bIn + b ∧ flatMap bIn phi k p = phi r b)) :=
+  induction k with
+  | zero => fun p hp =>
+      have hp0 : p < 0 := rwr (Eq.symm (Lifted.Nat.zero_mul bIn)) (fun (x : Nat) => p < x) hp;
+      Lifted.ff_elim hp0
+  | succ k' ih => fun p hp =>
+      have hp' : p < k' * bIn + bIn :=
+        rwr (Eq.symm (Lifted.Nat.succ_mul k' bIn)) (fun (x : Nat) => p < x) hp;
+      (induction bool_em (Nat.ble (k' * bIn) p) with
+      | inl hble =>
+          have hstep : flatMap bIn phi (Nat.succ k') p = flatMap bIn phi k' p :=
+            show Lifted.cond (Nat.ble (k' * bIn) p) (phi k' (natSub p (k' * bIn)))
+              (flatMap bIn phi k' p) = flatMap bIn phi k' p;
+            rw [hble]; rfl;
+          (induction ih p (nat_lt_of_ble_false (k' * bIn) p hble) with
+          | intro r hr =>
+              (induction hr with
+              | intro b hb =>
+                  Exists.intro r (Exists.intro b
+                    ⟨Lifted.Nat.lt_succ r k' hb.1, hb.2.1, hb.2.2.1,
+                     Eq.trans hstep hb.2.2.2⟩)))
+      | inr hble =>
+          have hstep : flatMap bIn phi (Nat.succ k') p = phi k' (natSub p (k' * bIn)) :=
+            show Lifted.cond (Nat.ble (k' * bIn) p) (phi k' (natSub p (k' * bIn)))
+              (flatMap bIn phi k' p) = phi k' (natSub p (k' * bIn));
+            rw [hble]; rfl;
+          Exists.intro k' (Exists.intro (natSub p (k' * bIn))
+            ⟨Lifted.Nat.lt_self k',
+             natSub_lt_of_lt_add (k' * bIn) bIn p hble hp',
+             Eq.symm (nat_add_natSub (k' * bIn) p hble),
+             hstep⟩))
+
+theorem product_pigeonhole (k bIn bOut : Nat) (phi : Nat → Nat → Nat)
+    (hlt : ∀ (r b : Nat), r < k → b < bIn → phi r b < bOut)
+    (hinj : ∀ (r₁ b₁ r₂ b₂ : Nat), r₁ < k → b₁ < bIn → r₂ < k → b₂ < bIn →
+      phi r₁ b₁ = phi r₂ b₂ → r₁ = r₂ ∧ b₁ = b₂) :
+    k * bIn ≤ bOut :=
+  pigeonhole bOut (k * bIn) (flatMap bIn phi k)
+    (flatMap_lt bIn bOut phi k hlt)
+    (fun p₁ p₂ hp₁ hp₂ hfeq =>
+      induction flatMap_mem bIn phi k p₁ hp₁ with
+      | intro r₁ hr₁ =>
+          induction hr₁ with
+          | intro b₁ hb₁ =>
+              induction flatMap_mem bIn phi k p₂ hp₂ with
+              | intro r₂ hr₂ =>
+                  induction hr₂ with
+                  | intro b₂ hb₂ =>
+                      have hpeq : phi r₁ b₁ = phi r₂ b₂ :=
+                        Eq.trans (Eq.symm hb₁.2.2.2) (Eq.trans hfeq hb₂.2.2.2);
+                      have hpair : r₁ = r₂ ∧ b₁ = b₂ :=
+                        hinj r₁ b₁ r₂ b₂ hb₁.1 hb₁.2.1 hb₂.1 hb₂.2.1 hpeq;
+                      rw [hb₁.2.2.1, hb₂.2.2.1, hpair.1, hpair.2]; rfl)
+
+-- Finite Gate Tables, Exact Preimage Fibers, and Reversible Bath Embeddings
+
+inductive Table : Type
+  | nil : Table
+  | cons (val : Nat) (t : Table) : Table
+
+def tableLen (T : Table) : Nat :=
+  induction T with
+  | nil => 0
+  | cons _ t ih => Nat.succ ih
+
+def tableAt (T : Table) : Nat → Nat :=
+  induction T with
+  | nil => fun i => 0
+  | cons v t ih => fun i => (induction i with | zero => v | succ j _ => ih j)
+
+def fiberCount (T : Table) (y : Nat) : Nat :=
+  induction T with
+  | nil => 0
+  | cons v t ih => Lifted.cond (Nat.beq v y) (Nat.succ ih) ih
+
+def fiberAtHit (f : Nat → Nat) (r : Nat) : Nat :=
+  induction r with
+  | zero => 0
+  | succ r' _ => Nat.succ (f r')
+
+def fiberAt (T : Table) (y : Nat) : Nat → Nat :=
+  induction T with
+  | nil => fun r => 0
+  | cons v t ih => fun r =>
+      Lifted.cond (Nat.beq v y) (fiberAtHit ih r) (Nat.succ (ih r))
+
+theorem fiberAt_lt (T : Table) (y : Nat) :
+    ∀ (r : Nat), r < fiberCount T y → fiberAt T y r < tableLen T :=
+  induction T with
+  | nil => fun r hr => Lifted.ff_elim hr
+  | cons v t ih => fun r hr =>
+      (induction bool_em (Nat.beq v y) with
+      | inl hvy =>
+          have hr' : r < fiberCount t y :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr;
+          show Lifted.cond (Nat.beq v y) (fiberAtHit (fiberAt t y) r) (Nat.succ (fiberAt t y r)) < Nat.succ (tableLen t);
+          rw [hvy];
+          ih r hr'
+      | inr hvy =>
+          have hr' : r < Nat.succ (fiberCount t y) :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr;
+          have hstep : r < Nat.succ (fiberCount t y) → fiberAtHit (fiberAt t y) r < Nat.succ (tableLen t) :=
+            (induction r with
+            | zero => fun _ => rfl
+            | succ r' _ => fun hr'' => ih r' (nat_lt_of_succ_lt r' (fiberCount t y) hr''));
+          show Lifted.cond (Nat.beq v y) (fiberAtHit (fiberAt t y) r) (Nat.succ (fiberAt t y r)) < Nat.succ (tableLen t);
+          rw [hvy];
+          hstep hr')
+
+theorem fiberAt_output (T : Table) (y : Nat) :
+    ∀ (r : Nat), r < fiberCount T y → tableAt T (fiberAt T y r) = y :=
+  induction T with
+  | nil => fun r hr => Lifted.ff_elim hr
+  | cons v t ih => fun r hr =>
+      (induction bool_em (Nat.beq v y) with
+      | inl hvy =>
+          have hr' : r < fiberCount t y :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr;
+          have hstep : fiberAt (Table.cons v t) y r = Nat.succ (fiberAt t y r) :=
+            show Lifted.cond (Nat.beq v y) (fiberAtHit (fiberAt t y) r) (Nat.succ (fiberAt t y r)) = Nat.succ (fiberAt t y r);
+            rw [hvy]; rfl;
+          rw [hstep];
+          ih r hr'
+      | inr hvy =>
+          have hr' : r < Nat.succ (fiberCount t y) :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr;
+          have hveq : v = y := Lifted.Nat.beq_eq v y hvy;
+          have hgoal : r < Nat.succ (fiberCount t y) → tableAt (Table.cons v t) (fiberAt (Table.cons v t) y r) = y :=
+            (induction r with
+            | zero => fun _ =>
+                have hstep : fiberAt (Table.cons v t) y 0 = 0 :=
+                  show Lifted.cond (Nat.beq v y) 0 (Nat.succ (fiberAt t y 0)) = 0;
+                  rw [hvy]; rfl;
+                rw [hstep];
+                hveq
+            | succ r' _ => fun hr'' =>
+                have hstep : fiberAt (Table.cons v t) y (Nat.succ r') = Nat.succ (fiberAt t y r') :=
+                  show Lifted.cond (Nat.beq v y) (Nat.succ (fiberAt t y r'))
+                    (Nat.succ (fiberAt t y (Nat.succ r'))) = Nat.succ (fiberAt t y r');
+                  rw [hvy]; rfl;
+                rw [hstep];
+                ih r' (nat_lt_of_succ_lt r' (fiberCount t y) hr''));
+          hgoal hr')
+
+theorem fiberAt_inj (T : Table) (y : Nat) :
+    ∀ (r₁ r₂ : Nat), r₁ < fiberCount T y → r₂ < fiberCount T y →
+      fiberAt T y r₁ = fiberAt T y r₂ → r₁ = r₂ :=
+  induction T with
+  | nil => fun r₁ r₂ hr₁ _ _ => Lifted.ff_elim hr₁
+  | cons v t ih => fun r₁ r₂ hr₁ hr₂ heq =>
+      (induction bool_em (Nat.beq v y) with
+      | inl hvy =>
+          have hr₁' : r₁ < fiberCount t y :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r₁ < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr₁;
+          have hr₂' : r₂ < fiberCount t y :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r₂ < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr₂;
+          have h1 : fiberAt (Table.cons v t) y r₁ = Nat.succ (fiberAt t y r₁) :=
+            show Lifted.cond (Nat.beq v y) (fiberAtHit (fiberAt t y) r₁) (Nat.succ (fiberAt t y r₁)) = Nat.succ (fiberAt t y r₁);
+            rw [hvy]; rfl;
+          have h2 : fiberAt (Table.cons v t) y r₂ = Nat.succ (fiberAt t y r₂) :=
+            show Lifted.cond (Nat.beq v y) (fiberAtHit (fiberAt t y) r₂) (Nat.succ (fiberAt t y r₂)) = Nat.succ (fiberAt t y r₂);
+            rw [hvy]; rfl;
+          have hinner : fiberAt t y r₁ = fiberAt t y r₂ :=
+            Lifted.Nat.succ_inj (Eq.trans (Eq.symm h1) (Eq.trans heq h2));
+          ih r₁ r₂ hr₁' hr₂' hinner
+      | inr hvy =>
+          have hr₁' : r₁ < Nat.succ (fiberCount t y) :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r₁ < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr₁;
+          have hr₂' : r₂ < Nat.succ (fiberCount t y) :=
+            rwr (Eq.symm hvy)
+              (fun (b : Bool) => r₂ < Lifted.cond b (Nat.succ (fiberCount t y)) (fiberCount t y))
+              hr₂;
+          have hgoal : ∀ (r₂ : Nat), r₁ < Nat.succ (fiberCount t y) → r₂ < Nat.succ (fiberCount t y) →
+              fiberAt (Table.cons v t) y r₁ = fiberAt (Table.cons v t) y r₂ → r₁ = r₂ :=
+            (induction r₁ with
+            | zero => fun r₂ hr₁'' hr₂'' heq' =>
+                have h1 : fiberAt (Table.cons v t) y 0 = 0 :=
+                  show Lifted.cond (Nat.beq v y) 0 (Nat.succ (fiberAt t y 0)) = 0;
+                  rw [hvy]; rfl;
+                have hsub : r₂ < Nat.succ (fiberCount t y) →
+                    fiberAt (Table.cons v t) y 0 = fiberAt (Table.cons v t) y r₂ → 0 = r₂ :=
+                  (induction r₂ with
+                  | zero => fun _ _ => rfl
+                  | succ r₂' _ => fun _ heq'' =>
+                      have h2 : fiberAt (Table.cons v t) y (Nat.succ r₂') = Nat.succ (fiberAt t y r₂') :=
+                        show Lifted.cond (Nat.beq v y) (Nat.succ (fiberAt t y r₂'))
+                          (Nat.succ (fiberAt t y (Nat.succ r₂'))) = Nat.succ (fiberAt t y r₂');
+                        rw [hvy]; rfl;
+                      False.elim (Lifted.Nat.zero_ne_succ (Eq.trans (Eq.symm h1) (Eq.trans heq'' h2))));
+                hsub hr₂'' heq'
+            | succ r₁' _ => fun r₂ hr₁'' hr₂'' heq' =>
+                have h1 : fiberAt (Table.cons v t) y (Nat.succ r₁') = Nat.succ (fiberAt t y r₁') :=
+                  show Lifted.cond (Nat.beq v y) (Nat.succ (fiberAt t y r₁'))
+                    (Nat.succ (fiberAt t y (Nat.succ r₁'))) = Nat.succ (fiberAt t y r₁');
+                  rw [hvy]; rfl;
+                have hsub : r₂ < Nat.succ (fiberCount t y) →
+                    fiberAt (Table.cons v t) y (Nat.succ r₁') = fiberAt (Table.cons v t) y r₂ → Nat.succ r₁' = r₂ :=
+                  (induction r₂ with
+                  | zero => fun _ heq'' =>
+                      have h2 : fiberAt (Table.cons v t) y 0 = 0 :=
+                        show Lifted.cond (Nat.beq v y) 0 (Nat.succ (fiberAt t y 0)) = 0;
+                        rw [hvy]; rfl;
+                      False.elim (Lifted.Nat.zero_ne_succ (Eq.symm (Eq.trans (Eq.symm h1) (Eq.trans heq'' h2))))
+                  | succ r₂' _ => fun hr₂''' heq'' =>
+                      have h2 : fiberAt (Table.cons v t) y (Nat.succ r₂') = Nat.succ (fiberAt t y r₂') :=
+                        show Lifted.cond (Nat.beq v y) (Nat.succ (fiberAt t y r₂'))
+                          (Nat.succ (fiberAt t y (Nat.succ r₂'))) = Nat.succ (fiberAt t y r₂');
+                        rw [hvy]; rfl;
+                      have hinner : fiberAt t y r₁' = fiberAt t y r₂' :=
+                        Lifted.Nat.succ_inj (Eq.trans (Eq.symm h1) (Eq.trans heq'' h2));
+                      congrArg Nat.succ (ih r₁' r₂'
+                        (nat_lt_of_succ_lt r₁' (fiberCount t y) hr₁'')
+                        (nat_lt_of_succ_lt r₂' (fiberCount t y) hr₂''')
+                        hinner));
+                hsub hr₂'' heq');
+          hgoal r₂ hr₁' hr₂' heq)
+
+def ReversibleGateEmbedding (T : Table) (bIn bOut : Nat) : Prop :=
+  Exists (fun (phi : Nat → Nat → Nat) =>
+    (∀ (i b : Nat), i < tableLen T → b < bIn → phi i b < bOut) ∧
+    (∀ (i₁ b₁ i₂ b₂ : Nat),
+      i₁ < tableLen T → b₁ < bIn → i₂ < tableLen T → b₂ < bIn →
+      tableAt T i₁ = tableAt T i₂ →
+      phi i₁ b₁ = phi i₂ b₂ →
+      i₁ = i₂ ∧ b₁ = b₂))
+
+theorem landauer_fiber_bound (T : Table) (y bIn bOut : Nat)
+    (hRev : ReversibleGateEmbedding T bIn bOut) :
+    fiberCount T y * bIn ≤ bOut :=
+  induction hRev with
+  | intro phi hphi =>
+      product_pigeonhole (fiberCount T y) bIn bOut
+        (fun (r b : Nat) => phi (fiberAt T y r) b)
+        (fun r b hr hb => hphi.1 (fiberAt T y r) b (fiberAt_lt T y r hr) hb)
+        (fun r₁ b₁ r₂ b₂ hr₁ hb₁ hr₂ hb₂ hpeq =>
+          have hpair : fiberAt T y r₁ = fiberAt T y r₂ ∧ b₁ = b₂ :=
+            hphi.2 (fiberAt T y r₁) b₁ (fiberAt T y r₂) b₂
+              (fiberAt_lt T y r₁ hr₁) hb₁
+              (fiberAt_lt T y r₂ hr₂) hb₂
+              (Eq.trans (fiberAt_output T y r₁ hr₁) (Eq.symm (fiberAt_output T y r₂ hr₂)))
+              hpeq;
+          ⟨fiberAt_inj T y r₁ r₂ hr₁ hr₂ hpair.1, hpair.2⟩)
+
+def checkLandauerViolation (T : Table) (y bIn bOut : Nat) : Bool :=
+  Nat.ble (Nat.succ bOut) (fiberCount T y * bIn)
+
+theorem landauer_sound (T : Table) (y bIn bOut : Nat)
+    (hcheck : checkLandauerViolation T y bIn bOut = Bool.true) :
+    ReversibleGateEmbedding T bIn bOut → False :=
+  fun hRev =>
+    nat_not_lt_of_le (fiberCount T y * bIn) bOut
+      (landauer_fiber_bound T y bIn bOut hRev)
+      hcheck
+
+end LandauerErasure
