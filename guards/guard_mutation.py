@@ -2030,9 +2030,52 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_and_negative_live_provenance_gate",
         description="Disables live_verified stock-Lean provenance guard in campaigns.physproof_bench_arena",
     ),
+    # --- tools/export_tauceti_pr.py ---
+    GuardMutant(
+        mutant_id="tauceti_spdx_protected_firewall_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor=(
+            "        rel = mod_to_relpath(mod)\n"
+            "        if rel in protected:"
+        ),
+        replacement=(
+            "        rel = mod_to_relpath(mod)\n"
+            "        if False and rel in protected:"
+        ),
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_spdx_firewall_rejects_protected_manifest_vendored_and_non_cc0_headers",
+        description="Disables third-party-manifest.json SPDX protection check in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_purity_escape_hatch_firewall_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="    if ESCAPE_HATCH_RE.search(no_str) or EXTERN_STRING_RE.search(no_comm):",
+        replacement="    if False and (ESCAPE_HATCH_RE.search(no_str) or EXTERN_STRING_RE.search(no_comm)):",
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_purity_firewall_rejects_sorry_axiom_opaque_and_escape_hatches",
+        description="Disables escape-hatch firewall (native_decide/implemented_by/unsafe/extern) in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_pii_firewall_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="    for hit in find_pii_or_local_paths(text):",
+        replacement="    for hit in ():",
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_pii_firewall_rejects_local_paths_emails_ips_and_hostnames",
+        description="Disables PII & local-path firewall in tools.export_tauceti_pr",
+    ),
+    GuardMutant(
+        mutant_id="tauceti_loc_cap_firewall_disabled",
+        rel_path="tools/export_tauceti_pr.py",
+        anchor="            if loc > max_loc:",
+        replacement="            if False and loc > max_loc:",
+        positive_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_cleanroom_transpile_emits_module_docstrings_and_strips_meta",
+        negative_test="tests.test_export_tauceti_pr.TestExportTauCetiPr.test_loc_cap_rejects_oversized_unsplittable_declaration",
+        description="Disables 750-LOC per-file cap enforcement in tools.export_tauceti_pr",
+    ),
 )
 
-_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge")
+_STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
 _STAGE_FILES: tuple[str, ...] = ("pyproject.toml",)
 
 
