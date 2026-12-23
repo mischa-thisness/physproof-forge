@@ -866,6 +866,70 @@ class TestPurityGraduationWorker(unittest.TestCase):
         self.assertEqual(report["colab_verification"]["slot"], "U3")
         self.assertEqual(report["expiry_drain"]["effective_slot"], "u3")
 
+    def test_transform_strips_newly_emptied_namespace_shell_only(self) -> None:
+        src = (
+            "import PhysProof.Foundations.ItFromBit.GapCorrectness\n"
+            "import Mathlib.Util.AssertNoSorry\n"
+            "import PhysProof.Util.AssertPureKernel\n\n"
+            "/-! It from Bit — Summary. -/\n\n"
+            "namespace UntouchedEmpty\n"
+            "end UntouchedEmpty\n\n"
+            "namespace PhysProof\n"
+            "assert_no_sorry it_from_bit\n"
+            "end PhysProof\n\n"
+            "namespace PhysProof\n"
+            "assert_pure_kernel it_from_bit\n"
+            "end PhysProof\n"
+        )
+        res = transform_lean_assert_no_sorry(src)
+        self.assertTrue(res.changed)
+        self.assertIsNone(res.error)
+        self.assertEqual(res.deduplicated_theorems, ("it_from_bit",))
+        self.assertNotIn("Mathlib.Util.AssertNoSorry", res.new_text)
+        # Newly emptied `namespace PhysProof / end PhysProof` shell is removed; untouched empty shell preserved.
+        self.assertEqual(res.new_text.count("namespace PhysProof"), 1)
+        self.assertIn("namespace UntouchedEmpty\nend UntouchedEmpty", res.new_text)
+        self.assertIn("assert_pure_kernel it_from_bit", res.new_text)
+
+    def test_push_nightly_branch_refuses_main_and_mirrors_nightly_branch(self) -> None:
+        from campaigns.purity_graduation_worker import PurityGraduationError, push_nightly_branch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bare = root / "zima.git"
+            src_repo = root / "src" / "PhysProof"
+            wt_dir = root / "wt" / "PhysProof"
+            subprocess.run(["git", "init", "--bare", str(bare)], check=True, capture_output=True)
+            _make_mini_physproof(src_repo)
+            subprocess.run(["git", "-C", str(src_repo), "remote", "add", "zima", str(bare)], check=True)
+            subprocess.run(["git", "-C", str(src_repo), "push", "zima", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "clone", str(src_repo), str(wt_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(wt_dir), "config", "user.name", "Mischa"], check=True)
+            subprocess.run(["git", "-C", str(wt_dir), "config", "user.email", "mischa@example.invalid"], check=True)
+            subprocess.run(["git", "-C", str(wt_dir), "checkout", "-b", "nightly/purity-graduation"], check=True, capture_output=True)
+
+            # Fail closed on main/master or any non-nightly branch.
+            for bad_branch in ("main", "master", "feature/foo"):
+                with self.assertRaises(PurityGraduationError):
+                    push_nightly_branch(
+                        worktree_dir=wt_dir,
+                        source_repo=src_repo,
+                        branch=bad_branch,
+                        remote="zima",
+                    )
+
+            # Nightly branch mirrors cleanly to zima without touching main.
+            res = push_nightly_branch(
+                worktree_dir=wt_dir,
+                source_repo=src_repo,
+                branch="nightly/purity-graduation",
+                remote="zima",
+            )
+            self.assertTrue(res["ok"], res)
+            self.assertFalse(res["pushed_to_main"])
+            refs = subprocess.check_output(["git", "-C", str(bare), "branch"], text=True)
+            self.assertIn("nightly/purity-graduation", refs)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -132,6 +132,8 @@ _ASSERT_PURE_KERNEL_LINE_RE = re.compile(
     r"^(\s*)assert_pure_kernel\s+([A-Za-z0-9_'.]+)\s*$"
 )
 _ASSERT_NO_SORRY_TOKEN_RE = re.compile(r"\bassert_no_sorry\b")
+_NAMESPACE_OPEN_RE = re.compile(r"^\s*namespace\s+([A-Za-z0-9_.']+)\s*$")
+_NAMESPACE_END_RE = re.compile(r"^\s*end\s+([A-Za-z0-9_.']+)\s*$")
 _MODULE_HEADER_RE = re.compile(r"^\s*module\s*$")
 # A positioned Lean error, as printed by `lean` (`X.lean:3:0: error: ...`) or `lake` (`error: X.lean:3:0: ...`).
 _LEAN_ERROR_RE = re.compile(
@@ -746,18 +748,44 @@ def transform_lean_assert_no_sorry(
     upgraded: list[str] = []
     deduped: list[str] = []
     body_lines: list[str] = []
+    dedup_removed_after: set[int] = set()
     for ln in lines:
         m_ans = _ASSERT_NO_SORRY_LINE_RE.match(ln)
         if m_ans:
             indent, ident = m_ans.group(1), m_ans.group(2)
             if ident in existing_apk_idents:
                 deduped.append(ident)
+                dedup_removed_after.add(len(body_lines) - 1)
                 continue
             existing_apk_idents.add(ident)
             upgraded.append(ident)
             body_lines.append(f"{indent}assert_pure_kernel {ident}")
             continue
         body_lines.append(ln)
+
+    # Pass 2b: strip any `namespace X ... end X` shell that became empty strictly because
+    # Pass 2 deduplicated its `assert_no_sorry` line(s).
+    if deduped:
+        cleaned_body: list[str] = []
+        i = 0
+        n_body = len(body_lines)
+        while i < n_body:
+            m_open = _NAMESPACE_OPEN_RE.match(body_lines[i])
+            if m_open:
+                ns_name = m_open.group(1)
+                j = i + 1
+                while j < n_body and not body_lines[j].strip():
+                    j += 1
+                m_end = _NAMESPACE_END_RE.match(body_lines[j]) if j < n_body else None
+                if m_end and m_end.group(1) == ns_name and any(k in dedup_removed_after for k in range(i, j)):
+                    # Skip the newly emptied namespace shell and at most one trailing blank line.
+                    i = j + 1
+                    if i < n_body and not body_lines[i].strip() and (not cleaned_body or not cleaned_body[-1].strip()):
+                        i += 1
+                    continue
+            cleaned_body.append(body_lines[i])
+            i += 1
+        body_lines = cleaned_body
 
     if not has_ans_import and not upgraded and not deduped:
         # Still check for unparsed assert_no_sorry tokens on transitive callers (fail closed).
@@ -1733,6 +1761,62 @@ def emit_graduation_telemetry(
     }
 
 
+def push_nightly_branch(
+    *,
+    worktree_dir: Path,
+    source_repo: Path,
+    branch: str,
+    remote: str,
+    runner_fn: Callable[..., Any] = subprocess.run,
+) -> dict[str, Any]:
+    """Safely push a verified `nightly/*` branch to a mirror remote (e.g. `zima`). NEVER pushes `main`."""
+    clean_remote = (remote or "").strip()
+    if not clean_remote:
+        return {"ok": False, "skipped": True, "remote": "", "branch": branch, "pushed_to_main": False}
+    if branch in ("main", "master") or not branch.startswith("nightly/"):
+        raise PurityGraduationError(
+            f"Refusing to push branch {branch!r}: only isolated `nightly/*` branches may be pushed (never main)"
+        )
+    has_rem = _run_git(worktree_dir, ["remote", "get-url", clean_remote], check=False, runner_fn=runner_fn)
+    if has_rem.returncode != 0:
+        src_rem = _run_git(source_repo, ["remote", "get-url", clean_remote], check=False, runner_fn=runner_fn)
+        rem_url = (src_rem.stdout or "").strip()
+        if src_rem.returncode != 0 or not rem_url:
+            return {
+                "ok": False,
+                "remote": clean_remote,
+                "branch": branch,
+                "pushed_to_main": False,
+                "error": f"remote {clean_remote!r} not configured on source_repo",
+            }
+        _run_git(worktree_dir, ["remote", "add", clean_remote, rem_url], check=False, runner_fn=runner_fn)
+
+    # Refresh remote-tracking ref so --force-with-lease reflects current remote state.
+    _run_git(
+        worktree_dir,
+        ["fetch", clean_remote, f"+refs/heads/{branch}:refs/remotes/{clean_remote}/{branch}"],
+        check=False,
+        timeout=30,
+        runner_fn=runner_fn,
+    )
+    p = _run_git(
+        worktree_dir,
+        ["push", "--force-with-lease", clean_remote, f"HEAD:refs/heads/{branch}"],
+        check=False,
+        timeout=60,
+        runner_fn=runner_fn,
+    )
+    detail = _scrub_public_text(((p.stdout or "") + "\n" + (p.stderr or "")).strip()[-240:])
+    return {
+        "ok": p.returncode == 0,
+        "remote": clean_remote,
+        "branch": branch,
+        "pushed_to_main": False,
+        "returncode": int(p.returncode),
+        "detail": detail,
+    }
+
+
 def render_morning_digest_markdown(report: dict[str, Any]) -> str:
     """Render a concise zero-PII Markdown digest for morning review."""
     before = report.get("frontier_before") or {}
@@ -1750,6 +1834,11 @@ def render_morning_digest_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"- **Colab Verification:** slot `{colab.get('slot')}` · session `{colab.get('session')}` · "
             f"`elapsed={colab.get('elapsed_s')}s` · `est_cu={colab.get('est_cu_burned')} CU` · `stopped={colab.get('colab_stopped')}`"
+        )
+    bpush = report.get("branch_push") or {}
+    if bpush and not bpush.get("skipped"):
+        lines.append(
+            f"- **Nightly Branch Mirror:** `{bpush.get('remote')}/{bpush.get('branch')}` · `ok={bool(bpush.get('ok'))}` (`pushed_to_main=false`)"
         )
     drain = report.get("expiry_drain") or {}
     if drain.get("active"):
@@ -1798,6 +1887,7 @@ def run_purity_graduation(
     expiry_drain_threshold_cu: float = DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU,
     execute: bool = False,
     emit_telemetry: bool = False,
+    push_branch_remote: str | None = None,
     endpoint: str = DEFAULT_LIVE_ENDPOINT,
     desk_presence_url: str = DEFAULT_DESK_PRESENCE_URL,
     max_minutes: int = 35,
@@ -2124,6 +2214,15 @@ def run_purity_graduation(
     report["kernel_verified"] = True
     report["status"] = "VERIFIED_AND_COMMITTED"
 
+    if push_branch_remote:
+        report["branch_push"] = push_nightly_branch(
+            worktree_dir=worktree_dir,
+            source_repo=source_repo,
+            branch=branch,
+            remote=push_branch_remote,
+            runner_fn=runner_fn,
+        )
+
     if emit_telemetry:
         report["telemetry_dispatch"] = emit_graduation_telemetry(
             report=report, endpoint=endpoint, dry_run=False
@@ -2196,6 +2295,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--execute", action="store_true", help="Run live Colab Lean verification and commit to isolated nightly branch")
     parser.add_argument("--dry-run", action="store_true", help="Preview batch selection and local hygiene without Colab execution")
     parser.add_argument("--emit-telemetry", action="store_true", help="Emit zero-PII room=engine telemetry")
+    parser.add_argument(
+        "--push-branch-remote",
+        default="",
+        help="Optional git remote (e.g. 'zima') to mirror verified nightly/* branch onto (never pushes main)",
+    )
     parser.add_argument("--report-out", type=Path, default=None)
     parser.add_argument("--digest-out", type=Path, default=None)
     parser.add_argument("--event-log", type=Path, default=None, help="Optional append-only JSONL run log path")
@@ -2219,6 +2323,7 @@ def main(argv: list[str] | None = None) -> int:
         expiry_drain_threshold_cu=args.expiry_drain_threshold_cu,
         execute=do_execute,
         emit_telemetry=bool(args.emit_telemetry),
+        push_branch_remote=(str(args.push_branch_remote or "").strip() or None),
         endpoint=args.endpoint,
         desk_presence_url=args.desk_presence_url,
         max_minutes=args.max_minutes,
