@@ -2275,6 +2275,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_rejects_duality_gap_only",
         description="Disables primal-dual strong duality optimality check in validate_primal_rom_decomposition",
     ),
+    GuardMutant(
+        mutant_id="magic_farkas_proves_target_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor='        if cert.get("kernel_proves_target") is not True:',
+        replacement='        if False and cert.get("kernel_proves_target") is not True:',
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_valid_receipt_passes",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_rejects_false_proves_target_or_changed_builtins",
+        description="Disables kernel.wasm proves_target == True enforcement in validate_magic_cert_receipt",
+    ),
+    GuardMutant(
+        mutant_id="magic_farkas_changed_builtins_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor='        if cert.get("kernel_changed_builtins"):',
+        replacement='        if False and cert.get("kernel_changed_builtins"):',
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_valid_receipt_passes",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_rejects_changed_builtins_only",
+        description="Disables pure-Peano empty kernel_changed_builtins enforcement in validate_magic_cert_receipt",
+    ),
     # --- control/simplex_pcbm_emit.py (PP-0260) ---
     GuardMutant(
         mutant_id="simplex_pca1_mac_check_disabled",

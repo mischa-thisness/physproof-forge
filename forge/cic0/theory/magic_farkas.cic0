@@ -465,4 +465,644 @@ theorem farkas_sound (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (B : Z)
           zLt_scale (sumW ws) (zScale Dx B) (dotFrom y (vecAt x) 0) hpos hlt_x;
         zLe_not_lt (zScale (sumW ws) (dotFrom y (vecAt x) 0)) (zScale (sumW ws) (zScale Dx B)) hle2 hlt
 
+-- =========================================================================
+-- Strong Duality for Robustness of Magic (Exact Signed Affine Decompositions)
+-- =========================================================================
+
+def zNeg (a : Z) : Z := Z.mk a.n a.p
+
+def zBeq (a b : Z) : Bool := Nat.beq (a.p + b.n) (b.p + a.n)
+
+def natDiff (a : Nat) : Nat → Nat :=
+  induction a with
+  | zero => fun b => b
+  | succ a' ih => fun b => (induction b with | zero => Nat.succ a' | succ b' _ => ih b')
+
+def zAbs (a : Z) : Nat := natDiff a.p a.n
+
+theorem zBeq_sound (a b : Z) (h : zBeq a b = Bool.true) : zEq a b :=
+  Lifted.Nat.beq_eq (a.p + b.n) (b.p + a.n) h
+
+theorem natDiff_cases (a : Nat) : ∀ (b : Nat), (a = b + natDiff a b) ∨ (b = a + natDiff a b) :=
+  induction a with
+  | zero => fun b => Or.inr (Eq.symm (Lifted.Nat.zero_add b))
+  | succ a' ih => fun b =>
+      (induction b with
+      | zero => Or.inl (Eq.symm (Lifted.Nat.zero_add (Nat.succ a')))
+      | succ b' _ =>
+          induction ih b' with
+          | inl h =>
+              Or.inl (Eq.trans (congrArg Nat.succ h) (Eq.symm (Lifted.Nat.succ_add b' (natDiff a' b'))))
+          | inr h =>
+              Or.inr (Eq.trans (congrArg Nat.succ h) (Eq.symm (Lifted.Nat.succ_add a' (natDiff a' b')))))
+
+theorem nat_mul_pos (a b : Nat) (ha : 1 ≤ a) (hb : 1 ≤ b) : 1 ≤ a * b :=
+  induction Lifted.Nat.le_elim 1 a ha with
+  | intro i hi =>
+      induction Lifted.Nat.le_elim 1 b hb with
+      | intro j hj =>
+          rw [hi, hj, (ring : (1 + i) * (1 + j) = 1 + (i + j + i * j))];
+          Lifted.Nat.le_add 1 (i + j + i * j)
+
+theorem nat_mul_le_cancel_right (a : Nat) : ∀ (b c : Nat), 1 ≤ c → a * c ≤ b * c → a ≤ b :=
+  induction a with
+  | zero => fun b c hc h => rfl
+  | succ a' ih => fun b c hc =>
+      (induction b with
+      | zero => fun h =>
+          (induction Lifted.Nat.le_elim 1 c hc with
+          | intro k hk =>
+              have hnz : Nat.succ (a' * (1 + k) + k) ≤ 0 :=
+                rw [← (ring : Nat.succ a' * (1 + k) = Nat.succ (a' * (1 + k) + k)),
+                    ← hk, ← Lifted.Nat.zero_mul c]; h;
+              Lifted.ff_elim hnz)
+      | succ b' _ => fun h =>
+          ih b' c hc
+            (nat_le_add_right_cancel (a' * c) (b' * c) c
+              (rw [← Lifted.Nat.succ_mul a' c, ← Lifted.Nat.succ_mul b' c]; h)))
+
+theorem zEq_mul_right (a b c : Z) (h : zEq a b) : zEq (zMul a c) (zMul b c) :=
+  show (a.p * c.p + a.n * c.n) + (b.p * c.n + b.n * c.p)
+     = (b.p * c.p + b.n * c.n) + (a.p * c.n + a.n * c.p);
+  have hs : (a.p + b.n) * c.p + (b.p + a.n) * c.n = (b.p + a.n) * c.p + (a.p + b.n) * c.n :=
+    rw [h]; rfl;
+  Eq.trans (ring : a.p * c.p + a.n * c.n + (b.p * c.n + b.n * c.p)
+                 = (a.p + b.n) * c.p + (b.p + a.n) * c.n)
+    (Eq.trans hs (ring : (b.p + a.n) * c.p + (a.p + b.n) * c.n
+                       = b.p * c.p + b.n * c.n + (a.p * c.n + a.n * c.p)))
+
+theorem zMul_left_comm (a c b : Z) : zEq (zMul a (zMul c b)) (zMul c (zMul a b)) :=
+  show (a.p * (c.p * b.p + c.n * b.n) + a.n * (c.p * b.n + c.n * b.p))
+       + (c.p * (a.p * b.n + a.n * b.p) + c.n * (a.p * b.p + a.n * b.n))
+     = (c.p * (a.p * b.p + a.n * b.n) + c.n * (a.p * b.n + a.n * b.p))
+       + (a.p * (c.p * b.n + c.n * b.p) + a.n * (c.p * b.p + c.n * b.n));
+  ring
+
+theorem zMul_zAdd_left (a b c : Z) : zEq (zMul (zAdd a b) c) (zAdd (zMul a c) (zMul b c)) :=
+  show ((a.p + b.p) * c.p + (a.n + b.n) * c.n) + ((a.p * c.n + a.n * c.p) + (b.p * c.n + b.n * c.p))
+     = ((a.p * c.p + a.n * c.n) + (b.p * c.p + b.n * c.n)) + ((a.p + b.p) * c.n + (a.n + b.n) * c.p);
+  ring
+
+theorem zMul_zScale_left (c : Nat) (a b : Z) : zEq (zMul (zScale c a) b) (zScale c (zMul a b)) :=
+  show (c * a.p * b.p + c * a.n * b.n) + c * (a.p * b.n + a.n * b.p)
+     = c * (a.p * b.p + a.n * b.n) + (c * a.p * b.n + c * a.n * b.p);
+  ring
+
+theorem zMul_ofNat_left (c : Nat) (a : Z) : zEq (zMul (Z.mk c 0) a) (zScale c a) :=
+  show (c * a.p + 0 * a.n) + c * a.n = c * a.p + (c * a.n + 0 * a.p);
+  ring
+
+theorem zLe_neg (a b : Z) (h : zLe a b) : zLe (zNeg b) (zNeg a) :=
+  show b.n + a.p ≤ a.n + b.p;
+  rw [(ring : b.n + a.p = a.p + b.n), (ring : a.n + b.p = b.p + a.n)];
+  h
+
+theorem zMul_abs_bound (w u : Z) (B : Nat)
+    (hlo : zLe (Z.mk 0 B) u) (hhi : zLe u (Z.mk B 0)) :
+    zLe (Z.mk 0 (zAbs w * B)) (zMul w u) ∧ zLe (zMul w u) (Z.mk (zAbs w * B) 0) :=
+  induction natDiff_cases w.p w.n with
+  | inl hp =>
+      have heq : zEq (zMul w u) (zScale (zAbs w) u) :=
+        show (w.p * u.p + w.n * u.n) + zAbs w * u.n
+           = zAbs w * u.p + (w.p * u.n + w.n * u.p);
+        rw [hp]; ring;
+      have hlo_s : zLe (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) u) :=
+        zEq_le_left (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) (Z.mk 0 B)) (zScale (zAbs w) u)
+          (show 0 + zAbs w * B = zAbs w * 0 + zAbs w * B; ring)
+          (zLe_scale (zAbs w) (Z.mk 0 B) u hlo);
+      have hhi_s : zLe (zScale (zAbs w) u) (Z.mk (zAbs w * B) 0) :=
+        zEq_le_right (zScale (zAbs w) u) (zScale (zAbs w) (Z.mk B 0)) (Z.mk (zAbs w * B) 0)
+          (zLe_scale (zAbs w) u (Z.mk B 0) hhi)
+          (show zAbs w * B + 0 = zAbs w * B + zAbs w * 0; ring);
+      ⟨zEq_le_right (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) u) (zMul w u) hlo_s (zEq_symm (zMul w u) (zScale (zAbs w) u) heq),
+       zEq_le_left (zMul w u) (zScale (zAbs w) u) (Z.mk (zAbs w * B) 0) heq hhi_s⟩
+  | inr hn =>
+      have heq : zEq (zMul w u) (zScale (zAbs w) (zNeg u)) :=
+        show (w.p * u.p + w.n * u.n) + zAbs w * u.p
+           = zAbs w * u.n + (w.p * u.n + w.n * u.p);
+        rw [hn]; ring;
+      have hlo_n : zLe (Z.mk 0 B) (zNeg u) := zLe_neg u (Z.mk B 0) hhi;
+      have hhi_n : zLe (zNeg u) (Z.mk B 0) := zLe_neg (Z.mk 0 B) u hlo;
+      have hlo_s : zLe (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) (zNeg u)) :=
+        zEq_le_left (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) (Z.mk 0 B)) (zScale (zAbs w) (zNeg u))
+          (show 0 + zAbs w * B = zAbs w * 0 + zAbs w * B; ring)
+          (zLe_scale (zAbs w) (Z.mk 0 B) (zNeg u) hlo_n);
+      have hhi_s : zLe (zScale (zAbs w) (zNeg u)) (Z.mk (zAbs w * B) 0) :=
+        zEq_le_right (zScale (zAbs w) (zNeg u)) (zScale (zAbs w) (Z.mk B 0)) (Z.mk (zAbs w * B) 0)
+          (zLe_scale (zAbs w) (zNeg u) (Z.mk B 0) hhi_n)
+          (show zAbs w * B + 0 = zAbs w * B + zAbs w * 0; ring);
+      ⟨zEq_le_right (Z.mk 0 (zAbs w * B)) (zScale (zAbs w) (zNeg u)) (zMul w u) hlo_s
+         (zEq_symm (zMul w u) (zScale (zAbs w) (zNeg u)) heq),
+       zEq_le_left (zMul w u) (zScale (zAbs w) (zNeg u)) (Z.mk (zAbs w * B) 0) heq hhi_s⟩
+
+theorem zScale_abs_le (Dw : Nat) (t : Z) (M : Nat)
+    (hlo : zLe (Z.mk 0 M) (zScale Dw t)) (hhi : zLe (zScale Dw t) (Z.mk M 0)) :
+    Dw * zAbs t ≤ M :=
+  induction natDiff_cases t.p t.n with
+  | inl hp =>
+      have h1 : Dw * zAbs t + Dw * t.n ≤ M + Dw * t.n :=
+        rw [(ring : Dw * zAbs t + Dw * t.n = Dw * (t.n + zAbs t) + 0), ← hp]; hhi;
+      nat_le_add_right_cancel (Dw * zAbs t) M (Dw * t.n) h1
+  | inr hn =>
+      have h1 : Dw * zAbs t + Dw * t.p ≤ M + Dw * t.p :=
+        rw [(ring : Dw * zAbs t + Dw * t.p = 0 + Dw * (t.p + zAbs t)),
+            (ring : M + Dw * t.p = Dw * t.p + M), ← hn]; hlo;
+      nat_le_add_right_cancel (Dw * zAbs t) M (Dw * t.p) h1
+
+-- Signed weights, affine decompositions, and fast single-pass primal combination
+
+inductive SignedWeights : Type
+  | nil : SignedWeights
+  | cons (w : Z) (t : SignedWeights) : SignedWeights
+
+def sameLenSigned (ws : SignedWeights) : Verts → Bool :=
+  induction ws with
+  | nil => fun V => (induction V with | nil => Bool.true | cons v Vt _ => Bool.false)
+  | cons w wt ih => fun V => (induction V with | nil => Bool.false | cons v Vt _ => ih Vt)
+
+def sumSignedW (ws : SignedWeights) : Z :=
+  induction ws with
+  | nil => zZero
+  | cons w wt ih => zAdd w ih
+
+def l1SignedW (ws : SignedWeights) : Nat :=
+  induction ws with
+  | nil => 0
+  | cons w wt ih => zAbs w + ih
+
+def combSignedAt (ws : SignedWeights) : Verts → Nat → Z :=
+  induction ws with
+  | nil => fun V k => zZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => zZero
+      | cons v Vt _ => zAdd (zMul w (vecAt v k)) (ih Vt k))
+
+def wSignedDotFrom (y : Vec) (ws : SignedWeights) : Verts → Nat → Z :=
+  induction ws with
+  | nil => fun V k => zZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => zZero
+      | cons v Vt _ => zAdd (zMul w (dotFrom y (vecAt v) k)) (ih Vt k))
+
+def wSignedDotAffine (y : Vec) (y0 : Z) (ws : SignedWeights) : Verts → Z :=
+  induction ws with
+  | nil => fun V => zZero
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => zZero
+      | cons v Vt _ => zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (ih Vt))
+
+def IsSignedAffineDecomp (V : Verts) (x : Vec) (Dx : Nat) (ws : SignedWeights) (Dw : Nat) : Prop :=
+  sameLenSigned ws V = Bool.true ∧
+  (1 ≤ Dw) ∧
+  zEq (sumSignedW ws) (Z.mk Dw 0) ∧
+  (∀ (k : Nat), zEq (zScale Dw (vecAt x k)) (zScale Dx (combSignedAt ws V k)))
+
+theorem dotFrom_mul_z (y : Vec) (c : Z) (f : Nat → Z) :
+    ∀ (j : Nat), zEq (dotFrom y (fun (k : Nat) => zMul c (f k)) j) (zMul c (dotFrom y f j)) :=
+  induction y with
+  | nil => fun j => show 0 + (c.p * 0 + c.n * 0) = (c.p * 0 + c.n * 0) + 0; ring
+  | cons a ys ih => fun j =>
+      zEq_trans
+        (zAdd (zMul a (zMul c (f j))) (dotFrom ys (fun (k : Nat) => zMul c (f k)) (Nat.succ j)))
+        (zAdd (zMul c (zMul a (f j))) (zMul c (dotFrom ys f (Nat.succ j))))
+        (zMul c (zAdd (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+        (zEq_add (zMul a (zMul c (f j))) (zMul c (zMul a (f j)))
+          (dotFrom ys (fun (k : Nat) => zMul c (f k)) (Nat.succ j)) (zMul c (dotFrom ys f (Nat.succ j)))
+          (zMul_left_comm a c (f j)) (ih (Nat.succ j)))
+        (zEq_symm (zMul c (zAdd (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+          (zAdd (zMul c (zMul a (f j))) (zMul c (dotFrom ys f (Nat.succ j))))
+          (zMul_zAdd_right c (zMul a (f j)) (dotFrom ys f (Nat.succ j))))
+
+theorem dotFrom_combSigned (y : Vec) (ws : SignedWeights) :
+    ∀ (V : Verts) (j : Nat), zEq (dotFrom y (combSignedAt ws V) j) (wSignedDotFrom y ws V j) :=
+  induction ws with
+  | nil => fun V j => dotFrom_zero y j
+  | cons w wt ih => fun V j =>
+      (induction V with
+      | nil => dotFrom_zero y j
+      | cons v Vt _ =>
+          zEq_trans
+            (dotFrom y (fun (k : Nat) => zAdd (zMul w (vecAt v k)) (combSignedAt wt Vt k)) j)
+            (zAdd (dotFrom y (fun (k : Nat) => zMul w (vecAt v k)) j) (dotFrom y (combSignedAt wt Vt) j))
+            (zAdd (zMul w (dotFrom y (vecAt v) j)) (wSignedDotFrom y wt Vt j))
+            (dotFrom_add y (fun (k : Nat) => zMul w (vecAt v k)) (combSignedAt wt Vt) j)
+            (zEq_add
+              (dotFrom y (fun (k : Nat) => zMul w (vecAt v k)) j) (zMul w (dotFrom y (vecAt v) j))
+              (dotFrom y (combSignedAt wt Vt) j) (wSignedDotFrom y wt Vt j)
+              (dotFrom_mul_z y w (vecAt v) j) (ih Vt j)))
+
+theorem wSignedDotAffine_eq (y : Vec) (y0 : Z) (ws : SignedWeights) :
+    ∀ (V : Verts), sameLenSigned ws V = Bool.true →
+      zEq (wSignedDotAffine y y0 ws V) (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0)) :=
+  induction ws with
+  | nil => fun V =>
+      (induction V with
+      | nil => fun hsl => show 0 + ((0 * y0.n + 0 * y0.p) + 0) = ((0 * y0.p + 0 * y0.n) + 0) + 0; ring
+      | cons v Vt _ => fun hsl => Lifted.ff_elim hsl)
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => fun hsl => Lifted.ff_elim hsl
+      | cons v Vt _ => fun hsl =>
+          have h1 : zEq (zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (wSignedDotAffine y y0 wt Vt))
+                        (zAdd (zAdd (zMul w y0) (zMul w (dotFrom y (vecAt v) 0)))
+                              (zAdd (zMul (sumSignedW wt) y0) (wSignedDotFrom y wt Vt 0))) :=
+            zEq_add (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (zAdd (zMul w y0) (zMul w (dotFrom y (vecAt v) 0)))
+              (wSignedDotAffine y y0 wt Vt) (zAdd (zMul (sumSignedW wt) y0) (wSignedDotFrom y wt Vt 0))
+              (zMul_zAdd_right w y0 (dotFrom y (vecAt v) 0)) (ih Vt hsl);
+          have h2 : zEq (zAdd (zAdd (zMul w y0) (zMul w (dotFrom y (vecAt v) 0)))
+                              (zAdd (zMul (sumSignedW wt) y0) (wSignedDotFrom y wt Vt 0)))
+                        (zAdd (zAdd (zMul w y0) (zMul (sumSignedW wt) y0))
+                              (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0))) :=
+            zAdd_assoc_comm4 (zMul w y0) (zMul w (dotFrom y (vecAt v) 0))
+              (zMul (sumSignedW wt) y0) (wSignedDotFrom y wt Vt 0);
+          have h3 : zEq (zAdd (zAdd (zMul w y0) (zMul (sumSignedW wt) y0))
+                              (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0)))
+                        (zAdd (zMul (zAdd w (sumSignedW wt)) y0)
+                              (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0))) :=
+            zEq_add (zAdd (zMul w y0) (zMul (sumSignedW wt) y0)) (zMul (zAdd w (sumSignedW wt)) y0)
+              (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0))
+              (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0))
+              (zEq_symm (zMul (zAdd w (sumSignedW wt)) y0) (zAdd (zMul w y0) (zMul (sumSignedW wt) y0))
+                (zMul_zAdd_left w (sumSignedW wt) y0))
+              (zEq_refl (zAdd (zMul w (dotFrom y (vecAt v) 0)) (wSignedDotFrom y wt Vt 0)));
+          zEq_trans _ _ _ h1 (zEq_trans _ _ _ h2 h3))
+
+-- Dual affine checker & soundness
+
+def zInSymBound (B : Nat) (u : Z) : Bool :=
+  Lifted.band (zBle (Z.mk 0 B) u) (zBle u (Z.mk B 0))
+
+def checkAffineVerts (y : Vec) (y0 : Z) (B : Nat) (V : Verts) : Bool :=
+  induction V with
+  | nil => Bool.true
+  | cons v Vt ih => Lifted.band (zInSymBound B (zAdd y0 (dotVec y v))) ih
+
+theorem wSignedDotAffine_bound (y : Vec) (y0 : Z) (B : Nat) (ws : SignedWeights) :
+    ∀ (V : Verts), sameLenSigned ws V = Bool.true → checkAffineVerts y y0 B V = Bool.true →
+      zLe (Z.mk 0 (l1SignedW ws * B)) (wSignedDotAffine y y0 ws V) ∧
+      zLe (wSignedDotAffine y y0 ws V) (Z.mk (l1SignedW ws * B) 0) :=
+  induction ws with
+  | nil => fun V =>
+      (induction V with
+      | nil => fun hsl hcv =>
+          ⟨(show 0 + 0 ≤ 0 + 0 * B; rw [(ring : 0 * B = 0)]; nat_le_refl 0),
+           (show 0 + 0 ≤ 0 * B + 0; rw [(ring : 0 * B = 0)]; nat_le_refl 0)⟩
+      | cons v Vt _ => fun hsl hcv => Lifted.ff_elim hsl)
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => fun hsl hcv => Lifted.ff_elim hsl
+      | cons v Vt _ => fun hsl hcv =>
+          have hp1 : zInSymBound B (zAdd y0 (dotVec y v)) = Bool.true ∧
+                     checkAffineVerts y y0 B Vt = Bool.true :=
+            Lifted.band_elim hcv;
+          have hp2 : zLe (Z.mk 0 B) (zAdd y0 (dotVec y v)) ∧ zLe (zAdd y0 (dotVec y v)) (Z.mk B 0) :=
+            Lifted.band_elim (And.left hp1);
+          have heqv : zEq (zAdd y0 (dotVec y v)) (zAdd y0 (dotFrom y (vecAt v) 0)) :=
+            zEq_add y0 y0 (dotVec y v) (dotFrom y (vecAt v) 0) (zEq_refl y0) (dotVec_zEq_dotFrom y v);
+          have hlo_v : zLe (Z.mk 0 B) (zAdd y0 (dotFrom y (vecAt v) 0)) :=
+            zEq_le_right (Z.mk 0 B) (zAdd y0 (dotVec y v)) (zAdd y0 (dotFrom y (vecAt v) 0)) (And.left hp2) heqv;
+          have hhi_v : zLe (zAdd y0 (dotFrom y (vecAt v) 0)) (Z.mk B 0) :=
+            zEq_le_left (zAdd y0 (dotFrom y (vecAt v) 0)) (zAdd y0 (dotVec y v)) (Z.mk B 0)
+              (zEq_symm (zAdd y0 (dotVec y v)) (zAdd y0 (dotFrom y (vecAt v) 0)) heqv) (And.right hp2);
+          have hhead : zLe (Z.mk 0 (zAbs w * B)) (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) ∧
+                       zLe (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (Z.mk (zAbs w * B) 0) :=
+            zMul_abs_bound w (zAdd y0 (dotFrom y (vecAt v) 0)) B hlo_v hhi_v;
+          have htail : zLe (Z.mk 0 (l1SignedW wt * B)) (wSignedDotAffine y y0 wt Vt) ∧
+                       zLe (wSignedDotAffine y y0 wt Vt) (Z.mk (l1SignedW wt * B) 0) :=
+            ih Vt hsl (And.right hp1);
+          have hlo_all : zLe (Z.mk 0 ((zAbs w + l1SignedW wt) * B))
+                             (zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (wSignedDotAffine y y0 wt Vt)) :=
+            zEq_le_left (Z.mk 0 ((zAbs w + l1SignedW wt) * B))
+              (zAdd (Z.mk 0 (zAbs w * B)) (Z.mk 0 (l1SignedW wt * B)))
+              (zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (wSignedDotAffine y y0 wt Vt))
+              (show 0 + (zAbs w * B + l1SignedW wt * B) = (0 + 0) + (zAbs w + l1SignedW wt) * B; ring)
+              (zLe_add (Z.mk 0 (zAbs w * B)) (zMul w (zAdd y0 (dotFrom y (vecAt v) 0)))
+                (Z.mk 0 (l1SignedW wt * B)) (wSignedDotAffine y y0 wt Vt)
+                (And.left hhead) (And.left htail));
+          have hhi_all : zLe (zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (wSignedDotAffine y y0 wt Vt))
+                             (Z.mk ((zAbs w + l1SignedW wt) * B) 0) :=
+            zEq_le_right (zAdd (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (wSignedDotAffine y y0 wt Vt))
+              (zAdd (Z.mk (zAbs w * B) 0) (Z.mk (l1SignedW wt * B) 0))
+              (Z.mk ((zAbs w + l1SignedW wt) * B) 0)
+              (zLe_add (zMul w (zAdd y0 (dotFrom y (vecAt v) 0))) (Z.mk (zAbs w * B) 0)
+                (wSignedDotAffine y y0 wt Vt) (Z.mk (l1SignedW wt * B) 0)
+                (And.right hhead) (And.right htail))
+              (show (zAbs w * B + l1SignedW wt * B) + 0 = (zAbs w + l1SignedW wt) * B + (0 + 0); ring);
+          ⟨hlo_all, hhi_all⟩)
+
+def checkAffineDual (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (y0 : Z) (B P Q : Nat) : Bool :=
+  Lifted.band (Nat.ble 1 Dx)
+    (Lifted.band (Nat.ble 1 B)
+      (Lifted.band (checkAffineVerts y y0 B V)
+        (Nat.ble (P * (B * Dx)) (Q * zAbs (zAdd (zScale Dx y0) (dotVec y x))))))
+
+theorem affine_dual_rom_sound (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (y0 : Z) (B P Q : Nat)
+    (hdual : checkAffineDual V x Dx y y0 B P Q = Bool.true) :
+    ∀ (ws : SignedWeights) (Dw : Nat),
+      IsSignedAffineDecomp V x Dx ws Dw → P * Dw ≤ Q * l1SignedW ws :=
+  have hp1 : (1 ≤ Dx) ∧ Lifted.band (Nat.ble 1 B)
+               (Lifted.band (checkAffineVerts y y0 B V)
+                 (Nat.ble (P * (B * Dx)) (Q * zAbs (zAdd (zScale Dx y0) (dotVec y x))))) = Bool.true :=
+    Lifted.band_elim hdual;
+  have hp2 : (1 ≤ B) ∧ Lifted.band (checkAffineVerts y y0 B V)
+               (Nat.ble (P * (B * Dx)) (Q * zAbs (zAdd (zScale Dx y0) (dotVec y x)))) = Bool.true :=
+    Lifted.band_elim (And.right hp1);
+  have hp3 : checkAffineVerts y y0 B V = Bool.true ∧
+             P * (B * Dx) ≤ Q * zAbs (zAdd (zScale Dx y0) (dotVec y x)) :=
+    Lifted.band_elim (And.right hp2);
+  have hBDx_pos : 1 ≤ B * Dx := nat_mul_pos B Dx (And.left hp2) (And.left hp1);
+  fun ws Dw hdec =>
+    have hsl : sameLenSigned ws V = Bool.true := And.left hdec;
+    have hsum : zEq (sumSignedW ws) (Z.mk Dw 0) := And.left (And.right (And.right hdec));
+    have hcomb : ∀ (k : Nat), zEq (zScale Dw (vecAt x k)) (zScale Dx (combSignedAt ws V k)) :=
+      And.right (And.right (And.right hdec));
+    have heq_dot : zEq (zScale Dw (dotVec y x)) (zScale Dx (wSignedDotFrom y ws V 0)) :=
+      have h0 : zEq (zScale Dw (dotVec y x)) (zScale Dw (dotFrom y (vecAt x) 0)) :=
+        zEq_scale Dw (dotVec y x) (dotFrom y (vecAt x) 0) (dotVec_zEq_dotFrom y x);
+      have h1 : zEq (zScale Dw (dotFrom y (vecAt x) 0))
+                    (dotFrom y (fun (k : Nat) => zScale Dw (vecAt x k)) 0) :=
+        zEq_symm (dotFrom y (fun (k : Nat) => zScale Dw (vecAt x k)) 0)
+          (zScale Dw (dotFrom y (vecAt x) 0)) (dotFrom_scale y Dw (vecAt x) 0);
+      have h2 : zEq (dotFrom y (fun (k : Nat) => zScale Dw (vecAt x k)) 0)
+                    (dotFrom y (fun (k : Nat) => zScale Dx (combSignedAt ws V k)) 0) :=
+        dotFrom_congr y (fun (k : Nat) => zScale Dw (vecAt x k))
+          (fun (k : Nat) => zScale Dx (combSignedAt ws V k)) hcomb 0;
+      have h3 : zEq (dotFrom y (fun (k : Nat) => zScale Dx (combSignedAt ws V k)) 0)
+                    (zScale Dx (dotFrom y (combSignedAt ws V) 0)) :=
+        dotFrom_scale y Dx (combSignedAt ws V) 0;
+      have h4 : zEq (zScale Dx (dotFrom y (combSignedAt ws V) 0))
+                    (zScale Dx (wSignedDotFrom y ws V 0)) :=
+        zEq_scale Dx (dotFrom y (combSignedAt ws V) 0) (wSignedDotFrom y ws V 0) (dotFrom_combSigned y ws V 0);
+      zEq_trans _ _ _ h0 (zEq_trans _ _ _ h1 (zEq_trans _ _ _ h2 (zEq_trans _ _ _ h3 h4)));
+    have heq_y0 : zEq (zScale Dw (zScale Dx y0)) (zScale Dx (zMul (sumSignedW ws) y0)) :=
+      have ha : zEq (zScale Dw (zScale Dx y0)) (zScale Dx (zScale Dw y0)) := zScale_comm Dw Dx y0;
+      have hb : zEq (zScale Dw y0) (zMul (Z.mk Dw 0) y0) :=
+        zEq_symm (zMul (Z.mk Dw 0) y0) (zScale Dw y0) (zMul_ofNat_left Dw y0);
+      have hc : zEq (zMul (Z.mk Dw 0) y0) (zMul (sumSignedW ws) y0) :=
+        zEq_mul_right (Z.mk Dw 0) (sumSignedW ws) y0 (zEq_symm (sumSignedW ws) (Z.mk Dw 0) hsum);
+      zEq_trans _ _ _ ha (zEq_scale Dx (zScale Dw y0) (zMul (sumSignedW ws) y0) (zEq_trans _ _ _ hb hc));
+    have heq_aff : zEq (zScale Dw (zAdd (zScale Dx y0) (dotVec y x)))
+                       (zScale Dx (wSignedDotAffine y y0 ws V)) :=
+      have ha : zEq (zScale Dw (zAdd (zScale Dx y0) (dotVec y x)))
+                    (zAdd (zScale Dw (zScale Dx y0)) (zScale Dw (dotVec y x))) :=
+        zScale_zAdd Dw (zScale Dx y0) (dotVec y x);
+      have hb : zEq (zAdd (zScale Dw (zScale Dx y0)) (zScale Dw (dotVec y x)))
+                    (zAdd (zScale Dx (zMul (sumSignedW ws) y0)) (zScale Dx (wSignedDotFrom y ws V 0))) :=
+        zEq_add (zScale Dw (zScale Dx y0)) (zScale Dx (zMul (sumSignedW ws) y0))
+          (zScale Dw (dotVec y x)) (zScale Dx (wSignedDotFrom y ws V 0)) heq_y0 heq_dot;
+      have hc : zEq (zAdd (zScale Dx (zMul (sumSignedW ws) y0)) (zScale Dx (wSignedDotFrom y ws V 0)))
+                    (zScale Dx (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0))) :=
+        zEq_symm (zScale Dx (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0)))
+          (zAdd (zScale Dx (zMul (sumSignedW ws) y0)) (zScale Dx (wSignedDotFrom y ws V 0)))
+          (zScale_zAdd Dx (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0));
+      have hd : zEq (zScale Dx (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0)))
+                    (zScale Dx (wSignedDotAffine y y0 ws V)) :=
+        zEq_scale Dx (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0))
+          (wSignedDotAffine y y0 ws V)
+          (zEq_symm (wSignedDotAffine y y0 ws V)
+            (zAdd (zMul (sumSignedW ws) y0) (wSignedDotFrom y ws V 0))
+            (wSignedDotAffine_eq y y0 ws V hsl));
+      zEq_trans _ _ _ ha (zEq_trans _ _ _ hb (zEq_trans _ _ _ hc hd));
+    have hbd : zLe (Z.mk 0 (l1SignedW ws * B)) (wSignedDotAffine y y0 ws V) ∧
+               zLe (wSignedDotAffine y y0 ws V) (Z.mk (l1SignedW ws * B) 0) :=
+      wSignedDotAffine_bound y y0 B ws V hsl (And.left hp3);
+    have hlo_dx : zLe (Z.mk 0 (l1SignedW ws * (B * Dx))) (zScale Dw (zAdd (zScale Dx y0) (dotVec y x))) :=
+      zEq_le_right (Z.mk 0 (l1SignedW ws * (B * Dx))) (zScale Dx (wSignedDotAffine y y0 ws V))
+        (zScale Dw (zAdd (zScale Dx y0) (dotVec y x)))
+        (zEq_le_left (Z.mk 0 (l1SignedW ws * (B * Dx)))
+          (zScale Dx (Z.mk 0 (l1SignedW ws * B))) (zScale Dx (wSignedDotAffine y y0 ws V))
+          (show 0 + Dx * (l1SignedW ws * B) = Dx * 0 + l1SignedW ws * (B * Dx); ring)
+          (zLe_scale Dx (Z.mk 0 (l1SignedW ws * B)) (wSignedDotAffine y y0 ws V) (And.left hbd)))
+        (zEq_symm (zScale Dw (zAdd (zScale Dx y0) (dotVec y x)))
+          (zScale Dx (wSignedDotAffine y y0 ws V)) heq_aff);
+    have hhi_dx : zLe (zScale Dw (zAdd (zScale Dx y0) (dotVec y x))) (Z.mk (l1SignedW ws * (B * Dx)) 0) :=
+      zEq_le_left (zScale Dw (zAdd (zScale Dx y0) (dotVec y x))) (zScale Dx (wSignedDotAffine y y0 ws V))
+        (Z.mk (l1SignedW ws * (B * Dx)) 0) heq_aff
+        (zEq_le_right (zScale Dx (wSignedDotAffine y y0 ws V))
+          (zScale Dx (Z.mk (l1SignedW ws * B) 0)) (Z.mk (l1SignedW ws * (B * Dx)) 0)
+          (zLe_scale Dx (wSignedDotAffine y y0 ws V) (Z.mk (l1SignedW ws * B) 0) (And.right hbd))
+          (show Dx * (l1SignedW ws * B) + 0 = l1SignedW ws * (B * Dx) + Dx * 0; ring));
+    have habs_le : Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x)) ≤ l1SignedW ws * (B * Dx) :=
+      zScale_abs_le Dw (zAdd (zScale Dx y0) (dotVec y x)) (l1SignedW ws * (B * Dx)) hlo_dx hhi_dx;
+    have hstep1 : P * Dw * (B * Dx) ≤ Q * (Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x))) :=
+      rw [(ring : P * Dw * (B * Dx) = Dw * (P * (B * Dx))),
+          (ring : Q * (Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x))) = Dw * (Q * zAbs (zAdd (zScale Dx y0) (dotVec y x))))];
+      nat_mul_le_mul_left Dw (P * (B * Dx)) (Q * zAbs (zAdd (zScale Dx y0) (dotVec y x))) (And.right hp3);
+    have hstep2 : Q * (Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x))) ≤ Q * l1SignedW ws * (B * Dx) :=
+      rw [(ring : Q * l1SignedW ws * (B * Dx) = Q * (l1SignedW ws * (B * Dx)))];
+      nat_mul_le_mul_left Q (Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x))) (l1SignedW ws * (B * Dx)) habs_le;
+    nat_mul_le_cancel_right (P * Dw) (Q * l1SignedW ws) (B * Dx) hBDx_pos
+      (Lifted.Nat.le_trans (P * Dw * (B * Dx)) (Q * (Dw * zAbs (zAdd (zScale Dx y0) (dotVec y x))))
+        (Q * l1SignedW ws * (B * Dx)) hstep1 hstep2)
+
+-- Fast single-pass vector combination & primal witness checker
+
+def vecIsZero (v : Vec) : Bool :=
+  induction v with
+  | nil => Bool.true
+  | cons z t ih => Lifted.band (zBeq z zZero) ih
+
+def vecZEq (a : Vec) : Vec → Bool :=
+  induction a with
+  | nil => fun b => vecIsZero b
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => Lifted.band (zBeq x zZero) (vecIsZero xs)
+      | cons y ys _ => Lifted.band (zBeq x y) (ih ys))
+
+def vecAdd (a : Vec) : Vec → Vec :=
+  induction a with
+  | nil => fun b => b
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => Vec.cons x xs
+      | cons y ys _ => Vec.cons (zAdd x y) (ih ys))
+
+def vecMulZ (w : Z) (v : Vec) : Vec :=
+  induction v with
+  | nil => Vec.nil
+  | cons x xs ih => Vec.cons (zMul w x) ih
+
+def vecScale (c : Nat) (v : Vec) : Vec :=
+  induction v with
+  | nil => Vec.nil
+  | cons x xs ih => Vec.cons (zScale c x) ih
+
+def vecAddMulZ (w : Z) (v acc : Vec) : Vec :=
+  induction w.p with
+  | zero => (induction w.n with | zero => acc | succ _ _ => vecAdd (vecMulZ w v) acc)
+  | succ _ _ => vecAdd (vecMulZ w v) acc
+
+def vecCombSigned (ws : SignedWeights) : Verts → Vec :=
+  induction ws with
+  | nil => fun V => Vec.nil
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => Vec.nil
+      | cons v Vt _ => vecAddMulZ w v (ih Vt))
+
+theorem vecIsZero_sound (v : Vec) : vecIsZero v = Bool.true → ∀ (k : Nat), zEq (vecAt v k) zZero :=
+  induction v with
+  | nil => fun h k => zEq_refl zZero
+  | cons z t ih => fun h k =>
+      have hp : zBeq z zZero = Bool.true ∧ vecIsZero t = Bool.true := Lifted.band_elim h;
+      (induction k with
+      | zero => show zEq z zZero; zBeq_sound z zZero (And.left hp)
+      | succ j _ => show zEq (vecAt t j) zZero; ih (And.right hp) j)
+
+theorem vecZEq_sound (a : Vec) : ∀ (b : Vec), vecZEq a b = Bool.true → ∀ (k : Nat), zEq (vecAt a k) (vecAt b k) :=
+  induction a with
+  | nil => fun b h k => zEq_symm (vecAt b k) zZero (vecIsZero_sound b h k)
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => fun h k =>
+          have hp : zBeq x zZero = Bool.true ∧ vecIsZero xs = Bool.true := Lifted.band_elim h;
+          (induction k with
+          | zero => show zEq x zZero; zBeq_sound x zZero (And.left hp)
+          | succ j _ => show zEq (vecAt xs j) zZero; vecIsZero_sound xs (And.right hp) j)
+      | cons y ys _ => fun h k =>
+          have hp : zBeq x y = Bool.true ∧ vecZEq xs ys = Bool.true := Lifted.band_elim h;
+          (induction k with
+          | zero => show zEq x y; zBeq_sound x y (And.left hp)
+          | succ j _ => show zEq (vecAt xs j) (vecAt ys j); ih ys (And.right hp) j))
+
+theorem vecAt_vecScale (c : Nat) (v : Vec) :
+    ∀ (k : Nat), zEq (vecAt (vecScale c v) k) (zScale c (vecAt v k)) :=
+  induction v with
+  | nil => fun k => show 0 + c * 0 = c * 0 + 0; ring
+  | cons x xs ih => fun k =>
+      (induction k with
+      | zero => show zEq (zScale c x) (zScale c x); zEq_refl (zScale c x)
+      | succ j _ => show zEq (vecAt (vecScale c xs) j) (zScale c (vecAt xs j)); ih j)
+
+theorem vecAt_vecMulZ (w : Z) (v : Vec) :
+    ∀ (k : Nat), zEq (vecAt (vecMulZ w v) k) (zMul w (vecAt v k)) :=
+  induction v with
+  | nil => fun k => show 0 + (w.p * 0 + w.n * 0) = (w.p * 0 + w.n * 0) + 0; ring
+  | cons x xs ih => fun k =>
+      (induction k with
+      | zero => show zEq (zMul w x) (zMul w x); zEq_refl (zMul w x)
+      | succ j _ => show zEq (vecAt (vecMulZ w xs) j) (zMul w (vecAt xs j)); ih j)
+
+theorem vecAt_vecAdd (a : Vec) :
+    ∀ (b : Vec) (k : Nat), zEq (vecAt (vecAdd a b) k) (zAdd (vecAt a k) (vecAt b k)) :=
+  induction a with
+  | nil => fun b k =>
+      show (vecAt b k).p + (0 + (vecAt b k).n) = (0 + (vecAt b k).p) + (vecAt b k).n; ring
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => fun k =>
+          show (vecAt (Vec.cons x xs) k).p + ((vecAt (Vec.cons x xs) k).n + 0)
+             = ((vecAt (Vec.cons x xs) k).p + 0) + (vecAt (Vec.cons x xs) k).n; ring
+      | cons y ys _ => fun k =>
+          (induction k with
+          | zero => show zEq (zAdd x y) (zAdd x y); zEq_refl (zAdd x y)
+          | succ j _ => show zEq (vecAt (vecAdd xs ys) j) (zAdd (vecAt xs j) (vecAt ys j)); ih ys j))
+
+theorem vecAt_vecAddMulZ (w : Z) (v acc : Vec) (k : Nat) :
+    zEq (vecAt (vecAddMulZ w v acc) k) (zAdd (zMul w (vecAt v k)) (vecAt acc k)) :=
+  induction w with
+  | mk wp wn =>
+      (induction wp with
+      | zero =>
+          (induction wn with
+          | zero =>
+              show (vecAt acc k).p + ((0 * (vecAt v k).n + 0 * (vecAt v k).p) + (vecAt acc k).n)
+                 = ((0 * (vecAt v k).p + 0 * (vecAt v k).n) + (vecAt acc k).p) + (vecAt acc k).n;
+              ring
+          | succ n' _ =>
+              zEq_trans
+                (vecAt (vecAdd (vecMulZ (Z.mk 0 (Nat.succ n')) v) acc) k)
+                (zAdd (vecAt (vecMulZ (Z.mk 0 (Nat.succ n')) v) k) (vecAt acc k))
+                (zAdd (zMul (Z.mk 0 (Nat.succ n')) (vecAt v k)) (vecAt acc k))
+                (vecAt_vecAdd (vecMulZ (Z.mk 0 (Nat.succ n')) v) acc k)
+                (zEq_add (vecAt (vecMulZ (Z.mk 0 (Nat.succ n')) v) k) (zMul (Z.mk 0 (Nat.succ n')) (vecAt v k))
+                  (vecAt acc k) (vecAt acc k)
+                  (vecAt_vecMulZ (Z.mk 0 (Nat.succ n')) v k) (zEq_refl (vecAt acc k))))
+      | succ p' _ =>
+          zEq_trans
+            (vecAt (vecAdd (vecMulZ (Z.mk (Nat.succ p') wn) v) acc) k)
+            (zAdd (vecAt (vecMulZ (Z.mk (Nat.succ p') wn) v) k) (vecAt acc k))
+            (zAdd (zMul (Z.mk (Nat.succ p') wn) (vecAt v k)) (vecAt acc k))
+            (vecAt_vecAdd (vecMulZ (Z.mk (Nat.succ p') wn) v) acc k)
+            (zEq_add (vecAt (vecMulZ (Z.mk (Nat.succ p') wn) v) k) (zMul (Z.mk (Nat.succ p') wn) (vecAt v k))
+              (vecAt acc k) (vecAt acc k)
+              (vecAt_vecMulZ (Z.mk (Nat.succ p') wn) v k) (zEq_refl (vecAt acc k))))
+
+theorem vecAt_vecCombSigned (ws : SignedWeights) :
+    ∀ (V : Verts) (k : Nat), zEq (vecAt (vecCombSigned ws V) k) (combSignedAt ws V k) :=
+  induction ws with
+  | nil => fun V k => zEq_refl zZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => zEq_refl zZero
+      | cons v Vt _ =>
+          zEq_trans
+            (vecAt (vecAddMulZ w v (vecCombSigned wt Vt)) k)
+            (zAdd (zMul w (vecAt v k)) (vecAt (vecCombSigned wt Vt) k))
+            (zAdd (zMul w (vecAt v k)) (combSignedAt wt Vt k))
+            (vecAt_vecAddMulZ w v (vecCombSigned wt Vt) k)
+            (zEq_add (zMul w (vecAt v k)) (zMul w (vecAt v k))
+              (vecAt (vecCombSigned wt Vt) k) (combSignedAt wt Vt k)
+              (zEq_refl (zMul w (vecAt v k))) (ih Vt k)))
+
+def checkPrimalWitness (V : Verts) (x : Vec) (Dx : Nat) (ws : SignedWeights) (Dw P Q : Nat) : Bool :=
+  Lifted.band (sameLenSigned ws V)
+    (Lifted.band (Nat.ble 1 Dw)
+      (Lifted.band (zBeq (sumSignedW ws) (Z.mk Dw 0))
+        (Lifted.band (vecZEq (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)))
+          (Nat.beq (Q * l1SignedW ws) (P * Dw)))))
+
+theorem primal_witness_sound (V : Verts) (x : Vec) (Dx : Nat) (ws : SignedWeights) (Dw P Q : Nat)
+    (hprimal : checkPrimalWitness V x Dx ws Dw P Q = Bool.true) :
+    IsSignedAffineDecomp V x Dx ws Dw ∧ Q * l1SignedW ws = P * Dw :=
+  have hp1 : sameLenSigned ws V = Bool.true ∧
+             Lifted.band (Nat.ble 1 Dw)
+               (Lifted.band (zBeq (sumSignedW ws) (Z.mk Dw 0))
+                 (Lifted.band (vecZEq (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)))
+                   (Nat.beq (Q * l1SignedW ws) (P * Dw)))) = Bool.true :=
+    Lifted.band_elim hprimal;
+  have hp2 : (1 ≤ Dw) ∧
+             Lifted.band (zBeq (sumSignedW ws) (Z.mk Dw 0))
+               (Lifted.band (vecZEq (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)))
+                 (Nat.beq (Q * l1SignedW ws) (P * Dw))) = Bool.true :=
+    Lifted.band_elim (And.right hp1);
+  have hp3 : zBeq (sumSignedW ws) (Z.mk Dw 0) = Bool.true ∧
+             Lifted.band (vecZEq (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)))
+               (Nat.beq (Q * l1SignedW ws) (P * Dw)) = Bool.true :=
+    Lifted.band_elim (And.right hp2);
+  have hp4 : vecZEq (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)) = Bool.true ∧
+             Nat.beq (Q * l1SignedW ws) (P * Dw) = Bool.true :=
+    Lifted.band_elim (And.right hp3);
+  have hcomb : ∀ (k : Nat), zEq (zScale Dw (vecAt x k)) (zScale Dx (combSignedAt ws V k)) :=
+    fun k =>
+      zEq_trans (zScale Dw (vecAt x k)) (vecAt (vecScale Dw x) k) (zScale Dx (combSignedAt ws V k))
+        (zEq_symm (vecAt (vecScale Dw x) k) (zScale Dw (vecAt x k)) (vecAt_vecScale Dw x k))
+        (zEq_trans (vecAt (vecScale Dw x) k) (vecAt (vecScale Dx (vecCombSigned ws V)) k)
+          (zScale Dx (combSignedAt ws V k))
+          (vecZEq_sound (vecScale Dw x) (vecScale Dx (vecCombSigned ws V)) (And.left hp4) k)
+          (zEq_trans (vecAt (vecScale Dx (vecCombSigned ws V)) k)
+            (zScale Dx (vecAt (vecCombSigned ws V) k))
+            (zScale Dx (combSignedAt ws V k))
+            (vecAt_vecScale Dx (vecCombSigned ws V) k)
+            (zEq_scale Dx (vecAt (vecCombSigned ws V) k) (combSignedAt ws V k)
+              (vecAt_vecCombSigned ws V k))));
+  ⟨⟨And.left hp1, ⟨And.left hp2, ⟨zBeq_sound (sumSignedW ws) (Z.mk Dw 0) (And.left hp3), hcomb⟩⟩⟩,
+   Lifted.Nat.beq_eq (Q * l1SignedW ws) (P * Dw) (And.right hp4)⟩
+
+theorem strong_duality_rom_sound
+    (V : Verts) (x : Vec) (Dx : Nat) (y : Vec) (y0 : Z) (B : Nat)
+    (ws0 : SignedWeights) (Dw0 P Q : Nat)
+    (hdual : checkAffineDual V x Dx y y0 B P Q = Bool.true)
+    (hprimal : checkPrimalWitness V x Dx ws0 Dw0 P Q = Bool.true) :
+    (∀ (ws : SignedWeights) (Dw : Nat),
+      IsSignedAffineDecomp V x Dx ws Dw → P * Dw ≤ Q * l1SignedW ws) ∧
+    (Exists (fun (ws : SignedWeights) => Exists (fun (Dw : Nat) =>
+      IsSignedAffineDecomp V x Dx ws Dw ∧ Q * l1SignedW ws = P * Dw))) :=
+  ⟨affine_dual_rom_sound V x Dx y y0 B P Q hdual,
+   Exists.intro ws0 (Exists.intro Dw0 (primal_witness_sound V x Dx ws0 Dw0 P Q hprimal))⟩
+
 end MagicFarkas

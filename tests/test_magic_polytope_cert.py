@@ -57,6 +57,8 @@ def _valid_receipt() -> dict:
                 "quots_used": [],
                 "opaques_used": [],
                 "kernel_wasm_ok": True,
+                "kernel_proves_target": True,
+                "kernel_changed_builtins": [],
                 "kernel_wasm_ms": 62.5,
                 "noetheron_wasm_ok": True,
                 "noetheron_flags": 0,
@@ -140,6 +142,18 @@ class TestMagicFarkasGuard(unittest.TestCase):
     def test_rejects_nonzero_noetheron_flags(self) -> None:
         rec = copy.deepcopy(_valid_receipt())
         rec["certificates"][0]["noetheron_flags"] = 1
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_magic_cert_receipt(rec)
+
+    def test_rejects_false_proves_target_or_changed_builtins(self) -> None:
+        rec = copy.deepcopy(_valid_receipt())
+        rec["certificates"][0]["kernel_proves_target"] = False
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_magic_cert_receipt(rec)
+
+    def test_rejects_changed_builtins_only(self) -> None:
+        rec = copy.deepcopy(_valid_receipt())
+        rec["certificates"][0]["kernel_changed_builtins"] = ["Nat.add"]
         with self.assertRaises(MagicFarkasGuardError):
             validate_magic_cert_receipt(rec)
 
@@ -276,23 +290,37 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                 kernel_wasm_path=kwasm,
                 noetheron_wasm_path=nwasm,
                 specs=specs,
+                include_strong_duality=True,
             )
             validate_magic_cert_receipt(receipt)
-            self.assertEqual(len(receipt["certificates"]), 3)
+            self.assertEqual(len(receipt["certificates"]), 4)
+            cert_ids = {c["id"] for c in receipt["certificates"]}
+            self.assertIn("magic_2q_cs_exact_rom", cert_ids)
             for cert in receipt["certificates"]:
                 self.assertTrue(cert["kernel_proves_target"], cert["id"])
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
-            self.assertEqual(len(receipt["tamper_mutants"]), 4)
+            sd_cert = next(c for c in receipt["certificates"] if c["id"] == "magic_2q_cs_exact_rom")
+            self.assertEqual(sd_cert["full_vertex_count"], 60)
+            self.assertEqual(sd_cert["projected_vertex_count"], 60)
+            self.assertEqual(sd_cert["full_dim"], 15)
+            self.assertEqual(sd_cert["projected_dim"], 15)
+            self.assertEqual(sd_cert["duality_gap"], 0)
+            self.assertEqual(sd_cert["primal_support_vertices"], 10)
+            self.assertEqual(sd_cert["axioms"], [])
+            self.assertEqual(sd_cert["noetheron_flags"], 0)
+            self.assertEqual(len(receipt["tamper_mutants"]), 5)
             self.assertTrue(all(m["rejected"] for m in receipt["tamper_mutants"]))
             self.assertEqual(receipt["primal_dual_cs_2q"]["duality_gap"], 0)
             self.assertEqual(receipt["primal_dual_cs_2q"]["support_vertices"], 10)
             self.assertEqual(receipt["primal_dual_cs_2q"]["rom_exact_label"], "11/5")
+            self.assertEqual(receipt["primal_dual_cs_2q"]["strong_duality_cert_id"], "magic_2q_cs_exact_rom")
             pm_meas = receipt["peres_mermin_e3_benchmarks"]["measurements"]
             self.assertEqual(len(pm_meas), 2)
             self.assertAlmostEqual(pm_meas[0]["value"], 5.46, places=2)
             self.assertAlmostEqual(pm_meas[1]["value"], 5.23, places=2)
             self.assertEqual(len(receipt["qutrit_hudson_witness"]["lines"]), 12)
             self.assertEqual(receipt["qutrit_hudson_witness"]["strange_rom_value"], 3)
+            self.assertTrue(receipt["qutrit_hudson_witness"]["converse_proved"])
 
 
 if __name__ == "__main__":

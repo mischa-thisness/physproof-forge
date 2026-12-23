@@ -213,6 +213,12 @@ def validate_magic_cert_receipt(
             raise MagicFarkasGuardError(f"{cid}: non-empty axioms/quots/opaques in pure-CIC_0 cert")
         if cert.get("kernel_wasm_ok") is not True:
             raise MagicFarkasGuardError(f"{cid}: kernel.wasm verification did not pass")
+        if cert.get("kernel_proves_target") is not True:
+            raise MagicFarkasGuardError(f"{cid}: kernel.wasm proves_target must be True")
+        if cert.get("kernel_changed_builtins"):
+            raise MagicFarkasGuardError(
+                f"{cid}: kernel_changed_builtins must be empty (pure Peano, got {cert.get('kernel_changed_builtins')})"
+            )
         if cert.get("noetheron_wasm_ok") is not True:
             raise MagicFarkasGuardError(f"{cid}: noetheron.wasm verification did not pass")
         if cert.get("noetheron_flags") != 0:

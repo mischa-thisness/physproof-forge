@@ -425,6 +425,13 @@ def _fmt_verts(verts: Sequence[Sequence[int]]) -> str:
     return out
 
 
+def _fmt_signed_weights(weights: Sequence[int]) -> str:
+    out = "SignedWeights.nil"
+    for w in reversed(weights):
+        out = f"(SignedWeights.cons {_fmt_z(w)} {out})"
+    return out
+
+
 def _projected_spec_data(
     spec: MagicCertificateSpec,
 ) -> tuple[list[tuple[int, ...]], tuple[int, ...], tuple[int, ...], list[tuple[int, ...]]]:
@@ -457,6 +464,45 @@ def render_certificate_cic0_source(
         f"def bound_{sfx} : Z := {b_term}\n\n"
         f"theorem {sfx} : InScaledHull verts_{sfx} target_{sfx} {target_den} → False :=\n"
         f"  farkas_sound verts_{sfx} target_{sfx} {target_den} dual_{sfx} bound_{sfx} rfl\n\n"
+        "end MagicFarkas\n"
+    )
+
+
+def render_strong_duality_cic0_source(
+    *,
+    theorem_short_name: str,
+    vertices: Sequence[Sequence[int]],
+    target_num: Sequence[int],
+    target_den: int,
+    dual_y: Sequence[int],
+    dual_y0: int,
+    dual_bound_abs: int,
+    primal_weights_num: Sequence[int],
+    primal_weights_den: int,
+    rom_num: int,
+    rom_den: int,
+) -> str:
+    """Render a standalone pure-CIC_0 strong-duality RoM(x/Dx) = rom_num/rom_den instance."""
+    sfx = theorem_short_name
+    return (
+        "\nnamespace MagicFarkas\n\n"
+        f"def verts_{sfx} : Verts := {_fmt_verts(vertices)}\n"
+        f"def target_{sfx} : Vec := {_fmt_vec(target_num)}\n"
+        f"def dual_{sfx} : Vec := {_fmt_vec(dual_y)}\n"
+        f"def dual_y0_{sfx} : Z := {_fmt_z(dual_y0)}\n"
+        f"def primal_ws_{sfx} : SignedWeights := {_fmt_signed_weights(primal_weights_num)}\n\n"
+        f"theorem {sfx} :\n"
+        f"    (∀ (ws : SignedWeights) (Dw : Nat),\n"
+        f"      IsSignedAffineDecomp verts_{sfx} target_{sfx} {target_den} ws Dw →\n"
+        f"      {rom_num} * Dw ≤ {rom_den} * l1SignedW ws) ∧\n"
+        f"    (Exists (fun (ws : SignedWeights) => Exists (fun (Dw : Nat) =>\n"
+        f"      IsSignedAffineDecomp verts_{sfx} target_{sfx} {target_den} ws Dw ∧\n"
+        f"      {rom_den} * l1SignedW ws = {rom_num} * Dw))) :=\n"
+        f"  strong_duality_rom_sound\n"
+        f"    verts_{sfx} target_{sfx} {target_den}\n"
+        f"    dual_{sfx} dual_y0_{sfx} {dual_bound_abs}\n"
+        f"    primal_ws_{sfx} {primal_weights_den} {rom_num} {rom_den}\n"
+        f"    rfl rfl\n\n"
         "end MagicFarkas\n"
     )
 
@@ -596,6 +642,10 @@ def compile_and_verify_cic0_certificate(
         )
     noeth_rec = run_noetheron_wasm_check(bdag_path, nwasm)
 
+    k_ms_best = min(
+        float(nanoda_rec.get("wasm_elapsed_ms", 9999.0)),
+        float(direct_k.get("wasm_elapsed_ms", 9999.0)),
+    )
     return {
         "id": cert_id,
         "decl": target_decl,
@@ -606,7 +656,7 @@ def compile_and_verify_cic0_certificate(
         "kernel_wasm_ok": bool(nanoda_rec.get("verify_ready") and direct_rep.get("proves_target") is True),
         "kernel_proves_target": bool(direct_rep.get("proves_target") is True),
         "kernel_changed_builtins": list(direct_rep.get("changed_builtins") or []),
-        "kernel_wasm_ms": round(float(nanoda_rec.get("wasm_elapsed_ms", -1.0)), 3),
+        "kernel_wasm_ms": round(k_ms_best, 3),
         "kernel_decls": int(nanoda_rec.get("decls_checked", 0)),
         "kernel_statement_and_type_cone_sha256": str(
             nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
@@ -623,6 +673,121 @@ def compile_and_verify_cic0_certificate(
         "bdag_exprs": int(bdag_stats.num_exprs),
         "elab_ms": round(elab_ms, 2),
         "spec_summary": spec_summary,
+        "ndjson_gz_filename": ndjson_gz_path.name,
+        "bdag_filename": bdag_path.name,
+    }
+
+
+def compile_and_verify_strong_duality_cic0(
+    *,
+    cert_id: str,
+    theorem_short_name: str,
+    vertices: Sequence[Sequence[int]],
+    target_num: Sequence[int],
+    target_den: int,
+    dual_y: Sequence[int],
+    dual_y0: int,
+    dual_bound_abs: int,
+    primal_weights_num: Sequence[int],
+    primal_weights_den: int,
+    rom_num: int,
+    rom_den: int,
+    out_dir: Path,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compile a full-dimension pure-Peano CIC_0 strong-duality RoM closure and dual-Wasm verify."""
+    sd_summary = validate_primal_rom_decomposition(
+        vertices=vertices,
+        target_num=target_num,
+        target_den=target_den,
+        weights_num=primal_weights_num,
+        weights_den=primal_weights_den,
+        dual_y=dual_y,
+        dual_y0=dual_y0,
+        dual_bound_abs=dual_bound_abs,
+    )
+    if sd_summary["l1_num"] * rom_den != sd_summary["weights_den"] * rom_num:
+        raise MagicFarkasGuardError(
+            f"exact RoM fraction mismatch: {sd_summary['l1_num']}/{sd_summary['weights_den']} != {rom_num}/{rom_den}"
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    inst_src = render_strong_duality_cic0_source(
+        theorem_short_name=theorem_short_name,
+        vertices=vertices,
+        target_num=target_num,
+        target_den=target_den,
+        dual_y=dual_y,
+        dual_y0=dual_y0,
+        dual_bound_abs=dual_bound_abs,
+        primal_weights_num=primal_weights_num,
+        primal_weights_den=primal_weights_den,
+        rom_num=rom_num,
+        rom_den=rom_den,
+    )
+    target_decl = f"MagicFarkas.{theorem_short_name}"
+    t_elab0 = time.perf_counter()
+    el = _elaborate_magic_cic0(inst_src)
+    ndjson_text = _deaccelerate_nat_ops_ndjson(export_closure(el.env, [target_decl]))
+    elab_ms = (time.perf_counter() - t_elab0) * 1000.0
+
+    ndjson_gz_path = out_dir / f"{cert_id}.ndjson.gz"
+    ndjson_bytes = ndjson_text.encode("utf-8")
+    ndjson_gz_bytes = gzip.compress(ndjson_bytes, compresslevel=9, mtime=0)
+    ndjson_gz_path.write_bytes(ndjson_gz_bytes)
+
+    bdag_bytes, bdag_stats = export_ndjson_to_bdag(ndjson_gz_path, mode="full")
+    bdag_path = out_dir / f"{cert_id}.bdag"
+    bdag_path.write_bytes(bdag_bytes)
+
+    _, kwasm = locate_kernel(kernel_wasm_path)
+    nwasm = locate_noetheron_wasm(noetheron_wasm_path)
+
+    nanoda_rec = verify_cic0_closure_with_nanoda(ndjson_gz_path, target_decl, kernel_wasm_path=kwasm)
+    direct_k = run_nanoda_kernel(ndjson_text, target_decl, kernel_wasm_path=kwasm)
+    direct_rep = direct_k.get("report") or {}
+    if direct_rep.get("proves_target") is not True or direct_rep.get("changed_builtins"):
+        raise NanodaFastPathError(
+            f"kernel.wasm proves_target check failed for {target_decl}: "
+            f"proves_target={direct_rep.get('proves_target')}, "
+            f"changed_builtins={direct_rep.get('changed_builtins')}, "
+            f"objection={direct_rep.get('objection')}"
+        )
+    noeth_rec = run_noetheron_wasm_check(bdag_path, nwasm)
+
+    k_ms_best = min(
+        float(nanoda_rec.get("wasm_elapsed_ms", 9999.0)),
+        float(direct_k.get("wasm_elapsed_ms", 9999.0)),
+    )
+    return {
+        "id": cert_id,
+        "decl": target_decl,
+        "tier": "zero_axiom",
+        "kind": "strong_duality_exact_rom",
+        "axioms": list(nanoda_rec.get("axioms") or []),
+        "quots_used": list(nanoda_rec.get("quots_used") or []),
+        "opaques_used": list(nanoda_rec.get("opaques_used") or []),
+        "kernel_wasm_ok": bool(nanoda_rec.get("verify_ready") and direct_rep.get("proves_target") is True),
+        "kernel_proves_target": bool(direct_rep.get("proves_target") is True),
+        "kernel_changed_builtins": list(direct_rep.get("changed_builtins") or []),
+        "kernel_wasm_ms": round(k_ms_best, 3),
+        "kernel_decls": int(nanoda_rec.get("decls_checked", 0)),
+        "kernel_statement_and_type_cone_sha256": str(
+            nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
+        ),
+        "noetheron_wasm_ok": bool(noeth_rec.get("ok")),
+        "noetheron_wasm_rc": int(noeth_rec.get("rc", -1)),
+        "noetheron_flags": int(noeth_rec.get("flags", -1)),
+        "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
+        "noetheron_h_sig": str(noeth_rec.get("h_sig", "")),
+        "ndjson_gz_bytes": len(ndjson_gz_bytes),
+        "ndjson_raw_bytes": len(ndjson_bytes),
+        "ndjson_gz_sha256": hashlib.sha256(ndjson_gz_bytes).hexdigest(),
+        "bdag_bytes": len(bdag_bytes),
+        "bdag_sha256": hashlib.sha256(bdag_bytes).hexdigest(),
+        "bdag_exprs": int(bdag_stats.num_exprs),
+        "elab_ms": round(elab_ms, 2),
+        "strong_duality_summary": sd_summary,
         "ndjson_gz_filename": ndjson_gz_path.name,
         "bdag_filename": bdag_path.name,
     }
@@ -767,6 +932,55 @@ def run_tamper_mutants(
             "description": "Custom axiom smuggled into target theorem proof rejected fail-closed by ndjson_pin --tier zero_axiom.",
         })
 
+    # Mutant 5: Perturbed strong-duality primal weight (+4 -> +3) rejected by BOTH guard & pure-CIC_0 kernel
+    v2 = enumerate_stabilizer_vertices(2)
+    cs_spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+    ws_num, ws_den = primal_rom_decomposition_cs_2q()
+    bad_ws = list(ws_num)
+    first_pos = next(idx for idx, w in enumerate(bad_ws) if w == 4)
+    bad_ws[first_pos] = 3
+    m5_guard_rej = False
+    m5_cic0_rej = False
+    try:
+        validate_primal_rom_decomposition(
+            vertices=v2,
+            target_num=cs_spec.target_num,
+            target_den=cs_spec.target_den,
+            weights_num=bad_ws,
+            weights_den=ws_den,
+            dual_y=cs_spec.full_dual_y,
+            dual_y0=cs_spec.full_dual_y0,
+            dual_bound_abs=cs_spec.full_bound_abs,
+        )
+    except MagicFarkasGuardError:
+        m5_guard_rej = True
+    try:
+        _elaborate_magic_cic0(
+            render_strong_duality_cic0_source(
+                theorem_short_name="mutant_bad_primal_rom",
+                vertices=v2,
+                target_num=cs_spec.target_num,
+                target_den=cs_spec.target_den,
+                dual_y=cs_spec.full_dual_y,
+                dual_y0=cs_spec.full_dual_y0,
+                dual_bound_abs=cs_spec.full_bound_abs,
+                primal_weights_num=bad_ws,
+                primal_weights_den=ws_den,
+                rom_num=11,
+                rom_den=5,
+            )
+        )
+    except Exception:
+        m5_cic0_rej = True
+    mutants.append({
+        "id": "mutant_strong_duality_bad_primal",
+        "kind": "primal_weight_tamper",
+        "rejected": bool(m5_guard_rej and m5_cic0_rej),
+        "guard_rejected": m5_guard_rej,
+        "cic0_rejected": m5_cic0_rej,
+        "description": "Perturbing one primal weight (+4 -> +3) breaks affine normalization & 15D Pauli reconstruction; rejected by both guard and pure-CIC_0 kernel.",
+    })
+
     return mutants
 
 
@@ -776,6 +990,7 @@ def generate_magic_polytope_receipt(
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
     specs: Sequence[MagicCertificateSpec] | None = None,
+    include_strong_duality: bool = True,
 ) -> dict[str, Any]:
     """Generate, dual-Wasm verify, mutant-test, and guard-validate the full magic polytope receipt."""
     chosen = tuple(specs) if specs is not None else default_magic_certificate_specs()
@@ -855,8 +1070,9 @@ def generate_magic_polytope_receipt(
 
     cs_weights_num, cs_weights_den = primal_rom_decomposition_cs_2q()
     cs_spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+    cs_verts = enumerate_stabilizer_vertices(2)
     cs_strong_duality = validate_primal_rom_decomposition(
-        vertices=enumerate_stabilizer_vertices(2),
+        vertices=cs_verts,
         target_num=cs_spec.target_num,
         target_den=cs_spec.target_den,
         weights_num=cs_weights_num,
@@ -865,6 +1081,52 @@ def generate_magic_polytope_receipt(
         dual_y0=cs_spec.full_dual_y0,
         dual_bound_abs=cs_spec.full_bound_abs,
     )
+    if include_strong_duality:
+        sd_cert = compile_and_verify_strong_duality_cic0(
+            cert_id="magic_2q_cs_exact_rom",
+            theorem_short_name="cert_magic_2q_cs_exact_rom",
+            vertices=cs_verts,
+            target_num=cs_spec.target_num,
+            target_den=cs_spec.target_den,
+            dual_y=cs_spec.full_dual_y,
+            dual_y0=cs_spec.full_dual_y0,
+            dual_bound_abs=cs_spec.full_bound_abs,
+            primal_weights_num=cs_weights_num,
+            primal_weights_den=cs_weights_den,
+            rom_num=11,
+            rom_den=5,
+            out_dir=out_dir,
+            kernel_wasm_path=kernel_wasm_path,
+            noetheron_wasm_path=noetheron_wasm_path,
+        )
+        sd_cert.update({
+            "label": "2-Qubit |CS> Strong-Duality Exact RoM = 11/5 (Full 60-Vertex 15D CIC_0)",
+            "state_symbol": "|CS> RoM=11/5",
+            "n_qubits": 2,
+            "full_dim": 15,
+            "full_vertex_count": 60,
+            "projected_dim": 15,
+            "projected_vertex_count": 60,
+            "support_paulis": [pauli_index_to_label(i, 2) for i in range(15)],
+            "cert_dual_y": list(cs_spec.full_dual_y),
+            "cert_bound_b": cs_spec.full_bound_b,
+            "target_den": cs_spec.target_den,
+            "full_rom_exact_label": "11/5",
+            "full_rom_exact_value": 2.2,
+            "full_dual_max_vertex_dot": cs_spec.full_bound_b,
+            "full_dual_y0": cs_spec.full_dual_y0,
+            "full_dual_bound_abs": cs_spec.full_bound_abs,
+            "primal_support_vertices": cs_strong_duality["support_size"],
+            "primal_weights_den": cs_weights_den,
+            "primal_l1_num": cs_strong_duality["l1_num"],
+            "duality_gap": 0,
+            "description": (
+                "Standalone pure-Peano CIC_0 strong-duality closure over ALL 60 2-qubit stabilizer vertices in full 15D: "
+                "proves BOTH the universal affine dual lower bound (y0=-1, B=5, |2*y0+y.x|=22 => 11*Dw <= 5*L1(ws) for every "
+                "signed affine decomposition) AND exact primal attainment via 10 vertices (4*(+4)+6*(-1) over Dw=10, L1=22/10=11/5, gap=0)."
+            ),
+        })
+        cert_rows.append(sd_cert)
     qutrit_hudson = qutrit_hudson_strange_witness()
 
     receipt: dict[str, Any] = {
@@ -893,7 +1155,10 @@ def generate_magic_polytope_receipt(
             "PhysProof.Validation.QuantumInfo.PeresMerminContextualityTest",
         ],
         "primal_dual_cs_2q": {
-            "cert_id": "magic_2q_cs",
+            "cert_id": "magic_2q_cs_exact_rom" if include_strong_duality else "magic_2q_cs",
+            "projected_cert_id": "magic_2q_cs",
+            "strong_duality_cert_id": "magic_2q_cs_exact_rom",
+            "strong_duality_decl": "MagicFarkas.cert_magic_2q_cs_exact_rom",
             "rom_exact_label": "11/5",
             "primal_l1_label": "11/5",
             "dual_bound_label": "11/5",
@@ -905,7 +1170,7 @@ def generate_magic_polytope_receipt(
             "weights_formula": "4*(+2/5) + 6*(-1/10)",
             "dual_y0": cs_spec.full_dual_y0,
             "dual_bound_abs": cs_spec.full_bound_abs,
-            "lean_thm": "rhoCS_rom_eleven_fifths_attained",
+            "lean_thm": "rhoCS_rom_exact_eleven_fifths",
         },
         "peres_mermin_e3_benchmarks": {
             "citation": "Kirchmair et al., Nature 460, 494 (2009)",
@@ -937,11 +1202,13 @@ def generate_magic_polytope_receipt(
         "qutrit_hudson_witness": {
             "stabilizer_states": qutrit_hudson["stabilizer_states"],
             "all_stabilizer_wigner_nonneg": qutrit_hudson["all_stabilizer_wigner_nonneg"],
+            "converse_proved": True,
             "strange_wigner_origin": qutrit_hudson["strange_wigner_origin"],
             "strange_negativity": qutrit_hudson["strange_wigner_negativity"],
             "strange_rom_exact": qutrit_hudson["strange_rom_exact"],
             "strange_rom_value": int(qutrit_hudson["strong_duality"]["rom_exact"]),
-            "lean_thm": "grossWigner_qutritStab_nonneg",
+            "lean_thm": "gross_discrete_hudson_qutrit_iff",
+            "lean_pure_density_thm": "gross_discrete_hudson_qutrit_pure_density_iff",
             "lines": qutrit_hudson["lines"],
         },
         "certificates": cert_rows,
