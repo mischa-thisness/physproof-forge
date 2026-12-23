@@ -41,6 +41,7 @@ from guards.magic_farkas_guard import (
     MagicFarkasGuardError,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_primal_rom_decomposition,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -214,6 +215,78 @@ def enumerate_stabilizer_vertices(n_qubits: int) -> tuple[tuple[int, ...], ...]:
 def pauli_expectations_cs_2q() -> tuple[tuple[int, ...], int]:
     """Exact rational Pauli expectations r_CS = num / 2 for |CS> = (|00>+|01>+|10>+i|11>)/2."""
     return (1, 1, 0, 1, 1, 1, 1, 1, 1, 1, -1, 0, 1, -1, 0), 2
+
+
+def primal_rom_decomposition_cs_2q() -> tuple[tuple[int, ...], int]:
+    """Exact 10-vertex sparse primal decomposition attaining RoM(|CS>) = 11/5 over all 60 vertices.
+
+    Returns `(weights_num, weights_den)` aligned with `enumerate_stabilizer_vertices(2)`:
+    4 vertices with weight `+4/10 = +2/5` and 6 vertices with weight `-1/10` (`L1 = 22/10 = 11/5`).
+    """
+    verts = enumerate_stabilizer_vertices(2)
+    pos_paulis = (
+        frozenset({("XZ", 1), ("YY", 1), ("ZX", 1)}),
+        frozenset({("XX", 1), ("YZ", -1), ("ZY", -1)}),
+        frozenset({("IY", 1), ("XI", 1), ("XY", 1)}),
+        frozenset({("IX", 1), ("YI", 1), ("YX", 1)}),
+    )
+    neg_paulis = (
+        frozenset({("IX", -1), ("ZI", 1), ("ZX", -1)}),
+        frozenset({("IY", -1), ("ZI", -1), ("ZY", 1)}),
+        frozenset({("IZ", -1), ("YI", -1), ("YZ", 1)}),
+        frozenset({("XX", -1), ("YY", -1), ("ZZ", -1)}),
+        frozenset({("XY", -1), ("YX", -1), ("ZZ", 1)}),
+        frozenset({("IZ", 1), ("XI", -1), ("XZ", -1)}),
+    )
+    weights: list[int] = []
+    for v in verts:
+        sig = frozenset((pauli_index_to_label(k, 2), v[k]) for k in range(15) if v[k] != 0)
+        if sig in pos_paulis:
+            weights.append(4)
+        elif sig in neg_paulis:
+            weights.append(-1)
+        else:
+            weights.append(0)
+    return tuple(weights), 10
+
+
+def qutrit_hudson_strange_witness() -> dict[str, Any]:
+    """Exact 12-line qutrit Gross discrete Wigner polytope and RoM(|Strange>) = 3 strong-duality witness.
+
+    Represented over 9 scaled phase-space coordinates (`W_scaled = 6 * W`), where each of the 12
+    pure qutrit stabilizer states takes value `2` on 3 collinear points of `Z/3Z x Z/3Z` (`>= 0`)
+    and `rhoStrange3` takes `-2` at `(0,0)` and `+1` on all 8 other points (`W(0,0) = -1/3`).
+    """
+    lines: list[tuple[int, ...]] = []
+    for c in range(3):
+        lines.append(tuple(2 if q == c else 0 for q in range(3) for p in range(3)))
+    for c in range(3):
+        lines.append(tuple(2 if p == c else 0 for q in range(3) for p in range(3)))
+    for c in range(3):
+        lines.append(tuple(2 if (p - q) % 3 == c else 0 for q in range(3) for p in range(3)))
+    for c in range(3):
+        lines.append(tuple(2 if (p + q) % 3 == c else 0 for q in range(3) for p in range(3)))
+    strange_num = (-2, 1, 1, 1, 1, 1, 1, 1, 1)
+    weights_num = tuple(-1 if i % 3 == 0 else 1 for i in range(12))
+    dual_y = (-5, 1, 1, 1, 1, 1, 1, 1, 1)
+    check = validate_primal_rom_decomposition(
+        vertices=lines,
+        target_num=strange_num,
+        target_den=1,
+        weights_num=weights_num,
+        weights_den=4,
+        dual_y=dual_y,
+        dual_y0=0,
+        dual_bound_abs=6,
+    )
+    return {
+        "stabilizer_states": 12,
+        "all_stabilizer_wigner_nonneg": all(min(v) >= 0 for v in lines),
+        "strange_wigner_origin": "-1/3",
+        "strange_wigner_negativity": "1/3",
+        "strange_rom_exact": "3",
+        "strong_duality": check,
+    }
 
 
 def pauli_expectations_ccz_3q() -> tuple[tuple[int, ...], int]:
@@ -767,6 +840,20 @@ def generate_magic_polytope_receipt(
     raw_b[-1] ^= 0xFF
     corrupt_fixture.write_bytes(bytes(raw_b))
 
+    cs_weights_num, cs_weights_den = primal_rom_decomposition_cs_2q()
+    cs_spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+    cs_strong_duality = validate_primal_rom_decomposition(
+        vertices=enumerate_stabilizer_vertices(2),
+        target_num=cs_spec.target_num,
+        target_den=cs_spec.target_den,
+        weights_num=cs_weights_num,
+        weights_den=cs_weights_den,
+        dual_y=cs_spec.full_dual_y,
+        dual_y0=cs_spec.full_dual_y0,
+        dual_bound_abs=cs_spec.full_bound_abs,
+    )
+    qutrit_hudson = qutrit_hudson_strange_witness()
+
     receipt: dict[str, Any] = {
         "schema": SCHEMA_MAGIC_FARKAS_RECEIPT,
         "kernel_authority": KERNEL_AUTHORITY,
@@ -775,15 +862,22 @@ def generate_magic_polytope_receipt(
             "n1_vertices": 6,
             "n2_vertices": 60,
             "n3_vertices": 1080,
+            "rom_cs_exact": "11/5",
+            "rom_cs_primal_support_vertices": cs_strong_duality["support_size"],
             "peres_mermin_quantum_score": 6,
             "peres_mermin_nchv_bound": 4,
+            "peres_mermin_kirchmair2009_singlet": "5.46(4)",
+            "peres_mermin_kirchmair2009_min10": "5.23(5)",
+            "qutrit_stabilizer_states": qutrit_hudson["stabilizer_states"],
             "qutrit_strange_wigner_origin": "-1/3",
             "qutrit_strange_negativity": "1/3",
+            "qutrit_strange_rom_exact": qutrit_hudson["strange_rom_exact"],
         },
         "lean_modules": [
             "PhysProof.Physics.Quantum.Contextuality.PeresMerminMagicSquare",
             "PhysProof.Physics.Quantum.Contextuality.StabilizerPolytopeFarkas",
             "PhysProof.Physics.Quantum.Contextuality.FarkasMagicCert",
+            "PhysProof.Validation.QuantumInfo.PeresMerminContextualityTest",
         ],
         "certificates": cert_rows,
         "tamper_mutants": mutants,

@@ -2164,6 +2164,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_rejects_survived_or_insufficient_tamper_mutants",
         description="Disables fail-closed tamper mutant rejection check in magic_farkas_guard",
     ),
+    GuardMutant(
+        mutant_id="magic_farkas_primal_sum_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor="    if w_sum != dw:\n        raise MagicFarkasGuardError(",
+        replacement="    if False and w_sum != dw:\n        raise MagicFarkasGuardError(",
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_cs_2q_exact_11_fifths_passes",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_rejects_bad_sum_only",
+        description="Disables affine sum(weights_num) == weights_den check in validate_primal_rom_decomposition",
+    ),
+    GuardMutant(
+        mutant_id="magic_farkas_primal_recon_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor="        if lhs != rhs:\n            raise MagicFarkasGuardError(",
+        replacement="        if False and lhs != rhs:\n            raise MagicFarkasGuardError(",
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_cs_2q_exact_11_fifths_passes",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_rejects_bad_recon_only",
+        description="Disables exact Pauli coordinate reconstruction check in validate_primal_rom_decomposition",
+    ),
+    GuardMutant(
+        mutant_id="magic_farkas_strong_duality_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor="    if l1_num * b_abs * dx != dw * dual_target_num:\n        raise MagicFarkasGuardError(",
+        replacement="    if False and l1_num * b_abs * dx != dw * dual_target_num:\n        raise MagicFarkasGuardError(",
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_cs_2q_exact_11_fifths_passes",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_primal_rom_rejects_duality_gap_only",
+        description="Disables primal-dual strong duality optimality check in validate_primal_rom_decomposition",
+    ),
     # --- control/simplex_pcbm_emit.py (PP-0260) ---
     GuardMutant(
         mutant_id="simplex_pca1_mac_check_disabled",

@@ -11,6 +11,8 @@ from campaigns.magic_polytope_cert import (
     enumerate_stabilizer_vertices,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
+    primal_rom_decomposition_cs_2q,
+    qutrit_hudson_strange_witness,
 )
 from forge.nanoda_fastpath import locate_kernel
 from guards.magic_farkas_guard import (
@@ -19,6 +21,7 @@ from guards.magic_farkas_guard import (
     MagicFarkasGuardError,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_primal_rom_decomposition,
 )
 
 
@@ -159,6 +162,77 @@ class TestMagicFarkasGuard(unittest.TestCase):
         rec2["tamper_mutants"] = rec2["tamper_mutants"][:2]
         with self.assertRaises(MagicFarkasGuardError):
             validate_magic_cert_receipt(rec2)
+
+    def test_primal_rom_cs_2q_exact_11_fifths_passes(self) -> None:
+        verts = enumerate_stabilizer_vertices(2)
+        spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+        w_num, w_den = primal_rom_decomposition_cs_2q()
+        out = validate_primal_rom_decomposition(
+            vertices=verts,
+            target_num=spec.target_num,
+            target_den=spec.target_den,
+            weights_num=w_num,
+            weights_den=w_den,
+            dual_y=spec.full_dual_y,
+            dual_y0=spec.full_dual_y0,
+            dual_bound_abs=spec.full_bound_abs,
+        )
+        self.assertEqual(out["support_size"], 10)
+        self.assertEqual(out["l1_num"], 22)
+        self.assertEqual(out["weights_den"], 10)
+        self.assertAlmostEqual(out["rom_exact"], 2.2, places=9)
+
+    def test_primal_rom_rejects_bad_sum_only(self) -> None:
+        # w=(1,-1)/2 has exact recon (1-(-1))/2=1 and L1=1=dual, violating ONLY sum(w)=0 != 2.
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_primal_rom_decomposition(
+                vertices=((1,), (-1,)),
+                target_num=(1,),
+                target_den=1,
+                weights_num=(1, -1),
+                weights_den=2,
+                dual_y=(1,),
+                dual_y0=0,
+                dual_bound_abs=1,
+            )
+
+    def test_primal_rom_rejects_bad_recon_only(self) -> None:
+        # w=(1,0)/1 has sum=1 and L1=1=dual, violating ONLY coordinate reconstruction (1,0) != (0,1).
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_primal_rom_decomposition(
+                vertices=((1, 0), (0, 1)),
+                target_num=(0, 1),
+                target_den=1,
+                weights_num=(1, 0),
+                weights_den=1,
+                dual_y=(1, 1),
+                dual_y0=0,
+                dual_bound_abs=1,
+            )
+
+    def test_primal_rom_rejects_duality_gap_only(self) -> None:
+        verts = enumerate_stabilizer_vertices(2)
+        spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+        w_num, w_den = primal_rom_decomposition_cs_2q()
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_primal_rom_decomposition(
+                vertices=verts,
+                target_num=spec.target_num,
+                target_den=spec.target_den,
+                weights_num=w_num,
+                weights_den=w_den,
+                dual_y=spec.full_dual_y,
+                dual_y0=spec.full_dual_y0,
+                dual_bound_abs=spec.full_bound_abs + 1,
+            )
+
+    def test_qutrit_hudson_strange_witness_passes(self) -> None:
+        w = qutrit_hudson_strange_witness()
+        self.assertEqual(w["stabilizer_states"], 12)
+        self.assertTrue(w["all_stabilizer_wigner_nonneg"])
+        self.assertEqual(w["strange_rom_exact"], "3")
+        self.assertEqual(w["strong_duality"]["l1_num"], 12)
+        self.assertEqual(w["strong_duality"]["weights_den"], 4)
 
 
 class TestMagicPolytopeCampaign(unittest.TestCase):

@@ -110,6 +110,84 @@ def validate_farkas_witness_spec(
     }
 
 
+def validate_primal_rom_decomposition(
+    *,
+    vertices: Sequence[Sequence[int]],
+    target_num: Sequence[int],
+    target_den: int,
+    weights_num: Sequence[int],
+    weights_den: int,
+    dual_y: Sequence[int],
+    dual_y0: int,
+    dual_bound_abs: int,
+) -> dict[str, Any]:
+    """Verify exact integer-scaled primal + affine-dual strong duality for Robustness of Magic."""
+    dx = _require_exact_int(target_den, "target_den")
+    dw = _require_exact_int(weights_den, "weights_den")
+    y0 = _require_exact_int(dual_y0, "dual_y0")
+    b_abs = _require_exact_int(dual_bound_abs, "dual_bound_abs")
+    if dx < 1:
+        raise MagicFarkasGuardError(f"target_den must be >= 1 (got {dx})")
+    if dw < 1:
+        raise MagicFarkasGuardError(f"weights_den must be >= 1 (got {dw})")
+    if b_abs < 1:
+        raise MagicFarkasGuardError(f"dual_bound_abs must be >= 1 (got {b_abs})")
+    if not vertices or len(weights_num) != len(vertices):
+        raise MagicFarkasGuardError("weights_num length must match non-empty vertices")
+    dim = len(target_num)
+    if dim < 1 or len(dual_y) != dim:
+        raise MagicFarkasGuardError("dual_y length must match target_num dimension >= 1")
+
+    x_vec = [_require_exact_int(v, f"target_num[{k}]") for k, v in enumerate(target_num)]
+    y_vec = [_require_exact_int(v, f"dual_y[{k}]") for k, v in enumerate(dual_y)]
+    w_vec = [_require_exact_int(w, f"weights_num[{i}]") for i, w in enumerate(weights_num)]
+
+    w_sum = sum(w_vec)
+    if w_sum != dw:
+        raise MagicFarkasGuardError(
+            f"affine normalization failed: sum(weights_num) = {w_sum} != weights_den = {dw}"
+        )
+
+    v_rows: list[list[int]] = []
+    max_affine_abs = 0
+    for idx, raw_v in enumerate(vertices):
+        if len(raw_v) != dim:
+            raise MagicFarkasGuardError(f"vertex[{idx}] length {len(raw_v)} != {dim}")
+        v_row = [_require_exact_int(val, f"vertex[{idx}][{k}]") for k, val in enumerate(raw_v)]
+        v_rows.append(v_row)
+        aff = abs(y0 + _dot_int(y_vec, v_row))
+        if aff > b_abs:
+            raise MagicFarkasGuardError(
+                f"vertex[{idx}] violates affine dual bound: |y0 + y.v| = {aff} > {b_abs}"
+            )
+        if aff > max_affine_abs:
+            max_affine_abs = aff
+
+    for k in range(dim):
+        lhs = sum(w_vec[i] * v_rows[i][k] for i in range(len(v_rows))) * dx
+        rhs = dw * x_vec[k]
+        if lhs != rhs:
+            raise MagicFarkasGuardError(
+                f"primal reconstruction mismatch at coord {k}: {lhs} != {rhs}"
+            )
+
+    l1_num = sum(abs(w) for w in w_vec)
+    dual_target_num = abs(y0 * dx + _dot_int(y_vec, x_vec))
+    if l1_num * b_abs * dx != dw * dual_target_num:
+        raise MagicFarkasGuardError(
+            f"strong duality gap: primal {l1_num}/{dw} != dual {dual_target_num}/({b_abs}*{dx})"
+        )
+
+    return {
+        "num_vertices": len(v_rows),
+        "support_size": sum(1 for w in w_vec if w != 0),
+        "l1_num": l1_num,
+        "weights_den": dw,
+        "rom_exact": l1_num / dw,
+        "max_affine_abs": max_affine_abs,
+    }
+
+
 def validate_magic_cert_receipt(
     receipt: Mapping[str, Any],
     *,
