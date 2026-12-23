@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "physproof-forge"
-version = "0.1.0"
-description = "Off-kernel GPU CEGIS, exact Q4.11 CROWN BaB certificate synthesis, and Gate-0 anti-Goodhart guards for PhysProof Lean 4.36"
+version = "0.2.0"
+description = "Zero-trust off-kernel synthesis, exact Q4.11 CROWN BaB & pure-CIC_0 certificate compilation, empirical campaigns, and Gate-0 anti-Goodhart guards for PhysProof (Lean v4.37.0)"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
@@ -21,6 +21,10 @@ keywords = [
   "anti-goodhart",
   "fixed-point",
   "branch-and-bound",
+  "pure-cic0",
+  "mutation-testing",
+  "empirical-grounding",
+  "physproof",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
@@ -42,6 +46,8 @@ Homepage = "https://github.com/mischa-thisness/physproof-forge"
 Repository = "https://github.com/mischa-thisness/physproof-forge"
 Observatory = "https://physproof.thisness.us/"
 Issues = "https://github.com/mischa-thisness/physproof-forge/issues"
+TrustContract = "https://github.com/mischa-thisness/physproof-forge/blob/main/TRUST.md"
+Citation = "https://github.com/mischa-thisness/physproof-forge/blob/main/CITATION.cff"
 
 [project.optional-dependencies]
 gpu = ["torch>=2.2"]

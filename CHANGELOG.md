@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+- **Citation & Package Metadata Upgrade (`CITATION.cff`, `pyproject.toml` — 2026-12-23):** Audited and upgraded `CITATION.cff` from its stale `29`-mutant baseline to full CFF `1.2.0` parity (`contact`, `date-released`, `license-url`, `7` structured `identifiers`, `28` keywords, current Layer 6.5 abstract covering `227/227` guard mutants across `48` modules, `60` stdlib test files, lifted 4D–12D closed-loop theorems, pure-`CIC_0` `forge/cic0/` & magic-state polytope certs, `kernel_primitives.py`, `ForgeSIM`, `PhysProof-Bench`, Wave 2 UV/BSM & Waves 0–3 campaigns, and `12` verified scholarly and sibling-repository `references`), verified against official CFF `1.2.0` JSON Schema and `cffconvert`; cleaned up `pyproject.toml` (`version` `0.1.0` → `0.2.0`, `Lean 4.36` → `Lean v4.37.0` description, keywords, and `TrustContract`/`Citation` URLs while keeping `dependencies = []`).
+
 ### Added
 - **Quantum Magic-State Polytope Farkas LP & Pure-Peano `CIC_0` Dual-Wasm Certificates (`campaigns/magic_polytope_cert.py`, `forge/cic0/theory/magic_farkas.cic0`, `guards/magic_farkas_guard.py`, `guards/guard_mutation.py`, `tests/test_magic_polytope_cert.py` — 2026-12-23):**
   - Added zero-dependency (`dependencies = []`, `KERNEL_AUTHORITY = 0`) clean-room stabilizer-polytope vertex enumerator (`n=1 -> 6`, `n=2 -> 60`, `n=3 -> 1,080` Pauli expectation vertices) and pure-`CIC_0` Farkas hyperplane separation theory (`MagicFarkas.farkas_sound`, `O(d)` structural `dotVec`, `0` axioms / `0` quots / `0` opaques) with pure-Peano de-acceleration (`Nat.peano_*`, `changed_builtins == []`, `proves_target == True` in `v0.19.28+` `kernel.wasm` with zero native arithmetic shortcuts).

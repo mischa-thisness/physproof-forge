@@ -1,27 +1,389 @@
 cff-version: 1.2.0
-title: physproof-forge
-message: "If you use or reference physproof-forge, please cite it using the metadata below."
+title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB & Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
+message: "If you use or reference physproof-forge (including its exact Q4.11 CROWN BaB or lifted closed-loop synthesizers, pure-CIC_0 certificate compiler, empirical campaign harnesses, PhysProof-Bench arena, or Gate-0 anti-Goodhart guards), please cite it using the metadata below and record the verified Git commit SHA."
 type: software
 authors:
   - name: Mischa
+    website: "https://github.com/mischa-thisness"
+contact:
+  - name: Mischa
+    alias: mischa-thisness
+    website: "https://github.com/mischa-thisness"
 repository-code: "https://github.com/mischa-thisness/physproof-forge"
-url: "https://physproof.thisness.us/"
+url: "https://physproof.thisness.us/#engine"
 license: MIT
+license-url: "https://github.com/mischa-thisness/physproof-forge/blob/main/LICENSE"
+date-released: 2026-12-23
+identifiers:
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-forge"
+    description: "Canonical GitHub source repository (Layer 6.5, MIT)."
+  - type: url
+    value: "https://physproof.thisness.us/#engine"
+    description: "Live PPLE v1 Synthesis Engine and PhysProof-Bench Anti-Goodhart Arena observatory."
+  - type: url
+    value: "https://physproof.thisness.us/#control"
+    description: "Live Symplectic Mechanics and Q4.11 Neural Control phase-space lab."
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-forge/blob/main/TRUST.md"
+    description: "TRUST-SCHEMA-v1 Trust Surface & Verification Contract (zero kernel authority and Tier A/B ratchets)."
+  - type: url
+    value: "https://github.com/mischa-thisness/physproof-forge/blob/main/llms.txt"
+    description: "Machine-readable repository and subsystem index."
+  - type: url
+    value: "https://physproof.thisness.us/forge-status.json"
+    description: "Live Layer 6.5 guard, mutation, and campaign status manifest."
+  - type: url
+    value: "https://physproof.thisness.us/bench-v1.json"
+    description: "Live PhysProof-Bench 3-axis anti-Goodhart AI-for-Physics arena ledger."
 keywords:
   - lean4
   - formal-verification
   - neural-network-verification
   - crown
+  - alpha-crown
+  - sdp-crown
+  - branch-and-bound
   - cegis
   - control-theory
   - lyapunov
-  - anti-goodhart
-  - branch-and-bound
   - fixed-point
+  - anti-goodhart
+  - mutation-testing
+  - dependency-cone-pinning
+  - pure-cic0
+  - quantum-magic-states
+  - farkas-lemma
+  - empirical-grounding
+  - smeft
+  - cosmology
+  - bell-inequality
+  - spdx-compliance
+  - blind-audit
+  - self-improvement-memory
+  - ai-benchmark
+  - zero-trust
+  - nanoda-lib
+  - physproof
 abstract: >-
-  Zero-trust off-kernel synthesis, exact Q4.11 CROWN / Alpha-CROWN / SDP-CROWN
-  certificate generation, balanced zero-Mathlib Lean 4 shard & Wave 2 Class-A
-  TheoryCert emission, and Gate-0 anti-Goodhart guards (IMMUTABLE_PATHS
-  quarantine, source & kernel NDJSON dependency-cone pinning, 29-mutant guard
-  verification, SPDX firewall, saturation stoppers, and blind-review gates)
-  for PhysProof.
+  Layer 6.5 zero-trust off-kernel synthesis, exact integer certificate replay,
+  empirical grounding, and Gate-0 anti-Goodhart quarantine workbench for
+  PhysProof and physproof-system (Lean v4.37.0). Strictly enforces
+  kernel_authority == 0, autonomous_rsi_default_enabled == false, and a
+  zero-dependency Python >= 3.10 standard-library core (with optional extras
+  strictly isolated for GPU training, dev testing, and Wave 2 physics
+  likelihoods). Certified neural-control subsystems implement Quantize-Before-Verify
+  GPU CEGIS and bit-exact Q4.11 (1/2048) / 2^20 outward-rounded affine CROWN
+  branch-and-bound arithmetic matching Lean 4 Int.ediv semantics (emitting
+  balanced 16-shard zero-Mathlib Lean 4 certificates such as 592-cell PP-0034),
+  asymmetric Alpha-CROWN (PP-0156) and convex rational SDP-CROWN (PP-0036)
+  dual-witness synthesizers, 4D-12D lifted closed-loop neural control theorems,
+  and 12D/16D/20D open-loop-unstable CROWN-BaB replay. A standalone pure-CIC_0
+  compiler (forge/cic0/) emits axiom-free lean4export 3.1.0 proof closures
+  checked by Lean v4.37.0 and dual WebAssembly kernels (nanoda_lib 0.4.33 and
+  noetheron.wasm), including exact rational stabilizer-polytope Farkas LP
+  robustness-of-magic certificates (1q |T>, 1q |H>, 2q |CS>, 3q |CCZ>). The
+  Gate-0 anti-Goodhart firewall (guards/) enforces case-insensitive,
+  traversal-proof IMMUTABLE_PATHS quarantine, lean4#17202 prelude rejection,
+  v2 transitive source dependency-cone pinning (statement_and_defs_sha256),
+  kernel-level lean4export 3.1.0 NDJSON Merkle-DAG and zero-axiom CIC_0
+  pinning (ndjson_pin.py), native arithmetic-primitive and 16-bit open-variable
+  overflow defense (kernel_primitives.py), 4-tier dataset/clean-room SPDX
+  licensing firewalls (spdx_audit.py), proof-blind spec-amendment review with
+  hash-chained logs (spec_amendment_critic.py), blind 3-mode audit and
+  order-invariant saturation stoppers (blind_review.py, saturation.py), split
+  Class-A vs. Class-C PPLE v1 receipts (pple_receipt.py), constitutional model
+  policy enforcement (model_policy.py), and a blocking single-guard mutation CI
+  suite (guard_mutation.py: 227/227 killed mutants across 48 modules, 0
+  survived, backed by 60 stdlib test files). Additional subsystems cover Wave 2
+  SMEFT/WET UV/BSM falsification with Kraft-valid MDL Occam diagnostics, Waves
+  0-3 raw-data empirical grounding campaigns (C1 NIST photonic Bell, C2 LVK
+  GW250114 Kerr area, C3a CERN CC0-1.0 CMS dimuon, C3b G1-Human-gated HEPData
+  pyhf, C4+B4 FP64 JAX/DESI/ACT cosmology with planted covariance-transpose
+  controls, and C5 Zenodo QPU dual-SDP shots), ForgeSIM continual
+  self-improvement memory with X_evolve/X_heldout leakage firewalls and blind
+  audit distillation, the PhysProof-Bench 3-axis anti-Goodhart AI-for-Physics
+  arena, a 112-cone order-convex corpus audit slicer, and a fail-closed CC0-1.0
+  TauCeti/Mathlib4 PR transpiler. Built collaboratively by M-Gemini (Mischa
+  directing architecture, anti-Goodhart invariants, and empirical sign-off,
+  with Gemini via Google Antigravity strictly outside every proof kernel TCB).
+references:
+  - type: software
+    title: "PhysProof: Machine-Checked Mathematical Physics, Quantum Information, Operator Theory, and Computational Metatheory in Lean 4"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/PhysProof"
+    url: "https://physproof.thisness.us/"
+    license: CC0-1.0
+    scope: "Downstream Layer-6 Lean 4 kernel target replaying emitted neural control, TheoryCert, and empirical certificates."
+  - type: software
+    title: "PhysProof System: Zero-Mathlib Lean 4 RISC-V ISA, Stage-3 Microkernel, Pure-CIC0 CMOS & Proof-to-Transistor Silicon, and Bare-Metal Enclave Stack"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/physproof-system"
+    url: "https://physproof.thisness.us/#soc"
+    license: MIT
+    scope: "Layers 1-4 target sharing pinned arithmetic-primitive guards, PQC superoptimization, and cross-ISA SystemSIM/ForgeSIM bridges."
+  - type: software
+    title: "PhysProof Live: Bare-Metal Rust WebAssembly Formal Verification Observatory, Independent Browser Kernel Checker, and Read-Only Remote MCP Hub"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+    repository-code: "https://github.com/mischa-thisness/physproof-live"
+    url: "https://physproof.thisness.us/"
+    license: MIT
+    scope: "Layers 5 and 7 observatory hosting #engine, #control, #lab/sweep, air-gapped Ed25519 PPLE v1 attestation, and browser kernel.wasm."
+  - type: conference-paper
+    title: "The Lean 4 Theorem Prover and Programming Language"
+    authors:
+      - family-names: de Moura
+        given-names: Leonardo
+      - family-names: Ullrich
+        given-names: Sebastian
+    year: 2021
+    collection-title: "Automated Deduction -- CADE 28"
+    volume: 12699
+    start: 625
+    end: 635
+    publisher:
+      name: Springer
+    doi: "10.1007/978-3-030-79876-5_37"
+    scope: "Trusted downstream proof kernel (leanprover/lean4:v4.37.0) checking all emitted certificates."
+  - type: software
+    title: "nanoda_lib: Independent Rust Typechecker for Lean 4 Exports"
+    authors:
+      - name: ammkrn
+    repository-code: "https://github.com/ammkrn/nanoda_lib"
+    version: "0.4.33"
+    license: Apache-2.0
+    scope: "Independent external kernel targeted by forge/nanoda_fastpath.py and guards/kernel_primitives.py."
+  - type: conference-paper
+    title: "Efficient Neural Network Robustness Certification with General Activation Functions"
+    authors:
+      - family-names: Zhang
+        given-names: Huan
+      - family-names: Weng
+        given-names: Tsui-Wei
+      - family-names: Chen
+        given-names: Pin-Yu
+      - family-names: Hsieh
+        given-names: Cho-Jui
+      - family-names: Daniel
+        given-names: Luca
+    year: 2018
+    collection-title: "Advances in Neural Information Processing Systems (NeurIPS 2018)"
+    url: "https://arxiv.org/abs/1811.00866"
+    identifiers:
+      - type: other
+        value: "arXiv:1811.00866"
+        description: "arXiv preprint identifier."
+    scope: "Linear relaxation foundation for exact Q4.11 integer CROWN branch-and-bound verification."
+  - type: unpublished
+    title: "SDP-CROWN: Efficient Bound Propagation for Neural Network Verification with Tightness of Semidefinite Programming"
+    authors:
+      - family-names: Chiu
+        given-names: Hong-Ming
+      - family-names: Chen
+        given-names: Hao
+      - family-names: Zhang
+        given-names: Huan
+      - family-names: Zhang
+        given-names: Richard Y.
+    year: 2025
+    url: "https://arxiv.org/abs/2506.06665"
+    identifiers:
+      - type: other
+        value: "arXiv:2506.06665"
+        description: "arXiv preprint identifier."
+    scope: "Rational SDP dual-multiplier bound tightening in control/sdp_crown_synth.py."
+  - type: unpublished
+    title: "Scaling Neural Network Verification with Distributed alpha-beta-CROWN"
+    authors:
+      - family-names: Huang
+        given-names: Lei
+      - family-names: Li
+        given-names: Yifei
+      - family-names: Li
+        given-names: Xuanle
+      - family-names: Chandrasekar
+        given-names: Raghav
+      - family-names: Bates
+        given-names: Robert
+      - family-names: Zhong
+        given-names: Xiangru
+      - family-names: Yang
+        given-names: Linshu
+      - family-names: Bhardwaj
+        given-names: Ketan
+      - family-names: Zhang
+        given-names: Huan
+    year: 2026
+    url: "https://arxiv.org/abs/2612.06067"
+    identifiers:
+      - type: other
+        value: "arXiv:2612.06067"
+        description: "arXiv preprint identifier."
+    scope: "Branch-and-bound neural verification scaling context for Wave 1A and Wave 3 control pipelines."
+  - type: conference-paper
+    title: "Combinatorial Sketching for Finite Programs"
+    authors:
+      - family-names: Solar-Lezama
+        given-names: Armando
+      - family-names: Tancau
+        given-names: Liviu
+      - family-names: Bodík
+        given-names: Rastislav
+      - family-names: Seshia
+        given-names: Sanjit A.
+      - family-names: Saraswat
+        given-names: Vijay A.
+    year: 2006
+    collection-title: "Proceedings of the 12th International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS 2006)"
+    start: 404
+    end: 415
+    publisher:
+      name: Association for Computing Machinery
+    doi: "10.1145/1168857.1168907"
+    scope: "Counterexample-guided inductive synthesis (CEGIS) paradigm used in neural control and superoptimization."
+  - type: article
+    title: "Application of a Resource Theory for Magic States to Fault-Tolerant Quantum Computing"
+    authors:
+      - family-names: Howard
+        given-names: Mark
+      - family-names: Campbell
+        given-names: Earl T.
+    journal: "Physical Review Letters"
+    volume: 118
+    issue: 9
+    start: "090501"
+    year: 2017
+    doi: "10.1103/PhysRevLett.118.090501"
+    scope: "Robustness of Magic stabilizer-polytope Farkas LP pure-CIC_0 dual-Wasm certificates (campaigns/magic_polytope_cert.py)."
+  - type: article
+    title: "Strong Loophole-Free Test of Local Realism"
+    authors:
+      - family-names: Shalm
+        given-names: Lynden K.
+      - family-names: Meyer-Scott
+        given-names: Evan
+      - family-names: Christensen
+        given-names: Bradley G.
+      - family-names: Bierhorst
+        given-names: Peter
+      - family-names: Wayne
+        given-names: Michael A.
+      - family-names: Stevens
+        given-names: Martin J.
+      - family-names: Gerrits
+        given-names: Thomas
+      - family-names: Glancy
+        given-names: Scott
+      - family-names: Hamel
+        given-names: Deny R.
+      - family-names: Allman
+        given-names: Michael S.
+      - family-names: Coakley
+        given-names: Kevin J.
+      - family-names: Dyer
+        given-names: Shellee D.
+      - family-names: Hodge
+        given-names: Carson
+      - family-names: Lita
+        given-names: Adriana E.
+      - family-names: Verma
+        given-names: Varun B.
+      - family-names: Lambrocco
+        given-names: Camilla
+      - family-names: Tortorici
+        given-names: Edward
+      - family-names: Migdall
+        given-names: Alan L.
+      - family-names: Zhang
+        given-names: Yanbao
+      - family-names: Kumor
+        given-names: Daniel R.
+      - family-names: Farr
+        given-names: William H.
+      - family-names: Marsili
+        given-names: Francesco
+      - family-names: Shaw
+        given-names: Matthew D.
+      - family-names: Stern
+        given-names: Jeffrey A.
+      - family-names: Abellán
+        given-names: Carlos
+      - family-names: Amaya
+        given-names: Waldimar
+      - family-names: Pruneri
+        given-names: Valerio
+      - family-names: Jennewein
+        given-names: Thomas
+      - family-names: Mitchell
+        given-names: Morgan W.
+      - family-names: Kwiat
+        given-names: Paul G.
+      - family-names: Bienfang
+        given-names: Joshua C.
+      - family-names: Mirin
+        given-names: Richard P.
+      - family-names: Knill
+        given-names: Emanuel
+      - family-names: Nam
+        given-names: Sae Woo
+    journal: "Physical Review Letters"
+    volume: 115
+    issue: 25
+    start: "250402"
+    year: 2015
+    doi: "10.1103/PhysRevLett.115.250402"
+    scope: "Campaign C1 NIST photonic Bell test raw-data probability-estimation-factor reduction."
+  - type: article
+    title: "Loophole-Free Bell Inequality Violation Using Electron Spins Separated by 1.3 Kilometres"
+    authors:
+      - family-names: Hensen
+        given-names: B.
+      - family-names: Bernien
+        given-names: H.
+      - family-names: Dréau
+        given-names: A. E.
+      - family-names: Reiserer
+        given-names: A.
+      - family-names: Kalb
+        given-names: N.
+      - family-names: Blok
+        given-names: M. S.
+      - family-names: Ruitenberg
+        given-names: J.
+      - family-names: Vermeulen
+        given-names: R. F. L.
+      - family-names: Schouten
+        given-names: R. N.
+      - family-names: Abellán
+        given-names: C.
+      - family-names: Amaya
+        given-names: W.
+      - family-names: Pruneri
+        given-names: V.
+      - family-names: Mitchell
+        given-names: M. W.
+      - family-names: Markham
+        given-names: M.
+      - family-names: Twitchen
+        given-names: D. J.
+      - family-names: Elkouss
+        given-names: D.
+      - family-names: Wehner
+        given-names: S.
+      - family-names: Taminiau
+        given-names: T. H.
+      - family-names: Hanson
+        given-names: R.
+    journal: "Nature"
+    volume: 526
+    start: 682
+    end: 686
+    year: 2015
+    doi: "10.1038/nature15759"
+    scope: "E4 Bell-test provenance and clean-room dataset licensing boundary."
