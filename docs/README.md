@@ -45,6 +45,7 @@ All documents in this archive have been scrubbed of local workstation paths, hos
 | `Lifted-Loops` (2026-12-21) | `Theorems` · Kernel-Checked | `0 CU` · `9` Closures · `0` Axioms · `198/198` Mutants | [Receipt: Kernel-Checked Safety Theorems for Five Closed Loops (4D to 12D), the Fake-Primitive Guard & Corrections to the 2026-12-20 `8D`/`12D` Certificates](research/lifted_closed_loop_theorems_receipt.md) |
 | `Primitive-Guard-Live` (2026-12-22) | `Audit` · `126/126` accepted | `0 CU` · `198/198` Mutants | [The Primitive Guard on All 126 Published Proof Files](research/live_closures_primitive_guard.md) |
 | `PhysProof-Bench-W1` (2026-12-22) | `Arena` · `live_verified` | `U3` T4 + Lean `v4.37.0` (`0.083 CU`) · `7/7` Traps Killed · `216/216` Mutants | [Expedition #4 Receipt: PhysProof-Bench Anti-Goodhart 3-Axis AI-for-Physics Arena (`Claude Opus 90.26` vs `Gemini Neon XHigh 48.93`, Dual-Kernel `nanoda_lib` + `noetheron.wasm`)](research/2026-12-22_physproof_bench_arena_receipt.md) |
+| `PhysProof-Bench-W2` (2026-12-23) | `Arena` · `live_verified` | `U3` T4 + Lean `v4.37.0` (`0.127 CU`) · `10/10` Traps Killed · `230/230` Mutants | [Expedition #4 Wave 2 Receipt: Pure-`CIC_0` Anti-`propext` Lift (`4→0` Leaks), `ForgeSIM` `X_evolve` Ablation (`0%` Leakage) & `8` Real-Corpus Frontier Obligations (`Claude Opus 97.82` vs `Gemini Neon XHigh 93.48`, `47/47` Dual-Kernel)](research/2026-12-23_physproof_bench_wave2_receipt.md) |
 
 ---
 
