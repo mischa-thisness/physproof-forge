@@ -258,14 +258,26 @@ def qutrit_hudson_strange_witness() -> dict[str, Any]:
     and `rhoStrange3` takes `-2` at `(0,0)` and `+1` on all 8 other points (`W(0,0) = -1/3`).
     """
     lines: list[tuple[int, ...]] = []
-    for c in range(3):
-        lines.append(tuple(2 if q == c else 0 for q in range(3) for p in range(3)))
-    for c in range(3):
-        lines.append(tuple(2 if p == c else 0 for q in range(3) for p in range(3)))
-    for c in range(3):
-        lines.append(tuple(2 if (p - q) % 3 == c else 0 for q in range(3) for p in range(3)))
-    for c in range(3):
-        lines.append(tuple(2 if (p + q) % 3 == c else 0 for q in range(3) for p in range(3)))
+    line_specs: list[dict[str, Any]] = []
+    families = [
+        ("q", lambda q, p, c: q == c, ("|0>", "|1>", "|2>")),
+        ("p", lambda q, p, c: p == c, ("|+>", "|+w>", "|+w2>")),
+        ("p-q", lambda q, p, c: (p - q) % 3 == c, ("S0", "S1", "S2")),
+        ("p+q", lambda q, p, c: (p + q) % 3 == c, ("S'0", "S'1", "S'2")),
+    ]
+    idx = 0
+    for fam_eq, pred, names in families:
+        for c in range(3):
+            vec = tuple(2 if pred(q, p, c) else 0 for q in range(3) for p in range(3))
+            coords = [[q, p] for q in range(3) for p in range(3) if pred(q, p, c)]
+            lines.append(vec)
+            line_specs.append({
+                "id": idx,
+                "label": f"{fam_eq}={c} ({names[c]})",
+                "eq": f"{fam_eq} = {c}",
+                "coords": coords,
+            })
+            idx += 1
     strange_num = (-2, 1, 1, 1, 1, 1, 1, 1, 1)
     weights_num = tuple(-1 if i % 3 == 0 else 1 for i in range(12))
     dual_y = (-5, 1, 1, 1, 1, 1, 1, 1, 1)
@@ -286,6 +298,7 @@ def qutrit_hudson_strange_witness() -> dict[str, Any]:
         "strange_wigner_negativity": "1/3",
         "strange_rom_exact": "3",
         "strong_duality": check,
+        "lines": line_specs,
     }
 
 
@@ -879,6 +892,58 @@ def generate_magic_polytope_receipt(
             "PhysProof.Physics.Quantum.Contextuality.FarkasMagicCert",
             "PhysProof.Validation.QuantumInfo.PeresMerminContextualityTest",
         ],
+        "primal_dual_cs_2q": {
+            "cert_id": "magic_2q_cs",
+            "rom_exact_label": "11/5",
+            "primal_l1_label": "11/5",
+            "dual_bound_label": "11/5",
+            "duality_gap": 0,
+            "full_vertices": 60,
+            "support_vertices": cs_strong_duality["support_size"],
+            "positive_terms": sum(1 for w in cs_weights_num if w > 0),
+            "negative_terms": sum(1 for w in cs_weights_num if w < 0),
+            "weights_formula": "4*(+2/5) + 6*(-1/10)",
+            "dual_y0": cs_spec.full_dual_y0,
+            "dual_bound_abs": cs_spec.full_bound_abs,
+            "lean_thm": "rhoCS_rom_eleven_fifths_attained",
+        },
+        "peres_mermin_e3_benchmarks": {
+            "citation": "Kirchmair et al., Nature 460, 494 (2009)",
+            "doi": "10.1038/nature08172",
+            "nchv_bound": 4,
+            "quantum_ideal": 6,
+            "omnibus_module": "PhysProof.Validation.QuantumInfo.PeresMerminContextualityTest",
+            "measurements": [
+                {
+                    "id": "singlet",
+                    "label": "Singlet (Fig. 2)",
+                    "value": 5.46,
+                    "uncertainty": 0.04,
+                    "value_label": "5.46 +/- 0.04",
+                    "sigma_above_nchv": 36.5,
+                    "lean_decl": "kirchmair2009_pm_singlet",
+                },
+                {
+                    "id": "min10",
+                    "label": "10-State Min (Fig. 3)",
+                    "value": 5.23,
+                    "uncertainty": 0.05,
+                    "value_label": "5.23 +/- 0.05",
+                    "sigma_above_nchv": 24.6,
+                    "lean_decl": "kirchmair2009_pm_min10",
+                },
+            ],
+        },
+        "qutrit_hudson_witness": {
+            "stabilizer_states": qutrit_hudson["stabilizer_states"],
+            "all_stabilizer_wigner_nonneg": qutrit_hudson["all_stabilizer_wigner_nonneg"],
+            "strange_wigner_origin": qutrit_hudson["strange_wigner_origin"],
+            "strange_negativity": qutrit_hudson["strange_wigner_negativity"],
+            "strange_rom_exact": qutrit_hudson["strange_rom_exact"],
+            "strange_rom_value": int(qutrit_hudson["strong_duality"]["rom_exact"]),
+            "lean_thm": "grossWigner_qutritStab_nonneg",
+            "lines": qutrit_hudson["lines"],
+        },
         "certificates": cert_rows,
         "tamper_mutants": mutants,
         "tamper_bdag_filename": corrupt_fixture.name,

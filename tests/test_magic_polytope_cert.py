@@ -233,6 +233,10 @@ class TestMagicFarkasGuard(unittest.TestCase):
         self.assertEqual(w["strange_rom_exact"], "3")
         self.assertEqual(w["strong_duality"]["l1_num"], 12)
         self.assertEqual(w["strong_duality"]["weights_den"], 4)
+        self.assertEqual(len(w["lines"]), 12)
+        for line in w["lines"]:
+            self.assertEqual(len(line["coords"]), 3)
+            self.assertEqual(len({tuple(pt) for pt in line["coords"]}), 3)
 
 
 class TestMagicPolytopeCampaign(unittest.TestCase):
@@ -280,6 +284,15 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
             self.assertEqual(len(receipt["tamper_mutants"]), 4)
             self.assertTrue(all(m["rejected"] for m in receipt["tamper_mutants"]))
+            self.assertEqual(receipt["primal_dual_cs_2q"]["duality_gap"], 0)
+            self.assertEqual(receipt["primal_dual_cs_2q"]["support_vertices"], 10)
+            self.assertEqual(receipt["primal_dual_cs_2q"]["rom_exact_label"], "11/5")
+            pm_meas = receipt["peres_mermin_e3_benchmarks"]["measurements"]
+            self.assertEqual(len(pm_meas), 2)
+            self.assertAlmostEqual(pm_meas[0]["value"], 5.46, places=2)
+            self.assertAlmostEqual(pm_meas[1]["value"], 5.23, places=2)
+            self.assertEqual(len(receipt["qutrit_hudson_witness"]["lines"]), 12)
+            self.assertEqual(receipt["qutrit_hudson_witness"]["strange_rom_value"], 3)
 
 
 if __name__ == "__main__":
