@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Changed
+- **Shorter Compute Section (`AGENTS.md` — 2026-12-23):** replaced operational details with a short rule that points to the maintainer's private configuration.
+
+### Changed
 - **Citation & Package Metadata Upgrade (`CITATION.cff`, `pyproject.toml` — 2026-12-23):** Audited and upgraded `CITATION.cff` from its stale `29`-mutant baseline to full CFF `1.2.0` parity (`contact`, `date-released`, `license-url`, `7` structured `identifiers`, `28` keywords, current Layer 6.5 abstract covering `227/227` guard mutants across `48` modules, `60` stdlib test files, lifted 4D–12D closed-loop theorems, pure-`CIC_0` `forge/cic0/` & magic-state polytope certs, `kernel_primitives.py`, `ForgeSIM`, `PhysProof-Bench`, Wave 2 UV/BSM & Waves 0–3 campaigns, and `12` verified scholarly and sibling-repository `references`), verified against official CFF `1.2.0` JSON Schema and `cffconvert`; cleaned up `pyproject.toml` (`version` `0.1.0` → `0.2.0`, `Lean 4.36` → `Lean v4.37.0` description, keywords, and `TrustContract`/`Citation` URLs while keeping `dependencies = []`).
 
 ### Added
