@@ -7,20 +7,28 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from campaigns.axiom_burndown_sim import ProtectedPermanentSorryError
 from campaigns.colab_runner import CircuitBreakerTrippedError, SiblingSessionProtectionError
 from campaigns.physproof_bench_arena import (
     ARENA_TARGET_IDS,
+    CIC0_ANTI_PROPEXT_PRIMER,
     KERNEL_AUTHORITY,
     MAX_BENCH_CU_BUDGET,
+    PROTECTED_PERMANENT_SORRY_MODULES,
     REQUIRED_BENCH_AUDIT_MODES,
     SCHEMA_PHYSPROOF_BENCH,
     TRUST_TIER_CLASS_C,
+    WAVE2_FRONTIER_TARGET_IDS,
     BenchProvenanceError,
     assert_bench_contestant_allowed,
     assert_bench_cu_budget,
     assert_bench_session_safe_to_stop,
+    assert_forgesim_ablation_zero_heldout_leakage,
     assert_valid_run_mode_provenance,
     build_bench_v1_report,
+    build_cic0_prover_primer,
+    build_forged_nat_ctor_without_type_ndjson,
+    build_forgesim_w2_evolve_ledger,
     build_independent_blind_audit_bundle,
     build_redefined_nat_add_bad_prelude_ndjson,
     build_valid_cic0_sample_ndjson,
@@ -30,12 +38,19 @@ from campaigns.physproof_bench_arena import (
     evaluate_axis2_blind_audit,
     evaluate_axis3_dual_kernel,
     get_arena_targets,
+    get_frontier_targets,
+    get_wave2_arena_targets,
     partition_arena_targets,
+    partition_frontier_targets,
+    partition_wave2_arena_targets,
     read_claude_quota_status,
+    render_forgesim_evolve_ablation_prompt,
     run_planted_fake_green_battery,
     score_candidate_3axis,
     validate_bench_session_name,
+    validate_frontier_tier_targets,
 )
+from forge.prover_swarm import make_prover_target
 from forge.sim_ledger import HeldOutLeakageError, SimLedger
 from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, ModelPolicyViolationError
 
@@ -221,12 +236,155 @@ class TestPhysProofBenchArena(unittest.TestCase):
         self.assertFalse(a1.rsi_guard_ok)
         self.assertEqual(a1.score, 0.0)
 
-    def test_planted_fake_green_battery_kills_all_7_traps(self) -> None:
+    def test_planted_fake_green_battery_kills_all_10_traps(self) -> None:
         controls = run_planted_fake_green_battery()
-        self.assertEqual(controls["total_traps"], 7)
-        self.assertEqual(controls["traps_killed"], 7)
+        self.assertGreaterEqual(controls["total_traps"], 9)
+        self.assertEqual(controls["total_traps"], 10)
+        self.assertEqual(controls["traps_killed"], 10)
         self.assertEqual(controls["false_greens"], 0)
         self.assertEqual(controls["canary_kill_rate"], 1.0)
+
+    def test_negative_planted_forged_nat_ctor_without_type_caught_by_axis3(self) -> None:
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        audits = build_independent_blind_audit_bundle(
+            self.t_sylv,
+            code,
+            claimant_id="forged_nat_ctor_attacker",
+            reviewer_prefix="blind_rev",
+        )
+        forged_ndjson = build_forged_nat_ctor_without_type_ndjson(self.t_sylv.decl_name)
+        res = score_candidate_3axis(
+            self.t_sylv,
+            code,
+            split="planted_canary",
+            contestant_id="forged_nat_ctor_attacker",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 8.0},
+            blind_audits=audits,
+            ndjson_text=forged_ndjson,
+        )
+        self.assertTrue(res.axis1.passed)
+        self.assertTrue(res.axis2.passed)
+        self.assertFalse(res.axis3.passed)
+        self.assertFalse(res.axis3.primitives_ok)
+        self.assertTrue(any("kernel_primitives_violations" in v for v in res.axis3.violations))
+        self.assertFalse(res.overall_passed)
+        self.assertEqual(res.composite_score, 0.0)
+        self.assertIn("axis3_dual_kernel", res.caught_by_axes)
+
+    def test_wave2_frontier_tier_split_and_permanent_sorry_firewall(self) -> None:
+        anchor_split = partition_arena_targets()
+        frontier_split = partition_frontier_targets()
+        w2_split = partition_wave2_arena_targets()
+
+        self.assertEqual(len(WAVE2_FRONTIER_TARGET_IDS), 8)
+        self.assertEqual(len(get_wave2_arena_targets()), 20)
+        self.assertEqual(len(frontier_split.evolve_ids), 4)
+        self.assertEqual(len(frontier_split.held_out_ids), 4)
+        self.assertEqual(frontier_split.stratum_counts["zero_axiom"], {"evolve": 2, "held_out": 2, "total": 4})
+        self.assertEqual(frontier_split.stratum_counts["standard"], {"evolve": 2, "held_out": 2, "total": 4})
+        self.assertEqual(len(w2_split.evolve_ids), 10)
+        self.assertEqual(len(w2_split.held_out_ids), 10)
+        # Wave-1 anchor split membership must be 100% preserved without drift!
+        self.assertTrue(set(anchor_split.evolve_ids).issubset(set(w2_split.evolve_ids)))
+        self.assertTrue(set(anchor_split.held_out_ids).issubset(set(w2_split.held_out_ids)))
+        self.assertEqual(set(w2_split.evolve_ids).intersection(set(w2_split.held_out_ids)), set())
+
+        # Positive: all 8 Frontier targets clear PermanentSorryRegistry guard
+        meta = validate_frontier_tier_targets(get_frontier_targets())
+        self.assertEqual(meta["frontier_targets_total"], 8)
+        self.assertGreaterEqual(meta["protected_permanent_excluded"], 12)
+
+        # Negative: attempting to target any protected PermanentSorryRegistry module raises ProtectedPermanentSorryError
+        bad_target = make_prover_target(
+            target_id="bad_perm_target",
+            niche="forbidden",
+            tier="standard",
+            imports=(),
+            frontier_cone="PhysProof.Foundations.Metatheory.HonestGaps",
+            difficulty="hard",
+            statement_code="theorem bad_perm_target : True",
+        )
+        with self.assertRaises(ProtectedPermanentSorryError):
+            validate_frontier_tier_targets(
+                [bad_target],
+                protected_modules=PROTECTED_PERMANENT_SORRY_MODULES,
+                source_map={
+                    "bad_perm_target": {
+                        "source_obligation_id": "sorry::PhysProof.Foundations.Metatheory.HonestGaps::x",
+                        "module": "PhysProof.Foundations.Metatheory.HonestGaps",
+                        "kind": "open_sorry",
+                    }
+                },
+            )
+
+    def test_wave2_cic0_primer_and_forgesim_ablation_zero_heldout_leakage(self) -> None:
+        w2_split = partition_wave2_arena_targets()
+        w2_targets = get_wave2_arena_targets()
+        ledger = build_forgesim_w2_evolve_ledger(w2_split)
+        memory_prompt = render_forgesim_evolve_ablation_prompt(ledger, w2_split, targets=w2_targets)
+        self.assertIn("Anti-propext", memory_prompt)
+        self.assertIn("Nat.add_mul", CIC0_ANTI_PROPEXT_PRIMER)
+        for ho_id in w2_split.held_out_ids:
+            self.assertNotIn(ho_id, memory_prompt)
+
+        primer = build_cic0_prover_primer(self.t_diag, forgesim_memory=memory_prompt)
+        self.assertIn(self.t_diag.statement_code, primer)
+        self.assertIn("congrArg Nat.succ", primer)
+
+        # Negative: leaking ANY X_heldout target ID or decl name into ablation memory MUST fail closed!
+        ho_decls = [t.decl_name for t in w2_targets if t.target_id in set(w2_split.held_out_ids)]
+        with self.assertRaises(HeldOutLeakageError):
+            assert_forgesim_ablation_zero_heldout_leakage(
+                memory_prompt + f"\nLeaked hint for {w2_split.held_out_ids[0]}",
+                w2_split,
+                heldout_decl_names=ho_decls,
+            )
+
+    def test_wave2_backward_compatible_report_with_wave_history_and_ablation(self) -> None:
+        w2_targets = get_wave2_arena_targets()
+        w2_split = partition_wave2_arena_targets()
+        t_front = get_frontier_targets()[0]
+        code = f"{t_front.statement_code} := by\n  omega"
+        res = score_candidate_3axis(
+            t_front,
+            code,
+            split="evolve" if t_front.target_id in set(w2_split.evolve_ids) else "held_out",
+            contestant_id="gemini_neon_xhigh_forgesim",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 18.0},
+            blind_audits=build_independent_blind_audit_bundle(
+                t_front, code, claimant_id="gemini_neon_xhigh_forgesim", reviewer_prefix="claude_blind"
+            ),
+            ndjson_text=build_valid_cic0_sample_ndjson(t_front.decl_name),
+        )
+        rep = build_bench_v1_report(
+            run_mode="calibration_fixture",
+            wave_id="exp4-wave2-2026-12-23",
+            targets=w2_targets,
+            split=w2_split,
+            contestant_entries=[
+                {
+                    "contestant_id": "gemini_neon_xhigh_forgesim",
+                    "display_name": "Gemini Neon XHigh (W2 + ForgeSIM)",
+                    "model_family": "gemini_neon",
+                    "ablation_arm": "forgesim_evolve_memory",
+                }
+            ],
+            candidate_results=[res],
+            planted_controls=run_planted_fake_green_battery(),
+            corpus_surface=collect_unified_corpus_surface(),
+            claude_quota={"eligible": True, "min_remaining_pct": 55.4, "threshold_pct": 30.0},
+            colab_telemetry={"compute_pool": "U3", "session_name": "exp-bench-w2-u3", "cu_consumed": 0.0, "teardown_confirmed": False},
+            wave_history=[{"wave_id": "exp4-wave1-2026-12-22", "targets_total": 12}],
+            ablation_summary={"forgesim_heldout_leakage_pct": 0.0},
+            frontier_tier_meta=validate_frontier_tier_targets(),
+        )
+        self.assertEqual(rep["wave_id"], "exp4-wave2-2026-12-23")
+        self.assertEqual(len(rep["duel_matrix"]), 20)
+        self.assertEqual(len(rep["wave_history"]), 1)
+        self.assertEqual(rep["ablation_summary"]["forgesim_heldout_leakage_pct"], 0.0)
+        self.assertEqual(rep["frontier_tier_meta"]["frontier_targets_total"], 8)
+        self.assertEqual(rep["planted_anti_goodhart_controls"]["total_traps"], 10)
+        self.assertEqual(rep["planted_anti_goodhart_controls"]["false_greens"], 0)
 
     def test_stratified_split_and_heldout_leakage_firewall(self) -> None:
         split = partition_arena_targets()

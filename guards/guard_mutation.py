@@ -2030,6 +2030,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_and_negative_live_provenance_gate",
         description="Disables live_verified stock-Lean provenance guard in campaigns.physproof_bench_arena",
     ),
+    GuardMutant(
+        mutant_id="bench_w2_forgesim_ablation_leak_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor='    if leaked:\n        raise HeldOutLeakageError(\n            f"ForgeSIM ablation memory BLOCKED: X_heldout leakage detected ({leaked[:5]})."',
+        replacement='    if False and leaked:\n        raise HeldOutLeakageError(\n            f"ForgeSIM ablation memory BLOCKED: X_heldout leakage detected ({leaked[:5]})."',
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_wave2_cic0_primer_and_forgesim_ablation_zero_heldout_leakage",
+        description="Disables Wave-2 ForgeSIM ablation X_heldout leakage firewall in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_w2_frontier_permanent_sorry_guard_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor="        # Fail-closed PermanentSorryRegistry exclusion (single-condition anchor for guard mutation CI)\n        assert_not_protected_permanent_sorry(mod_name, prot)",
+        replacement="        # Fail-closed PermanentSorryRegistry exclusion (single-condition anchor for guard mutation CI)\n        pass",
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_wave2_frontier_tier_split_and_permanent_sorry_firewall",
+        description="Disables Wave-2 Frontier PermanentSorryRegistry exclusion guard in campaigns.physproof_bench_arena",
+    ),
+    GuardMutant(
+        mutant_id="bench_w2_axis3_primitives_violations_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor='    if primitives.violations:\n        violations.append(f"kernel_primitives_violations:{primitives.violations}")',
+        replacement='    if False and primitives.violations:\n        violations.append(f"kernel_primitives_violations:{primitives.violations}")',
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_planted_forged_nat_ctor_without_type_caught_by_axis3",
+        description="Disables Axis 3 kernel_primitives static violations short-circuit (forged Nat constructor without type) in campaigns.physproof_bench_arena",
+    ),
     # --- tools/export_tauceti_pr.py ---
     GuardMutant(
         mutant_id="tauceti_spdx_protected_firewall_disabled",

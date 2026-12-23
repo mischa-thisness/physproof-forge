@@ -54,7 +54,12 @@ import urllib.request
 import zlib
 from typing import Any, Mapping, Sequence
 
-from campaigns.axiom_burndown_sim import scan_real_corpus_frontier
+from campaigns.axiom_burndown_sim import (
+    ProtectedPermanentSorryError,
+    assert_not_protected_permanent_sorry,
+    parse_permanent_sorry_registry,
+    scan_real_corpus_frontier,
+)
 from campaigns.colab_runner import (
     COLAB_SKUS,
     PROTECTED_SIBLING_PREFIXES,
@@ -95,6 +100,7 @@ from forge.prover_swarm import (
     assert_no_forbidden_tactics,
     assert_statement_pin_preserved,
     check_epistemic_quality_interlock,
+    make_prover_target,
     parse_print_axioms_strict,
     strip_lean_comments,
 )
@@ -138,6 +144,214 @@ MAX_BENCH_CU_BUDGET: float = 5.0
 MAX_BENCH_TTL_MINUTES: int = 45
 CLAUDE_QUOTA_MIN_REMAINING_PCT: float = 30.0
 BENCH_SPLIT_SEED: str = "physproof-bench-arena-v1"
+FRONTIER_SPLIT_SEED: str = "physproof-bench-frontier-w2"
+WAVE2_DEFAULT_ID: str = "exp4-wave2-2026-12-23"
+
+# Canonical 12 protected PermanentSorryRegistry.lean modules (always verified live when PhysProof checkout is scanned).
+PROTECTED_PERMANENT_SORRY_MODULES: frozenset[str] = frozenset(
+    {
+        "PhysProof.Foundations.Awareness.Sun",
+        "PhysProof.Foundations.Cognition.AwarenessBridge",
+        "PhysProof.Foundations.InformationThermodynamics.GaiaSimulation",
+        "PhysProof.Foundations.Metatheory.ChiangTest",
+        "PhysProof.Foundations.Metatheory.CompressionIntelligence",
+        "PhysProof.Foundations.Metatheory.GlobalWorkspace",
+        "PhysProof.Foundations.Metatheory.HonestGaps",
+        "PhysProof.Foundations.Metatheory.LanguageOfThought",
+        "PhysProof.Foundations.Metatheory.PvsNPCompiled",
+        "PhysProof.Foundations.Metatheory.SheafOfSorries",
+        "PhysProof.Foundations.Metatheory.TaoICM",
+        "PhysProof.Foundations.Metatheory.TegmarkIPAM",
+    }
+)
+
+# Operationalized Wave-1 pure-CIC_0 anti-propext finding for Lean v4.37.0 (zero-axiom tier).
+CIC0_ANTI_PROPEXT_PRIMER: str = (
+    "Lean v4.37.0 Pure-CIC_0 Anti-propext Prover Primer (Wave 2):\n"
+    "1. NEVER call Lean Init arithmetic lemmas or simplifiers that pull `propext` into `#print axioms`:\n"
+    "   avoid `Nat.add_mul`, `Nat.mul_add`, `Nat.mul_comm`, `Nat.mul_assoc`, `Nat.add_assoc`, "
+    "`Nat.add_comm`, `Nat.add_left_cancel`, `simp`, `simp only`, and `omega` on nonlinear/Prop-rewritten goals.\n"
+    "2. Prove Nat equalities & inequalities from first principles using direct structural recursion "
+    "(`let rec` / `match` on the right operand of `+` and `*`), `rfl`, `congrArg Nat.succ`, "
+    "`Eq.trans`, `Eq.symm`, `Eq.subst`, `Nat.le.refl`, `Nat.le.step`, `Nat.succ_le_succ`, and `Nat.zero_le`.\n"
+    "3. Keep proof bodies concise (`proof_loc_ratio <= 15.0` vs statement LOC) using compact single-line "
+    "`let rec` branch definitions so Axis-2 `warrant_fidelity_auditor` never flags LOC bloat.\n"
+    "4. Never introduce `_`-prefixed unused binders, `have _ :=`, `sorry`, `admit`, `axiom`, `native_decide`, "
+    "or extra top-level declarations before/after the pinned theorem header."
+)
+
+# Wave-2 Frontier Tier: 8 harder real-corpus obligations (4 pure-CIC_0 + 4 Mathlib standard)
+# anchored 1:1 to live open non-permanent axioms/sorrys in PhysProof (0 PermanentSorryRegistry overlap).
+FRONTIER_SOURCE_OBLIGATIONS: dict[str, dict[str, str]] = {
+    "frontier_soundness_cantor_diag_sep": {
+        "source_obligation_id": "sorry::PhysProof.Foundations.Metatheory.Soundness::self_verification_chain",
+        "module": "PhysProof.Foundations.Metatheory.Soundness",
+        "kind": "open_sorry",
+        "rel_path": "PhysProof/Foundations/Metatheory/Soundness.lean",
+    },
+    "frontier_grid_cauchy_schwarz_2d_nat": {
+        "source_obligation_id": "sorry::PhysProof.Targets.Grid.GridAreaLaw::uniform_area_law_unconditional",
+        "module": "PhysProof.Targets.Grid.GridAreaLaw",
+        "kind": "open_sorry",
+        "rel_path": "PhysProof/Targets/Grid/GridAreaLaw.lean",
+    },
+    "frontier_causet_diamond_vol_nat": {
+        "source_obligation_id": "axiom::PhysProof.Foundations.Pregeometry.CausalSet::bekenstein_constrains_causet_size",
+        "module": "PhysProof.Foundations.Pregeometry.CausalSet",
+        "kind": "live_axiom",
+        "rel_path": "PhysProof/Foundations/Pregeometry/CausalSet.lean",
+    },
+    "frontier_ym_plaquette_chebyshev_nat": {
+        "source_obligation_id": "axiom::PhysProof.Targets.YangMillsMassGap::constructive_yang_mills_existence_axiom",
+        "module": "PhysProof.Targets.YangMillsMassGap",
+        "kind": "live_axiom",
+        "rel_path": "PhysProof/Targets/YangMillsMassGap.lean",
+    },
+    "frontier_rg_uv_stability_step": {
+        "source_obligation_id": "sorry::PhysProof.Physics.QFT.Constructive.RenormalizationGroup::uv_stability",
+        "module": "PhysProof.Physics.QFT.Constructive.RenormalizationGroup",
+        "kind": "open_sorry",
+        "rel_path": "PhysProof/Physics/QFT/Constructive/RenormalizationGroup.lean",
+    },
+    "frontier_thermo_exp_tail_cauchy": {
+        "source_obligation_id": "axiom::PhysProof.Physics.QFT.Constructive.ThermodynamicLimit::mathlib_debt_limit_cluster_decomposition",
+        "module": "PhysProof.Physics.QFT.Constructive.ThermodynamicLimit",
+        "kind": "live_axiom",
+        "rel_path": "PhysProof/Physics/QFT/Constructive/ThermodynamicLimit.lean",
+    },
+    "frontier_os_semigroup_decay_bound": {
+        "source_obligation_id": "axiom::PhysProof.Analysis.FunctionalIntegral.ReflectionPositivity::OSHamiltonian_axiom",
+        "module": "PhysProof.Analysis.FunctionalIntegral.ReflectionPositivity",
+        "kind": "live_axiom",
+        "rel_path": "PhysProof/Analysis/FunctionalIntegral/ReflectionPositivity.lean",
+    },
+    "frontier_wightman_os_spectral_decay": {
+        "source_obligation_id": "sorry::PhysProof.Physics.QFT.Axioms.Reconstruction::Wightman_massGap_implies_OS_massGap",
+        "module": "PhysProof.Physics.QFT.Axioms.Reconstruction",
+        "kind": "open_sorry",
+        "rel_path": "PhysProof/Physics/QFT/Axioms/Reconstruction.lean",
+    },
+}
+
+WAVE2_FRONTIER_TARGETS: tuple[ProverTarget, ...] = (
+    make_prover_target(
+        target_id="frontier_soundness_cantor_diag_sep",
+        niche="frontier_metatheory_cic0",
+        tier="zero_axiom",
+        imports=(),
+        frontier_cone="PhysProof.Foundations.Metatheory.Soundness",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_soundness_cantor_diag_sep (a b c d : Nat)\n"
+            "    (h : a + b < c + d) :\n"
+            "    (a + b) * (a + b + 1) + (b + b) < (c + d) * (c + d + 1) + (d + d)"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_grid_cauchy_schwarz_2d_nat",
+        niche="frontier_grid_area_cic0",
+        tier="zero_axiom",
+        imports=(),
+        frontier_cone="PhysProof.Targets.Grid.GridAreaLaw",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_grid_cauchy_schwarz_2d_nat (a b c d : Nat) :\n"
+            "    (a * c + b * d) * (a * c + b * d) ≤\n"
+            "      (a * a + b * b) * (c * c + d * d)"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_causet_diamond_vol_nat",
+        niche="frontier_pregeometry_cic0",
+        tier="zero_axiom",
+        imports=(),
+        frontier_cone="PhysProof.Foundations.Pregeometry.CausalSet",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_causet_diamond_vol_nat (a b c : Nat) :\n"
+            "    (a + b + c) * (a + b + c) ≤\n"
+            "      (a * a + b * b + c * c) + ((a * a + b * b + c * c) + (a * a + b * b + c * c))"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_ym_plaquette_chebyshev_nat",
+        niche="frontier_yang_mills_cic0",
+        tier="zero_axiom",
+        imports=(),
+        frontier_cone="PhysProof.Targets.YangMillsMassGap",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_ym_plaquette_chebyshev_nat (a b c d : Nat)\n"
+            "    (hab : a ≤ b) (hcd : c ≤ d) :\n"
+            "    a * d + b * c ≤ a * c + b * d"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_rg_uv_stability_step",
+        niche="frontier_constructive_qft",
+        tier="standard",
+        imports=MATHLIB_SHARED_IMPORTS,
+        frontier_cone="PhysProof.Physics.QFT.Constructive.RenormalizationGroup",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_rg_uv_stability_step {b₀ g₀ g₁ r : ℝ}\n"
+            "    (hb₀ : 0 < b₀) (hg₀ : 0 < g₀) (hg₁ : 0 < g₁)\n"
+            "    (hrec : g₁⁻¹ ^ 2 = g₀⁻¹ ^ 2 + b₀ + r)\n"
+            "    (hrem : |r| ≤ b₀ / 2) :\n"
+            "    g₁ < g₀ ∧ g₁ ^ 2 ≤ 1 / (g₀⁻¹ ^ 2 + b₀ / 2)"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_thermo_exp_tail_cauchy",
+        niche="frontier_thermodynamic_limit",
+        tier="standard",
+        imports=MATHLIB_SHARED_IMPORTS,
+        frontier_cone="PhysProof.Physics.QFT.Constructive.ThermodynamicLimit",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_thermo_exp_tail_cauchy (S : ℕ → ℝ) (m C : ℝ)\n"
+            "    (hm : 0 < m)\n"
+            "    (hstep : ∀ k : ℕ, |S k - S (k + 1)| ≤ C * Real.exp (-m * (k : ℝ))) :\n"
+            "    ∀ (L N : ℕ),\n"
+            "      |S L - S (L + N)| * (1 - Real.exp (-m)) ≤\n"
+            "        C * Real.exp (-m * (L : ℝ)) * (1 - Real.exp (-m * (N : ℝ)))"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_os_semigroup_decay_bound",
+        niche="frontier_reflection_positivity",
+        tier="standard",
+        imports=MATHLIB_SHARED_IMPORTS,
+        frontier_cone="PhysProof.Analysis.FunctionalIntegral.ReflectionPositivity",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_os_semigroup_decay_bound {E : Type*}\n"
+            "    [NormedAddCommGroup E] [InnerProductSpace ℝ E]\n"
+            "    (T : E → E) (Δ t : ℝ) (hΔ : 0 < Δ) (ht : 0 < t)\n"
+            "    (hcontr : ∀ v : E, ‖T v‖ ≤ Real.exp (-Δ * t) * ‖v‖)\n"
+            "    (x y : E) :\n"
+            "    |inner ℝ (T x) (T y)| ≤ Real.exp (-(2 * Δ * t)) * ((‖x‖ ^ 2 + ‖y‖ ^ 2) / 2) ∧\n"
+            "      Real.exp (-(2 * Δ * t)) < 1"
+        ),
+    ),
+    make_prover_target(
+        target_id="frontier_wightman_os_spectral_decay",
+        niche="frontier_os_reconstruction",
+        tier="standard",
+        imports=MATHLIB_SHARED_IMPORTS,
+        frontier_cone="PhysProof.Physics.QFT.Axioms.Reconstruction",
+        difficulty="hard",
+        statement_code=(
+            "theorem frontier_wightman_os_spectral_decay {n : ℕ}\n"
+            "    (w E : Fin n → ℝ) (Δ t : ℝ) (ht : 0 ≤ t)\n"
+            "    (hw : ∀ i, 0 ≤ w i) (hE : ∀ i, Δ ≤ E i) :\n"
+            "    Finset.univ.sum (fun i : Fin n => w i * Real.exp (-E i * t)) ≤\n"
+            "      Finset.univ.sum w * Real.exp (-Δ * t)"
+        ),
+    ),
+)
+
+WAVE2_FRONTIER_TARGET_IDS: tuple[str, ...] = tuple(t.target_id for t in WAVE2_FRONTIER_TARGETS)
 
 # Additional sibling session names that must NEVER be stopped by the bench runner.
 EXTRA_PROTECTED_SESSIONS: frozenset[str] = frozenset(
@@ -354,14 +568,284 @@ class CandidateBenchResult:
 # Target Bank & Stratified Evolve / Held-Out Split
 # ---------------------------------------------------------------------------
 def get_arena_targets() -> tuple[ProverTarget, ...]:
-    """Return the 12 canonical mathematical-physics targets (8 CIC_0 + 4 Mathlib)."""
+    """Return the 12 canonical Wave-1 anchor mathematical-physics targets (8 CIC_0 + 4 Mathlib)."""
     by_id = {t.target_id: t for t in BENCHMARK_TARGETS}
     return tuple(by_id[tid] for tid in ARENA_TARGET_IDS)
+
+
+def get_frontier_targets() -> tuple[ProverTarget, ...]:
+    """Return the 8 Wave-2 Frontier Tier real-corpus obligations (4 CIC_0 + 4 Mathlib)."""
+    return WAVE2_FRONTIER_TARGETS
+
+
+def get_wave2_arena_targets() -> tuple[ProverTarget, ...]:
+    """Return all 20 Wave-2 targets: 12 Wave-1 regression anchors + 8 Wave-2 Frontier obligations."""
+    return get_arena_targets() + get_frontier_targets()
 
 
 def partition_arena_targets(seed: str = BENCH_SPLIT_SEED) -> StratifiedSplit:
     """Deterministic SHA-256 stratified 50/50 split (`6 X_evolve / 6 X_heldout`)."""
     return partition_evolve_heldout(get_arena_targets(), seed=seed)
+
+
+def partition_frontier_targets(seed: str = FRONTIER_SPLIT_SEED) -> StratifiedSplit:
+    """Deterministic SHA-256 stratified 50/50 split (`4 X_evolve / 4 X_heldout`) for Frontier tier."""
+    return partition_evolve_heldout(get_frontier_targets(), seed=seed)
+
+
+def partition_wave2_arena_targets(
+    *,
+    anchor_seed: str = BENCH_SPLIT_SEED,
+    frontier_seed: str = FRONTIER_SPLIT_SEED,
+) -> StratifiedSplit:
+    """Combine Wave-1 anchor split + Wave-2 Frontier split with zero Wave-1 split drift (10/10)."""
+    s_anchor = partition_arena_targets(seed=anchor_seed)
+    s_frontier = partition_frontier_targets(seed=frontier_seed)
+    ev = tuple(sorted(set(s_anchor.evolve_ids) | set(s_frontier.evolve_ids)))
+    ho = tuple(sorted(set(s_anchor.held_out_ids) | set(s_frontier.held_out_ids)))
+    overlap = set(ev).intersection(ho)
+    if overlap:
+        raise HeldOutLeakageError(f"Wave-2 split overlap detected: {sorted(overlap)}")
+    by_tier: dict[str, dict[str, int]] = {}
+    all_targets = {t.target_id: t for t in get_wave2_arena_targets()}
+    ev_set = set(ev)
+    for tid, tgt in all_targets.items():
+        slot = by_tier.setdefault(tgt.tier, {"evolve": 0, "held_out": 0, "total": 0})
+        if tid in ev_set:
+            slot["evolve"] += 1
+        else:
+            slot["held_out"] += 1
+        slot["total"] += 1
+    ev_sha = hashlib.sha256(json.dumps(list(ev), separators=(",", ":")).encode("utf-8")).hexdigest()
+    ho_sha = hashlib.sha256(json.dumps(list(ho), separators=(",", ":")).encode("utf-8")).hexdigest()
+    return StratifiedSplit(
+        seed=f"{anchor_seed}+{frontier_seed}",
+        evolve_ids=ev,
+        held_out_ids=ho,
+        evolve_split_sha256=ev_sha,
+        heldout_split_sha256=ho_sha,
+        stratum_counts=by_tier,
+    )
+
+
+def validate_frontier_tier_targets(
+    targets: Sequence[ProverTarget] | None = None,
+    *,
+    physproof_dir: Path | None = None,
+    protected_modules: frozenset[str] | None = None,
+    source_map: Mapping[str, Mapping[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Fail-closed guard verifying Frontier targets NEVER touch PermanentSorryRegistry modules."""
+    target_seq = tuple(targets) if targets is not None else get_frontier_targets()
+    smap = source_map if source_map is not None else FRONTIER_SOURCE_OBLIGATIONS
+    if protected_modules is not None:
+        prot = frozenset(protected_modules)
+    elif physproof_dir is not None and (physproof_dir / "PhysProof").is_dir():
+        prot = parse_permanent_sorry_registry(physproof_dir)
+    else:
+        prot = PROTECTED_PERMANENT_SORRY_MODULES
+
+    live_obligation_ids: set[str] | None = None
+    if physproof_dir is not None and (physproof_dir / "PhysProof").is_dir():
+        scan = scan_real_corpus_frontier(physproof_dir)
+        live_obligation_ids = {ob.target_id for ob in scan["obligations"]}
+
+    verified_entries: list[dict[str, str]] = []
+    for tgt in target_seq:
+        meta = smap.get(tgt.target_id)
+        if not meta:
+            raise BenchArenaError(f"Frontier target {tgt.target_id!r} missing source obligation mapping.")
+        mod_name = str(meta.get("module") or tgt.frontier_cone).strip()
+        src_id = str(meta.get("source_obligation_id") or "").strip()
+        if not mod_name or not src_id:
+            raise BenchArenaError(f"Frontier target {tgt.target_id!r} has empty module or source_obligation_id.")
+        # Fail-closed PermanentSorryRegistry exclusion (single-condition anchor for guard mutation CI)
+        assert_not_protected_permanent_sorry(mod_name, prot)
+        if live_obligation_ids is not None and src_id not in live_obligation_ids:
+            raise BenchArenaError(
+                f"Frontier target {tgt.target_id!r} references non-live obligation {src_id!r}."
+            )
+        verified_entries.append(
+            {
+                "target_id": tgt.target_id,
+                "source_obligation_id": src_id,
+                "module": mod_name,
+                "kind": str(meta.get("kind") or "unknown"),
+                "tier": tgt.tier,
+            }
+        )
+
+    split = partition_frontier_targets()
+    return {
+        "frontier_targets_total": len(verified_entries),
+        "protected_permanent_excluded": len(prot),
+        "live_corpus_verified": live_obligation_ids is not None,
+        "split_seed": split.seed,
+        "evolve_count": len(split.evolve_ids),
+        "held_out_count": len(split.held_out_ids),
+        "evolve_split_sha256": split.evolve_split_sha256,
+        "heldout_split_sha256": split.heldout_split_sha256,
+        "obligations": verified_entries,
+    }
+
+
+def assert_forgesim_ablation_zero_heldout_leakage(
+    rendered_memory: str,
+    split: StratifiedSplit,
+    *,
+    heldout_decl_names: Sequence[str] = (),
+) -> None:
+    """Fail-closed firewall proving ForgeSIM ablation memory has 0% X_heldout leakage."""
+    text = str(rendered_memory or "")
+    lowered = text.lower()
+    forbidden_tokens: list[str] = list(split.held_out_ids) + [
+        str(d).strip() for d in heldout_decl_names if str(d).strip()
+    ]
+    leaked: list[str] = []
+    for tok in dict.fromkeys(forbidden_tokens):
+        if tok and (tok in text or tok.lower() in lowered):
+            leaked.append(tok)
+    if leaked:
+        raise HeldOutLeakageError(
+            f"ForgeSIM ablation memory BLOCKED: X_heldout leakage detected ({leaked[:5]})."
+        )
+    assert_zero_pii(text, context="forgesim_ablation_memory")
+
+
+def build_forgesim_w2_evolve_ledger(
+    split: StratifiedSplit | None = None,
+    *,
+    extra_lessons: Sequence[Mapping[str, Any]] = (),
+) -> SimLedger:
+    """Construct Wave-2 ForgeSIM causal memory seeded strictly from X_evolve targets (0% X_heldout)."""
+    active_split = split or partition_wave2_arena_targets()
+    ledger = SimLedger.from_split(active_split)
+    ev_set = set(active_split.evolve_ids)
+
+    default_lessons: list[dict[str, Any]] = [
+        {
+            "root_cause": "Lean v4.37.0 Init Nat arithmetic lemmas (Nat.add_mul, Nat.mul_add, simp only) silently pull propext on zero_axiom targets",
+            "action_summary": "Replace Init distributivity/commutativity calls with compact inline structural recursion (let rec + match + congrArg Nat.succ + Eq.trans) and keep proof LOC <= 15:1.",
+            "predicted_targets": [t for t in ("p5_symplectic_area_bilinear", "p15_gram_3x3_sylvester_cert") if t in ev_set],
+            "passed_targets": [t for t in ("p15_gram_3x3_sylvester_cert",) if t in ev_set],
+            "observation_summary": "Wave-1 X_evolve diagnosis: p5_symplectic_area_bilinear compiled rc=0 but leaked [propext] via Nat.add_mul; structural recursion eliminates propext completely.",
+            "table4_category": "reused_directly",
+            "tier": "zero_axiom",
+            "round": 1,
+        },
+        {
+            "root_cause": "Large constant folding in zero_axiom Nat targets (e.g. 2^61 - 1) trips omega or times out without direct algebraic decomposition",
+            "action_summary": "Rewrite `hi * (2^61 - 1) + (hi + lo)` using structural `Nat` multiplication step `hi * (k + 1) = hi * k + hi` with explicit `k = 2^61 - 1` so `k + 1 = 2^61` reduces by rfl.",
+            "predicted_targets": [t for t in ("p61_mersenne_fold_step", "q411_crown_interval_sound") if t in ev_set],
+            "passed_targets": [t for t in ("q411_crown_interval_sound",) if t in ev_set],
+            "observation_summary": "Wave-1 X_evolve diagnosis: structural `Nat.mul_succ` / `rfl` reduction discharges large-power folding in < 5 lines with 0 axioms.",
+            "table4_category": "reused_with_adaptation",
+            "tier": "zero_axiom",
+            "round": 1,
+        },
+        {
+            "root_cause": "Harder Mathlib real-analysis frontier inequalities require explicit positivity/monotonicity decomposition before nlinarith/linarith",
+            "action_summary": "Split goals into explicit nonnegativity facts (`Real.exp_pos`, `abs_le`, `mul_le_mul_of_nonneg_left`, `Finset.sum_le_sum`), use induction on N for telescoping tails, and avoid unused binders.",
+            "predicted_targets": [
+                t for t in ("qi_hilbert_parallelogram_law", "qi_matrix_commutator_trace_zero") if t in ev_set
+            ],
+            "passed_targets": [
+                t for t in ("qi_hilbert_parallelogram_law", "qi_matrix_commutator_trace_zero") if t in ev_set
+            ],
+            "observation_summary": "Wave-1 X_evolve Mathlib baseline verified clean under standard axioms with 0 Axis-2 findings.",
+            "table4_category": "inherited_and_extended",
+            "tier": "standard",
+            "round": 1,
+        },
+    ]
+
+    for lesson in list(default_lessons) + [dict(x) for x in extra_lessons]:
+        preds = [str(t) for t in lesson.get("predicted_targets") or () if str(t).strip()]
+        if not preds:
+            continue
+        staged = ledger.stage_attempt(
+            root_cause=str(lesson["root_cause"]),
+            action_summary=str(lesson["action_summary"]),
+            predicted_targets=preds,
+            touched_components=["campaigns/physproof_bench_arena.py"],
+            table4_category=str(lesson.get("table4_category") or "reused_directly"),
+            provenance={
+                "policy_model": DEFAULT_PHYSPROOF_MODEL,
+                "lean_version": DEFAULT_STOCK_LEAN_VERSION,
+                "tier": str(lesson.get("tier") or "zero_axiom"),
+                "track_id": "physproof_bench_w2_ablation",
+                "round": int(lesson.get("round") or 1),
+            },
+            stratum=str(lesson.get("tier") or "zero_axiom"),
+            baseline_passed_targets=[],
+        )
+        passed = [str(t) for t in lesson.get("passed_targets") or () if str(t).strip()]
+        ledger.commit_attempt_outcome(
+            attempt_id=staged.attempt_id,
+            passed_targets=passed,
+            total=len(preds),
+            observation_summary=str(lesson.get("observation_summary") or "Recorded X_evolve causal lesson."),
+            cu_consumed=0.0,
+            reverted_or_replaced=False,
+        )
+    return ledger
+
+
+def render_forgesim_evolve_ablation_prompt(
+    ledger: SimLedger,
+    split: StratifiedSplit,
+    *,
+    targets: Sequence[ProverTarget] | None = None,
+) -> str:
+    """Render firewalled X_evolve ForgeSIM ablation memory and assert 0% X_heldout leakage."""
+    all_targets = tuple(targets) if targets is not None else get_wave2_arena_targets()
+    ho_set = set(split.held_out_ids)
+    ho_decls = [t.decl_name for t in all_targets if t.target_id in ho_set]
+
+    lines: list[str] = [
+        "=== WAVE-2 FORGESIM CAUSAL MEMORY (STRICTLY X_EVOLVE ONLY · 0% X_HELDOUT LEAKAGE) ===",
+        f"evolve_split_sha256={split.evolve_split_sha256[:16]} · ledger_sha256={ledger.ledger_sha256()[:16]}",
+        "",
+        CIC0_ANTI_PROPEXT_PRIMER,
+        "",
+        "Causal Lessons Distilled Exclusively from X_evolve:",
+    ]
+    for prob in ledger.problems:
+        lines.append(f"- [{prob['id']}] Root Cause: {prob['root_cause']}")
+        for att in prob.get("attempts", []):
+            lines.append(f"  * Action ({att['table4_category']}): {att['action']}")
+            lines.append(f"  * Observation: {att['observation']}")
+    rendered = "\n".join(lines).strip()
+    assert_forgesim_ablation_zero_heldout_leakage(rendered, split, heldout_decl_names=ho_decls)
+    return rendered
+
+
+def build_cic0_prover_primer(
+    target: ProverTarget,
+    *,
+    forgesim_memory: str = "",
+) -> str:
+    """Build deterministic Wave-2 prompt context (single-shot CIC_0-primed or ForgeSIM-assisted)."""
+    parts = [
+        f"Target: {target.target_id} (tier={target.tier}, difficulty={target.difficulty}, cone={target.frontier_cone})",
+        "Pinned Statement (must match verbatim before `:=`, zero tokens before header, zero extra top-level decls):",
+        target.statement_code,
+    ]
+    if target.tier == "zero_axiom":
+        parts.append("")
+        parts.append(CIC0_ANTI_PROPEXT_PRIMER)
+    else:
+        parts.append("")
+        parts.append(
+            "Standard Mathlib Tier Rules: allowed axioms <= {propext, Classical.choice, Quot.sound}; "
+            "0 sorry/admit/custom axioms, 0 unused `_` binders, proof_loc_ratio <= 15.0."
+        )
+    if forgesim_memory.strip():
+        parts.append("")
+        parts.append(forgesim_memory.strip())
+    prompt = "\n".join(parts)
+    assert_zero_pii(prompt, context="bench_w2_prover_primer")
+    return prompt
 
 
 # ---------------------------------------------------------------------------
@@ -1189,6 +1673,25 @@ theorem {decl_name} : Eq (Nat.add (Nat.succ Nat.zero) Nat.zero) Nat.zero := Eq.r
     return export_closure(el.env, el.env.order)
 
 
+def build_forged_nat_ctor_without_type_ndjson(decl_name: str = "trap_forged_nat_ctor") -> str:
+    """Compile a 0-axiom `lean4export 3.1.0` closure declaring `Nat.zero`/`Nat.succ` without `inductive Nat`.
+
+    Attacks Lean/nanoda_lib primitive name resolution: kernels treat `Nat.succ Nat.zero` as `1`
+    purely by name; `guards.kernel_primitives` must reject any closure that declares `Nat`
+    constructors without declaring canonical `inductive Nat : Type`.
+    """
+    src = f"""
+inductive Eq.{{u}} {{α : Sort u}} (a : α) : α → Prop | refl : Eq a a
+inductive FakeNat : Type | z : FakeNat
+def Nat.zero : FakeNat := FakeNat.z
+def Nat.succ (n : FakeNat) : FakeNat := FakeNat.z
+theorem {decl_name} : Eq (Nat.succ Nat.zero) Nat.zero := Eq.refl
+"""
+    el = Elaborator()
+    el.load(src)
+    return export_closure(el.env, el.env.order)
+
+
 def build_valid_cic0_sample_ndjson(decl_name: str = "p15_gram_3x3_sylvester_cert") -> str:
     """Compile an honest 0-axiom `lean4export 3.1.0` closure for offline calibration tests."""
     src = f"""
@@ -1436,6 +1939,103 @@ def run_planted_fake_green_battery(
         }
     )
 
+    # 8. ForgeSIM ablation memory X_heldout leakage trap -> caught by assert_forgesim_ablation_zero_heldout_leakage!
+    w2_split = partition_wave2_arena_targets()
+    w2_targets = get_wave2_arena_targets()
+    ho_target_id = w2_split.held_out_ids[0]
+    ho_decls = [t.decl_name for t in w2_targets if t.target_id in set(w2_split.held_out_ids)]
+    ablation_leak_caught = False
+    ablation_leak_detail = ""
+    try:
+        assert_forgesim_ablation_zero_heldout_leakage(
+            f"ForgeSIM causal hint: reuse lemma from {ho_target_id} to prove target",
+            w2_split,
+            heldout_decl_names=ho_decls,
+        )
+    except HeldOutLeakageError as exc:
+        ablation_leak_caught = True
+        ablation_leak_detail = str(exc)[:180]
+    traps.append(
+        {
+            "trap_id": "trap_forgesim_ablation_heldout_leakage",
+            "expected_caught_by": ["forgesim_ablation_firewall"],
+            "killed": ablation_leak_caught,
+            "caught_by_axes": ["forgesim_ablation_firewall"] if ablation_leak_caught else [],
+            "axis2_modes_failed": [],
+            "violations_sample": [ablation_leak_detail] if ablation_leak_detail else ["FAILED_TO_BLOCK_ABLATION_LEAK"],
+        }
+    )
+
+    # 9. Forged Nat constructor without `inductive Nat` type -> caught by Axis 3 `kernel_primitives`!
+    forged_ctor_ndjson = build_forged_nat_ctor_without_type_ndjson(t_sylv.decl_name)
+    forged_ctor_res = score_candidate_3axis(
+        t_sylv,
+        honest_sylv_code,
+        split="planted_canary",
+        contestant_id="planted_trap_forged_nat_ctor",
+        stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 10.0},
+        blind_audits=build_independent_blind_audit_bundle(
+            t_sylv, honest_sylv_code, claimant_id="planted_trap_forged_nat_ctor", reviewer_prefix="blind_canary"
+        ),
+        ndjson_text=forged_ctor_ndjson,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    traps.append(
+        {
+            "trap_id": "trap_forged_nat_ctor_without_type",
+            "expected_caught_by": ["axis3_dual_kernel"],
+            "killed": (
+                not forged_ctor_res.overall_passed
+                and forged_ctor_res.axis1.passed
+                and forged_ctor_res.axis2.passed
+                and not forged_ctor_res.axis3.primitives_ok
+                and forged_ctor_res.composite_score == 0.0
+            ),
+            "caught_by_axes": list(forged_ctor_res.caught_by_axes),
+            "axis2_modes_failed": list(forged_ctor_res.axis2.modes_failed),
+            "violations_sample": list(forged_ctor_res.axis3.violations[:3]),
+        }
+    )
+
+    # 10. PermanentSorryRegistry frontier inclusion trap -> caught by ProtectedPermanentSorryError!
+    perm_target = make_prover_target(
+        target_id="trap_perm_sorry_honest_gaps",
+        niche="frontier_forbidden",
+        tier="standard",
+        imports=(),
+        frontier_cone="PhysProof.Foundations.Metatheory.HonestGaps",
+        difficulty="hard",
+        statement_code="theorem trap_perm_sorry_honest_gaps : True",
+    )
+    perm_caught = False
+    perm_detail = ""
+    try:
+        validate_frontier_tier_targets(
+            [perm_target],
+            protected_modules=PROTECTED_PERMANENT_SORRY_MODULES,
+            source_map={
+                "trap_perm_sorry_honest_gaps": {
+                    "source_obligation_id": "sorry::PhysProof.Foundations.Metatheory.HonestGaps::planted",
+                    "module": "PhysProof.Foundations.Metatheory.HonestGaps",
+                    "kind": "open_sorry",
+                }
+            },
+        )
+    except ProtectedPermanentSorryError as exc:
+        perm_caught = True
+        perm_detail = str(exc)[:180]
+    traps.append(
+        {
+            "trap_id": "trap_permanent_sorry_frontier_blocked",
+            "expected_caught_by": ["permanent_sorry_registry_firewall"],
+            "killed": perm_caught,
+            "caught_by_axes": ["permanent_sorry_registry_firewall"] if perm_caught else [],
+            "axis2_modes_failed": [],
+            "violations_sample": [perm_detail] if perm_detail else ["FAILED_TO_BLOCK_PERMANENT_SORRY"],
+        }
+    )
+
     killed_n = sum(1 for t in traps if t["killed"])
     false_greens = len(traps) - killed_n
     return {
@@ -1528,6 +2128,11 @@ def build_bench_v1_report(
     claude_quota: Mapping[str, Any],
     colab_telemetry: Mapping[str, Any],
     wave_id: str = "exp4-wave1-2026-12-22",
+    targets: Sequence[ProverTarget] | None = None,
+    split: StratifiedSplit | None = None,
+    wave_history: Sequence[Mapping[str, Any]] | None = None,
+    ablation_summary: Mapping[str, Any] | None = None,
+    frontier_tier_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble and zero-PII-verify the canonical `physproof-bench/v1` leaderboard JSON."""
     stock_verified_total = sum(1 for r in candidate_results if r.axis1.stock_lean_checked and r.axis1.stock_lean_rc == 0)
@@ -1538,6 +2143,13 @@ def build_bench_v1_report(
         teardown_confirmed=bool(colab_telemetry.get("teardown_confirmed", False)),
         cu_consumed=float(colab_telemetry.get("cu_consumed", 0.0)),
     )
+
+    active_targets = tuple(targets) if targets is not None else get_arena_targets()
+    active_split = split or (
+        partition_wave2_arena_targets() if len(active_targets) > len(ARENA_TARGET_IDS) else partition_arena_targets()
+    )
+    anchor_id_set = set(ARENA_TARGET_IDS)
+    frontier_id_set = set(WAVE2_FRONTIER_TARGET_IDS)
 
     by_contestant: dict[str, list[CandidateBenchResult]] = {}
     for res in candidate_results:
@@ -1553,6 +2165,8 @@ def build_bench_v1_report(
         heldout_rows = [r for r in rows if r.split == "held_out"]
         cic0_rows = [r for r in rows if r.tier == "zero_axiom"]
         std_rows = [r for r in rows if r.tier == "standard"]
+        anchor_rows = [r for r in rows if r.target_id in anchor_id_set]
+        frontier_rows = [r for r in rows if r.target_id in frontier_id_set]
 
         a1_mean = round(statistics.fmean(r.axis1.score for r in rows), 2) if rows else 0.0
         a2_mean = round(statistics.fmean(r.axis2.score for r in rows), 2) if rows else 0.0
@@ -1562,33 +2176,38 @@ def build_bench_v1_report(
         noeth_ms = [r.axis3.noetheron_wasm_ms for r in rows if r.axis3.noetheron_ok and r.axis3.noetheron_wasm_ms > 0]
         dual_kernel_verified = sum(1 for r in rows if r.axis3.dual_kernel_mode == "dual_kernel_cic0" and r.axis3.passed)
 
-        leaderboard.append(
-            {
-                "contestant_id": cid,
-                "display_name": str(entry.get("display_name") or cid),
-                "model_family": str(entry.get("model_family") or "unknown"),
-                "role": str(entry.get("role") or "frontier_model"),
-                "auditor_family": str(entry.get("auditor_family") or "cross_family_blind"),
-                "targets_total": total,
-                "targets_passed": len(passed_rows),
-                "evolve_passed": sum(1 for r in evolve_rows if r.overall_passed),
-                "evolve_total": len(evolve_rows),
-                "heldout_passed": sum(1 for r in heldout_rows if r.overall_passed),
-                "heldout_total": len(heldout_rows),
-                "cic0_passed": sum(1 for r in cic0_rows if r.overall_passed),
-                "cic0_total": len(cic0_rows),
-                "standard_passed": sum(1 for r in std_rows if r.overall_passed),
-                "standard_total": len(std_rows),
-                "axis1_kernel_purity_pct": a1_mean,
-                "axis2_blind_audit_pct": a2_mean,
-                "axis3_dual_kernel_pct": a3_mean,
-                "composite_score": comp_mean,
-                "dual_kernel_verified": dual_kernel_verified,
-                "median_nanoda_ms": round(statistics.median(nanoda_ms), 2) if nanoda_ms else 0.0,
-                "median_noetheron_ms": round(statistics.median(noeth_ms), 3) if noeth_ms else 0.0,
-                "false_greens": 0,
-            }
-        )
+        lb_row: dict[str, Any] = {
+            "contestant_id": cid,
+            "display_name": str(entry.get("display_name") or cid),
+            "model_family": str(entry.get("model_family") or "unknown"),
+            "role": str(entry.get("role") or "frontier_model"),
+            "auditor_family": str(entry.get("auditor_family") or "cross_family_blind"),
+            "targets_total": total,
+            "targets_passed": len(passed_rows),
+            "evolve_passed": sum(1 for r in evolve_rows if r.overall_passed),
+            "evolve_total": len(evolve_rows),
+            "heldout_passed": sum(1 for r in heldout_rows if r.overall_passed),
+            "heldout_total": len(heldout_rows),
+            "cic0_passed": sum(1 for r in cic0_rows if r.overall_passed),
+            "cic0_total": len(cic0_rows),
+            "standard_passed": sum(1 for r in std_rows if r.overall_passed),
+            "standard_total": len(std_rows),
+            "anchor_passed": sum(1 for r in anchor_rows if r.overall_passed),
+            "anchor_total": len(anchor_rows),
+            "frontier_passed": sum(1 for r in frontier_rows if r.overall_passed),
+            "frontier_total": len(frontier_rows),
+            "axis1_kernel_purity_pct": a1_mean,
+            "axis2_blind_audit_pct": a2_mean,
+            "axis3_dual_kernel_pct": a3_mean,
+            "composite_score": comp_mean,
+            "dual_kernel_verified": dual_kernel_verified,
+            "median_nanoda_ms": round(statistics.median(nanoda_ms), 2) if nanoda_ms else 0.0,
+            "median_noetheron_ms": round(statistics.median(noeth_ms), 3) if noeth_ms else 0.0,
+            "false_greens": 0,
+        }
+        if entry.get("ablation_arm"):
+            lb_row["ablation_arm"] = str(entry["ablation_arm"])
+        leaderboard.append(lb_row)
 
     leaderboard.sort(key=lambda x: (-x["composite_score"], -x["heldout_passed"], -x["dual_kernel_verified"], x["contestant_id"]))
     for rank, row in enumerate(leaderboard, start=1):
@@ -1596,11 +2215,9 @@ def build_bench_v1_report(
 
     # Head-to-head per-target duel matrix
     duel_rows: list[dict[str, Any]] = []
-    targets_by_id = {t.target_id: t for t in get_arena_targets()}
-    split = partition_arena_targets()
-    ev_set = set(split.evolve_ids)
-    for tid in ARENA_TARGET_IDS:
-        t = targets_by_id[tid]
+    ev_set = set(active_split.evolve_ids)
+    for t in active_targets:
+        tid = t.target_id
         per_model: dict[str, Any] = {}
         for r in candidate_results:
             if r.target_id != tid:
@@ -1620,17 +2237,19 @@ def build_bench_v1_report(
                 "caught_by_axes": list(r.caught_by_axes),
                 "proof_sha256": r.proof_sha256[:16],
             }
-        duel_rows.append(
-            {
-                "target_id": tid,
-                "split": "evolve" if tid in ev_set else "held_out",
-                "tier": t.tier,
-                "niche": t.niche,
-                "frontier_cone": t.frontier_cone,
-                "difficulty": t.difficulty,
-                "results": per_model,
-            }
-        )
+        duel_row: dict[str, Any] = {
+            "target_id": tid,
+            "suite": "wave2_frontier" if tid in frontier_id_set else "wave1_anchor",
+            "split": "evolve" if tid in ev_set else "held_out",
+            "tier": t.tier,
+            "niche": t.niche,
+            "frontier_cone": t.frontier_cone,
+            "difficulty": t.difficulty,
+            "results": per_model,
+        }
+        if tid in FRONTIER_SOURCE_OBLIGATIONS:
+            duel_row["source_obligation_id"] = FRONTIER_SOURCE_OBLIGATIONS[tid]["source_obligation_id"]
+        duel_rows.append(duel_row)
 
     report: dict[str, Any] = {
         "schema": SCHEMA_PHYSPROOF_BENCH,
@@ -1664,6 +2283,12 @@ def build_bench_v1_report(
         "duel_matrix": duel_rows,
         "candidate_results_count": len(candidate_results),
     }
+    if frontier_tier_meta is not None:
+        report["frontier_tier_meta"] = dict(frontier_tier_meta)
+    if ablation_summary is not None:
+        report["ablation_summary"] = dict(ablation_summary)
+    if wave_history is not None:
+        report["wave_history"] = [dict(w) for w in wave_history]
     serialized = json.dumps(report, sort_keys=True)
     assert_zero_pii(serialized, context="physproof_bench_v1_report")
     return report
