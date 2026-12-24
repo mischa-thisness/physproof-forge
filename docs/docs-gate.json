@@ -1,0 +1,85 @@
+{
+  "prose": [
+    "README.md",
+    "AGENTS.md",
+    "TRUST.md",
+    "llms.txt",
+    "CITATION.cff",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "docs/README.md"
+  ],
+  "facts": [
+    {
+      "name": "unit_tests",
+      "command": "git grep -hE '^[[:space:]]+def test_' -- 'tests/*.py' | wc -l",
+      "patterns": [
+        "`(\\d{3})`\\*{0,2} (?:zero-dep )?stdlib (?:unit )?tests",
+        "\\b(\\d{3}) (?:zero-dep stdlib unit tests|unit tests across|tests PASS across|tests across)",
+        "tests \\(`(\\d{3})` across"
+      ]
+    },
+    {
+      "name": "test_files",
+      "command": "git ls-files 'tests/test_*.py' | wc -l",
+      "patterns": [
+        "across `?(\\d+)`? (?:`tests/test_\\*\\.py`|test) files",
+        "tests across (\\d+) files",
+        "backed by (\\d+) stdlib test files"
+      ]
+    },
+    {
+      "name": "guard_mutants",
+      "command": "python3 -c \"import guards.guard_mutation as g; print(len(g.GUARD_MUTANTS))\"",
+      "patterns": [
+        "(\\d{3})/\\d{3}`? (?:\\(?(?:100%|`100%`)|single-guard|mutants?|killed|guard-mutation|mutation)",
+        "\\d{3}/(\\d{3})`? (?:\\(?(?:100%|`100%`)|single-guard|mutants?|killed|guard-mutation|mutation)",
+        "`guard_mutants_killed` \\| `(\\d{3})`"
+      ]
+    },
+    {
+      "name": "guarded_modules",
+      "command": "python3 -c \"import guards.guard_mutation as g; print(len({m.rel_path for m in g.GUARD_MUTANTS}))\"",
+      "patterns": [
+        "across `?(\\d+)`? modules"
+      ]
+    }
+  ],
+  "mutants": [
+    {
+      "name": "a better kill count",
+      "check": "facts",
+      "file": "AGENTS.md",
+      "find": "{{guard_mutants}}/{{guard_mutants}} killed",
+      "replace": "299/299 killed"
+    },
+    {
+      "name": "an old number of test files",
+      "check": "facts",
+      "file": "CITATION.cff",
+      "find": "backed by {{test_files}} stdlib",
+      "replace": "backed by 60 stdlib"
+    },
+    {
+      "name": "a chip that was never made",
+      "check": "claims",
+      "file": "README.md",
+      "find": "Nothing that this repository prints is a proof",
+      "replace": "It is signed-off for real hardware"
+    },
+    {
+      "name": "a softened warning",
+      "check": "shared",
+      "file": "llms.txt",
+      "find": "No human peer review is claimed",
+      "replace": "Experts have reviewed it"
+    },
+    {
+      "name": "a link to a missing file",
+      "check": "links",
+      "file": "README.md",
+      "find": "(docs/CLAIMS.md)",
+      "replace": "(docs/CLAIM.md)"
+    }
+  ]
+}

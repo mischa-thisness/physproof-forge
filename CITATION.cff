@@ -13,7 +13,8 @@ repository-code: "https://github.com/mischa-thisness/physproof-forge"
 url: "https://physproof.thisness.us/#engine"
 license: MIT
 license-url: "https://github.com/mischa-thisness/physproof-forge/blob/main/LICENSE"
-date-released: 2026-12-23
+version: "0.2.0"
+date-released: 2026-12-16
 identifiers:
   - type: url
     value: "https://github.com/mischa-thisness/physproof-forge"
@@ -94,8 +95,8 @@ abstract: >-
   order-invariant saturation stoppers (blind_review.py, saturation.py), split
   Class-A vs. Class-C PPLE v1 receipts (pple_receipt.py), constitutional model
   policy enforcement (model_policy.py), and a blocking single-guard mutation CI
-  suite (guard_mutation.py: 227/227 killed mutants across 48 modules, 0
-  survived, backed by 60 stdlib test files). Additional subsystems cover Wave 2
+  suite (guard_mutation.py: 275/275 killed mutants across 56 modules, 0
+  survived, backed by 67 stdlib test files). Additional subsystems cover Wave 2
   SMEFT/WET UV/BSM falsification with Kraft-valid MDL Occam diagnostics, Waves
   0-3 raw-data empirical grounding campaigns (C1 NIST photonic Bell, C2 LVK
   GW250114 Kerr area, C3a CERN CC0-1.0 CMS dimuon, C3b G1-Human-gated HEPData
@@ -104,9 +105,10 @@ abstract: >-
   self-improvement memory with X_evolve/X_heldout leakage firewalls and blind
   audit distillation, the PhysProof-Bench 3-axis anti-Goodhart AI-for-Physics
   arena, a 112-cone order-convex corpus audit slicer, and a fail-closed CC0-1.0
-  TauCeti/Mathlib4 PR transpiler. Built collaboratively by M-Gemini (Mischa
-  directing architecture, anti-Goodhart invariants, and empirical sign-off,
-  with Gemini via Google Antigravity strictly outside every proof kernel TCB).
+  TauCeti/Mathlib4 PR transpiler. Made by Mischa with AI models: Gemini
+  (through Google Antigravity) and Claude (through Claude Code) draft code and
+  documentation under Mischa's direction, strictly outside every proof kernel
+  TCB.
 references:
   - type: software
     title: "PhysProof: Machine-Checked Mathematical Physics, Quantum Information, Operator Theory, and Computational Metatheory in Lean 4"

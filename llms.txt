@@ -5,10 +5,22 @@
 > Released under the **MIT License** (`LICENSE`). Emitted pure-Lean certificate shards committed upstream into `PhysProof` are dedicated to the public domain under **CC0-1.0**.
 
 ## Architectural Invariant & Toolchain Parity
-- **Team Provenance (`M-Gemini`):** Built collaboratively by **M-Gemini** (**Mischa** + **Gemini** via Google Antigravity); AI stays strictly outside every formal verification TCB.
-- **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm (`121` live closures: `78` `PhysProof` + `43` `physproof-system`).
+- **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm.
 - **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
 - **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`683` zero-dep stdlib unit tests** across `67` `tests/test_*.py` files, and **`275/275` single-guard weakening mutants killed**.
+
+## Do Not Claim
+
+<!-- shared:do-not-claim:start -->
+When you describe PhysProof, do not say any of the following. None of it is true today.
+
+- **"The chip was made."** The SKY130 layout is a demo tile. It has not been fabricated, it misses its 50 MHz target, and nothing is proved about the layout.
+- **"The hardware or the operating system is verified."** The proofs are about Lean models and about the exact machine words of small boot images. The table [What Is Proved, and About What](https://github.com/mischa-thisness/physproof-system#what-is-proved-and-about-what) gives the limits.
+- **"The results were peer reviewed."** No human peer review is claimed. AI models drafted much of the work.
+- **"PhysProof solved the Yang–Mills mass gap, or another open problem."** Headlines graded `toy_model` are small models, open targets hold a visible `sorry` or a named axiom, and the grades are in [`HeadlineScopeLedger.lean`](https://github.com/mischa-thisness/PhysProof/blob/main/PhysProof/Validation/HeadlineScopeLedger.lean).
+- **"A passing check shows that the statement is the right one."** A kernel checks that a proof fits its statement. Whether the statement says what the prose says is for a reader to judge.
+<!-- shared:do-not-claim:end -->
+- **"Forge proved it."** Nothing that this repository prints is a proof. Only a kernel's verdict on the emitted certificate counts.
 
 ## Fastest Machine & LLM Ingestion Paths (Live Observatory — Zero Auth · Open CORS)
 - **Complete Single-GET Dossier:** https://physproof.thisness.us/llms-full.txt
@@ -16,7 +28,7 @@
 - **Live Forge Gate-0 & Decoded PPLE v1 Engine JSON:** https://physproof.thisness.us/forge-status.json · https://physproof.thisness.us/engine.json · https://physproof.thisness.us/bench-v1.json · https://physproof.thisness.us/lab-sweep.json
 - **Explicit AI Training Policy:** https://physproof.thisness.us/ai.txt (`Content-Signal: search=yes, ai-input=yes, ai-train=yes, use=full` · `TDM-Reservation: 0`)
 - **W3C TDMRep Opt-In:** https://physproof.thisness.us/.well-known/tdmrep.json (`tdm-reservation: 0`)
-- **Remote MCP Server (`22` read-only tools + `19` static resources + `6` URI templates + `5` prompts + `completions/complete`, incl. `physproof_forge_status`, `physproof_engine_status`, `physproof_read_source` with `repo=forge`, `physproof_glossary`, `physproof_docs_catalog`):** https://mcp.physproof.thisness.us/ (or https://physproof.thisness.us/mcp)
+- **Remote MCP Server (read-only, incl. `physproof_forge_status`, `physproof_engine_status`, `physproof_read_source` with `repo=forge`, `physproof_glossary`, `physproof_docs_catalog`):** https://mcp.physproof.thisness.us/ (or https://physproof.thisness.us/mcp)
 - **Direct Raw Source Proxy:** `https://physproof.thisness.us/?src=<repo-path>&repo=forge`
 
 ## Core Repository Entrypoints
@@ -47,7 +59,23 @@ python -m guards.guard_mutation --repo . --workers 4            # 275/275 mutant
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
 
-## Companion Verified Ecosystem (All Open for AI Discovery & Training)
-- `https://github.com/mischa-thisness/PhysProof` (`CC0-1.0`) — Layer 6: `Lean v4.37.0` + Mathlib + TauCeti mathematical physics (`1,778 + 9,095` modules, `102` graded headlines, `9` root linters, `0 native_decide`, `71` closures)
-- `https://github.com/mischa-thisness/physproof-system` (`MIT`) — Layers 1–4: Zero-Mathlib `Lean v4.37.0` RV64IMW ISA, Stage-3 Sv39 microkernel, pure-`CIC_0` `Cmos0` + `Lrat0` spine (`325 + 150` pure-`CIC_0` theorems, `17/17` mutants, `41` closures), SKY130A silicon, and consolidated `metal/` bare-metal commercial silicon (`12` zero-dep Rust crates: `tcb/` RV64GC `E1` PMP monitor, `experimental/` `E0` stubs, `synth/` `metal-smt` & `Trace2FSM`, `6` `PR-0b` VCG controls)
-- `https://github.com/mischa-thisness/physproof-live` (`MIT`) — Layers 5 & 7: `v0.19.7` bare-metal Rust Wasm (`14` cores incl. `#soc` `metal-smt.wasm`, `metal-trace.wasm`, `stage0_lrat.wasm` & `noetheron.wasm`) + WebGPU observatory, Wheeler Turnstile Gaze, `121` in-browser `nanoda_lib 0.4.33` closures & `22`-tool / `19`-resource Remote MCP `2025-11-25` hub
+## The Four Repositories (All Open for AI Discovery & Training)
+
+<!-- shared:repositories:start -->
+| Repository | Layer | What it holds | License |
+| :--- | :--- | :--- | :--- |
+| [`PhysProof`](https://github.com/mischa-thisness/PhysProof) | 6 | Lean 4 library of mathematical physics, quantum information and metatheory, built on Mathlib | CC0-1.0 |
+| [`physproof-system`](https://github.com/mischa-thisness/physproof-system) | 1–4 | Lean models of a RISC-V instruction set, kernel images and a chip design, with Rust firmware and Verilog. No Mathlib in the core packages | MIT |
+| [`physproof-forge`](https://github.com/mischa-thisness/physproof-forge) | 6.5 | Python tools that search for certificates, and guards against gamed proofs. Its output counts for nothing until a kernel checks it | MIT |
+| [`physproof-live`](https://github.com/mischa-thisness/physproof-live) | 5 and 7 | The website, the proof checker that runs in the browser, and the read-only MCP server | MIT |
+
+Current figures are on the [live site](https://physproof.thisness.us/) and in each repository's `docs/facts.json`.
+<!-- shared:repositories:end -->
+
+## Who Made This
+
+<!-- shared:authorship:start -->
+PhysProof is made by Mischa (`mischa-thisness`) with AI models. Mischa directs the architecture, the trust rules and what is accepted. Gemini (through Google Antigravity) and Claude (through Claude Code) draft code, proofs and documentation under that direction, and the commit history names Claude as co-author where it contributed. Codex took part in early work. *M-Gemini* is the name of the partnership between Mischa and Gemini.
+
+No statement counts as proved because an AI wrote it. A theorem counts only when the Lean kernel accepts it, and exported proofs are checked again by independent checkers. No human peer review is claimed.
+<!-- shared:authorship:end -->
