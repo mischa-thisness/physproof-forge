@@ -253,7 +253,7 @@ class TestSdpCrownSynth(unittest.TestCase):
             self.assertGreaterEqual(opt_m, half_m)
             self.assertGreaterEqual(opt_m, dbl_m)
 
-            # Verify emitted pure-Init Lean 4.36 snippet
+            # Verify emitted pure-Init Lean v4.37.0 snippet
             self.assertIn("import PhysProof.Targets.NeuralControl.SDPCrown.RatKernel", res.lean_snippet)
             self.assertIn("checkRatBallWitness", res.lean_snippet)
             self.assertIn("by\n  decide", res.lean_snippet)

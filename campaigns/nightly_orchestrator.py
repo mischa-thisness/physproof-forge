@@ -113,7 +113,7 @@ DEFAULT_DISCOVERY_TRACKS: tuple[DiscoveryTrackSpec, ...] = (
         estimated_cu=1.04,
         requested_vram_gib=0.0,
         requires_fp64=False,
-        verification_oracle="Lean v4.36.0 kernel + 9 root linters + nanoda_lib 0.4.33",
+        verification_oracle="Lean v4.37.0 kernel + 9 root linters + nanoda_lib 0.4.33",
         epistemic_class="candidate_for_class_a_kernel",
     ),
     DiscoveryTrackSpec(

@@ -494,7 +494,7 @@ def audit_zero_byte_surface(
         return False, [f"surface directory does not exist: {target_dir.name}"], {}
 
     allow_rel = {p.replace("\\", "/").lstrip("./") for p in (manifest_allowlist_relpaths or set())}
-    skip_dirs = {".git", ".lake", "__pycache__", "node_modules", ".venv", "venv", "target"}
+    skip_dirs = {".git", ".claude", ".lake", "__pycache__", "node_modules", ".venv", "venv", "target"}
     errors: list[str] = []
     files_scanned = 0
 
@@ -638,6 +638,7 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
     excluded_self = {"guards/spdx_audit.py", "guards/pple_receipt.py"}
     skip_dirs = {
         ".git",
+        ".claude",
         ".venv",
         "venv",
         ".pytest_cache",
@@ -708,10 +709,11 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
         "rust-toolchain.toml",
     }
     manifests_scanned = 0
+    manifest_skip_dirs = skip_dirs | {"target", "docs", "tests"}
     for p in sorted(repo.rglob("*")):
         if not p.is_file() or p.name not in manifest_names:
             continue
-        if any(part in (".git", "__pycache__", "build", "dist", "out", "target", ".lake", "docs", "tests") for part in p.parts):
+        if any(part in manifest_skip_dirs for part in p.relative_to(repo).parts):
             continue
         manifests_scanned += 1
         rel = p.relative_to(repo).as_posix()

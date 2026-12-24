@@ -65,7 +65,7 @@ DEFAULT_ALLOWED_AXIOMS: frozenset[str] = frozenset(
     }
 )
 
-# Lean 4.36 `Init` core non-unsafe opaques present in pure zero-Mathlib closures
+# Lean v4.37.0 `Init` core non-unsafe opaques present in pure zero-Mathlib closures
 # (e.g. `String.Internal.append` referenced by `Init` core string helpers).
 DEFAULT_ALLOWED_OPAQUES: frozenset[str] = frozenset(
     {

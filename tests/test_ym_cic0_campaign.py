@@ -54,7 +54,13 @@ class TestYMCic0AndCampaign(unittest.TestCase):
             validate_cu_budget(1.0, treasury_cu=3500.5)
 
     def test_sibling_teardown_rejected(self) -> None:
-        for sibling in ("physproof-cpt", "physproof-linter", "physproof-alphaproof"):
+        for sibling in (
+            "physproof-cpt",
+            "physproof-linter",
+            "physproof-alphaproof",
+            "physproof-main",
+            "physproof-metal",
+        ):
             with self.assertRaises(YMCampaignGuardError):
                 validate_teardown_target(sibling)
 

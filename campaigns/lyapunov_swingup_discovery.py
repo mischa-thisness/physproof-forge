@@ -23,7 +23,7 @@ via GPU STE-QAT + exact integer `Q4.11` BaB on Google Colab `U2`:
          tamper and uncontrolled decoherence `u = 0` rejected).
 
 Also emits standalone zero-Mathlib (`import Init` only, `0` axioms, `0` `sorry`,
-`0` `native_decide`) Lean `v4.36.0` certificates for both systems.
+`0` `native_decide`) Lean `v4.37.0` certificates for both systems.
 """
 from __future__ import annotations
 
@@ -697,7 +697,7 @@ def verify_frontier_system_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Zero-Mathlib Lean v4.36.0 Certificate Emitter (`import Init` only, 0 axioms)
+# Zero-Mathlib Lean v4.37.0 Certificate Emitter (`import Init` only, 0 axioms)
 # ---------------------------------------------------------------------------
 def _fmt_lean_int(n: int) -> str:
     return f"({n})" if n < 0 else str(n)
@@ -963,7 +963,7 @@ def emit_lean4_frontier_cert(
     payload: Dict[str, Any], *, include_full_tree_def: bool = True
 ) -> str:
     """Emit standalone zero-Mathlib (`import Init`, 0 axioms, 0 sorry, 0 native_decide)
-    Lean v4.36.0 certificate module for `acrobot_hybrid4d` or `toffoli3q6d`.
+    Lean v4.37.0 certificate module for `acrobot_hybrid4d` or `toffoli3q6d`.
     """
     ver = verify_frontier_system_payload(payload)
     if not ver["ok"]:
@@ -1981,10 +1981,10 @@ def run_lyapunov_swingup_replay(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Non-Local Neural Lyapunov Exact Q4.11 Aff4/Aff6 Replay & Lean v4.36.0 Emitter"
+        description="Non-Local Neural Lyapunov Exact Q4.11 Aff4/Aff6 Replay & Lean v4.37.0 Emitter"
     )
     parser.add_argument("--bundle-json", default=None, help="Optional external bundle JSON path")
-    parser.add_argument("--emit-lean-dir", default=None, help="Optional directory to write standalone Lean v4.36.0 certs")
+    parser.add_argument("--emit-lean-dir", default=None, help="Optional directory to write standalone Lean v4.37.0 certs")
     parser.add_argument("--out", default=None, help="Optional JSON report output path")
     args = parser.parse_args(argv)
 

@@ -21,6 +21,7 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
+from campaigns.colab_runner import PROTECTED_SIBLING_SESSIONS
 from forge.nanoda_fastpath import NanodaFastPathError
 from forge.ym_cic0_cert import build_from_wave2_results, verify_bdag_with_noetheron
 from guards.pple_receipt import assert_zero_pii
@@ -30,9 +31,6 @@ MAX_EXPEDITION_CU = 8.0
 TREASURY_FLOOR_CU = 3500.0
 ALLOWED_FP64_SKUS = frozenset({"a100", "h100", "cpu_highram", "cpu_high_ram_fp64"})
 BANNED_FP64_SKUS = frozenset({"t4", "l4", "g4", "tpu-v6e", "tpu_v6e", "v6e"})
-PROTECTED_SIBLING_SESSIONS = frozenset(
-    {"physproof-cpt", "physproof-linter", "physproof-alphaproof"}
-)
 
 
 class YMCampaignGuardError(ValueError):

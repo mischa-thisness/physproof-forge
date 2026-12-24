@@ -15,7 +15,7 @@ Provides:
        (a) `1-LSB` (`+/- 1/2048`) bias and output-weight tamper rejection.
        (b) Passive `u = 0` / uncontrolled decoherence rejection proving the neural policy is essential.
   4. Standalone zero-Mathlib (`import Init` only, 0 axioms, 0 `sorry`, 0 `native_decide`)
-     Lean v4.36.0 certificate emitter for all 3 systems.
+     Lean v4.37.0 certificate emitter for all 3 systems.
   5. Verified Metal Dual-ISA `.pcbm` v1 + `VMP1` bare-metal lowering targeting BOTH
      `RV64IM` (`ISA_RV64GC = 3`) and `AArch64` (`ISA_AARCH64 = 2`) with 100% branchless
      Q20 fixed-point execution, built-in Stage-0 VCG+LRAT verifiers matching `physproof-system/metal/tcb/`,
@@ -1263,7 +1263,7 @@ def audit_negative_controls_nd(
 
 
 # ---------------------------------------------------------------------------
-# Zero-Mathlib Lean v4.36.0 Certificate Emitter (`import Init` only, 0 axioms)
+# Zero-Mathlib Lean v4.37.0 Certificate Emitter (`import Init` only, 0 axioms)
 # ---------------------------------------------------------------------------
 def _fmt_lean_int(n: int) -> str:
     return f"({n})" if n < 0 else str(n)
@@ -1486,7 +1486,7 @@ def emit_lean4_system_cert(
     include_full_tree_def: bool = True,
 ) -> str:
     """Emit standalone zero-Mathlib (`import Init` only, 0 axioms, 0 sorry, 0 native_decide)
-    Lean v4.36.0 certificate module for `quadrotor6d`, `symplectic4d`, or `lindblad2q4d`.
+    Lean v4.37.0 certificate module for `quadrotor6d`, `symplectic4d`, or `lindblad2q4d`.
 
     Fails closed if exact integer verification or mandatory negative controls fail before emission.
     """

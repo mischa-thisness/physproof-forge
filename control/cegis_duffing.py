@@ -346,7 +346,7 @@ def main() -> None:
         "relu_activity": relu_stats,
         "saturation_state": sat_report,
         "first_unjustified_step": (
-            "Off-kernel Python Q4.11 BaB synthesis certificate; requires Lean 4.36 checkCertTree + "
+            "Off-kernel Python Q4.11 BaB synthesis certificate; requires Lean v4.37.0 checkCertTree + "
             "nanoda_lib Wasm replay before trust."
         ),
     }

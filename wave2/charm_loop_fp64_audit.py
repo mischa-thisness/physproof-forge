@@ -864,7 +864,7 @@ VERIFIED_U1_C4_NEFF: dict[str, Any] = {
 VERIFIED_V437_SANDBOX_SUMMARY: dict[str, Any] = {
     "sandbox_location": "/tmp/physproof-v437-sandbox",
     "physproof_head_sha": "335e1ce4393ff1c6262c0fd386f974f8f6a39de5",
-    "source_toolchain": "leanprover/lean4:v4.36.0",
+    "source_toolchain": "leanprover/lean4:v4.37.0",
     "target_toolchain": "leanprover/lean4:v4.37.0",
     "lakefile_check_build_rc": 0,
     "total_lean_files": 10861,

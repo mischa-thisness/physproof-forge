@@ -331,7 +331,7 @@ def build_wave2_class_c_receipt(
             "Empirical likelihood & nested sampling statistics are off-kernel Class C "
             "computations signed for execution provenance only; only the paired "
             "pure-Init Class A algebraic/disjointness certificate is machine-verified "
-            "by Lean 4.36 and nanoda_lib 0.4.33 Wasm."
+            "by Lean v4.37.0 and nanoda_lib 0.4.33 Wasm."
         ),
         "theory_id": theory_id,
         "lean_class_a_certificate": {

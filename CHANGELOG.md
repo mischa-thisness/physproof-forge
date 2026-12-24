@@ -2,9 +2,18 @@
 
 All notable changes to **physproof-forge** are documented in this file.
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+
+### Fixed
+- **Gate `G0-SPDX` `.claude` Worktree Exclusion, BOM Removal, Stale Lean `4.36` Cleanup, Sibling Session Centralization & Doc/Count Parity (`guards/{spdx_audit,guard_mutation,pple_receipt,ndjson_pin}.py`, `wave2/charm_loop_fp64_audit.py`, `campaigns/{colab_runner,ym_lattice_gribov_campaign,nightly_orchestrator,fleet_arbiter,lyapunov_swingup_discovery}.py`, `control/{cegis_duffing,polytope_crown_6d}.py`, `tests/{test_spdx_audit,test_ym_cic0_campaign,test_polytope_crown_6d,test_wave1a_synth}.py`, `docs/README.md`, `AGENTS.md`, `TRUST.md`, `README.md`, `llms.txt` — 2026-12-24):**
+  - Added `".claude"` to `skip_dirs` across all directory walks in `guards/spdx_audit.py` (`audit_zero_byte_surface`, `audit_source_tree` `.py`/`.lean` walks, and relative-path `manifest_skip_dirs`), eliminating `592` false positives from nested `.claude/worktrees/` checkouts while preserving fail-closed enforcement on non-`.claude` sibling directories; added positive + negative unit tests in `tests/test_spdx_audit.py` and `2` single-guard weakening mutants (`spdx_source_claude_skip_disabled`, `spdx_surface_claude_skip_disabled`) in `guards/guard_mutation.py` (**`275/275` killed** across `56` modules, `0` survived).
+  - Stripped UTF-8 BOM (`efbbbf`) from `guards/guard_mutation.py` (`0` BOM files remaining across repo).
+  - Updated machine-emitted stale Lean `4.36` strings (`guards/pple_receipt.py`, `wave2/charm_loop_fp64_audit.py`, `campaigns/nightly_orchestrator.py`, `control/cegis_duffing.py`) and comment/docstring references across `campaigns/`, `control/`, `guards/ndjson_pin.py`, and `tests/` to Lean `v4.37.0` (preserving `forge/slean_repl_prober.py`'s multi-version `SLEAN_TAG_BY_LEAN` release map with `DEFAULT_LEAN_VERSION = "4.37.0"`).
+  - Centralized `PROTECTED_SIBLING_SESSIONS` in `campaigns/colab_runner.py` (adding `physproof-cpt`, `physproof-linter`, `physproof-alphaproof`) and imported it directly in `campaigns/ym_lattice_gribov_campaign.py`.
+  - Indexed `docs/research/2026-12-21_lab_sweep_wave1_wave2_gpu_marathon_receipt.md` and `docs/research/2026-12-23_tauceti_t1_pr_readiness_receipt.md` in `docs/README.md` (`33/33` `docs/**/*.md` accounted for) and synchronized exact live test (`683` tests / `67` files), mutant (`275/275` across `56` modules), and directory counts across `AGENTS.md`, `TRUST.md`, `README.md`, and `llms.txt`.
 
 ### Added
 - **DR-20261223-49DF Symmetric 2×2 Dual-Kernel Tamper Arena Parity (`campaigns/ym_lattice_gribov_campaign.py` — 2026-12-23):**
@@ -347,3 +356,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `control/cegis_duffing.py`: GPU PyTorch Quantize-Before-Verify CEGIS loop for dissipative Strang-split ZOH 2D double-well Duffing control with opt-in `<= 0.2 Hz` diff-skipped `room=control` streaming (`UNVERIFIED / CANDIDATE` badge until kernel verified).
 - `control/emit_lean_shards.py`: Balanced pure-Lean shard emitter (`Spec.lean`, `Shard00..ShardK.lean`, `Assembly.lean`, `Theorem.lean`) and compact Canvas2D R2 replay exporter (`duffing-cert.json`).
 - `control/verify_cert.py` & `tests/test_q411_crown.py`: Standalone verifier and zero-dependency stdlib unit tests covering Lean `Int.ediv` parity, `Aff2` soundness, and tree sharding.
+
+[Unreleased]: https://github.com/mischa-thisness/physproof-forge/compare/v0.2.0...HEAD
+[0.1.0]: https://github.com/mischa-thisness/physproof-forge/commits/v0.2.0

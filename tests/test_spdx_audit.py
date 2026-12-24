@@ -456,6 +456,84 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertIn("banned_cc_by_4_code_header", joined_surf)
             self.assertIn("banned_arxiv_2612_15100_anc_cell_probe", joined_surf)
 
+    def test_claude_worktrees_skipped_across_source_and_surface_walks(self) -> None:
+        from guards.spdx_audit import audit_zero_byte_surface
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "wave2").mkdir()
+            (root / "PhysProof").mkdir()
+            (root / "wave2" / "clean.py").write_text("VALUE = 42\n", encoding="utf-8")
+            (root / "PhysProof" / "Clean.lean").write_text(
+                "import Init\ntheorem ok : True := trivial\n",
+                encoding="utf-8",
+            )
+            (root / "pyproject.toml").write_text(
+                '[project]\nname = "clean"\ndependencies = []\n',
+                encoding="utf-8",
+            )
+
+            # Nested .claude/worktrees/ checkout with self-copy patterns, .lean, manifest, and archive
+            wt = root / ".claude" / "worktrees" / "exp-branch"
+            (wt / "guards").mkdir(parents=True)
+            (wt / "PhysProof").mkdir(parents=True)
+            (wt / "guards" / "spdx_audit.py").write_text(
+                "import autoeft\nx = jax.pure_callback(f, y)\nurl = 'https://data.4tu.nl/x'\n",
+                encoding="utf-8",
+            )
+            (wt / "PhysProof" / "Tainted.lean").write_text(
+                "/- SPDX-License-Identifier: CC-BY-4.0 -/\n"
+                "import CslibFrontier.Computability.CellProbe\n",
+                encoding="utf-8",
+            )
+            (wt / "lakefile.toml").write_text(
+                'name = "bad"\ngit = "https://github.com/h5i-dev/NoCompiler"\n',
+                encoding="utf-8",
+            )
+            (wt / "dump.hdf5").write_bytes(b"\x89HDF\r\n\x1a\n")
+
+            ok_src, errs_src, summ_src = audit_source_tree(root)
+            self.assertTrue(ok_src, errs_src)
+            self.assertEqual(summ_src["python_files_scanned"], 1)
+            self.assertEqual(summ_src["lean_files_scanned"], 1)
+            self.assertEqual(summ_src["manifests_scanned"], 1)
+
+            ok_surf, errs_surf, summ_surf = audit_zero_byte_surface(root, surface="physproof_cc0")
+            self.assertTrue(ok_surf, errs_surf)
+            self.assertEqual(summ_surf["files_scanned"], 3)
+
+    def test_non_claude_sibling_dir_still_enforced_fail_closed(self) -> None:
+        from guards.spdx_audit import audit_zero_byte_surface
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / ".claude_unignored").mkdir()
+            (root / ".claude_unignored" / "bad.py").write_text(
+                "import autoeft\nurl = 'https://data.4tu.nl/articles/1'\n",
+                encoding="utf-8",
+            )
+            (root / ".claude_unignored" / "Bad.lean").write_text(
+                "/- SPDX-License-Identifier: CC-BY-4.0 -/\n",
+                encoding="utf-8",
+            )
+            (root / ".claude_unignored" / "lakefile.toml").write_text(
+                'name = "bad"\ngit = "https://github.com/h5i-dev/NoCompiler"\n',
+                encoding="utf-8",
+            )
+
+            ok_src, errs_src, _ = audit_source_tree(root)
+            self.assertFalse(ok_src)
+            joined_src = "\n".join(errs_src)
+            self.assertIn("forbidden_import_autoeft", joined_src)
+            self.assertIn("banned_cc_by_4_lean_header", joined_src)
+            self.assertIn("banned_nocompiler_manifest", joined_src)
+
+            ok_surf, errs_surf, _ = audit_zero_byte_surface(root, surface="physproof_cc0")
+            self.assertFalse(ok_surf)
+            joined_surf = "\n".join(errs_surf)
+            self.assertIn("hard_blocked_spdx", joined_surf)
+            self.assertIn("non_cc0_cc_by_4_forbidden", joined_surf)
+
 
 if __name__ == "__main__":
     unittest.main()

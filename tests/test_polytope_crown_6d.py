@@ -1,5 +1,5 @@
 """Pure-stdlib unit tests for N-DOF (N in {2, 4, 6}) Polytope CROWN exact integer verifier,
-zero-Mathlib Lean v4.36.0 certificate emitter, and Verified Metal Dual-ISA (RV64IM + AArch64)
+zero-Mathlib Lean v4.37.0 certificate emitter, and Verified Metal Dual-ISA (RV64IM + AArch64)
 `.pcbm` v1 lowering across 6D Quadrotor, 4D Symplectic Verlet, and 2-Qubit Lindblad controllers.
 """
 from __future__ import annotations

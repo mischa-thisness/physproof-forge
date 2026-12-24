@@ -9,7 +9,7 @@ Coordinates the shared 3x Google AI Ultra 20X Colab pool (`~9,994 CU` banked,
 between two sovereign sibling research programs:
 
   1. `physproof_verified_metal`:
-       - `PhysProof` (`Lean v4.36.0`), `physproof-system` (`Lean v4.37.0`),
+       - `PhysProof` (`Lean v4.37.0`), `physproof-system` (`Lean v4.37.0`),
          `physproof-forge` (Waves 0-3, `Q4.11` / `SDP`-CROWN, UV/BSM), and
          `Verified Metal` (`.pcbm` Stage-0 `VCG+LRAT`, `metal-smt` `QF_ABV`,
          `Trace2FSM` Active L* `.hcd`).

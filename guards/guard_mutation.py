@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Pure-stdlib Guard-Mutation CI Gate for `physproof-forge/guards/`.
 
 Adapted from the single-guard mutation verification discipline: positive tests
@@ -397,6 +397,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected",
         description="Disables arXiv:2612.15100 anc/ cell-probe provenance check in audit_zero_byte_surface",
+    ),
+    GuardMutant(
+        mutant_id="spdx_source_claude_skip_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor='        ".git",\n        ".claude",\n        ".venv",',
+        replacement='        ".git",\n        ".venv",',
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_non_claude_sibling_dir_still_enforced_fail_closed",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_claude_worktrees_skipped_across_source_and_surface_walks",
+        description="Removes .claude worktree directory from audit_source_tree skip_dirs",
+    ),
+    GuardMutant(
+        mutant_id="spdx_surface_claude_skip_disabled",
+        rel_path="guards/spdx_audit.py",
+        anchor='    skip_dirs = {".git", ".claude", ".lake", "__pycache__", "node_modules", ".venv", "venv", "target"}',
+        replacement='    skip_dirs = {".git", ".lake", "__pycache__", "node_modules", ".venv", "venv", "target"}',
+        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_non_claude_sibling_dir_still_enforced_fail_closed",
+        negative_test="tests.test_spdx_audit.TestSpdxAudit.test_claude_worktrees_skipped_across_source_and_surface_walks",
+        description="Removes .claude worktree directory from audit_zero_byte_surface skip_dirs",
     ),
     # --- campaigns/colab_runner.py ---
     GuardMutant(
