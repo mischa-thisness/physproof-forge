@@ -213,6 +213,8 @@ def build_lab_ym_manifest(
                 "url": "/proof-ym_area_law_cic0.ndjson.gz",
                 "ndjson_gz_filename": "ym_area_law_cic0.ndjson.gz",
                 "bdag_filename": "ym_area_law_cic0.bdag",
+                "tamper_bdag_filename": "ym_area_law_cic0_tamper.bdag",
+                "tamper_bdag_rc": 2,
                 "zero_axioms": True,
                 "raw_bytes": area_c.get("raw_bytes", 0),
                 "gz_bytes": area_c.get("gz_bytes", 0),
@@ -233,6 +235,8 @@ def build_lab_ym_manifest(
                 "url": "/proof-ym_gribov_copy_cic0.ndjson.gz",
                 "ndjson_gz_filename": "ym_gribov_copy_cic0.ndjson.gz",
                 "bdag_filename": "ym_gribov_copy_cic0.bdag",
+                "tamper_bdag_filename": "ym_gribov_copy_cic0_tamper.bdag",
+                "tamper_bdag_rc": 2,
                 "zero_axioms": True,
                 "raw_bytes": grib_c.get("raw_bytes", 0),
                 "gz_bytes": grib_c.get("gz_bytes", 0),
@@ -249,6 +253,24 @@ def build_lab_ym_manifest(
             },
         },
         "tamper_bdag_filename": "ym_area_law_cic0_tamper.bdag",
+        "tamper_mutants": [
+            {
+                "key": "ym_area_law_cic0",
+                "bdag_filename": "ym_area_law_cic0_tamper.bdag",
+                "bdag_rc": 2,
+                "kernel_tamper_mode": "corrupt_target_thm_expr",
+                "description": "1-byte flipped Durhuus-Frohlich area-law .bdag + mutated target thm proof term in .ndjson",
+                "rejected": True,
+            },
+            {
+                "key": "ym_gribov_copy_cic0",
+                "bdag_filename": "ym_gribov_copy_cic0_tamper.bdag",
+                "bdag_rc": 2,
+                "kernel_tamper_mode": "corrupt_target_thm_expr",
+                "description": "1-byte flipped 3D Coulomb Gribov-copy .bdag + mutated target thm proof term in .ndjson",
+                "rejected": True,
+            },
+        ],
     }
     assert_zero_pii(json.dumps(manifest))
     return manifest
@@ -273,23 +295,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     validate_cu_budget(est_cu)
 
     receipt = build_from_wave2_results(gpu_results, args.closures_dir)
-    # Emit a deterministic proof-body-corrupted .bdag tamper fixture verified to fail in noetheron.wasm
-    area_bdag = args.closures_dir / "ym_area_law_cic0.bdag"
-    if area_bdag.exists():
-        orig = area_bdag.read_bytes()
-        tampered: bytes | None = None
-        for offset in (len(orig) - 1, len(orig) // 2, 64, 16, 4):
-            if 0 <= offset < len(orig):
-                cand = bytearray(orig)
-                cand[offset] ^= 0xFF
-                try:
-                    verify_bdag_with_noetheron(bytes(cand))
-                except NanodaFastPathError:
-                    tampered = bytes(cand)
-                    break
-        if tampered is None:
-            raise YMCampaignGuardError("Failed to construct a noetheron.wasm-rejected BDAG tamper fixture.")
-        (args.closures_dir / "ym_area_law_cic0_tamper.bdag").write_bytes(tampered)
+    # Emit deterministic proof-body-corrupted .bdag tamper fixtures verified to fail in noetheron.wasm for BOTH closures
+    for stem in ("ym_area_law_cic0", "ym_gribov_copy_cic0"):
+        bdag_p = args.closures_dir / f"{stem}.bdag"
+        if bdag_p.exists():
+            orig = bdag_p.read_bytes()
+            tampered: bytes | None = None
+            for offset in (len(orig) - 1, len(orig) // 2, 64, 16, 4):
+                if 0 <= offset < len(orig):
+                    cand = bytearray(orig)
+                    cand[offset] ^= 0xFF
+                    try:
+                        verify_bdag_with_noetheron(bytes(cand))
+                    except NanodaFastPathError:
+                        tampered = bytes(cand)
+                        break
+            if tampered is None:
+                raise YMCampaignGuardError(f"Failed to construct a noetheron.wasm-rejected BDAG tamper fixture for {stem}.")
+            (args.closures_dir / f"{stem}_tamper.bdag").write_bytes(tampered)
     manifest = build_lab_ym_manifest(gpu_results, receipt)
     args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
     args.manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
