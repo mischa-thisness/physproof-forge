@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Documents That a Machine Can Check (`SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/docs-gate.json`, `docs/facts.json`, `.github/workflows/docs.yml` — 2026-12-24):** a private route for security reports, rules for contributions, and a gate that compares figures with commands, shared texts with `physproof-live/docs/shared/`, and strong words with graded evidence. It plants deliberate errors to test itself.
+
+### Changed
+- **Figures and Authorship (`README.md`, `llms.txt`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` — 2026-12-24):** `CITATION.cff` still gave 227 mutants and 60 test files. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini, and `README.md` and `llms.txt` list what nobody should claim.
+
 ### Fixed
 - **Gate `G0-SPDX` `.claude` Worktree Exclusion, BOM Removal, Stale Lean `4.36` Cleanup, Sibling Session Centralization & Doc/Count Parity (`guards/{spdx_audit,guard_mutation,pple_receipt,ndjson_pin}.py`, `wave2/charm_loop_fp64_audit.py`, `campaigns/{colab_runner,ym_lattice_gribov_campaign,nightly_orchestrator,fleet_arbiter,lyapunov_swingup_discovery}.py`, `control/{cegis_duffing,polytope_crown_6d}.py`, `tests/{test_spdx_audit,test_ym_cic0_campaign,test_polytope_crown_6d,test_wave1a_synth}.py`, `docs/README.md`, `AGENTS.md`, `TRUST.md`, `README.md`, `llms.txt` — 2026-12-24):**
   - Added `".claude"` to `skip_dirs` across all directory walks in `guards/spdx_audit.py` (`audit_zero_byte_surface`, `audit_source_tree` `.py`/`.lean` walks, and relative-path `manifest_skip_dirs`), eliminating `592` false positives from nested `.claude/worktrees/` checkouts while preserving fail-closed enforcement on non-`.claude` sibling directories; added positive + negative unit tests in `tests/test_spdx_audit.py` and `2` single-guard weakening mutants (`spdx_source_claude_skip_disabled`, `spdx_surface_claude_skip_disabled`) in `guards/guard_mutation.py` (**`275/275` killed** across `56` modules, `0` survived).

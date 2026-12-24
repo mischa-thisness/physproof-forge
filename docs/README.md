@@ -1,6 +1,6 @@
 # `physproof-forge` — Executive Council Decisions & Deep Research Dossiers
 
-Public archive of adversarial Executive Council deliberations and primary-source Deep Research dossiers governing **`mischa-thisness/physproof-forge`** (built collaboratively by **M-Gemini**: **Mischa** + **Gemini** via Google Antigravity) and its zero-trust synthesis interfaces with [`PhysProof`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md), [`physproof-system`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md), and [`physproof-live`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md).
+Public archive of adversarial Executive Council deliberations and primary-source Deep Research dossiers governing **`mischa-thisness/physproof-forge`** (made by Mischa with AI models, [who does what](../README.md#ai-authorship--provenance)) and its zero-trust synthesis interfaces with [`PhysProof`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/README.md), [`physproof-system`](https://github.com/mischa-thisness/physproof-system/blob/main/docs/README.md), and [`physproof-live`](https://github.com/mischa-thisness/physproof-live/blob/main/docs/README.md).
 
 All documents in this archive have been scrubbed of local workstation paths, hostnames, private endpoints, and personal metadata.
 
