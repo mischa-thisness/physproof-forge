@@ -759,20 +759,21 @@ def quad_lyap_zbox_upper_q20_nd(box_z: QBoxN, pz_q3: Sequence[Sequence[int]]) ->
     """Exact Q20 upper bound on V(Tz) over N-D box_z via all 2^N convex vertices."""
     dim = box_z.dim
     ax = box_z.axes
-    max_q5: Optional[int] = None
-    for mask in range(1 << dim):
-        z = [ax[k].hi if ((mask >> k) & 1) else ax[k].lo for k in range(dim)]
-        val_q5 = 0
-        for i in range(dim):
-            row = pz_q3[i]
-            zi = z[i]
-            acc = 0
-            for j in range(dim):
-                acc += row[j] * z[j]
-            val_q5 += zi * acc
-        if max_q5 is None or val_q5 > max_q5:
+    # Gray code: each vertex differs from the one before in one coordinate, so the exact value needs `dim` steps
+    # and not `dim`^2. grad[k] is the k-th entry of (P + P^T) z.
+    both = [[pz_q3[k][j] + pz_q3[j][k] for j in range(dim)] for k in range(dim)]
+    z = [a.lo for a in ax]
+    grad = [sum(b * v for b, v in zip(row, z)) for row in both]
+    val_q5 = sum(z[i] * sum(p * v for p, v in zip(pz_q3[i], z)) for i in range(dim))
+    max_q5 = val_q5
+    for step in range(1, 1 << dim):
+        k = (step & -step).bit_length() - 1
+        delta = ax[k].hi - z[k] if z[k] == ax[k].lo else ax[k].lo - z[k]
+        val_q5 += delta * grad[k] + delta * delta * pz_q3[k][k]
+        z[k] += delta
+        grad = [g + delta * b for g, b in zip(grad, both[k])]
+        if val_q5 > max_q5:
             max_q5 = val_q5
-    assert max_q5 is not None
     return (max_q5 + Q4 - 1) // Q4
 
 
