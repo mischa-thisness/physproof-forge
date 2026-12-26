@@ -18,7 +18,6 @@ from forge.nanoda_fastpath import (
     SCHEMA_NANODA_FASTPATH,
     NanodaFastPathError,
     main,
-    resolve_default_kernel_wasm,
     verify_cic0_closure_with_nanoda,
 )
 from guards.kernel_primitives import LAWS, counting_probe, prepare_primitive_audit

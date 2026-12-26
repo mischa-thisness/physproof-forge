@@ -2470,8 +2470,6 @@ def emit_pqc_mm0_coanchor() -> dict[str, Any]:
         "mmb_magic_ok": mmb_bytes[:4] == b"MM0B",
         "mm0_sha256": hashlib.sha256(mm0_text.encode("utf-8")).hexdigest(),
         "mmb_sha256": hashlib.sha256(mmb_bytes).hexdigest(),
-        "mm0_text": mm0_text,
-        "mmb_raw": mmb_bytes,
     }
 
 
@@ -2722,7 +2720,6 @@ def apply_cross_isa_system_sim_transfer(
 def run_pqc_superopt_campaign(
     *,
     vectors_per_primitive: int = 2048,
-    verify_rv64_words: bool = True,
     carried_system_sim_path: Path | str | None = None,
     system_sim_out_path: Path | str | None = None,
     policy_model: str = DEFAULT_PHYSPROOF_MODEL,
@@ -2759,7 +2756,7 @@ def run_pqc_superopt_campaign(
                 raise RuntimeError(f"Superoptimized failed for {prim}/{isa}: {opt_res.failure_reason}")
 
             rv64_words_verified = False
-            if isa == "RV64IM" and verify_rv64_words:
+            if isa == "RV64IM":
                 base_words = assemble_rv64im_words(base_prog, include_ret=True)
                 opt_words = assemble_rv64im_words(opt_prog, include_ret=True)
                 oracle = REFERENCE_ORACLES[prim]
@@ -2864,15 +2861,7 @@ def run_pqc_superopt_campaign(
         "total_vector_checks": sum(k["vectors_verified"] for k in kernels),
         "kernels": kernels,
         "mutant_suite": mut_report,
-        "mm0_coanchor": {
-            "claim_count": mm0_report["claim_count"],
-            "claims": mm0_report["claims"],
-            "mm0_bytes": mm0_report["mm0_bytes"],
-            "mmb_bytes": mm0_report["mmb_bytes"],
-            "mmb_magic_ok": mm0_report["mmb_magic_ok"],
-            "mm0_sha256": mm0_report["mm0_sha256"],
-            "mmb_sha256": mm0_report["mmb_sha256"],
-        },
+        "mm0_coanchor": mm0_report,
         "rv64_hex_catalog": rv64_hex_catalog,
         "pple_v1": {
             "validated": pple_ok,

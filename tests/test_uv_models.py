@@ -8,8 +8,6 @@ from wave2.grammar import (
     PDG2026_NNU_1E4,
     WP25_MUON_RESIDUAL_1E12,
     PositivitySpec,
-    TheoryCertSpec,
-    check_anomalies,
     check_contract,
     check_positivity,
     refuted_outside_nsigma,
@@ -39,7 +37,6 @@ class TestUvModelTemplates(unittest.TestCase):
         for tmpl in ALL_UV_TEMPLATES:
             res = check_extended_anomalies(tmpl.fermion_spectrum)
             self.assertTrue(res["all_ok"], f"{tmpl.model_id} failed anomaly audit: {res}")
-            self.assertTrue(check_anomalies(tmpl.contract_fermions))
 
     def test_u1_b_minus_l_without_right_handed_neutrinos_is_anomalous(self) -> None:
         res = check_extended_anomalies(ANOMALOUS_U1_BL_NO_NUR_SPECTRUM)

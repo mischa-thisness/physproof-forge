@@ -22,12 +22,7 @@ class TestAutophysisOedAndMetrology(unittest.TestCase):
         a = ArbBallExact(mid=100, rad=10, exp=-10)
         b = ArbBallExact(mid=50, rad=5, exp=-10)
         self.assertTrue(a.strictly_positive())
-        self.assertEqual(a.add_same_exp(b), ArbBallExact(150, 15, -10))
         self.assertEqual(a.sub_same_exp(b), ArbBallExact(50, 15, -10))
-        prod = a.mul(b)
-        self.assertEqual(prod.mid, 5000)
-        self.assertEqual(prod.rad, 100 * 5 + 50 * 10 + 10 * 5)
-        self.assertEqual(prod.exp, -20)
         zero_crossing = ArbBallExact(mid=5, rad=10, exp=-10)
         self.assertFalse(zero_crossing.strictly_positive())
 

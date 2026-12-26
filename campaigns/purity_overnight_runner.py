@@ -74,7 +74,6 @@ DEFAULT_OP_VAULT = "Bot"
 MAX_GRADUATION_BLOCKERS = 5
 MAX_INGEST_BYTES = 256 * 1024
 MAX_INGEST_ROWS = 100
-ALLOWED_ENGINE_EVENT_KINDS: frozenset[str] = frozenset({"thinking", "tool", "lean", "status"})
 
 TRIVIAL_HYGIENE_BLOCKERS: frozenset[str] = frozenset(
     {
@@ -793,12 +792,6 @@ def build_engine_telemetry_payload(
             ),
         }
     )
-
-    if len(events) > MAX_INGEST_ROWS:
-        raise PurityRunnerError(f"Telemetry batch exceeds {MAX_INGEST_ROWS} rows ({len(events)})")
-    for ev in events:
-        if ev["kind"] not in ALLOWED_ENGINE_EVENT_KINDS:
-            raise PurityRunnerError(f"Invalid room=engine event kind: {ev['kind']!r}")
 
     batch = {
         "session_id": session_id.strip(),

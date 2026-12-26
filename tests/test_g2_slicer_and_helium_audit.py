@@ -220,14 +220,11 @@ class TestStaticBlindAuditGate(unittest.TestCase):
         self.assertEqual(leaked, [], f"Prompt contamination detected: {leaked}")
 
         # Also assert zero exact module-leaf or distinctive decl-name leakage from M0 & holdout JSONs
-        import re
         generic_english_leaves = {"Soundness"}
         for bp in (
             REPO_ROOT / "benchmarks" / "vacuity_m0_36.json",
             REPO_ROOT / "benchmarks" / "vacuity_m0_holdout_12.json",
         ):
-            if not bp.is_file():
-                continue
             doc = json.loads(bp.read_text(encoding="utf-8"))
             for it in doc.get("items") or []:
                 leaf = it["module"].rsplit(".", 1)[-1]

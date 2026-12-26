@@ -290,7 +290,6 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                 kernel_wasm_path=kwasm,
                 noetheron_wasm_path=nwasm,
                 specs=specs,
-                include_strong_duality=True,
             )
             validate_magic_cert_receipt(receipt)
             self.assertEqual(len(receipt["certificates"]), 4)

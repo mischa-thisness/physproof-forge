@@ -62,30 +62,6 @@ theorem gauge_conj_trace_inv (R : Lifted.OrdRing) (g0 g1 g2 g3 u0 u1 u2 u3 : R.c
       = (g0 * g0 + g1 * g1 + g2 * g2 + g3 * g3) * u0;
   ring
 
--- Universal quaternion multiplication associativity (real trace component).
-theorem quat_mul_assoc_0 (R : Lifted.OrdRing) (a0 a1 a2 a3 b0 b1 b2 b3 c0 c1 c2 c3 : R.car) :
-    qmul0 R
-      (qmul0 R a0 a1 a2 a3 b0 b1 b2 b3)
-      (qmul1 R a0 a1 a2 a3 b0 b1 b2 b3)
-      (qmul2 R a0 a1 a2 a3 b0 b1 b2 b3)
-      (qmul3 R a0 a1 a2 a3 b0 b1 b2 b3)
-      c0 c1 c2 c3
-      =
-    qmul0 R a0 a1 a2 a3
-      (qmul0 R b0 b1 b2 b3 c0 c1 c2 c3)
-      (qmul1 R b0 b1 b2 b3 c0 c1 c2 c3)
-      (qmul2 R b0 b1 b2 b3 c0 c1 c2 c3)
-      (qmul3 R b0 b1 b2 b3 c0 c1 c2 c3) :=
-  show (a0 * b0 - a1 * b1 - a2 * b2 - a3 * b3) * c0
-      - (a0 * b1 + a1 * b0 + a2 * b3 - a3 * b2) * c1
-      - (a0 * b2 - a1 * b3 + a2 * b0 + a3 * b1) * c2
-      - (a0 * b3 + a1 * b2 - a2 * b1 + a3 * b0) * c3
-      = a0 * (b0 * c0 - b1 * c1 - b2 * c2 - b3 * c3)
-      - a1 * (b0 * c1 + b1 * c0 + b2 * c3 - b3 * c2)
-      - a2 * (b0 * c2 - b1 * c3 + b2 * c0 + b3 * c1)
-      - a3 * (b0 * c3 + b1 * c2 - b2 * c1 + b3 * c0);
-  ring
-
 -- 2. Universal ordered-ring exponential decay monotonicity & weighted-sum-of-squares PSD.
 def rpow (R : Lifted.OrdRing) (x : R.car) (k : Nat) : R.car :=
   induction k with | zero => 1 | succ j ih => ih * x
@@ -219,8 +195,6 @@ def posLt (a b : Pos) : Bool :=
   | eq => Bool.false
   | gt => Bool.false
 
-def b0 : BNat := BNat.zero
-def b1 : BNat := BNat.pos Pos.xH
 def b24 : BNat := BNat.pos (Pos.xO (Pos.xO (Pos.xO (Pos.xI Pos.xH))))
 
 def bPos (a : BNat) : Bool :=
@@ -253,7 +227,6 @@ structure ZInt : Type where
   p n : BNat
 
 def z0 : ZInt := ZInt.mk BNat.zero BNat.zero
-def z1 : ZInt := ZInt.mk b1 BNat.zero
 
 def zadd (a b : ZInt) : ZInt := ZInt.mk (bAdd a.p b.p) (bAdd a.n b.n)
 def zneg (a : ZInt) : ZInt := ZInt.mk a.n a.p
@@ -280,9 +253,6 @@ def zqmul (a b : ZQuat) : ZQuat :=
 
 def zqconj (q : ZQuat) : ZQuat := ZQuat.mk q.a0 (zneg q.a1) (zneg q.a2) (zneg q.a3) q.den
 def zqneg (q : ZQuat) : ZQuat := ZQuat.mk (zneg q.a0) (zneg q.a1) (zneg q.a2) (zneg q.a3) q.den
-def zqscale (k : BNat) (q : ZQuat) : ZQuat :=
-  let kz := ZInt.mk k BNat.zero;
-  ZQuat.mk (zmul kz q.a0) (zmul kz q.a1) (zmul kz q.a2) (zmul kz q.a3) (bMul k q.den)
 
 def zqeq (a b : ZQuat) : Bool :=
   Lifted.band (bEq a.den b.den)
@@ -600,12 +570,6 @@ def checkZeroMean24 (v : ZList) : Bool :=
     (Lifted.band (zeq (colorSum8 v 0) z0)
       (Lifted.band (zeq (colorSum8 v 1) z0) (zeq (colorSum8 v 2) z0)))
 
-def mod3 (n : Nat) : Nat :=
-  induction n with | zero => 0 | succ k ih => Lifted.cond (Nat.beq ih 2) 0 (Nat.succ ih)
-
-def div3 (n : Nat) : Nat :=
-  induction n with | zero => 0 | succ k ih => Lifted.cond (Nat.beq (mod3 k) 2) (Nat.succ ih) ih
-
 def siteX0 (s : Nat) : Nat := Lifted.cond (Nat.ble 4 s) 1 0
 def siteX1 (s : Nat) : Nat :=
   Lifted.cond (Nat.beq s 2) 1
@@ -641,11 +605,6 @@ def fpEntry2x2x2 (U : Nat → Nat → Nat → Nat → ZQuat) (s a t b : Nat) : Z
         (Lifted.cond (Lifted.band (Lifted.bnot d0) (Lifted.band (Lifted.bnot d1) d2))
           (zadd (fpKEntry (U 2 sx0 sx1 sx2) a b) (fpKEntry (U 2 tx0 tx1 tx2) b a))
           z0)))
-
-def fpRedEntry2x2x2Fast (U : Nat → Nat → Nat → Nat → ZQuat) (si ai sj aj : Nat) : ZInt :=
-  zadd
-    (zsub (fpEntry2x2x2 U si ai sj aj) (fpEntry2x2x2 U si ai 0 aj))
-    (zsub (fpEntry2x2x2 U 0 ai 0 aj) (fpEntry2x2x2 U 0 ai sj aj))
 
 inductive SRow : Type
   | nil : SRow

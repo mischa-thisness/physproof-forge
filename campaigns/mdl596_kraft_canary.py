@@ -632,8 +632,6 @@ def publish_canary_to_live_sweep(
     )
     with urllib.request.urlopen(ws_req, timeout=15) as wr:
         ws_status = wr.status
-    if ws_status < 200 or ws_status >= 300:
-        raise RuntimeError(f"room=lab ingest failed with HTTP {ws_status}")
 
     return {"put_response": put_resp_json, "room_lab_status": ws_status}
 

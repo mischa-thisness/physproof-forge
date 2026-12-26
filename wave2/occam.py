@@ -298,7 +298,6 @@ def run_nautilus_evidence(
 ) -> dict[str, Any]:
     """Run vectorized `nautilus-sampler v1.0.6` (MIT) + `anesthetic v2.16.0` (MIT) diagnostics."""
     import numpy as np  # type: ignore
-    from anesthetic import NestedSamples  # type: ignore
     from nautilus import Prior, Sampler  # type: ignore
 
     prior = Prior()
@@ -332,11 +331,9 @@ def run_nautilus_evidence(
     #   d_G = 2 * Var_P(logL) = 2 * sum(w * (logL - <logL>)^2)
     log_z = float(sampler.log_z)
     mean_ll = float(np.sum(weights * log_l))
-    var_ll = float(np.sum(weights * (log_l - mean_ll) ** 2))
     d_kl = mean_ll - log_z
-    d_g = 2.0 * var_ll
 
-    # Cross-check with anesthetic.MCMCSamples / NestedSamples container
+    # Cross-check with anesthetic.MCMCSamples
     from anesthetic import MCMCSamples  # type: ignore
 
     anes = MCMCSamples(
@@ -367,7 +364,6 @@ def run_nautilus_evidence(
         "best_theta": best_theta,
         "modes": modes,
         "d_kl_nats": round(d_kl, 5),
-        "d_g_handley": round(d_g, 5),
         "d_g_anesthetic": round(anes_d_g, 5),
     }
 
@@ -475,7 +471,6 @@ def run_occam_4diagnostic_panel(
         max_log_likelihood=sm_log_l,
         n_free_params=0,
         n_observations=n_observations,
-        operator_grammar_depth=0,
         ast_tokens=[],
         ast_vocab_size=fixed_ast_vocab,
         require_kraft_valid=True,
@@ -485,7 +480,6 @@ def run_occam_4diagnostic_panel(
         max_log_likelihood=naut_1x["max_log_l"],
         n_free_params=ndim,
         n_observations=n_observations,
-        operator_grammar_depth=ndim,
         ast_tokens=list(range(ndim)),
         ast_vocab_size=fixed_ast_vocab,
         require_kraft_valid=True,

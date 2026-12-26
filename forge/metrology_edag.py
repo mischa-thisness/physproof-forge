@@ -2,19 +2,15 @@
 & Justification Logic (`t : F` / `isCounter` AGM Defeaters) -> Canonical `.edag` v0.1.
 
 Strictly Python >= 3.10 standard library ONLY (`pyproject.toml` `dependencies = []`
-enforced by `guards/spdx_audit.py`; `kernel_authority = 0`). Optional `pyhf` execution
-is strictly out-of-process subprocess invocation when explicitly requested.
+enforced by `guards/spdx_audit.py`; `kernel_authority = 0`).
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import math
-import subprocess
-import sys
 from dataclasses import dataclass
 from fractions import Fraction
-from pathlib import Path
 from typing import Any, Sequence
 
 KERNEL_AUTHORITY_METROLOGY = 0
@@ -31,39 +27,12 @@ class MetrologyMeasurement:
     uncertainty_rat: tuple[int, int]
     cal_ancestors: tuple[str, ...]
     doi: str
-    cov_block_id: str = ""
-    extra_meta: tuple[tuple[str, str], ...] = ()
 
     def value_fraction(self) -> Fraction:
         return Fraction(self.value_rat[0], self.value_rat[1])
 
     def uncertainty_fraction(self) -> Fraction:
         return Fraction(self.uncertainty_rat[0], self.uncertainty_rat[1])
-
-
-@dataclass(frozen=True)
-class JustificationClaim:
-    """Justification Logic `t : F` entry (`DR-20261220-4B50` / Artemov LP + AGM defeaters)."""
-
-    claim_id: str
-    term_t: str
-    formula_f: str
-    source_standard: str
-    epistemic_class: str  # "CLASS_A" | "CLASS_C" | "QUARANTINED_BRANCH"
-    cal_ancestors: tuple[str, ...]
-    edag_sha256: str
-
-
-@dataclass(frozen=True)
-class AgmDefeater:
-    """AGM belief-revision defeater (`isCounter`) targeting a Justification Logic claim."""
-
-    defeater_id: str
-    target_claim_id: str
-    is_counter: bool
-    tension_sigma: float
-    reason: str
-    evidence_doi: str
 
 
 # ---------------------------------------------------------------------------
@@ -141,7 +110,7 @@ def parse_hepdata_101_table(doc: dict[str, Any]) -> list[MetrologyMeasurement]:
 
 
 # ---------------------------------------------------------------------------
-# 3. HS3 (HEP Statistics Serialization Standard) + Optional Out-of-Process pyhf
+# 3. HS3 (HEP Statistics Serialization Standard)
 # ---------------------------------------------------------------------------
 def parse_hs3_workspace(doc: dict[str, Any]) -> dict[str, Any]:
     """Validate and extract exact likelihood metadata from an HS3 JSON workspace."""
@@ -162,29 +131,6 @@ def parse_hs3_workspace(doc: dict[str, Any]) -> dict[str, Any]:
             json.dumps(doc, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest(),
     }
-
-
-def run_optional_pyhf_out_of_process(spec_path: Path, *, timeout_s: float = 30.0) -> dict[str, Any]:
-    """Optional out-of-process `pyhf` invocation (zero in-process third-party import)."""
-    code = (
-        "import json, sys; import pyhf; "
-        "spec = json.load(open(sys.argv[1], encoding='utf-8')); "
-        "ws = pyhf.Workspace(spec); model = ws.model(); "
-        "print(json.dumps({'ok': True, 'pyhf_version': pyhf.__version__, 'channels': len(model.config.channels)}))"
-    )
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-c", code, str(spec_path)],
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"ok": False, "available": False, "reason": str(exc)}
-    if proc.returncode != 0:
-        return {"ok": False, "available": False, "reason": (proc.stderr or proc.stdout).strip()[:200]}
-    return json.loads(proc.stdout.strip())
 
 
 # ---------------------------------------------------------------------------

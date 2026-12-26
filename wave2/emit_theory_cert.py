@@ -23,7 +23,6 @@ from typing import Any
 from guards.pple_receipt import assert_zero_pii
 from guards.rsi_guard import is_allowed_theory_cert_path
 from wave2.grammar import (
-    PDG2026_NNU_1E4,
     SM_ONE_GEN_FERMIONS,
     WP25_MUON_RESIDUAL_1E12,
     PositivitySpec,

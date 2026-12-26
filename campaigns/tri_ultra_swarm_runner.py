@@ -596,7 +596,6 @@ def _build_remote_script_for_job(
             session_name=job.session_name,
             shard_index=1,
             num_shards=3,
-            trained_bundle_b64=str(ctx.get("trained_12d_bundle_b64", "")),
             lean_certs_b64=dict(ctx.get("lean_certs_b64", {})),
         )
     elif job.script_kind == "u3_clfcbf_s2":
@@ -608,7 +607,6 @@ def _build_remote_script_for_job(
             session_name=job.session_name,
             shard_index=2,
             num_shards=3,
-            trained_bundle_b64=str(ctx.get("trained_12d_bundle_b64", "")),
         )
     else:
         raise ValueError(f"Unknown script_kind: {job.script_kind!r}")

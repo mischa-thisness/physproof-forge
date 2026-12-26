@@ -1573,9 +1573,7 @@ def compute_ndjson_kernel_pin(
                 for m in members:
                     type_cone_names.add(m)
                     visited_type.add(m)
-                for r in sorted(brefs):
-                    if r not in visited_type:
-                        queue.append(r)
+                queue.extend(sorted(brefs))
         elif ckind == "def":
             th = hasher.expr_hash(cpayload["type"])
             vh = hasher.expr_hash(cpayload["value"])
@@ -1595,9 +1593,7 @@ def compute_ndjson_kernel_pin(
             type_cone_entries[cname] = ("def", ddigest.hex())
             refs = hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)
             refs |= hasher.collect_expr_consts(cpayload["value"], seen_type_exprs)
-            for r in sorted(refs):
-                if r not in visited_type:
-                    queue.append(r)
+            queue.extend(sorted(refs))
         elif ckind == "opaque":
             th = hasher.expr_hash(cpayload["type"])
             vh = hasher.expr_hash(cpayload["value"])
@@ -1616,9 +1612,7 @@ def compute_ndjson_kernel_pin(
             type_cone_entries[cname] = ("opaque", odigest.hex())
             refs = hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)
             refs |= hasher.collect_expr_consts(cpayload["value"], seen_type_exprs)
-            for r in sorted(refs):
-                if r not in visited_type:
-                    queue.append(r)
+            queue.extend(sorted(refs))
         elif ckind == "axiom":
             th = hasher.expr_hash(cpayload["type"])
             adigest = _sha256_bytes(
@@ -1633,9 +1627,7 @@ def compute_ndjson_kernel_pin(
                 )
             )
             type_cone_entries[cname] = ("axiom", adigest.hex())
-            for r in sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)):
-                if r not in visited_type:
-                    queue.append(r)
+            queue.extend(sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)))
         elif ckind == "quot":
             th = hasher.expr_hash(cpayload["type"])
             qdigest = _sha256_bytes(
@@ -1650,9 +1642,7 @@ def compute_ndjson_kernel_pin(
                 )
             )
             type_cone_entries[cname] = ("quot", qdigest.hex())
-            for r in sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)):
-                if r not in visited_type:
-                    queue.append(r)
+            queue.extend(sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)))
         elif ckind == "thm":
             th = hasher.expr_hash(cpayload["type"])
             tdigest = _sha256_bytes(
@@ -1666,9 +1656,7 @@ def compute_ndjson_kernel_pin(
                 )
             )
             type_cone_entries[cname] = ("thm", tdigest.hex())
-            for r in sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)):
-                if r not in visited_type:
-                    queue.append(r)
+            queue.extend(sorted(hasher.collect_expr_consts(cpayload["type"], seen_type_exprs)))
         else:
             raise ValueError(f"Unsupported declaration kind {ckind!r} for {cname!r}")
 
@@ -1707,9 +1695,7 @@ def compute_ndjson_kernel_pin(
                 non_canonical_standard_axioms.add(cname)
             if cpayload.get("isUnsafe"):
                 unsafe_decls.add(cname)
-            for r in hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs):
-                if r not in proof_visited:
-                    proof_queue.append(r)
+            proof_queue.extend(hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs))
         elif ckind == "def":
             safety = cpayload.get("safety", "safe")
             if safety == "unsafe":
@@ -1718,43 +1704,31 @@ def compute_ndjson_kernel_pin(
                 partial_decls.add(cname)
             refs = hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs)
             refs |= hasher.collect_expr_consts(cpayload["value"], seen_proof_exprs)
-            for r in refs:
-                if r not in proof_visited:
-                    proof_queue.append(r)
+            proof_queue.extend(refs)
         elif ckind == "thm":
             refs = hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs)
             refs |= hasher.collect_expr_consts(cpayload["value"], seen_proof_exprs)
-            for r in refs:
-                if r not in proof_visited:
-                    proof_queue.append(r)
+            proof_queue.extend(refs)
         elif ckind == "opaque":
             opaques_used.add(cname)
             if cpayload.get("isUnsafe"):
                 unsafe_decls.add(cname)
             refs = hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs)
             refs |= hasher.collect_expr_consts(cpayload["value"], seen_proof_exprs)
-            for r in refs:
-                if r not in proof_visited:
-                    proof_queue.append(r)
+            proof_queue.extend(refs)
         elif ckind == "quot":
             quots_used.add(cname)
-            for r in hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs):
-                if r not in proof_visited:
-                    proof_queue.append(r)
+            proof_queue.extend(hasher.collect_expr_consts(cpayload["type"], seen_proof_exprs))
         elif ckind in ("inductive", "ctor", "rec"):
             block = closure.inductive_blocks[cname]
             _audit_block_safety(closure, block, unsafe_decls)
             for grp in ("types", "ctors", "recs"):
                 for item in block.get(grp) or []:
                     proof_visited.add(closure.names[item["name"]])
-                    for r in hasher.collect_expr_consts(item["type"], seen_proof_exprs):
-                        if r not in proof_visited:
-                            proof_queue.append(r)
+                    proof_queue.extend(hasher.collect_expr_consts(item["type"], seen_proof_exprs))
             for rec in block.get("recs") or []:
                 for rule in rec.get("rules") or []:
-                    for r in hasher.collect_expr_consts(rule["rhs"], seen_proof_exprs):
-                        if r not in proof_visited:
-                            proof_queue.append(r)
+                    proof_queue.extend(hasher.collect_expr_consts(rule["rhs"], seen_proof_exprs))
 
     sorted_axioms = sorted(axioms_used)
     sorted_non_canonical = sorted(non_canonical_standard_axioms)

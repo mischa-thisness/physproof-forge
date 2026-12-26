@@ -926,8 +926,6 @@ def emit_lean4_cartpole_cert(
     spec: CartPoleCertSpec,
     tree: PolytopeTreeNode,
     tightest_path: Sequence[Tuple[int, int, int]],
-    *,
-    tamper_minus_on_tightest: bool = True,
 ) -> str:
     """Emit standalone zero-Mathlib (`import Init` only) Lean 4 certificate module.
 
@@ -949,7 +947,7 @@ def emit_lean4_cartpole_cert(
     if not (neg["bias_1lsb_minus_tree_rejected"] or neg["bias_1lsb_plus_tree_rejected"]):
         raise ValueError("Refusing to emit Lean 4 cert: 1-LSB bias tamper was not rejected")
 
-    tamper_sign = "-" if (tamper_minus_on_tightest and neg["bias_1lsb_minus_leaf_rejected"]) else (
+    tamper_sign = "-" if neg["bias_1lsb_minus_leaf_rejected"] else (
         "+" if neg["bias_1lsb_plus_leaf_rejected"] else "-"
     )
     tamper_leaf_holds = (
@@ -2150,8 +2148,6 @@ EMBEDDED_CERT_ZLIB_B64: str = (
 EMBEDDED_CERT_SHA256: str = "d475a47a4d9ebb263b642fa5a89513582097df78c3329a970e8821b9cb28f21f"
 
 def load_embedded_cartpole4d_payload() -> Dict[str, Any]:
-    if not EMBEDDED_CERT_ZLIB_B64.strip():
-        raise RuntimeError("No embedded 4D CartPole certificate payload populated yet")
     raw = zlib.decompress(base64.b64decode(EMBEDDED_CERT_ZLIB_B64.encode("ascii")))
     if hashlib.sha256(raw).hexdigest() != EMBEDDED_CERT_SHA256:
         raise ValueError("Embedded 4D CartPole certificate SHA-256 mismatch")

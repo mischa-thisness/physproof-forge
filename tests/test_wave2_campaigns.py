@@ -22,7 +22,6 @@ from campaigns.c1_nist_bell import (
     make_fair_coin_negative_control_counts,
     optimize_lhv_pef_exact,
     stream_file_sha256_merkle,
-    synthesize_c1_certificate_bundle,
     validate_c1_run_role,
     verify_embedded_script_syntax,
     verify_lhv_admissible_pef,

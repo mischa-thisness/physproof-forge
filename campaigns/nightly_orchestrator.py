@@ -17,16 +17,16 @@ preserving:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 from dataclasses import dataclass
 import json
 from typing import Any, Iterable
 
 from campaigns.fleet_arbiter import (
+    TENANT_PHYSPROOF,
+    FleetSpendEntry,
     GpuLeaseState,
     SharedFleetLedger,
     SlotPoolState,
-    TENANT_PHYSPROOF,
     evaluate_local_gpu_lease,
     select_tri_ultra_slot,
 )
@@ -289,8 +289,6 @@ def build_night_shift_plan(
             continue
 
         cum_planned_cu = round(cum_planned_cu + tr.estimated_cu, 6)
-        from campaigns.fleet_arbiter import FleetSpendEntry
-
         sim_ledger.append(
             FleetSpendEntry(
                 run_id=f"plan-{idx}",

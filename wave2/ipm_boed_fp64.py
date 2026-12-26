@@ -1228,26 +1228,10 @@ class ArbBallExact:
     def strictly_positive(self) -> bool:
         return self.lo_scaled > 0
 
-    def to_fraction_bounds(self) -> tuple[Fraction, Fraction]:
-        if self.exp >= 0:
-            scale = Fraction(1 << self.exp, 1)
-        else:
-            scale = Fraction(1, 1 << (-self.exp))
-        return (Fraction(self.lo_scaled) * scale, Fraction(self.hi_scaled) * scale)
-
-    def add_same_exp(self, other: "ArbBallExact") -> "ArbBallExact":
-        if self.exp != other.exp:
-            raise ValueError(f"Exponent mismatch: {self.exp} != {other.exp}")
-        return ArbBallExact(self.mid + other.mid, self.rad + other.rad, self.exp)
-
     def sub_same_exp(self, other: "ArbBallExact") -> "ArbBallExact":
         if self.exp != other.exp:
             raise ValueError(f"Exponent mismatch: {self.exp} != {other.exp}")
         return ArbBallExact(self.mid - other.mid, self.rad + other.rad, self.exp)
-
-    def mul(self, other: "ArbBallExact") -> "ArbBallExact":
-        rad_term = abs(self.mid) * other.rad + abs(other.mid) * self.rad + self.rad * other.rad
-        return ArbBallExact(self.mid * other.mid, rad_term, self.exp + other.exp)
 
     def to_edag_dict(self) -> dict[str, int]:
         return {"mid": self.mid, "rad": self.rad, "exp": self.exp}

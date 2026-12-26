@@ -43,10 +43,7 @@ from control.polytope_crown_6d import (
     AffN,
     PolytopeTreeNode,
     Q2,
-    Q3,
     Q4,
-    Q5,
-    Q11_SCALE,
     Q_SCALE,
     Q_WEIGHT_STEP,
     QBox1,
@@ -1930,8 +1927,6 @@ _EMBEDDED_FRONTIER_BUNDLE_B64: str = (
 
 
 def load_embedded_frontier_bundle() -> Dict[str, Any]:
-    if not _EMBEDDED_FRONTIER_BUNDLE_B64.strip():
-        raise RuntimeError("Embedded frontier Lyapunov bundle has not been populated yet")
     raw = zlib.decompress(base64.b64decode(_EMBEDDED_FRONTIER_BUNDLE_B64.encode("ascii")))
     return json.loads(raw.decode("utf-8"))
 

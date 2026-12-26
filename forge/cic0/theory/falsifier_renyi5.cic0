@@ -775,7 +775,6 @@ def posLtB (a : Pos) : Pos → Bool → Bool :=
 
 def posLt (a b : Pos) : Bool := posLtB a b Bool.true
 
-def b0 : BNat := BNat.zero
 def b1 : BNat := BNat.pos Pos.xH
 def b4 : BNat := BNat.pos (Pos.xO (Pos.xO Pos.xH))
 

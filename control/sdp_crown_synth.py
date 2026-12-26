@@ -68,11 +68,6 @@ def check_rat_ball_witness(w: RatBallWitness) -> bool:
     return lhs <= rhs
 
 
-# Lean camelCase aliases
-intPhi = int_phi
-checkRatBallWitness = check_rat_ball_witness
-
-
 # Exact fixtures from `SDPCrown/RatKernel.lean`
 WITNESS_4NEURON_SDP = RatBallWitness(
     scale=2048,

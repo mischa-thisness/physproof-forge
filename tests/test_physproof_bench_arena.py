@@ -36,7 +36,6 @@ from campaigns.physproof_bench_arena import (
     emit_bench_dispatch_to_live,
     evaluate_axis1_kernel_purity,
     evaluate_axis2_blind_audit,
-    evaluate_axis3_dual_kernel,
     get_arena_targets,
     get_frontier_targets,
     get_wave2_arena_targets,

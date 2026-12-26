@@ -262,12 +262,6 @@ def build_prompt_for_mode(item_packet: dict[str, Any], mode: str) -> str:
     if item_packet.get("headline_scope_claim"):
         scope_line = f"\nPAIRED SCOPE LEDGER CLAIM:\n{item_packet['headline_scope_claim']}\n"
 
-    trans_defs = item_packet.get("transitive_data_defs") or []
-    trans_block = ""
-    if trans_defs:
-        parts = [f"// [hop={d['hop']}] {d['module']}.{d['name']} ({d['kind']})\n{d['body']}" for d in trans_defs]
-        trans_block = "\n2+-HOP TRANSITIVE PROJECT DATA DEFINITIONS:\n```lean\n" + "\n\n".join(parts) + "\n```\n"
-
     repro_block = ""
     if mode == "reproducer_seat" and item_packet.get("candidate_hint"):
         ch = item_packet["candidate_hint"]
@@ -287,8 +281,7 @@ def build_prompt_for_mode(item_packet: dict[str, Any], mode: str) -> str:
         f"{scope_line}\n"
         f"MODULE: `{item_packet['module']}`\n"
         f"FORMAL CODE ({'full narrative-stripped' if include_body else 'SIGNATURES + DATA DEFS ONLY — proof bodies stripped'}):\n"
-        f"```lean\n{code_text}\n```\n"
-        f"{trans_block}\n"
+        f"```lean\n{code_text}\n```\n\n"
         "Output strict JSON matching the required schema."
     )
 
@@ -754,7 +747,6 @@ def build_cone_item_packets(
             "code_with_proofs": code_with_proofs,
             "code_signatures_only": sig_md,
             "headline_scope_claim": "\n".join(dedup_claims[:12]),
-            "transitive_data_defs": [],
             "risk_priority": risk_priority,
             "has_axiom": has_axiom,
             "has_headline": bool(dedup_claims),
@@ -1024,7 +1016,6 @@ def format_g5_triage_digest(
     results = sweep["results_by_item"]
     rows: list[tuple[int, int, str, str, str, str, str, str]] = []
 
-    seen_keys: set[tuple[str, str]] = set()
     # 1. Include G5 confirmed & high-consensus hits
     for iid, recs in sorted(results.items()):
         if not any(m in recs for m in REQUIRED_STATIC_AUDIT_MODES):
@@ -1066,8 +1057,6 @@ def format_g5_triage_digest(
             continue
         it = by_id.get(iid) or {}
         src_tag = "G5-spot" if iid in set(sweep.get("spotcheck_cone_ids") or []) else "G5-P2"
-        key = (best_decl or iid, best_cls)
-        seen_keys.add(key)
         rows.append((
             best_sev,
             -votes,

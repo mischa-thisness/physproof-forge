@@ -26,8 +26,6 @@ from control.lifted_sdp import MatrixProgram, cholesky, solve
 
 KERNEL_AUTHORITY = 0
 
-Log = Callable[[str], None]
-
 
 class SearchFailure(RuntimeError):
     """No certificate was found. This says nothing about whether the claim is true."""
@@ -128,8 +126,8 @@ def _round_down(x: float, bits: int = 12) -> int:
 
 
 class ProofSearch:
-    def __init__(self, system: LiftedSystem, region: Region, log: Optional[Log] = None):
-        self.system, self.region, self.log = system, region, log or (lambda s: None)
+    def __init__(self, system: LiftedSystem, region: Region):
+        self.system, self.region = system, region
 
     def _program(self, target: Form, facts: Sequence[Fact], terms: Sequence[Term], coords: Sequence[int]):
         at = {c: i for i, c in enumerate(coords)}
@@ -180,10 +178,6 @@ class ProofSearch:
                 terms, prog, tau, sol = kept, p2, tau2, s2
                 break
         proof = self._exact(target, facts, terms, [v / m for v, m in zip(sol.x, prog.norms)], prog.norms, tau, sol.t, coords)
-        self.log(
-            f"  {name}: margin {sol.t:.2e}, {len(coords)} coordinates, {len(terms)} of {len(candidates)} facts, "
-            f"{len(proof.terms)} terms, {proof.b}-bit digits"
-        )
         return proof
 
     def _exact(self, target, facts, terms, x, norms, tau, t, coords) -> Proof:
@@ -259,13 +253,12 @@ def index(facts: Sequence[Fact], label: str) -> int:
     return next(i for i, f in enumerate(facts) if f.label == label)
 
 
-def find_certificate(system: LiftedSystem, *, log: Optional[Log] = None, seed: int = 0) -> Certificate:
+def find_certificate(system: LiftedSystem, *, seed: int = 0) -> Certificate:
     """Search for a complete certificate for ``system``."""
     if not (system.c > 0 and system.eps <= system.c and system.rn <= 1 << system.m):
         raise SearchFailure("a claim needs c > 0, eps <= c and a rate of at most 1")
-    say = log or (lambda s: None)
     region = Region(system, seed=seed)
-    search = ProofSearch(system, region, say)
+    search = ProofSearch(system, region)
     facts = circuit_facts(system)
     steps: List[Step] = []
     one = unit(system.one)
@@ -311,8 +304,8 @@ def find_certificate(system: LiftedSystem, *, log: Optional[Log] = None, seed: i
                     row, value = row_at(pad * (hi - lo))
                     try:
                         return search.prove(sym(row, one), facts, structural(limit), name=f"{what} bound of factor {k}"), value
-                    except SearchFailure as err:
-                        say(f"  {err}; widening")
+                    except SearchFailure:
+                        pass
                 raise SearchFailure(f"no {what} bound for factor {k}")
 
             def lower(pad: float) -> Tuple[Row, int]:

@@ -349,7 +349,6 @@ def audit_tauceti_style_metrics(
     return {
         "max_line_len": max_len,
         "long_lines_gt_100": len(long_lines),
-        "long_line_numbers": long_lines[:10],
         "long_declarations_gt_200": long_decls,
     }
 
@@ -411,11 +410,7 @@ def _strip_top_level_private(body: str) -> str:
     )
 
 
-def _update_scope_stack(
-    ln: str,
-    scopes: list[dict[str, Any]],
-    root_directives: list[str],
-) -> None:
+def _update_scope_stack(ln: str, scopes: list[dict[str, Any]]) -> None:
     m_ns = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)\s*$", ln)
     m_sec = re.match(r"^\s*(noncomputable\s+)?section(?:\s+([A-Za-z0-9_.]+))?\s*$", ln)
     m_end = re.match(r"^\s*end(?:\s+([A-Za-z0-9_.]+))?\s*$", ln)
@@ -437,11 +432,6 @@ def _update_scope_stack(
                     while parts and scopes and scopes[-1]["name"] == parts[-1]:
                         scopes.pop()
                         parts.pop()
-    elif DIRECTIVE_RE.match(ln) and (ln == ln.lstrip()) and not re.search(r"\bin\s*$", ln):
-        if scopes:
-            scopes[-1]["directives"].append(ln)
-        else:
-            root_directives.append(ln)
 
 
 def _is_top_level_boundary(ln: str) -> bool:
@@ -561,7 +551,7 @@ def split_body_topologically(body: str, max_body_loc: int = 620) -> list[str]:
                     root_directives.extend(blk_lines)
             else:
                 for ln in blk_lines:
-                    _update_scope_stack(ln, scopes, root_directives)
+                    _update_scope_stack(ln, scopes)
         else:
             cur_has_decl = True
         cur_lines.extend(blk_lines)

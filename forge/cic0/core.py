@@ -605,36 +605,6 @@ class Env:
             self._whnf[start.uid] = e
         return e
 
-    def smart_whnf(self, e: Expr) -> Expr:
-        """Unfold a definition only if doing so exposes real progress (a stuck match stays folded)."""
-        while True:
-            e = self.whnf_core(e)
-            f, args = get_app(e)
-            if f.k != CONST:
-                return e
-            nxt = self.unfold(e)
-            if nxt is None:
-                return e
-            d = self.decls[f.a]
-            if d.kind == "thm":
-                return e
-            red = self.whnf_core(nxt)
-            h, _ = get_app(red)
-            if self._stuck(red):
-                return e
-            if h.k == LAM:
-                return e
-            e = red
-
-    def _stuck(self, e: Expr) -> bool:
-        while True:
-            h, args = get_app(e)
-            if h.k == PROJ:
-                return True
-            if e.k == PROJ:
-                return True
-            return h.k == CONST and h.a in self.decls and self.decls[h.a].kind == "rec"
-
     # -- type inference -----------------------------------------------------
     def const_type(self, e: Expr) -> Expr:
         d = self.decls.get(e.a)

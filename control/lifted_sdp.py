@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from operator import mul as _mul
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 Vec = List[float]
 Mat = List[List[float]]
@@ -135,8 +135,6 @@ def solve(
     *,
     iterations: int = 60,
     tolerance: float = 1e-7,
-    good_enough: Optional[float] = None,
-    log: Optional[Callable[[str], None]] = None,
 ) -> Solution:
     n, facts, ineq, vecs = program.dim, program.facts, program.inequality, program.vectors
     m = len(facts)
@@ -198,11 +196,6 @@ def solve(
         if rd_norm < 1e-9 * size and cholesky(exact) is not None and all(x[k] > 0 for k in lp):
             if best is None or t > best[0]:
                 best = (t, list(x))
-        if log:
-            log(f"it {it:2d}  t {t:+.5e}  gap {gap:.2e}  rp {rp_norm:.1e}  rd {rd_norm:.1e}")
-        if best and good_enough is not None and best[0] > good_enough and gap < 0.2 * abs(best[0]):
-            status = "good_enough"
-            break
         if gap < tolerance and rp_norm < 1e-6 and rd_norm < 1e-6 * size:
             status = "optimal"
             break

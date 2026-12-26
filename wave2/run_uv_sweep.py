@@ -67,11 +67,7 @@ from guards.rsi_guard import (
 )
 from wave2.emit_theory_cert import _find_lean_toolchain_bin, verify_pple_with_edge_wasm
 from wave2.grammar import (
-    PDG2026_NNU_1E4,
-    WP25_MUON_RESIDUAL_1E12,
-    check_contract,
     enumerate_smeft_dim6_basisgen,
-    refuted_outside_nsigma,
 )
 from wave2.likelihood import (
     WET_4D_NAMES,
@@ -85,11 +81,7 @@ from wave2.uv_models import (
     ALL_UV_TEMPLATES,
     LAMBDA_SM_SQ_TEV2,
     MUON_MASS_GEV,
-    PDG2026_NNU_ERR,
-    PDG2026_NNU_VAL,
     TEMPLATE_U1_LMU_LTAU,
-    WP25_MUON_ERR_1E11,
-    WP25_MUON_RES_1E11,
     Z_MASS_GEV,
     PpleShardNode,
     UvModelTemplate,

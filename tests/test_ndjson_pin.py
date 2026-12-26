@@ -13,7 +13,6 @@ from guards.ndjson_pin import (
     compare_challenge_closures,
     compute_ndjson_kernel_pin,
     main as ndjson_pin_main,
-    parse_ndjson_file,
     parse_ndjson_lines,
     verify_ndjson_kernel_pin,
 )

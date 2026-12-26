@@ -19,9 +19,8 @@ Implements Wave 1C PR-1C.1 (`CNL-20261220-3702` · `DR-20261219-E82E`):
 """
 from __future__ import annotations
 
-import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -112,8 +111,6 @@ UNIT_CHART_BASIS: dict[str, tuple[tuple[int, ...], ...]] = {
         (0, 0, 0, 0, 0, 0, 1),   # J
     ),
 }
-
-UNIT_CHART_RANK: dict[str, int] = {"SI": 0, "Natural": 3, "Planck": 4}
 
 # Quotient-set constant exponents per chart (which constants equal 1 in that chart)
 CHART_UNIT_CONSTANTS: dict[str, tuple[DimVec, ...]] = {
@@ -539,28 +536,7 @@ def run_40_mutant_benchmark() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 50-File PhysProof/Physics/* 1-Line Header Quotient-Chart Analysis (0 AST Rewrites)
 # ---------------------------------------------------------------------------
-_HEADER_RE = re.compile(r"^/-!\s*([^\n]+?)\s*-/", re.MULTILINE)
 _DECL_RE = re.compile(r"^(?:noncomputable\s+)?(?:def|theorem|lemma)\s+([A-Za-z0-9_'.]+)", re.MULTILINE)
-_PHYS_CONST_MAP: dict[str, DimVec] = {
-    "hbar": DIM_ACTION,
-    "c": DIM_VELOCITY,
-    "kB": DIM_ENTROPY,
-    "G": DIM_GRAV_G,
-    "m": DIM_MASS,
-    "E": DIM_ENERGY,
-    "H": DIM_ENERGY,
-    "V": DIM_ENERGY,
-    "T": DIM_TEMP,
-    "t": DIM_TIME,
-    "x": DIM_LENGTH,
-    "L": DIM_LENGTH,
-    "p": DIM_MOMENTUM,
-    "omega": DIM_FREQ,
-    "k": DIM_WAVENUMBER,
-    "S": DIM_ENTROPY,
-    "e": DIM_CHARGE,
-    "Phi": DIM_MAG_FLUX,
-}
 
 
 @dataclass(frozen=True)

@@ -94,8 +94,7 @@ class CanonicalModelSpec:
 
 def _normalize_model_id(raw: str) -> str:
     """Lowercase and normalize punctuation/separators into single spaces."""
-    cleaned = re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
-    return re.sub(r"\s+", " ", cleaned)
+    return re.sub(r"[^a-z0-9]+", " ", raw.lower()).strip()
 
 
 def assert_physproof_model_allowed(

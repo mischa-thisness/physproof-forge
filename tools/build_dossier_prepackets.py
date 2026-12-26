@@ -245,7 +245,6 @@ MAX_PACKET_TOKENS: int = 140_000
 MAX_CERT_MODULE_TOKENS: int = 18_000
 NUMERIC_ELISION_THRESHOLD_BYTES: int = 32_768
 MAX_VENDOR_STUB_BYTES: int = 95_000
-TARGET_TOTAL_CONES: int = 114
 TARGET_TIER_K_CONES: int = 7
 TARGET_AUTHORED_CONES: int = 101
 
@@ -277,13 +276,6 @@ NON_NUMERIC_TOKEN_STOP: frozenset[str] = frozenset({
     "true", "false", "rfl", "simp", "exact", "apply", "rw", "intro", "calc", "open", "namespace",
     "end", "section", "private", "protected", "public", "noncomputable", "scoped", "deriving",
 })
-
-DECL_HEADER_RE = re.compile(
-    r"^\s*(?:@\[[^\]]*\]\s*)*(?:private\s+|protected\s+|public\s+|noncomputable\s+|scoped\s+)*"
-    r"(theorem|lemma|def|abbrev|structure|class|inductive|axiom|opaque)\s+([A-Za-z0-9_'.]+)"
-    r"([\s\S]*?)(?=(?:\n\s*(?:@\[|private\s+|protected\s+|public\s+|noncomputable\s+|theorem\b|lemma\b|def\b|abbrev\b|structure\b|class\b|inductive\b|axiom\b|opaque\b|namespace\b|end\b|section\b|#guard_msgs\b|assert_))|\Z)",
-    re.MULTILINE,
-)
 
 TACTIC_ATOM_RE = re.compile(
     r"\b(simp|rw|exact|apply|refine|intro|intros|cases|rcases|obtain|induction|linarith|nlinarith|"
@@ -365,15 +357,6 @@ def depth_to_band(d: int) -> str:
     return "B6"
 
 
-def _tokenize(text: str) -> list[str]:
-    stop = {
-        "the", "and", "for", "with", "from", "that", "this", "into", "over", "using",
-        "physproof", "lean", "proof", "theorem", "lemma", "module", "defines", "proves",
-        "establishes", "formalizes", "theory", "space", "function", "functions",
-    }
-    return [t for t in re.findall(r"[a-z0-9]{3,}", text.lower()) if t not in stop]
-
-
 # --- Module Path / Classification Helpers (preserved for backward compatibility) ---
 
 def path_to_module(rel_path: str) -> str:
@@ -446,20 +429,6 @@ def list_committed_modules(physproof_dir: Path, git_rev: str) -> dict[str, str]:
         if rel.endswith(".lean"):
             mods[path_to_module(rel)] = rel
     return mods
-
-
-def canonical_dossier_relpath(mod: str, existing_paths_by_mod: dict[str, str]) -> str:
-    if mod in existing_paths_by_mod:
-        return existing_paths_by_mod[mod]
-    if mod == "PhysProof":
-        return "dossiers/Root/PhysProof.json"
-    if mod.startswith("PhysProof."):
-        sub = mod[len("PhysProof."):].replace(".", "/")
-        return f"dossiers/{sub}.json"
-    if mod.startswith("EllipticPdes."):
-        sub = mod[len("EllipticPdes."):].replace(".", "/")
-        return f"dossiers/VendorEllipticPdes/{sub}.json"
-    return f"dossiers/Misc/{mod.replace('.', '_')}.json"
 
 
 def is_tier_k_module(mod: str, pilot_mods: set[str]) -> bool:
@@ -780,71 +749,16 @@ def _extract_signature_from_decl(decl_text: str) -> str:
     return decl_text.strip()
 
 
-def extract_ast_digest(src: str, ep_mod: Any | None = None) -> dict[str, Any]:
-    """Extract FULL (untruncated) AST digest — old `sigs[:28]` truncation removed."""
-    if ep_mod is not None and hasattr(ep_mod, "extract_module_docstring"):
-        header = " ".join(ep_mod.extract_module_docstring(src).split())
-    else:
-        header = extract_module_docstring(src)
-    if ep_mod is not None and hasattr(ep_mod, "strip_lean_comments_preserve_strings"):
-        code = ep_mod.strip_lean_comments_preserve_strings(src)
-    else:
-        code = strip_lean_comments_preserve_strings(src)
-
-    imports = IMPORT_RE.findall(code)
-    decls = parse_declarations(code)
-    decl_names = [d["name"] for d in decls]
-    sigs = [" ".join(d["signature"].split()) for d in decls]
-    tactics = [t for t, _ in Counter(TACTIC_ATOM_RE.findall(code)).most_common(6)]
-    return {
-        "header": header[:260],
-        "imports": imports,
-        "decl_names": decl_names,
-        "signatures": sigs,  # NO [:28] truncation!
-        "total_ast_decls": len(decl_names),
-        "tactics": tactics or ["exact", "simp"],
-        "loc": len(src.splitlines()),
-    }
-
-
-def build_exported_interface_digest_v2(
-    mod: str,
-    decls: list[dict[str, Any]],
-    imports: list[str],
-    header: str,
-) -> dict[str, Any]:
-    """1-hop ExportedInterfaceDigestV2: all public theorem signatures (no proof terms) + data decl names."""
-    return {
-        "schema": "ExportedInterfaceDigestV2",
-        "module": mod,
-        "header": header[:220],
-        "imports": imports,
-        "decl_count": len(decls),
-        "theorem_signatures": [
-            d["signature"] for d in decls if d["kind"] in DECL_KINDS_PROOF and not d["signature"].lstrip().startswith("private ")
-        ],
-        "data_declarations": [
-            {"kind": d["kind"], "name": d["name"], "signature": d["signature"]}
-            for d in decls if d["kind"] in DECL_KINDS_DATA and not d["signature"].lstrip().startswith("private ")
-        ],
-        "axioms_and_opaques": [
-            d["signature"] for d in decls if d["kind"] in ("axiom", "opaque")
-        ],
-    }
-
-
 def slice_transitive_defs(
     target_mods: list[str],
     imports_by_mod: dict[str, list[str]],
     decls_by_mod: dict[str, list[dict[str, Any]]],
     *,
     max_hops: int = 8,
-    include_target_proof_bodies: bool = True,
 ) -> dict[str, Any]:
     """Declaration-scoped `2+`-hop transitive `def`/`structure`/`class`/`abbrev`/`inductive` body slicer.
 
-    - Target modules: full proof-bearing code (or signatures + data defs only when
-      `include_target_proof_bodies=False`, e.g. `warrant_fidelity_auditor`).
+    - Target modules: full proof-bearing code.
     - 1-hop imports: `ExportedInterfaceDigestV2` (theorem signatures without proof bodies).
     - 2+-hop transitive ancestors: FULL bodies (proof terms stripped if any theorem, complete
       bodies for `def`/`structure`/`class`/`abbrev`/`inductive`) of every referenced project
@@ -908,7 +822,7 @@ def slice_transitive_defs(
         seed_refs: set[str] = set()
         for d in decls_by_mod.get(m, []):
             seed_refs.update(d["refs"])
-            if include_target_proof_bodies and d["kind"] in DECL_KINDS_PROOF:
+            if d["kind"] in DECL_KINDS_PROOF:
                 seed_refs.update(IDENT_RE.findall(d["full_text"]))
         for ref in sorted(seed_refs):
             short_ref = ref.rsplit(".", 1)[-1]
@@ -1479,207 +1393,6 @@ def build_vendor_boundary_stub_digest(
     return digest
 
 
-# --- Tier-K Synthesizer (preserved for backward compatibility) ---
-
-def synthesize_tier_k_dossier(skel: dict[str, Any], ast_info: dict[str, Any]) -> dict[str, Any]:
-    mod = skel["module"]
-    leaf = mod.rsplit(".", 1)[-1]
-    hdr = ast_info.get("header") or f"{leaf} — Compile-time verification and utility declarations."
-    if " — " in hdr:
-        _, summ_part = [x.strip() for x in hdr.split(" — ", 1)]
-    else:
-        summ_part = hdr.strip()
-    if len(summ_part) < 18:
-        summ_part = f"Provides compile-time verification gates and helper declarations for {leaf}."
-    if len(summ_part) > 66:
-        summ_part = summ_part[:63].rsplit(" ", 1)[0].rstrip(",;:") + "."
-
-    summ_clean = summ_part.replace("`", "")
-    decls_cnt = skel["decl_count"]
-    tacs = ", ".join(ast_info.get("tactics", ["exact", "simp"])[:2])
-    is_vend = mod.startswith("EllipticPdes.")
-    bib_k = skel.get("default_bib_key") or "PhysProof2026"
-
-    emp_tier = skel["locked_empirical_tier"]
-    cv_links = skel["corpus_validation_links"]
-    e3_wits = skel["e3_kernel_witnesses"]
-    if emp_tier == "E3" and e3_wits:
-        modality = "direct_experiment"
-        obs = f"Kernel E3 confrontation in {leaf}."
-        msi = {
-            "si_dimensions": "dimensionless / rational observable band",
-            "codata_or_pdg_anchor": "CODATA 2022 / Omnibus rational measurement",
-            "characteristic_lab_scale": "Published 1-sigma laboratory band",
-            "breakdown_scale": "Outside prior-regime calibration envelope",
-            "falsification_protocol": {
-                "observable_inequality": "|y_obs - y_pred| <= k * sigma",
-                "apparatus_class": "Peer-reviewed experimental benchmark",
-                "refuting_outcome": "Disjoint rational interval outside certified band",
-                "executable_check_ref": e3_wits[0]["validation_theorem"],
-            },
-        }
-    elif emp_tier == "E2" and cv_links:
-        modality = "direct_experiment"
-        obs = f"Omnibus measurement harness in {leaf}."
-        msi = {
-            "si_dimensions": "SI / natural-unit rational measurement",
-            "codata_or_pdg_anchor": "CODATA 2022 / PDG 2024 Omnibus registry",
-            "characteristic_lab_scale": "Published experimental precision band",
-            "breakdown_scale": "Beyond certified PriorRegime domain",
-            "falsification_protocol": {
-                "observable_inequality": "|m_obs - m_th| <= uncertainty",
-                "apparatus_class": "Omnibus laboratory benchmark harness",
-                "refuting_outcome": "Measurement interval disjoint from theoretical band",
-                "executable_check_ref": cv_links[0]["omnibus_test"] or cv_links[0]["measurement_decl"],
-            },
-        }
-    else:
-        emp_tier = "E0"
-        cv_links = []
-        e3_wits = []
-        modality = "none"
-        obs = None
-        msi = None
-
-    nov = "upstream_port" if (skel["provenance"]["upstream_code"] is not None or is_vend or mod.startswith("PhysProof.ThirdParty.")) else "scaffolding_or_toy"
-
-    return {
-        "module": mod,
-        "fingerprints": skel["fingerprints"],
-        "coverage_tier": "kernel_only",
-        "provenance": skel["provenance"],
-        "summary": {
-            "plain_thesis": summ_clean if len(summ_clean) >= 16 else f"Verification module {leaf} in PhysProof.",
-            "formal_envelope": f"Checks {decls_cnt} kernel declarations in {leaf}.",
-            "proof_engine": f"Verified via Lean 4 kernel ({tacs}).",
-        },
-        "epistemic_audit": {
-            **skel["epistemic_audit"],
-            "audit_notes": f"Deterministic kernel_only harness audit ({decls_cnt} decls, grade={skel['epistemic_audit']['headline_scope_grade']}).",
-        },
-        "literature": {
-            "bib_keys": [bib_k],
-            "lineage": {
-                "origin": {"bib_key": bib_k, "ref": leaf, "role": "Primary repository formalization"},
-                "direct_formalized_source": {"bib_key": bib_k, "ref": mod, "role": "Direct Lean 4 kernel module"},
-                "modern_refinements": [],
-            },
-            "hypothesis_delta": "Exact kernel verification harness matching repository specification.",
-            "ecosystem_parity": {
-                "novelty_class": nov,
-                "mathlib4": "Distinct PhysProof verification or vendored PDE module.",
-                "physlib_physlean": "Not present in Physlib.",
-                "coq_rocq": "None.",
-                "isabelle_afp": "None.",
-                "other_lean": "Vendored EllipticPDE slice." if is_vend else "In-house PhysProof TCB/Validation.",
-            },
-        },
-        "empirical": {
-            "tier": emp_tier,
-            "modality": modality,
-            "observable": obs,
-            "e3_kernel_witnesses": e3_wits,
-            "corpus_validation_links": cv_links,
-            "benchmarks": [],
-            "regime_and_breakdown": {
-                "validity_envelope": "Compile-time Lean 4.37 kernel verification scope.",
-                "where_idealization_breaks": ["Applies only within declared formal hypothesis regime."],
-                "missing_omnibus_upgrade": None,
-            },
-        },
-        "bridge": skel["bridge"],
-        "pedagogy": None,
-        "counterfactuals": [],
-        "unification_pci": skel["default_unification_pci"],
-        "metrology_si": msi,
-        "ai_rlvr": None,
-        "explorer_hooks": skel["explorer_hooks"],
-        "open_next_step": "Keep RootGates parity.",
-    }
-
-
-# --- Static Audit Packet Builder (used by helium_static_audit.py & M0 benchmark) ---
-
-def build_static_audit_packet(
-    target_mods: list[str],
-    *,
-    physproof_dir: Path,
-    imports_by_mod: dict[str, list[str]],
-    decls_by_mod: dict[str, list[dict[str, Any]]],
-    raw_src_by_mod: dict[str, str],
-    include_proof_body: bool = True,
-    max_tokens: int = MAX_PACKET_TOKENS,
-    vendor_stub_summary: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Build a fail-closed, narrative-stripped static audit packet with 2+-hop transitive defs."""
-    elision_receipts: list[dict[str, Any]] = []
-    target_sections: list[dict[str, Any]] = []
-
-    for m in target_mods:
-        raw_src = raw_src_by_mod.get(m, "")
-        elided_code, rec = elide_large_numeric_payloads(raw_src)
-        elision_receipts.extend({"module": m, **r} for r in rec)
-        if include_proof_body:
-            rendered = elided_code
-        else:
-            # Warrant-fidelity blind isolation: signatures + data defs ONLY (no proof bodies, no prose)
-            decls = parse_declarations(elided_code)
-            rendered_parts: list[str] = []
-            for d in decls:
-                if d["kind"] in DECL_KINDS_DATA:
-                    rendered_parts.append(d["full_text"])
-                else:
-                    rendered_parts.append(d["signature"])
-            rendered = "\n\n".join(rendered_parts)
-        target_sections.append({
-            "module": m,
-            "code": rendered,
-            "elided": bool(rec),
-            "estimated_tokens": estimate_tokens(rendered),
-        })
-
-    trans = slice_transitive_defs(
-        target_mods,
-        imports_by_mod,
-        decls_by_mod,
-        include_target_proof_bodies=include_proof_body,
-    )
-    if trans["truncated_defs"] != 0:
-        raise RuntimeError(f"Fail-closed: {trans['truncated_defs']} truncated 2+-hop project defs")
-
-    one_hop_digests = [
-        build_exported_interface_digest_v2(
-            hm,
-            decls_by_mod.get(hm, []),
-            imports_by_mod.get(hm, []),
-            "",  # narrative-stripped
-        )
-        for hm in trans["one_hop_imports"]
-    ]
-
-    packet: dict[str, Any] = {
-        "schema": "physproof-static-audit-packet/v2",
-        "narrative_stripped": True,
-        "include_proof_body": include_proof_body,
-        "target_modules": target_mods,
-        "targets": target_sections,
-        "one_hop_interface_digests": one_hop_digests,
-        "transitive_data_defs": trans["transitive_data_defs"],
-        "hop_2plus_def_count": trans["hop_2plus_def_count"],
-        "truncated_defs": 0,
-        "elision_receipts": elision_receipts,
-        "vendor_boundary_summary": vendor_stub_summary or {},
-    }
-    serialized = json.dumps(packet, ensure_ascii=False)
-    est_tok = estimate_tokens(serialized)
-    packet["estimated_tokens"] = est_tok
-    if est_tok > max_tokens:
-        raise RuntimeError(
-            f"Fail-closed packet token cap exceeded for {target_mods}: {est_tok} > {max_tokens}"
-        )
-    return packet
-
-
 # --- Standalone Slice-Only / Full Observatory CLI ---
 
 def _build_all_module_tables(
@@ -1789,7 +1502,7 @@ def _render_cone_context_markdown(
             "truncated_defs": 0,
         }
 
-    trans = slice_transitive_defs(target_mods, imports_by_mod, decls_by_mod, include_target_proof_bodies=True)
+    trans = slice_transitive_defs(target_mods, imports_by_mod, decls_by_mod)
     if trans["truncated_defs"] != 0:
         raise RuntimeError(f"Fail-closed: cone {cid} truncated {trans['truncated_defs']} 2+-hop defs")
 
@@ -1882,7 +1595,6 @@ def main() -> int:
     ap.add_argument("--system-dir", type=Path, default=None)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--git-rev", type=str, default=None, help="Read committed corpus strictly from git revision (e.g. 3cf2cffb)")
-    ap.add_argument("--emit-tier-k", action="store_true", help="Auto-write and 20-gate verify all Tier-K kernel_only dossiers")
     ap.add_argument("--target-authored-cones", type=int, default=TARGET_AUTHORED_CONES)
     ap.add_argument("--target-tier-k-cones", type=int, default=TARGET_TIER_K_CONES)
     ap.add_argument(

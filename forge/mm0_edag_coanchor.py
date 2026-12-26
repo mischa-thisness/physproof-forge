@@ -279,15 +279,6 @@ class ProofEmitter:
             self.apply_ax("eq_b0", [inner2, es2p1], app(T_EQ, mid2, es))
             self.apply_ax("eq_trans", [app(T_ADD, ea, eb), mid2, es], app(T_EQ, app(T_ADD, ea, eb), es))
 
-    def prove_eq_b0_norm(self, n: int) -> None:
-        """Emit proof of `|- eq (b0 (nat n)) (nat (2*n))` (handles `n == 0` via `b0_z`)."""
-        en = nat_expr(n)
-        if n == 0:
-            self.apply_ax("b0_z", [], app(T_EQ, app(T_B0, en), nat_expr(0)))
-        else:
-            e2n = nat_expr(2 * n)
-            self.apply_ax("eq_refl", [e2n], app(T_EQ, e2n, e2n))
-
     def prove_eq_mul(self, a: int, b: int) -> None:
         """Emit proof of `|- eq (mul (nat a) (nat b)) (nat (a * b))`."""
         ea, eb, ep = nat_expr(a), nat_expr(b), nat_expr(a * b)
@@ -310,9 +301,6 @@ class ProofEmitter:
             self.prove_eq_mul(a, b2)
             self.apply_ax("eq_b0", [app(T_MUL, ea, eb2), ep2], app(T_EQ, mid1, mid2))
             self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid1, mid2], app(T_EQ, app(T_MUL, ea, eb), mid2))
-            if p2 == 0:
-                self.prove_eq_b0_norm(0)
-                self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid2, ep], app(T_EQ, app(T_MUL, ea, eb), ep))
         else:
             # mul a (b1 b2) = add (b0 (mul a b2)) a = add (b0 p2) a = add (2*p2) a = 2*p2 + a
             mid1 = app(T_ADD, app(T_B0, app(T_MUL, ea, eb2)), ea)
@@ -324,7 +312,7 @@ class ProofEmitter:
             self.apply_ax("eq_add_l", [app(T_B0, app(T_MUL, ea, eb2)), app(T_B0, ep2), ea], app(T_EQ, mid1, mid2))
             self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid1, mid2], app(T_EQ, app(T_MUL, ea, eb), mid2))
             if p2 == 0:
-                self.prove_eq_b0_norm(0)
+                self.apply_ax("b0_z", [], app(T_EQ, app(T_B0, nat_expr(0)), nat_expr(0)))
                 self.apply_ax("eq_add_l", [app(T_B0, ep2), e2p2, ea], app(T_EQ, mid2, mid3))
                 self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid2, mid3], app(T_EQ, app(T_MUL, ea, eb), mid3))
             self.prove_eq_add(2 * p2, a)

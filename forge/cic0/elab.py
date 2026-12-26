@@ -5,7 +5,7 @@ an external kernel; the checks below exist to give readable errors early.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, List, Optional, Sequence, Tuple
 
 from forge.cic0 import core as C
 from forge.cic0.core import (
@@ -33,7 +33,6 @@ class Elaborator:
         self.parser: Optional[Parser] = None
         self.locals: List[Tuple[str, Expr]] = []
         self.where = ""
-        self.sources: Dict[str, str] = {}
 
     # -- errors -------------------------------------------------------------
     def error(self, msg: str, pos: Optional[int] = None) -> CicError:
@@ -95,7 +94,6 @@ class Elaborator:
         if kind == "def":
             height = 1 + self.max_height(dval)
         self.env.add(Decl("def" if kind == "def" else "thm", full, tuple(lps), dty, dval, height=height))
-        self.sources[full] = text
         self.locals = []
 
     def max_height(self, e: Expr) -> int:
@@ -134,13 +132,11 @@ class Elaborator:
         params, imp = self.telescope(binders)
         t = self.env.inst(self.elab_type(ty))
         ity = bind_pi(params, t, imp)
-        me_us = [lparam(u) for u in lps]
         # Constructor types mention the type being defined: elaborate against a stub first.
         stub = Env(dict(self.env.decls), list(self.env.order))
         stub.meta, stub.meta_type = self.env.meta, self.env.meta_type
         stub.add(Decl("ind", full, tuple(lps), ity, nparams=len(params)))
         saved, self.env = self.env, stub
-        self.self_params = (name, full, me_us, params)
         out = []
         base = list(self.locals)
         for cname, cb, cty in ctors:
@@ -148,13 +144,9 @@ class Elaborator:
             fields, fimp = self.telescope(cb)
             ct = self.env.inst(self.elab_type(cty))
             out.append((f"{full}.{cname}", bind_pi(params + fields, ct, [True] * len(params) + fimp)))
-        self.self_params = None
         self.env = saved
         add_inductive(self.env, full, lps, ity, len(params), out)
-        self.sources[full] = text
         self.locals = []
-
-    self_params: Optional[Tuple[str, str, List[Any], List[Expr]]] = None
 
     def structure(self, name: str, lps, binders, ty, fields, line: int, text: str) -> None:
         full = self.full(name)
@@ -173,7 +165,6 @@ class Elaborator:
         cty = bind_pi(params + fvs, app(const(full, us), *params), [True] * len(params) + [False] * len(fvs))
         add_inductive(self.env, full, lps, ity, len(params), [(f"{full}.mk", cty)])
         add_projections(self.env, full, [f for f, _ in fields])
-        self.sources[full] = text
         self.locals = []
 
     # -- names --------------------------------------------------------------
@@ -630,13 +621,6 @@ class Elaborator:
 
     def symm(self, ty, a, b, h):
         return app(const("Eq.symm", [L1]), ty, a, b, h)
-
-    def trans(self, ty, a, b, c, h1, h2):
-        if a is b:
-            return h2
-        if b is c:
-            return h1
-        return app(const("Eq.trans", [L1]), ty, a, b, c, h1, h2)
 
     def find_instance(self, goal: Expr, l: Expr) -> Optional[Expr]:
         """First closed subterm of the goal that unifies with ``l``."""

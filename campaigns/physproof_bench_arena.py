@@ -145,7 +145,6 @@ MAX_BENCH_TTL_MINUTES: int = 45
 CLAUDE_QUOTA_MIN_REMAINING_PCT: float = 30.0
 BENCH_SPLIT_SEED: str = "physproof-bench-arena-v1"
 FRONTIER_SPLIT_SEED: str = "physproof-bench-frontier-w2"
-WAVE2_DEFAULT_ID: str = "exp4-wave2-2026-12-23"
 
 # Canonical 12 protected PermanentSorryRegistry.lean modules (always verified live when PhysProof checkout is scanned).
 PROTECTED_PERMANENT_SORRY_MODULES: frozenset[str] = frozenset(
@@ -466,10 +465,6 @@ class BenchArenaError(ValueError):
 
 class BenchProvenanceError(BenchArenaError):
     """Raised when a run attempts to spoof live_verified provenance or violates CU/session rules."""
-
-
-class BenchCollusionError(BenchArenaError):
-    """Raised when an Axis-2 blind audit violates route-around-claimant anti-collusion rules."""
 
 
 # ---------------------------------------------------------------------------
@@ -1363,15 +1358,6 @@ def resolve_default_noetheron_wasm(forge_repo: Path | None = None) -> Path | Non
     return None
 
 
-def resolve_bench_kernel_wasm(forge_repo: Path | None = None) -> Path | None:
-    """Locate canonical `physproof-live/public/kernel.wasm` (>= v0.19.26)."""
-    base = (forge_repo or Path(__file__).resolve().parent.parent).resolve()
-    cand = base.parent / "physproof-live" / "public" / "kernel.wasm"
-    if cand.is_file():
-        return cand
-    return resolve_default_kernel_wasm(forge_repo)
-
-
 def run_noetheron_bdag_wasm(
     bdag_bytes: bytes,
     noetheron_wasm_path: Path | None = None,
@@ -1488,7 +1474,7 @@ def evaluate_axis3_dual_kernel(
     else:
         law_checked = list(primitives.law_checked)
         prim_audit_failed = False
-        wasm_p = kernel_wasm_path or resolve_bench_kernel_wasm()
+        wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
         for label, part, theorems in (
             ("law_equations", primitives.audit_text, primitives.audit_targets),
             ("string_expansion", primitives.string_text, primitives.string_targets),
@@ -1512,7 +1498,7 @@ def evaluate_axis3_dual_kernel(
     nanoda_ok = False
     decls_checked = 0
     nanoda_wasm_ms = 0.0
-    wasm_p = kernel_wasm_path or resolve_bench_kernel_wasm()
+    wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
     if primitives.kernel_text:
         if wasm_p is not None and wasm_p.is_file() and shutil.which("node"):
             try:

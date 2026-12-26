@@ -238,11 +238,8 @@ class Parser:
         pos = self.cur.pos
         left = self.disj()
         if self.eat("→"):
-            return ("arrow", left, self.term_after_arrow(), pos)
+            return ("arrow", left, self.term(), pos)
         return left
-
-    def term_after_arrow(self) -> Any:
-        return self.term()
 
     def disj(self) -> Any:
         pos = self.cur.pos

@@ -149,8 +149,6 @@ theorem zAdd_assoc_comm4 (a b c d : Z) :
      = ((a.p + c.p) + (b.p + d.p)) + ((a.n + b.n) + (c.n + d.n));
   ring
 
-theorem zLe_refl (a : Z) : zLe a a := nat_le_refl (a.p + a.n)
-
 theorem zLe_add (a b c d : Z) (h1 : zLe a b) (h2 : zLe c d) : zLe (zAdd a c) (zAdd b d) :=
   show (a.p + c.p) + (b.n + d.n) ≤ (b.p + d.p) + (a.n + c.n);
   rw [(ring : a.p + c.p + (b.n + d.n) = a.p + b.n + (c.p + d.n)),
@@ -541,11 +539,6 @@ theorem zMul_left_comm (a c b : Z) : zEq (zMul a (zMul c b)) (zMul c (zMul a b))
 theorem zMul_zAdd_left (a b c : Z) : zEq (zMul (zAdd a b) c) (zAdd (zMul a c) (zMul b c)) :=
   show ((a.p + b.p) * c.p + (a.n + b.n) * c.n) + ((a.p * c.n + a.n * c.p) + (b.p * c.n + b.n * c.p))
      = ((a.p * c.p + a.n * c.n) + (b.p * c.p + b.n * c.n)) + ((a.p + b.p) * c.n + (a.n + b.n) * c.p);
-  ring
-
-theorem zMul_zScale_left (c : Nat) (a b : Z) : zEq (zMul (zScale c a) b) (zScale c (zMul a b)) :=
-  show (c * a.p * b.p + c * a.n * b.n) + c * (a.p * b.n + a.n * b.p)
-     = c * (a.p * b.p + a.n * b.n) + (c * a.p * b.n + c * a.n * b.p);
   ring
 
 theorem zMul_ofNat_left (c : Nat) (a : Z) : zEq (zMul (Z.mk c 0) a) (zScale c a) :=
