@@ -24,6 +24,7 @@ from control import clf_cbf_crown_nd
 from forge import prover_swarm
 from tests.fake_colab import REAL_RUN, FakeColab
 from tests.test_purity_graduation_worker import _make_mini_physproof
+from tools import provision_gcp_billing_killswitch
 
 
 def _outcome(fn, *args, **kwargs) -> tuple[object, str]:
@@ -883,7 +884,7 @@ class TestSiliconFuzzer(_OnGoogleCloud):
         for how in ("timeout", "sigterm", "fail_after_create"):
             with self.subTest(how):
                 self.vms, self.create = set(), how
-                _, printed = self._main("--no-allow-colab-fallback")
+                _, printed = self._main()
                 self.assertEqual(self.vms, set(), printed)
 
     def test_failed_delete_is_reported(self) -> None:
@@ -911,8 +912,9 @@ class TestSiliconFuzzer(_OnGoogleCloud):
 
     def test_colab_fallback_can_be_switched_off(self) -> None:
         self.create = "stockout"
-        code, _ = self._main("--no-allow-colab-fallback")
+        code, printed = self._main("--no-allow-colab-fallback")
         self.assertNotEqual(code, 0)
+        self.assertIn("GCP_SPOT_UNAVAILABLE", printed)
         self.assertEqual(self.cloud.started(), [])
 
     def test_query_count_that_would_be_refused_later_starts_nothing(self) -> None:
@@ -1071,6 +1073,94 @@ class TestPurityJob(_InTempDir):
         code, _ = self._main("--slot", "u2")
         self.assertNotEqual(code, 0)
         self.assertEqual(self.runs, 0)
+
+
+class TestBillingKillSwitch(_InTempDir):
+    """`provision` and `status` against a fake `gcloud` and a fake budget service."""
+
+    TOPIC = "projects/p1/topics/billing-cap-alerts"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.functions = {"p1": {"state": "ACTIVE", "serviceConfig": {"environmentVariables": {"MAX_NET_USD": "1.0"}}}}
+        self.projects = ["p1"]
+        self.budgets: list[dict] = []
+        self.writes: list[tuple[str, str]] = []
+        self.cloud.on_other = self._gcloud
+        patcher = mock.patch.object(provision_gcp_billing_killswitch, "_rest_json", self._rest)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _gcloud(self, words: list[str], **kwargs):
+        rc, out = 0, {}
+        if words[1:3] == ["functions", "describe"]:
+            project = next(w for w in words if w.startswith("--project=")).split("=")[1]
+            rc, out = (0, self.functions[project]) if project in self.functions else (1, {})
+        elif words[1:4] == ["billing", "accounts", "list"]:
+            out = [{"open": True}]
+        elif words[1:3] == ["projects", "list"]:
+            out = [{"projectId": p, "lifecycleState": "ACTIVE"} for p in self.projects]
+        elif words[1:3] == ["projects", "describe"]:
+            out = {"projectNumber": "7"}
+        return subprocess.CompletedProcess(words, rc, stdout=json.dumps(out), stderr="")
+
+    def _rest(self, method: str, url: str, *, body=None, **kwargs):
+        if method == "GET":
+            # One budget per page.
+            n = int(url.partition("pageToken=")[2] or 0)
+            more = {"nextPageToken": str(n + 1)} if n + 1 < len(self.budgets) else {}
+            return {"budgets": self.budgets[n : n + 1], **more}
+        self.writes.append((method, body["displayName"]))
+        if method == "PATCH":
+            next(b for b in self.budgets if url.endswith(b["name"])).update(body)
+        else:
+            self.budgets.append({**body, "name": f"billingAccounts/A/budgets/{len(self.budgets)}"})
+        return {}
+
+    def _main(self, *argv: str) -> tuple[object, dict]:
+        with self.cloud.installed():
+            code, printed = _outcome(provision_gcp_billing_killswitch.main, list(argv))
+        return code, json.loads(printed)
+
+    def _provision(self) -> tuple[object, dict]:
+        return self._main("provision", "--project", "p1", "--billing-account", "A")
+
+    def test_second_run_changes_nothing(self) -> None:
+        code, _ = self._provision()
+        self.assertEqual((code, [m for m, _ in self.writes]), (0, ["POST", "POST"]))
+        self.writes.clear()
+        self.assertEqual((self._provision()[0], self.writes), (0, []))
+
+    def test_function_that_is_not_active_is_not_a_success(self) -> None:
+        self.functions["p1"]["state"] = "FAILED"
+        code, printed = self._provision()
+        self.assertNotEqual(code, 0)
+        self.assertFalse(printed["ok"])
+
+    def test_existing_budget_that_cannot_fire_the_switch_is_repaired(self) -> None:
+        for broken in ({"notificationsRule": {}}, {"amount": {"specifiedAmount": {"units": "500"}}}):
+            with self.subTest(broken):
+                self.budgets.clear()
+                self._provision()
+                self.budgets[0].update(broken)
+                self.writes.clear()
+                code, _ = self._provision()
+                self.assertEqual((code, self.writes), (0, [("PATCH", "p1-1usd-net-cap")]))
+                self.assertEqual(self.budgets[0]["notificationsRule"]["pubsubTopic"], self.TOPIC)
+                self.assertEqual(self.budgets[0]["amount"]["specifiedAmount"]["units"], "1")
+
+    def _status(self) -> str:
+        return self._main("status", "--slot", "U1:cfg")[1]["slots"][0]["status"]
+
+    def test_status_says_protected_only_if_every_project_is(self) -> None:
+        self.assertEqual(self._status(), "active_protected_1usd_cap")
+        self.projects = ["p1", "p2"]
+        self.assertNotEqual(self._status(), "active_protected_1usd_cap")
+        self.projects = ["p1"]
+        for change in ({"state": "FAILED"}, {"serviceConfig": {"environmentVariables": {"MAX_NET_USD": "0"}}}):
+            with self.subTest(change):
+                self.functions["p1"] = {**self.functions["p1"], **change}
+                self.assertNotEqual(self._status(), "active_protected_1usd_cap")
 
 
 class TestBalancesAndFleetLedger(_InTempDir):
