@@ -281,30 +281,6 @@ def _load_src(rel: str, source_kind: str) -> str:
     )
 
 
-def _strip_proofs_from_slice(code: str) -> str:
-    """Keep all data defs/structures/classes/abbrevs/inductives/axioms/opaques and theorem signatures only.
-
-    Also strips inline `:= by ...` proof obligation bodies inside `def`/`structure` fields so
-    blind `warrant_fidelity_auditor` strictly receives zero proof terms (`include_proof_body=False`).
-    """
-    import re
-    decls = bdp.parse_declarations(code)
-    if not decls:
-        return code
-    parts: list[str] = []
-    for d in decls:
-        if d["kind"] in ("def", "abbrev", "structure", "class", "inductive", "axiom", "opaque"):
-            cleaned = re.sub(
-                r":=\s*by\b[^\n]*(?:\n(?:[ \t]+[^\n]*))*",
-                ":= by /* proof omitted */",
-                d["full_text"],
-            )
-            parts.append(cleaned)
-        else:
-            parts.append(d["signature"])
-    return "\n\n".join(parts)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build 36-item stratified M0 vacuity benchmark.")
     ap.add_argument("--physproof-dir", type=Path, default=PHYSPROOF_DIR)
@@ -318,7 +294,7 @@ def main() -> int:
         lines = raw.splitlines()
         sub_raw = "\n".join(lines[max(0, lstart - 1) : min(len(lines), lend)])
         code_clean = bdp.strip_narrative_comments(sub_raw)
-        sig_only = _strip_proofs_from_slice(code_clean)
+        sig_only = bdp.strip_proofs_from_slice(code_clean)
         items_out.append({
             "item_id": item_id,
             "module": mod,

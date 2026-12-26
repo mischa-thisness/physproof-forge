@@ -377,8 +377,10 @@ def _skip_literal_at(block: str, i: int) -> int | None:
     return None
 
 
-def _extract_header_before_body(block: str) -> str:
-    """Extract normalized header up to top-level `:=` or `where` (excluding proof/field body)."""
+def _extract_header_before_body(block: str, *, stop_at_where: bool = True) -> str:
+    """Extract normalized header up to top-level `:=` or `where` (excluding proof/field body).
+
+    A theorem header may contain `where`, so theorems pass `stop_at_where=False`."""
     depth_paren = 0
     depth_brack = 0
     depth_brace = 0
@@ -406,49 +408,12 @@ def _extract_header_before_body(block: str) -> str:
             if ch == ":" and i + 1 < n and block[i + 1] == "=":
                 return normalize_ws(block[:i])
             if (
-                block[i : i + 5] == "where"
+                stop_at_where
+                and block[i : i + 5] == "where"
                 and (i == 0 or not (block[i - 1].isalnum() or block[i - 1] == "_"))
                 and (i + 5 == n or not (block[i + 5].isalnum() or block[i + 5] == "_"))
             ):
                 return normalize_ws(block[:i])
-        i += 1
-    return normalize_ws(block)
-
-
-def extract_theorem_signature(block: str) -> str:
-    """Extract normalized theorem/lemma header up to top-level `:=` (excluding proof body)."""
-    depth_paren = 0
-    depth_brack = 0
-    depth_brace = 0
-    i = 0
-    n = len(block)
-    while i < n:
-        nxt_lit = _skip_literal_at(block, i)
-        if nxt_lit is not None:
-            i = nxt_lit
-            continue
-        ch = block[i]
-        if ch == "(":
-            depth_paren += 1
-        elif ch == ")" and depth_paren > 0:
-            depth_paren -= 1
-        elif ch == "[":
-            depth_brack += 1
-        elif ch == "]" and depth_brack > 0:
-            depth_brack -= 1
-        elif ch == "{":
-            depth_brace += 1
-        elif ch == "}" and depth_brace > 0:
-            depth_brace -= 1
-        elif (
-            depth_paren == 0
-            and depth_brack == 0
-            and depth_brace == 0
-            and ch == ":"
-            and i + 1 < n
-            and block[i + 1] == "="
-        ):
-            return normalize_ws(block[:i])
         i += 1
     return normalize_ws(block)
 
@@ -584,7 +549,7 @@ def parse_lean_file(repo: Path, path: Path) -> tuple[list[str], list[ParsedDecl]
         full_name = f"{prefix}.{short_name}" if prefix else short_name
         norm_full = normalize_ws(chunk)
         if kind in ("theorem", "lemma"):
-            norm_sig = extract_theorem_signature(chunk)
+            norm_sig = _extract_header_before_body(chunk, stop_at_where=False)
         elif kind == "instance":
             norm_sig = _extract_header_before_body(chunk)
         else:
@@ -856,14 +821,6 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_paths = sub.add_parser("check-paths", help="Check changed files against IMMUTABLE_PATHS quarantine")
-    p_paths.add_argument("--repo", default=".", help="PhysProof repo root (for --git-diff)")
-    p_paths.add_argument("--git-diff", default=None, help="Compare against git ref (e.g. origin/main...HEAD)")
-    p_paths.add_argument("--files", nargs="*", default=[], help="Explicit repo-relative paths to check")
-    p_paths.add_argument(
-        "--files-stdin0",
-        action="store_true",
-        help="Read NUL-delimited repo-relative paths from stdin (immune to '-' filename injection)",
-    )
     p_paths.add_argument(
         "--allowlist",
         choices=["none", "theory-certs"],
@@ -875,14 +832,15 @@ def main(argv: list[str] | None = None) -> int:
         "check-allowlist",
         help="Enforce positive write-allowlist PhysProof/Targets/TheoryCerts/<TheoryId>/*.lean",
     )
-    p_allow.add_argument("--repo", default=".", help="PhysProof repo root (for --git-diff)")
-    p_allow.add_argument("--git-diff", default=None, help="Compare against git ref")
-    p_allow.add_argument("--files", nargs="*", default=[], help="Explicit repo-relative paths to check")
-    p_allow.add_argument(
-        "--files-stdin0",
-        action="store_true",
-        help="Read NUL-delimited repo-relative paths from stdin (immune to '-' filename injection)",
-    )
+    for p in (p_paths, p_allow):
+        p.add_argument("--repo", default=".", help="PhysProof repo root (for --git-diff)")
+        p.add_argument("--git-diff", default=None, help="Compare against git ref (e.g. origin/main...HEAD)")
+        p.add_argument("--files", nargs="*", default=[], help="Explicit repo-relative paths to check")
+        p.add_argument(
+            "--files-stdin0",
+            action="store_true",
+            help="Read NUL-delimited repo-relative paths from stdin (immune to '-' filename injection)",
+        )
 
     p_pin = sub.add_parser("pin", help="Compute transitive dependency-cone statement_and_defs_sha256 pin")
     p_pin.add_argument("--repo", required=True, help="PhysProof repo root")
@@ -909,10 +867,10 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
 
-    if args.cmd == "check-paths":
+    if args.cmd in ("check-paths", "check-allowlist"):
         if not args.files and not args.files_stdin0 and not args.git_diff:
             print(
-                "ERROR: check-paths requires at least one of --git-diff, --files, or --files-stdin0.",
+                f"ERROR: {args.cmd} requires at least one of --git-diff, --files, or --files-stdin0.",
                 file=sys.stderr,
             )
             return 2
@@ -922,13 +880,14 @@ def main(argv: list[str] | None = None) -> int:
                 paths.extend(_read_stdin0_paths())
             if args.git_diff:
                 paths.extend(_git_changed_files(Path(args.repo).resolve(), args.git_diff))
-            hits = check_immutable_paths(paths)
-            if hits:
-                print(f"IMMUTABLE_PATHS VIOLATION ({len(hits)} quarantined path(s)):", file=sys.stderr)
-                for h in hits:
-                    print(f"  - {h}", file=sys.stderr)
-                return 1
-            if args.allowlist == "theory-certs":
+            if args.cmd == "check-paths":
+                hits = check_immutable_paths(paths)
+                if hits:
+                    print(f"IMMUTABLE_PATHS VIOLATION ({len(hits)} quarantined path(s)):", file=sys.stderr)
+                    for h in hits:
+                        print(f"  - {h}", file=sys.stderr)
+                    return 1
+            if args.cmd == "check-allowlist" or args.allowlist == "theory-certs":
                 bad = check_theory_cert_allowlist(paths)
                 if bad:
                     print(f"THEORY_CERTS ALLOWLIST VIOLATION ({len(bad)} disallowed path(s)):", file=sys.stderr)
@@ -938,32 +897,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(f"PATH VALIDATION VIOLATION: {exc}", file=sys.stderr)
             return 1
-        print(f"IMMUTABLE_PATHS check PASSED ({len(paths)} path(s) checked, 0 violations).")
-        return 0
-
-    if args.cmd == "check-allowlist":
-        if not args.files and not args.files_stdin0 and not args.git_diff:
-            print(
-                "ERROR: check-allowlist requires at least one of --git-diff, --files, or --files-stdin0.",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            paths = list(args.files)
-            if args.files_stdin0:
-                paths.extend(_read_stdin0_paths())
-            if args.git_diff:
-                paths.extend(_git_changed_files(Path(args.repo).resolve(), args.git_diff))
-            bad = check_theory_cert_allowlist(paths)
-            if bad:
-                print(f"THEORY_CERTS ALLOWLIST VIOLATION ({len(bad)} disallowed path(s)):", file=sys.stderr)
-                for b in bad:
-                    print(f"  - {b}", file=sys.stderr)
-                return 1
-        except ValueError as exc:
-            print(f"PATH VALIDATION VIOLATION: {exc}", file=sys.stderr)
-            return 1
-        print(f"THEORY_CERTS ALLOWLIST check PASSED ({len(paths)} path(s) checked, 0 violations).")
+        gate = "IMMUTABLE_PATHS" if args.cmd == "check-paths" else "THEORY_CERTS ALLOWLIST"
+        print(f"{gate} check PASSED ({len(paths)} path(s) checked, 0 violations).")
         return 0
 
     if args.cmd == "pin":

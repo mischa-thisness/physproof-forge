@@ -341,20 +341,22 @@ def build_room_lab_batches(
     return batches
 
 
-def build_room_lab_url_and_headers(
+def build_room_url_and_headers(
     endpoint: str,
-    token: str,
+    token: str | None,
     *,
     op_mode: str = "query",
+    room: str = "lab",
+    user_agent: str = "physproof-forge-quest-publisher/1.0",
 ) -> tuple[str, dict[str, str]]:
-    """Build exact `POST` URL & headers for `room=lab` ingest (`query` or `header` op mode)."""
+    """Build exact `POST` URL & headers for ingest into `room` (`query` or `header` op mode)."""
     parsed = urllib.parse.urlsplit(endpoint)
     q = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k != "room"]
     if op_mode == "query":
-        q.append(("room", "lab"))
+        q.append(("room", room))
         op_header = "ingest"
     elif op_mode == "header":
-        op_header = "ingest&room=lab"
+        op_header = f"ingest&room={room}"
     else:
         raise ValueError(f"Unsupported op_mode: {op_mode!r} (expected 'query' or 'header')")
 
@@ -362,11 +364,12 @@ def build_room_lab_url_and_headers(
         (parsed.scheme, parsed.netloc, parsed.path or "/", urllib.parse.urlencode(q), "")
     )
     headers = {
-        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json; charset=utf-8",
         "X-PhysProof-Op": op_header,
-        "User-Agent": "physproof-forge-quest-publisher/1.0",
+        "User-Agent": user_agent,
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
     return url, headers
 
 
@@ -392,7 +395,7 @@ def emit_lab_room_events(
         active_module=active_module,
         model=model,
     )
-    url, headers = build_room_lab_url_and_headers(endpoint, token, op_mode=op_mode)
+    url, headers = build_room_url_and_headers(endpoint, token, op_mode=op_mode)
     if dry_run:
         return {
             "ok": True,

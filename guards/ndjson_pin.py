@@ -948,10 +948,7 @@ def _is_level_one(closure: NdjsonClosure, lid: int) -> bool:
 
 
 def _is_level_param_name(closure: NdjsonClosure, lid: int, expected_name_id: int) -> bool:
-    rec = closure.levels.get(lid, {})
-    if "param" not in rec:
-        return False
-    return closure.name_segments.get(rec["param"]) == closure.name_segments.get(expected_name_id)
+    return _raw_level_matches_param(closure.levels, closure.name_segments, lid, expected_name_id)
 
 
 def _is_sort_zero(closure: NdjsonClosure, eid: int) -> bool:
@@ -1904,42 +1901,33 @@ def _compute_challenge_type_cone_pin(
         raise ValueError(
             f"Challenge target {target_decl!r} has kind={kind!r}; expected 'thm' or 'axiom'"
         )
-    if kind == "thm":
-        pin = compute_ndjson_kernel_pin(closure, target_decl, allowed_axioms=frozenset())
-        return {
-            "decl": target_decl,
-            "kind": kind,
-            "kernel_statement_sha256": pin["kernel_statement_sha256"],
-            "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
-            "type_cone_size": pin["type_cone_size"],
-            "type_cone": pin["type_cone"],
-        }
-    # Synthesize a temporary closure view treating the challenge `axiom` as a `thm` stub so
-    # the exact same STMT + type_cone Merkle-DAG hash is computed without duplicating logic.
-    synth_decls = dict(closure.decls)
-    synth_decls[target_decl] = (
-        "thm",
-        {
-            "name": target["name"],
-            "levelParams": target.get("levelParams") or [],
-            "type": target["type"],
-            "value": target["type"],
-        },
-    )
-    synth_closure = NdjsonClosure(
-        meta=closure.meta,
-        names=closure.names,
-        name_segments=closure.name_segments,
-        name_tokens=closure.name_tokens,
-        levels=closure.levels,
-        exprs=closure.exprs,
-        decls=synth_decls,
-        inductive_blocks=closure.inductive_blocks,
-    )
-    pin = compute_ndjson_kernel_pin(synth_closure, target_decl, allowed_axioms=frozenset())
+    if kind == "axiom":
+        # Synthesize a temporary closure view treating the challenge `axiom` as a `thm` stub so
+        # the exact same STMT + type_cone Merkle-DAG hash is computed without duplicating logic.
+        synth_decls = dict(closure.decls)
+        synth_decls[target_decl] = (
+            "thm",
+            {
+                "name": target["name"],
+                "levelParams": target.get("levelParams") or [],
+                "type": target["type"],
+                "value": target["type"],
+            },
+        )
+        closure = NdjsonClosure(
+            meta=closure.meta,
+            names=closure.names,
+            name_segments=closure.name_segments,
+            name_tokens=closure.name_tokens,
+            levels=closure.levels,
+            exprs=closure.exprs,
+            decls=synth_decls,
+            inductive_blocks=closure.inductive_blocks,
+        )
+    pin = compute_ndjson_kernel_pin(closure, target_decl, allowed_axioms=frozenset())
     return {
         "decl": target_decl,
-        "kind": "axiom",
+        "kind": kind,
         "kernel_statement_sha256": pin["kernel_statement_sha256"],
         "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
         "type_cone_size": pin["type_cone_size"],
@@ -2024,6 +2012,15 @@ def compare_challenge_closures(
     }
 
 
+def _write_json_text(txt: str, out: str | None) -> None:
+    if out:
+        out_p = Path(out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(txt, encoding="utf-8")
+    else:
+        sys.stdout.write(txt)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Kernel-level lean4export 3.1.0 NDJSON statement/type-cone pin & origin auditor"
@@ -2094,7 +2091,7 @@ def main(argv: list[str] | None = None) -> int:
     add_policy_args(p_cmp)
 
     args = parser.parse_args(argv)
-    if args.cmd == "compare-challenge":
+    if args.cmd != "verify":
         if args.tier == "zero_axiom" and (
             args.allow_axiom is not None or args.allow_opaque is not None
         ):
@@ -2103,14 +2100,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        allowed_ax = frozenset(args.allow_axiom) if args.allow_axiom is not None else None
+        allowed_op = frozenset(args.allow_opaque) if args.allow_opaque is not None else None
+    if args.cmd == "compare-challenge":
         try:
             chal_closure = parse_ndjson_file(Path(args.challenge_ndjson))
             sol_closure = parse_ndjson_file(Path(args.solution_ndjson))
         except (ValueError, OSError, gzip.BadGzipFile, EOFError) as exc:
             print(f"NDJSON COMPARE-CHALLENGE PARSE FAILED: {exc}", file=sys.stderr)
             return 1
-        allowed_ax = frozenset(args.allow_axiom) if args.allow_axiom is not None else None
-        allowed_op = frozenset(args.allow_opaque) if args.allow_opaque is not None else None
         ok, report = compare_challenge_closures(
             chal_closure,
             sol_closure,
@@ -2123,12 +2121,7 @@ def main(argv: list[str] | None = None) -> int:
             forbidden_statement_prefixes=tuple(args.forbid_statement_prefix),
         )
         txt = json.dumps(report, indent=2) + "\n"
-        if args.out:
-            out_p = Path(args.out)
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(txt, encoding="utf-8")
-        else:
-            sys.stdout.write(txt)
+        _write_json_text(txt, args.out)
         return 0 if ok else 1
 
     try:
@@ -2138,16 +2131,6 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.cmd in ("pin", "audit"):
-        if args.tier == "zero_axiom" and (
-            args.allow_axiom is not None or args.allow_opaque is not None
-        ):
-            print(
-                "ERROR: --tier zero_axiom cannot be combined with --allow-axiom or --allow-opaque",
-                file=sys.stderr,
-            )
-            return 2
-        allowed_ax = frozenset(args.allow_axiom) if args.allow_axiom is not None else None
-        allowed_op = frozenset(args.allow_opaque) if args.allow_opaque is not None else None
         try:
             pin_doc = audit_closure(
                 closure,
@@ -2170,12 +2153,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return 1
             txt = json.dumps(pin_doc, indent=2) + "\n"
-            if args.out:
-                out_p = Path(args.out)
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(txt, encoding="utf-8")
-            else:
-                sys.stdout.write(txt)
+            _write_json_text(txt, args.out)
             return 0
 
         summary = {k: v for k, v in pin_doc.items() if k != "type_cone"}

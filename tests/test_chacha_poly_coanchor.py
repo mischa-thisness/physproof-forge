@@ -18,6 +18,7 @@ from control.polytope_crown_6d import (
     PCBM_MAGIC,
     PCBM_VERSION_1,
     VMP1_PROOF_SIZE,
+    eval_mlpn_exact_q20,
     verify_pcbm_v1_rv64im_stage0_vcg,
 )
 from forge.mm0_edag_coanchor import (
@@ -29,7 +30,6 @@ from forge.mm0_edag_coanchor import (
     build_chacha_poly_smtlib,
     emit_and_verify_frontier_pcbm_suite,
     emit_frontier_rv64im_pcbm,
-    eval_frontier_controller_exact_q20,
     simulate_frontier_rv64im_zoh,
     verify_frontier_rv64im_pcbm_parity,
 )
@@ -149,7 +149,7 @@ class TestChaChaPolyCoanchor(unittest.TestCase):
 
         # Explicitly verify 3-channel clamping & bit-exactness across sampled states
         for s in res["states"]:
-            expected = eval_frontier_controller_exact_q20(spec.controller, spec.u_clamps_q20, s)
+            expected = eval_mlpn_exact_q20(spec.controller, s, spec.u_clamps_q20)
             reg_outs, arena_outs = simulate_frontier_rv64im_zoh(art["words"], s, 6, 3)
             self.assertEqual(len(reg_outs), 3)
             self.assertEqual(reg_outs, expected)

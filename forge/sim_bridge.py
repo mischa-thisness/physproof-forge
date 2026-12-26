@@ -88,6 +88,26 @@ def _assert_bridge_components_safe(components: Sequence[str]) -> tuple[str, ...]
     return assert_sim_touched_components_allowed(components)
 
 
+def _match_skeletons(corpus_tokens: Sequence[str], *, include_unmatched: bool = False) -> list[dict[str, Any]]:
+    haystack = " ".join(corpus_tokens).lower()
+    extracted: list[dict[str, Any]] = []
+    for tmpl in SYSTEM_CIC0_SKELETON_TEMPLATES:
+        matched_kw = [kw for kw in tmpl["trigger_keywords"] if kw in haystack]
+        if matched_kw or include_unmatched:
+            extracted.append(
+                {
+                    "skeleton_id": tmpl["skeleton_id"],
+                    "domain_family": tmpl["domain_family"],
+                    "axiom_tier": tmpl["axiom_tier"],
+                    "tactic_kind": tmpl["tactic_kind"],
+                    "description": tmpl["description"],
+                    "matched_keywords": matched_kw,
+                    "read_only_seed": True,
+                }
+            )
+    return extracted
+
+
 def extract_system_sim_cic0_skeletons(
     system_sim_path: Path,
     *,
@@ -125,22 +145,7 @@ def extract_system_sim_cic0_skeletons(
                 corpus_tokens.append(str(att.get("observation") or ""))
                 corpus_tokens.extend(str(t) for t in (out.get("fixed") or []))
 
-    haystack = " ".join(corpus_tokens).lower()
-    extracted: list[dict[str, Any]] = []
-    for tmpl in SYSTEM_CIC0_SKELETON_TEMPLATES:
-        matched_kw = [kw for kw in tmpl["trigger_keywords"] if kw in haystack]
-        if matched_kw or verified_attempts > 0:
-            extracted.append(
-                {
-                    "skeleton_id": tmpl["skeleton_id"],
-                    "domain_family": tmpl["domain_family"],
-                    "axiom_tier": tmpl["axiom_tier"],
-                    "tactic_kind": tmpl["tactic_kind"],
-                    "description": tmpl["description"],
-                    "matched_keywords": matched_kw,
-                    "read_only_seed": True,
-                }
-            )
+    extracted = _match_skeletons(corpus_tokens, include_unmatched=verified_attempts > 0)
 
     bundle: dict[str, Any] = {
         "schema": SCHEMA_SIM_BRIDGE,
@@ -185,22 +190,7 @@ def extract_forge_sim_cic0_skeletons(
                 corpus_tokens.append(str(att.get("action") or ""))
                 corpus_tokens.append(str(att.get("observation") or ""))
 
-    haystack = " ".join(corpus_tokens).lower()
-    extracted: list[dict[str, Any]] = []
-    for tmpl in SYSTEM_CIC0_SKELETON_TEMPLATES:
-        matched_kw = [kw for kw in tmpl["trigger_keywords"] if kw in haystack]
-        if matched_kw:
-            extracted.append(
-                {
-                    "skeleton_id": tmpl["skeleton_id"],
-                    "domain_family": tmpl["domain_family"],
-                    "axiom_tier": tmpl["axiom_tier"],
-                    "tactic_kind": tmpl["tactic_kind"],
-                    "description": tmpl["description"],
-                    "matched_keywords": matched_kw,
-                    "read_only_seed": True,
-                }
-            )
+    extracted = _match_skeletons(corpus_tokens)
 
     bundle: dict[str, Any] = {
         "schema": SCHEMA_SIM_BRIDGE,

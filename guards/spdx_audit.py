@@ -87,6 +87,16 @@ BANNED_RUNTIME_BINARIES: frozenset[str] = frozenset(
     }
 )
 
+CC_BY_4_CODE_HEADER_RE = re.compile(
+    r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
+    r"Licensed\s+under\s+(?:the\s+)?(?:CC[- ]BY[- ]4\.0|Creative\s+Commons\s+Attribution\s+4\.0))",
+    re.IGNORECASE,
+)
+
+ARXIV_ANC_CELL_PROBE_RE = re.compile(
+    r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"
+)
+
 # Source-level forbidden patterns (checked on non-guard, non-test production Python files)
 FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("forbidden_import_autoeft", re.compile(r"^\s*(?:import|from)\s+autoeft\b", re.MULTILINE)),
@@ -110,18 +120,8 @@ FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
     ),
     # DR-20261215-97B8 hard CC-BY-4.0 / arXiv-anc clean-room provenance firewall
-    (
-        "banned_cc_by_4_code_header",
-        re.compile(
-            r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
-            r"Licensed\s+under\s+(?:the\s+)?(?:CC[- ]BY[- ]4\.0|Creative\s+Commons\s+Attribution\s+4\.0))",
-            re.IGNORECASE,
-        ),
-    ),
-    (
-        "banned_arxiv_2612_15100_anc_cell_probe",
-        re.compile(r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"),
-    ),
+    ("banned_cc_by_4_code_header", CC_BY_4_CODE_HEADER_RE),
+    ("banned_arxiv_2612_15100_anc_cell_probe", ARXIV_ANC_CELL_PROBE_RE),
 )
 
 FORBIDDEN_LEAN_CLEANROOM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -129,10 +129,7 @@ FORBIDDEN_LEAN_CLEANROOM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "banned_cc_by_4_lean_header",
         re.compile(r"\bCC[- ]BY[- ]4\.0\b|Creative\s+Commons\s+Attribution\s+4\.0", re.IGNORECASE),
     ),
-    (
-        "banned_arxiv_2612_15100_anc_cell_probe",
-        re.compile(r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"),
-    ),
+    ("banned_arxiv_2612_15100_anc_cell_probe", ARXIV_ANC_CELL_PROBE_RE),
     (
         "banned_copyleft_spdx_code",
         re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
@@ -227,16 +224,6 @@ SPDX_NULL_REPO_RE = re.compile(
 )
 
 CC_BY_4_SURFACE_RE = re.compile(r"\bCC[- ]BY[- ]4\.0\b", re.IGNORECASE)
-
-CC_BY_4_CODE_HEADER_RE = re.compile(
-    r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
-    r"Licensed\s+under\s+(?:the\s+)?(?:CC[- ]BY[- ]4\.0|Creative\s+Commons\s+Attribution\s+4\.0))",
-    re.IGNORECASE,
-)
-
-ARXIV_ANC_CELL_PROBE_RE = re.compile(
-    r"\bcell_probe_membership_cslib_frontier\b|\bCslibFrontier\.Computability\.CellProbe\b"
-)
 
 RAW_ARCHIVE_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -766,8 +753,8 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
     # (ignoring only the historical CNRI Python 1.6.1 GPL-compatibility clause).
     meta_header_text = lic_expr + " " + " ".join(classifiers) + " " + lic_hdr[:600]
     meta_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", combined_meta)
-    full_license_corpus = combined_meta + "\n" + "\n".join(lic_file_texts)
-    corpus_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", full_license_corpus)
+    combined_all = combined_meta + "\n" + "\n".join(lic_file_texts)
+    corpus_for_copyleft = CNRI_PYTHON_HISTORICAL_RE.sub("", combined_all)
 
     primary_is_permissive = bool(PERMISSIVE_TOKEN_RE.search(meta_header_text)) and not bool(
         COPYLEFT_OR_RESTRICTED_RE.search(CNRI_PYTHON_HISTORICAL_RE.sub("", meta_header_text))
@@ -775,8 +762,8 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
     has_copyleft_meta = bool(COPYLEFT_OR_RESTRICTED_RE.search(meta_for_copyleft))
     has_copyleft_files = bool(COPYLEFT_OR_RESTRICTED_RE.search(corpus_for_copyleft))
     any_permissive_lic_file = any(PERMISSIVE_TOKEN_RE.search(t) for t in lic_file_texts)
-    has_gcc_exc = bool(GCC_RUNTIME_EXCEPTION_RE.search(full_license_corpus))
-    has_dual_perm = bool(DUAL_LICENSE_PERMISSIVE_OR_GPL_RE.search(full_license_corpus))
+    has_gcc_exc = bool(GCC_RUNTIME_EXCEPTION_RE.search(combined_all))
+    has_dual_perm = bool(DUAL_LICENSE_PERMISSIVE_OR_GPL_RE.search(combined_all))
 
     if has_copyleft_meta:
         # Distinguish standard GCC Runtime Library Exception (`GCC-exception-3.1`) or

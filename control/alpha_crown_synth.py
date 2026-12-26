@@ -20,7 +20,7 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from control.q411_crown import DyadicLayer, DyadicMLP, QBox1, QBox2
+from control.q411_crown import DyadicLayer, DyadicMLP, QBox1, QBox2, ediv_ceil, ediv_floor, iabs
 
 Q_SCALE: int = 1048576  # 2^20 (matches Dyadic.lean `qScale`)
 
@@ -28,23 +28,6 @@ Q_SCALE: int = 1048576  # 2^20 (matches Dyadic.lean `qScale`)
 # ---------------------------------------------------------------------------
 # Bit-for-bit mirror of Dyadic.lean
 # ---------------------------------------------------------------------------
-
-def ediv_floor(a: int, s: int) -> int:
-    """Euclidean floor division matching Lean 4 `Int.ediv` for `s > 0`."""
-    if s <= 0:
-        raise ValueError(f"ediv_floor divisor must be positive, got {s}")
-    return a // s
-
-
-def ediv_ceil(a: int, s: int) -> int:
-    """Euclidean ceiling division matching `Dyadic.lean::edivCeil` for `s > 0`."""
-    if s <= 0:
-        raise ValueError(f"ediv_ceil divisor must be positive, got {s}")
-    return (a + s - 1) // s
-
-
-def iabs(x: int) -> int:
-    return -x if x < 0 else x
 
 
 @dataclass(frozen=True)

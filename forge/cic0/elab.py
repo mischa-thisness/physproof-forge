@@ -298,11 +298,7 @@ class Elaborator:
     def elab_var(self, t, expected, pos):
         return self.elab_app(("app", t, [], pos), expected, pos)
 
-    def elab_at(self, t, expected, pos):
-        return self.elab_app(("app", t, [], pos), expected, pos)
-
-    def elab_field(self, t, expected, pos):
-        return self.elab_app(("app", t, [], pos), expected, pos)
+    elab_at = elab_field = elab_var
 
     def head(self, h: Any) -> Tuple[Expr, bool, List[str]]:
         if h[0] == "var":

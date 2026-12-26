@@ -100,6 +100,7 @@ from control.polytope_crown_6d import (
     compute_pz_exact_nd,
     ediv_ceil,
     ediv_floor,
+    eval_mlpn_exact_q20,
     is_q4_11_int,
     is_spd_nxn_int,
     is_upper_triangular_pos_diag_nxn,
@@ -238,20 +239,7 @@ class Q411Mlp:
 
     def eval_q20(self, s_q20: Sequence[int]) -> Tuple[int, ...]:
         """Bit-exact Q20 integer forward pass (identical to bare-metal RV64IM/AArch64)."""
-        h: List[int] = []
-        for j in range(self.hidden_dim):
-            acc = 0
-            for w, x in zip(self.w1[j], s_q20):
-                acc += w * x
-            z = ediv_floor(acc, Q_SCALE) + self.b1[j]
-            h.append(z if z > 0 else 0)
-        outs: List[int] = []
-        for m in range(self.out_dim):
-            acc = 0
-            for w, hj in zip(self.w2[m], h):
-                acc += w * hj
-            outs.append(ediv_floor(acc, Q_SCALE) + self.b2[m])
-        return tuple(outs)
+        return eval_mlpn_exact_q20(self, s_q20)
 
     def eval_affn_bounds(
         self,
@@ -1521,33 +1509,12 @@ def build_smoke_clfcbf_system(system_name: str = "plaquette4q8d") -> Tuple[ClfCb
         return QBoxN(tuple(ax_list))
 
     # Calibrate tight exact margins so 1-LSB controller and CBF tampers strictly flip verification
-    probe_unsafe = _mk_box(root_shards[1], 40_000, 50_000)
-    radii_u = probe_unsafe.radii()
-    s_u = affn_polytope_state(spec.t_mat, probe_unsafe)
-    h_u_hi = affn_upper(radii_u, spec.cbf_net.eval_affn_bounds(radii_u, s_u)[0].hi)
-
-    probe_dec = _mk_box(root_shards[1], 16_000, 18_000)
-    radii_d = probe_dec.radii()
-    s_d = affn_polytope_state(spec.t_mat, probe_dec)
-    u_d = spec.controller.eval_affn_symmetric(radii_d, s_d)
-    sn_d = CLFCBF_STEP_AFF_REGISTRY[spec.system_name](radii_d, spec.params, s_d, u_d)
-    dv_q = affn_quad_diff_upper_q20(radii_d, spec.p_mat, sn_d, s_d, spec.rho_q20)
-    vr_now = spec.clf_net.eval_affn_bounds(radii_d, s_d)[0]
-    vr_nxt = spec.clf_net.eval_affn_bounds(radii_d, sn_d)[0]
-    dv_tot = dv_q + affn_upper(radii_d, affn_sub(vr_nxt.hi, affn_scale(radii_d, spec.rho_q20, vr_now.lo)))
-
+    _, h_u_hi = check_unsafe_barrier_separation(spec, _mk_box(root_shards[1], 40_000, 50_000))
+    _, near = check_clfcbf_leaf(spec, ClfCbfLeaf(box_z=_mk_box(root_shards[1], 16_000, 18_000), kind="dec_safe"))
+    dv_tot = near["dv_total_upper_q20"]
     # Tightest dec_safe CBF invariance across [16_000, 32_000]
-    probe_dec_outer = _mk_box(root_shards[1], 30_000, 32_000)
-    radii_do = probe_dec_outer.radii()
-    s_do = affn_polytope_state(spec.t_mat, probe_dec_outer)
-    u_do = spec.controller.eval_affn_symmetric(radii_do, s_do)
-    sn_do = CLFCBF_STEP_AFF_REGISTRY[spec.system_name](radii_do, spec.params, s_do, u_do)
-    h_now_do = spec.cbf_net.eval_affn_bounds(radii_do, s_do)[0]
-    h_nxt_do = spec.cbf_net.eval_affn_bounds(radii_do, sn_do)[0]
-    dh_do = affn_lower(
-        radii_do,
-        affn_sub(h_nxt_do.lo, affn_scale(radii_do, Q_SCALE - spec.gamma_cbf_q20, h_now_do.hi)),
-    )
+    _, outer = check_clfcbf_leaf(spec, ClfCbfLeaf(box_z=_mk_box(root_shards[1], 30_000, 32_000), kind="dec_safe"))
+    dh_do = outer["dh_cbf_lower_q20"]
 
     tight_eta_clf = max(1, -dv_tot) if dv_tot < 0 else 1
     # Keep eta_cbf tight to min(-h_unsafe, dh_outer) so 1-LSB CBF shift (+512 or -512) strictly fails!

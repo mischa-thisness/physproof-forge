@@ -965,43 +965,6 @@ _RV_A2 = 12
 _RV_S9 = 25
 
 
-def eval_frontier_controller_exact_q20(
-    ctrl: Any,
-    u_clamps_q20: tuple[int, ...] | list[int],
-    s_q20: tuple[int, ...] | list[int],
-) -> tuple[int, ...]:
-    """Exact Q4.11/Q20 integer evaluation matching straight-line RV64IM ZOH lowering bit-for-bit."""
-    if len(s_q20) != ctrl.in_dim:
-        raise ValueError(f"Expected {ctrl.in_dim}D Q20 state, got {len(s_q20)}")
-    acc = [0] * ctrl.out_dim
-    for j in range(ctrl.hidden_dim):
-        if all(ctrl.w2[m][j] == 0 for m in range(ctrl.out_dim)):
-            continue
-        dot = 0
-        for w_ij, s_i in zip(ctrl.w1[j], s_q20):
-            if w_ij != 0:
-                dot += w_ij * s_i
-        h_j = (dot >> 20) + ctrl.b1[j]
-        if h_j < 0:
-            h_j = 0
-        for m in range(ctrl.out_dim):
-            w_mj = ctrl.w2[m][j]
-            if w_mj != 0:
-                acc[m] += w_mj * h_j
-
-    outs: list[int] = []
-    for m in range(ctrl.out_dim):
-        u_m = (acc[m] >> 20) + ctrl.b2[m]
-        bnd = int(u_clamps_q20[m])
-        if bnd > 0:
-            if u_m < -bnd:
-                u_m = -bnd
-            elif u_m > bnd:
-                u_m = bnd
-        outs.append(u_m)
-    return tuple(outs)
-
-
 def emit_frontier_rv64im_pcbm(spec: Any) -> dict[str, Any]:
     """Lower a certified frontier `FrontierLyapunovSpec` (`in_dim in {4, 6}`, `out_dim in {1, 2, 3}`)
     Q4.11 ReLU MLP controller to Verified Metal `.pcbm` v1 + `VMP1` RV64IM binary.
@@ -1285,14 +1248,18 @@ def verify_frontier_rv64im_pcbm_parity(spec: Any, *, sample_count: int = 256) ->
     """Emit RV64IM `.pcbm` v1 + `VMP1` for a frontier system, verify `sample_count/sample_count`
     bit-for-bit parity, and confirm both `1-LSB` bias tamper divergence & `.pcbm` CRC tamper rejection."""
     from campaigns.lyapunov_swingup_discovery import tamper_frontier_bias_1lsb
-    from control.polytope_crown_6d import PCBM_HEADER_SIZE, verify_pcbm_v1_rv64im_stage0_vcg
+    from control.polytope_crown_6d import (
+        PCBM_HEADER_SIZE,
+        eval_mlpn_exact_q20,
+        verify_pcbm_v1_rv64im_stage0_vcg,
+    )
 
     artifact = emit_frontier_rv64im_pcbm(spec)
     words = artifact["words"]
     states = sample_frontier_parity_states(spec, count=sample_count)
     matched = 0
     for s in states:
-        expected = eval_frontier_controller_exact_q20(spec.controller, spec.u_clamps_q20, s)
+        expected = eval_mlpn_exact_q20(spec.controller, s, spec.u_clamps_q20)
         reg_outs, arena_outs = simulate_frontier_rv64im_zoh(words, s, spec.dim, spec.controller.out_dim)
         if reg_outs == expected and arena_outs == expected:
             matched += 1
@@ -1302,7 +1269,7 @@ def verify_frontier_rv64im_pcbm_parity(spec: Any, *, sample_count: int = 256) ->
     tampered_art = emit_frontier_rv64im_pcbm(tampered_spec)
     tampered_diverged = 0
     for s in states:
-        clean_out = eval_frontier_controller_exact_q20(spec.controller, spec.u_clamps_q20, s)
+        clean_out = eval_mlpn_exact_q20(spec.controller, s, spec.u_clamps_q20)
         t_reg, _ = simulate_frontier_rv64im_zoh(tampered_art["words"], s, spec.dim, spec.controller.out_dim)
         if t_reg != clean_out:
             tampered_diverged += 1

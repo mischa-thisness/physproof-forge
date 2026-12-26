@@ -530,6 +530,22 @@ async def run_batch_audit(
 _SEV_RANK = {"tier0_critical": 0, "tier1_semantic": 1, "tier2_minor": 2, "none": 3}
 
 
+def _tally_votes(recs: dict[str, Any]) -> tuple[int, int, dict[str, Any]]:
+    """Votes over the three blind modes, the worst severity rank and the finding that has it."""
+    votes = 0
+    best_sev = 3
+    best: dict[str, Any] = {}
+    for m in REQUIRED_STATIC_AUDIT_MODES:
+        r = (recs.get(m) or {}).get("result") or {}
+        if r.get("defect_detected"):
+            votes += 1
+            sr = _SEV_RANK.get(str(r.get("severity")), 3)
+            if sr < best_sev:
+                best_sev = sr
+                best = r
+    return votes, best_sev, best
+
+
 def format_triage_digest(
     items: list[dict[str, Any]],
     results_by_item: dict[str, dict[str, Any]],
@@ -541,21 +557,10 @@ def format_triage_digest(
     for it in items:
         iid = it["item_id"]
         recs = results_by_item.get(iid) or {}
-        votes = 0
-        best_sev = 3
-        best_sev_lbl = "none"
-        best_cls = "clean"
-        best_gap = "none"
-        for m in REQUIRED_STATIC_AUDIT_MODES:
-            r = (recs.get(m) or {}).get("result") or {}
-            if r.get("defect_detected"):
-                votes += 1
-                sr = _SEV_RANK.get(str(r.get("severity")), 3)
-                if sr < best_sev:
-                    best_sev = sr
-                    best_sev_lbl = str(r.get("severity"))
-                    best_cls = str(r.get("defect_class"))
-                    best_gap = str(r.get("first_unjustified_step"))[:96]
+        votes, best_sev, best = _tally_votes(recs)
+        best_sev_lbl = str(best.get("severity")) if best else "none"
+        best_cls = str(best.get("defect_class")) if best else "clean"
+        best_gap = str(best.get("first_unjustified_step"))[:96] if best else "none"
         if votes > 0:
             ranked.append((best_sev, -votes, iid, it["module"], best_sev_lbl, f"{votes}/3 {best_cls}", best_gap))
 
@@ -793,21 +798,12 @@ def select_pass2_and_spotcheck_cones(
 
 def _needs_reproducer_seat(recs: dict[str, Any]) -> tuple[bool, dict[str, str]]:
     """Return (should_confirm, candidate_hint) for positive Pass-2 / spot-check findings."""
-    votes = 0
-    best_sev = 3
-    best_hint: dict[str, str] = {"target_decl": "", "defect_class": "clean", "severity": "none"}
-    for m in REQUIRED_STATIC_AUDIT_MODES:
-        r = (recs.get(m) or {}).get("result") or {}
-        if r.get("defect_detected"):
-            votes += 1
-            sr = _SEV_RANK.get(str(r.get("severity")), 3)
-            if sr < best_sev:
-                best_sev = sr
-                best_hint = {
-                    "target_decl": str(r.get("target_decl") or ""),
-                    "defect_class": str(r.get("defect_class") or "clean"),
-                    "severity": str(r.get("severity") or "none"),
-                }
+    votes, best_sev, best = _tally_votes(recs)
+    best_hint = {
+        "target_decl": str(best.get("target_decl") or ""),
+        "defect_class": str(best.get("defect_class") or "clean"),
+        "severity": str(best.get("severity") or "none"),
+    }
     # Confirm every tier0_critical hit (>=1 vote) or any >=2/3 consensus finding (P0/P1/P2)
     should = (best_sev == 0 and votes >= 1) or (votes >= 2)
     return should, best_hint
@@ -865,47 +861,51 @@ async def run_corpus_cone_sweep(
 
     # Stage 3: 4th distinct reproducer_id confirmation seat on positive hits
     sem = asyncio.Semaphore(concurrency)
-    repro_tasks: list[asyncio.Task[dict[str, Any]]] = []
-    repro_ids: list[str] = []
-    for it in xhigh_items:
-        iid = it["item_id"]
-        should, hint = _needs_reproducer_seat(results_by_item[iid])
-        if should:
-            it_repro = {**it, "candidate_hint": hint}
-            repro_tasks.append(
-                asyncio.create_task(
-                    audit_single_mode_cached(
-                        sem=sem,
-                        item_packet=it_repro,
-                        mode="reproducer_seat",
-                        model=STATIC_AUDIT_PASS2_MODEL,
-                        effort="xhigh",
-                        cache_root=cache_root,
-                        sha=sha,
-                        reviewer_id=f"helium-xhigh-reproducer:{iid}",
-                        force=force,
+    async def confirm_with_reproducer(cones: list[dict[str, Any]]) -> list[str]:
+        """Give each positive cone to a fourth, distinct reviewer and check the blind gate."""
+        repro_tasks: list[asyncio.Task[dict[str, Any]]] = []
+        repro_ids: list[str] = []
+        for it in cones:
+            iid = it["item_id"]
+            should, hint = _needs_reproducer_seat(results_by_item[iid])
+            if should:
+                repro_tasks.append(
+                    asyncio.create_task(
+                        audit_single_mode_cached(
+                            sem=sem,
+                            item_packet={**it, "candidate_hint": hint},
+                            mode="reproducer_seat",
+                            model=STATIC_AUDIT_PASS2_MODEL,
+                            effort="xhigh",
+                            cache_root=cache_root,
+                            sha=sha,
+                            reviewer_id=f"helium-xhigh-reproducer:{iid}",
+                            force=force,
+                        )
                     )
                 )
-            )
-            repro_ids.append(iid)
+                repro_ids.append(iid)
 
-    if repro_tasks:
-        repro_results = await asyncio.gather(*repro_tasks)
-        for iid, rec in zip(repro_ids, repro_results):
-            results_by_item[iid]["reproducer_seat"] = rec
-            # Validate full 4-seat blind + distinct reproducer_id anti-collusion gate
-            gate = {
-                "claimant_id": f"physproof-author:{next(x['module'] for x in xhigh_items if x['item_id'] == iid)}",
-                "blind_audits": [results_by_item[iid][m] for m in REQUIRED_STATIC_AUDIT_MODES],
-                "require_reproducer_seat": True,
-                "reproducer_seat": {
-                    "reproducer_id": rec["reviewer_id"],
-                    "narrative_stripped": rec["narrative_stripped"],
-                },
-            }
-            ok, errs = validate_static_audit_gate(gate)
-            if not ok:
-                blind_gate_errors[iid] = errs
+        if repro_tasks:
+            repro_results = await asyncio.gather(*repro_tasks)
+            for iid, rec in zip(repro_ids, repro_results):
+                results_by_item[iid]["reproducer_seat"] = rec
+                # Validate full 4-seat blind + distinct reproducer_id anti-collusion gate
+                gate = {
+                    "claimant_id": f"physproof-author:{next(x['module'] for x in cones if x['item_id'] == iid)}",
+                    "blind_audits": [results_by_item[iid][m] for m in REQUIRED_STATIC_AUDIT_MODES],
+                    "require_reproducer_seat": True,
+                    "reproducer_seat": {
+                        "reproducer_id": rec["reviewer_id"],
+                        "narrative_stripped": rec["narrative_stripped"],
+                    },
+                }
+                ok, errs = validate_static_audit_gate(gate)
+                if not ok:
+                    blind_gate_errors[iid] = errs
+        return repro_ids
+
+    repro_ids = await confirm_with_reproducer(xhigh_items)
 
     # Stage 4: Evaluate Dissent Trigger on 10% random non-Pass-2 spot-check cones
     spot_escapes: list[dict[str, Any]] = []
@@ -949,32 +949,8 @@ async def run_corpus_cone_sweep(
             for iid, recs in esc_batch["results_by_item"].items():
                 results_by_item.setdefault(iid, {}).update(recs)
             blind_gate_errors.update(esc_batch["blind_gate_errors"])
-            esc_repro_tasks: list[asyncio.Task[dict[str, Any]]] = []
-            esc_repro_ids: list[str] = []
-            for it in esc_items:
-                iid = it["item_id"]
-                escalated_ids.append(iid)
-                should, hint = _needs_reproducer_seat(results_by_item[iid])
-                if should:
-                    esc_repro_tasks.append(
-                        asyncio.create_task(
-                            audit_single_mode_cached(
-                                sem=sem,
-                                item_packet={**it, "candidate_hint": hint},
-                                mode="reproducer_seat",
-                                model=STATIC_AUDIT_PASS2_MODEL,
-                                effort="xhigh",
-                                cache_root=cache_root,
-                                sha=sha,
-                                reviewer_id=f"helium-xhigh-reproducer:{iid}",
-                                force=force,
-                            )
-                        )
-                    )
-                    esc_repro_ids.append(iid)
-            if esc_repro_tasks:
-                for iid, rec in zip(esc_repro_ids, await asyncio.gather(*esc_repro_tasks)):
-                    results_by_item[iid]["reproducer_seat"] = rec
+            escalated_ids = [it["item_id"] for it in esc_items]
+            await confirm_with_reproducer(esc_items)
 
     total_runs = (
         len(items)
@@ -1020,23 +996,11 @@ def format_g5_triage_digest(
     for iid, recs in sorted(results.items()):
         if not any(m in recs for m in REQUIRED_STATIC_AUDIT_MODES):
             continue
-        votes = 0
-        best_sev = 3
-        best_sev_lbl = "none"
-        best_cls = "clean"
-        best_decl = ""
-        best_gap = "none"
-        for m in REQUIRED_STATIC_AUDIT_MODES:
-            r = (recs.get(m) or {}).get("result") or {}
-            if r.get("defect_detected"):
-                votes += 1
-                sr = _SEV_RANK.get(str(r.get("severity")), 3)
-                if sr < best_sev:
-                    best_sev = sr
-                    best_sev_lbl = str(r.get("severity"))
-                    best_cls = str(r.get("defect_class"))
-                    best_decl = str(r.get("target_decl") or "")
-                    best_gap = str(r.get("first_unjustified_step") or "")[:110]
+        votes, best_sev, best = _tally_votes(recs)
+        best_sev_lbl = str(best.get("severity")) if best else "none"
+        best_cls = str(best.get("defect_class")) if best else "clean"
+        best_decl = str(best.get("target_decl") or "")
+        best_gap = str(best.get("first_unjustified_step") or "")[:110] if best else "none"
         rep_rec = recs.get("reproducer_seat")
         rep_res = (rep_rec or {}).get("result") or {}
         if rep_rec is not None:

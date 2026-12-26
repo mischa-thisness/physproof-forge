@@ -36,6 +36,7 @@ _FORGE_ROOT = str(Path(__file__).resolve().parents[1])
 if _FORGE_ROOT not in sys.path:
     sys.path.insert(0, _FORGE_ROOT)
 
+from forge.lean_comments import strip_lean_comments_preserve_strings
 from forge.sim_ledger import StratifiedSplit, partition_evolve_heldout
 from guards.model_policy import (
     DEFAULT_PHYSPROOF_MODEL,
@@ -285,53 +286,6 @@ TACTIC_ATOM_RE = re.compile(
 
 
 # --- Comment & Token Utilities ---
-
-def strip_lean_comments_preserve_strings(src: str) -> str:
-    """Strip Lean `--` line and nested `/- ... -/` block comments while preserving string literals."""
-    out: list[str] = []
-    i = 0
-    n = len(src)
-    depth = 0
-    in_str = False
-    while i < n:
-        ch = src[i]
-        nxt = src[i + 1] if i + 1 < n else ""
-        if in_str:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(nxt)
-                i += 2
-                continue
-            if ch == '"':
-                in_str = False
-            i += 1
-        elif depth > 0:
-            if ch == "/" and nxt == "-":
-                depth += 1
-                i += 2
-            elif ch == "-" and nxt == "/":
-                depth -= 1
-                i += 2
-            else:
-                if ch == "\n":
-                    out.append("\n")
-                i += 1
-        else:
-            if ch == '"':
-                in_str = True
-                out.append(ch)
-                i += 1
-            elif ch == "-" and nxt == "-":
-                while i < n and src[i] != "\n":
-                    i += 1
-            elif ch == "/" and nxt == "-":
-                depth = 1
-                i += 2
-            else:
-                out.append(ch)
-                i += 1
-    return "".join(out)
-
 
 def extract_module_docstring(src: str) -> str:
     m = re.search(r"/-!\s*([\s\S]*?)\s*-/", src)
@@ -718,6 +672,29 @@ def parse_declarations(code: str) -> list[dict[str, Any]]:
             "refs": sorted(refs),
         })
     return decls
+
+
+def strip_proofs_from_slice(code: str) -> str:
+    """Keep all data defs/structures/classes/abbrevs/inductives/axioms/opaques and theorem signatures only.
+
+    Also strips inline `:= by ...` proof obligation bodies inside `def`/`structure` fields so
+    blind `warrant_fidelity_auditor` strictly receives zero proof terms (`include_proof_body=False`).
+    """
+    decls = parse_declarations(code)
+    if not decls:
+        return code
+    parts: list[str] = []
+    for d in decls:
+        if d["kind"] in ("def", "abbrev", "structure", "class", "inductive", "axiom", "opaque"):
+            cleaned = re.sub(
+                r":=\s*by\b[^\n]*(?:\n(?:[ \t]+[^\n]*))*",
+                ":= by /* proof omitted */",
+                d["full_text"],
+            )
+            parts.append(cleaned)
+        else:
+            parts.append(d["signature"])
+    return "\n\n".join(parts)
 
 
 def _extract_signature_from_decl(decl_text: str) -> str:
@@ -1460,6 +1437,20 @@ def _render_cone_context_markdown(
     """Render full-precision 1-hop + 2+-hop static cone packet markdown (fail-closed <= 140K)."""
     cid = cone["cone_id"]
     target_mods = cone["modules"]
+
+    def module_blocks() -> list[str]:
+        out: list[str] = []
+        for m in target_mods:
+            ai = ast_by_mod[m]
+            out.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
+            if ai.get("elision_receipts"):
+                out.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
+            out.append("```lean")
+            for sig in ai["signatures"]:
+                out.append(sig)
+            out.append("```")
+        return out
+
     # For kernel_only umbrella cones (e.g. PhysProof.All, RootGates), use 1-hop ExportedInterfaceDigestV2
     # so a single root harness cone does not pull the entire 1,828-module repo into one packet.
     is_tier_k_cone = cone.get("coverage_tier") == "kernel_only"
@@ -1479,15 +1470,7 @@ def _render_cone_context_markdown(
             hai = ast_by_mod[hm]
             lines.append(f"- `{hm}` ({hai['total_ast_decls']} decls)")
         lines.extend(["", "## Target Tier-K Cone Modules (Full Signatures, Zero `sigs[:28]` Cap)"])
-        for m in target_mods:
-            ai = ast_by_mod[m]
-            lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
-            if ai.get("elision_receipts"):
-                lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
-            lines.append("```lean")
-            for sig in ai["signatures"]:
-                lines.append(sig)
-            lines.append("```")
+        lines.extend(module_blocks())
         text = "\n".join(lines) + "\n"
         est_tok = estimate_tokens(text)
         if est_tok > max_tokens:
@@ -1517,26 +1500,19 @@ def _render_cone_context_markdown(
         for sig in hai["signatures"]:
             lines.append(f"- `{sig[:260]}`")
 
-    lines.extend(["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"])
+    data_defs = ["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"]
     for d in trans["transitive_data_defs"]:
         if d["hop"] >= 1:
-            lines.extend([
+            data_defs.extend([
                 f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
                 "```lean",
                 d["body"],
                 "```",
             ])
+    lines.extend(data_defs)
 
     lines.extend(["", "## Target Cone Modules (Signatures, Elided Numeric Audits, Zero `sigs[:28]` Cap)"])
-    for m in target_mods:
-        ai = ast_by_mod[m]
-        lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
-        if ai.get("elision_receipts"):
-            lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
-        lines.append("```lean")
-        for sig in ai["signatures"]:
-            lines.append(sig)
-        lines.append("```")
+    lines.extend(module_blocks())
 
     text = "\n".join(lines) + "\n"
     est_tok = estimate_tokens(text)
@@ -1550,25 +1526,9 @@ def _render_cone_context_markdown(
         for hm in trans["one_hop_imports"]:
             hai = ast_by_mod[hm]
             compact_lines.append(f"- `{hm}`: {', '.join(hai['decl_names'])}")
-        compact_lines.extend(["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"])
-        for d in trans["transitive_data_defs"]:
-            if d["hop"] >= 1:
-                compact_lines.extend([
-                    f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
-                    "```lean",
-                    d["body"],
-                    "```",
-                ])
+        compact_lines.extend(data_defs)
         compact_lines.extend(["", "## Target Cone Modules (Full Signatures)"])
-        for m in target_mods:
-            ai = ast_by_mod[m]
-            compact_lines.append(f"### `{m}` (loc={ai['loc']}, decls={ai['total_ast_decls']}, code_tok={ai['estimated_code_tokens']})")
-            if ai.get("elision_receipts"):
-                compact_lines.append(f"- **Numeric Elision Audit:** `{json.dumps(ai['elision_receipts'], separators=(',', ':'))}`")
-            compact_lines.append("```lean")
-            for sig in ai["signatures"]:
-                compact_lines.append(sig)
-            compact_lines.append("```")
+        compact_lines.extend(module_blocks())
         text = "\n".join(compact_lines) + "\n"
         est_tok = estimate_tokens(text)
     if est_tok > max_tokens:

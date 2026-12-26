@@ -160,16 +160,19 @@ def assert_physproof_model_allowed(
             model_id=raw,
         )
 
-    if legacy_offline_fixture_only and _OPEN_WEIGHTS_SUB_NEON_RE.search(norm):
+    def spec(canonical_id: str, family: str, tier: str, corpus_swarm: bool = False) -> CanonicalModelSpec:
         return CanonicalModelSpec(
             raw_model_id=raw,
-            canonical_id=raw,
-            family="legacy_offline_fixture",
-            tier="legacy_fixture",
+            canonical_id=canonical_id,
+            family=family,
+            tier=tier,
             run_scope=run_scope,
             target_module_count=target_module_count,
-            is_corpus_swarm_exception=False,
+            is_corpus_swarm_exception=corpus_swarm,
         )
+
+    if legacy_offline_fixture_only and _OPEN_WEIGHTS_SUB_NEON_RE.search(norm):
+        return spec(raw, "legacy_offline_fixture", "legacy_fixture")
 
     m_orch_carbon = _ORCHESTRATOR_CARBON_RE.match(norm)
     m_carbon = _CARBON_SPEC_RE.match(norm)
@@ -182,52 +185,20 @@ def assert_physproof_model_allowed(
                 model_id=raw,
             )
         if m_orch_carbon:
-            return CanonicalModelSpec(
-                raw_model_id=raw,
-                canonical_id="Orchestrator (Carbon)",
-                family="carbon",
-                tier="orchestrator",
-                run_scope=run_scope,
-                target_module_count=target_module_count,
-                is_corpus_swarm_exception=False,
-            )
+            return spec("Orchestrator (Carbon)", "carbon", "orchestrator")
         assert m_carbon is not None
         raw_ctier = m_carbon.group(1) or "high"
         ctier_key, ctier_label = _TIER_CANONICAL_LABEL[raw_ctier]
-        return CanonicalModelSpec(
-            raw_model_id=raw,
-            canonical_id=f"Gemini Carbon ({ctier_label})",
-            family="carbon",
-            tier=ctier_key,
-            run_scope=run_scope,
-            target_module_count=target_module_count,
-            is_corpus_swarm_exception=False,
-        )
+        return spec(f"Gemini Carbon ({ctier_label})", "carbon", ctier_key)
 
     if _ORCHESTRATOR_NEON_RE.match(norm):
-        return CanonicalModelSpec(
-            raw_model_id=raw,
-            canonical_id="Orchestrator (Neon)",
-            family="neon",
-            tier="orchestrator",
-            run_scope=run_scope,
-            target_module_count=target_module_count,
-            is_corpus_swarm_exception=False,
-        )
+        return spec("Orchestrator (Neon)", "neon", "orchestrator")
 
     m_neon = _NEON_SPEC_RE.match(norm)
     if m_neon:
         raw_tier = m_neon.group(1) or "xhigh"
         tier_key, tier_label = _TIER_CANONICAL_LABEL[raw_tier]
-        return CanonicalModelSpec(
-            raw_model_id=raw,
-            canonical_id=f"Gemini Neon ({tier_label})",
-            family="neon",
-            tier=tier_key,
-            run_scope=run_scope,
-            target_module_count=target_module_count,
-            is_corpus_swarm_exception=False,
-        )
+        return spec(f"Gemini Neon ({tier_label})", "neon", tier_key)
 
     m_helium = _HELIUM_SPEC_RE.match(norm)
     if m_helium:
@@ -247,15 +218,7 @@ def assert_physproof_model_allowed(
             )
         raw_tier = m_helium.group(1) or "high"
         tier_key, tier_label = _TIER_CANONICAL_LABEL[raw_tier]
-        return CanonicalModelSpec(
-            raw_model_id=raw,
-            canonical_id=f"Gemini Helium ({tier_label})",
-            family="helium",
-            tier=tier_key,
-            run_scope=run_scope,
-            target_module_count=target_module_count,
-            is_corpus_swarm_exception=True,
-        )
+        return spec(f"Gemini Helium ({tier_label})", "helium", tier_key, corpus_swarm=True)
 
     raise ModelPolicyViolationError(
         f"Unrecognized or disallowed model {model_id!r}: PhysProof requires '{DEFAULT_PHYSPROOF_MODEL}' "
