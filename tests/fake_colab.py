@@ -64,7 +64,7 @@ class FakeColab:
         slot = "u1"
         if args[:1] == ["--slot"]:
             slot, args = args[1], args[2:]
-        args = [a for a in args if a != "--no-stream"]
+        args = [a for a in args if a not in ("--no-stream", "--")]
         self.calls.append((slot, args))
         rc, out = self._answer(slot, args, cmd, kwargs)
         done = subprocess.CompletedProcess(cmd, rc, stdout=out, stderr="" if rc == 0 else out)

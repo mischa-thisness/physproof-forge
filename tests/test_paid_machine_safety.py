@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,14 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
 from campaigns import colab_runner, overnight_combo_a_sweep, overnight_wave2_gpu_sweep, wave3_kernel_replay_loop
 from campaigns import c1_nist_bell, c2_lvk_kerr_area, c3a_cern_dimuon, c4_jax_cosmology, c5_qpu_shots
 from campaigns import conjecture_falsifier, fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
+from campaigns import weakbsd_replay_runner
 from control import clf_cbf_crown_nd
 from forge import prover_swarm
 from tests.fake_colab import FakeColab
@@ -593,6 +596,236 @@ def break_after_start_factory(cloud: FakeColab):
         return "true"
 
     return render
+
+
+class TestWeakBSDReplay(_InTempDir):
+    NAME = "exp-weakbsd-replay-u1"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.clock = 0.0
+        self.poll: dict = {"rc": 0, "status": "PASSED", "built_oleans": 10, "used_gib": 1.0, "ram_gib": 47.0}
+        self.token_reads = 0
+        setup = {"proj_dir": "/p", "ram_gib": 47.0, "cpus": 24, "mathlib_oleans": 1, "setup_dt_s": 1.0,
+                 "radcom_audit": {"ok": True}}
+        restore = {"restored_oleans": 10, "bytes": 1, "sha256_match": True, "dt_s": 1.0}
+
+        def token(**kwargs):
+            self.token_reads += 1
+            if self.token_reads > 1:
+                raise weakbsd_replay_runner.WeakBSDReplayError("op: not signed in")
+            return "t"
+
+        fakes = {
+            "resolve_gcs_sa_json_from_host": lambda **k: {"client_email": "x"},
+            "resolve_engine_ingest_token": token,
+            "setup_weakbsd_vm": lambda *a, **k: setup,
+            "restore_checkpoint_from_gcs": lambda *a, **k: restore,
+            "count_target_cone_modules": lambda *a, **k: {"cone_total": 20},
+            "launch_detached_full_replay": lambda *a, **k: {"pid": 1},
+            "poll_vm_status": lambda *a, **k: self.poll,
+            "upload_and_verify_checkpoint": lambda *a, **k: {"ok": True},
+            "emit_engine_rollup": lambda *a, **k: {"ok": True},
+        }
+        for name, fake in fakes.items():
+            patcher = mock.patch.object(weakbsd_replay_runner, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _sleep(self, seconds: float) -> None:
+        self.clock += seconds
+        if self.clock > 60 * 3600:
+            raise RuntimeError("still going after 60 hours")
+
+    def _main(self, *argv: str) -> tuple[object, str]:
+        with self.cloud.installed(), mock.patch.object(time, "sleep", self._sleep), \
+                mock.patch.object(time, "time", lambda: self.clock):
+            return _outcome(weakbsd_replay_runner.main, list(argv))
+
+    def _resume(self) -> tuple[object, str]:
+        return self._main("resume-full", "--run-id", "run-0001", "--gcs-bucket", "bucket-x", "--resume-run-id", "run-0000",
+                          "--receipt", "r.json")
+
+    def _watch(self) -> tuple[object, str]:
+        self.cloud.named["u1"][self.NAME] = "m-s-tpu"
+        return self._main("watch", "--run-id", "run-0001", "--gcs-bucket", "bucket-x", "--receipt", "r.json")
+
+    def test_normal_resume_stops_the_machine(self) -> None:
+        code, printed = self._resume()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+
+    def test_slow_or_failed_start_is_cleaned_up_or_reported(self) -> None:
+        canary = ("g2-1-canary", "--gcs-bucket", "bucket-x", "--receipt", "r.json")
+        for name, run in (("resume", self._resume), ("canary", lambda: self._main(*canary))):
+            with self.subTest(name):
+                self.cloud, self.token_reads = FakeColab(), 0
+                self.cloud.create_s = lambda slot, args: 10_000
+                code, printed = run()
+                self.assertNotEqual(code, 0)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertIn("m-s-1", printed)
+
+    def test_start_is_refused_when_the_listing_fails(self) -> None:
+        self.cloud.listing_mode = "fail"
+        code, _ = self._resume()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.started(), [])
+
+    def test_invalid_run_id_is_refused_before_the_start(self) -> None:
+        code, _ = self._main("resume-full", "--run-id", "r1", "--gcs-bucket", "bucket-x", "--resume-run-id",
+                             "run-0000", "--receipt", "r.json")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.started(), [])
+
+    def test_second_secret_lookup_cannot_leave_the_machine(self) -> None:
+        code, printed = self._resume()
+        self.assertEqual((code, self.cloud.running(), self.token_reads), (0, [], 1), printed)
+
+    def test_failed_stop_is_not_a_success(self) -> None:
+        for mode in ("fail", "hang"):
+            with self.subTest(mode):
+                self.cloud, self.token_reads = FakeColab(), 0
+                self.cloud.stop_mode = mode
+                code, printed = self._watch()
+                self.assertNotEqual(code, 0)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertFalse(json.loads(Path("r.json").read_text())["teardown"]["ok"])
+
+    def test_watcher_gives_up_when_every_poll_fails(self) -> None:
+        self.poll = {"error": "poll_rc=1"}
+        code, _ = self._watch()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.running(), [])
+        self.assertLess(self.clock, 3600)
+
+    def test_time_cap_also_holds_while_polls_fail(self) -> None:
+        good = {**self.poll, "rc": None}
+        weakbsd_replay_runner.poll_vm_status = lambda *a, **k: (
+            good if self.clock < 9.95 * 3600 else {"error": "poll_rc=1"}
+        )
+        code, _ = self._watch()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.running(), [])
+        self.assertLess(self.clock, 10.05 * 3600)
+
+    def test_telemetry_or_checkpoint_failure_does_not_end_the_run(self) -> None:
+        def down(*args, **kwargs):
+            raise OSError("HTTP 503")
+
+        polls = iter([{**self.poll, "rc": None, "built_oleans": 20}] * 60 + [self.poll] * 9)
+        weakbsd_replay_runner.poll_vm_status = lambda *a, **k: next(polls)
+        for name in ("emit_engine_rollup", "upload_and_verify_checkpoint"):
+            setattr(weakbsd_replay_runner, name, down)
+        code, printed = self._watch()
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+        self.assertGreater(self.clock, 60 * 60)
+
+
+class TestWeakBSDOnGoogleCloud(_InTempDir):
+    """`gce-highmem-verify` against a fake `gcloud`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.vms: set[str] = set()
+        self.gcloud: list[str] = []
+        self.create = "ok"  # ok, timeout, sigterm, fail_after_create
+        self.delete = "ok"  # ok, fail, hang
+        self.ssh_hangs: set[int] = set()
+        self.ssh_n = 0
+        self.cloud.on_other = self._gcloud
+        for name in ("resolve_gcs_sa_json_from_host", "resolve_engine_ingest_token", "mint_gcs_v4_signed_url"):
+            patcher = mock.patch.object(weakbsd_replay_runner, name, lambda *a, **k: "")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(weakbsd_replay_runner, "resolve_gcs_sa_json_from_host", lambda **k: {"a": "b"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _gcloud(self, words: list[str], **kwargs):
+        def done(rc: int, out: str = "", err: str = ""):
+            return subprocess.CompletedProcess(words, rc, stdout=out, stderr=err)
+
+        verb = words[4] if words[3] == "instances" else words[3]
+        self.gcloud.append(verb)
+        zone = next(w for w in words if w.startswith("--zone="))
+        if verb == "create":
+            if self.create == "stockout":
+                return done(1, err="ZONE_RESOURCE_POOL_EXHAUSTED")
+            if self.create == "exists":
+                self.vms.add("somebody else's")
+                return done(1, err="The resource already exists")
+            self.vms.add(zone)
+            if self.create == "timeout":
+                raise subprocess.TimeoutExpired(words, kwargs["timeout"])
+            if self.create == "sigterm":
+                signal.raise_signal(signal.SIGTERM)
+            return done(1, err="connection lost") if self.create == "fail_after_create" else done(0)
+        if verb == "delete":
+            if self.delete == "hang":
+                raise subprocess.TimeoutExpired(words, kwargs["timeout"])
+            if self.delete == "fail":
+                return done(1, err="HTTP 503")
+            if zone not in self.vms:
+                return done(1, err="The resource was not found")
+            self.vms.remove(zone)
+            return done(0)
+        self.ssh_n += 1
+        if self.ssh_n in self.ssh_hangs:
+            raise subprocess.TimeoutExpired(words, kwargs["timeout"])
+        return done(0, out="SSH_READY") if self.ssh_n < 3 else done(1)
+
+    def _verify(self, *more: str) -> tuple[object, str]:
+        self.ssh_n = 0
+        clock = itertools.count(0, 5)
+        with self.cloud.installed(), mock.patch.object(time, "time", lambda: float(next(clock))):
+            return _outcome(
+                weakbsd_replay_runner.main,
+                ["gce-highmem-verify", "--gcloud-config", "cfg", "--vm-name", "exp-weakbsd-t1", "--gcs-bucket",
+                 "bucket-x", "--source-run-id", "run-0000", "--expected-sha256", "a" * 64, "--receipt", "r.json", *more],
+            )
+
+    CREDIT = ("--gcp-credit-usd", "10")
+
+    def test_run_that_can_cost_more_than_the_cap_is_refused(self) -> None:
+        code, printed = self._verify()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gcloud, [], printed)
+        self.assertIn("$7.35", printed)
+
+    def test_interrupted_or_failed_create_deletes_the_vm(self) -> None:
+        for how in ("timeout", "sigterm", "fail_after_create"):
+            with self.subTest(how):
+                self.vms, self.create = set(), how
+                code, printed = self._verify(*self.CREDIT)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.vms, set(), printed)
+
+    def test_vm_of_somebody_else_is_not_deleted(self) -> None:
+        self.create = "exists"
+        code, _ = self._verify(*self.CREDIT)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gcloud, ["create"])
+
+    def test_no_capacity_tries_every_zone(self) -> None:
+        self.create = "stockout"
+        self._verify(*self.CREDIT)
+        self.assertEqual(self.gcloud.count("create"), 8)
+
+    def test_failed_delete_is_reported(self) -> None:
+        for how in ("fail", "hang"):
+            with self.subTest(how):
+                self.delete = how
+                code, printed = self._verify(*self.CREDIT)
+                self.assertNotEqual(code, 0)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertFalse(json.loads(Path("r.json").read_text())["teardown"]["ok"])
+
+    def test_one_hanging_ssh_call_does_not_end_the_run(self) -> None:
+        self.ssh_hangs = {1}
+        _, printed = self._verify(*self.CREDIT)
+        self.assertGreater(self.ssh_n, 2)
+        self.assertIn("Hardware probe failed", printed)
+        self.assertEqual(self.vms, set())
 
 
 class TestBalancesAndFleetLedger(_InTempDir):
