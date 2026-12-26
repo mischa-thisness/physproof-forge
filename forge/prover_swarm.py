@@ -52,6 +52,9 @@ from campaigns.colab_runner import (
     SiblingSessionProtectionError,
     normalize_sku,
 )
+from campaigns.fleet_arbiter import reserve_floor_violations
+from campaigns.overnight_sidecar import probe_tri_ultra_slots_from_bitflux
+from campaigns.paid_session import NotSafeToStartError, PaidSession, exit_on_sigterm
 from forge.autophysis_stream import build_autophysis_payload, emit_autophysis_event
 from forge.sim_ledger import (
     SimLedger,
@@ -660,6 +663,11 @@ def assert_prover_cu_budget_and_floor(
             f"falls below MIN_PROVER_TREASURY_FLOOR_CU={MIN_PROVER_TREASURY_FLOOR_CU:.2f}"
         )
     return worst_case_cu
+
+
+def loadable_model_ids(spec: CanonicalModelSpec) -> list[str]:
+    """Models that the GPU worker can load. It uses `from_pretrained`, which needs `org/name`."""
+    return [m for m in (spec.canonical_id,) if re.fullmatch(r"[\w.-]+/[\w.-]+", m)]
 
 
 def compute_statement_sha256(statement_code: str) -> str:
@@ -2739,7 +2747,10 @@ def list_u1_sessions(
     slot: str = DEFAULT_PROVER_SLOT,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> tuple[str, ...]:
-    """Snapshot currently active Colab sessions on `slot` via `bitflux-colab --slot <slot> sessions`."""
+    """Snapshot currently active Colab sessions on `slot` via `bitflux-colab --slot <slot> sessions`.
+
+    Raises if the listing fails: an unreadable list is not an empty one.
+    """
     proc = runner(
         ["bitflux-colab", "--slot", slot, "sessions"],
         stdin=subprocess.DEVNULL,
@@ -2748,6 +2759,8 @@ def list_u1_sessions(
         check=False,
         timeout=45,
     )
+    if proc.returncode != 0:
+        raise NotSafeToStartError(f"Cannot list the machines on {slot.upper()} (rc={proc.returncode})")
     blob = (proc.stdout or "") + "\n" + (proc.stderr or "")
     if "no active sessions" in blob.lower():
         return ()
@@ -2821,11 +2834,20 @@ def execute_prover_swarm_on_colab(
 ) -> dict[str, Any]:
     """Provision Colab U1 GPU, run detached prover swarm with clean polling, and guarantee sibling-safe teardown."""
     assert_prover_swarm_armed(armed=armed, execute=execute)
-    assert_prover_model_policy(policy_model)
+    spec = assert_prover_model_policy(policy_model)
+    if not loadable_model_ids(spec):
+        raise ProverSwarmError(
+            f"The GPU worker cannot load {spec.canonical_id!r}, so a paid run could not give a result"
+        )
     ok_name, name_err = validate_prover_session_name(session_name)
     if not ok_name:
         raise ValueError(f"Invalid session_name: {name_err}")
-    assert_prover_cu_budget_and_floor(sku_chain=sku_chain, ttl_minutes=ttl_minutes)
+    worst_case_cu = assert_prover_cu_budget_and_floor(sku_chain=sku_chain, ttl_minutes=ttl_minutes)
+    violations = reserve_floor_violations(
+        probe_tri_ultra_slots_from_bitflux(), slot, planned_cu=worst_case_cu
+    )
+    if violations:
+        raise ProverSwarmError(f"Reserve floor: {'; '.join(violations)}")
 
     artifact_dir.mkdir(parents=True, exist_ok=True)
     pre_existing = list_u1_sessions(slot=slot, runner=runner)
@@ -2834,7 +2856,8 @@ def execute_prover_swarm_on_colab(
             f"Session {session_name!r} already exists on {slot}; refusing to collide"
         )
 
-    provisioned = False
+    session = PaidSession(slot=slot, name=session_name, runner=runner)
+    session.check_before_start()
     allocated_sku = ""
     fallback_reasons: list[str] = []
     t0 = time.perf_counter()
@@ -2861,25 +2884,18 @@ def execute_prover_swarm_on_colab(
             flags = _SKU_TO_COLAB_FLAG.get(sk)
             if not flags:
                 continue
-            p_new = runner(
-                ["bitflux-colab", "--slot", slot, "--no-stream", "new", "-s", session_name, *flags],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=240,
-            )
+            p_new = session.new(flags)
             if p_new.returncode == 0:
                 allocated_sku = sk
-                provisioned = True
                 break
+            session.stop_or_raise()
             err_blob = ((p_new.stderr or "") + "\n" + (p_new.stdout or "")).strip()
             if _TRANSIENT_503_RE.search(err_blob):
                 fallback_reasons.append(f"{sk}_http_503_unavailable")
                 continue
             raise RuntimeError(f"Failed provisioning {session_name} ({sk}): {err_blob[-400:]}")
 
-        if not provisioned:
+        if not allocated_sku:
             raise RuntimeError(f"All GPU SKUs exhausted on {slot}: {fallback_reasons}")
 
         print(
@@ -3132,22 +3148,21 @@ def execute_prover_swarm_on_colab(
             assert_stock_lean_verified_for_promotion(vr)
 
     finally:
-        if provisioned:
-            assert_prover_session_safe_to_stop(
-                session_name,
-                owned_sessions=(session_name,),
-                pre_existing_sessions=pre_existing,
-            )
-            runner(
-                ["bitflux-colab", "--slot", slot, "--no-stream", "stop", "-s", session_name],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
-            )
-            post_sessions = list_u1_sessions(slot=slot, runner=runner)
-            teardown_confirmed = session_name.lower() not in {s.lower() for s in post_sessions}
+        # `pre_existing` does not hold this name (checked above), so the session is ours to stop.
+        assert_prover_session_safe_to_stop(
+            session_name,
+            owned_sessions=(session_name,),
+            pre_existing_sessions=pre_existing,
+        )
+        stop = session.stop()
+        teardown_confirmed = stop.confirmed
+        if not stop.confirmed:
+            print(session.warning(stop), file=sys.stderr, flush=True)
+
+    try:
+        post_sessions = list_u1_sessions(slot=slot, runner=runner)
+    except (NotSafeToStartError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"[prover-u1] cannot list the machines after the run: {exc}", file=sys.stderr, flush=True)
 
     elapsed_s = round(time.perf_counter() - t0, 2)
     sku_rate = COLAB_SKUS.get(allocated_sku, COLAB_SKUS["g4"]).cu_per_hr if allocated_sku else 0.0
@@ -3218,7 +3233,8 @@ def execute_prover_swarm_on_colab(
                 f"R1={receipt.pass_at_k_r1_neural}, R2={receipt.pass_at_k_r2_neural}, "
                 f"Hybrid={receipt.pass_at_k_hybrid}, slean={receipt.slean_median_ms}ms med, "
                 f"{mut_killed}/{mut_total} mutants killed, PPLE={receipt.pple_v1_episode_count} eps, "
-                f"~{cu_est:.2f} CU, VM stopped cleanly."
+                f"~{cu_est:.2f} CU, "
+                + ("VM stopped cleanly." if teardown_confirmed else "VM MAY STILL BE RUNNING.")
             ),
             delta=f"{receipt.stock_verified_count}/{receipt.total_targets} verified · {cu_est:.2f} CU",
             breakthrough=f"{receipt.stock_verified_count}/{receipt.total_targets} stock Lean v4.37.0 verified via GPU neural prover + slean repl",
@@ -3283,8 +3299,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--artifact-dir", default="/tmp/physproof-prover-swarm", help="Local scratch directory")
     ap.add_argument("--no-live-telemetry", action="store_true", help="Disable physproof.thisness.us dispatches")
     args = ap.parse_args(argv)
+    if args.dry_run and args.execute:
+        ap.error("--dry-run and --execute exclude each other")
 
     if args.execute:
+        exit_on_sigterm()
         assert_prover_swarm_armed(armed=args.arm_prover_swarm, execute=args.execute)
         receipt = execute_prover_swarm_on_colab(
             slot=args.slot,

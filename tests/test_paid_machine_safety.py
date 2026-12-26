@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import io
 import json
 import os
@@ -15,8 +16,9 @@ from unittest import mock
 
 from campaigns import colab_runner, overnight_combo_a_sweep, overnight_wave2_gpu_sweep, wave3_kernel_replay_loop
 from campaigns import c1_nist_bell, c2_lvk_kerr_area, c3a_cern_dimuon, c4_jax_cosmology, c5_qpu_shots
-from campaigns import fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
+from campaigns import conjecture_falsifier, fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
 from control import clf_cbf_crown_nd
+from forge import prover_swarm
 from tests.fake_colab import FakeColab
 
 
@@ -456,6 +458,141 @@ class TestGpuSwarm(_InTempDir):
             code, _ = self._main()
         self.assertEqual((code, self.cloud.running()), (143, []))
         self.assertEqual(len(self._rows()), 3)
+
+
+class TestProverSwarm(_InTempDir):
+    def _main(self, *extra: str, loadable: bool = True) -> tuple[object, str]:
+        def execute(slot: str, args: list[str], stdin: str) -> tuple[int, str]:
+            if "watch_prover.py" in args[args.index("-f") + 1]:
+                return 0, '__POLL_JSON__:{"done": true, "rc": 0}'
+            return 0, ""
+
+        def transfer(slot: str, args: list[str]) -> tuple[int, str]:
+            Path(args[-1]).write_text('{"targets_summary": {"stock_parity_exact": true}}')
+            return 0, ""
+
+        self.cloud.on_exec, self.cloud.on_transfer = execute, transfer
+        argv = ["--execute", "--arm-prover-swarm", "--artifact-dir", "art", "--no-live-telemetry", *extra]
+        with self.cloud.installed(), contextlib.ExitStack() as stack:
+            if loadable:
+                stack.enter_context(mock.patch.object(prover_swarm, "loadable_model_ids", lambda spec: ["org/model"], create=True))
+            return _outcome(prover_swarm.main, argv)
+
+    def test_normal_run_stops_the_machine(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+
+    def test_no_paid_run_without_a_loadable_model(self) -> None:
+        """F: the only model name the worker got was not a model id, so every paid run was lost."""
+        code, _ = self._main(loadable=False)
+        self.assertEqual((code, self.cloud.started()), ("ProverSwarmError", []))
+
+    def test_hung_start_is_reported(self) -> None:
+        """A6"""
+        self.cloud.create_s = lambda slot, args: 10_000
+        code, printed = self._main()
+        self.assertNotEqual(code, 0)
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+        self.assertEqual(len(self.cloud.started()), 1)
+
+    def test_failed_stop_with_failed_listing_is_not_a_teardown(self) -> None:
+        """B2: a listing that failed was read as proof that the machine was gone."""
+        with mock.patch.object(prover_swarm, "render_prover_watchdog_script", break_after_start_factory(self.cloud)):
+            code, printed = self._main()
+        self.assertEqual(code, 1)
+        receipt = json.loads((self.tmp / "art" / "prover_swarm_receipt.json").read_text())
+        self.assertFalse(receipt["teardown_confirmed"])
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+
+    def test_low_or_unknown_balance_starts_nothing(self) -> None:
+        """C8"""
+        for u1 in (3510.0, None):
+            self.cloud.balances["u1"] = u1
+            code, _ = self._main()
+            self.assertEqual((code, self.cloud.started()), ("ProverSwarmError", []))
+
+    def test_dry_run_never_starts_a_machine(self) -> None:
+        """D"""
+        code, _ = self._main("--dry-run")
+        self.assertEqual((code, self.cloud.started()), (2, []))
+
+
+@dataclasses.dataclass
+class _Witness:
+    den: int = 1
+    dim: int = 1
+    a_den: int = 1
+    psi_den: int = 1
+    h_num: int = 1
+    h_den: int = 1
+
+
+class TestConjectureFalsifier(_InTempDir):
+    def _main(self, *extra: str) -> tuple[object, str]:
+        def transfer(slot: str, args: list[str]) -> tuple[int, str]:
+            keys = ("loewner", "i3322_highdim", "kirkwood_dirac", "yoshida4")
+            Path(args[-1]).write_text(json.dumps({k: {} for k in keys}))
+            return 0, ""
+
+        cf = conjecture_falsifier
+        # The proofs after the paid part have their own tests.
+        no_proofs = {
+            "snap_loewner_from_gpu": _Witness(),
+            "snap_i3322_from_gpu": _Witness(),
+            "snap_kirkwood_dirac_from_gpu": _Witness(),
+            "snap_yoshida4_from_gpu": _Witness(),
+            "verify_falsification_certificate": {"domain": "x"},
+            "assert_class_a_promotion_eligible": None,
+            "emit_counterexample_breakthrough_dispatch": {"ok": True},
+            "run_tamper_mutant_battery": [],
+        }
+        compiled = ("decl", "{}", {"conjecture_id": "x", "domain": "x", "mm0_claim": None})
+        no_proofs |= {n: compiled for n in vars(cf) if n.startswith("compile_") and n.endswith("_disproof")}
+        self.cloud.on_transfer = transfer
+        with self.cloud.installed(), contextlib.ExitStack() as stack:
+            for name, value in no_proofs.items():
+                stack.enter_context(mock.patch.object(cf, name, side_effect=lambda *a, _v=value, **k: _v))
+            return _outcome(cf.main, ["--execute-u2", "--artifact-dir", "art", "--no-live-dispatch", *extra])
+
+    def test_normal_run_stops_the_machine(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+
+    def test_slow_start_is_awaited_and_stopped(self) -> None:
+        """A7: `new` was killed after 28 s, up to five times, and nothing was stopped."""
+        self.cloud.create_s = lambda slot, args: 60.0
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+
+    def test_hung_start_is_reported_and_starts_nothing_more(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000
+        code, printed = self._main()
+        self.assertEqual((code, len(self.cloud.started())), ("MachineMayBeRunningError", 1))
+        self.assertIn("m-s-1", printed)
+
+    def test_failed_stop_gives_a_failing_exit(self) -> None:
+        """B3"""
+        with mock.patch.object(
+            conjecture_falsifier, "render_in_vm_ttl_watchdog_script", break_after_start_factory(self.cloud)
+        ):
+            code, printed = self._main()
+        self.assertEqual(code, 1)
+        receipt = json.loads((self.tmp / "art" / "forge_falsifier_receipt.json").read_text())
+        self.assertFalse(receipt["session_stopped_cleanly"])
+
+    def test_cap_covers_the_most_expensive_fallback(self) -> None:
+        """C5: 60 minutes on an a100 is 11.8 CU, and on the h100 fallback 14.5, with a cap of 12."""
+        code, _ = self._main("--ttl-minutes", "60")
+        self.assertEqual((code, self.cloud.started()), ("CircuitBreakerTrippedError", []))
+
+
+def break_after_start_factory(cloud: FakeColab):
+    """Stands in for rendering the watchdog: from then on, stop and listing fail."""
+    def render(**kwargs) -> str:
+        cloud.stop_mode = cloud.listing_mode = "fail"
+        return "true"
+
+    return render
 
 
 class TestBalancesAndFleetLedger(_InTempDir):
