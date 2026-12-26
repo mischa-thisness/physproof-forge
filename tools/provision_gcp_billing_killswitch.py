@@ -34,6 +34,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -262,6 +263,7 @@ def inspect_slot(
     open_accts = [a for a in accts if a.get("open") is True]
 
     killswitches: list[dict[str, Any]] = []
+    unprotected: list[str] = []
     for p in projs:
         pid = str(p.get("projectId") or "")
         if not pid or p.get("lifecycleState") != "ACTIVE":
@@ -279,21 +281,28 @@ def inspect_slot(
             check=False,
             timeout_s=45,
         )
-        if fn_proc.returncode == 0:
-            fn_doc = json.loads(fn_proc.stdout or "{}")
-            env_vars = (fn_doc.get("serviceConfig") or {}).get("environmentVariables") or {}
-            killswitches.append(
-                {
-                    "project_id": pid,
-                    "state": fn_doc.get("state"),
-                    "max_net_usd": float(env_vars.get("MAX_NET_USD", "0") or 0.0),
-                    "target_budget": env_vars.get("TARGET_BUDGET", ""),
-                }
-            )
+        if fn_proc.returncode != 0:
+            unprotected.append(pid)
+            continue
+        fn_doc = json.loads(fn_proc.stdout or "{}")
+        env_vars = (fn_doc.get("serviceConfig") or {}).get("environmentVariables") or {}
+        max_net_usd = float(env_vars.get("MAX_NET_USD", "0") or 0.0)
+        killswitches.append(
+            {
+                "project_id": pid,
+                "state": fn_doc.get("state"),
+                "max_net_usd": max_net_usd,
+                "target_budget": env_vars.get("TARGET_BUDGET", ""),
+            }
+        )
+        if fn_doc.get("state") != "ACTIVE" or not 0.0 < max_net_usd <= 1.0:
+            unprotected.append(pid)
 
     if not open_accts:
         status = "awaiting_developer_program_credit_claim"
-    elif killswitches:
+    elif projs_proc.returncode != 0:
+        status = "projects_unreadable"
+    elif killswitches and not unprotected:
         status = "active_protected_1usd_cap"
     else:
         status = "billing_open_needs_killswitch"
@@ -305,6 +314,7 @@ def inspect_slot(
         "open_billing_accounts": len(open_accts),
         "projects_count": len(projs),
         "killswitch_projects": killswitches,
+        "unprotected_projects": unprotected,
         "status": status,
     }
 
@@ -376,6 +386,23 @@ def build_budget_payloads(
         },
     }
     return net_cap, gross_warn
+
+
+def _budget_reaches_killswitch(found: dict[str, Any], wanted: dict[str, Any]) -> bool:
+    """True if an existing budget reports the same amount for the same project to the same topic."""
+
+    def _key(budget: dict[str, Any]) -> tuple[Any, ...]:
+        amount = (budget.get("amount") or {}).get("specifiedAmount") or {}
+        spend = budget.get("budgetFilter") or {}
+        return (
+            (budget.get("notificationsRule") or {}).get("pubsubTopic"),
+            int(amount.get("units") or 0),
+            int(amount.get("nanos") or 0),
+            spend.get("projects"),
+            spend.get("creditTypesTreatment"),
+        )
+
+    return _key(found) == _key(wanted)
 
 
 def verify_dry_run(
@@ -568,8 +595,14 @@ def provision_killswitch(
     # 6. Upsert $1.00 INCLUDE_ALL_CREDITS and $80.00 EXCLUDE_ALL_CREDITS budgets via REST
     tok = _access_token(gcloud_config)
     budgets_url = f"https://billingbudgets.googleapis.com/v1/billingAccounts/{clean_acct}/budgets"
-    existing = _rest_json("GET", budgets_url, token=tok, quota_project=project_id).get("budgets", [])
-    existing_names = {str(b.get("displayName") or "") for b in existing}
+    existing: dict[str, dict[str, Any]] = {}
+    page = ""
+    while True:
+        doc = _rest_json("GET", budgets_url + page, token=tok, quota_project=project_id)
+        existing.update({str(b.get("displayName") or ""): b for b in doc.get("budgets", [])})
+        if not doc.get("nextPageToken"):
+            break
+        page = "?" + urllib.parse.urlencode({"pageToken": doc["nextPageToken"]})
     net_body, warn_body = build_budget_payloads(
         project_number=project_number,
         project_id=project_id,
@@ -577,18 +610,26 @@ def provision_killswitch(
         max_net_usd=max_net_usd,
     )
     created_budgets: list[str] = []
+    repaired_budgets: list[str] = []
     for b_body in (net_body, warn_body):
         dname = b_body["displayName"]
-        if dname not in existing_names:
+        found = existing.get(dname)
+        if found is None:
             _rest_json("POST", budgets_url, token=tok, quota_project=project_id, body=b_body)
             created_budgets.append(dname)
+        elif not _budget_reaches_killswitch(found, b_body):
+            mask = "budgetFilter,amount,thresholdRules,notificationsRule"
+            url = f"https://billingbudgets.googleapis.com/v1/{found['name']}?updateMask={mask}"
+            _rest_json("PATCH", url, token=tok, quota_project=project_id, body=b_body)
+            repaired_budgets.append(dname)
 
     dry = verify_dry_run(project_id=project_id, gcloud_config=gcloud_config, region=region)
     return {
-        "ok": True,
+        "ok": dry["ok"],
         "project_id": project_id,
         "project_number": project_number,
         "created_budgets": created_budgets,
+        "repaired_budgets": repaired_budgets,
         "dry_run_verification": dry,
     }
 
@@ -648,7 +689,7 @@ def main(argv: list[str] | None = None) -> int:
             max_net_usd=args.max_net_usd,
         )
         print(json.dumps(res, indent=2, sort_keys=True))
-        return 0
+        return 0 if res["ok"] else 1
 
     return 2
 

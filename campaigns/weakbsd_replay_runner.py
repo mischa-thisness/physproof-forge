@@ -68,6 +68,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from campaigns.colab_runner import SiblingSessionProtectionError  # noqa: E402
+from campaigns.paid_session import (  # noqa: E402
+    MachineMayBeRunningError,
+    PaidSession,
+    StopOutcome,
+    delete_gce_vm,
+    exit_on_sigterm,
+)
 from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -110,6 +117,7 @@ GCE_HIGHMEM_DEFAULT_MAX_RUN_DURATION_S: int = 12600  # 3.5h hypervisor-enforced 
 GCE_HIGHMEM_HARD_MAX_RUN_DURATION_S: int = 14400     # 4.0h hard ceiling
 GCE_HIGHMEM_DEFAULT_MAX_RSS_GIB: float = 235.0
 GCE_HIGHMEM_DEFAULT_MAX_WALL_S: int = 11700          # 3.25h host guard inside 3.5h hypervisor DELETE
+GCE_HIGHMEM_USD_PER_VCPU_HOUR: float = 2.10 / 32       # n2-highmem list price, memory included
 GCE_HIGHMEM_ALLOWED_VM_PREFIX = "exp-weakbsd-"
 GCE_ZONE_RE = re.compile(r"^[a-z]+-[a-z0-9]+[0-9]-[a-z]$")
 GCLOUD_CONFIG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -139,6 +147,7 @@ K2_MAX_RSS_GIB: float = 44.0
 K2_MAX_HOURS: float = 10.0
 K2_MAX_CU: float = 40.0
 K2_MAX_NET_GCP_USD: float = 0.50
+MAX_CONSECUTIVE_POLL_ERRORS: int = 10
 
 # Mandatory room isolation (`CNL-20261220-BEA0` Fault Line 4)
 ALLOWED_TELEMETRY_ROOM = "engine"
@@ -940,6 +949,15 @@ class K2Metrics:
     net_gcp_usd: float = 0.0
 
 
+def report_progress(payload: dict[str, Any], *, token: str) -> dict[str, Any]:
+    """Send a rollup if possible. A failed status message must not end a paid run."""
+    try:
+        return emit_engine_rollup(payload, token=token)
+    except Exception as exc:
+        print(f"[telemetry warn] {type(exc).__name__}: {exc}", flush=True)
+        return {"ok": False, "error": type(exc).__name__}
+
+
 def project_replay_eta(
     *,
     built_modules: int,
@@ -1367,6 +1385,8 @@ def list_slot_sessions(slot: str = DEFAULT_SLOT, *, timeout_s: int = 45) -> tupl
         timeout=timeout_s,
         check=False,
     )
+    if proc.returncode != 0:
+        raise WeakBSDReplayError(f"Cannot list the sessions on slot={slot} (rc={proc.returncode})")
     return parse_colab_sessions_output(proc.stdout + "\n" + proc.stderr)
 
 
@@ -1408,33 +1428,25 @@ def colab_exec_python(
         Path(tf_path).unlink(missing_ok=True)
 
 
-def provision_tpu_v5e1_session(
-    session: str,
-    *,
-    slot: str = DEFAULT_SLOT,
-    pre_existing_sessions: Sequence[str] | None = None,
-    timeout_s: int = 360,
-) -> tuple[tuple[str, ...], str]:
-    """Provision a fresh `TPU v5e-1` session (`V5E1` ONLY — never silently falls back to GPU)."""
-    existing = tuple(pre_existing_sessions) if pre_existing_sessions is not None else list_slot_sessions(slot)
-    assert_weakbsd_session_safe(session, action="new", pre_existing_sessions=existing)
+def weakbsd_machine(session: str, slot: str) -> PaidSession:
+    assert_weakbsd_session_safe(session, action="stop", owned_sessions=(session,))
+    return PaidSession(slot=slot, name=session, base_cmd=_bitflux_colab_cmd(slot))
 
+
+def provision_tpu_v5e1_session(machine: PaidSession, *, pre_existing_sessions: Sequence[str]) -> str:
+    """Provision a fresh `TPU v5e-1` session (`V5E1` ONLY — never silently falls back to GPU).
+
+    Call it inside the `try` whose `finally` stops the machine.
+    """
+    assert_weakbsd_session_safe(machine.name, action="new", pre_existing_sessions=pre_existing_sessions)
+    machine.check_before_start()
     # Use standard tunnel API directly (`--public-api` can hang or return 403 on colab-cli).
-    proc = subprocess.run(
-        _bitflux_colab_cmd(slot) + ["new", "-s", session, "--tpu", REQUIRED_TPU_VARIANT],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_s,
-        check=False,
-    )
+    proc = machine.new(["--tpu", REQUIRED_TPU_VARIANT])
     combined = (proc.stdout + "\n" + proc.stderr).strip()
     if proc.returncode == 0:
-        return existing, combined
+        return combined
     raise WeakBSDReplayError(
-        f"TPU {REQUIRED_TPU_VARIANT} provisioning failed on slot={slot} session={session} "
+        f"TPU {REQUIRED_TPU_VARIANT} provisioning failed on slot={machine.slot} session={machine.name} "
         f"(rc={proc.returncode}; NOT falling back to GPU): {combined[-600:]}"
     )
 
@@ -2173,13 +2185,7 @@ def run_g2_1_canary(
     engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
 
     t0 = time.time()
-    provision_out = "reused_owned_session"
-    if not skip_provision:
-        pre_existing, provision_out = provision_tpu_v5e1_session(
-            session,
-            slot=slot,
-            pre_existing_sessions=pre_existing,
-        )
+    machine = weakbsd_machine(session, slot)
 
     receipt: dict[str, Any] = {
         "schema": SCHEMA_CANARY_RECEIPT,
@@ -2205,12 +2211,16 @@ def run_g2_1_canary(
 
     should_stop = True
     try:
+        if skip_provision:
+            machine.adopt()
+        else:
+            provision_tpu_v5e1_session(machine, pre_existing_sessions=pre_existing)
         setup = setup_weakbsd_vm(session, slot=slot, jobs=jobs, owned_sessions=owned)
         receipt["setup"] = setup
         proj_dir = setup["proj_dir"]
         ram_gib = float(setup["ram_gib"])
 
-        hb_start = emit_engine_rollup(
+        hb_start = report_progress(
             build_engine_rollup_payload(
                 run_id=rid,
                 phase="g2-1-canary",
@@ -2277,7 +2287,7 @@ def run_g2_1_canary(
 
             if built - last_hb_modules >= CANARY_ROLLUP_MODULE_STRIDE:
                 last_hb_modules = built
-                hb = emit_engine_rollup(
+                hb = report_progress(
                     build_engine_rollup_payload(
                         run_id=rid,
                         phase="g2-1-canary",
@@ -2388,7 +2398,7 @@ def run_g2_1_canary(
         receipt["est_cu"] = round((receipt["total_elapsed_s"] / 3600.0) * TPU_V5E1_CU_PER_HR, 3)
         receipt["finished_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
 
-        hb_end = emit_engine_rollup(
+        hb_end = report_progress(
             build_engine_rollup_payload(
                 run_id=rid,
                 phase="g2-1-canary",
@@ -2416,19 +2426,13 @@ def run_g2_1_canary(
         return receipt
     finally:
         if should_stop:
-            try:
-                stop_res = stop_session_safely(
-                    session,
-                    slot=slot,
-                    pre_existing_sessions=pre_existing,
-                    owned_sessions=owned,
-                )
-                receipt["teardown"] = stop_res
-            except Exception as exc:
-                receipt["teardown_error"] = str(exc)
+            stopped = machine.stop()
+            receipt["teardown"] = {"ok": stopped.confirmed, "detail": stopped.detail}
             if receipt_path is not None:
                 receipt_path.parent.mkdir(parents=True, exist_ok=True)
                 receipt_path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
+            if not stopped.confirmed:
+                raise MachineMayBeRunningError(machine.warning(stopped))
 
 
 def watch_detached_replay(
@@ -2448,12 +2452,21 @@ def watch_detached_replay(
     rollup_module_stride: int = 250,
     initial_built: int = 0,
     total_modules: int = EXPECTED_WEAKBSD_TOTAL_MODULES,
-    pre_existing_sessions: Sequence[str] = (),
+    machine: PaidSession | None = None,
+    sa_json: str | None = None,
+    engine_tok: str | None = None,
 ) -> int:
-    """Host-side 0-LLM-token detached watcher: periodic V4 ckpts + live engine rollups + K2 kill & teardown."""
+    """Host-side 0-LLM-token detached watcher: periodic V4 ckpts + live engine rollups + K2 kill & teardown.
+
+    `resume_full_replay` passes its machine and the secrets it already has, so that a second lookup
+    cannot fail while the machine runs.
+    """
     owned = (session,)
-    sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
-    engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
+    if machine is None:
+        sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
+        engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
+        machine = weakbsd_machine(session, slot)
+        machine.adopt()
     t0 = time.time()
     last_ckpt_ts = t0
     last_rollup_ts = 0.0
@@ -2466,6 +2479,26 @@ def watch_detached_replay(
     final_rc: int | None = None
     last_st: dict[str, Any] = {}
     eff_total = max(1, int(total_modules or EXPECTED_WEAKBSD_TOTAL_MODULES))
+    poll_errors = 0
+
+    def _checkpoint(idx: int) -> dict[str, Any]:
+        """A failed upload is recorded; it must not end the run."""
+        try:
+            return upload_and_verify_checkpoint(
+                session,
+                proj_dir=proj_dir,
+                bucket=gcs_bucket,
+                run_id=run_id,
+                ckpt_idx=idx,
+                slot=slot,
+                sa_json=sa_json,
+                impersonate_sa=impersonate_sa,
+                full_sha256_roundtrip=False,
+                owned_sessions=owned,
+            )
+        except Exception as exc:
+            print(f"[watch checkpoint warn] {exc}", flush=True)
+            return {"ok": False, "error": type(exc).__name__}
 
     try:
         while True:
@@ -2475,7 +2508,19 @@ def watch_detached_replay(
             st = poll_vm_status(session, proj_dir=proj_dir, run_id=run_id, slot=slot, owned_sessions=owned)
             if "error" in st:
                 print(f"[watch poll warn] {st['error']}", flush=True)
-                continue
+                poll_errors += 1
+                k2 = evaluate_k2_kill_switch(
+                    K2Metrics(peak_rss_gib=peak_rss, elapsed_hours=elapsed_s / 3600.0, est_cu=est_cu)
+                )
+                if k2["triggered"]:
+                    status_out = f"ABORTED_K2:{','.join(k2['reasons'])}"
+                elif poll_errors >= MAX_CONSECUTIVE_POLL_ERRORS:
+                    status_out = f"ABORTED_{poll_errors}_POLLS_FAILED"
+                else:
+                    continue
+                final_rc = 137
+                break
+            poll_errors = 0
             last_st = st
             rss = float(st.get("used_gib", 0.0))
             ram_gib = float(st.get("ram_gib", TPU_V5E1_RAM_GIB))
@@ -2504,7 +2549,7 @@ def watch_detached_replay(
                 last_rollup_mods = built
                 last_rollup_ts = now_ts
                 eta_note = f"+{delta_built} new · ETA {eta['projected_remaining_hours']:.2f}h" if delta_built > 0 else "verifying restored cache"
-                emit_engine_rollup(
+                report_progress(
                     build_engine_rollup_payload(
                         run_id=run_id,
                         phase="full",
@@ -2551,21 +2596,10 @@ def watch_detached_replay(
 
             if time.time() - last_ckpt_ts >= ckpt_interval_s and built > initial_built:
                 ckpt_idx += 1
-                ck = upload_and_verify_checkpoint(
-                    session,
-                    proj_dir=proj_dir,
-                    bucket=gcs_bucket,
-                    run_id=run_id,
-                    ckpt_idx=ckpt_idx,
-                    slot=slot,
-                    sa_json=sa_json,
-                    impersonate_sa=impersonate_sa,
-                    full_sha256_roundtrip=False,
-                    owned_sessions=owned,
-                )
+                ck = _checkpoint(ckpt_idx)
                 checkpoints.append(ck)
                 last_ckpt_ts = time.time()
-                emit_engine_rollup(
+                report_progress(
                     build_engine_rollup_payload(
                         run_id=run_id,
                         phase="full",
@@ -2587,19 +2621,7 @@ def watch_detached_replay(
         final_built = int(last_st.get("built_oleans", initial_built))
         if final_built > initial_built:
             ckpt_idx += 1
-            ck_final = upload_and_verify_checkpoint(
-                session,
-                proj_dir=proj_dir,
-                bucket=gcs_bucket,
-                run_id=run_id,
-                ckpt_idx=ckpt_idx,
-                slot=slot,
-                sa_json=sa_json,
-                impersonate_sa=impersonate_sa,
-                full_sha256_roundtrip=False,
-                owned_sessions=owned,
-            )
-            checkpoints.append(ck_final)
+            checkpoints.append(_checkpoint(ckpt_idx))
         elapsed_s = time.time() - t0
         est_cu = round((elapsed_s / 3600.0) * TPU_V5E1_CU_PER_HR, 3)
 
@@ -2627,7 +2649,7 @@ def watch_detached_replay(
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
         receipt_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
-        emit_engine_rollup(
+        report_progress(
             build_engine_rollup_payload(
                 run_id=run_id,
                 phase="full",
@@ -2646,15 +2668,13 @@ def watch_detached_replay(
         )
         return 0 if final_rc == 0 else 1
     finally:
-        try:
-            stop_session_safely(
-                session,
-                slot=slot,
-                pre_existing_sessions=pre_existing_sessions,
-                owned_sessions=owned,
-            )
-        except Exception as exc:
-            print(f"[watch teardown warn] {exc}", flush=True)
+        stopped = machine.stop()
+        if receipt_path.is_file():
+            rec = json.loads(receipt_path.read_text(encoding="utf-8"))
+            rec["teardown"] = {"ok": stopped.confirmed, "detail": stopped.detail}
+            receipt_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
+        if not stopped.confirmed:
+            raise MachineMayBeRunningError(machine.warning(stopped))
 
 
 def resume_full_replay(
@@ -2682,15 +2702,11 @@ def resume_full_replay(
     sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
     engine_tok = resolve_engine_ingest_token(op_item_title=engine_op_item)
 
-    pre_existing, prov_out = provision_tpu_v5e1_session(
-        session,
-        slot=slot,
-        pre_existing_sessions=pre_existing,
-    )
-    print(f"[resume-full] Provisioned {slot.upper()} {session}: {prov_out[:200]}", flush=True)
-
-    handed_to_watcher = False
+    machine = weakbsd_machine(session, slot)
     try:
+        prov_out = provision_tpu_v5e1_session(machine, pre_existing_sessions=pre_existing)
+        print(f"[resume-full] Provisioned {slot.upper()} {session}: {prov_out[:200]}", flush=True)
+
         setup = setup_weakbsd_vm(session, slot=slot, jobs=jobs, owned_sessions=owned)
         proj_dir = setup["proj_dir"]
         ram_gib = float(setup["ram_gib"])
@@ -2733,7 +2749,7 @@ def resume_full_replay(
             flush=True,
         )
 
-        emit_engine_rollup(
+        report_progress(
             build_engine_rollup_payload(
                 run_id=run_id,
                 phase="resume",
@@ -2762,7 +2778,6 @@ def resume_full_replay(
         )
         print(f"[resume-full] Detached build launched: {json.dumps(launch)}", flush=True)
 
-        handed_to_watcher = True
         return watch_detached_replay(
             session=session,
             slot=slot,
@@ -2770,27 +2785,18 @@ def resume_full_replay(
             run_id=run_id,
             gcs_bucket=gcs_bucket,
             receipt_path=receipt_path,
-            sa_op_doc=sa_op_doc,
             impersonate_sa=impersonate_sa,
-            engine_op_item=engine_op_item,
             poll_interval_s=poll_interval_s,
             ckpt_interval_s=ckpt_interval_s,
             rollup_interval_s=rollup_interval_s,
             initial_built=initial_built,
             total_modules=cone_total,
-            pre_existing_sessions=pre_existing,
+            machine=machine,
+            sa_json=sa_json,
+            engine_tok=engine_tok,
         )
     finally:
-        if not handed_to_watcher:
-            try:
-                stop_session_safely(
-                    session,
-                    slot=slot,
-                    pre_existing_sessions=pre_existing,
-                    owned_sessions=owned,
-                )
-            except Exception as exc:
-                print(f"[resume-full teardown warn] {exc}", flush=True)
+        machine.stop_or_raise()  # does nothing if the watcher already stopped it
 
 
 # ---------------------------------------------------------------------------
@@ -3142,6 +3148,10 @@ def build_gce_highmem_verify_plan(
     return plan
 
 
+def gce_highmem_usd_per_hour(machine_type: str) -> float:
+    return int(machine_type.rsplit("-", 1)[1]) * GCE_HIGHMEM_USD_PER_VCPU_HOUR
+
+
 def run_gce_highmem_leanchecker(
     *,
     run_id: str,
@@ -3165,7 +3175,8 @@ def run_gce_highmem_leanchecker(
     poll_interval_s: int = 60,
     rollup_interval_s: int = 180,
     min_cpu_platform: str | None = "Intel Ice Lake",
-    est_gross_usd_per_hr: float = 2.10,
+    est_gross_usd_per_hr: float | None = None,
+    gcp_credit_usd: float = 0.0,
     expected_oleans: int = EXPECTED_WEAKBSD_FULL_OLEANS,
 ) -> int:
     """Provision an ephemeral zero-SA GCE High-RAM VM and verify stock `leanchecker --fresh` end-to-end."""
@@ -3187,6 +3198,16 @@ def run_gce_highmem_leanchecker(
         max_wall_s=max_wall_s,
         min_cpu_platform=min_cpu_platform,
     )
+    usd_per_hr = est_gross_usd_per_hr or gce_highmem_usd_per_hour(machine_type)
+    # Checked for the longest possible run, because Google deletes the VM only after that time.
+    worst_usd = max_run_duration_s / 3600.0 * usd_per_hr
+    k2 = evaluate_k2_kill_switch(K2Metrics(net_gcp_usd=max(0.0, worst_usd - gcp_credit_usd)))
+    if k2["triggered"]:
+        raise WeakBSDReplayError(
+            f"Not starting: {machine_type} for up to {max_run_duration_s}s can cost ${worst_usd:.2f}, and credit "
+            f"covers ${gcp_credit_usd:.2f} of that ({k2['reasons'][0]}). Pass --gcp-credit-usd with the credit "
+            "that is left on the account, or lower --max-run-duration-s."
+        )
     sa_json = resolve_gcs_sa_json_from_host(op_doc_title=sa_op_doc)
     if not sa_json:
         raise WeakBSDReplayError(
@@ -3200,72 +3221,49 @@ def run_gce_highmem_leanchecker(
 
     work_dir = "/var/tmp/weakbsd"
     proj_dir = f"{work_dir}/openai-math/lean"
-    cleanup_state: dict[str, Any] = {"vm": None, "zone": None, "deleted": False}
+    # Zone of a VM that exists or may exist. Set before `create`, which can be cut off half-way.
+    vm_zone = ""
 
     def _save_receipt(rec: dict[str, Any]) -> None:
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
         receipt_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
-    def _delete_vm(rec: dict[str, Any] | None = None) -> dict[str, Any] | None:
-        if cleanup_state["deleted"] or not cleanup_state["vm"] or not cleanup_state["zone"]:
-            return None
-        cleanup_state["deleted"] = True
-        del_cmd = build_gce_highmem_delete_cmd(
-            gcloud_config=gcloud_config,
-            vm_name=str(cleanup_state["vm"]),
-            zone=str(cleanup_state["zone"]),
-        )
-        proc = subprocess.run(
-            del_cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
-        res = {
-            "ok": proc.returncode == 0,
-            "rc": proc.returncode,
-            "vm": cleanup_state["vm"],
-            "zone": cleanup_state["zone"],
-            "stdout": proc.stdout.strip()[-300:],
-            "stderr": proc.stderr.strip()[-300:],
-        }
-        if rec is not None:
-            rec["teardown"] = res
-            _save_receipt(rec)
-        return res
+    def _delete_vm(zone: str) -> StopOutcome:
+        return delete_gce_vm(build_gce_highmem_delete_cmd(gcloud_config=gcloud_config, vm_name=vm_name, zone=zone))
 
     def _handle_sig(signum: int, _frame: Any) -> None:
-        _delete_vm(None)
         raise SystemExit(128 + signum)
 
     prev_sigterm = signal.signal(signal.SIGTERM, _handle_sig)
     prev_sigint = signal.signal(signal.SIGINT, _handle_sig)
 
     def _ssh_run(vm: str, zone: str, cmd: str, *, timeout_s: int = 180) -> tuple[int, str, str]:
-        p = subprocess.run(
-            [
-                "gcloud",
-                f"--configuration={gcloud_config}",
-                "compute",
-                "ssh",
-                vm,
-                f"--zone={zone}",
-                "--quiet",
-                "--ssh-flag=-o StrictHostKeyChecking=no",
-                "--ssh-flag=-o UserKnownHostsFile=/dev/null",
-                "--ssh-flag=-o BatchMode=yes",
-                "--ssh-flag=-o ConnectTimeout=20",
-                "--ssh-flag=-o ServerAliveInterval=30",
-                f"--command={cmd}",
-            ],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=timeout_s,
-            check=False,
-        )
+        ssh_cmd = [
+            "gcloud",
+            f"--configuration={gcloud_config}",
+            "compute",
+            "ssh",
+            vm,
+            f"--zone={zone}",
+            "--quiet",
+            "--ssh-flag=-o StrictHostKeyChecking=no",
+            "--ssh-flag=-o UserKnownHostsFile=/dev/null",
+            "--ssh-flag=-o BatchMode=yes",
+            "--ssh-flag=-o ConnectTimeout=20",
+            "--ssh-flag=-o ServerAliveInterval=30",
+            f"--command={cmd}",
+        ]
+        try:
+            p = subprocess.run(
+                ssh_cmd,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", f"ssh gave no answer within {timeout_s}s"
         return p.returncode, p.stdout, p.stderr
 
     def _ssh_python(vm: str, zone: str, py_code: str, *, timeout_s: int = 180) -> tuple[int, str, str]:
@@ -3278,36 +3276,6 @@ def run_gce_highmem_leanchecker(
             timeout_s=timeout_s,
         )
 
-    created_zone = ""
-    create_errors: list[str] = []
-    cpu_candidates: tuple[str | None, ...] = (min_cpu_platform, None) if min_cpu_platform else (None,)
-    for z in zones:
-        for cpu_plat in cpu_candidates:
-            cmd = build_gce_highmem_create_cmd(
-                gcloud_config=gcloud_config,
-                vm_name=vm_name,
-                zone=z,
-                machine_type=machine_type,
-                boot_disk_gb=boot_disk_gb,
-                max_run_duration_s=max_run_duration_s,
-                vm_max_map_count=vm_max_map_count,
-                min_cpu_platform=cpu_plat,
-            )
-            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
-            if proc.returncode == 0:
-                created_zone = z
-                cleanup_state["vm"] = vm_name
-                cleanup_state["zone"] = z
-                cleanup_state["deleted"] = False
-                break
-            create_errors.append(f"{z}/{cpu_plat}: {(proc.stderr or proc.stdout).strip()[-200:]}")
-        if created_zone:
-            break
-    if not created_zone:
-        signal.signal(signal.SIGTERM, prev_sigterm)
-        signal.signal(signal.SIGINT, prev_sigint)
-        raise WeakBSDReplayError("Failed to create ephemeral GCE highmem VM:\n  " + "\n  ".join(create_errors))
-
     t0 = time.time()
     receipt: dict[str, Any] = {
         "schema": SCHEMA_GCE_HIGHMEM_RECEIPT,
@@ -3315,7 +3283,6 @@ def run_gce_highmem_leanchecker(
         "council_id": "CNL-20261220-BEA0",
         "run_id": run_id,
         "machine_type": machine_type,
-        "zone": created_zone,
         "vm_name": vm_name,
         "zero_vm_secrets": True,
         "no_service_account": True,
@@ -3327,9 +3294,41 @@ def run_gce_highmem_leanchecker(
         "guards": plan["guards"],
         "rss_samples": [],
     }
-    _save_receipt(receipt)
 
     try:
+        created_zone = ""
+        create_errors: list[str] = []
+        cpu_candidates: tuple[str | None, ...] = (min_cpu_platform, None) if min_cpu_platform else (None,)
+        for z, cpu_plat in [(z, c) for z in zones for c in cpu_candidates]:
+            cmd = build_gce_highmem_create_cmd(
+                gcloud_config=gcloud_config,
+                vm_name=vm_name,
+                zone=z,
+                machine_type=machine_type,
+                boot_disk_gb=boot_disk_gb,
+                max_run_duration_s=max_run_duration_s,
+                vm_max_map_count=vm_max_map_count,
+                min_cpu_platform=cpu_plat,
+            )
+            vm_zone = z
+            proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180, check=False)
+            if proc.returncode == 0:
+                created_zone = z
+                break
+            error = (proc.stderr or proc.stdout).strip()
+            create_errors.append(f"{z}/{cpu_plat}: {error[-200:]}")
+            if "already exists" in error.lower():
+                vm_zone = ""  # not ours to delete
+                break
+            # `create` can also fail after the VM was made, so make sure before trying elsewhere.
+            if not _delete_vm(z).confirmed:
+                break
+            vm_zone = ""
+        if not created_zone:
+            raise WeakBSDReplayError("Failed to create ephemeral GCE highmem VM:\n  " + "\n  ".join(create_errors))
+        receipt["zone"] = created_zone
+        _save_receipt(receipt)
+
         ssh_t0 = time.time()
         while time.time() - ssh_t0 < 180:
             rc, out, _ = _ssh_run(vm_name, created_zone, "echo SSH_READY", timeout_s=30)
@@ -3603,7 +3602,7 @@ print("POLL:" + json.dumps({
 
             if engine_tok and (now - last_hb >= rollup_interval_s):
                 last_hb = now
-                emit_engine_rollup(
+                report_progress(
                     build_engine_rollup_payload(
                         run_id=run_id,
                         phase="leanchecker-fresh-gce",
@@ -3686,14 +3685,14 @@ print("POST_JSON:" + json.dumps({{
         )
         tot_s = round(time.time() - t0, 1)
         receipt["total_elapsed_s"] = tot_s
-        receipt["est_gross_credit_usd"] = round((tot_s / 3600.0) * float(est_gross_usd_per_hr), 3)
+        receipt["est_gross_credit_usd"] = round(tot_s / 3600.0 * usd_per_hr, 3)
         receipt["verdict"] = verdict
         receipt["status"] = verdict["status"]
         receipt["finished_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
         _save_receipt(receipt)
 
         if engine_tok:
-            emit_engine_rollup(
+            report_progress(
                 build_engine_rollup_payload(
                     run_id=run_id,
                     phase="complete",
@@ -3713,9 +3712,20 @@ print("POST_JSON:" + json.dumps({{
             )
         return 0 if verdict["passed"] else 1
     finally:
-        _delete_vm(receipt)
-        signal.signal(signal.SIGTERM, prev_sigterm)
-        signal.signal(signal.SIGINT, prev_sigint)
+        try:
+            if vm_zone:
+                deleted = _delete_vm(vm_zone)
+                receipt["teardown"] = {"ok": deleted.confirmed, "vm": vm_name, "zone": vm_zone, "detail": deleted.detail}
+                _save_receipt(receipt)
+                if not deleted.confirmed:
+                    raise MachineMayBeRunningError(
+                        f"MACHINE MAY STILL BE RUNNING (and billing): VM {vm_name} in {vm_zone} "
+                        f"({deleted.detail}). Google deletes it at the latest "
+                        f"{max_run_duration_s / 3600.0:.1f} h after its start."
+                    )
+        finally:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+            signal.signal(signal.SIGINT, prev_sigint)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -3825,9 +3835,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_gce.add_argument("--poll-interval", type=int, default=60)
     p_gce.add_argument("--rollup-interval", type=int, default=180)
     p_gce.add_argument("--min-cpu-platform", default="Intel Ice Lake")
+    p_gce.add_argument("--usd-per-hour", type=float, default=None, help="Price of the VM (default: from its vCPU count)")
+    p_gce.add_argument("--gcp-credit-usd", type=float, default=0.0, help="Credit that covers this run; the rest may be at most $0.50")
     p_gce.add_argument("--dry-run", action="store_true", help="Print validated zero-PII plan & gcloud command preview without creating a VM")
 
     args = ap.parse_args(argv)
+    exit_on_sigterm()
+    if getattr(args, "run_id", "") and not RUN_ID_RE.match(args.run_id):
+        ap.error(f"invalid --run-id {args.run_id!r}")  # the first status message would fail on it
     if args.cmd == "plan":
         plan = build_replay_plan(
             run_id=args.run_id,
@@ -3977,6 +3992,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             poll_interval_s=args.poll_interval,
             rollup_interval_s=args.rollup_interval,
             min_cpu_platform=min_cpu,
+            est_gross_usd_per_hr=args.usd_per_hour,
+            gcp_credit_usd=args.gcp_credit_usd,
         )
 
     return 2

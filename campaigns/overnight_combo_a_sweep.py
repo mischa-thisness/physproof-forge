@@ -15,6 +15,8 @@ Pure-stdlib, zero-dependency host orchestrator (`dependencies = []`, `kernel_aut
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 import json
 import os
 import subprocess
@@ -23,6 +25,17 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from campaigns.fleet_arbiter import reserve_floor_violations
+from campaigns.overnight_sidecar import probe_tri_ultra_slots_from_bitflux
+from campaigns.paid_session import (
+    NEW_SESSION_TIMEOUT_S,
+    PaidSession,
+    exit_on_sigterm,
+    render_vm_watchdog,
+    stop_all_or_raise,
+)
 
 OBSERVATORY_URL = "https://physproof.thisness.us"
 U1_SESSION = "exp-sweep-c2c4-u1"
@@ -91,7 +104,10 @@ def _shared_telemetry_preamble(
     fallback_reason: str,
     run_id: str,
 ) -> str:
+    # Backstop 240 s after the job's own time limit.
+    watchdog = render_vm_watchdog(int(max_hours * 3600) + 240)
     return f"""
+{watchdog}
 import concurrent.futures
 import datetime
 import hashlib
@@ -138,18 +154,6 @@ FALLBACK_REASON = {fallback_reason!r}
 RUN_ID = {run_id!r}
 T_START = time.time()
 TTL_S = int(MAX_HOURS * 3600)
-
-# Arm detached POSIX TTL dead-man self-kill watchdog (TTL + 240s hard backstop)
-try:
-    _wd_pid = os.getpid()
-    subprocess.Popen(
-        ["sh", "-c", f"sleep {{TTL_S + 240}} && kill -9 {{_wd_pid}} 2>/dev/null || true"],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-except Exception:
-    pass
 
 def utc_now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1514,43 +1518,58 @@ finally:
     return preamble + body
 
 
-def allocate_colab_session(
+@contextlib.contextmanager
+def allocated_colab_session(
     slot: str,
     session_name: str,
     sku_chain: list[str],
     *,
+    cu_cap: float,
     alt_slots: list[str] | None = None,
-    per_try_timeout_s: int = 75,
-) -> tuple[str, str, str]:
-    """Allocate a Colab session across slot + SKU preference chain with bounded retry timeout."""
+) -> Iterator[tuple[str, str, str]]:
+    """Yield (slot, SKU, fallback note) for a running machine, and stop it at the end.
+
+    Raises `MachineMayBeRunningError` if a machine cannot be stopped, on any slot that was tried.
+    """
     slots_to_try = [slot] + [s for s in (alt_slots or []) if s != slot]
+    balances = probe_tri_ultra_slots_from_bitflux()
     for sl in slots_to_try:
-        subprocess.run(
-            ["bitflux-colab", "--slot", sl, "--no-stream", "stop", "-s", session_name],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=20,
-        )
+        violations = reserve_floor_violations(balances, sl, planned_cu=cu_cap)
+        if violations:
+            raise RuntimeError(f"Not starting {session_name} on {sl.upper()}: {'; '.join(violations)}")
+    sessions = {sl: PaidSession(slot=sl, name=session_name) for sl in slots_to_try}
+    for session in sessions.values():
+        session.check_before_start()
+    try:
+        yield _start_first_available(sessions, sku_chain)
+    finally:
+        stop_all_or_raise(sessions.values())
+
+
+def _start_first_available(
+    sessions: dict[str, PaidSession], sku_chain: list[str]
+) -> tuple[str, str, str]:
     fallbacks: list[str] = []
     for sku in sku_chain:
-        for sl in slots_to_try:
-            cmd = ["bitflux-colab", "--slot", sl, "--no-stream", "new", "-s", session_name]
-            if sku == "CPU":
-                cmd.append("--high-mem")
-            else:
-                cmd.extend(["--gpu", sku])
-                if sku in ("A100", "T4"):
-                    cmd.append("--high-mem")
+        for sl, session in sessions.items():
+            flags = [] if sku == "CPU" else ["--gpu", sku]
+            if sku in ("CPU", "A100", "T4"):
+                flags.append("--high-mem")
             try:
-                cp = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=per_try_timeout_s)
+                cp = session.new(flags)
             except subprocess.TimeoutExpired:
+                # The machine may exist all the same. Go on only if it is certainly gone.
+                session.stop_or_raise()
                 fallbacks.append(f"{sl}_{sku.lower()}_timeout")
-                print(f"[{sl.upper()}] SKU {sku} timed out after {per_try_timeout_s}s; trying next...", flush=True)
+                print(f"[{sl.upper()}] SKU {sku} timed out after {NEW_SESSION_TIMEOUT_S}s; trying next...", flush=True)
                 continue
             if cp.returncode == 0:
                 return sl, sku, "; ".join(fallbacks)
-            err_line = (cp.stderr or cp.stdout or "alloc_failed").strip().splitlines()[-1][:80]
+            session.stop_or_raise()
+            err_line = ((cp.stderr or cp.stdout or "").strip() or "alloc_failed").splitlines()[-1][:80]
             fallbacks.append(f"{sl}_{sku.lower()}_503")
             print(f"[{sl.upper()}] SKU {sku} unavailable ({err_line}); trying next...", flush=True)
-    raise RuntimeError(f"All SKUs failed across {slots_to_try}: {sku_chain} ({fallbacks})")
+    raise RuntimeError(f"All SKUs failed across {list(sessions)}: {sku_chain} ({fallbacks})")
 
 
 def upload_and_exec_colab(
@@ -1598,23 +1617,24 @@ def run_lane(lane: str, *, max_hours: float, run_id: str) -> int:
     ingest_token, sync_token = resolve_observatory_tokens()
     if lane == "u1":
         session = U1_SESSION
-        # Strict FP64 hardware lock: fast 35s probe H100 -> A100 -> CPU High-RAM (never G4/L4/T4 for FP64!)
-        slot, sku, fb = allocate_colab_session("u1", session, ["H100", "A100", "CPU"], alt_slots=["u3"], per_try_timeout_s=35)
-        script = build_u1_c2c4_worker_script(
-            sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=U1_CU_CAP, max_hours=max_hours, fallback_reason=fb, run_id=run_id
-        )
+        cu_cap = U1_CU_CAP
+        build_script = build_u1_c2c4_worker_script
+        # Strict FP64 hardware lock: H100 -> A100 -> CPU High-RAM (never G4/L4/T4 for FP64!)
+        sku_chain = ["H100", "A100", "CPU"]
     elif lane == "u2":
         session = U2_SESSION
-        # Collider GPU stream + 500k CUDA MC LEE: fast 35s probe across L4 -> T4 (15GB CUDA, reliable) -> G4 -> CPU
-        slot, sku, fb = allocate_colab_session("u2", session, ["L4", "T4", "G4", "CPU"], alt_slots=["u3"], per_try_timeout_s=35)
-        script = build_u2_c3a_worker_script(
-            sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=U2_CU_CAP, max_hours=max_hours, fallback_reason=fb, run_id=run_id
-        )
+        cu_cap = U2_CU_CAP
+        build_script = build_u2_c3a_worker_script
+        # Collider GPU stream + 500k CUDA MC LEE: L4 -> T4 (15GB CUDA, reliable) -> G4 -> CPU
+        sku_chain = ["L4", "T4", "G4", "CPU"]
     else:
         raise ValueError(f"Unknown lane: {lane}")
 
-    print(f"[COMBO-A] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr) fallback='{fb}'", flush=True)
-    try:
+    with allocated_colab_session(lane, session, sku_chain, cu_cap=cu_cap, alt_slots=["u3"]) as (slot, sku, fb):
+        print(f"[COMBO-A] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr) fallback='{fb}'", flush=True)
+        script = build_script(
+            sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=cu_cap, max_hours=max_hours, fallback_reason=fb, run_id=run_id
+        )
         return upload_and_exec_colab(
             slot=slot,
             session=session,
@@ -1622,12 +1642,6 @@ def run_lane(lane: str, *, max_hours: float, run_id: str) -> int:
             ingest_token=ingest_token,
             sync_token=sync_token,
             tag=f"combo_a_{lane}_{run_id}",
-        )
-    finally:
-        print(f"[COMBO-A] Stopping owned session {session} on {slot.upper()} (leaving all sibling sessions untouched)...", flush=True)
-        subprocess.run(
-            ["bitflux-colab", "--slot", slot, "--no-stream", "stop", "-s", session],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
 
 
@@ -1637,6 +1651,7 @@ def main() -> None:
     ap.add_argument("--max-hours", type=float, default=MAX_HOURS_DEFAULT, help="Hard runtime cap in hours (default 5.5)")
     ap.add_argument("--run-id", default=time.strftime("combo-a-%Y%m%d-%H%M"), help="Unique sweep run ID")
     args = ap.parse_args()
+    exit_on_sigterm()
     rc = run_lane(args.lane, max_hours=args.max_hours, run_id=args.run_id)
     raise SystemExit(rc)
 
