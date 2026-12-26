@@ -20,32 +20,14 @@ import time
 from dataclasses import asdict, dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from control.q411_crown import DyadicLayer, DyadicMLP, QBox1, QBox2
+from control.q411_crown import DyadicLayer, DyadicMLP, QBox1, QBox2, ediv_ceil, ediv_floor, iabs
 
 Q_SCALE: int = 1048576  # 2^20 (matches Dyadic.lean `qScale`)
-Q_WEIGHT_STEP: int = 512  # 2^9 => Q4.11 quantum = 1 / 2048
 
 
 # ---------------------------------------------------------------------------
 # Bit-for-bit mirror of Dyadic.lean
 # ---------------------------------------------------------------------------
-
-def ediv_floor(a: int, s: int) -> int:
-    """Euclidean floor division matching Lean 4 `Int.ediv` for `s > 0`."""
-    if s <= 0:
-        raise ValueError(f"ediv_floor divisor must be positive, got {s}")
-    return a // s
-
-
-def ediv_ceil(a: int, s: int) -> int:
-    """Euclidean ceiling division matching `Dyadic.lean::edivCeil` for `s > 0`."""
-    if s <= 0:
-        raise ValueError(f"ediv_ceil divisor must be positive, got {s}")
-    return (a + s - 1) // s
-
-
-def iabs(x: int) -> int:
-    return -x if x < 0 else x
 
 
 @dataclass(frozen=True)
@@ -55,13 +37,6 @@ class Aff2:
     cx: int
     cv: int
     err: int
-
-    def to_tuple(self) -> Tuple[int, int, int, int]:
-        return (self.c0, self.cx, self.cv, self.err)
-
-    @classmethod
-    def from_tuple(cls, t: Tuple[int, int, int, int]) -> "Aff2":
-        return cls(t[0], t[1], t[2], t[3])
 
 
 def aff_const(c: int) -> Aff2:
@@ -78,14 +53,6 @@ def aff_v(b: QBox2) -> Aff2:
 
 def aff_add(a: Aff2, b: Aff2) -> Aff2:
     return Aff2(a.c0 + b.c0, a.cx + b.cx, a.cv + b.cv, a.err + b.err)
-
-
-def aff_sub(a: Aff2, b: Aff2) -> Aff2:
-    return Aff2(a.c0 - b.c0, a.cx - b.cx, a.cv - b.cv, a.err + b.err)
-
-
-def aff_neg(a: Aff2) -> Aff2:
-    return Aff2(-a.c0, -a.cx, -a.cv, a.err)
 
 
 def aff_add_const(a: Aff2, k: int) -> Aff2:
@@ -114,10 +81,6 @@ def aff_scale(rx: int, rv: int, k: int, a: Aff2) -> Aff2:
     cv_p = ediv_floor(k * a.cv, Q_SCALE)
     err_p = ediv_ceil(iabs(k) * a.err, Q_SCALE) + aff_rounding_slack(rx, rv)
     return Aff2(c0_p, cx_p, cv_p, err_p)
-
-
-def aff_scale_int(k: int, a: Aff2) -> Aff2:
-    return Aff2(k * a.c0, k * a.cx, k * a.cv, iabs(k) * a.err)
 
 
 def aff_relu(rx: int, rv: int, a: Aff2) -> Aff2:
@@ -220,23 +183,6 @@ def check_alpha_relu_witness(
     if out is None:
         return False
     return min_lo <= out.lower(rx, rv) and out.upper(rx, rv) <= max_hi
-
-
-# Lean camelCase aliases for direct side-by-side readability
-qScale = Q_SCALE
-edivFloor = ediv_floor
-edivCeil = ediv_ceil
-affScale = aff_scale
-affLower = aff_lower
-affUpper = aff_upper
-affReLU = aff_relu
-isValidAlphaSlope = is_valid_alpha_slope
-affReLUUpperSecant = aff_relu_upper_secant
-affReLUWithAlpha = aff_relu_with_alpha
-affBoundsAdd = aff_bounds_add
-affBoundsAddConst = aff_bounds_add_const
-affBoundsScale = aff_bounds_scale
-checkAlphaReLUWitness = check_alpha_relu_witness
 
 
 # Exact fixtures from `AlphaCrown.lean`

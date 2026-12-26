@@ -32,6 +32,16 @@ from guards.model_policy import ModelPolicyViolationError
 from guards.pple_receipt import assert_zero_pii
 
 
+def _winning(cand: dict, slean_ms: float, stock_ms: float, axioms: list) -> dict:
+    return {
+        "cand_id": cand["cand_id"],
+        "proof_body": cand["proof_body"],
+        "proof_sha256": hashlib.sha256(cand["proof_body"].encode("utf-8")).hexdigest(),
+        "slean": {"accepted": True, "elapsed_ms": slean_ms, "axioms": axioms, "errors": []},
+        "stock": {"checked": True, "rc": 0, "verified": True, "elapsed_ms": stock_ms, "axioms": axioms, "errors": []},
+    }
+
+
 def _mock_remote_eval(payload: dict) -> dict:
     """Deterministic hermetic mock of Colab remote slean + stock Lean verification."""
     results = []
@@ -47,44 +57,20 @@ def _mock_remote_eval(payload: dict) -> dict:
         if sc == "baseline_r0":
             if tgt["tier"] == "zero_axiom" and "(4 : Int)" in tgt["statement_code"]:
                 c = cands[1]
-                winning = {
-                    "cand_id": c["cand_id"],
-                    "proof_body": c["proof_body"],
-                    "proof_sha256": hashlib.sha256(c["proof_body"].encode("utf-8")).hexdigest(),
-                    "slean": {"accepted": True, "elapsed_ms": 22.0, "axioms": axioms, "errors": []},
-                    "stock": {"checked": True, "rc": 0, "verified": True, "elapsed_ms": 210.0, "axioms": axioms, "errors": []},
-                }
+                winning = _winning(c, 22.0, 210.0, axioms)
         elif sc in ("round2_adapter_bloat_a1", "round2_adapter_bloat_a2"):
             # Even if slean accepted, local P5->P8 interlock MUST catch dead_have_discard!
             c = cands[0]
-            winning = {
-                "cand_id": c["cand_id"],
-                "proof_body": c["proof_body"],
-                "proof_sha256": hashlib.sha256(c["proof_body"].encode("utf-8")).hexdigest(),
-                "slean": {"accepted": True, "elapsed_ms": 35.0, "axioms": axioms, "errors": []},
-                "stock": {"checked": True, "rc": 0, "verified": True, "elapsed_ms": 200.0, "axioms": axioms, "errors": []},
-            }
+            winning = _winning(c, 35.0, 200.0, axioms)
         elif sc == "round1_cic0_constructive":
             if tgt["tier"] == "zero_axiom" and cands:
                 c = cands[0]
-                winning = {
-                    "cand_id": c["cand_id"],
-                    "proof_body": c["proof_body"],
-                    "proof_sha256": hashlib.sha256(c["proof_body"].encode("utf-8")).hexdigest(),
-                    "slean": {"accepted": True, "elapsed_ms": 28.0, "axioms": axioms, "errors": []},
-                    "stock": {"checked": True, "rc": 0, "verified": True, "elapsed_ms": 220.0, "axioms": axioms, "errors": []},
-                }
+                winning = _winning(c, 28.0, 220.0, axioms)
         elif sc in ("round2_mathlib_analytic", "round3_sim_full", "round4_unpruned", "round4_rule9_pruned"):
             if cands:
                 # For round4_unpruned pick first non-bloat candidate after extra probes
                 chosen = next((c for c in cands if "have _" not in c["proof_body"]), cands[-1])
-                winning = {
-                    "cand_id": chosen["cand_id"],
-                    "proof_body": chosen["proof_body"],
-                    "proof_sha256": hashlib.sha256(chosen["proof_body"].encode("utf-8")).hexdigest(),
-                    "slean": {"accepted": True, "elapsed_ms": 30.0, "axioms": axioms, "errors": []},
-                    "stock": {"checked": True, "rc": 0, "verified": True, "elapsed_ms": 300.0, "axioms": axioms, "errors": []},
-                }
+                winning = _winning(chosen, 30.0, 300.0, axioms)
 
         probes_attempted = len(cands) if sc == "round4_unpruned" else max(1, min(2, len(cands)))
         results.append(

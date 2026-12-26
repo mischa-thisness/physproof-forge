@@ -484,37 +484,7 @@ def compute_two_sample_ks_stdlib(
     na = len(xs)
 
     if weights_b is None:
-        ys = sorted(float(v) for v in samples_b)
-        nb = len(ys)
-        i = 0
-        j = 0
-        cdf_a = 0.0
-        cdf_b = 0.0
-        max_d = 0.0
-        while i < na or j < nb:
-            if j >= nb or (i < na and xs[i] < ys[j]):
-                val = xs[i]
-                while i < na and xs[i] == val:
-                    i += 1
-                cdf_a = i / na
-            elif i >= na or ys[j] < xs[i]:
-                val = ys[j]
-                while j < nb and ys[j] == val:
-                    j += 1
-                cdf_b = j / nb
-            else:
-                val = xs[i]
-                while i < na and xs[i] == val:
-                    i += 1
-                cdf_a = i / na
-                while j < nb and ys[j] == val:
-                    j += 1
-                cdf_b = j / nb
-            diff = abs(cdf_a - cdf_b)
-            if diff > max_d:
-                max_d = diff
-        return max_d
-
+        weights_b = [1.0] * len(samples_b)
     if len(weights_b) != len(samples_b):
         raise ValueError("ks_weights_length_mismatch")
     w_sum = sum(float(w) for w in weights_b)

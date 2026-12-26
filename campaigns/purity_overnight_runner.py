@@ -34,7 +34,6 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
@@ -60,9 +59,13 @@ from campaigns.overnight_sidecar import (
     probe_local_gpu,
     probe_tri_ultra_slots_from_bitflux,
 )
+from campaigns.quest_publisher import (
+    _assert_clean_public_json,
+    _redact_secrets,
+    build_room_url_and_headers,
+)
 from forge.sim_ledger import SimLedger
 from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, assert_physproof_model_allowed
-from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_PURITY_RUNNER_REPORT = "physproof-purity-overnight-report/v1"
 SCHEMA_GRAD_FRONTIER = "physproof-grad-frontier/v1"
@@ -74,7 +77,6 @@ DEFAULT_OP_VAULT = "Bot"
 MAX_GRADUATION_BLOCKERS = 5
 MAX_INGEST_BYTES = 256 * 1024
 MAX_INGEST_ROWS = 100
-ALLOWED_ENGINE_EVENT_KINDS: frozenset[str] = frozenset({"thinking", "tool", "lean", "status"})
 
 TRIVIAL_HYGIENE_BLOCKERS: frozenset[str] = frozenset(
     {
@@ -180,12 +182,6 @@ PHASE2_AND_DEBT_CATALOG: tuple[dict[str, Any], ...] = (
     },
 )
 
-_LOCAL_HOSTNAME_RE = re.compile(
-    r"\b[A-Za-z0-9-]+\.(?:local|lan|home\.arpa|internal)\b",
-    re.IGNORECASE,
-)
-_BEARER_REDACT_RE = re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]{6,}", re.IGNORECASE)
-
 
 class PurityRunnerError(RuntimeError):
     """Fail-closed error for purity-guided overnight discovery runner."""
@@ -208,16 +204,6 @@ class PurityTarget:
     recommended_track: str
     live_room: str
     rationale: str
-
-
-def _redact_secrets(text: str) -> str:
-    return _BEARER_REDACT_RE.sub("Bearer [REDACTED]", text)
-
-
-def _assert_clean_public_json(payload_text: str, context: str) -> None:
-    assert_zero_pii(payload_text, context=context)
-    if _LOCAL_HOSTNAME_RE.search(payload_text):
-        raise ValueError(f"Zero-PII scrub FAILED for {context}: local hostname detected")
 
 
 def load_grad_frontier(path: Path) -> dict[str, Any]:
@@ -703,27 +689,9 @@ def build_engine_room_url_and_headers(
     op_mode: str = "query",
 ) -> tuple[str, dict[str, str]]:
     """Build exact `POST` URL & headers for `room=engine` ingest."""
-    parsed = urllib.parse.urlsplit(endpoint)
-    q = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True) if k != "room"]
-    if op_mode == "query":
-        q.append(("room", "engine"))
-        op_header = "ingest"
-    elif op_mode == "header":
-        op_header = "ingest&room=engine"
-    else:
-        raise ValueError(f"Unsupported op_mode: {op_mode!r} (expected 'query' or 'header')")
-
-    url = urllib.parse.urlunsplit(
-        (parsed.scheme, parsed.netloc, parsed.path or "/", urllib.parse.urlencode(q), "")
+    return build_room_url_and_headers(
+        endpoint, token, op_mode=op_mode, room="engine", user_agent="physproof-forge-purity-runner/1.0"
     )
-    headers = {
-        "Content-Type": "application/json; charset=utf-8",
-        "X-PhysProof-Op": op_header,
-        "User-Agent": "physproof-forge-purity-runner/1.0",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return url, headers
 
 
 def build_engine_telemetry_payload(
@@ -793,12 +761,6 @@ def build_engine_telemetry_payload(
             ),
         }
     )
-
-    if len(events) > MAX_INGEST_ROWS:
-        raise PurityRunnerError(f"Telemetry batch exceeds {MAX_INGEST_ROWS} rows ({len(events)})")
-    for ev in events:
-        if ev["kind"] not in ALLOWED_ENGINE_EVENT_KINDS:
-            raise PurityRunnerError(f"Invalid room=engine event kind: {ev['kind']!r}")
 
     batch = {
         "session_id": session_id.strip(),

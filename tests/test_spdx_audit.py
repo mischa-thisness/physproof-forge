@@ -5,7 +5,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from guards.spdx_audit import audit_pyproject, audit_source_tree
+from guards.spdx_audit import (
+    COPYLEFT_OR_RESTRICTED_RE,
+    PERMISSIVE_TOKEN_RE,
+    SPDX_TIER_CC0,
+    SPDX_TIER_CC_BY_4,
+    SPDX_TIER_HARD_BLOCKED,
+    SPDX_TIER_PERMISSIVE,
+    SPDX_TIER_SPDX_NULL,
+    _classify_dist,
+    audit_pyproject,
+    audit_source_tree,
+    audit_zero_byte_surface,
+    classify_spdx_policy,
+    main as spdx_main,
+    validate_dataset_provenance_entry,
+)
 
 
 class TestSpdxAudit(unittest.TestCase):
@@ -68,8 +83,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertIn("windows_home_path", joined)
 
     def test_gpl_permitted_word_boundary_and_zero_flag_invocation_rejected(self) -> None:
-        from guards.spdx_audit import PERMISSIVE_TOKEN_RE, COPYLEFT_OR_RESTRICTED_RE, main as spdx_main
-
         gpl_preamble = (
             "GNU GENERAL PUBLIC LICENSE Version 3, 29 June 2007. "
             "Everyone is permitted to copy and distribute verbatim copies "
@@ -105,8 +118,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertTrue(any(".github/workflows/leak.yml" in e for e in errs_s), errs_s)
 
     def test_classify_dist_rejects_blank_or_lying_gpl_dist_info(self) -> None:
-        from guards.spdx_audit import _classify_dist
-
         class _FakeMeta(dict):
             def get_all(self, key: str):
                 return self.get(key, [])
@@ -148,16 +159,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertEqual(res_ok["status"], "PASS")
 
     def test_g0_spdx_dataset_firewall_allows_clean_lanes_and_blocks_mutants(self) -> None:
-        from guards.spdx_audit import (
-            SPDX_TIER_CC0,
-            SPDX_TIER_CC_BY_4,
-            SPDX_TIER_HARD_BLOCKED,
-            SPDX_TIER_PERMISSIVE,
-            SPDX_TIER_SPDX_NULL,
-            classify_spdx_policy,
-            validate_dataset_provenance_entry,
-        )
-
         # Positive controls across all 4 permitted lanes
         ok_cc0, errs_cc0, t_cc0 = validate_dataset_provenance_entry(
             {
@@ -291,12 +292,6 @@ class TestSpdxAudit(unittest.TestCase):
         self.assertEqual(classify_spdx_policy("Proprietary-Custom-1.0"), SPDX_TIER_HARD_BLOCKED)
 
     def test_lying_cc0_laundering_of_known_cc_by_4_or_mit_dataset_rejected(self) -> None:
-        from guards.spdx_audit import (
-            SPDX_TIER_CC_BY_4,
-            SPDX_TIER_PERMISSIVE,
-            validate_dataset_provenance_entry,
-        )
-
         # Exact repro from GW0 audit: known CC-BY-4.0 dataset declared as CC0-1.0 on physproof_cc0
         ok_ccby, errs_ccby, t_ccby = validate_dataset_provenance_entry(
             {
@@ -343,8 +338,6 @@ class TestSpdxAudit(unittest.TestCase):
         self.assertTrue(any("spdx_tier_laundering_mismatch" in e for e in errs_mit), errs_mit)
 
     def test_zero_byte_surface_scanner_kills_planted_license_archive_and_pii_mutants(self) -> None:
-        from guards.spdx_audit import audit_zero_byte_surface
-
         with tempfile.TemporaryDirectory() as td:
             clean_dir = Path(td) / "clean_cc0"
             clean_dir.mkdir()
@@ -400,8 +393,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertTrue(any("redacted_term_detected" in e for e in errs_pii), errs_pii)
 
     def test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected(self) -> None:
-        from guards.spdx_audit import audit_zero_byte_surface
-
         with tempfile.TemporaryDirectory() as td:
             # 1. Clean-room MIT python + CC0-1.0 Lean file pass cleanly
             clean = Path(td) / "clean_repo"
@@ -457,8 +448,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertIn("banned_arxiv_2612_15100_anc_cell_probe", joined_surf)
 
     def test_claude_worktrees_skipped_across_source_and_surface_walks(self) -> None:
-        from guards.spdx_audit import audit_zero_byte_surface
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "wave2").mkdir()
@@ -503,8 +492,6 @@ class TestSpdxAudit(unittest.TestCase):
             self.assertEqual(summ_surf["files_scanned"], 3)
 
     def test_non_claude_sibling_dir_still_enforced_fail_closed(self) -> None:
-        from guards.spdx_audit import audit_zero_byte_surface
-
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / ".claude_unignored").mkdir()

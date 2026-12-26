@@ -88,6 +88,9 @@ class TestLeanText(unittest.TestCase):
         weaker = text.replace("le (toCSemi.add a c) (toCSemi.add b c)", "le (toCSemi.add a c) (toCSemi.add a c)")
         self.assertNotEqual(weaker, text)
         self.assertIn("Lifted.OrdRing.add_le_add", self.compare_with_theory(weaker))
+        # The rational-number bridge repeats the same structures.
+        rat = without_comments(lean_text("RatFalsifier"))
+        self.assertEqual(self.compare_with_theory(rat[rat.index("structure CSemi") : rat.index("private def ratHalf")]), [])
 
     def test_the_lean_data_types_are_those_of_the_theory(self) -> None:
         text = without_comments(lean_text("RealLoops"))

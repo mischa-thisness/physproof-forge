@@ -263,6 +263,7 @@ class TestFalsifierSimHookGuards(unittest.TestCase):
             "should_invoke_prover": False,
             "saved_prover_budget": True,
             "certificate": _clean_class_a_certificate(),
+            "counterexample_digest": "1" * 64,
         }
 
         # 6. Held-out obligation ID MUST raise HeldOutLeakageError

@@ -22,8 +22,6 @@ from typing import Any, Sequence
 from guards.spdx_audit import SPDX_TIER_CC_BY_4, SPDX_TIER_HARD_BLOCKED, classify_spdx_policy
 
 C3B_HEPDATA_RECORD_ID = "ins2904423"
-C3B_ARXIV_ID = "2503.20023"
-C3B_DOI = "10.1007/JHEP12(2025)052"
 C3B_TARGET_MODELS: tuple[str, ...] = ("scalar_lq_s3", "vector_lq_u1")
 C3B_HELD_MODELS: frozenset[str] = frozenset({"u1_lmu_ltau"})
 

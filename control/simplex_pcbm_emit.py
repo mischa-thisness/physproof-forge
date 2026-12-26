@@ -38,12 +38,10 @@ ENGINE_ATTEST_PUBKEY: bytes = bytes.fromhex(
 
 # --- Constants matching SimplexEnvelope0.lean & Q411MacTile.lean ---
 Q411_SHIFT: int = 11
-Q411_SCALE: int = 1 << Q411_SHIFT
 Q411_MIN: int = -32768
 Q411_MAX: int = 32767
 
 Q20_SCALE: int = 1 << 20
-ZOH_STEP_DEN: int = 16
 ZOH_STEP_SQ_DEN: int = 256
 
 TOPLOC_VERSION_1: int = 1

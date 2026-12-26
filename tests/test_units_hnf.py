@@ -5,14 +5,12 @@ import unittest
 from pathlib import Path
 
 from forge.units_hnf import (
-    DIM_ACTION,
     DIM_ENERGY,
     DIM_ENTROPY,
     DIM_FREQ,
     DIM_LENGTH,
     DIM_MASS,
     DIM_TEMP,
-    DIM_TIME,
     DIM_VELOCITY,
     DIM_ZERO,
     KERNEL_AUTHORITY_UNITS_HNF,

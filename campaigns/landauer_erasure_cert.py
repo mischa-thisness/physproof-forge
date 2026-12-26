@@ -19,12 +19,11 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
-import tempfile
 import time
 from typing import Any, Sequence
 
 from campaigns.magic_polytope_cert import (
-    _deaccelerate_nat_ops_ndjson,
+    corrupted_closure_mutants,
     locate_noetheron_wasm,
     run_noetheron_wasm_check,
 )
@@ -37,6 +36,7 @@ from forge.nanoda_fastpath import (
     run_nanoda_kernel,
     verify_cic0_closure_with_nanoda,
 )
+from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.landauer_erasure_guard import (
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
@@ -308,80 +308,9 @@ def run_landauer_tamper_mutants(
         "description": "2-bit NAND with sufficient bath B_out=3 >= F(1)=3 admits a reversible embedding; rejected by both guard and CIC_0 kernel.",
     })
 
-    # Mutant 3: Corrupted .bdag payload (bit-flip in last byte) rejected by noetheron.wasm
-    with tempfile.TemporaryDirectory(prefix="pp-landauer-mut-") as td:
-        corrupt_bdag = Path(td) / "corrupt.bdag"
-        raw = bytearray(valid_bdag.read_bytes())
-        raw[-1] ^= 0xFF
-        corrupt_bdag.write_bytes(bytes(raw))
-        m3_res = run_noetheron_wasm_check(corrupt_bdag, nwasm)
-        mutants.append({
-            "id": "mutant_corrupted_bdag_crc",
-            "kind": "bdag_bitflip",
-            "rejected": (not m3_res.get("ok")) and int(m3_res.get("rc", 0)) != 0,
-            "noetheron_rc": int(m3_res.get("rc", 0)),
-            "description": "Single-byte bit-flip in verified .bdag closure rejected fail-closed by noetheron.wasm.",
-        })
-
-        # Mutant 4: Smuggled custom axiom injected into .ndjson.gz rejected by ndjson_pin --tier zero_axiom
-        raw_ndjson = gzip.decompress(valid_ndjson_gz.read_bytes()).decode("utf-8").splitlines()
-        max_in = max((int(json.loads(ln)["in"]) for ln in raw_ndjson if '"in":' in ln), default=0)
-        max_ie = max((int(json.loads(ln)["ie"]) for ln in raw_ndjson if '"ie":' in ln), default=0)
-        ax_name_id = max_in + 1
-        ax_expr_id = max_ie + 1
-        tampered_lines = list(raw_ndjson)
-        target_line_idx = None
-        for idx, ln in enumerate(tampered_lines):
-            obj = json.loads(ln)
-            if "thm" in obj:
-                target_line_idx = idx
-        if target_line_idx is None:
-            raise RuntimeError("Could not locate target thm line for smuggled-axiom mutant")
-        target_obj = json.loads(tampered_lines[target_line_idx])
-        target_type_ie = int(target_obj["thm"]["type"])
-        tampered_lines.insert(
-            target_line_idx,
-            json.dumps(
-                {"in": ax_name_id, "str": {"pre": 0, "str": "smuggled_landauer_axiom"}},
-                sort_keys=True,
-                separators=(",", ":"),
-            ),
-        )
-        tampered_lines.insert(
-            target_line_idx + 1,
-            json.dumps(
-                {"axiom": {"isUnsafe": False, "levelParams": [], "name": ax_name_id, "type": target_type_ie}},
-                sort_keys=True,
-                separators=(",", ":"),
-            ),
-        )
-        tampered_lines.insert(
-            target_line_idx + 2,
-            json.dumps(
-                {"ie": ax_expr_id, "const": {"name": ax_name_id, "us": []}},
-                sort_keys=True,
-                separators=(",", ":"),
-            ),
-        )
-        target_obj["thm"]["value"] = ax_expr_id
-        tampered_lines[target_line_idx + 3] = json.dumps(target_obj, sort_keys=True, separators=(",", ":"))
-        tampered_gz = Path(td) / "tampered_axiom.ndjson.gz"
-        tampered_gz.write_bytes(gzip.compress(("\n".join(tampered_lines) + "\n").encode("utf-8"), mtime=0))
-        m4_rej = False
-        m4_err = ""
-        try:
-            verify_cic0_closure_with_nanoda(tampered_gz, valid_decl, kernel_wasm_path=kwasm)
-        except NanodaFastPathError as exc:
-            m4_rej = True
-            m4_err = str(exc)[:180]
-        mutants.append({
-            "id": "mutant_smuggled_axiom",
-            "kind": "zero_axiom_breach",
-            "rejected": m4_rej,
-            "rejection_reason": m4_err,
-            "description": "Custom axiom smuggled into target theorem proof rejected fail-closed by ndjson_pin --tier zero_axiom.",
-        })
-
+    mutants += corrupted_closure_mutants(
+        valid_bdag, valid_ndjson_gz, valid_decl, "smuggled_landauer_axiom", kwasm=kwasm, nwasm=nwasm
+    )
     return mutants
 
 

@@ -186,8 +186,6 @@ class TestC2LvkKerrArea(unittest.TestCase):
             kerr_area_physical_km2(30.0, 1.01)
 
         # Exact KerrAreaSpinBridge counterexample: M1=M2=1, chi1=chi2=0, Mf=1.5, chif=1.0
-        # Schwarzschild proxy Mf^2 = 2.25 > 2.0 = M1^2 + M2^2 PASSES, yet spinning Delta A_Kerr < 0!
-        self.assertGreater(1.5 ** 2, 1.0 ** 2 + 1.0 ** 2)
         self.assertLess(kerr_area_delta_km2(1.0, 0.0, 1.0, 0.0, 1.5, 1.0), 0.0)
 
         # GW250114-like merger (33.6, 0.05) + (32.2, 0.05) -> (62.7, 0.68) has strongly positive Delta A

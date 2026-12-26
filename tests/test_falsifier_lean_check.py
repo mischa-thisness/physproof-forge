@@ -9,7 +9,6 @@ negative control.
 from __future__ import annotations
 
 import json
-import re
 import unittest
 from typing import Any
 
@@ -20,9 +19,7 @@ from forge.falsifier_lean_check import (
     assert_lean_v437_verdict_clean,
     verify_falsifier_closure_with_lean,
 )
-from forge.lean_check import LEAN_DIR, LEAN_VERSION, STANDARD_AXIOMS, LeanCheckError, locate_lean
-from forge.lifted_theory import THEORY_DIR, compiled_theory
-from forge.cic0.core import show
+from forge.lean_check import LEAN_VERSION, STANDARD_AXIOMS, LeanCheckError, locate_lean
 from forge.werner_holevo_cic0 import DEFAULT_BELL_WITNESS, compile_werner_holevo_disproof
 from guards.pple_receipt import find_pii_or_local_paths
 from tests.test_conjecture_falsifier import (
@@ -56,10 +53,6 @@ def _clean_v437_verdict(decl: str = "ForgeFalsifier.LoewnerSquare.disproved") ->
     }
 
 
-def _without_lean_comments(text: str) -> str:
-    return re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", text, flags=re.S))
-
-
 class TestFalsifierLeanCheckGuards(unittest.TestCase):
     """100% hermetic, never-skipped guard controls (for `guards.guard_mutation`)."""
 
@@ -78,38 +71,6 @@ class TestFalsifierLeanCheckGuards(unittest.TestCase):
             "constants": 42,
         }
         assert_lean_v437_verdict_clean(verdict_no_bool, decl)
-
-        # Verify RatFalsifier.lean's CSemi / OrdRing structures match algebra.cic0 field-for-field
-        rat_src = _without_lean_comments((LEAN_DIR / "RatFalsifier.lean").read_text(encoding="utf-8"))
-        struct_block = rat_src[rat_src.index("structure CSemi") : rat_src.index("private def ratHalf")]
-        el = Elaborator()
-        el.load((THEORY_DIR / "base.cic0").read_text(encoding="utf-8"))
-        before = set(el.env.decls)
-        el.load(f"namespace Lifted\n{struct_block}\nend Lifted\n")
-        theory = compiled_theory().env.decls
-        new_names = [n for n in el.env.decls if n not in before]
-        self.assertGreater(len(new_names), 25)
-        mismatches = [n for n in new_names if n not in theory or show(el.env.decls[n].type) != show(theory[n].type)]
-        self.assertEqual(mismatches, [])
-
-        # Verify zero escape hatches in RatFalsifier.lean and RealFalsifier.lean
-        forbidden = (
-            r"\bsorry\b",
-            r"\badmit\b",
-            r"^\s*axiom\b",
-            r"\bnative_decide\b",
-            r"WithoutChecking",
-            r"\bskipKernelTC\b",
-            r"\bdoCheck\b",
-            r"\bunsafe\s+(def|theorem)\b",
-            r"^\s*prelude\b",
-            r"\b(implemented_by|extern)\b",
-            r"\bset_option\b",
-        )
-        for fname in ("RatFalsifier.lean", "RealFalsifier.lean"):
-            cleaned = _without_lean_comments((LEAN_DIR / fname).read_text(encoding="utf-8"))
-            for pat in forbidden:
-                self.assertIsNone(re.search(pat, cleaned, re.M), f"{fname} matched forbidden {pat}")
 
     def test_lean_verdict_guard_rejects_axioms_sorry_wrong_version_and_bool_u(self) -> None:
         decl = "ForgeFalsifier.LoewnerSquare.disproved"

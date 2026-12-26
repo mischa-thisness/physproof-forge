@@ -29,7 +29,7 @@ Python >= 3.10 standard-library module (`schema: "physproof-forge-sim/v1"`,
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import datetime as dt
 import hashlib
 import json
@@ -380,17 +380,6 @@ class SimLedger:
             held_out_ids=split.held_out_ids,
             carried_from=carried_from,
         )
-
-    def register_held_out_ids(self, held_out_ids: Iterable[str]) -> None:
-        """Register held-out IDs for in-memory & hashed-at-rest leakage enforcement."""
-        for raw_tid in held_out_ids:
-            tid = str(raw_tid).strip()
-            if not tid:
-                continue
-            if tid in self._evolve_ids:
-                raise HeldOutLeakageError(f"Target {tid!r} cannot be both evolve and held_out.")
-            self._held_out_ids.add(tid)
-            self._held_out_id_hashes.add(_hash_target_id(tid))
 
     def _assert_not_held_out(self, target_ids: Iterable[str], *, field_name: str) -> None:
         for raw_tid in target_ids:
@@ -1049,28 +1038,9 @@ def alpha_rename_lean_target(statement: str, *, seed: str = "alpha-v1") -> dict[
                     depth -= 1
                 j += 1
             inner = sig_binders[i + 1 : j - 1]
-            # Split inner at first top-level ':'
-            col_idx = -1
-            d_p = d_b = d_s = 0
-            for k, ic in enumerate(inner):
-                if ic == "(":
-                    d_p += 1
-                elif ic == ")":
-                    d_p = max(0, d_p - 1)
-                elif ic == "{":
-                    d_b += 1
-                elif ic == "}":
-                    d_b = max(0, d_b - 1)
-                elif ic == "[":
-                    d_s += 1
-                elif ic == "]":
-                    d_s = max(0, d_s - 1)
-                elif ic == ":" and d_p == 0 and d_b == 0 and d_s == 0:
-                    col_idx = k
-                    break
-            if col_idx > 0:
-                raw_names = inner[:col_idx].strip().split()
-                for tok in raw_names:
+            names, typ = _split_top_level_sig_colon(inner)
+            if names and len(names) < len(inner):
+                for tok in names.split():
                     if not re.match(r"^[a-zA-Z][a-zA-Z0-9_']*$", tok):
                         continue
                     if tok in _LEAN_RESERVED_TOKENS or tok in binder_map:

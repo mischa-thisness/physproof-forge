@@ -130,7 +130,7 @@ class Sampler:
 
 def train(
     step: Step, p: Mat, level: float, hidden: int, outputs: int, *, seed: int, steps: int = 1500, batch: int = 128,
-    effort: float = 0.0, rate: float = 0.01, sharpness: float = 60.0, log: Optional[Callable[[str], None]] = None,
+    effort: float = 0.0, rate: float = 0.01, sharpness: float = 60.0,
 ) -> Policy:
     """Minimise a soft maximum of (V(s_next) + effort |u|^2) / V(s) over {V <= level} with Adam."""
     n, rng = len(p), random.Random(seed)
@@ -173,8 +173,6 @@ def train(
                     a[i] = 0.9 * a[i] + 0.1 * gi
                     b[i] = 0.99 * b[i] + 0.01 * gi * gi
                     row[i] -= lr * (a[i] / (1 - 0.9**t)) / (math.sqrt(b[i] / (1 - 0.99**t)) + 1e-8)
-        if log and (t % max(1, steps // 10) == 0 or t == 1):
-            log(f"  step {t}: mean ratio {sum(ratios) / batch:.4f}, worst {top:.4f}")
     return net
 
 
@@ -248,9 +246,9 @@ RECIPES = {
 ENERGY_ONE = 1 << 12  # the certified region is {s' P s <= ENERGY_ONE} with integer P
 
 
-def build_network(name: str, recipe: Optional[Recipe] = None, log: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+def build_network(name: str) -> Dict[str, Any]:
     """Train one controller. The region is the largest energy ellipsoid inside the state limits."""
-    r = recipe or RECIPES[name]
+    r = RECIPES[name]
     n = len(STATES[name])
     step = plant_step(name, {k.removesuffix("_q20"): v / _UNIT for k, v in r.params_q20.items()})
     a, b = linearise(step, n, r.outputs)
@@ -262,7 +260,7 @@ def build_network(name: str, recipe: Optional[Recipe] = None, log: Optional[Call
     pf = [[float(v) for v in row] for row in p]
     net = train(
         step, pf, float(ENERGY_ONE), r.hidden, r.outputs, seed=r.seed, steps=r.steps, batch=r.batch,
-        effort=r.train_effort * ENERGY_ONE / level, log=log,
+        effort=r.train_effort * ENERGY_ONE / level,
     )
     w1, w2 = net.quantised()
     rounded = Policy([[v / _UNIT for v in row] for row in w1], [[v / _UNIT for v in row] for row in w2])

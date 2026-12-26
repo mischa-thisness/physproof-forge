@@ -21,10 +21,6 @@ class WeylFermionSpec:
     y6: int           # 6 * Y exact integer
     q_prime_6: int = 0  # 6 * Q' exact integer (0 for SM-only / leptoquarks)
 
-    @property
-    def su3_dim(self) -> int:
-        return -self.su3_rep if self.su3_rep < 0 else self.su3_rep
-
 
 @dataclass(frozen=True)
 class PositivitySpec:

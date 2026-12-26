@@ -27,8 +27,6 @@ Enforces strict epistemic separation:
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict, dataclass
-from fractions import Fraction
 import hashlib
 import json
 import math
@@ -90,39 +88,11 @@ PARAM_NAMES_18D: Tuple[str, ...] = (
     "wa",
 )
 
-PROSPECTIVE_DESIGNS_2027_2028: Tuple[Dict[str, Any], ...] = (
-    {
-        "design_id": "belle2_5ab_q5_rkstar",
-        "title": "Belle II 5 ab^-1 LFUV Q5(q^2) + R_K* Binned Angular Suite",
-        "domain": "Collider",
-        "target_release_utc": "2027-07-01T00:00:00Z",
-        "target_release_epoch": 1814400000,
-        "primary_degeneracy_broken": "(C9_mu, a0_cc, a1_cc, a2_cc)",
-    },
-    {
-        "design_id": "desi_dr3_bao_full",
-        "title": "DESI DR3 15-Bin Typed BAO (z=0.30..2.33, Row-Transpose Locked)",
-        "domain": "Cosmology",
-        "target_release_utc": "2027-04-01T00:00:00Z",
-        "target_release_epoch": 1806537600,
-        "primary_degeneracy_broken": "(w0, wa, omega_c, delta_Neff)",
-    },
-    {
-        "design_id": "simons_obs_neff_cmb",
-        "title": "Simons Observatory LAT/SAT Damping-Tail CMB Delta N_eff",
-        "domain": "Cosmology",
-        "target_release_utc": "2027-10-01T00:00:00Z",
-        "target_release_epoch": 1822348800,
-        "primary_degeneracy_broken": "(delta_Neff, omega_b, theta_s_100)",
-    },
-    {
-        "design_id": "lhc_run3_dimuon_highpt",
-        "title": "LHC Run 3 High-pT pp -> mu+mu- Contact-Interaction Tail",
-        "domain": "Collider",
-        "target_release_utc": "2027-09-01T00:00:00Z",
-        "target_release_epoch": 1819756800,
-        "primary_degeneracy_broken": "(C9_mu, C10_mu, inv_MZp_sq)",
-    },
+PROSPECTIVE_DESIGNS_2027_2028: Tuple[str, ...] = (
+    "belle2_5ab_q5_rkstar",
+    "desi_dr3_bao_full",
+    "simons_obs_neff_cmb",
+    "lhc_run3_dimuon_highpt",
 )
 
 REQUIRED_ESTIMATOR_NAMES: Tuple[str, ...] = ("affine_ensemble_5x", "cfm_flow_matching")

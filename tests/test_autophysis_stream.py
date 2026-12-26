@@ -1,7 +1,6 @@
 """Unit tests & adversarial PII negative controls for forge/autophysis_stream.py."""
 from __future__ import annotations
 
-import json
 import unittest
 
 from forge.autophysis_stream import (

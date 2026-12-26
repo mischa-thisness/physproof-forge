@@ -279,15 +279,6 @@ class ProofEmitter:
             self.apply_ax("eq_b0", [inner2, es2p1], app(T_EQ, mid2, es))
             self.apply_ax("eq_trans", [app(T_ADD, ea, eb), mid2, es], app(T_EQ, app(T_ADD, ea, eb), es))
 
-    def prove_eq_b0_norm(self, n: int) -> None:
-        """Emit proof of `|- eq (b0 (nat n)) (nat (2*n))` (handles `n == 0` via `b0_z`)."""
-        en = nat_expr(n)
-        if n == 0:
-            self.apply_ax("b0_z", [], app(T_EQ, app(T_B0, en), nat_expr(0)))
-        else:
-            e2n = nat_expr(2 * n)
-            self.apply_ax("eq_refl", [e2n], app(T_EQ, e2n, e2n))
-
     def prove_eq_mul(self, a: int, b: int) -> None:
         """Emit proof of `|- eq (mul (nat a) (nat b)) (nat (a * b))`."""
         ea, eb, ep = nat_expr(a), nat_expr(b), nat_expr(a * b)
@@ -310,9 +301,6 @@ class ProofEmitter:
             self.prove_eq_mul(a, b2)
             self.apply_ax("eq_b0", [app(T_MUL, ea, eb2), ep2], app(T_EQ, mid1, mid2))
             self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid1, mid2], app(T_EQ, app(T_MUL, ea, eb), mid2))
-            if p2 == 0:
-                self.prove_eq_b0_norm(0)
-                self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid2, ep], app(T_EQ, app(T_MUL, ea, eb), ep))
         else:
             # mul a (b1 b2) = add (b0 (mul a b2)) a = add (b0 p2) a = add (2*p2) a = 2*p2 + a
             mid1 = app(T_ADD, app(T_B0, app(T_MUL, ea, eb2)), ea)
@@ -324,7 +312,7 @@ class ProofEmitter:
             self.apply_ax("eq_add_l", [app(T_B0, app(T_MUL, ea, eb2)), app(T_B0, ep2), ea], app(T_EQ, mid1, mid2))
             self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid1, mid2], app(T_EQ, app(T_MUL, ea, eb), mid2))
             if p2 == 0:
-                self.prove_eq_b0_norm(0)
+                self.apply_ax("b0_z", [], app(T_EQ, app(T_B0, nat_expr(0)), nat_expr(0)))
                 self.apply_ax("eq_add_l", [app(T_B0, ep2), e2p2, ea], app(T_EQ, mid2, mid3))
                 self.apply_ax("eq_trans", [app(T_MUL, ea, eb), mid2, mid3], app(T_EQ, app(T_MUL, ea, eb), mid3))
             self.prove_eq_add(2 * p2, a)
@@ -977,43 +965,6 @@ _RV_A2 = 12
 _RV_S9 = 25
 
 
-def eval_frontier_controller_exact_q20(
-    ctrl: Any,
-    u_clamps_q20: tuple[int, ...] | list[int],
-    s_q20: tuple[int, ...] | list[int],
-) -> tuple[int, ...]:
-    """Exact Q4.11/Q20 integer evaluation matching straight-line RV64IM ZOH lowering bit-for-bit."""
-    if len(s_q20) != ctrl.in_dim:
-        raise ValueError(f"Expected {ctrl.in_dim}D Q20 state, got {len(s_q20)}")
-    acc = [0] * ctrl.out_dim
-    for j in range(ctrl.hidden_dim):
-        if all(ctrl.w2[m][j] == 0 for m in range(ctrl.out_dim)):
-            continue
-        dot = 0
-        for w_ij, s_i in zip(ctrl.w1[j], s_q20):
-            if w_ij != 0:
-                dot += w_ij * s_i
-        h_j = (dot >> 20) + ctrl.b1[j]
-        if h_j < 0:
-            h_j = 0
-        for m in range(ctrl.out_dim):
-            w_mj = ctrl.w2[m][j]
-            if w_mj != 0:
-                acc[m] += w_mj * h_j
-
-    outs: list[int] = []
-    for m in range(ctrl.out_dim):
-        u_m = (acc[m] >> 20) + ctrl.b2[m]
-        bnd = int(u_clamps_q20[m])
-        if bnd > 0:
-            if u_m < -bnd:
-                u_m = -bnd
-            elif u_m > bnd:
-                u_m = bnd
-        outs.append(u_m)
-    return tuple(outs)
-
-
 def emit_frontier_rv64im_pcbm(spec: Any) -> dict[str, Any]:
     """Lower a certified frontier `FrontierLyapunovSpec` (`in_dim in {4, 6}`, `out_dim in {1, 2, 3}`)
     Q4.11 ReLU MLP controller to Verified Metal `.pcbm` v1 + `VMP1` RV64IM binary.
@@ -1297,14 +1248,18 @@ def verify_frontier_rv64im_pcbm_parity(spec: Any, *, sample_count: int = 256) ->
     """Emit RV64IM `.pcbm` v1 + `VMP1` for a frontier system, verify `sample_count/sample_count`
     bit-for-bit parity, and confirm both `1-LSB` bias tamper divergence & `.pcbm` CRC tamper rejection."""
     from campaigns.lyapunov_swingup_discovery import tamper_frontier_bias_1lsb
-    from control.polytope_crown_6d import PCBM_HEADER_SIZE, verify_pcbm_v1_rv64im_stage0_vcg
+    from control.polytope_crown_6d import (
+        PCBM_HEADER_SIZE,
+        eval_mlpn_exact_q20,
+        verify_pcbm_v1_rv64im_stage0_vcg,
+    )
 
     artifact = emit_frontier_rv64im_pcbm(spec)
     words = artifact["words"]
     states = sample_frontier_parity_states(spec, count=sample_count)
     matched = 0
     for s in states:
-        expected = eval_frontier_controller_exact_q20(spec.controller, spec.u_clamps_q20, s)
+        expected = eval_mlpn_exact_q20(spec.controller, s, spec.u_clamps_q20)
         reg_outs, arena_outs = simulate_frontier_rv64im_zoh(words, s, spec.dim, spec.controller.out_dim)
         if reg_outs == expected and arena_outs == expected:
             matched += 1
@@ -1314,7 +1269,7 @@ def verify_frontier_rv64im_pcbm_parity(spec: Any, *, sample_count: int = 256) ->
     tampered_art = emit_frontier_rv64im_pcbm(tampered_spec)
     tampered_diverged = 0
     for s in states:
-        clean_out = eval_frontier_controller_exact_q20(spec.controller, spec.u_clamps_q20, s)
+        clean_out = eval_mlpn_exact_q20(spec.controller, s, spec.u_clamps_q20)
         t_reg, _ = simulate_frontier_rv64im_zoh(tampered_art["words"], s, spec.dim, spec.controller.out_dim)
         if t_reg != clean_out:
             tampered_diverged += 1

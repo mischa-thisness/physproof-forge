@@ -60,13 +60,11 @@ class Mvw2LikelihoodContext:
     exp_central: np.ndarray
     inv_cov: np.ndarray
     cov: np.ndarray
-    obs_std: np.ndarray
     jacobian_sm: np.ndarray  # exact finite-diff Jacobian dO/dC at SM for fast vectorized mode + exact checks
     pyhf_model: Any
     pyhf_data: list[float]
     pdg_nnu_val: float
     pdg_nnu_err: float
-    pdg_citation: str
     pdg_license: str
     wp25_muon_res_1e11: float  # +38.5e-11
     wp25_muon_err_1e11: float  # 63.7e-11
@@ -164,7 +162,6 @@ def build_mvw2_likelihood_context(
         exp_central = sm_preds.copy()
 
     inv_cov = np.linalg.inv(cov)
-    obs_std = np.sqrt(np.diag(cov))
 
     # Compute exact finite-difference Jacobian at SM (8x4) for quadratic-exact sanity cross-checks
     eps = 1e-3
@@ -190,13 +187,11 @@ def build_mvw2_likelihood_context(
         exp_central=exp_central,
         inv_cov=inv_cov,
         cov=cov,
-        obs_std=obs_std,
         jacobian_sm=jac,
         pyhf_model=pyhf_model,
         pyhf_data=pyhf_data,
         pdg_nnu_val=pdg_meta["n_nu_value"],
         pdg_nnu_err=pdg_meta["n_nu_error"],
-        pdg_citation=pdg_meta["citation"],
         pdg_license=pdg_meta["license"],
         wp25_muon_res_1e11=pdg_meta["wp25_muon_residual_1e11"],
         wp25_muon_err_1e11=pdg_meta["wp25_muon_sigma_1e11"],

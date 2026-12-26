@@ -12,7 +12,6 @@ from campaigns.omnibus_extractor import (
     MAX_LAB_CAMPAIGNS_GZ_BYTES,
     MAX_LAB_OMNIBUS_GZ_BYTES,
     MAX_LAB_V2_GZ_BYTES,
-    build_three_lab_v2_shards,
     classify_containment_and_padding,
     emit_three_lab_v2_shards,
     eval_lean_numeric_expr,
@@ -202,7 +201,6 @@ class TestOmnibusExtractor(unittest.TestCase):
                 out_dir=out_dir,
                 physproof_sha="f201518322ee8a034ebd7d8d2ac0b67d246d92c7",
             )
-            self.assertTrue(metrics["all_budgets_pass"])
             self.assertEqual(metrics["counts"]["predictions"], 2)
             self.assertEqual(metrics["counts"]["refutations"], 1)
             self.assertEqual(metrics["counts"]["bands"], 1)

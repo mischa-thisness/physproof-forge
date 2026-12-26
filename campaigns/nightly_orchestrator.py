@@ -17,16 +17,16 @@ preserving:
 from __future__ import annotations
 
 import argparse
-import dataclasses
 from dataclasses import dataclass
 import json
 from typing import Any, Iterable
 
 from campaigns.fleet_arbiter import (
+    TENANT_PHYSPROOF,
+    FleetSpendEntry,
     GpuLeaseState,
     SharedFleetLedger,
     SlotPoolState,
-    TENANT_PHYSPROOF,
     evaluate_local_gpu_lease,
     select_tri_ultra_slot,
 )
@@ -195,20 +195,23 @@ def build_night_shift_plan(
     cum_planned_cu = 0.0
 
     for idx, tr in enumerate(tracks):
+        base = {
+            "track_id": tr.track_id,
+            "title": tr.title,
+            "target_repo": tr.target_repo,
+            "live_room": tr.live_room,
+            "verification_oracle": tr.verification_oracle,
+            "epistemic_class": tr.epistemic_class,
+        }
         if tr.compute_surface == "local_cpu_prover":
             planned_tracks.append(
                 {
-                    "track_id": tr.track_id,
-                    "title": tr.title,
-                    "target_repo": tr.target_repo,
-                    "live_room": tr.live_room,
+                    **base,
                     "surface": tr.compute_surface,
                     "host_role": tr.host_role,
                     "status": "READY" if not violations else "HELD",
                     "allocated_slot": None,
                     "estimated_cu": 0.0,
-                    "verification_oracle": tr.verification_oracle,
-                    "epistemic_class": tr.epistemic_class,
                 }
             )
             continue
@@ -225,10 +228,7 @@ def build_night_shift_plan(
             if gpu_v.ok:
                 planned_tracks.append(
                     {
-                        "track_id": tr.track_id,
-                        "title": tr.title,
-                        "target_repo": tr.target_repo,
-                        "live_room": tr.live_room,
+                        **base,
                         "surface": "local_gpu_native_extreme",
                         "host_role": gpu_v.host_profile,
                         "power_mode": gpu_v.power_mode,
@@ -236,8 +236,6 @@ def build_night_shift_plan(
                         "allocated_slot": "LOCAL_RTX5090",
                         "estimated_cu": 0.0,
                         "granted_vram_gib": gpu_v.granted_vram_gib,
-                        "verification_oracle": tr.verification_oracle,
-                        "epistemic_class": tr.epistemic_class,
                     }
                 )
                 continue
@@ -246,16 +244,11 @@ def build_night_shift_plan(
         if cum_planned_cu + tr.estimated_cu > arm.max_total_cu:
             planned_tracks.append(
                 {
-                    "track_id": tr.track_id,
-                    "title": tr.title,
-                    "target_repo": tr.target_repo,
-                    "live_room": tr.live_room,
+                    **base,
                     "surface": "colab_tri_ultra",
                     "status": "DEFERRED_NIGHT_CU_CAP",
                     "allocated_slot": None,
                     "estimated_cu": tr.estimated_cu,
-                    "verification_oracle": tr.verification_oracle,
-                    "epistemic_class": tr.epistemic_class,
                 }
             )
             continue
@@ -273,24 +266,17 @@ def build_night_shift_plan(
         if not alloc.ok or alloc.chosen_slot is None:
             planned_tracks.append(
                 {
-                    "track_id": tr.track_id,
-                    "title": tr.title,
-                    "target_repo": tr.target_repo,
-                    "live_room": tr.live_room,
+                    **base,
                     "surface": "colab_tri_ultra",
                     "status": "BLOCKED_PREFLIGHT",
                     "allocated_slot": None,
                     "estimated_cu": tr.estimated_cu,
                     "violations": list(alloc.violations),
-                    "verification_oracle": tr.verification_oracle,
-                    "epistemic_class": tr.epistemic_class,
                 }
             )
             continue
 
         cum_planned_cu = round(cum_planned_cu + tr.estimated_cu, 6)
-        from campaigns.fleet_arbiter import FleetSpendEntry
-
         sim_ledger.append(
             FleetSpendEntry(
                 run_id=f"plan-{idx}",
@@ -306,18 +292,13 @@ def build_night_shift_plan(
         )
         planned_tracks.append(
             {
-                "track_id": tr.track_id,
-                "title": tr.title,
-                "target_repo": tr.target_repo,
-                "live_room": tr.live_room,
+                **base,
                 "surface": "colab_tri_ultra",
                 "colab_sku": tr.colab_sku,
                 "status": "READY" if not violations else "HELD",
                 "allocated_slot": alloc.compute_pool_badge,
                 "estimated_cu": tr.estimated_cu,
                 "fifo_harvest_active": alloc.fifo_harvest_active,
-                "verification_oracle": tr.verification_oracle,
-                "epistemic_class": tr.epistemic_class,
             }
         )
 

@@ -73,23 +73,7 @@ class SeedProbeVerdict:
     requires_stock_lean_verification: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "seed_id": self.seed_id,
-            "accepted": self.accepted,
-            "elapsed_ms": self.elapsed_ms,
-            "has_error": self.has_error,
-            "has_sorry": self.has_sorry,
-            "hidden_sorry": self.hidden_sorry,
-            "decl_name": self.decl_name,
-            "axioms": list(self.axioms),
-            "disallowed_axioms": list(self.disallowed_axioms),
-            "errors": list(self.errors),
-            "warnings": list(self.warnings),
-            "child_env_id": self.child_env_id,
-            "trust_class": self.trust_class,
-            "kernel_authority": self.kernel_authority,
-            "requires_stock_lean_verification": self.requires_stock_lean_verification,
-        }
+        return dataclasses.asdict(self)
 
 
 def resolve_stock_lean_version(repo_dir: str | pathlib.Path | None = None) -> str:

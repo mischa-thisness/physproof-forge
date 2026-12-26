@@ -1941,6 +1941,29 @@ def build_pqc_pair(primitive: str, isa: str) -> tuple[PqcKernelProgram, PqcKerne
 # ---------------------------------------------------------------------------
 # Fail-Closed Domain Verification Guards (Guards 2, 3, 4 for guard_mutation.py)
 # ---------------------------------------------------------------------------
+def _verdict(
+    prog: PqcKernelProgram,
+    ct: PqcCtVerdict,
+    vectors_checked: int,
+    failure_reason: str = "",
+    vec: Sequence[int] | None = None,
+    expected: tuple[int, ...] | None = None,
+    actual: tuple[int, ...] | None = None,
+) -> PqcVerificationResult:
+    return PqcVerificationResult(
+        ok=not failure_reason,
+        primitive=prog.primitive,
+        isa=prog.isa,
+        variant=prog.variant,
+        ct_verdict=ct,
+        vectors_checked=vectors_checked,
+        counterexample=None if vec is None else tuple(vec),
+        expected_out=expected,
+        actual_out=actual,
+        failure_reason=failure_reason,
+    )
+
+
 def verify_mlkem_montgomery_exact(
     prog: PqcKernelProgram,
     vectors: Sequence[tuple[int, ...]],
@@ -1948,18 +1971,7 @@ def verify_mlkem_montgomery_exact(
     """Fail-closed verifier for FIPS 203 ML-KEM Montgomery reduction (`r * 2^16 == a mod 3329`, `|r| < 3329`)."""
     ct = verify_pqc_constant_time(prog)
     if not ct.ok:
-        return PqcVerificationResult(
-            ok=False,
-            primitive=prog.primitive,
-            isa=prog.isa,
-            variant=prog.variant,
-            ct_verdict=ct,
-            vectors_checked=0,
-            counterexample=None,
-            expected_out=None,
-            actual_out=None,
-            failure_reason=ct.violations[0],
-        )
+        return _verdict(prog, ct, 0, ct.violations[0])
 
     for idx, vec in enumerate(vectors):
         a_s = to_signed64(vec[0])
@@ -1967,56 +1979,13 @@ def verify_mlkem_montgomery_exact(
         got = execute_pqc_program(prog, vec)
         r_s = to_signed64(got[0])
         if (r_s * 65536 - a_s) % MLKEM_Q != 0:
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"mlkem_montgomery_congruence_violation:a={a_s},r={r_s}",
-            )
+            return _verdict(prog, ct, idx + 1, f"mlkem_montgomery_congruence_violation:a={a_s},r={r_s}", vec, exp, got)
         if -(MLKEM_MONT_BOUND - 1) <= a_s <= MLKEM_MONT_BOUND and not (-MLKEM_Q < r_s < MLKEM_Q):
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"mlkem_montgomery_range_violation:a={a_s},r={r_s}",
-            )
+            return _verdict(prog, ct, idx + 1, f"mlkem_montgomery_range_violation:a={a_s},r={r_s}", vec, exp, got)
         if got != exp:
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"mlkem_montgomery_exact_mismatch_at_{idx + 1}",
-            )
+            return _verdict(prog, ct, idx + 1, f"mlkem_montgomery_exact_mismatch_at_{idx + 1}", vec, exp, got)
 
-    return PqcVerificationResult(
-        ok=True,
-        primitive=prog.primitive,
-        isa=prog.isa,
-        variant=prog.variant,
-        ct_verdict=ct,
-        vectors_checked=len(vectors),
-        counterexample=None,
-        expected_out=None,
-        actual_out=None,
-    )
+    return _verdict(prog, ct, len(vectors))
 
 
 def verify_x25519_fold_exact(
@@ -2026,75 +1995,23 @@ def verify_x25519_fold_exact(
     """Fail-closed verifier for RFC 7748 F_{2^255-19} canonical 5x51-bit carry-fold reduction."""
     ct = verify_pqc_constant_time(prog)
     if not ct.ok:
-        return PqcVerificationResult(
-            ok=False,
-            primitive=prog.primitive,
-            isa=prog.isa,
-            variant=prog.variant,
-            ct_verdict=ct,
-            vectors_checked=0,
-            counterexample=None,
-            expected_out=None,
-            actual_out=None,
-            failure_reason=ct.violations[0],
-        )
+        return _verdict(prog, ct, 0, ct.violations[0])
 
     for idx, vec in enumerate(vectors):
         exp = ref_x25519_carry_fold_25519(vec)
         got = execute_pqc_program(prog, vec)
         if any(limb >= (1 << 51) for limb in got):
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"x25519_limb_width_overflow_at_{idx + 1}",
-            )
+            return _verdict(prog, ct, idx + 1, f"x25519_limb_width_overflow_at_{idx + 1}", vec, exp, got)
         v_in = x25519_val(vec)
         v_out = x25519_val(got)
         if v_out >= X25519_PRIME or (v_out % X25519_PRIME) != (v_in % X25519_PRIME):
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"x25519_field_congruence_or_canonical_violation_at_{idx + 1}",
+            return _verdict(
+                prog, ct, idx + 1, f"x25519_field_congruence_or_canonical_violation_at_{idx + 1}", vec, exp, got
             )
         if got != exp:
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"x25519_fold_exact_mismatch_at_{idx + 1}",
-            )
+            return _verdict(prog, ct, idx + 1, f"x25519_fold_exact_mismatch_at_{idx + 1}", vec, exp, got)
 
-    return PqcVerificationResult(
-        ok=True,
-        primitive=prog.primitive,
-        isa=prog.isa,
-        variant=prog.variant,
-        ct_verdict=ct,
-        vectors_checked=len(vectors),
-        counterexample=None,
-        expected_out=None,
-        actual_out=None,
-    )
+    return _verdict(prog, ct, len(vectors))
 
 
 def verify_pqc_program(
@@ -2109,64 +2026,21 @@ def verify_pqc_program(
 
     ct = verify_pqc_constant_time(prog)
     if not ct.ok:
-        return PqcVerificationResult(
-            ok=False,
-            primitive=prog.primitive,
-            isa=prog.isa,
-            variant=prog.variant,
-            ct_verdict=ct,
-            vectors_checked=0,
-            counterexample=None,
-            expected_out=None,
-            actual_out=None,
-            failure_reason=ct.violations[0],
-        )
+        return _verdict(prog, ct, 0, ct.violations[0])
 
     oracle = REFERENCE_ORACLES[prog.primitive]
     for idx, vec in enumerate(vectors):
         exp = oracle(vec)
         got = execute_pqc_program(prog, vec)
         if got != exp:
-            return PqcVerificationResult(
-                ok=False,
-                primitive=prog.primitive,
-                isa=prog.isa,
-                variant=prog.variant,
-                ct_verdict=ct,
-                vectors_checked=idx + 1,
-                counterexample=tuple(vec),
-                expected_out=exp,
-                actual_out=got,
-                failure_reason=f"bitvec_mismatch_at_vector_{idx + 1}",
-            )
+            return _verdict(prog, ct, idx + 1, f"bitvec_mismatch_at_vector_{idx + 1}", vec, exp, got)
         if prog.primitive == "mlkem_barrett_reduce":
             a_s = to_signed64(vec[0])
             r_s = to_signed64(got[0])
             if (r_s - a_s) % MLKEM_Q != 0 or not (-1664 <= r_s <= 1664):
-                return PqcVerificationResult(
-                    ok=False,
-                    primitive=prog.primitive,
-                    isa=prog.isa,
-                    variant=prog.variant,
-                    ct_verdict=ct,
-                    vectors_checked=idx + 1,
-                    counterexample=tuple(vec),
-                    expected_out=exp,
-                    actual_out=got,
-                    failure_reason=f"mlkem_barrett_invariant_violation:a={a_s},r={r_s}",
-                )
+                return _verdict(prog, ct, idx + 1, f"mlkem_barrett_invariant_violation:a={a_s},r={r_s}", vec, exp, got)
 
-    return PqcVerificationResult(
-        ok=True,
-        primitive=prog.primitive,
-        isa=prog.isa,
-        variant=prog.variant,
-        ct_verdict=ct,
-        vectors_checked=len(vectors),
-        counterexample=None,
-        expected_out=None,
-        actual_out=None,
-    )
+    return _verdict(prog, ct, len(vectors))
 
 
 # ---------------------------------------------------------------------------
@@ -2232,19 +2106,23 @@ def build_pqc_mutants() -> list[tuple[str, str, PqcKernelProgram]]:
     ]
 
 
+def _vectors_by_primitive(n: int) -> dict[str, list[tuple[int, ...]]]:
+    return {
+        "mlkem_montgomery_reduce": generate_mlkem_mont_vectors(n),
+        "mlkem_barrett_reduce": generate_mlkem_barrett_vectors(n),
+        "mlkem_ntt_butterfly": generate_mlkem_ntt_vectors(n),
+        "x25519_cswap_limb": generate_x25519_cswap_vectors(n),
+        "x25519_carry_fold_25519": generate_x25519_fold_vectors(n),
+        "keccak_chi_row": generate_keccak_chi_vectors(n),
+        "keccak_theta_d_step": generate_keccak_theta_vectors(n),
+    }
+
+
 def verify_pqc_mutant_suite(
     vectors_by_prim: dict[str, list[tuple[int, ...]]] | None = None,
 ) -> dict[str, Any]:
     """Fail-closed mutant suite guard: every one of the 5 PQC mutants MUST be killed."""
-    vecs = vectors_by_prim or {
-        "mlkem_montgomery_reduce": generate_mlkem_mont_vectors(64),
-        "mlkem_barrett_reduce": generate_mlkem_barrett_vectors(64),
-        "mlkem_ntt_butterfly": generate_mlkem_ntt_vectors(64),
-        "x25519_cswap_limb": generate_x25519_cswap_vectors(64),
-        "x25519_carry_fold_25519": generate_x25519_fold_vectors(64),
-        "keccak_chi_row": generate_keccak_chi_vectors(64),
-        "keccak_theta_d_step": generate_keccak_theta_vectors(64),
-    }
+    vecs = vectors_by_prim or _vectors_by_primitive(64)
     results: list[dict[str, Any]] = []
     killed = 0
     for mut_id, prim, prog in build_pqc_mutants():
@@ -2470,8 +2348,6 @@ def emit_pqc_mm0_coanchor() -> dict[str, Any]:
         "mmb_magic_ok": mmb_bytes[:4] == b"MM0B",
         "mm0_sha256": hashlib.sha256(mm0_text.encode("utf-8")).hexdigest(),
         "mmb_sha256": hashlib.sha256(mmb_bytes).hexdigest(),
-        "mm0_text": mm0_text,
-        "mmb_raw": mmb_bytes,
     }
 
 
@@ -2722,22 +2598,13 @@ def apply_cross_isa_system_sim_transfer(
 def run_pqc_superopt_campaign(
     *,
     vectors_per_primitive: int = 2048,
-    verify_rv64_words: bool = True,
     carried_system_sim_path: Path | str | None = None,
     system_sim_out_path: Path | str | None = None,
     policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
     """Run all 7 PQC primitives x 3 ISAs (21 kernels) + RV64IM word parity + SMT + MM0 + 5/5 mutants."""
     t0 = time.perf_counter()
-    vectors_by_prim: dict[str, list[tuple[int, ...]]] = {
-        "mlkem_montgomery_reduce": generate_mlkem_mont_vectors(vectors_per_primitive),
-        "mlkem_barrett_reduce": generate_mlkem_barrett_vectors(vectors_per_primitive),
-        "mlkem_ntt_butterfly": generate_mlkem_ntt_vectors(vectors_per_primitive),
-        "x25519_cswap_limb": generate_x25519_cswap_vectors(vectors_per_primitive),
-        "x25519_carry_fold_25519": generate_x25519_fold_vectors(vectors_per_primitive),
-        "keccak_chi_row": generate_keccak_chi_vectors(vectors_per_primitive),
-        "keccak_theta_d_step": generate_keccak_theta_vectors(vectors_per_primitive),
-    }
+    vectors_by_prim = _vectors_by_primitive(vectors_per_primitive)
 
     kernels: list[dict[str, Any]] = []
     episodes: list[PpleEpisode] = []
@@ -2759,7 +2626,7 @@ def run_pqc_superopt_campaign(
                 raise RuntimeError(f"Superoptimized failed for {prim}/{isa}: {opt_res.failure_reason}")
 
             rv64_words_verified = False
-            if isa == "RV64IM" and verify_rv64_words:
+            if isa == "RV64IM":
                 base_words = assemble_rv64im_words(base_prog, include_ret=True)
                 opt_words = assemble_rv64im_words(opt_prog, include_ret=True)
                 oracle = REFERENCE_ORACLES[prim]
@@ -2864,15 +2731,7 @@ def run_pqc_superopt_campaign(
         "total_vector_checks": sum(k["vectors_verified"] for k in kernels),
         "kernels": kernels,
         "mutant_suite": mut_report,
-        "mm0_coanchor": {
-            "claim_count": mm0_report["claim_count"],
-            "claims": mm0_report["claims"],
-            "mm0_bytes": mm0_report["mm0_bytes"],
-            "mmb_bytes": mm0_report["mmb_bytes"],
-            "mmb_magic_ok": mm0_report["mmb_magic_ok"],
-            "mm0_sha256": mm0_report["mm0_sha256"],
-            "mmb_sha256": mm0_report["mmb_sha256"],
-        },
+        "mm0_coanchor": mm0_report,
         "rv64_hex_catalog": rv64_hex_catalog,
         "pple_v1": {
             "validated": pple_ok,

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import itertools
-import math
 import unittest
 
 from wave2.occam import (

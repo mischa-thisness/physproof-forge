@@ -130,8 +130,9 @@ DEFAULT_BELL_WITNESS = WernerHolevoWitness(w=(1, 0, 0, 0, 1, 0, 0, 0, 1))
 # ---------------------------------------------------------------------------
 # 1. Exact Rational Witness Validation & GPU Candidate Snapping (Fail-Closed)
 # ---------------------------------------------------------------------------
-def _mat9_mul_frac(a: list[list[Fraction]], b: list[list[Fraction]]) -> list[list[Fraction]]:
-    out = [[Fraction(0)] * 9 for _ in range(9)]
+def _mat9_mul(a: list[list[Any]], b: list[list[Any]]) -> list[list[Any]]:
+    """Exact 9x9 product of integer or `Fraction` matrices."""
+    out = [[0] * 9 for _ in range(9)]
     for i in range(9):
         row_a = a[i]
         row_out = out[i]
@@ -153,28 +154,11 @@ def _mat9_pow_frac(m: list[list[Fraction]], p: int) -> list[list[Fraction]]:
     exp = p
     while exp > 0:
         if exp & 1:
-            res = _mat9_mul_frac(res, base)
+            res = _mat9_mul(res, base)
         exp >>= 1
         if exp > 0:
-            base = _mat9_mul_frac(base, base)
+            base = _mat9_mul(base, base)
     return res
-
-
-def _mat9_mul_int(a: list[list[int]], b: list[list[int]]) -> list[list[int]]:
-    out = [[0] * 9 for _ in range(9)]
-    for i in range(9):
-        row_a = a[i]
-        row_out = out[i]
-        for k in range(9):
-            aik = row_a[k]
-            if aik == 0:
-                continue
-            row_b = b[k]
-            for j in range(9):
-                bkj = row_b[j]
-                if bkj != 0:
-                    row_out[j] += aik * bkj
-    return out
 
 
 def _compute_scaled_wh3_tensor_int(w_entries: Sequence[int], norm_sq: int) -> list[list[int]]:
@@ -254,8 +238,8 @@ def validate_werner_holevo_witness(w: WernerHolevoWitness, *, p: int = 5) -> dic
         )
 
     m1 = _compute_scaled_wh3_tensor_int(w.w, norm_sq)
-    m2 = _mat9_mul_int(m1, m1)
-    m3 = _mat9_mul_int(m2, m1)
+    m2 = _mat9_mul(m1, m1)
+    m3 = _mat9_mul(m2, m1)
     scaled_tr_m5 = sum(m3[i][k] * m2[k][i] for i in range(9) for k in range(9))
     scaled_threshold = 4 * (norm_sq ** 5)
     if scaled_tr_m5 <= scaled_threshold or Fraction(scaled_tr_m5, 1024 * (norm_sq ** 5)) != tr_yp:
@@ -434,9 +418,9 @@ def compile_werner_holevo_disproof(
     meta = validate_werner_holevo_witness(witness, p=5)
     norm_sq = int(meta["norm_sq"])
     m1 = _compute_scaled_wh3_tensor_int(witness.w, norm_sq)
-    m2 = _mat9_mul_int(m1, m1)
-    m3 = _mat9_mul_int(m2, m1)
-    m4 = _mat9_mul_int(m3, m1)
+    m2 = _mat9_mul(m1, m1)
+    m3 = _mat9_mul(m2, m1)
+    m4 = _mat9_mul(m3, m1)
 
     base = compiled_renyi5_theory().env
     env = Env(dict(base.decls), list(base.order), dict(base.implicit))

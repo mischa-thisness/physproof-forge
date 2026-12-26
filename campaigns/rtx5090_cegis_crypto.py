@@ -39,6 +39,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable, Sequence
 
+from campaigns.pqc_superopt_swarm import BRANCH_OPCODES, _splitmix64
 from guards.pple_receipt import (
     PpleCell,
     PpleEpisode,
@@ -62,25 +63,6 @@ POLY1305_PRIME: int = (1 << 130) - 5
 P61_PRIME: int = (1 << 61) - 1
 
 # Constant-time taint & microarchitectural safety opcode classes
-BRANCH_OPCODES: frozenset[str] = frozenset(
-    {
-        "BEQ",
-        "BNE",
-        "BLT",
-        "BGE",
-        "BLTU",
-        "BGEU",
-        "CBZ",
-        "CBNZ",
-        "B_COND",
-        "JE",
-        "JNE",
-        "JL",
-        "JG",
-        "JGE",
-        "JMP",
-    }
-)
 MEMORY_OPCODES: frozenset[str] = frozenset(
     {"LD", "LW", "SD", "SW", "LDR", "STR", "MOV_LOAD", "MOV_STORE"}
 )
@@ -88,89 +70,36 @@ VAR_LATENCY_OPCODES: frozenset[str] = frozenset(
     {"DIV", "DIVU", "REM", "REMU", "UDIV", "SDIV", "IDIV"}
 )
 
+_COMMON_OPCODES: frozenset[str] = frozenset(
+    {
+        "MOV",
+        "MOVI",
+        "ADD32",
+        "XOR32",
+        "OR32",
+        "SHL32I",
+        "SHR32I",
+        "ADD64",
+        "ADDI64",
+        "SUB64",
+        "SUBI64",
+        "MUL64",
+        "MULI64",
+        "MULHU64",
+        "AND64",
+        "ANDI64",
+        "OR64",
+        "XOR64",
+        "NOT64",
+        "SHL64I",
+        "SHR64I",
+        "SAR64I",
+    }
+)
 ISA_ALLOWED_OPCODES: dict[str, frozenset[str]] = {
-    "RV64IM": frozenset(
-        {
-            "MOV",
-            "MOVI",
-            "ADD32",
-            "XOR32",
-            "OR32",
-            "SHL32I",
-            "SHR32I",
-            "ADD64",
-            "ADDI64",
-            "SUB64",
-            "SUBI64",
-            "MUL64",
-            "MULI64",
-            "MULHU64",
-            "AND64",
-            "ANDI64",
-            "OR64",
-            "XOR64",
-            "NOT64",
-            "SHL64I",
-            "SHR64I",
-            "SAR64I",
-        }
-    ),
-    "AArch64": frozenset(
-        {
-            "MOV",
-            "MOVI",
-            "ADD32",
-            "XOR32",
-            "OR32",
-            "SHL32I",
-            "SHR32I",
-            "ROR32I",
-            "ADD64",
-            "ADDI64",
-            "SUB64",
-            "SUBI64",
-            "MUL64",
-            "MULI64",
-            "MULHU64",
-            "AND64",
-            "ANDI64",
-            "OR64",
-            "XOR64",
-            "NOT64",
-            "SHL64I",
-            "SHR64I",
-            "SAR64I",
-            "EXTR64I",
-        }
-    ),
-    "x86_64": frozenset(
-        {
-            "MOV",
-            "MOVI",
-            "ADD32",
-            "XOR32",
-            "OR32",
-            "SHL32I",
-            "SHR32I",
-            "ROL32I",
-            "ADD64",
-            "ADDI64",
-            "SUB64",
-            "SUBI64",
-            "MUL64",
-            "MULI64",
-            "MULHU64",
-            "AND64",
-            "ANDI64",
-            "OR64",
-            "XOR64",
-            "NOT64",
-            "SHL64I",
-            "SHR64I",
-            "SAR64I",
-            "SHRD64I",
-        }
-    ),
+    "RV64IM": _COMMON_OPCODES,
+    "AArch64": _COMMON_OPCODES | {"ROR32I", "EXTR64I"},
+    "x86_64": _COMMON_OPCODES | {"SHRD64I", "ROL32I"},
 }
 
 
@@ -454,12 +383,6 @@ REFERENCE_ORACLES: dict[str, Callable[[Sequence[int]], tuple[int, ...]]] = {
 # ---------------------------------------------------------------------------
 # Deterministic + Adversarial Test Vector Generators (10,000+ vectors each)
 # ---------------------------------------------------------------------------
-def _splitmix64(state: int) -> tuple[int, int]:
-    state = (state + 0x9E37_79B9_7F4A_7C15) & MASK64
-    z = state
-    z = ((z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9) & MASK64
-    z = ((z ^ (z >> 27)) * 0x94D0_49BB_1331_11EB) & MASK64
-    return state, (z ^ (z >> 31)) & MASK64
 
 
 def generate_chacha20_vectors(n_total: int = 10_000, seed: int = 0xC4AC4A20) -> list[tuple[int, int, int, int]]:

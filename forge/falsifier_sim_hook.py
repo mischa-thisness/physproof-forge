@@ -657,18 +657,7 @@ def record_falsification_in_sim(
     nanoda_ms = float(cert["nanoda_wasm_elapsed_ms"])
     noetheron_ms = float(cert["noetheron_wasm_elapsed_ms"])
     raw_bytes = int(cert["raw_bytes"])
-    digest = str(
-        probe_result.get("counterexample_digest")
-        or _sha256_canonical(
-            {
-                "obligation_id": obligation_id,
-                "family": family,
-                "decl": decl_name,
-                "noetheron_h_sig_blake3": h_sig,
-                "mmb_sha256": mmb_sha,
-            }
-        )
-    )
+    digest = str(probe_result["counterexample_digest"])
 
     root_cause = (
         f"P8 pre-proving falsification ({family} / {domain}): "

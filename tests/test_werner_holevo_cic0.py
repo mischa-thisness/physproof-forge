@@ -54,6 +54,50 @@ def _export_nat_add_fixture() -> str:
     return export_closure(el.env, ["Lifted.natSemi"])
 
 
+_NAT_INDUCTIVE = {
+    "inductive": {
+        "types": [
+            {
+                "name": 1,
+                "levelParams": [],
+                "type": 0,
+                "numParams": 0,
+                "numIndices": 0,
+                "all": [1],
+                "ctors": [2, 3],
+                "numNested": 0,
+                "isRec": True,
+                "isUnsafe": False,
+                "isReflexive": False,
+            }
+        ],
+        "ctors": [
+            {
+                "name": 2,
+                "levelParams": [],
+                "type": 1,
+                "induct": 1,
+                "cidx": 0,
+                "numParams": 0,
+                "numFields": 0,
+                "isUnsafe": False,
+            },
+            {
+                "name": 3,
+                "levelParams": [],
+                "type": 2,
+                "induct": 1,
+                "cidx": 1,
+                "numParams": 0,
+                "numFields": 1,
+                "isUnsafe": False,
+            },
+        ],
+        "recs": [],
+    }
+}
+
+
 def _synthetic_deaccelerated_ndjson() -> str:
     """Synthesize a minimal valid NDJSON closure declaring an unverified `Nat.gcd` primitive."""
     lines = [
@@ -69,48 +113,7 @@ def _synthetic_deaccelerated_ndjson() -> str:
         {"ie": 2, "forallE": {"name": 5, "type": 1, "body": 1, "binderInfo": "default"}},
         {"ie": 3, "bvar": 0},
         {"ie": 4, "lam": {"name": 5, "type": 1, "body": 3, "binderInfo": "default"}},
-        {
-            "inductive": {
-                "types": [
-                    {
-                        "name": 1,
-                        "levelParams": [],
-                        "type": 0,
-                        "numParams": 0,
-                        "numIndices": 0,
-                        "all": [1],
-                        "ctors": [2, 3],
-                        "numNested": 0,
-                        "isRec": True,
-                        "isUnsafe": False,
-                        "isReflexive": False,
-                    }
-                ],
-                "ctors": [
-                    {
-                        "name": 2,
-                        "levelParams": [],
-                        "type": 1,
-                        "induct": 1,
-                        "cidx": 0,
-                        "numParams": 0,
-                        "numFields": 0,
-                        "isUnsafe": False,
-                    },
-                    {
-                        "name": 3,
-                        "levelParams": [],
-                        "type": 2,
-                        "induct": 1,
-                        "cidx": 1,
-                        "numParams": 0,
-                        "numFields": 1,
-                        "isUnsafe": False,
-                    },
-                ],
-                "recs": [],
-            }
-        },
+        _NAT_INDUCTIVE,
         {"def": {"name": 4, "levelParams": [], "type": 2, "value": 4, "hints": "opaque", "safety": "safe"}},
     ]
     return "\n".join(json.dumps(r, separators=(",", ":")) for r in lines) + "\n"
@@ -130,48 +133,7 @@ def _synthetic_nonzero_natval_ndjson() -> str:
         {"ie": 1, "const": {"name": 1, "us": []}},
         {"ie": 2, "forallE": {"name": 5, "type": 1, "body": 1, "binderInfo": "default"}},
         {"ie": 3, "natVal": "42"},
-        {
-            "inductive": {
-                "types": [
-                    {
-                        "name": 1,
-                        "levelParams": [],
-                        "type": 0,
-                        "numParams": 0,
-                        "numIndices": 0,
-                        "all": [1],
-                        "ctors": [2, 3],
-                        "numNested": 0,
-                        "isRec": True,
-                        "isUnsafe": False,
-                        "isReflexive": False,
-                    }
-                ],
-                "ctors": [
-                    {
-                        "name": 2,
-                        "levelParams": [],
-                        "type": 1,
-                        "induct": 1,
-                        "cidx": 0,
-                        "numParams": 0,
-                        "numFields": 0,
-                        "isUnsafe": False,
-                    },
-                    {
-                        "name": 3,
-                        "levelParams": [],
-                        "type": 2,
-                        "induct": 1,
-                        "cidx": 1,
-                        "numParams": 0,
-                        "numFields": 1,
-                        "isUnsafe": False,
-                    },
-                ],
-                "recs": [],
-            }
-        },
+        _NAT_INDUCTIVE,
         {"def": {"name": 4, "levelParams": [], "type": 1, "value": 3, "hints": "opaque", "safety": "safe"}},
     ]
     return "\n".join(json.dumps(r, separators=(",", ":")) for r in lines) + "\n"

@@ -34,6 +34,7 @@ from forge.nanoda_fastpath import (
     run_nanoda_kernel,
     verify_cic0_closure_with_nanoda,
 )
+from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.magic_farkas_guard import (
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
@@ -48,8 +49,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 THEORY_DIR = REPO_ROOT / "forge" / "cic0" / "theory"
 THEORY_PATH = THEORY_DIR / "magic_farkas.cic0"
 BASE_THEORY_FILES = ("base.cic0", "algebra.cic0", "magic_farkas.cic0")
-DEFAULT_MAX_CU_RUN = 10.0
-DEFAULT_MIN_CU_TREASURY = 3500.0
 
 _NOETHERON_NODE_HARNESS = r"""
 const fs = require('fs');
@@ -515,7 +514,6 @@ def locate_noetheron_wasm(explicit: Path | None = None) -> Path:
     if env_p:
         candidates.append(Path(env_p))
     candidates.extend([
-        REPO_ROOT.parent / "physproof-live-magic" / "public" / "noetheron.wasm",
         REPO_ROOT.parent / "physproof-live" / "public" / "noetheron.wasm",
     ])
     for cand in candidates:
@@ -546,38 +544,6 @@ def _elaborate_magic_cic0(inst_src: str) -> Elaborator:
         el.load((THEORY_DIR / fname).read_text(encoding="utf-8"))
     el.load(inst_src)
     return el
-
-
-_KERNEL_ACCEL_NAT_OPS = frozenset({"add", "mul", "ble", "pow", "beq"})
-
-
-def _deaccelerate_nat_ops_ndjson(ndjson_text: str) -> str:
-    """Rename `Nat.{add,mul,ble,pow,beq}` to `Nat.peano_*` so zero native arithmetic shortcuts apply.
-
-    `Nat`, `Nat.zero`, `Nat.succ`, `Bool.true`, `Bool.false` keep their canonical Lean v4.37.0
-    definitions, while arithmetic reduces purely by Peano `Nat.rec` in `kernel.wasm` and
-    `noetheron.wasm` (`changed_builtins == []`, `proves_target == True`).
-    """
-    names: list[str | None] = [None]
-    out_lines: list[str] = []
-    for raw_line in ndjson_text.splitlines():
-        if not raw_line.strip():
-            continue
-        obj = json.loads(raw_line)
-        if "in" in obj:
-            if "str" in obj:
-                pre = names[int(obj["str"]["pre"])]
-                seg = str(obj["str"]["str"])
-                if pre == "Nat" and seg in _KERNEL_ACCEL_NAT_OPS:
-                    seg = f"peano_{seg}"
-                    obj["str"]["str"] = seg
-                names.append(f"{pre}.{seg}" if pre else seg)
-            elif "num" in obj:
-                pre = names[int(obj["num"]["pre"])]
-                idx = int(obj["num"]["i"])
-                names.append(f"{pre}.{idx}" if pre else str(idx))
-        out_lines.append(json.dumps(obj, separators=(",", ":")))
-    return "\n".join(out_lines) + "\n"
 
 
 def compile_and_verify_cic0_certificate(
@@ -793,6 +759,82 @@ def compile_and_verify_strong_duality_cic0(
     }
 
 
+def corrupted_closure_mutants(
+    valid_bdag: Path,
+    valid_ndjson_gz: Path,
+    valid_decl: str,
+    axiom_name: str,
+    *,
+    kwasm: Path,
+    nwasm: Path,
+) -> list[dict[str, Any]]:
+    """Mutants 3 and 4 of both certificate suites: a flipped byte and a smuggled axiom."""
+    mutants: list[dict[str, Any]] = []
+    # Mutant 3: Corrupted .bdag payload (bit-flip in last byte) rejected by noetheron.wasm
+    with tempfile.TemporaryDirectory(prefix="pp-closure-mut-") as td:
+        corrupt_bdag = Path(td) / "corrupt.bdag"
+        raw = bytearray(valid_bdag.read_bytes())
+        raw[-1] ^= 0xFF
+        corrupt_bdag.write_bytes(bytes(raw))
+        m3_res = run_noetheron_wasm_check(corrupt_bdag, nwasm)
+        mutants.append({
+            "id": "mutant_corrupted_bdag_crc",
+            "kind": "bdag_bitflip",
+            "rejected": (not m3_res.get("ok")) and int(m3_res.get("rc", 0)) != 0,
+            "noetheron_rc": int(m3_res.get("rc", 0)),
+            "description": "Single-byte bit-flip in verified .bdag closure rejected fail-closed by noetheron.wasm.",
+        })
+
+        # Mutant 4: Smuggled custom axiom injected into .ndjson.gz rejected by ndjson_pin --tier zero_axiom
+        raw_ndjson = gzip.decompress(valid_ndjson_gz.read_bytes()).decode("utf-8").splitlines()
+        max_in = max((int(json.loads(ln)["in"]) for ln in raw_ndjson if '"in":' in ln), default=0)
+        max_ie = max((int(json.loads(ln)["ie"]) for ln in raw_ndjson if '"ie":' in ln), default=0)
+        ax_name_id = max_in + 1
+        ax_expr_id = max_ie + 1
+        tampered_lines = list(raw_ndjson)
+        # Replace the target theorem's value with a freshly smuggled custom axiom!
+        target_line_idx = None
+        for idx, ln in enumerate(tampered_lines):
+            obj = json.loads(ln)
+            if "thm" in obj:
+                target_line_idx = idx
+        if target_line_idx is None:
+            raise RuntimeError("Could not locate target thm line for smuggled-axiom mutant")
+        target_obj = json.loads(tampered_lines[target_line_idx])
+        target_type_ie = int(target_obj["thm"]["type"])
+        tampered_lines.insert(
+            target_line_idx,
+            json.dumps({"in": ax_name_id, "str": {"pre": 0, "str": axiom_name}}, sort_keys=True, separators=(",", ":")),
+        )
+        tampered_lines.insert(
+            target_line_idx + 1,
+            json.dumps({"axiom": {"isUnsafe": False, "levelParams": [], "name": ax_name_id, "type": target_type_ie}}, sort_keys=True, separators=(",", ":")),
+        )
+        tampered_lines.insert(
+            target_line_idx + 2,
+            json.dumps({"ie": ax_expr_id, "const": {"name": ax_name_id, "us": []}}, sort_keys=True, separators=(",", ":")),
+        )
+        target_obj["thm"]["value"] = ax_expr_id
+        tampered_lines[target_line_idx + 3] = json.dumps(target_obj, sort_keys=True, separators=(",", ":"))
+        tampered_gz = Path(td) / "tampered_axiom.ndjson.gz"
+        tampered_gz.write_bytes(gzip.compress(("\n".join(tampered_lines) + "\n").encode("utf-8"), mtime=0))
+        m4_rej = False
+        m4_err = ""
+        try:
+            verify_cic0_closure_with_nanoda(tampered_gz, valid_decl, kernel_wasm_path=kwasm)
+        except NanodaFastPathError as exc:
+            m4_rej = True
+            m4_err = str(exc)[:180]
+        mutants.append({
+            "id": "mutant_smuggled_axiom",
+            "kind": "zero_axiom_breach",
+            "rejected": m4_rej,
+            "rejection_reason": m4_err,
+            "description": "Custom axiom smuggled into target theorem proof rejected fail-closed by ndjson_pin --tier zero_axiom.",
+        })
+    return mutants
+
+
 def run_tamper_mutants(
     *,
     valid_ndjson_gz: Path,
@@ -869,68 +911,9 @@ def run_tamper_mutants(
         "description": "Lowering B from 1 to 0 violates vertex (+1,0,0); rejected by both guard and CIC_0 kernel.",
     })
 
-    # Mutant 3: Corrupted .bdag payload (bit-flip in last byte) rejected by noetheron.wasm
-    with tempfile.TemporaryDirectory(prefix="pp-magic-mut-") as td:
-        corrupt_bdag = Path(td) / "corrupt.bdag"
-        raw = bytearray(valid_bdag.read_bytes())
-        raw[-1] ^= 0xFF
-        corrupt_bdag.write_bytes(bytes(raw))
-        m3_res = run_noetheron_wasm_check(corrupt_bdag, nwasm)
-        mutants.append({
-            "id": "mutant_corrupted_bdag_crc",
-            "kind": "bdag_bitflip",
-            "rejected": (not m3_res.get("ok")) and int(m3_res.get("rc", 0)) != 0,
-            "noetheron_rc": int(m3_res.get("rc", 0)),
-            "description": "Single-byte bit-flip in verified .bdag closure rejected fail-closed by noetheron.wasm.",
-        })
-
-        # Mutant 4: Smuggled custom axiom injected into .ndjson.gz rejected by ndjson_pin --tier zero_axiom
-        raw_ndjson = gzip.decompress(valid_ndjson_gz.read_bytes()).decode("utf-8").splitlines()
-        max_in = max((int(json.loads(ln)["in"]) for ln in raw_ndjson if '"in":' in ln), default=0)
-        max_ie = max((int(json.loads(ln)["ie"]) for ln in raw_ndjson if '"ie":' in ln), default=0)
-        ax_name_id = max_in + 1
-        ax_expr_id = max_ie + 1
-        tampered_lines = list(raw_ndjson)
-        # Replace the target theorem's value with a freshly smuggled custom axiom!
-        target_line_idx = None
-        for idx, ln in enumerate(tampered_lines):
-            obj = json.loads(ln)
-            if "thm" in obj:
-                target_line_idx = idx
-        if target_line_idx is None:
-            raise RuntimeError("Could not locate target thm line for smuggled-axiom mutant")
-        target_obj = json.loads(tampered_lines[target_line_idx])
-        target_type_ie = int(target_obj["thm"]["type"])
-        tampered_lines.insert(
-            target_line_idx,
-            json.dumps({"in": ax_name_id, "str": {"pre": 0, "str": "smuggled_magic_axiom"}}, sort_keys=True, separators=(",", ":")),
-        )
-        tampered_lines.insert(
-            target_line_idx + 1,
-            json.dumps({"axiom": {"isUnsafe": False, "levelParams": [], "name": ax_name_id, "type": target_type_ie}}, sort_keys=True, separators=(",", ":")),
-        )
-        tampered_lines.insert(
-            target_line_idx + 2,
-            json.dumps({"ie": ax_expr_id, "const": {"name": ax_name_id, "us": []}}, sort_keys=True, separators=(",", ":")),
-        )
-        target_obj["thm"]["value"] = ax_expr_id
-        tampered_lines[target_line_idx + 3] = json.dumps(target_obj, sort_keys=True, separators=(",", ":"))
-        tampered_gz = Path(td) / "tampered_axiom.ndjson.gz"
-        tampered_gz.write_bytes(gzip.compress(("\n".join(tampered_lines) + "\n").encode("utf-8"), mtime=0))
-        m4_rej = False
-        m4_err = ""
-        try:
-            verify_cic0_closure_with_nanoda(tampered_gz, valid_decl, kernel_wasm_path=kwasm)
-        except NanodaFastPathError as exc:
-            m4_rej = True
-            m4_err = str(exc)[:180]
-        mutants.append({
-            "id": "mutant_smuggled_axiom",
-            "kind": "zero_axiom_breach",
-            "rejected": m4_rej,
-            "rejection_reason": m4_err,
-            "description": "Custom axiom smuggled into target theorem proof rejected fail-closed by ndjson_pin --tier zero_axiom.",
-        })
+    mutants += corrupted_closure_mutants(
+        valid_bdag, valid_ndjson_gz, valid_decl, "smuggled_magic_axiom", kwasm=kwasm, nwasm=nwasm
+    )
 
     # Mutant 5: Perturbed strong-duality primal weight (+4 -> +3) rejected by BOTH guard & pure-CIC_0 kernel
     v2 = enumerate_stabilizer_vertices(2)
@@ -990,7 +973,6 @@ def generate_magic_polytope_receipt(
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
     specs: Sequence[MagicCertificateSpec] | None = None,
-    include_strong_duality: bool = True,
 ) -> dict[str, Any]:
     """Generate, dual-Wasm verify, mutant-test, and guard-validate the full magic polytope receipt."""
     chosen = tuple(specs) if specs is not None else default_magic_certificate_specs()
@@ -1081,52 +1063,51 @@ def generate_magic_polytope_receipt(
         dual_y0=cs_spec.full_dual_y0,
         dual_bound_abs=cs_spec.full_bound_abs,
     )
-    if include_strong_duality:
-        sd_cert = compile_and_verify_strong_duality_cic0(
-            cert_id="magic_2q_cs_exact_rom",
-            theorem_short_name="cert_magic_2q_cs_exact_rom",
-            vertices=cs_verts,
-            target_num=cs_spec.target_num,
-            target_den=cs_spec.target_den,
-            dual_y=cs_spec.full_dual_y,
-            dual_y0=cs_spec.full_dual_y0,
-            dual_bound_abs=cs_spec.full_bound_abs,
-            primal_weights_num=cs_weights_num,
-            primal_weights_den=cs_weights_den,
-            rom_num=11,
-            rom_den=5,
-            out_dir=out_dir,
-            kernel_wasm_path=kernel_wasm_path,
-            noetheron_wasm_path=noetheron_wasm_path,
-        )
-        sd_cert.update({
-            "label": "2-Qubit |CS> Strong-Duality Exact RoM = 11/5 (Full 60-Vertex 15D CIC_0)",
-            "state_symbol": "|CS> RoM=11/5",
-            "n_qubits": 2,
-            "full_dim": 15,
-            "full_vertex_count": 60,
-            "projected_dim": 15,
-            "projected_vertex_count": 60,
-            "support_paulis": [pauli_index_to_label(i, 2) for i in range(15)],
-            "cert_dual_y": list(cs_spec.full_dual_y),
-            "cert_bound_b": cs_spec.full_bound_b,
-            "target_den": cs_spec.target_den,
-            "full_rom_exact_label": "11/5",
-            "full_rom_exact_value": 2.2,
-            "full_dual_max_vertex_dot": cs_spec.full_bound_b,
-            "full_dual_y0": cs_spec.full_dual_y0,
-            "full_dual_bound_abs": cs_spec.full_bound_abs,
-            "primal_support_vertices": cs_strong_duality["support_size"],
-            "primal_weights_den": cs_weights_den,
-            "primal_l1_num": cs_strong_duality["l1_num"],
-            "duality_gap": 0,
-            "description": (
-                "Standalone pure-Peano CIC_0 strong-duality closure over ALL 60 2-qubit stabilizer vertices in full 15D: "
-                "proves BOTH the universal affine dual lower bound (y0=-1, B=5, |2*y0+y.x|=22 => 11*Dw <= 5*L1(ws) for every "
-                "signed affine decomposition) AND exact primal attainment via 10 vertices (4*(+4)+6*(-1) over Dw=10, L1=22/10=11/5, gap=0)."
-            ),
-        })
-        cert_rows.append(sd_cert)
+    sd_cert = compile_and_verify_strong_duality_cic0(
+        cert_id="magic_2q_cs_exact_rom",
+        theorem_short_name="cert_magic_2q_cs_exact_rom",
+        vertices=cs_verts,
+        target_num=cs_spec.target_num,
+        target_den=cs_spec.target_den,
+        dual_y=cs_spec.full_dual_y,
+        dual_y0=cs_spec.full_dual_y0,
+        dual_bound_abs=cs_spec.full_bound_abs,
+        primal_weights_num=cs_weights_num,
+        primal_weights_den=cs_weights_den,
+        rom_num=11,
+        rom_den=5,
+        out_dir=out_dir,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+    )
+    sd_cert.update({
+        "label": "2-Qubit |CS> Strong-Duality Exact RoM = 11/5 (Full 60-Vertex 15D CIC_0)",
+        "state_symbol": "|CS> RoM=11/5",
+        "n_qubits": 2,
+        "full_dim": 15,
+        "full_vertex_count": 60,
+        "projected_dim": 15,
+        "projected_vertex_count": 60,
+        "support_paulis": [pauli_index_to_label(i, 2) for i in range(15)],
+        "cert_dual_y": list(cs_spec.full_dual_y),
+        "cert_bound_b": cs_spec.full_bound_b,
+        "target_den": cs_spec.target_den,
+        "full_rom_exact_label": "11/5",
+        "full_rom_exact_value": 2.2,
+        "full_dual_max_vertex_dot": cs_spec.full_bound_b,
+        "full_dual_y0": cs_spec.full_dual_y0,
+        "full_dual_bound_abs": cs_spec.full_bound_abs,
+        "primal_support_vertices": cs_strong_duality["support_size"],
+        "primal_weights_den": cs_weights_den,
+        "primal_l1_num": cs_strong_duality["l1_num"],
+        "duality_gap": 0,
+        "description": (
+            "Standalone pure-Peano CIC_0 strong-duality closure over ALL 60 2-qubit stabilizer vertices in full 15D: "
+            "proves BOTH the universal affine dual lower bound (y0=-1, B=5, |2*y0+y.x|=22 => 11*Dw <= 5*L1(ws) for every "
+            "signed affine decomposition) AND exact primal attainment via 10 vertices (4*(+4)+6*(-1) over Dw=10, L1=22/10=11/5, gap=0)."
+        ),
+    })
+    cert_rows.append(sd_cert)
     qutrit_hudson = qutrit_hudson_strange_witness()
 
     receipt: dict[str, Any] = {
@@ -1155,7 +1136,7 @@ def generate_magic_polytope_receipt(
             "PhysProof.Validation.QuantumInfo.PeresMerminContextualityTest",
         ],
         "primal_dual_cs_2q": {
-            "cert_id": "magic_2q_cs_exact_rom" if include_strong_duality else "magic_2q_cs",
+            "cert_id": "magic_2q_cs_exact_rom",
             "projected_cert_id": "magic_2q_cs",
             "strong_duality_cert_id": "magic_2q_cs_exact_rom",
             "strong_duality_decl": "MagicFarkas.cert_magic_2q_cs_exact_rom",

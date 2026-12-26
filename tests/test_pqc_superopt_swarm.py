@@ -8,7 +8,6 @@ import unittest
 from campaigns.pqc_superopt_swarm import (
     KERNEL_AUTHORITY,
     MASK51,
-    MLKEM_MONT_BOUND,
     MLKEM_Q,
     RV_A0,
     RV_A1,

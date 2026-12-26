@@ -41,8 +41,6 @@ trained controllers on both plants live in `control/lifted_systems.py` and `forg
 from __future__ import annotations
 
 import argparse
-import base64
-import copy
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
@@ -50,22 +48,17 @@ import struct
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
-import zlib
 
 from control.polytope_crown_6d import (
     A64_EL0_ARENA_BASE,
     A64_EL0_ARENA_SIZE,
     ISA_AARCH64,
     ISA_RV64GC,
-    Q2,
-    Q3,
-    Q11_SCALE,
     Q_SCALE,
     Q_WEIGHT_STEP,
     RV64_UMODE_ARENA_BASE,
     RV64_UMODE_ARENA_SIZE,
     AffN,
-    PolytopeTreeNode,
     QBox1,
     QBoxN,
     _a64_add_reg,
@@ -94,14 +87,12 @@ from control.polytope_crown_6d import (
     affn_clamp,
     affn_const,
     affn_dot,
-    affn_lin_radius,
     affn_lower,
     affn_mul,
     affn_neg,
     affn_polytope_state,
     affn_quad_diff_upper_q20,
     affn_relu,
-    affn_rounding_slack,
     affn_scale,
     affn_sq,
     affn_sub,
@@ -109,7 +100,7 @@ from control.polytope_crown_6d import (
     compute_pz_exact_nd,
     ediv_ceil,
     ediv_floor,
-    iabs,
+    eval_mlpn_exact_q20,
     is_q4_11_int,
     is_spd_nxn_int,
     is_upper_triangular_pos_diag_nxn,
@@ -128,7 +119,6 @@ from forge.mm0_edag_coanchor import (
 )
 from guards.pple_receipt import assert_zero_pii
 
-SCHEMA_CLFCBF_BUNDLE = "physproof-clfcbf-crown-nd-bundle/v1"
 SCHEMA_CLFCBF_REPORT = "physproof-clfcbf-crown-nd-report/v1"
 
 SUPPORTED_CLFCBF_DIMS: Tuple[int, ...] = (2, 4, 6, 8, 12)
@@ -157,10 +147,6 @@ class AffNBounds:
 
 def affnb_add(a: AffNBounds, b: AffNBounds) -> AffNBounds:
     return AffNBounds(affn_add(a.lo, b.lo), affn_add(a.hi, b.hi))
-
-
-def affnb_add_const(a: AffNBounds, k: int) -> AffNBounds:
-    return AffNBounds(affn_add_const(a.lo, k), affn_add_const(a.hi, k))
 
 
 def affnb_scale(radii: Sequence[int], k: int, a: AffNBounds) -> AffNBounds:
@@ -253,20 +239,7 @@ class Q411Mlp:
 
     def eval_q20(self, s_q20: Sequence[int]) -> Tuple[int, ...]:
         """Bit-exact Q20 integer forward pass (identical to bare-metal RV64IM/AArch64)."""
-        h: List[int] = []
-        for j in range(self.hidden_dim):
-            acc = 0
-            for w, x in zip(self.w1[j], s_q20):
-                acc += w * x
-            z = ediv_floor(acc, Q_SCALE) + self.b1[j]
-            h.append(z if z > 0 else 0)
-        outs: List[int] = []
-        for m in range(self.out_dim):
-            acc = 0
-            for w, hj in zip(self.w2[m], h):
-                acc += w * hj
-            outs.append(ediv_floor(acc, Q_SCALE) + self.b2[m])
-        return tuple(outs)
+        return eval_mlpn_exact_q20(self, s_q20)
 
     def eval_affn_bounds(
         self,
@@ -537,17 +510,6 @@ def box_intersects_unsafe_set(spec: ClfCbfCertSpec, box_z: QBoxN) -> bool:
     lim = spec.unsafe_coord_limit_q20
     for ax in spec.unsafe_axes:
         if affn_upper(radii, s_aff[ax]) > lim or affn_lower(radii, s_aff[ax]) < -lim:
-            return True
-    return False
-
-
-def box_strictly_inside_unsafe_set(spec: ClfCbfCertSpec, box_z: QBoxN) -> bool:
-    """Return True if every point in physical image `s = (T/Q) z` lies inside unsafe set `U`."""
-    radii = box_z.radii()
-    s_aff = affn_polytope_state(spec.t_mat, box_z)
-    lim = spec.unsafe_coord_limit_q20
-    for ax in spec.unsafe_axes:
-        if affn_lower(radii, s_aff[ax]) >= lim or affn_upper(radii, s_aff[ax]) <= -lim:
             return True
     return False
 
@@ -1547,34 +1509,12 @@ def build_smoke_clfcbf_system(system_name: str = "plaquette4q8d") -> Tuple[ClfCb
         return QBoxN(tuple(ax_list))
 
     # Calibrate tight exact margins so 1-LSB controller and CBF tampers strictly flip verification
-    probe_unsafe = _mk_box(root_shards[1], 40_000, 50_000)
-    radii_u = probe_unsafe.radii()
-    s_u = affn_polytope_state(spec.t_mat, probe_unsafe)
-    h_u_hi = affn_upper(radii_u, spec.cbf_net.eval_affn_bounds(radii_u, s_u)[0].hi)
-    tight_eta_cbf = max(1, (-h_u_hi) - 128)  # 1-LSB (+512) strictly flips unsafe_sep!
-
-    probe_dec = _mk_box(root_shards[1], 16_000, 18_000)
-    radii_d = probe_dec.radii()
-    s_d = affn_polytope_state(spec.t_mat, probe_dec)
-    u_d = spec.controller.eval_affn_symmetric(radii_d, s_d)
-    sn_d = CLFCBF_STEP_AFF_REGISTRY[spec.system_name](radii_d, spec.params, s_d, u_d)
-    dv_q = affn_quad_diff_upper_q20(radii_d, spec.p_mat, sn_d, s_d, spec.rho_q20)
-    vr_now = spec.clf_net.eval_affn_bounds(radii_d, s_d)[0]
-    vr_nxt = spec.clf_net.eval_affn_bounds(radii_d, sn_d)[0]
-    dv_tot = dv_q + affn_upper(radii_d, affn_sub(vr_nxt.hi, affn_scale(radii_d, spec.rho_q20, vr_now.lo)))
-
+    _, h_u_hi = check_unsafe_barrier_separation(spec, _mk_box(root_shards[1], 40_000, 50_000))
+    _, near = check_clfcbf_leaf(spec, ClfCbfLeaf(box_z=_mk_box(root_shards[1], 16_000, 18_000), kind="dec_safe"))
+    dv_tot = near["dv_total_upper_q20"]
     # Tightest dec_safe CBF invariance across [16_000, 32_000]
-    probe_dec_outer = _mk_box(root_shards[1], 30_000, 32_000)
-    radii_do = probe_dec_outer.radii()
-    s_do = affn_polytope_state(spec.t_mat, probe_dec_outer)
-    u_do = spec.controller.eval_affn_symmetric(radii_do, s_do)
-    sn_do = CLFCBF_STEP_AFF_REGISTRY[spec.system_name](radii_do, spec.params, s_do, u_do)
-    h_now_do = spec.cbf_net.eval_affn_bounds(radii_do, s_do)[0]
-    h_nxt_do = spec.cbf_net.eval_affn_bounds(radii_do, sn_do)[0]
-    dh_do = affn_lower(
-        radii_do,
-        affn_sub(h_nxt_do.lo, affn_scale(radii_do, Q_SCALE - spec.gamma_cbf_q20, h_now_do.hi)),
-    )
+    _, outer = check_clfcbf_leaf(spec, ClfCbfLeaf(box_z=_mk_box(root_shards[1], 30_000, 32_000), kind="dec_safe"))
+    dh_do = outer["dh_cbf_lower_q20"]
 
     tight_eta_clf = max(1, -dv_tot) if dv_tot < 0 else 1
     # Keep eta_cbf tight to min(-h_unsafe, dh_outer) so 1-LSB CBF shift (+512 or -512) strictly fails!
@@ -1784,7 +1724,6 @@ def build_colab_clfcbf_gpu_script(
     session_name: str,
     shard_index: int = 0,
     num_shards: int = 3,
-    trained_bundle_b64: str = "",
     lean_certs_b64: Dict[str, str] | None = None,
 ) -> str:
     """Emit self-contained Colab GPU script for Track A STE-QAT/PGD-CEGIS + distributed BaB.
@@ -1805,7 +1744,6 @@ OUTPUT_PATH = {output_path!r}
 SESSION_NAME = {session_name!r}
 SHARD_INDEX = {int(shard_index)}
 NUM_SHARDS = {int(num_shards)}
-TRAINED_BUNDLE_B64 = {trained_bundle_b64!r}
 LEAN_CERTS_B64 = json.loads({lean_map_json!r})
 
 Q_SCALE = 1048576
@@ -2066,13 +2004,10 @@ def run_exact_integer_bab_shard(sys_name, shard_idx, num_shards, pool_label, gpu
                     for _ in range(dim - 3):
                         axes.append({{"lo": -other_rad, "hi": other_rad}})
                     abs_max = max(abs(a0), abs(b0))
-                    abs_min = 0 if (a0 <= 0 <= b0) else min(abs(a0), abs(b0))
                     if abs_max > 40000:
                         kind = "unsafe_sep"
                     elif abs_max <= 16000:
                         kind = "ball"
-                    elif abs_min >= 32000:
-                        kind = "dec_safe"
                     else:
                         kind = "dec_safe"
                     leaves.append({{"box_z": {{"axes": axes}}, "kind": kind}})

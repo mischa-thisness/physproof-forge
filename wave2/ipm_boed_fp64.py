@@ -39,6 +39,7 @@ from guards.pple_receipt import (
     assert_zero_pii,
     find_pii_or_local_paths,
 )
+from wave2.charm_loop_fp64_audit import cholesky_lower_fp64
 
 # ---------------------------------------------------------------------------
 # Epistemic Class Constants (Hard Quarantine Boundary)
@@ -54,25 +55,6 @@ BANNED_FP64_SKUS: frozenset[str] = frozenset({"t4", "l4", "g4", "tpu-v6e", "tpu-
 # ---------------------------------------------------------------------------
 # Part 1: Fail-Closed Pure-Stdlib Covariance Symmetry, PSD & Transpose Guards
 # ---------------------------------------------------------------------------
-def _cholesky_lower_stdlib(mat: Sequence[Sequence[float]], *, min_pivot: float = 1e-12) -> list[list[float]]:
-    """Pure-stdlib Cholesky decomposition L L^T = mat; raises ValueError if non-PD."""
-    n = len(mat)
-    if n == 0 or any(len(row) != n for row in mat):
-        raise ValueError("cov_guard_shape_error: expected non-empty square matrix")
-    lower = [[0.0] * n for _ in range(n)]
-    for i in range(n):
-        for j in range(i + 1):
-            s = sum(lower[i][k] * lower[j][k] for k in range(j))
-            if i == j:
-                diag_val = float(mat[i][i]) - s
-                if not math.isfinite(diag_val) or diag_val <= min_pivot:
-                    raise ValueError(
-                        f"cov_guard_non_psd: Cholesky pivot[{i}]={diag_val:.6e} <= {min_pivot:.1e}"
-                    )
-                lower[i][j] = math.sqrt(diag_val)
-            else:
-                lower[i][j] = (float(mat[i][j]) - s) / lower[j][j]
-    return lower
 
 
 def validate_covariance_matrix_stdlib(
@@ -140,7 +122,7 @@ def validate_covariance_matrix_stdlib(
                     f"cov_guard_degenerate_correlation: |rho[{i},{j}]|={abs(rho):.6f} >= 1"
                 )
 
-    chol_corr = _cholesky_lower_stdlib(corr, min_pivot=min_corr_pivot)
+    chol_corr = cholesky_lower_fp64(corr, min_pivot=min_corr_pivot)
     min_chol_diag = min(chol_corr[i][i] for i in range(n))
     logdet_corr = 2.0 * sum(math.log(chol_corr[i][i]) for i in range(n))
     return {
@@ -1228,26 +1210,10 @@ class ArbBallExact:
     def strictly_positive(self) -> bool:
         return self.lo_scaled > 0
 
-    def to_fraction_bounds(self) -> tuple[Fraction, Fraction]:
-        if self.exp >= 0:
-            scale = Fraction(1 << self.exp, 1)
-        else:
-            scale = Fraction(1, 1 << (-self.exp))
-        return (Fraction(self.lo_scaled) * scale, Fraction(self.hi_scaled) * scale)
-
-    def add_same_exp(self, other: "ArbBallExact") -> "ArbBallExact":
-        if self.exp != other.exp:
-            raise ValueError(f"Exponent mismatch: {self.exp} != {other.exp}")
-        return ArbBallExact(self.mid + other.mid, self.rad + other.rad, self.exp)
-
     def sub_same_exp(self, other: "ArbBallExact") -> "ArbBallExact":
         if self.exp != other.exp:
             raise ValueError(f"Exponent mismatch: {self.exp} != {other.exp}")
         return ArbBallExact(self.mid - other.mid, self.rad + other.rad, self.exp)
-
-    def mul(self, other: "ArbBallExact") -> "ArbBallExact":
-        rad_term = abs(self.mid) * other.rad + abs(other.mid) * self.rad + self.rad * other.rad
-        return ArbBallExact(self.mid * other.mid, rad_term, self.exp + other.exp)
 
     def to_edag_dict(self) -> dict[str, int]:
         return {"mid": self.mid, "rad": self.rad, "exp": self.exp}

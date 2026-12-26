@@ -87,8 +87,6 @@ INTERLOCK_RULE_SIGNATURES: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def classify_interlock_coverage(
     catch: Mapping[str, Any],
-    *,
-    extra_covered_rules: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Check whether a blind-audit catch is already covered by a `$0` interlock rule."""
     text = " ".join(
@@ -99,10 +97,6 @@ def classify_interlock_coverage(
     for rule_id, pat in INTERLOCK_RULE_SIGNATURES:
         if pat.search(text):
             matched.append(rule_id)
-    for extra in extra_covered_rules:
-        s = str(extra).strip()
-        if s and s not in matched:
-            matched.append(s)
     return {
         "covered": bool(matched),
         "matched_rules": matched,
@@ -200,7 +194,6 @@ def distill_audit_catches_into_sim(
     round_num: int = 1,
     target_id: str = "epistemic_interlock_ratchet",
     touched_components: Sequence[str] = ("forge/prover_swarm.py",),
-    extra_covered_rules: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Compile actionable `CRITICAL`/`HIGH` blind-audit catches into `ForgeSIM` problem records.
 
@@ -234,7 +227,7 @@ def distill_audit_catches_into_sim(
         title = str(raw_catch.get("title") or cid).strip()
         shortcut = str(raw_catch.get("rejected_shortcut") or raw_catch.get("findings_text") or title).strip()
         fix_note = str(raw_catch.get("kernel_fix") or "").strip()
-        cov = classify_interlock_coverage(raw_catch, extra_covered_rules=extra_covered_rules)
+        cov = classify_interlock_coverage(raw_catch)
 
         root_cause = f"Blind audit catch {cid} ({sev}): {title}"
         action_summary = (

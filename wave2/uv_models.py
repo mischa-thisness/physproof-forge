@@ -64,9 +64,6 @@ LAMBDA_SM_SQ_TEV2: float = LAMBDA_SM_TEV * LAMBDA_SM_TEV
 
 MUON_MASS_GEV: float = 0.1056583755
 Z_MASS_GEV: float = 91.1876
-TOP_MASS_GEV: float = 172.57
-G_Y_EW: float = 0.3574
-G_Z_EW: float = 0.7418
 
 WP25_MUON_RES_1E11: float = 38.5
 WP25_MUON_ERR_1E11: float = math.hypot(14.5, 62.0)  # 63.6730...
@@ -136,14 +133,12 @@ class UvModelTemplate:
     display_name: str
     spin: int
     sm_representation: str
-    has_u1_prime: bool
     operator_grammar_depth: int
     n_free_params: int
     prior_g_max_1x: float
     prior_m_min_tev: float
     prior_m_max_tev: float
     fermion_spectrum: tuple[ExtendedWeylFermion, ...]
-    contract_fermions: tuple[WeylFermionSpec, ...]
     eps_bs: float
     wet_c10_ratio: float        # C10 / C9 (0.0 for vector Z', -1.0 for S3/U1)
     lhc_eta_linear: float       # Leading ~ (g/M)^2 LHC contact-interaction coefficient
@@ -265,8 +260,6 @@ def vector_zprime_amu_loop_function(mass_ratio_r: float, n_steps: int = 400) -> 
         t = u * u * u * u
         om = 1.0 - t
         denom = om * om + r2 * t
-        if denom == 0.0:
-            return 0.0
         return (2.0 * om * om * t / denom) * (4.0 * u * u * u)
 
     acc = integrand_u(0.0) + integrand_u(1.0)
@@ -376,14 +369,12 @@ TEMPLATE_U1_LMU_LTAU = UvModelTemplate(
     display_name="Gauged U(1)_{L_mu - L_tau} Z'",
     spin=1,
     sm_representation="(1, 1, 0)_V",
-    has_u1_prime=True,
     operator_grammar_depth=2,
     n_free_params=2,
     prior_g_max_1x=0.35,
     prior_m_min_tev=1.5,
     prior_m_max_tev=15.0,
     fermion_spectrum=U1_LMU_LTAU_SPECTRUM,
-    contract_fermions=SM_ONE_GEN_PLUS_NUR,
     eps_bs=-VTB_VTS_ABS,        # VLQ CKM-like mixing -> C9 < 0, C10 = 0
     wet_c10_ratio=0.0,
     lhc_eta_linear=1.2,         # Sea-quark (b sbar) suppressed at LHC
@@ -405,14 +396,12 @@ TEMPLATE_U1_B_MINUS_L = UvModelTemplate(
     display_name="Gauged U(1)_{B-L} Z' (+ 3 nu_R)",
     spin=1,
     sm_representation="(1, 1, 0)_V",
-    has_u1_prime=True,
     operator_grammar_depth=3,
     n_free_params=2,
     prior_g_max_1x=0.35,
     prior_m_min_tev=1.5,
     prior_m_max_tev=15.0,
     fermion_spectrum=U1_B_MINUS_L_SPECTRUM,
-    contract_fermions=SM_ONE_GEN_PLUS_NUR,
     eps_bs=-0.015,              # Family-universal B-L -> suppressed FV mixing
     wet_c10_ratio=0.0,
     lhc_eta_linear=140.0,       # Strong valence u,d quark -> ll LHC contact sensitivity
@@ -434,14 +423,12 @@ TEMPLATE_SCALAR_LQ_S3 = UvModelTemplate(
     display_name="Scalar Leptoquark S_3 = (3bar, 3, 1/3)",
     spin=0,
     sm_representation="(3bar, 3, +1/3)_S",
-    has_u1_prime=False,
     operator_grammar_depth=2,
     n_free_params=2,
     prior_g_max_1x=0.35,
     prior_m_min_tev=1.5,
     prior_m_max_tev=15.0,
     fermion_spectrum=SCALAR_LQ_S3_SPECTRUM,
-    contract_fermions=SM_ONE_GEN_FERMIONS,
     eps_bs=-VTB_VTS_ABS,        # Tree-level matching C9 = -C10 < 0
     wet_c10_ratio=-1.0,
     lhc_eta_linear=4.0,         # t-channel b bbar -> mu+ mu- scalar LQ contact yield
@@ -463,14 +450,12 @@ TEMPLATE_VECTOR_LQ_U1 = UvModelTemplate(
     display_name="Vector Leptoquark U_1 = (3, 1, 2/3)",
     spin=1,
     sm_representation="(3, 1, +2/3)_V",
-    has_u1_prime=False,
     operator_grammar_depth=3,
     n_free_params=2,
     prior_g_max_1x=0.35,
     prior_m_min_tev=1.5,
     prior_m_max_tev=15.0,
     fermion_spectrum=VECTOR_LQ_U1_SPECTRUM,
-    contract_fermions=SM_ONE_GEN_PLUS_NUR,
     eps_bs=-VTB_VTS_ABS,        # Tree-level Pati-Salam C9 = -C10 < 0 (zero tree b->s nu nu)
     wet_c10_ratio=-1.0,
     lhc_eta_linear=12.0,        # Spin-1 enhanced t-channel b bbar -> mu+ mu- contact yield

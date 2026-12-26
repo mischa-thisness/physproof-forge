@@ -7,10 +7,8 @@ import unittest
 
 from campaigns.wave3_kernel_replay_loop import (
     LEAN_LEAVES_PER_PLANT,
-    PLANTS,
     PLANT_ORDER,
     Q_SCALE,
-    Q_WEIGHT_STEP,
     build_lab_sweep_ctrl_payload,
     build_smoke_plant_bundle,
     build_wave3_u3_gpu_exporter_script,

@@ -3,7 +3,7 @@
 
 Stdlib-only (`dependencies = []`, `KERNEL_AUTHORITY == 0`, zero PII):
   1. Compiles universal ordered-ring algebraic theorems (`stereo_norm_sq`, `euler_four_square`,
-     `gauge_conj_trace_inv`, `quat_mul_assoc_0`, `area_law_decay_mono`, `weighted_sq_add_nonneg`)
+     `gauge_conj_trace_inv`, `area_law_decay_mono`, `weighted_sq_add_nonneg`)
      and hardened kernel-evaluated lattice witnesses (`PhysProof.YM.ym_area_law_cic0` and
      `PhysProof.YM.ym_gribov_copy_cic0`) via `forge/cic0/` (`base.cic0` + `algebra.cic0` +
      `ym_lattice.cic0`) into `lean4export 3.1.0` `.ndjson.gz` closures with strictly 0 axioms,

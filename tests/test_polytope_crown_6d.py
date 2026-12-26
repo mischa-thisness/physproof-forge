@@ -4,13 +4,11 @@ zero-Mathlib Lean v4.37.0 certificate emitter, and Verified Metal Dual-ISA (RV64
 """
 from __future__ import annotations
 
-import ast
 import copy
 import itertools
 import random
 import re
 import struct
-import sys
 import unittest
 from pathlib import Path
 
@@ -41,7 +39,6 @@ from control.polytope_crown_6d import (
     check_ball_trap_nd,
     check_leaf_path_nd,
     check_spec_valid_nd,
-    compute_pz_exact_nd,
     crc32_ieee,
     ediv_ceil,
     ediv_floor,
@@ -66,6 +63,7 @@ from control.polytope_crown_6d import (
     verify_pcbm_v1_rv64im_stage0_vcg,
     verify_tree_exact_nd,
 )
+from tests.import_scan import third_party_imports
 
 
 def _rebuild_pcbm_with_mutated_text(bundle: dict, bad_words: list[int]) -> bytes:
@@ -88,16 +86,8 @@ class TestPolytopeCrown6D(unittest.TestCase):
         repo_root = Path(__file__).resolve().parent.parent
         mod_path = repo_root / "control" / "polytope_crown_6d.py"
         src = mod_path.read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        stdlib = set(sys.stdlib_module_names)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    self.assertIn(top, stdlib, f"Non-stdlib import found: {alias.name}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split(".")[0]
-                self.assertIn(top, stdlib, f"Non-stdlib from-import found: {node.module}")
+        for path in (mod_path, repo_root / "control" / "polytope_crown_nd.py"):
+            self.assertEqual(third_party_imports(path), set(), path.name)
 
         # Zero-PII check across module & test file (skipping the opaque base64 payload lines)
         non_b64_src = src.split("EMBEDDED_PHASE2_ZLIB_B64")[0]

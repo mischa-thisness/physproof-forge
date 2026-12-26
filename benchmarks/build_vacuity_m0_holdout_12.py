@@ -37,24 +37,6 @@ HOLDOUT_ITEMS: list[tuple[str, str, str]] = [
 ]
 
 
-def _strip_proofs(code: str) -> str:
-    decls = bdp.parse_declarations(code)
-    if not decls:
-        return code
-    parts: list[str] = []
-    for d in decls:
-        if d["kind"] in ("def", "abbrev", "structure", "class", "inductive", "axiom", "opaque"):
-            cleaned = re.sub(
-                r":=\s*by\b[^\n]*(?:\n(?:[ \t]+[^\n]*))*",
-                ":= by /* proof omitted */",
-                d["full_text"],
-            )
-            parts.append(cleaned)
-        else:
-            parts.append(d["signature"])
-    return "\n\n".join(parts)
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="Build 12-item manually audited clean holdout JSON.")
     ap.add_argument("--physproof-dir", type=Path, default=Path(os.environ.get("PHYSPROOF_DIR", str(REPO_ROOT.parent / "PhysProof"))))
@@ -67,7 +49,7 @@ def main() -> int:
         # Hard guard: zero axiom/MathLibDebt/sorry/Quarantine/Stub/placeholder in holdout
         assert not re.search(r"\b(?:axiom|MathLibDebt|sorry|admit|nolint|placeholder)\b|quarantin", raw, re.I), f"Dirty holdout {rel}"
         code_clean = bdp.strip_narrative_comments(raw)
-        sig_only = _strip_proofs(code_clean)
+        sig_only = bdp.strip_proofs_from_slice(code_clean)
         items_out.append({
             "item_id": item_id,
             "module": mod,

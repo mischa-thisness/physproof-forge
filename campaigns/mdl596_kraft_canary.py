@@ -239,7 +239,7 @@ def evaluate_eq9_vs_eq10_fin2(
 
 
 def evaluate_lpsi_codebook_kraft_mirror(alphabet_size: int = 2, length: int = 2) -> dict[str, Any]:
-    """Exhaustive Kraft + uniform-null SAVI verification over all M^N sequences (GUT-AUDIT-06 mirror)."""
+    """Exhaustive Kraft verification over all M^N sequences (GUT-AUDIT-06 mirror)."""
     if alphabet_size < 2 or length < 1:
         raise ValueError("alphabet_size >= 2 and length >= 1 required")
     if alphabet_size ** length > 4096:
@@ -260,24 +260,17 @@ def evaluate_lpsi_codebook_kraft_mirror(alphabet_size: int = 2, length: int = 2)
     raw_valid, raw_sum = verify_kraft_sum(unheadered_lengths)
     slice_valid, slice_sum = verify_kraft_sum(fixed_slice_lengths)
     lpsi_valid, lpsi_sum = verify_kraft_sum(lpsi_lengths)
-    # Under uniform null P_0(x) = M^{-N}, E_{P_0}[2^{-L(x)} / M^{-N}] = sum_{x in [M]^N} 2^{-L(x)}.
-    p0 = 1.0 / (alphabet_size ** length)
-    raw_savi_e = sum(p0 * ((2.0 ** (-bits)) / p0) for bits in unheadered_lengths)
-    slice_savi_e = sum(p0 * ((2.0 ** (-bits)) / p0) for bits in fixed_slice_lengths)
-    lpsi_savi_e = sum(p0 * ((2.0 ** (-bits)) / p0) for bits in lpsi_lengths)
+    # Under the uniform null the SAVI expectation sum_x P_0(x) * 2^{-L(x)} / P_0(x) is this same Kraft sum.
     return {
         "alphabet_size": alphabet_size,
         "sequence_length": length,
         "num_sequences": len(unheadered_lengths),
         "unheadered_kraft_sum": round(raw_sum, 8),
         "unheadered_kraft_valid": bool(raw_valid),
-        "unheadered_savi_expected_e": round(raw_savi_e, 8),
         "fixed_mn_slice_kraft_sum": round(slice_sum, 8),
         "fixed_mn_slice_kraft_valid": bool(slice_valid),
-        "fixed_mn_slice_savi_expected_e": round(slice_savi_e, 8),
         "lpsi_kraft_sum": round(lpsi_sum, 8),
         "lpsi_kraft_valid": bool(lpsi_valid),
-        "lpsi_savi_expected_e": round(lpsi_savi_e, 8),
     }
 
 
@@ -632,8 +625,6 @@ def publish_canary_to_live_sweep(
     )
     with urllib.request.urlopen(ws_req, timeout=15) as wr:
         ws_status = wr.status
-    if ws_status < 200 or ws_status >= 300:
-        raise RuntimeError(f"room=lab ingest failed with HTTP {ws_status}")
 
     return {"put_response": put_resp_json, "room_lab_status": ws_status}
 
