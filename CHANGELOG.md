@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **No More Windows Jobs (`.github/workflows/ci.yml`, `README.md`, `TRUST.md` — 2026-12-26):** the project is no longer used on Windows, so CI runs on Linux only. Linux runs the same 768 tests and 281 mutants and audits the same packages. Nothing tests the Windows branches in the code any more.
+- **Faster Reading of Exported Proofs (`guards/kernel_primitives.py` — 2026-12-26):** the JSON encoders are made once and the search for references skips plain numbers. The output is byte for byte the same on 39 exported proofs, and the gate that uses it needs about a quarter less processor time.
 - **Figures and Authorship (`README.md`, `llms.txt`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` — 2026-12-24):** `CITATION.cff` still gave 227 mutants and 60 test files. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini, and `README.md` and `llms.txt` list what nobody should claim.
 - **Faster Corner Search (`control/polytope_crown_6d.py`, `tests/test_polytope_crown_6d.py` — 2026-12-26):** `quad_lyap_zbox_upper_q20_nd` steps from corner to corner in Gray code order and updates the exact integer value instead of computing it again. A test compares it with the plain sum.
 
