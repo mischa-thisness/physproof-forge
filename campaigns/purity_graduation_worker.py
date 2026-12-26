@@ -2291,9 +2291,9 @@ def _append_run_event_log(path: Path, report: dict[str, Any]) -> None:
         f.write(encoded + "\n")
 
 
-# EX_CONFIG. A second try gives the same answer or needs a person first, so the service that starts
-# this script should not restart it (systemd: RestartPreventExitStatus=78).
-EXIT_DO_NOT_RETRY = 78
+# A second try gives the same answer or needs a person first, so the service that starts this script
+# should not restart it (systemd: RestartPreventExitStatus=3).
+EXIT_DO_NOT_RETRY = 3
 
 
 def exit_code(report: dict[str, Any], *, execute: bool) -> int:

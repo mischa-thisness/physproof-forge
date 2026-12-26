@@ -1042,7 +1042,7 @@ class TestPurityJob(_InTempDir):
             with self.subTest(mode):
                 self.stop = mode
                 code, printed = self._main()
-                self.assertEqual(code, 78)
+                self.assertEqual(code, 3)
                 self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
                 self.assertFalse(json.loads(Path("events.jsonl").read_text().splitlines()[-1])["colab_stopped"])
                 self.assertTrue(Path("report.json").is_file())
@@ -1060,13 +1060,13 @@ class TestPurityJob(_InTempDir):
     def test_machine_left_by_a_killed_start_is_reported(self) -> None:
         self.build = "killed"
         code, printed = self._main()
-        self.assertEqual(code, 78)
+        self.assertEqual(code, 3)
         self.assertIn("m-s-late", printed)
 
     def test_failed_document_check_starts_nothing_and_asks_for_no_retry(self) -> None:
         self.hygiene_rc = 1
         code, _ = self._main()
-        self.assertEqual((code, self.runs), (78, 0))
+        self.assertEqual((code, self.runs), (3, 0))
 
     def test_floor_of_the_chosen_account_counts(self) -> None:
         self.cloud.balances.update(u1=6000.0, u2=5.0)

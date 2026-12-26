@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Nothing starts when the running machines or the balance cannot be read. Nobody invents a balance any more (`overnight_sidecar`, `tri_ultra_swarm_runner`, `fleet_arbiter allocate`). The reserve floors are checked for the slot that is used.
   - Caps hold: the five campaigns share one ledger that merges the rows of parallel runs, C2, C4 and the falsifier count retries and the dearest machine type, and C5 knows its download. The watchdog inside the machine is no longer disarmed, and gives the machine back instead of only ending the worker.
   - `weakbsd_replay_runner`: a failed status message, checkpoint or ssh call no longer ends a paid run, ten failed polls in a row do. `gce-highmem-verify` refuses to start if it can cost more than $0.50 beyond `--gcp-credit-usd`.
-  - `purity_graduation_worker` exits with 78 if its document check fails or its machine may still run, so that a service manager can be told not to try again.
+  - `purity_graduation_worker` exits with 3 if its document check fails or its machine may still run, so that a service manager can be told not to try again.
   - `--dry-run` with `--execute` is refused where it used to start machines. The prover swarm refuses a paid run without a model that its worker can load.
   - The billing kill switch reports success only if its function is active, and repairs a budget that does not reach it.
   - `6` guard mutants; no test starts a real machine.
