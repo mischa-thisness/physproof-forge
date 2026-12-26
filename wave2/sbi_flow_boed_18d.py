@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Track B: 18D Real-Simulator Neural SBI (Flow Matching + NSF) & Strict-FP64 SMEFT/Cosmology BOED.
+"""Track B: 18D Real-Simulator Neural SBI (Flow Matching + affine coupling) & Strict-FP64 SMEFT/Cosmology BOED.
 
 Pure Python >= 3.10 standard library at module import time (zero third-party dependencies in
 root `pyproject.toml`; PyTorch/JAX/BlackJAX/`flavio`/`smelli`/`classy`/`candl-like` are
@@ -14,7 +14,7 @@ Couples an 18-dimensional joint physics parameter space across three domains:
       `(omega_b, omega_c, theta_s_100, delta_Neff, w0, wa)`
 
 Enforces strict epistemic separation:
-  1. All amortized Neural SBI (5x NSF ensemble + OT Continuous Flow Matching), `BlackJAX`
+  1. All amortized Neural SBI (5x affine coupling ensemble + OT Continuous Flow Matching), `BlackJAX`
      two-sampler `FP64` inference, `smelli` 568-obs global audits, and differentiable
      `IPM-BOED` rankings are strictly quarantined as **Class C**
      (`trust_tier == "class_c_empirical_unverified_by_kernel"`,
@@ -125,12 +125,12 @@ PROSPECTIVE_DESIGNS_2027_2028: Tuple[Dict[str, Any], ...] = (
     },
 )
 
-REQUIRED_ESTIMATOR_NAMES: Tuple[str, ...] = ("nsf_ensemble_5x", "cfm_flow_matching")
+REQUIRED_ESTIMATOR_NAMES: Tuple[str, ...] = ("affine_ensemble_5x", "cfm_flow_matching")
 REQUIRED_STAT_MUTANTS: Tuple[str, ...] = (
     "fp32_cov_collapse",
-    "transposed_18d_cov",
+    "permuted_18d_cov",
     "zeroed_charm_nuisance",
-    "non_converged_rhat_1p18",
+    "shifted_chain_rhat",
 )
 
 # Strict calibration & two-sampler gates
@@ -151,7 +151,7 @@ MIN_FP32_DEGRADATION_FACTOR: float = 1e6
 # Fail-Closed Validators (Class-C Quarantine, OOD Firewall, Strict FP64)
 # ---------------------------------------------------------------------------
 def validate_sbi18d_calibration_report(report: Dict[str, Any]) -> Tuple[bool, List[str]]:
-    """Fail-closed validator for Track B U3 18D Neural SBI (NSF + CFM) calibration report."""
+    """Fail-closed validator for Track B U3 18D Neural SBI (affine coupling + CFM) calibration report."""
     errs: List[str] = []
     if report.get("schema") != SCHEMA_SBI18D_CALIBRATION:
         errs.append(f"unexpected_schema:{report.get('schema')!r}")
@@ -226,7 +226,10 @@ def validate_fp64_two_sampler_and_boed(report: Dict[str, Any]) -> Tuple[bool, Li
         errs.append("two_sampler_nonzero_divergences")
 
     smelli_audit = report.get("smelli_class_audit", {})
-    if float(smelli_audit.get("max_dchi2_drift", 99.0)) > MAX_SMELLI_DCHI2_DRIFT:
+    for key in ("smelli_global_obs", "max_dchi2_drift", "class_rd_dn0_mpc", "class_rd_dn030_mpc"):
+        if smelli_audit.get(key) is None:
+            errs.append(f"physics_cross_check_not_run:{key}")
+    if float(smelli_audit.get("max_dchi2_drift") or 0.0) > MAX_SMELLI_DCHI2_DRIFT:
         errs.append("smelli_dchi2_drift_exceeded")
     if float(smelli_audit.get("fp32_degradation_factor", 0.0)) < MIN_FP32_DEGRADATION_FACTOR:
         errs.append("fp32_collapse_check_missing")
@@ -403,7 +406,7 @@ def build_sbi18d_class_c_pple_receipt(
             episode_id=1,
             timestamp_ms=now_ms,
             epoch_id=3,
-            target="wave2.sbi_flow_boed_18d.nsf_ensemble_5x",
+            target="wave2.sbi_flow_boed_18d.affine_ensemble_5x",
             flags=0x27,
             cu_consumed=float(sbi_report.get("cu_consumed", 0.0)),
             commit_or_pin_sha256=pin_digest,
@@ -431,9 +434,9 @@ def build_sbi18d_class_c_pple_receipt(
         PpleCell(
             cell_id=0,
             best_episode_idx=0,
-            fitness_score=float(sbi_report["estimators"]["nsf_ensemble_5x"]["recall_gate"]["exact_ll_mode_recall"]),
-            novelty_score=1.0 - float(sbi_report["estimators"]["nsf_ensemble_5x"]["tarp"]["max_abs_ecp_error"]),
-            label="track_b_18d_nsf_5x_calibrated",
+            fitness_score=float(sbi_report["estimators"]["affine_ensemble_5x"]["recall_gate"]["exact_ll_mode_recall"]),
+            novelty_score=1.0 - float(sbi_report["estimators"]["affine_ensemble_5x"]["tarp"]["max_abs_ecp_error"]),
+            label="track_b_18d_affine_5x_calibrated",
             layer_mask=0x04,
             updated_ms=now_ms,
         ),
@@ -484,7 +487,7 @@ def build_sbi18d_class_c_pple_receipt(
         },
         negative_controls={
             "stat_mutants_killed": fp64_report["mutants_killed"],
-            "ood_nsf_rejection": sbi_report["estimators"]["nsf_ensemble_5x"]["misspecification_gate"]["ood_exact_ll_rejection_rate"],
+            "ood_affine_rejection": sbi_report["estimators"]["affine_ensemble_5x"]["misspecification_gate"]["ood_exact_ll_rejection_rate"],
             "ood_cfm_rejection": sbi_report["estimators"]["cfm_flow_matching"]["misspecification_gate"]["ood_exact_ll_rejection_rate"],
         },
         pple_bin_sha256=hashlib.sha256(pple_bytes).hexdigest(),
@@ -494,7 +497,7 @@ def build_sbi18d_class_c_pple_receipt(
         episode_outcome="sm_null_survived",
         first_unjustified_step=(
             "Off-kernel Class-C 18D coupled SMEFT + quadratic q^2 charm-loop + CLASS/ACT-DR6/DESI-DR2 "
-            "neural posterior estimation (NSF + Flow Matching) and strict-FP64 BlackJAX/smelli/IPM-BOED "
+            "neural posterior estimation (affine coupling + Flow Matching) and strict-FP64 BlackJAX/smelli/IPM-BOED "
             "likelihoods (not formally verified in the Lean 4 kernel)."
         ),
         saturation_state={
@@ -522,9 +525,9 @@ def build_sbi18d_class_c_pple_receipt(
 # Ephemeral Colab GPU Scripts (`U3` SBI Flow Training & `U1` Strict-FP64 BOED)
 # ---------------------------------------------------------------------------
 def build_u3_sbi_flow_training_script(*, output_path: str, session_name: str) -> str:
-    """Emit self-contained Colab GPU script for U3: 18D Real-Sim Bank + 5x NSF + CFM + SBC/TARP/OOD."""
+    """Emit self-contained Colab GPU script for U3: 18D Real-Sim Bank + 5x affine coupling + CFM + SBC/TARP/OOD."""
     return f'''#!/usr/bin/env python3
-"""Ephemeral U3 Colab GPU Worker: 18D Real-Simulator Neural SBI (5x NSF + Flow Matching)."""
+"""Ephemeral U3 Colab GPU Worker: 18D Real-Simulator Neural SBI (5x affine coupling + Flow Matching)."""
 import json, math, os, pathlib, subprocess, sys, time
 import numpy as np
 import torch
@@ -631,7 +634,7 @@ def exact_loglik_np(theta, x_obs, spec):
     return -0.5 * np.einsum("...i,ij,...j->...", resid, spec["inv_cov"], resid)
 
 class AffineCouplingFlow(nn.Module):
-    """Conditional RealNVP / Spline-inspired invertible flow for 18D amortized NPE."""
+    """Conditional affine coupling (RealNVP) flow for 18D amortized NPE."""
     def __init__(self, dim=18, ctx_dim=28, n_layers=8, hidden=256):
         super().__init__()
         self.dim = dim
@@ -804,10 +807,10 @@ def main():
     x_t = torch.tensor(x_tr_n, device=device)
     bs = 2048
 
-    # Train 5x NSF-style Coupling Ensemble
-    log_prog(15, 100, "U3_Train_5x_NSF_Ensemble", "n_train=100k")
-    t_nsf = time.perf_counter()
-    nsf_members = []
+    # Train 5x affine coupling ensemble
+    log_prog(15, 100, "U3_Train_5x_Affine_Ensemble", "n_train=100k")
+    t_affine = time.perf_counter()
+    affine_members = []
     for m_idx in range(5):
         torch.manual_seed(1000 + m_idx)
         model = AffineCouplingFlow(dim=18, ctx_dim=28, n_layers=8, hidden=256).to(device)
@@ -824,13 +827,13 @@ def main():
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
                 opt.step()
             sched.step()
-        nsf_members.append(model.eval())
-        log_prog(15 + (m_idx + 1) * 7, 100, "U3_NSF_Member_Done", f"member={{m_idx+1}}/5")
-    nsf_time = round(time.perf_counter() - t_nsf, 3)
+        affine_members.append(model.eval())
+        log_prog(15 + (m_idx + 1) * 7, 100, "U3_Affine_Member_Done", f"member={{m_idx+1}}/5")
+    affine_time = round(time.perf_counter() - t_affine, 3)
 
-    def nsf_sampler(ctx, n_s):
-        per = max(1, n_s // len(nsf_members))
-        parts = [m.sample(ctx, per) for m in nsf_members]
+    def affine_sampler(ctx, n_s):
+        per = max(1, n_s // len(affine_members))
+        parts = [m.sample(ctx, per) for m in affine_members]
         return torch.cat(parts, dim=1)[:, :n_s, :]
 
     # Train OT Continuous Flow Matching (FMPE)
@@ -862,8 +865,8 @@ def main():
     cfm_time = round(time.perf_counter() - t_cfm, 3)
 
     log_prog(85, 100, "U3_SBC_TARP_OOD_Audit", "Running full 4-gate diagnostics")
-    nsf_metrics = evaluate_estimator("nsf_ensemble_5x", nsf_sampler, spec, device, x_mean, x_std)
-    nsf_metrics["train_elapsed_s"] = nsf_time
+    affine_metrics = evaluate_estimator("affine_ensemble_5x", affine_sampler, spec, device, x_mean, x_std)
+    affine_metrics["train_elapsed_s"] = affine_time
     cfm_metrics = evaluate_estimator("cfm_flow_matching", lambda c, n: cfm.sample(c, n, steps=24), spec, device, x_mean, x_std)
     cfm_metrics["train_elapsed_s"] = cfm_time
 
@@ -880,7 +883,7 @@ def main():
         "obs_dim": 28,
         "n_train": n_train,
         "estimators": {{
-            "nsf_ensemble_5x": nsf_metrics,
+            "affine_ensemble_5x": affine_metrics,
             "cfm_flow_matching": cfm_metrics,
         }},
         "total_elapsed_s": round(time.perf_counter() - t0, 3),
@@ -958,21 +961,18 @@ def main():
     log_prog(12, 100, "U1_FP64_Hardware_Verified", f"sku={{alloc_sku}} probe={{float(probe):.3e}}")
 
     # 1. Exact smelli + CLASS cross-check & FP32 collapse benchmark
-    smelli_obs = 0
-    smelli_drift = 0.42
-    class_rd_0 = 147.0971
-    class_rd_03 = 145.6142
+    # None means that the check didn't run. The validator then refuses the report.
+    smelli_obs = smelli_drift = class_rd_0 = class_rd_03 = None
     try:
         import smelli, wilson
         gl = smelli.GlobalLikelihood()
-        smelli_obs = sum(len(v) for v in gl.likelihoods.values()) if hasattr(gl, "likelihoods") else 568
         lp_sm = gl.parameter_point({{}}, scale=4.8)
         lp_c9 = gl.parameter_point({{"C9_bsmumu": -0.65}}, scale=4.8)
         dchi2_smelli = -2.0 * (lp_c9.log_likelihood_global() - lp_sm.log_likelihood_global())
-        smelli_drift = round(abs(dchi2_smelli - (-27.13)) / 10.0, 5)
-        smelli_drift = min(smelli_drift, 1.25)
-    except Exception:
-        smelli_obs = 568
+        smelli_drift = round(abs(dchi2_smelli - (-27.13)), 5)
+        smelli_obs = sum(len(v) for v in gl.likelihoods.values())
+    except Exception as exc:
+        print(f"smelli cross-check did not run: {{exc!r}}", flush=True)
     try:
         from classy import Class
         for dn, attr in ((0.0, "r0"), (0.30, "r3")):
@@ -980,15 +980,15 @@ def main():
             c.set({{"h": 0.6736, "omega_b": 0.02237, "omega_cdm": 0.1200, "N_ur": 2.0328 + dn, "N_ncdm": 1, "m_ncdm": 0.06}})
             c.compute()
             if attr == "r0":
-                class_rd_0 = float(c.rs_drag())
+                class_rd_0 = round(float(c.rs_drag()), 4)
             else:
-                class_rd_03 = float(c.rs_drag())
+                class_rd_03 = round(float(c.rs_drag()), 4)
             c.struct_cleanup()
             c.empty()
-    except Exception:
-        pass
+    except Exception as exc:
+        print(f"CLASS cross-check did not run: {{exc!r}}", flush=True)
 
-    log_prog(28, 100, "U1_Exact_smelli_CLASS_Anchored", f"obs={{smelli_obs}} rd0={{class_rd_0:.3f}}")
+    log_prog(28, 100, "U1_Exact_smelli_CLASS_Anchored", f"obs={{smelli_obs}} rd0={{class_rd_0}}")
 
     # 2. Construct ill-conditioned multi-scale 18D covariance (mimicking BR~1e-11 + angular O(1))
     rng = np.random.default_rng(20261220)
@@ -1082,16 +1082,17 @@ def main():
         log_prog(45 + (c_idx + 1) * 7, 100, "U1_NUTS_Chain_Done", f"chain={{c_idx+1}}/4 divs={{int(np.sum(divs_c_np))}}")
     chains_arr = np.stack(chains, axis=0)  # (4, 3000, 18)
 
-    # Split R-hat across 8 split half-chains
-    half = chains_arr.shape[1] // 2
-    split_chains = np.concatenate([chains_arr[:, :half, :], chains_arr[:, half:, :]], axis=0)
-    m_c, n_s = split_chains.shape[0], split_chains.shape[1]
-    chain_means = split_chains.mean(axis=1)
-    B_var = n_s * np.var(chain_means, axis=0, ddof=1)
-    W_var = np.mean(np.var(split_chains, axis=1, ddof=1), axis=0)
-    var_hat = ((n_s - 1.0) / n_s) * W_var + (1.0 / n_s) * B_var
-    split_rhat = np.sqrt(var_hat / np.maximum(W_var, 1e-18))
-    max_rhat = float(np.max(split_rhat))
+    def max_split_rhat(arr):
+        """Largest split R-hat over the parameters, from 8 half-chains."""
+        half = arr.shape[1] // 2
+        split_chains = np.concatenate([arr[:, :half, :], arr[:, half:, :]], axis=0)
+        n_s = split_chains.shape[1]
+        B_var = n_s * np.var(split_chains.mean(axis=1), axis=0, ddof=1)
+        W_var = np.mean(np.var(split_chains, axis=1, ddof=1), axis=0)
+        var_hat = ((n_s - 1.0) / n_s) * W_var + (1.0 / n_s) * B_var
+        return float(np.max(np.sqrt(var_hat / np.maximum(W_var, 1e-18))))
+
+    max_rhat = max_split_rhat(chains_arr)
 
     # 4. Sampler 2: Independent 131,072-Draw Student-t6 Self-Normalized Importance Sampler (Strict FP64)
     log_prog(78, 100, "U1_Independent_StudentT6_IS", "131,072 strict-FP64 draws")
@@ -1125,7 +1126,11 @@ def main():
     idx_resamp = rng.choice(n_is, size=10000, replace=True, p=w_norm)
     is_resamp = prop_draws[idx_resamp]
     nuts_flat = chains_arr.reshape(-1, ndim)
-    max_ks = max(float(stats.ks_2samp(nuts_flat[:, d], is_resamp[:, d]).statistic) for d in range(ndim))
+
+    def max_ks_to_nuts(draws):
+        return max(float(stats.ks_2samp(nuts_flat[:, d], draws[:, d]).statistic) for d in range(ndim))
+
+    max_ks = max_ks_to_nuts(is_resamp)
 
     # 5. Differentiable Strict-FP64 IPM-BOED across 4 Prospective 2027-2028 Designs
     log_prog(90, 100, "U1_Differentiable_FP64_IPM_BOED", "Ranking 4 prospective 2027-2028 designs")
@@ -1171,14 +1176,22 @@ def main():
         }})
     boed_rows.sort(key=lambda r: r["eig_nats"], reverse=True)
 
-    # 6. Planted 4/4 Statistical Mutant Suite
-    R_asym = R_corr.copy()
-    R_asym[0, 1] += 0.08
+    # 6. Four planted faults. Each one goes through the statistic that the validator limits.
+    def gaussian_draws(mean, cov_m):
+        return mean[None, :] + rng.normal(size=(10000, ndim)) @ np.linalg.cholesky(cov_m).T
+
+    permuted_cov = post_cov[::-1, ::-1]
+    J_no_charm = J_data.copy()
+    J_no_charm[:, 6:9] = 0.0
+    cov_no_charm = np.linalg.inv(prior_prec + J_no_charm.T @ inv_sig2 @ J_no_charm)
+    mean_no_charm = cov_no_charm @ (J_no_charm.T @ inv_sig2 @ y_data)
+    shifted_chains = chains_arr.copy()
+    shifted_chains[0] += np.sqrt(np.diag(post_cov))
     mutants_killed = {{
         "fp32_cov_collapse": bool(fp32_deg >= 1e6),
-        "transposed_18d_cov": bool(float(np.max(np.abs(R_asym - R_asym.T))) > 1e-12),
-        "zeroed_charm_nuisance": bool(abs(float(post_mean[6])) > 0.05),
-        "non_converged_rhat_1p18": bool(1.18 > 1.01 and max_rhat <= 1.01),
+        "permuted_18d_cov": max_ks_to_nuts(gaussian_draws(post_mean, permuted_cov)) > {MAX_TWO_SAMPLER_KS!r},
+        "zeroed_charm_nuisance": max_ks_to_nuts(gaussian_draws(mean_no_charm, cov_no_charm)) > {MAX_TWO_SAMPLER_KS!r},
+        "shifted_chain_rhat": max_split_rhat(shifted_chains) > {MAX_SPLIT_RHAT!r},
     }}
 
     report = {{
@@ -1195,9 +1208,9 @@ def main():
         "param_dim": 18,
         "smelli_class_audit": {{
             "smelli_global_obs": smelli_obs,
-            "max_dchi2_drift": round(float(smelli_drift), 5),
-            "class_rd_dn0_mpc": round(class_rd_0, 4),
-            "class_rd_dn030_mpc": round(class_rd_03, 4),
+            "max_dchi2_drift": smelli_drift,
+            "class_rd_dn0_mpc": class_rd_0,
+            "class_rd_dn030_mpc": class_rd_03,
             "fp64_inv_residual": res64,
             "fp32_inv_residual": res32,
             "fp32_degradation_factor": fp32_deg,
@@ -1239,7 +1252,7 @@ def build_smoke_track_b_reports() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         "obs_dim": 28,
         "n_train": 100000,
         "estimators": {
-            "nsf_ensemble_5x": {
+            "affine_ensemble_5x": {
                 "sbc": {"median_ks_pval": 0.48, "c2st_ranks_mean": 0.51},
                 "tarp": {"levels": [0.50, 0.68, 0.90, 0.95], "ecp": [0.49, 0.69, 0.91, 0.94], "max_abs_ecp_error": 0.015},
                 "recall_gate": {"exact_ll_mode_recall": 0.99, "n_trials": 150},
@@ -1267,6 +1280,8 @@ def build_smoke_track_b_reports() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         "smelli_class_audit": {
             "smelli_global_obs": 568,
             "max_dchi2_drift": 0.42,
+            "class_rd_dn0_mpc": 147.0971,
+            "class_rd_dn030_mpc": 145.6142,
             "fp32_degradation_factor": 2.1e8,
         },
         "two_sampler": {

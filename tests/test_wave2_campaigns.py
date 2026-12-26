@@ -367,6 +367,15 @@ class TestC3aAndC3bCollider(unittest.TestCase):
             files_processed=57,
             total_bytes_streamed=88_250_000_000,
         )
+        with self.assertRaisesRegex(ValueError, "c3a_incomplete_read: 5 of 57"):
+            analyze_dimuon_histogram_for_c3a(
+                mass_edges_gev=DIMUON_MASS_EDGES_GEV,
+                counts=[c * 5 // 57 for c in synthetic_counts],
+                total_events_scanned=90_000,
+                total_dimuon_pairs=sum(synthetic_counts) * 5 // 57,
+                files_processed=5,
+                total_bytes_streamed=7_700_000_000,
+            )
         self.assertEqual(cert["u1_lmu_ltau_policy"]["scope_status"], "HOLD")
         self.assertEqual(cert["etier"], 4)
         verify_c3a_embedded_syntax(
@@ -374,6 +383,29 @@ class TestC3aAndC3bCollider(unittest.TestCase):
                 file_entries=[{"uri": "root://eospublic.cern.ch//eos/opendata/cms/sample.root", "size": 100}]
             )
         )
+
+    def test_c3b_uses_only_the_signal_of_the_requested_model(self) -> None:
+        def evaluate(*samples: tuple[str, float]) -> dict:
+            with tempfile.TemporaryDirectory() as td:
+                ws, attr = Path(td) / "ws.json", Path(td) / "ATTRIBUTION.json"
+                ws.write_text(json.dumps({
+                    "channels": [{"name": "sr", "samples": [{"name": n, "data": [v]} for n, v in samples]}],
+                    "observations": [{"name": "sr", "data": [20]}],
+                }), encoding="utf-8")
+                attr.write_text(json.dumps({"record_id": C3B_HEPDATA_RECORD_ID}), encoding="utf-8")
+                return evaluate_staged_c3b_workspace(
+                    ws, expected_sha256=hashlib.sha256(ws.read_bytes()).hexdigest(), attribution_path=attr,
+                    model_id="scalar_lq_s3",
+                )["cls_result"]
+
+        bkg, scalar, vector = ("bkg_dy", 20.0), ("sig_scalar_lq_s3_5tev", 3.0), ("sig_vector_lq_u1_5tev", 40.0)
+        both = evaluate(bkg, scalar, vector)
+        self.assertEqual(both, evaluate(bkg, scalar))
+        self.assertEqual((both["total_signal"], both["total_background"]), (3.0, 20.0))
+        self.assertFalse(both["excluded_95cl"])
+        for samples in ((bkg, vector), (bkg, scalar, ("sig_scalar_lq_s3_2tev", 9.0))):
+            with self.assertRaisesRegex(ValueError, "c3b_signal_ambiguous"):
+                evaluate(*samples)
 
     def test_c3b_g1_human_gate_and_cls_exclusion(self) -> None:
         with tempfile.TemporaryDirectory() as td:

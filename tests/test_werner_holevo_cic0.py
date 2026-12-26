@@ -7,9 +7,12 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
+from forge import werner_holevo_cic0
+from forge.lean_check import LeanCheckError
 from forge.nanoda_fastpath import resolve_default_kernel_wasm
 from forge.werner_holevo_cic0 import (
     CONJECTURE_ID,
@@ -307,6 +310,20 @@ class TestWernerHolevoKernels(unittest.TestCase):
         self.assertTrue(receipt["lean_checked"])
         self.assertEqual(receipt["lean_axioms"], [])
         self.assertEqual(find_pii_or_local_paths(json.dumps(receipt, sort_keys=True)), [])
+
+    @unittest.skipUnless(_HAS_WASM_KERNELS, "kernel.wasm / noetheron.wasm / node required")
+    def test_rejection_by_lean_is_an_error_and_missing_lean_is_stated(self) -> None:
+        decl, ndjson_text, meta = compile_werner_holevo_disproof(DEFAULT_BELL_WITNESS)
+        certificate = {"decl_name": decl, "ndjson_text": ndjson_text, "mm0_claim": meta["mm0_claim"]}
+        lean = mock.Mock(return_value=Path("lean"))
+        refuse = mock.Mock(side_effect=LeanCheckError("Lean's kernel REJECTED it"))
+        with mock.patch.multiple(werner_holevo_cic0, locate_lean=lean, verify_closure_with_lean=refuse):
+            with self.assertRaisesRegex(WernerHolevoError, "REJECTED"):
+                verify_werner_holevo_certificate(**certificate)
+        lean.side_effect = LeanCheckError("no Lean found")
+        with mock.patch.multiple(werner_holevo_cic0, locate_lean=lean, verify_closure_with_lean=refuse):
+            receipt = verify_werner_holevo_certificate(**certificate)
+        self.assertEqual((receipt["lean_checked"], receipt["lean_skip_reason"]), (False, "Lean v4.37.0 not installed"))
 
     @unittest.skipUnless(_HAS_WASM_KERNELS, "kernel.wasm / noetheron.wasm / node required")
     def test_werner_holevo_tamper_mutants_killed_and_tilted_witness_verifies(self) -> None:

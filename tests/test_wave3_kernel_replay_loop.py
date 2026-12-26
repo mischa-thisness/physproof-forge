@@ -6,6 +6,7 @@ import math
 import unittest
 
 from campaigns.wave3_kernel_replay_loop import (
+    LEAN_LEAVES_PER_PLANT,
     PLANTS,
     PLANT_ORDER,
     Q_SCALE,
@@ -98,10 +99,23 @@ class TestWave3KernelReplayLoop(unittest.TestCase):
         payload = build_lab_sweep_ctrl_payload({"plants": {}}, bundles, reports, lean_verified=True)
         self.assertEqual(payload["kernel_authority"], 1)
         self.assertEqual(payload["mutants_killed"], 12)
+        self.assertEqual(payload["leaves_checked_by_lean"], 21)
+        quadrants = [ln for ln in lean_src.splitlines() if "QuadrantSafeLeaves : List LeafBox :=" in ln]
+        self.assertEqual([3 + ln.count("⟨") for ln in quadrants], [LEAN_LEAVES_PER_PLANT] * 3)
         self.assertEqual(set(payload["systems"].keys()), set(PLANT_ORDER))
         for p in PLANT_ORDER:
             self.assertIn("ctrl_q11", payload["systems"][p])
             self.assertIn("ibp_boxes", payload["systems"][p])
+
+        # The public text follows the inputs
+        for r in reports.values():
+            r["mutants"]["killed"] = 0
+            r["crown_failures"] = r["leaves_total"]
+        payload = build_lab_sweep_ctrl_payload({"plants": {}}, bundles, reports, lean_verified=False)
+        self.assertEqual((payload["certified_pct"], payload["leaves_checked_by_lean"]), (0.0, 0))
+        self.assertIn("0/12 mutants killed", payload["phase"])
+        self.assertIn("Lean's kernel checks 0 of them", payload["readout"])
+        self.assertIsNone(payload["cegis_steps"])
 
     def test_partition_completeness_valid_positive(self) -> None:
         b = build_smoke_plant_bundle("quadrotor3d12d")

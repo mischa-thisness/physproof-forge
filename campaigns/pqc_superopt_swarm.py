@@ -2487,37 +2487,42 @@ def evaluate_cross_isa_repair_churn_gate(
     *,
     total_attempts: int,
     repair_attempts: int,
-    rtl_killed: int = REQUIRED_RTL_MUTANTS,
+    rtl_killed: int | None = None,
     rtl_total: int = REQUIRED_RTL_MUTANTS,
-    cmos_killed: int = REQUIRED_CMOS_MUTANTS,
+    cmos_killed: int | None = None,
     cmos_total: int = REQUIRED_CMOS_MUTANTS,
-    forged_lrat_killed: int = REQUIRED_FORGED_LRAT_CONTROLS,
+    forged_lrat_killed: int | None = None,
     forged_lrat_total: int = REQUIRED_FORGED_LRAT_CONTROLS,
     max_repair_churn_ratio: float = MAX_CROSS_ISA_REPAIR_CHURN_RATIO,
 ) -> dict[str, Any]:
-    """Pure-stdlib mirror of `physproof-system/scripts/system_sim_ledger.evaluate_repair_churn_gate`."""
+    """Pure-stdlib mirror of `physproof-system/scripts/system_sim_ledger.evaluate_repair_churn_gate`.
+
+    A kill count of `None` means that nobody ran those mutants. The gate then judges the churn
+    alone and reports no retention rate.
+    """
     violations: list[str] = []
     churn = 0.0 if total_attempts <= 0 else round(float(repair_attempts) / float(total_attempts), 4)
     if repair_attempts < 0 or total_attempts < 0 or repair_attempts > total_attempts:
         violations.append(f"invalid_attempt_counts: repair={repair_attempts}, total={total_attempts}")
     if churn > max_repair_churn_ratio:
         violations.append(f"repair_churn_exceeded: {churn:.4f} > {max_repair_churn_ratio:.2f} ceiling")
-    if rtl_total < REQUIRED_RTL_MUTANTS or rtl_killed < rtl_total:
+    if rtl_total < REQUIRED_RTL_MUTANTS or (rtl_killed is not None and rtl_killed < rtl_total):
         violations.append(
             f"rtl_mutant_regression: {rtl_killed}/{rtl_total} killed (required {REQUIRED_RTL_MUTANTS}/{REQUIRED_RTL_MUTANTS})"
         )
-    if cmos_total < REQUIRED_CMOS_MUTANTS or cmos_killed < cmos_total:
+    if cmos_total < REQUIRED_CMOS_MUTANTS or (cmos_killed is not None and cmos_killed < cmos_total):
         violations.append(
             f"cmos_mutant_regression: {cmos_killed}/{cmos_total} killed (required {REQUIRED_CMOS_MUTANTS}/{REQUIRED_CMOS_MUTANTS})"
         )
-    if forged_lrat_total < REQUIRED_FORGED_LRAT_CONTROLS or forged_lrat_killed < forged_lrat_total:
+    if forged_lrat_total < REQUIRED_FORGED_LRAT_CONTROLS or (forged_lrat_killed is not None and forged_lrat_killed < forged_lrat_total):
         violations.append(
             f"forged_lrat_control_regression: {forged_lrat_killed}/{forged_lrat_total} killed "
             f"(required {REQUIRED_FORGED_LRAT_CONTROLS}/{REQUIRED_FORGED_LRAT_CONTROLS})"
         )
     tot_m = max(1, rtl_total + cmos_total + forged_lrat_total)
-    tot_k = rtl_killed + cmos_killed + forged_lrat_killed
-    retention = round(float(tot_k) / float(tot_m), 4)
+    counts = (rtl_killed, cmos_killed, forged_lrat_killed)
+    measured = [c for c in counts if c is not None]
+    retention = round(sum(measured) / tot_m, 4) if len(measured) == len(counts) else None
     return {
         "ok": len(violations) == 0,
         "repair_churn_ratio": churn,
@@ -2559,11 +2564,11 @@ def apply_cross_isa_system_sim_transfer(
     mutant_suite: dict[str, Any],
     policy_model: str = DEFAULT_PHYSPROOF_MODEL,
     out_ledger_path: Path | None = None,
-    rtl_killed: int = REQUIRED_RTL_MUTANTS,
-    cmos_killed: int = REQUIRED_CMOS_MUTANTS,
-    forged_lrat_killed: int = REQUIRED_FORGED_LRAT_CONTROLS,
+    rtl_killed: int | None = None,
+    cmos_killed: int | None = None,
+    forged_lrat_killed: int | None = None,
 ) -> dict[str, Any]:
-    """Carry RV64IM `SystemSIM` forward onto AArch64/x86_64 PQC superopt and evaluate churn & 23/23 mutants."""
+    """Carry RV64IM `SystemSIM` forward onto AArch64/x86_64 PQC superopt and evaluate churn & hardware-mutant counts."""
     spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     seed_doc, seed_sha = load_carried_system_sim_ledger(carried_system_sim_path)
 
@@ -2643,14 +2648,19 @@ def apply_cross_isa_system_sim_transfer(
         )
 
     prior_gate = seed_doc.get("repair_churn_gate") or {}
+
+    def lowest_count(key: str, given: int | None) -> int | None:
+        counts = [int(c) for c in (given, prior_gate.get(key)) if c is not None]
+        return min(counts) if counts else None
+
     gate = evaluate_cross_isa_repair_churn_gate(
         total_attempts=prior_attempts + transfer_attempts,
         repair_attempts=prior_repairs + transfer_repairs,
-        rtl_killed=min(rtl_killed, int(prior_gate.get("rtl_killed", rtl_killed))),
+        rtl_killed=lowest_count("rtl_killed", rtl_killed),
         rtl_total=REQUIRED_RTL_MUTANTS,
-        cmos_killed=min(cmos_killed, int(prior_gate.get("cmos_killed", cmos_killed))),
+        cmos_killed=lowest_count("cmos_killed", cmos_killed),
         cmos_total=REQUIRED_CMOS_MUTANTS,
-        forged_lrat_killed=min(forged_lrat_killed, int(prior_gate.get("forged_lrat_killed", forged_lrat_killed))),
+        forged_lrat_killed=lowest_count("forged_lrat_killed", forged_lrat_killed),
         forged_lrat_total=REQUIRED_FORGED_LRAT_CONTROLS,
     )
     if not gate["ok"]:

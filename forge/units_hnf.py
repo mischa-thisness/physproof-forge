@@ -571,7 +571,7 @@ class PhysicsFileChartAudit:
     equations_checked: int
     contradictions: int
     ast_rewrites: int
-    contradiction_free: bool
+    textbook_identities_consistent: bool
 
 
 def infer_header_chart_for_physics_file(lean_src: str) -> str:
@@ -584,18 +584,18 @@ def infer_header_chart_for_physics_file(lean_src: str) -> str:
 
 
 def audit_physics_file_hnf(lean_path: Path, repo_root: Path) -> PhysicsFileChartAudit:
-    """Audit one `PhysProof/Physics/*` file under its 1-line `Coord(UnitChart.*, [d])` header.
+    """Check fixed textbook identities in the unit chart that one `PhysProof/Physics/*` file suggests.
 
-    Uses zero AST `c, hbar` rewrites: infers the quotient chart from the file header/domain,
-    builds the exact integer dimensional matrix for canonical physical identities referenced in
-    the module, and checks HNF consistency modulo `CHART_UNIT_CONSTANTS[chart]`.
+    The file only decides the chart and which of four identities (such as `E = hbar * omega`)
+    to check, by looking for symbol names. Its own equations are not read, so a file with a
+    dimensionally wrong equation passes too.
     """
     src = lean_path.read_text(encoding="utf-8", errors="replace")
     rel = str(lean_path.relative_to(repo_root)).replace("\\", "/")
     chart = infer_header_chart_for_physics_file(src)
     decls = _DECL_RE.findall(src)
 
-    # Check canonical dimensional identities present in module under declared quotient chart
+    # Textbook identities whose symbols occur in the file
     equations: list[QtyExpr] = []
     if "hbar" in src and ("omega" in src or "E" in src or "H" in src):
         # E = hbar * omega (exact in SI, Natural, Planck!)
@@ -674,30 +674,30 @@ def audit_physics_file_hnf(lean_path: Path, repo_root: Path) -> PhysicsFileChart
         equations_checked=len(equations),
         contradictions=contradictions,
         ast_rewrites=0,
-        contradiction_free=(contradictions == 0),
+        textbook_identities_consistent=(contradictions == 0),
     )
 
 
 def run_50_physics_files_benchmark(physproof_root: Path, *, limit: int = 50) -> dict[str, Any]:
-    """Run Kennedy HNF quotient-chart verification across 50 `PhysProof/Physics/*` files."""
+    """Check the textbook identities for 50 `PhysProof/Physics/*` files. This doesn't check the files' equations."""
     phys_dir = physproof_root / "PhysProof" / "Physics"
     files = sorted(phys_dir.rglob("*.lean"))[:limit]
     audits = [audit_physics_file_hnf(p, physproof_root) for p in files]
-    clean = sum(1 for a in audits if a.contradiction_free)
+    clean = sum(1 for a in audits if a.textbook_identities_consistent)
     total_rewrites = sum(a.ast_rewrites for a in audits)
     pct = round(100.0 * clean / len(audits), 2) if audits else 0.0
     return {
         "files_scanned": len(audits),
-        "contradiction_free": clean,
-        "contradiction_free_pct": pct,
+        "textbook_identities_consistent": clean,
+        "textbook_identities_consistent_pct": pct,
         "ast_rewrites": total_rewrites,
-        "g2_chart_corpus_pass": len(audits) >= min(limit, 50) and pct >= 75.0 and total_rewrites == 0,
+        "textbook_identities_pass": len(audits) >= min(limit, 50) and pct >= 75.0 and total_rewrites == 0,
         "chart_breakdown": {
             c: sum(1 for a in audits if f"UnitChart.{c}" in a.header_chart)
             for c in ("SI", "Natural", "Planck")
         },
         "sample_headers": [
-            {"file": a.rel_path, "header": a.header_chart, "decls": a.decls_scanned, "ok": a.contradiction_free}
+            {"file": a.rel_path, "header": a.header_chart, "decls": a.decls_scanned, "ok": a.textbook_identities_consistent}
             for a in audits[:10]
         ],
     }

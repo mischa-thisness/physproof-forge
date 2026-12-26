@@ -2203,7 +2203,6 @@ def build_bench_v1_report(
             "dual_kernel_verified": dual_kernel_verified,
             "median_nanoda_ms": round(statistics.median(nanoda_ms), 2) if nanoda_ms else 0.0,
             "median_noetheron_ms": round(statistics.median(noeth_ms), 3) if noeth_ms else 0.0,
-            "false_greens": 0,
         }
         if entry.get("ablation_arm"):
             lb_row["ablation_arm"] = str(entry["ablation_arm"])

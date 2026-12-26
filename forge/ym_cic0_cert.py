@@ -701,6 +701,10 @@ def build_from_wave2_results(
             f"w11={w11}, w12={w12}, w21={w21}, w22={w22}, w33={w33}"
         )
 
+    # The proof uses the measured links rounded to a coarse grid. It falls back to built-in links
+    # when there are none, or when the rounded ones commute. The receipt says which it was.
+    built_in, measured = "built_in", "measured_rounded_to_m2"
+    area_links = built_in
     raw_links = su2.get("representative_su2_links_beta2p2") or su2.get("sample_links_beta22") or []
     if len(raw_links) >= 4:
         lA_area = stereographic_project_exact(raw_links[0], m=2, ensure_pos_q0=True)
@@ -710,6 +714,9 @@ def build_from_wave2_results(
         if _qmul_int(lA_area.numerators, lB_area.numerators) == _qmul_int(lB_area.numerators, lA_area.numerators):
             lA_area = StereoQuatSpec(1, 0, 0, m=2)
             lB_area = StereoQuatSpec(0, 1, 0, m=2)
+            area_links = "measured_rounded_to_m2_with_built_in_a_and_b"
+        else:
+            area_links = measured
     else:
         lA_area = StereoQuatSpec(1, 0, 0, m=2)
         lB_area = StereoQuatSpec(0, 1, 0, m=2)
@@ -775,7 +782,11 @@ def build_from_wave2_results(
         noetheron_wasm_path=noetheron_wasm_path,
     )
 
+    area_receipt["links_source"] = area_links
+    area_receipt["wilson_loops_source"] = "measured" if chosen_row is not None else built_in
+
     # Compact 2^3 exact non-Abelian stereographic Pythagorean Gribov witness
+    gribov_links = built_in
     lA = StereoQuatSpec(1, 0, 0, m=2)
     lB = StereoQuatSpec(0, 1, 0, m=2)
     lC = StereoQuatSpec(0, 0, 1, m=2)
@@ -785,18 +796,16 @@ def build_from_wave2_results(
     w2 = gribov.get("compact_2x2x2_stereographic_witness") or gribov.get("compact_2x2x2_witness") or {}
     base_links = w2.get("base_projected_links") or {}
     if all(k in base_links for k in ("A", "B", "C", "D")):
-        def _to_compact(rec: dict[str, Any], fb: StereoQuatSpec) -> StereoQuatSpec:
+        def _to_compact(rec: dict[str, Any]) -> StereoQuatSpec:
             q_f = rec.get("q_exact") or [x / max(1, rec.get("D", 1)) for x in rec.get("n", [1, 0, 0, 0])]
-            sp = stereographic_project_exact(q_f, m=2, ensure_pos_q0=True)
-            return sp if sp.numerators[0] > 0 else fb
+            return stereographic_project_exact(q_f, m=2, ensure_pos_q0=True)
 
-        candA = _to_compact(base_links["A"], lA)
-        candB = _to_compact(base_links["B"], lB)
-        candC = _to_compact(base_links["C"], lC)
-        candD = _to_compact(base_links["D"], lD)
+        candA, candB, candC, candD = (_to_compact(base_links[k]) for k in ("A", "B", "C", "D"))
         non_ab = _qmul_int(candA.numerators, candB.numerators) != _qmul_int(candB.numerators, candA.numerators)
-        if non_ab and candA.den == candB.den == candC.den == candD.den:
+        positive = all(c.numerators[0] > 0 for c in (candA, candB, candC, candD))
+        if positive and non_ab and candA.den == candB.den == candC.den == candD.den:
             lA, lB, lC, lD = candA, candB, candC, candD
+            gribov_links = measured
 
     gribov_ndjson, gribov_meta = build_gribov_copy_ndjson(
         link_a=lA, link_b=lB, link_c=lC, link_d=lD, gauge_h=gH
@@ -834,6 +843,7 @@ def build_from_wave2_results(
         noetheron_wasm_path=noetheron_wasm_path,
     )
     gribov_receipt["witness_meta"] = gribov_meta
+    gribov_receipt["links_source"] = gribov_links
 
     summary = {
         "schema": "physproof-ym-wave2b-receipt/v1",

@@ -2,7 +2,7 @@
 
 **Overall Gate Status:** `PASS (TECH GATES) / HOLD (NON-NULL CLAIM PENDING BLIND REVIEW)` · **Outcome:** `candidate_survived_pending_blind_review` · **Class-C Trust Tier:** `class_c_empirical_unverified_by_kernel` · **Cumulative Trials:** `4` (`-1.38629 nats` look-elsewhere penalty)
 
-## 1. Real UV/BSM 4-Diagnostic Occam Panel (12 Observables: 8 `flavio` + 2 `pyhf` + WP25 `g-2` + PDG 2026 `N_nu`)
+## 1. Real UV/BSM 4-Diagnostic Occam Panel (12 Observables: 8 `flavio` + 2 placeholder `pyhf` bins + WP25 `g-2` + PDG 2026 `N_nu`)
 
 | UV Model (`g_eff in [-0.35, +0.35]`, `M in [1.5, 15] TeV`) | `log B_10` (`nautilus` / `dynesty`) | Drift (nats) | `±1` Dec (`0.1x / 1x / 10x`) | `d_G` | Profile `dChi2` | `dMDL` (UV-SM) | Trial-Adj `log B_10` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -12,7 +12,7 @@
 | `vector_lq_u1` | `+0.4168` (`+0.4119`) | `0.0048` | `+0.000` / `+0.417` / `-0.349` (flip=`True`) | `1.892` | `+4.541` | `+2.294` (`SM_NULL`) | `-0.9695` |
 
 - **Planted SM-Null Control (`u1_lmu_ltau` on SM-exact synthetic data):** `log B_10 = -0.1132` (`dynesty = -0.1276`, drift `0.0144 nats`), `dMDL = +3.871` (`SM_NULL`) — **0 false BSM hits (`PASS`)**.
-- **Honest Empirical Verdict:** All 4 templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the uniform global 4-model look-elsewhere penalty (`-1.3863 nats`) to every model. Under global trial adjustment, `SM_NULL` beats `u1_b_minus_l` (crushed by LHC valence-quark dilepton bounds), `scalar_lq_s3`, and `vector_lq_u1` (restricted by `BR(Bs->mumu)`), while `u1_lmu_ltau` drops to `+1.4153 nats` (`< +2.0 nats` Bayes threshold) with `d_G > 2` non-Gaussian boundary curvature and omitted hadronic `c cbar` charm-loop form-factor uncertainties — triggering a mandatory Blind Review `HOLD` (`promotion_allowed = False`).
+- **Honest Empirical Verdict:** All 4 templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the uniform global 4-model look-elsewhere penalty (`-1.3863 nats`) to every model. Under global trial adjustment, `SM_NULL` beats `u1_b_minus_l` (held down by the two-bin high-`pT` channel, whose yields are placeholders without a source, so this is no LHC limit), `scalar_lq_s3`, and `vector_lq_u1` (restricted by `BR(Bs->mumu)`), while `u1_lmu_ltau` drops to `+1.4153 nats` (`< +2.0 nats` Bayes threshold) with `d_G > 2` non-Gaussian boundary curvature and omitted hadronic `c cbar` charm-loop form-factor uncertainties — triggering a mandatory Blind Review `HOLD` (`promotion_allowed = False`).
 
 ## 2. Post-Hoc Exact Shimmed `smelli v2.4.3` Single-Point Audit (`fork -> spawn`, `BLAS=1`)
 

@@ -217,7 +217,7 @@ def run_pilot(
     print("[6/6] Encoding split PPLE v1 binary, evaluating saturation & blind-review gate, and emitting Verdict Card...")
     prior_flip_real = bool(real_occam["prior_decade_sweep"]["sign_flip_detected"])
     first_unjustified_step = (
-        "Off-kernel Class C 4D WET 8-observable leadinglog likelihood + 2-bin pyhf at fixed nominal "
+        "Off-kernel Class C 4D WET 8-observable leadinglog likelihood + 2 placeholder pyhf bins without a data source at fixed nominal "
         "background nuisances (gamma=1.0; tree-level UV matching; "
         f"prior +/-1-decade sign flip={'YES' if prior_flip_real else 'NO'}; "
         f"post-hoc smelli drift={smelli_audit['max_abs_dchi2_drift']} dChi2; "

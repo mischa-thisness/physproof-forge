@@ -431,7 +431,7 @@ CANONICAL_COANCHOR_CLAIMS: list[MulLtClaim] = [
         b=10000,
         c=549,
         d=549,
-        description="Autophysis OED Class A Rb-Cs 5.49-sigma BranchedConstant tension (549^2 > 9*100^2)",
+        description="Autophysis OED example: Rb-Cs 5.49-sigma BranchedConstant tension (549^2 > 9*100^2)",
     ),
     MulLtClaim(
         name="autophysis_oed_rb_cs_savi_wealth",
@@ -439,7 +439,7 @@ CANONICAL_COANCHOR_CLAIMS: list[MulLtClaim] = [
         b=2,
         c=7,
         d=8,
-        description="Autophysis OED Class A Rb-Cs compositional SAVI wealth (7/2 * 8/1 = 28 > 20)",
+        description="Autophysis OED example: Rb-Cs compositional SAVI wealth (7/2 * 8/1 = 28 > 20)",
     ),
     MulLtClaim(
         name="autophysis_oed_tau_n_44sigma_tension",
@@ -447,7 +447,7 @@ CANONICAL_COANCHOR_CLAIMS: list[MulLtClaim] = [
         b=100,
         c=44,
         d=44,
-        description="Autophysis OED Class A tau_n 4.4-sigma BranchedConstant tension (44^2 > 9*10^2)",
+        description="Autophysis OED example: tau_n 4.4-sigma BranchedConstant tension (44^2 > 9*10^2)",
     ),
     MulLtClaim(
         name="autophysis_oed_lohvp_39sigma_tension",
@@ -455,7 +455,7 @@ CANONICAL_COANCHOR_CLAIMS: list[MulLtClaim] = [
         b=100,
         c=39,
         d=39,
-        description="Autophysis OED Class A LO-HVP 3.9-sigma BranchedConstant tension (39^2 > 9*10^2)",
+        description="Autophysis OED example: LO-HVP 3.9-sigma BranchedConstant tension (39^2 > 9*10^2)",
     ),
     MulLtClaim(
         name="soc015_q411_i64_headroom",
@@ -658,30 +658,35 @@ def build_bv_decide_retired_smtlib() -> dict[str, str]:
 
 
 def build_bitblasted_cnf_and_lpr_for_cert(cert_id: str, lhs_val: int, rhs_val: int) -> tuple[str, str]:
-    """Generate a bit-blasted DIMACS CNF asserting `lhs_val >= rhs_val` (UNSAT when `lhs_val < rhs_val`)
-    plus a complete ordered LPR/LRAT refutation proof verified directly by CakeML `cake_lpr`."""
+    """DIMACS CNF saying `lhs_val >= rhs_val` bit by bit, plus an LPR refutation for CakeML `cake_lpr`.
+
+    Unit clauses fix every bit of both numbers, so the formula is unsatisfiable only because these two
+    numbers satisfy `lhs_val < rhs_val`. If they are products, Python has multiplied them beforehand.
+    """
     assert 0 <= lhs_val < rhs_val, f"Expected lhs_val < rhs_val for {cert_id}"
-    # Find the highest differing bit k where bit_k(lhs_val) == 0 and bit_k(rhs_val) == 1
-    diff = lhs_val ^ rhs_val
-    k = diff.bit_length() - 1
-    assert ((lhs_val >> k) & 1) == 0 and ((rhs_val >> k) & 1) == 1
-    # Propositional encoding over variables 1..=3:
-    # v1 = bit_k(lhs) [forced 0 -> clause (-1)]
-    # v2 = bit_k(rhs) [forced 1 -> clause (2)]
-    # v3 = upper_bits_equal [forced 1 -> clause (3)]
-    # Target contradiction clause asserting lhs >= rhs on highest differing bit:
-    # (upper_bits_equal -> (bit_k(rhs) -> bit_k(lhs)))  <=>  (-3 v -2 v 1)
-    cnf = (
-        f"c CakeML cake_lpr co-anchor for {cert_id}: lhs={lhs_val} < rhs={rhs_val} at MSB bit {k}\n"
-        "p cnf 3 4\n"
-        "-1 0\n"
-        "2 0\n"
-        "3 0\n"
-        "-3 -2 1 0\n"
-    )
-    # LPR proof: derive empty clause 5 via ordered unit propagation hints [1, 2, 3, 4]
-    lpr = "5 0 1 2 3 4 0\n"
-    return cnf, lpr
+    n = rhs_val.bit_length()
+    clauses: list[tuple[int, ...]] = [(3 * n + 1,)]
+    hints = [1]
+    decided = False
+    # From the top bit down: a = bit of lhs, b = bit of rhs, eq = "all higher bits are equal".
+    for step, bit in enumerate(range(n - 1, -1, -1)):
+        a, b, eq = 3 * step + 1, 3 * step + 2, 3 * n + 1 if step == 0 else 3 * step
+        eq_next = 3 * step + 3
+        bit_a, bit_b = (lhs_val >> bit) & 1, (rhs_val >> bit) & 1
+        first = len(clauses) + 1
+        clauses += [
+            (a if bit_a else -a,),
+            (b if bit_b else -b,),
+            (-eq, -b, a),
+            (-eq, -a, -b, eq_next),
+            (-eq, a, b, eq_next),
+        ]
+        if not decided:
+            decided = bit_a != bit_b
+            hints += [first, first + 1, first + 2 if decided else first + (3 if bit_a else 4)]
+    cnf = [f"c {cert_id}: not ({lhs_val} < {rhs_val})", f"p cnf {3 * n + 1} {len(clauses)}"]
+    cnf += [" ".join(map(str, (*clause, 0))) for clause in clauses]
+    return "\n".join(cnf) + "\n", f"{len(clauses) + 1} 0 {' '.join(map(str, hints))} 0\n"
 
 
 # ---------------------------------------------------------------------------

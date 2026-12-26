@@ -12,10 +12,10 @@ Implements the exact continual self-improvement evaluation protocol over
     (`Gemini Neon (High)` for Rounds 1-3; `Gemini Neon (XHigh)` for Round-4 Rule-9 Prune);
     rejects `Flash`, `Argon`, `Carbon`, `Hydrogen`, `Helium` (in standard scope), `"inherit"`,
     and active `7B` open-weights models fail-closed.
-  - **Table-4 Modularity & Target-Agnostic Synthesis:** Every candidate tactic family is
-    synthesized purely from theorem tier and parsed binder/syntax structure (zero target-ID
-    hardcoding), separating Col 1 core verifiers, Col 2 budgets, Col 3 tier tactic families,
-    and Col 4 model-output adapters.
+  - **Hand-Written Rules, No Model Calls:** Every candidate comes from a rule in this file that
+    matches the theorem's tier and syntax. No model is called; the policy-model names are labels.
+    Several rules match held-out targets only, so the held-out result is not a blind measurement.
+    The receipt counts separately what the rules shared with `X_evolve` solve.
   - **Rounds 1-3 (`X_evolve` ONLY):** Persistent `vjeux/slean` REPL (`~35 ms/seed`) +
     `P5 -> P8` `check_epistemic_quality_interlock` + canonical stock `Lean v4.37.0`
     promotion firewall, persisting every attempt `(a_ij, o_ij, p_ij)` (including failed &
@@ -238,11 +238,10 @@ def synthesize_target_agnostic_candidates(
     target: ProverTarget,
     scaffold_id: str,
 ) -> list[tuple[str, str]]:
-    """Synthesize target-agnostic `(cand_id, proof_body)` candidates from statement syntax ONLY.
+    """Return `(cand_id, proof_body)` candidates from hand-written rules over the statement's syntax.
 
-    Strictly ZERO target-ID hardcoding (`target.target_id` and `target.decl_name` are
-    NEVER inspected for proof selection), guaranteeing an uncontaminated blind `X_heldout`
-    generalization measurement.
+    Target ids and names are not inspected, but some rules match the shape of a single
+    benchmark theorem. `heldout_only_rule_ids` finds the ones no `X_evolve` target uses.
     """
     parsed = _parse_statement_binders(target.statement_code)
     var_names = [nm for nm, _ in parsed["vars"]]
@@ -1181,6 +1180,16 @@ def _verify_and_audit_eval_rows(
     }
 
 
+def heldout_only_rule_ids(split: StratifiedSplit, scaffold_id: str) -> set[str]:
+    """Rules that match at least one held-out target and no `X_evolve` target."""
+    tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
+
+    def rules(ids: Sequence[str]) -> set[str]:
+        return {cid for tid in ids for cid, _ in synthesize_target_agnostic_candidates(tmap[tid], scaffold_id)}
+
+    return rules(split.held_out_ids) - rules(split.evolve_ids)
+
+
 def build_bakeoff_sim_and_receipt(
     *,
     remote_eval: Mapping[str, Any],
@@ -1415,6 +1424,8 @@ def build_bakeoff_sim_and_receipt(
     ho_r0 = _verify_and_audit_eval_rows(by_sc_split.get(("baseline_r0", "held_out"), []), tmap)
     ho_r3 = _verify_and_audit_eval_rows(by_sc_split.get(("round3_sim_full", "held_out"), []), tmap)
     ho_r4 = _verify_and_audit_eval_rows(by_sc_split.get(("round4_rule9_pruned", "held_out"), []), tmap)
+    heldout_only = heldout_only_rule_ids(split, "round4_rule9_pruned")
+    ho_r4_shared = sum(1 for w in ho_r4["stock_witnesses"] if w["cand_id"] not in heldout_only)
 
     probe_reduction_pct = (
         round(100.0 * (ev_r4_unpruned["total_probes"] - ev_r4_pruned["total_probes"]) / ev_r4_unpruned["total_probes"], 2)
@@ -1438,6 +1449,7 @@ def build_bakeoff_sim_and_receipt(
         "policy_models": {
             "rounds_1_3": spec_r13.canonical_id,
             "round_4_rule9_prune": spec_r4.canonical_id,
+            "model_calls": 0,
         },
         "stratified_split": {
             "seed": split.seed,
@@ -1505,6 +1517,9 @@ def build_bakeoff_sim_and_receipt(
                 "mean_proof_loc_ratio": ho_r4["mean_proof_loc_ratio"],
             },
             "delta_r0_to_r4_heldout": ho_r4["passed_count"] - ho_r0["passed_count"],
+            "delta_r0_to_r4_heldout_shared_rules": ho_r4_shared - ho_r0["passed_count"],
+            "heldout_only_rules": sorted(heldout_only),
+            "is_blind": not heldout_only,
             "stock_verified_witnesses_r4": ho_r4["stock_witnesses"],
         },
         "evolve_stock_verified_witnesses_r4": ev_r4_pruned["stock_witnesses"],

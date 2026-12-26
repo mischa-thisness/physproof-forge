@@ -33,6 +33,7 @@ from forge.mm0_edag_coanchor import (
     simulate_frontier_rv64im_zoh,
     verify_frontier_rv64im_pcbm_parity,
 )
+from tests.test_bdag_and_mm0_coanchor import refutes
 
 
 def _balanced_parens(text: str) -> bool:
@@ -92,8 +93,7 @@ class TestChaChaPolyCoanchor(unittest.TestCase):
             self.assertIn(f"theorem {cl.name}:", mm0_text)
             self.assertLess(cl.a * cl.b, cl.c * cl.d, cl.name)
             cnf, lpr = build_bitblasted_cnf_and_lpr_for_cert(cl.name, cl.a * cl.b, cl.c * cl.d)
-            self.assertIn("p cnf 3 4", cnf)
-            self.assertEqual(lpr.strip(), "5 0 1 2 3 4 0")
+            self.assertTrue(refutes(cnf, lpr), cl.name)
 
     def test_acrobot_hybrid4d_rv64im_pcbm_256_parity_and_tamper(self) -> None:
         bundle = load_embedded_frontier_bundle()

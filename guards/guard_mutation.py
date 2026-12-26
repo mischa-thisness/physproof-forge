@@ -2658,6 +2658,42 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_paid_machine_safety.TestBillingKillSwitch.test_function_that_is_not_active_is_not_a_success",
         description="Reports the $1 cap as installed although its function is not active",
     ),
+    GuardMutant(
+        mutant_id="purity_existing_folder_guard_disabled",
+        rel_path="campaigns/purity_graduation_worker.py",
+        anchor="        if worktree_dir.exists() and (not",
+        replacement="        if False and (not",
+        positive_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_safety_guards_worktree_session_cu_and_scrub",
+        negative_test="tests.test_purity_graduation_worker.TestPurityGraduationWorker.test_folder_with_files_is_refused_and_left_alone",
+        description="Uses a folder that already holds files as a worktree",
+    ),
+    GuardMutant(
+        mutant_id="weakbsd_axiom_audit_disabled",
+        rel_path="campaigns/weakbsd_replay_runner.py",
+        anchor="                if final_rc == 0 and not uses_only_standard_axioms(",
+        replacement="                if False and not uses_only_standard_axioms(",
+        positive_test="tests.test_paid_machine_safety.TestWeakBSDReplay.test_normal_resume_stops_the_machine",
+        negative_test="tests.test_paid_machine_safety.TestWeakBSDReplay.test_replay_that_rests_on_other_axioms_has_not_passed",
+        description="Passes a weak-BSD replay whose theorem rests on other axioms",
+    ),
+    GuardMutant(
+        mutant_id="c3b_foreign_signal_guard_disabled",
+        rel_path="campaigns/c3b_hepdata_pyhf.py",
+        anchor="    if len(signal_names) != 1:",
+        replacement="    if False:",
+        positive_test="tests.test_wave2_campaigns.TestC3aAndC3bCollider.test_c3b_g1_human_gate_and_cls_exclusion",
+        negative_test="tests.test_wave2_campaigns.TestC3aAndC3bCollider.test_c3b_uses_only_the_signal_of_the_requested_model",
+        description="Computes a limit without exactly one signal sample of the requested model",
+    ),
+    GuardMutant(
+        mutant_id="sbi18d_missing_cross_check_accepted",
+        rel_path="wave2/sbi_flow_boed_18d.py",
+        anchor="        if smelli_audit.get(key) is None:",
+        replacement="        if False:",
+        positive_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_smoke_18d_calibration_fp64_and_oed_lock_pass",
+        negative_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_physics_cross_check_that_did_not_run_is_refused",
+        description="Accepts an 18-parameter report whose smelli or CLASS check did not run",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

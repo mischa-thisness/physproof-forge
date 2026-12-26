@@ -992,14 +992,14 @@ def render_uv_sweep_verdict_card(
 
 **Overall Gate Status:** `{verdict}` · **Outcome:** `{episode_outcome}` · **Class-C Trust Tier:** `{REQUIRED_CLASS_C_TRUST_TIER}` · **Cumulative Trials:** `{trial_info['cumulative_trials']}` (`-{trial_info['look_elsewhere_penalty_nats']} nats` look-elsewhere penalty)
 
-## 1. Real UV/BSM 4-Diagnostic Occam Panel (12 Observables: 8 `flavio` + 2 `pyhf` + WP25 `g-2` + PDG 2026 `N_nu`)
+## 1. Real UV/BSM 4-Diagnostic Occam Panel (12 Observables: 8 `flavio` + 2 placeholder `pyhf` bins + WP25 `g-2` + PDG 2026 `N_nu`)
 
 | UV Model (`g_eff in [-0.35, +0.35]`, `M in [1.5, 15] TeV`) | `log B_10` (`nautilus` / `dynesty`) | Drift (nats) | `±1` Dec (`0.1x / 1x / 10x`) | `d_G` | Profile `dChi2` | `dMDL` (UV-SM) | Trial-Adj `log B_10` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 {chr(10).join(model_rows)}
 
 - **Planted SM-Null Control (`{null_control_occam['model_id']}` on SM-exact synthetic data):** `log B_10 = {null_control_occam['nautilus_1x']['log_b10']:+.4f}` (`dynesty = {null_control_occam['dynesty_1x']['log_b10']:+.4f}`, drift `{null_control_occam['two_sampler_drift_nats']:.4f} nats`), `dMDL = {null_control_occam['clean_room_mdl']['delta_mdl_bsm_minus_sm']:+.3f}` (`{null_control_occam['clean_room_mdl']['mdl_prefers']}`) — **0 false BSM hits (`PASS`)**.
-- **Honest Empirical Verdict:** All 4 templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the uniform global 4-model look-elsewhere penalty (`-{global_le_penalty:.4f} nats`) to every model. Under global trial adjustment, `SM_NULL` beats `u1_b_minus_l` (crushed by LHC valence-quark dilepton bounds), `scalar_lq_s3`, and `vector_lq_u1` (restricted by `BR(Bs->mumu)`), while `{best_model_id}` drops to `{best_global_adj:+.4f} nats` (`< +2.0 nats` Bayes threshold) with `d_G > 2` non-Gaussian boundary curvature and omitted hadronic `c cbar` charm-loop form-factor uncertainties — triggering a mandatory Blind Review `HOLD` (`promotion_allowed = False`).
+- **Honest Empirical Verdict:** All 4 templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the uniform global 4-model look-elsewhere penalty (`-{global_le_penalty:.4f} nats`) to every model. Under global trial adjustment, `SM_NULL` beats `u1_b_minus_l` (held down by the two-bin high-`pT` channel, whose yields are placeholders without a source, so this is no LHC limit), `scalar_lq_s3`, and `vector_lq_u1` (restricted by `BR(Bs->mumu)`), while `{best_model_id}` drops to `{best_global_adj:+.4f} nats` (`< +2.0 nats` Bayes threshold) with `d_G > 2` non-Gaussian boundary curvature and omitted hadronic `c cbar` charm-loop form-factor uncertainties — triggering a mandatory Blind Review `HOLD` (`promotion_allowed = False`).
 
 ## 2. Post-Hoc Exact Shimmed `smelli v2.4.3` Single-Point Audit (`fork -> spawn`, `BLAS=1`)
 
@@ -1110,7 +1110,7 @@ def run_uv_sweep(
         )
         fus_model = (
             f"Off-kernel Class C tree-level {tmpl.model_id} matching onto 8-obs quadratic WET + "
-            f"2-bin pyhf (fixed nominal background nuisances gamma=1.0) + WP25 g-2 + PDG26 N_nu "
+            f"2 placeholder pyhf bins without a data source (fixed nominal background nuisances gamma=1.0) + WP25 g-2 + PDG26 N_nu "
             f"(prior_flip={res['prior_decade_sweep']['sign_flip_detected']})."
         )
         t_info = record_trial_ledger(
@@ -1426,7 +1426,7 @@ def run_uv_sweep(
 
     first_unjustified_step = (
         f"Off-kernel Class C tree-level UV matching ({best_model_id}: g_eff={best_g:.4f}, "
-        f"M={best_m_tev:.2f} TeV) onto 8-observable quadratic WET + 2-bin pyhf (fixed nominal "
+        f"M={best_m_tev:.2f} TeV) onto 8-observable quadratic WET + 2 placeholder pyhf bins without a data source (fixed nominal "
         f"background nuisances gamma=1.0) + WP25 g-2 + "
         f"PDG26 N_nu (prior +/-1-dec sign flip={'YES' if best_prior_flip else 'NO'}, "
         f"post-hoc smelli max drift={smelli_audit['max_abs_dchi2_drift']} dChi2; "

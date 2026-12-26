@@ -600,13 +600,18 @@ def break_after_start_factory(cloud: FakeColab):
     return render
 
 
+def _axioms(names: str) -> str:
+    return f"'{weakbsd_replay_runner.WEAKBSD_MAIN_THEOREM}' depends on axioms: [{names}]\n"
+
+
 class TestWeakBSDReplay(_InTempDir):
     NAME = "exp-weakbsd-replay-u1"
 
     def setUp(self) -> None:
         super().setUp()
         self.clock = 0.0
-        self.poll: dict = {"rc": 0, "status": "PASSED", "built_oleans": 10, "used_gib": 1.0, "ram_gib": 47.0}
+        self.poll: dict = {"rc": 0, "status": "PASSED", "built_oleans": 10, "used_gib": 1.0, "ram_gib": 47.0,
+                           "axioms_excerpt": _axioms("propext,\n Classical.choice,\n Quot.sound")}
         self.token_reads = 0
         setup = {"proj_dir": "/p", "ram_gib": 47.0, "cpus": 24, "mathlib_oleans": 1, "setup_dt_s": 1.0,
                  "radcom_audit": {"ok": True}}
@@ -655,6 +660,15 @@ class TestWeakBSDReplay(_InTempDir):
     def test_normal_resume_stops_the_machine(self) -> None:
         code, printed = self._resume()
         self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+
+    def test_replay_that_rests_on_other_axioms_has_not_passed(self) -> None:
+        for answer in (_axioms("propext, sorryAx"), "", _axioms("propext").replace("weakBSD", "other")):
+            with self.subTest(answer):
+                self.token_reads = 0
+                self.poll["axioms_excerpt"] = answer
+                code, _ = self._watch()
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(Path("r.json").read_text())["status"], "AXIOM_AUDIT_FAILED")
 
     def test_slow_or_failed_start_is_cleaned_up_or_reported(self) -> None:
         canary = ("g2-1-canary", "--gcs-bucket", "bucket-x", "--receipt", "r.json")

@@ -1315,9 +1315,10 @@ class ProspectiveOedWitness:
     cal_ancestors: tuple[str, ...]
     eig_ball: ArbBallExact
     null_control: bool = False
+    synthetic_samples: bool = False
 
     def is_class_a_promotable(self) -> bool:
-        if self.null_control:
+        if self.null_control or self.synthetic_samples:
             return False
         if self.causal_status != "ProspectivePreCommitted":
             return False
@@ -1353,6 +1354,7 @@ class ProspectiveOedWitness:
             "eig_ball": self.eig_ball.to_edag_dict(),
             "eig_lo_scaled": lo_s,
             "eig_hi_scaled": hi_s,
+            "synthetic_samples": self.synthetic_samples,
             "class_a_eligible": self.is_class_a_promotable(),
             "epistemic_class_code": "0x0007" if self.is_class_a_promotable() else "0x0005",
             "neural_surrogates_in_e4": 0,
@@ -1362,7 +1364,10 @@ class ProspectiveOedWitness:
 
 def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
     """Run clean-room ArbBall OED verification across 100 synthetic nulls, WP25 g-2 control,
-    and 3 ProspectivePreCommitted discovery targets (Rb-Cs alpha, tau_n, LO-HVP).
+    and 3 worked examples (Rb-Cs alpha, tau_n, LO-HVP).
+
+    The examples exercise the exact arithmetic only. Their samples come from a formula and their
+    hashes are placeholders, so nothing was pre-registered and none of them can be promoted.
     """
     S = 1 << 20
     # 1. 100 deterministic synthetic null controls (samples centered near 0 with dispersion)
@@ -1394,7 +1399,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         null_control=True,
     )
 
-    # 3. ProspectivePreCommitted OED Witnesses (3 targets with exact integer Bernstein bounds > 0!)
+    # 3. Worked examples with made-up samples (exact integer Bernstein bounds > 0)
     # Target 1: 5.49sigma Rb-87 vs Cs-133 fine-structure constant recoil interferometry
     rb_cs_samples = [920000 + ((i * 131) % 24000) for i in range(256)]
     rb_cs_raw = empirical_bernstein_dyadic_lb(rb_cs_samples, scale_exp=-20, range_b_scaled=S, log_inv_delta_scaled=6 * S)
@@ -1412,6 +1417,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         analog_systematic_half_width_lsb=18,
         cal_ancestors=("Rb87-LKB-2020-Raman", "Cs133-Berkeley-2018-Bloch"),
         eig_ball=rb_cs_excess,
+        synthetic_samples=True,
     )
 
     # Target 2: 4.4-5.1sigma Neutron lifetime bottle (UCNtau) vs cold-beam (NIST BL2/BL3)
@@ -1431,6 +1437,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         analog_systematic_half_width_lsb=24,
         cal_ancestors=("UCNtau-LANL-2021", "NIST-BL3-ProtonTrap"),
         eig_ball=tau_n_excess,
+        synthetic_samples=True,
     )
 
     # Target 3: LO-HVP CMD-3 vs BaBar/KLOE/BMW dispersive-lattice window
@@ -1450,6 +1457,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         analog_systematic_half_width_lsb=31,
         cal_ancestors=("CMD3-2023-2pi", "MUonE-t-channel-HVP"),
         eig_ball=hvp_excess,
+        synthetic_samples=True,
     )
 
     witnesses = [w_rb_cs, w_tau_n, w_hvp]
@@ -1473,6 +1481,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         "g2_oed_gate_pass": (
             null_false_positives == 0
             and not wp25_control.is_class_a_promotable()
-            and len(promotable) >= 2
+            and not promotable
+            and all(w.eig_ball.strictly_positive() for w in witnesses)
         ),
     }

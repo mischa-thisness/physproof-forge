@@ -47,6 +47,14 @@ class TestSbiFlowBoed18D(unittest.TestCase):
             msg=f"Expected ood_misspecification_gate_failed, got {errs}",
         )
 
+    def test_physics_cross_check_that_did_not_run_is_refused(self) -> None:
+        _, fp64 = build_smoke_track_b_reports()
+        for key in ("smelli_global_obs", "max_dchi2_drift", "class_rd_dn0_mpc", "class_rd_dn030_mpc"):
+            bad = copy.deepcopy(fp64)
+            bad["smelli_class_audit"][key] = None
+            _, errs = validate_fp64_two_sampler_and_boed(bad)
+            self.assertEqual(errs, [f"physics_cross_check_not_run:{key}"])
+
     def test_class_c_mislabeling_as_class_a_rejected(self) -> None:
         sbi, _ = build_smoke_track_b_reports()
         bad = copy.deepcopy(sbi)

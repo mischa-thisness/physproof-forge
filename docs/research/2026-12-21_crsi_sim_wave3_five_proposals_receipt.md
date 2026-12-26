@@ -1,5 +1,7 @@
 # CRSI + Self-Improvement Memory Wave 3 Receipt: Audit Distiller, Real-Corpus Frontier Burndown, Bidirectional `SystemSIM <-> ForgeSIM` Bridge, Subtractive Lock + α-Blindness Canary & `nanoda_lib` `CIC_0` Fast Path
 
+> **Correction (2026-12-26).** The equal result after renaming (`8/12`) doesn't show generalization. The rules look at the shape of a statement, not at names, and the rules behind the seven additional proofs fit held-out targets only. See the correction in the [Wave 2 receipt](2026-12-21_crsi_sim_bakeoff_and_cross_isa_receipt.md).
+
 - **Date:** 2026-12-21
 - **Trust Boundary:** `kernel_authority == 0` (`trust_tier: "class_c_empirical_unverified_by_kernel"` for aggregate receipts; individual Lean proofs verified strictly by canonical stock `leanprover/lean4:v4.37.0` and unmodified Rust `nanoda_lib 0.4.33` Wasm)
 - **Model Policy:** Constitutional Model Floor (`Gate G0-Model`: `>= Gemini Neon` everywhere; `Gemini Helium` strictly for `corpus_module_swarm >= 50` modules; `0` `Argon` / `Flash` / `Carbon` / `Hydrogen` / active `7B`)

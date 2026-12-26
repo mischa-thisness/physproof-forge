@@ -30,6 +30,7 @@ from campaigns.purity_graduation_worker import (
     evaluate_u1_expiry_drain,
     has_lean_verdict,
     main as worker_main,
+    prepare_isolated_worktree,
     render_morning_digest_markdown,
     resolve_colab_slot,
     run_hygiene_gate,
@@ -189,6 +190,16 @@ class TestPurityGraduationWorker(unittest.TestCase):
         res = transform_lean_assert_no_sorry(src)
         self.assertFalse(res.changed)
         self.assertIsNotNone(res.error)
+
+    def test_folder_with_files_is_refused_and_left_alone(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src, folder = Path(td) / "PhysProof", Path(td) / "notes"
+            _make_mini_physproof(src)
+            folder.mkdir()
+            (folder / "mine.txt").write_text("keep", encoding="utf-8")
+            with self.assertRaisesRegex(PurityGraduationError, "already holds files"):
+                prepare_isolated_worktree(source_repo=src, worktree_dir=folder)
+            self.assertEqual((folder / "mine.txt").read_text(encoding="utf-8"), "keep")
 
     def test_safety_guards_worktree_session_cu_and_scrub(self) -> None:
         with tempfile.TemporaryDirectory() as td:

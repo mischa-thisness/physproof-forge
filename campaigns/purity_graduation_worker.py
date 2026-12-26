@@ -62,7 +62,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -924,8 +923,10 @@ def prepare_isolated_worktree(
     cloned_now = False
     if not (worktree_dir / ".git").exists():
         worktree_dir.parent.mkdir(parents=True, exist_ok=True)
-        if worktree_dir.exists():
-            shutil.rmtree(worktree_dir)
+        if worktree_dir.exists() and (not worktree_dir.is_dir() or any(worktree_dir.iterdir())):
+            raise PurityGraduationError(
+                "worktree_dir already holds files and is not a git checkout; choose an empty or new folder"
+            )
         proc = runner_fn(
             ["git", "clone", "--no-hardlinks", str(source_repo), str(worktree_dir)],
             stdin=subprocess.DEVNULL,

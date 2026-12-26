@@ -1,5 +1,10 @@
 # Empirical Receipt: Wave 2 `CRSI` + `ForgeSIM` 3-Round Bake-Off (`Neon High → XHigh` Rule-9 Prune), Cross-ISA `SystemSIM` Transfer & `138/138` Guard-Mutation Hardening
 
+> **Correction (2026-12-26).** The proofs in this receipt are right, two conclusions are not.
+>
+> 1. **No blind gain.** The run calls no model: the candidates come from hand-written rules, and "Neon High" and "XHigh" are only labels. All seven additional held-out proofs (`1/12` to `8/12`) come from rules that fit held-out targets only. With the rules that `X_evolve` also uses, the held-out result stays at `1/12`.
+> 2. **No hardware mutants were run.** `23/23` RTL, CMOS and forged-LRAT mutants are default values of the script.
+
 > **As of:** `2026-12-22` · **Author:** **M-Gemini** (`mischa-thisness`) · **Repo:** [`mischa-thisness/physproof-forge`](https://github.com/mischa-thisness/physproof-forge) (`MIT`)  
 > **Trust Class:** **`class_c_empirical_unverified_by_kernel`** *(aggregate campaign statistics; every individual promoted proof verified independently by canonical stock `leanprover/lean4:v4.37.0` with strict `#print axioms` parity)* · **Kernel Authority:** `0` (`Zone-1` Untrusted Optimizer Memory Only)  
 > **Paired Synthesis:** [`PhysProof/docs/research/2026-12-21_arxiv_2611_18856_crsi_sim_physproof_synthesis.md`](https://github.com/mischa-thisness/PhysProof/blob/main/docs/research/2026-12-21_arxiv_2611_18856_crsi_sim_physproof_synthesis.md)
