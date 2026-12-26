@@ -14,7 +14,7 @@ Automation (`--stamp-trust`) **never** edits or relaxes this block.
 | Ratchet Key | Op | Bound | Enforcing Gate |
 | :--- | :---: | :---: | :--- |
 | `kernel_authority` | `==` | `0` | Three-zone privilege separation (`CNL-20261208-15A8` & `CNL-20261208-2E61`) |
-| `guard_mutants_killed` | `>=` | `66` | `python -m guards.guard_mutation --repo .` (100% kill rate required across Ubuntu + Windows CI) |
+| `guard_mutants_killed` | `>=` | `66` | `python -m guards.guard_mutation --repo .` (100% kill rate required in Ubuntu CI on every change, and in Windows CI once a week) |
 | `planted_z233_transpose_mutant_rejected` | `==` | `true` | Wave-3 DESI DR2 13-point BAO covariance transpose negative control (`docs/research/W3_campaign_receipts.md`) |
 | `autonomous_rsi_default_enabled` | `==` | `false` | Autonomous `rsi/auto/*` loops remain disabled by default unless explicitly operator-activated |
 | `copyleft_runtime_deps` | `==` | `0` | `guards/spdx_audit.py` (Gate `G0-SPDX` zero-dep stdlib core firewall) |

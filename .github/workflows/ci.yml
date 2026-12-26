@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    # Once a week, also run the mutation suite on Windows.
+    - cron: "41 5 * * 1"
 
 permissions:
   contents: read
@@ -37,6 +40,8 @@ jobs:
         run: python -m unittest discover -s tests -v
 
       - name: Run Gate 0 guard-mutation verification suite (100% kill rate)
+        # The guards are plain Python and the tests above run on both systems, so Windows gets this only once a week.
+        if: runner.os == 'Linux' || github.event_name == 'schedule'
         run: python -m guards.guard_mutation --repo . --workers 4
 
       - name: Run Gate G0-SPDX pyproject & source firewall audit

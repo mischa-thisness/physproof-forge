@@ -245,7 +245,7 @@ Ratified under [`CNL-20261209-2612`](guards/spec_amendment_critic.py) and delibe
 
 ### 6. Single-Guard Mutation CI Gate (`guards/guard_mutation.py`)
 
-Positive unit tests alone cannot catch an accidental deletion or weakening of a fail-closed guard. [`guards/guard_mutation.py`](guards/guard_mutation.py) (`schema: "physproof-guard-mutation/v1"`, blocking on both Ubuntu and Windows 11 in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)) mirrors `physproof-system`'s `21/21` hardware mutant gate across **`56` mutated modules (`11` `guards/` + `24` `campaigns/` + `13` `forge/` + `4` `control/` + `2` `tools/` + `2` `wave2/`)**:
+Positive unit tests alone cannot catch an accidental deletion or weakening of a fail-closed guard. [`guards/guard_mutation.py`](guards/guard_mutation.py) (`schema: "physproof-guard-mutation/v1"`, blocking on Ubuntu in [`.github/workflows/ci.yml`](.github/workflows/ci.yml), and run on Windows once a week) mirrors `physproof-system`'s `21/21` hardware mutant gate across **`56` mutated modules (`11` `guards/` + `24` `campaigns/` + `13` `forge/` + `4` `control/` + `2` `tools/` + `2` `wave2/`)**:
 
 - Stages an isolated temporary copy (never modifying the working tree) and confirms unmodified baseline tests (`683` across `67` test files) pass. A control test that is skipped counts as a failure.
 - Applies **`275` cataloged single-guard weakening mutants**, requiring unique source anchors, clean `py_compile`, **positive control PASS** (prevents crashes/syntax errors masquerading as kills), and **negative control FAIL** (**`275/275` `100%` kill rate required**).
@@ -448,7 +448,7 @@ physproof-forge/
 │   ├── test_omnibus_and_pple.py       # Split PPLE v1 fixtures & Omnibus.lean 3-shard honest-tier extractor tests
 │   ├── test_wave2_campaigns.py        # Wave 2 C1 NIST Bell, C5 QPU, C3a CERN CMS & C3b HEPData negative-control tests
 │   └── test_wave3_campaigns.py        # Wave 3 C4 JAX cosmology (z=2.330 transpose kill) & C2 LVK Kerr area tests
-├── .github/workflows/ci.yml  # Blocking Ubuntu + Windows 11 stdlib tests, 275/275 mutation CI & transitive G0-SPDX audit
+├── .github/workflows/ci.yml  # Blocking Ubuntu + Windows 11 stdlib tests & transitive G0-SPDX audit, 275/275 mutation CI (Ubuntu; Windows weekly)
 ├── docs/
 │   ├── README.md                    # Public index of Executive Council records, Deep Research dossiers & campaign receipts
 │   ├── mvw2_pilot_verdict_card.md   # Verified 1-screen Gate G1-MVW2 Human Verdict Card (Cert #1)
