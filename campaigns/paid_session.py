@@ -22,6 +22,7 @@ import re
 import signal
 import subprocess
 import sys
+import time
 from typing import Any, TypeVar
 
 _Row = TypeVar("_Row")
@@ -240,6 +241,36 @@ class PaidSession:
             f"MACHINE MAY STILL BE RUNNING (and billing): {self.name} on {self.slot.upper()} "
             f"({outcome.detail}). Check `bitflux-colab --slot {self.slot} sessions`."
         )
+
+
+def delete_gce_vm(delete_cmd: Sequence[str]) -> StopOutcome:
+    """Run a `gcloud compute instances delete` command until it is certain. Never raises."""
+    absent = 0
+    detail = ""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(15)
+        try:
+            proc = subprocess.run(
+                list(delete_cmd),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            detail = f"delete {type(exc).__name__}"
+            continue
+        error = (proc.stderr or "").strip()
+        detail = f"delete rc={proc.returncode} {error[-300:]}".strip()
+        absent += "not found" in error.lower()
+        # Right after an interrupted `create`, one "not found" can come too early.
+        if proc.returncode == 0 or absent == 2:
+            return StopOutcome(True, detail)
+    return StopOutcome(False, detail)
 
 
 def stop_all_or_raise(sessions: Iterable[PaidSession]) -> None:

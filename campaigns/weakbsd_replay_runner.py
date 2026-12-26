@@ -68,7 +68,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from campaigns.colab_runner import SiblingSessionProtectionError  # noqa: E402
-from campaigns.paid_session import MachineMayBeRunningError, PaidSession, exit_on_sigterm  # noqa: E402
+from campaigns.paid_session import (  # noqa: E402
+    MachineMayBeRunningError,
+    PaidSession,
+    StopOutcome,
+    delete_gce_vm,
+    exit_on_sigterm,
+)
 from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths  # noqa: E402
 
 # ---------------------------------------------------------------------------
@@ -3222,32 +3228,8 @@ def run_gce_highmem_leanchecker(
         receipt_path.parent.mkdir(parents=True, exist_ok=True)
         receipt_path.write_text(json.dumps(rec, indent=2), encoding="utf-8")
 
-    def _delete_vm(zone: str) -> dict[str, Any]:
-        """Delete the VM and say whether that is certain. Never raises."""
-        del_cmd = build_gce_highmem_delete_cmd(gcloud_config=gcloud_config, vm_name=vm_name, zone=zone)
-        absent = 0
-        detail = ""
-        for attempt in range(3):
-            if attempt:
-                time.sleep(15)
-            try:
-                proc = subprocess.run(
-                    del_cmd,
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    timeout=180,
-                    check=False,
-                )
-            except (subprocess.TimeoutExpired, OSError) as exc:
-                detail = type(exc).__name__
-                continue
-            detail = f"rc={proc.returncode} {proc.stderr.strip()[-300:]}".strip()
-            absent += "not found" in proc.stderr.lower()
-            # Right after an interrupted `create`, one "not found" can come too early.
-            if proc.returncode == 0 or absent == 2:
-                return {"ok": True, "vm": vm_name, "zone": zone, "detail": detail}
-        return {"ok": False, "vm": vm_name, "zone": zone, "detail": detail}
+    def _delete_vm(zone: str) -> StopOutcome:
+        return delete_gce_vm(build_gce_highmem_delete_cmd(gcloud_config=gcloud_config, vm_name=vm_name, zone=zone))
 
     def _handle_sig(signum: int, _frame: Any) -> None:
         raise SystemExit(128 + signum)
@@ -3339,7 +3321,7 @@ def run_gce_highmem_leanchecker(
                 vm_zone = ""  # not ours to delete
                 break
             # `create` can also fail after the VM was made, so make sure before trying elsewhere.
-            if not _delete_vm(z)["ok"]:
+            if not _delete_vm(z).confirmed:
                 break
             vm_zone = ""
         if not created_zone:
@@ -3732,12 +3714,13 @@ print("POST_JSON:" + json.dumps({{
     finally:
         try:
             if vm_zone:
-                receipt["teardown"] = _delete_vm(vm_zone)
+                deleted = _delete_vm(vm_zone)
+                receipt["teardown"] = {"ok": deleted.confirmed, "vm": vm_name, "zone": vm_zone, "detail": deleted.detail}
                 _save_receipt(receipt)
-                if not receipt["teardown"]["ok"]:
+                if not deleted.confirmed:
                     raise MachineMayBeRunningError(
                         f"MACHINE MAY STILL BE RUNNING (and billing): VM {vm_name} in {vm_zone} "
-                        f"({receipt['teardown']['detail']}). Google deletes it at the latest "
+                        f"({deleted.detail}). Google deletes it at the latest "
                         f"{max_run_duration_s / 3600.0:.1f} h after its start."
                     )
         finally:

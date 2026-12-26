@@ -19,7 +19,7 @@ from unittest import mock
 from campaigns import colab_runner, overnight_combo_a_sweep, overnight_wave2_gpu_sweep, wave3_kernel_replay_loop
 from campaigns import c1_nist_bell, c2_lvk_kerr_area, c3a_cern_dimuon, c4_jax_cosmology, c5_qpu_shots
 from campaigns import conjecture_falsifier, fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
-from campaigns import crsi_sim_bakeoff, purity_graduation_worker, weakbsd_replay_runner
+from campaigns import crsi_sim_bakeoff, metal_smt_silicon_fuzz, purity_graduation_worker, weakbsd_replay_runner
 from control import clf_cbf_crown_nd
 from forge import prover_swarm
 from tests.fake_colab import REAL_RUN, FakeColab
@@ -722,8 +722,8 @@ class TestWeakBSDReplay(_InTempDir):
         self.assertGreater(self.clock, 60 * 60)
 
 
-class TestWeakBSDOnGoogleCloud(_InTempDir):
-    """`gce-highmem-verify` against a fake `gcloud`."""
+class _OnGoogleCloud(_InTempDir):
+    """A fake `gcloud` whose VMs, one name per zone, exist until they are deleted."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -734,13 +734,6 @@ class TestWeakBSDOnGoogleCloud(_InTempDir):
         self.ssh_hangs: set[int] = set()
         self.ssh_n = 0
         self.cloud.on_other = self._gcloud
-        for name in ("resolve_gcs_sa_json_from_host", "resolve_engine_ingest_token", "mint_gcs_v4_signed_url"):
-            patcher = mock.patch.object(weakbsd_replay_runner, name, lambda *a, **k: "")
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        patcher = mock.patch.object(weakbsd_replay_runner, "resolve_gcs_sa_json_from_host", lambda **k: {"a": "b"})
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def _gcloud(self, words: list[str], **kwargs):
         def done(rc: int, out: str = "", err: str = ""):
@@ -748,6 +741,8 @@ class TestWeakBSDOnGoogleCloud(_InTempDir):
 
         verb = words[4] if words[3] == "instances" else words[3]
         self.gcloud.append(verb)
+        if verb == "list":
+            return done(0, out=json.dumps([{"status": "RUNNING"} for _ in self.vms]))
         zone = next(w for w in words if w.startswith("--zone="))
         if verb == "create":
             if self.create == "stockout":
@@ -770,10 +765,31 @@ class TestWeakBSDOnGoogleCloud(_InTempDir):
                 return done(1, err="The resource was not found")
             self.vms.remove(zone)
             return done(0)
+        if verb == "scp":
+            if Path(words[-4]).is_dir():
+                for name in ("metal_smt_result", "rtl_fault_result", "host_meta"):
+                    (Path(words[-4]) / f"{name}.json").write_text("{}")
+            return done(0)
+        if any("run_lane3" in w for w in words):
+            return done(0, out="LANE3_REMOTE_ALL_DONE")
         self.ssh_n += 1
         if self.ssh_n in self.ssh_hangs:
             raise subprocess.TimeoutExpired(words, kwargs["timeout"])
         return done(0, out="SSH_READY") if self.ssh_n < 3 else done(1)
+
+
+class TestWeakBSDOnGoogleCloud(_OnGoogleCloud):
+    """`gce-highmem-verify` against a fake `gcloud`."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name in ("resolve_gcs_sa_json_from_host", "resolve_engine_ingest_token", "mint_gcs_v4_signed_url"):
+            patcher = mock.patch.object(weakbsd_replay_runner, name, lambda *a, **k: "")
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(weakbsd_replay_runner, "resolve_gcs_sa_json_from_host", lambda **k: {"a": "b"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def _verify(self, *more: str) -> tuple[object, str]:
         self.ssh_n = 0
@@ -827,6 +843,82 @@ class TestWeakBSDOnGoogleCloud(_InTempDir):
         self.assertGreater(self.ssh_n, 2)
         self.assertIn("Hardware probe failed", printed)
         self.assertEqual(self.vms, set())
+
+
+class TestSiliconFuzzer(_OnGoogleCloud):
+    def setUp(self) -> None:
+        super().setUp()
+        self.receipts: list[dict] = []
+        fakes = {
+            "stage_clean_campaign_tarball": lambda repo, path: {},
+            "assemble_verified_receipt": lambda **k: (self.receipts.append(k["run_result"]) or k["run_result"], b""),
+        }
+        for name, fake in fakes.items():
+            patcher = mock.patch.object(metal_smt_silicon_fuzz, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+        def transfer(slot, args):
+            if args[0] == "download":
+                Path(args[-1]).write_text("{}")
+            return 0, ""
+
+        self.cloud.on_exec = lambda slot, args, stdin: (0, "LANE3_REMOTE_ALL_DONE")
+        self.cloud.on_transfer = transfer
+
+    def _main(self, *more: str) -> tuple[object, str]:
+        self.ssh_n = 0
+        with self.cloud.installed():
+            return _outcome(
+                metal_smt_silicon_fuzz.main,
+                ["--execute", "--no-stream", "--gcp-config", "ultra-tertiary", "--verified-credits-usd", "50", *more],
+            )
+
+    def test_normal_run_deletes_the_vm(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.vms, self.gcloud.count("create")), (0, set(), 1), printed)
+        self.assertTrue(self.receipts[0]["teardown"]["verified_zero_orphan_vms"])
+
+    def test_interrupted_or_failed_create_deletes_the_vm(self) -> None:
+        for how in ("timeout", "sigterm", "fail_after_create"):
+            with self.subTest(how):
+                self.vms, self.create = set(), how
+                _, printed = self._main("--no-allow-colab-fallback")
+                self.assertEqual(self.vms, set(), printed)
+
+    def test_failed_delete_is_reported(self) -> None:
+        self.delete = "fail"
+        code, printed = self._main()
+        self.assertNotEqual(code, 0)
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+
+    def test_colab_fallback_stops_its_machine_or_says_so(self) -> None:
+        self.create = "stockout"
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+        for stop_mode, listing_mode in (("fail", "ok"), ("fail", "fail_later")):
+            with self.subTest(stop=stop_mode, listing=listing_mode):
+                self.receipts.clear()
+                self.cloud.named["u3"].clear()
+                self.cloud.stop_mode, self.cloud.listing_mode = stop_mode, "ok"
+                if listing_mode == "fail_later":
+                    exec_ok = self.cloud.on_exec
+                    self.cloud.on_exec = lambda *a: setattr(self.cloud, "listing_mode", "fail") or exec_ok(*a)
+                code, printed = self._main()
+                self.assertNotEqual(code, 0)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertEqual(self.receipts, [])
+
+    def test_colab_fallback_can_be_switched_off(self) -> None:
+        self.create = "stockout"
+        code, _ = self._main("--no-allow-colab-fallback")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.started(), [])
+
+    def test_query_count_that_would_be_refused_later_starts_nothing(self) -> None:
+        code, _ = self._main("--queries", "10")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.gcloud, [])
 
 
 class TestSimulatorBakeoff(_InTempDir):
