@@ -375,6 +375,8 @@ class TestPurityGraduationWorker(unittest.TestCase):
                 calls.append(list(cmd))
                 if cmd[0] == "git":
                     return subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+                if cmd[0] == "bitflux-colab":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] No active sessions found on server.\n", stderr="")
                 joined = " ".join(cmd)
                 if "check_lean_hygiene.py" in joined:
                     return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
@@ -585,6 +587,8 @@ class TestPurityGraduationWorker(unittest.TestCase):
             def timeout_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == "git":
                     return subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+                if cmd[0] == "bitflux-colab":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] No active sessions found on server.\n", stderr="")
                 joined = " ".join(cmd)
                 if "check_lean_hygiene.py" in joined:
                     return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
@@ -655,6 +659,8 @@ class TestPurityGraduationWorker(unittest.TestCase):
             def fake_runner(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
                 if cmd[0] == "git":
                     return subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+                if cmd[0] == "bitflux-colab":
+                    return subprocess.CompletedProcess(cmd, 0, stdout="[colab] No active sessions found on server.\n", stderr="")
                 joined = " ".join(cmd)
                 if "check_lean_hygiene.py" in joined:
                     return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
@@ -729,6 +735,8 @@ class TestPurityGraduationWorker(unittest.TestCase):
         def runner(cmd: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
             if cmd[0] == "git":
                 return subprocess.run(cmd, **kw)  # type: ignore[arg-type]
+            if cmd[0] == "bitflux-colab":
+                return subprocess.CompletedProcess(cmd, 0, stdout="[colab] No active sessions found on server.\n", stderr="")
             if "check_lean_hygiene.py" in " ".join(cmd):
                 return subprocess.CompletedProcess(cmd, 0, stdout="0 violations\n", stderr="")
             calls.append(list(cmd))

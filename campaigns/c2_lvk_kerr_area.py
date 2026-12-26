@@ -32,11 +32,13 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from campaigns.colab_runner import (
+    DEFAULT_LEDGER_PATH,
     CampaignRunSpec,
     CliColabBackend,
     LaneBCampaignRunner,
-    SpendLedger,
+    open_lane_b_ledger,
 )
+from campaigns.paid_session import exit_on_sigterm
 from guards.pple_receipt import assert_zero_pii
 from guards.spdx_audit import (
     SPDX_TIER_CC0,
@@ -1402,7 +1404,7 @@ def run_c2_colab(
     gpu_fallback_reason: str | None = None,
     out_witness_path: Path = Path("out/c2_lvk_kerr_witness.json"),
     out_attribution_path: Path = Path("docs/attributions/C2_ATTRIBUTION.json"),
-    ledger_path: Path = Path("out/wave3_spend_ledger.jsonl"),
+    ledger_path: Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
     """Execute Campaign C2 split Stage 1 (CPU WAN) -> Stage 2 (FP64 A100/H100 or native FP64 CPU)."""
     stage_dir_local = Path("out/c2_staged")
@@ -1410,7 +1412,7 @@ def run_c2_colab(
     handoff_local = stage_dir_local / "c2_gpu_handoff.tar.gz"
 
     backend = CliColabBackend(timeout_s=3600)
-    ledger = SpendLedger(ledger_path)
+    ledger = open_lane_b_ledger(ledger_path)
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
 
     stage_manifest: dict[str, Any] = {}
@@ -1427,6 +1429,7 @@ def run_c2_colab(
                 res = runner.run_campaign(spec, payload_fn=payload_fn)
                 return res["result"], spec.session_name, round(time.monotonic() - t0, 2)
             except Exception as exc:
+                runner.raise_if_machine_may_be_running()
                 last_exc = exc
                 msg = str(exc)
                 if "appears to be lost (404/401)" in msg or "Allocation refused" in msg:
@@ -1466,6 +1469,7 @@ def run_c2_colab(
                     session_name=f"exp-c2-fp64-{run_tag}-a{att}",
                     sku="cpu-highram",
                     estimated_cu=0.40,
+                    max_run_cu=C2_MAX_BUDGET_CU - runner.cu_spent,
                     ttl_minutes=90,
                     requires_fp64=True,
                     has_wan_download=True,
@@ -1509,6 +1513,7 @@ def run_c2_colab(
                     session_name=f"exp-c2-stage-{run_tag}-a{att}",
                     sku="cpu-highram",
                     estimated_cu=0.25,
+                    max_run_cu=C2_MAX_BUDGET_CU - runner.cu_spent,
                     ttl_minutes=60,
                     requires_fp64=True,
                     has_wan_download=True,
@@ -1522,6 +1527,7 @@ def run_c2_colab(
                 "cu_spent": round((w1 / 3600.0) * 0.26, 6),
             }
 
+            runner.raise_if_machine_may_be_running()
             # Stage 2: FP64 A100/H100 (ZERO WAN downloads, strict JAX_ENABLE_X64=1 & float64!)
             sku_order = [gpu_sku] + [s for s in ("a100", "h100") if s != gpu_sku]
             last_gpu_exc: Exception | None = None
@@ -1531,6 +1537,7 @@ def run_c2_colab(
                     session_name=f"exp-c2-gpu-{try_sku}-{run_tag}",
                     sku=try_sku,
                     estimated_cu=2.20,
+                    max_run_cu=C2_MAX_BUDGET_CU - runner.cu_spent,
                     ttl_minutes=45,
                     requires_fp64=True,
                     has_wan_download=False,
@@ -1563,6 +1570,7 @@ def run_c2_colab(
                     last_gpu_exc = None
                     break
                 except Exception as exc:
+                    runner.raise_if_machine_may_be_running()
                     last_gpu_exc = exc
                     if "colab start failed" not in str(exc):
                         raise
@@ -1587,6 +1595,7 @@ def run_c2_colab(
     )
     out_attribution_path.parent.mkdir(parents=True, exist_ok=True)
     out_attribution_path.write_text(json.dumps(attr, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    runner.raise_if_machine_may_be_running()
     return witness
 
 
@@ -1598,10 +1607,11 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--gpu-fallback-reason", default=None)
     p_run.add_argument("--out-witness", default="out/c2_lvk_kerr_witness.json")
     p_run.add_argument("--out-attribution", default="docs/attributions/C2_ATTRIBUTION.json")
-    p_run.add_argument("--ledger", default="out/wave3_spend_ledger.jsonl")
+    p_run.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH))
 
     args = parser.parse_args(argv)
     if args.cmd == "run-colab":
+        exit_on_sigterm()
         witness = run_c2_colab(
             gpu_sku=args.gpu_sku,
             gpu_fallback_reason=args.gpu_fallback_reason,

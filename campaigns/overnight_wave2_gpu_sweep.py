@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import subprocess
 import sys
 import tempfile
 import time
@@ -24,10 +23,11 @@ from campaigns.overnight_combo_a_sweep import (
     OBSERVATORY_URL,
     SKU_CU_HR,
     _shared_telemetry_preamble,
-    allocate_colab_session,
+    allocated_colab_session,
     resolve_observatory_tokens,
     upload_and_exec_colab,
 )
+from campaigns.paid_session import exit_on_sigterm
 
 
 def build_u3_ctrl_crown_script(
@@ -963,23 +963,30 @@ print("[U2-C3a-250M] DONE:", c3a_state["phase"], flush=True)
 
 def run_wave2_lane(lane: str, *, max_hours: float, run_id: str) -> int:
     ingest_token, sync_token = resolve_observatory_tokens()
+    alt_slots: list[str] = []
+    cu_cap = 30.0
     if lane == "u3_ctrl":
-        session = "exp-sweep-crown-u3"
-        slot, sku, fb = allocate_colab_session("u3", session, ["T4", "L4", "G4", "CPU"], alt_slots=["u2"], per_try_timeout_s=35)
-        script = build_u3_ctrl_crown_script(sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=30.0, max_hours=max_hours, fallback_reason=fb, run_id=run_id)
+        slot, session, alt_slots = "u3", "exp-sweep-crown-u3", ["u2"]
+        sku_chain = ["T4", "L4", "G4", "CPU"]
+        build_script = build_u3_ctrl_crown_script
     elif lane == "u1_mdl":
-        session = "exp-sweep-mdl596-u1"
-        slot, sku, fb = allocate_colab_session("u1", session, ["G4", "L4", "T4", "CPU"], alt_slots=[], per_try_timeout_s=35)
-        script = build_u1_mdl596_script(sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=30.0, max_hours=max_hours, fallback_reason=fb, run_id=run_id)
+        slot, session = "u1", "exp-sweep-mdl596-u1"
+        sku_chain = ["G4", "L4", "T4", "CPU"]
+        build_script = build_u1_mdl596_script
     elif lane == "u2_c3a_mega":
-        session = "exp-sweep-c3a-mega-u2"
-        slot, sku, fb = allocate_colab_session("u2", session, ["T4", "L4", "G4", "CPU"], alt_slots=[], per_try_timeout_s=35)
-        script = build_u2_c3a_mega_mc_script(sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=15.0, max_hours=min(2.5, max_hours), fallback_reason=fb, run_id=run_id)
+        slot, session = "u2", "exp-sweep-c3a-mega-u2"
+        sku_chain = ["T4", "L4", "G4", "CPU"]
+        build_script = build_u2_c3a_mega_mc_script
+        cu_cap = 15.0
+        max_hours = min(2.5, max_hours)
     else:
         raise ValueError(f"Unknown wave2 lane: {lane}")
 
-    print(f"[WAVE2-GPU] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr) fallback='{fb}'", flush=True)
-    try:
+    with allocated_colab_session(slot, session, sku_chain, cu_cap=cu_cap, alt_slots=alt_slots) as (slot, sku, fb):
+        print(f"[WAVE2-GPU] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr) fallback='{fb}'", flush=True)
+        script = build_script(
+            sku_name=f"{sku} ({slot.upper()})", cu_hr=SKU_CU_HR[sku], cu_cap=cu_cap, max_hours=max_hours, fallback_reason=fb, run_id=run_id
+        )
         return upload_and_exec_colab(
             slot=slot,
             session=session,
@@ -987,12 +994,6 @@ def run_wave2_lane(lane: str, *, max_hours: float, run_id: str) -> int:
             ingest_token=ingest_token,
             sync_token=sync_token,
             tag=f"wave2_{lane}_{run_id}",
-        )
-    finally:
-        print(f"[WAVE2-GPU] Stopping owned session {session} on {slot.upper()}...", flush=True)
-        subprocess.run(
-            ["bitflux-colab", "--slot", slot, "--no-stream", "stop", "-s", session],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False,
         )
 
 
@@ -1002,6 +1003,7 @@ def main() -> None:
     ap.add_argument("--max-hours", type=float, default=4.0)
     ap.add_argument("--run-id", default=time.strftime("wave2-%Y%m%d-%H%M"))
     args = ap.parse_args()
+    exit_on_sigterm()
     raise SystemExit(run_wave2_lane(args.lane, max_hours=args.max_hours, run_id=args.run_id))
 
 

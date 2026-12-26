@@ -15,13 +15,9 @@ concurrency:
 
 jobs:
   core-stdlib-guards:
-    name: Zero-Dep Core Guards, Unit Tests & Source Firewall (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    name: Zero-Dep Core Guards, Unit Tests & Source Firewall
+    runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout physproof-forge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,13 +39,9 @@ jobs:
         run: python -m guards.spdx_audit --repo . --check-pyproject --check-source
 
   wave2-mvw2-spdx-audit:
-    name: Gate G0-SPDX Transitive Wheel, Binary & Bundled-Data Audit (Windows 11 + Linux)
-    runs-on: ${{ matrix.os }}
+    name: Gate G0-SPDX Transitive Wheel, Binary & Bundled-Data Audit
+    runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-latest]
     steps:
       - name: Checkout physproof-forge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

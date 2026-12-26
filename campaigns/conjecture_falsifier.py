@@ -88,6 +88,7 @@ from campaigns.tri_ultra_swarm_runner import (
     list_slot_sessions,
     load_live_slot_states_from_bitflux,
 )
+from campaigns.paid_session import PaidSession, exit_on_sigterm
 from forge.autophysis_stream import build_autophysis_payload, emit_autophysis_event
 from forge.bdag_exporter import BDAG_MAGIC, export_ndjson_to_bdag
 from functools import lru_cache
@@ -1478,6 +1479,7 @@ def validate_falsifier_colab_plan(
     requires_fp64: bool,
     slot_balance_cu: float,
     pre_existing_sessions: Sequence[str],
+    fallback_skus: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Fail-closed governance gate for Colab U2 ForgeFalsifier execution."""
     violations: list[str] = []
@@ -1505,7 +1507,13 @@ def validate_falsifier_colab_plan(
             )
         if ttl_minutes < 1 or ttl_minutes > min(MAX_GPU_TTL_MINUTES, sku_spec.max_ttl_minutes):
             violations.append(f"ttl_out_of_bounds: {ttl_minutes}")
-        worst_cu = round((ttl_minutes / 60.0) * sku_spec.cu_per_hr, 4)
+        # Any machine type of the fallback chain may be the one that runs.
+        chain_rates = [sku_spec.cu_per_hr] + [
+            COLAB_SKUS[s].cu_per_hr
+            for s in map(normalize_sku, fallback_skus)
+            if s in COLAB_SKUS and (not requires_fp64 or s in FP64_ALLOWED_GPU_SKUS)
+        ]
+        worst_cu = round((ttl_minutes / 60.0) * max(chain_rates), 4)
         if worst_cu > max_cu:
             violations.append(f"ttl_worst_cu_exceeds_cap: {worst_cu:.2f} > {max_cu:.2f}")
 
@@ -2177,7 +2185,6 @@ def execute_live_u2_campaign(
     ttl_minutes: int = FALSIFIER_DEFAULT_TTL_MINUTES,
     live_dispatch: bool = True,
     seed: int = 20261222,
-    provision_timeout_s: int = 28,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
     """Execute the full live Colab U2 GPU -> Snap -> CIC_0 Kernel -> Breakthrough Dispatch run."""
@@ -2197,7 +2204,10 @@ def execute_live_u2_campaign(
         requires_fp64=requires_fp64,
         slot_balance_cu=u2_before.balance_cu,
         pre_existing_sessions=pre_existing_u2,
+        fallback_skus=fallback_skus,
     )
+    session = PaidSession(slot=FALSIFIER_SLOT, name=FALSIFIER_SESSION_NAME, runner=runner)
+    session.check_before_start()
 
     artifact_dir.mkdir(parents=True, exist_ok=True)
     gpu_script_path = artifact_dir / "u2_forge_falsifier_worker.py"
@@ -2206,7 +2216,6 @@ def execute_live_u2_campaign(
 
     allocated_sku = ""
     allocated_fp64 = False
-    provisioned = False
     attempted_skus: list[dict[str, Any]] = []
     t_gpu0 = time.perf_counter()
     gpu_raw: dict[str, Any] = {}
@@ -2224,36 +2233,23 @@ def execute_live_u2_campaign(
             if not flags:
                 continue
             try:
-                p_new = runner(
-                    ["bitflux-colab", "--slot", FALSIFIER_SLOT, "--no-stream", "new", "-s", FALSIFIER_SESSION_NAME, *flags],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=provision_timeout_s,
-                )
-                if p_new.returncode == 0:
-                    allocated_sku = cand_sku
-                    allocated_fp64 = cand_sku in FP64_ALLOWED_GPU_SKUS
-                    provisioned = True
-                    attempted_skus.append({"sku": cand_sku, "status": "allocated"})
-                    break
-                attempted_skus.append({
-                    "sku": cand_sku,
-                    "status": f"rc_{p_new.returncode}",
-                    "detail": ((p_new.stderr or "") + (p_new.stdout or ""))[-180:].strip(),
-                })
+                p_new = session.new(flags)
             except subprocess.TimeoutExpired:
-                # Fail-fast on transient HTTP 503 retry backoff; verify session didn't arrive late
-                live_now = list_slot_sessions(FALSIFIER_SLOT, runner=runner)
-                if FALSIFIER_SESSION_NAME in set(live_now):
-                    allocated_sku = cand_sku
-                    allocated_fp64 = cand_sku in FP64_ALLOWED_GPU_SKUS
-                    provisioned = True
-                    attempted_skus.append({"sku": cand_sku, "status": "allocated_after_timeout"})
-                    break
-                attempted_skus.append({"sku": cand_sku, "status": "timeout_503_backoff"})
-        if not provisioned:
+                session.stop_or_raise()
+                attempted_skus.append({"sku": cand_sku, "status": "timeout"})
+                continue
+            if p_new.returncode == 0:
+                allocated_sku = cand_sku
+                allocated_fp64 = cand_sku in FP64_ALLOWED_GPU_SKUS
+                attempted_skus.append({"sku": cand_sku, "status": "allocated"})
+                break
+            session.stop_or_raise()
+            attempted_skus.append({
+                "sku": cand_sku,
+                "status": f"rc_{p_new.returncode}",
+                "detail": ((p_new.stderr or "") + (p_new.stdout or ""))[-180:].strip(),
+            })
+        if not allocated_sku:
             raise RuntimeError(
                 f"Unable to provision {FALSIFIER_SESSION_NAME} on U2 across {candidates}: {attempted_skus}"
             )
@@ -2336,35 +2332,33 @@ def execute_live_u2_campaign(
         if not gpu_raw:
             raise RuntimeError("Failed to retrieve JSON results from U2 GPU worker.")
     finally:
-        if provisioned:
-            assert_safe_to_stop_session(
-                FALSIFIER_SESSION_NAME,
-                pre_existing_sessions=pre_existing_u2,
-                owned_sessions=(FALSIFIER_SESSION_NAME,),
-            )
-            assert_cross_fleet_session_safe(
-                caller_tenant=TENANT_PHYSPROOF,
-                target_session=FALSIFIER_SESSION_NAME,
-                owned_sessions=(FALSIFIER_SESSION_NAME,),
-                pre_existing_sessions=pre_existing_u2,
-            )
-            runner(
-                [
-                    "bitflux-colab", "--slot", FALSIFIER_SLOT, "--no-stream",
-                    "stop", "-s", FALSIFIER_SESSION_NAME,
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
-            )
+        # The preflight refused if this name was already in use, so the session is ours to stop.
+        assert_safe_to_stop_session(
+            FALSIFIER_SESSION_NAME,
+            pre_existing_sessions=pre_existing_u2,
+            owned_sessions=(FALSIFIER_SESSION_NAME,),
+        )
+        assert_cross_fleet_session_safe(
+            caller_tenant=TENANT_PHYSPROOF,
+            target_session=FALSIFIER_SESSION_NAME,
+            owned_sessions=(FALSIFIER_SESSION_NAME,),
+            pre_existing_sessions=pre_existing_u2,
+        )
+        stop = session.stop()
+        if not stop.confirmed:
+            print(session.warning(stop), file=sys.stderr, flush=True)
 
     gpu_wall_s = round(time.perf_counter() - t_gpu0, 3)
-    post_sessions_u2 = list_slot_sessions(FALSIFIER_SLOT, runner=runner)
-    slots_after = load_live_slot_states_from_bitflux(runner=runner)
-    u2_after = next((s for s in slots_after if s.slot == FALSIFIER_SLOT), None)
-    settled_u2_cu = round(max(0.0, u2_before.balance_cu - (u2_after.balance_cu if u2_after else u2_before.balance_cu)), 4)
+    # The paid part is over. What cannot be read now is null in the receipt and loses no result.
+    post_sessions_u2: tuple[str, ...] | None = None
+    u2_after = None
+    try:
+        post_sessions_u2 = list_slot_sessions(FALSIFIER_SLOT, runner=runner)
+        slots_after = load_live_slot_states_from_bitflux(runner=runner)
+        u2_after = next((s for s in slots_after if s.slot == FALSIFIER_SLOT), None)
+    except (RuntimeError, subprocess.SubprocessError, OSError, ValueError) as exc:
+        print(f"Cannot read U2 after the run: {exc}", file=sys.stderr, flush=True)
+    settled_u2_cu = round(max(0.0, u2_before.balance_cu - u2_after.balance_cu), 4) if u2_after else None
     sku_rate = COLAB_SKUS.get(allocated_sku, COLAB_SKUS["a100"]).cu_per_hr
     est_u2_cu = round(sku_rate * (gpu_wall_s / 3600.0), 4)
 
@@ -2469,13 +2463,13 @@ def execute_live_u2_campaign(
         "gpu_devices": list(gpu_raw.get("devices") or []),
         "gpu_wall_s": gpu_wall_s,
         "u2_balance_before_cu": u2_before.balance_cu,
-        "u2_balance_after_cu": u2_after.balance_cu if u2_after else u2_before.balance_cu,
+        "u2_balance_after_cu": u2_after.balance_cu if u2_after else None,
         "settled_u2_cu": settled_u2_cu,
         "estimated_u2_cu": est_u2_cu,
         "max_cu_cap": max_cu,
-        "session_stopped_cleanly": FALSIFIER_SESSION_NAME not in set(post_sessions_u2),
+        "session_stopped_cleanly": stop.confirmed,
         "pre_existing_u2_sessions": list(pre_existing_u2),
-        "post_stop_u2_sessions": list(post_sessions_u2),
+        "post_stop_u2_sessions": None if post_sessions_u2 is None else list(post_sessions_u2),
         "preflight": preflight,
         "domains_covered": sorted({c["domain"] for c in verified_conjectures}),
         "falsified_count": len(verified_conjectures),
@@ -2509,6 +2503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     out_dir = Path(args.artifact_dir) if args.artifact_dir else (Path.home() / ".cache" / "forge-falsifier")
     if args.execute_u2:
+        exit_on_sigterm()
         receipt = execute_live_u2_campaign(
             artifact_dir=out_dir,
             sku=args.sku,
@@ -2519,7 +2514,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             seed=args.seed,
         )
         print(json.dumps(receipt, indent=2, sort_keys=True))
-        return 0
+        return 0 if receipt["session_stopped_cleanly"] else 1
 
     print("Dry-run: use --execute-u2 to run the live Colab U2 GPU falsifier campaign.")
     return 0

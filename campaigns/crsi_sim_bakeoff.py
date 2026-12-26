@@ -60,6 +60,9 @@ from campaigns.colab_runner import (
     SiblingSessionProtectionError,
     normalize_sku,
 )
+from campaigns.fleet_arbiter import reserve_floor_violations
+from campaigns.overnight_sidecar import probe_tri_ultra_slots_from_bitflux
+from campaigns.paid_session import PaidSession, exit_on_sigterm, render_vm_watchdog
 from forge.prover_swarm import (
     BENCHMARK_TARGETS,
     DEFAULT_SLEAN_TOOLCHAIN,
@@ -1519,22 +1522,6 @@ def build_bakeoff_sim_and_receipt(
 # ---------------------------------------------------------------------------
 # Live Colab U1 Executor (Isolated Session + Guaranteed Sibling-Safe Teardown)
 # ---------------------------------------------------------------------------
-def _list_slot_sessions(slot: str) -> list[str]:
-    proc = subprocess.run(
-        ["bitflux-colab", "--slot", slot, "sessions"],
-        stdin=subprocess.DEVNULL,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    names: list[str] = []
-    for line in (proc.stdout or "").splitlines():
-        m = re.match(r"^\s*\[([A-Za-z0-9._-]+)\]", line)
-        if m:
-            names.append(m.group(1))
-    return names
-
-
 def execute_live_colab_bakeoff(
     *,
     slot: str = DEFAULT_BAKEOFF_SLOT,
@@ -1553,19 +1540,22 @@ def execute_live_colab_bakeoff(
         raise ValueError(f"Invalid bake-off session_name: {err_name}")
     assert_physproof_model_allowed(round1_3_model, run_scope="standard", target_module_count=1)
     assert_physproof_model_allowed(round4_model, run_scope="standard", target_module_count=1)
-    assert_bakeoff_cu_preflight(sku=sku, ttl_minutes=ttl_minutes, treasury_balance_cu=treasury_balance_cu)
+    est_cu = assert_bakeoff_cu_preflight(
+        sku=sku, ttl_minutes=ttl_minutes, treasury_balance_cu=treasury_balance_cu
+    )
+    violations = reserve_floor_violations(probe_tri_ultra_slots_from_bitflux(), slot, planned_cu=est_cu)
+    if violations:
+        raise CircuitBreakerTrippedError(f"Reserve floor: {'; '.join(violations)}")
 
-    pre_existing = _list_slot_sessions(slot)
-    if session_name in pre_existing:
-        raise SiblingSessionProtectionError(
-            f"Session {session_name!r} already exists on slot {slot!r}; choose a fresh exp-crsi-sim-* name."
-        )
+    session = PaidSession(slot=slot, name=session_name)
+    pre_existing = sorted(session.check_before_start().endpoints)
 
     payload = build_remote_bakeoff_payload()
     worker_src = render_remote_bakeoff_worker_script(payload, out_json="/content/crsi_bakeoff_results.json")
-    owned: list[str] = []
+    # The watchdog leaves time to fetch the results of a run that uses its whole time limit.
+    first_line = "from __future__ import annotations\n"
+    worker_src = worker_src.replace(first_line, first_line + render_vm_watchdog(ttl_minutes * 60 + 600), 1)
     t_start = time.monotonic()
-    teardown_ok = False
 
     with tempfile.TemporaryDirectory(prefix="crsi-bakeoff-live-") as td:
         worker_file = Path(td) / "run_crsi_bakeoff.py"
@@ -1573,11 +1563,9 @@ def execute_live_colab_bakeoff(
         local_remote_json = Path(td) / "crsi_bakeoff_results.json"
 
         try:
-            create_cmd = ["bitflux-colab", "--slot", slot, "new", "-s", session_name, "--high-mem"]
-            p_new = subprocess.run(create_cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+            p_new = session.new(["--high-mem"])
             if p_new.returncode != 0:
                 raise RuntimeError(f"Failed to start Colab session {session_name}: {p_new.stderr or p_new.stdout}")
-            owned.append(session_name)
 
             p_exec = subprocess.run(
                 ["bitflux-colab", "--slot", slot, "exec", "-s", session_name, "-f", str(worker_file)],
@@ -1607,6 +1595,7 @@ def execute_live_colab_bakeoff(
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                timeout=300,
                 check=False,
             )
             if p_dl.returncode != 0 or not local_remote_json.is_file():
@@ -1614,20 +1603,14 @@ def execute_live_colab_bakeoff(
 
             remote_eval = json.loads(local_remote_json.read_text(encoding="utf-8"))
         finally:
-            if session_name in owned:
-                assert_bakeoff_session_safe_to_stop(
-                    session_name,
-                    owned_sessions=owned,
-                    pre_existing_sessions=pre_existing,
-                )
-                p_stop = subprocess.run(
-                    ["bitflux-colab", "--slot", slot, "stop", "-s", session_name],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                teardown_ok = p_stop.returncode == 0
+            assert_bakeoff_session_safe_to_stop(
+                session_name,
+                owned_sessions=[session_name],
+                pre_existing_sessions=pre_existing,
+            )
+            stopped = session.stop()
+            if not stopped.confirmed:
+                print(session.warning(stopped), file=sys.stderr, flush=True)
 
     elapsed_hr = (time.monotonic() - t_start) / 3600.0
     cu_est = round(COLAB_SKUS[normalize_sku(sku)].cu_per_hr * elapsed_hr, 5)
@@ -1641,7 +1624,7 @@ def execute_live_colab_bakeoff(
         sku=sku,
         cu_consumed=cu_est,
         session_name=session_name,
-        teardown_confirmed=teardown_ok,
+        teardown_confirmed=stopped.confirmed,
         pre_existing_sessions_preserved=pre_existing,
     )
     receipt_out.parent.mkdir(parents=True, exist_ok=True)
@@ -1715,6 +1698,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--round1-3-model", default=DEFAULT_ROUND1_3_MODEL)
     ap.add_argument("--round4-model", default=DEFAULT_ROUND4_MODEL)
     args = ap.parse_args(argv)
+    if args.dry_run and args.execute:
+        ap.error("--dry-run and --execute exclude each other")
 
     assert_physproof_model_allowed(args.round1_3_model, run_scope="standard", target_module_count=1)
     assert_physproof_model_allowed(args.round4_model, run_scope="standard", target_module_count=1)
@@ -1747,6 +1732,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(plan, indent=2, sort_keys=True))
         return 0
 
+    exit_on_sigterm()
     receipt = execute_live_colab_bakeoff(
         slot=args.slot,
         session_name=args.session,
@@ -1757,7 +1743,7 @@ def main(argv: list[str] | None = None) -> int:
         round4_model=args.round4_model,
     )
     print(json.dumps(receipt, indent=2, sort_keys=True))
-    return 0
+    return 0 if receipt["teardown_confirmed"] else 1
 
 
 if __name__ == "__main__":
