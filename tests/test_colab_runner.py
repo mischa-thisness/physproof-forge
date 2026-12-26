@@ -459,11 +459,11 @@ class TestLaneBCircuitBreakersAndRouting(unittest.TestCase):
 
             res = runner.run_campaign(spec, payload_fn=payload)
             self.assertTrue(res["ok"])
-            # Watchdog armed BEFORE payload & disarmed on teardown; ONLY exp-c1-nist-1945 stopped!
+            # Watchdog armed BEFORE payload & never disarmed; ONLY exp-c1-nist-1945 stopped!
             self.assertEqual(backend.stopped, ["exp-c1-nist-1945"])
             self.assertEqual(backend.active_sessions, ["rung2-pi-audit", "pi-lab-num"])
             self.assertTrue(any("WATCHDOG_ARMED" in s for _, s in backend.executed))
-            self.assertTrue(any(".disarm" in s for _, s in backend.executed))
+            self.assertFalse(any("touch " in s and ".disarm" in s for _, s in backend.executed))
             ev_types = [t for t, _ in backend.events]
             self.assertIn("run_started", ev_types)
             self.assertIn("watchdog_armed", ev_types)

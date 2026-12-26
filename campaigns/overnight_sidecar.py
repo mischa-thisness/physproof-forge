@@ -47,6 +47,7 @@ from campaigns.fleet_arbiter import (
     TENANT_GUARANTEED_DAILY_CU,
     TENANT_PHYSPROOF,
     TENANT_PT_PROTOPIA,
+    TRI_ULTRA_SLOTS,
     evaluate_local_gpu_lease,
 )
 from campaigns.lyapunov_swingup_discovery import run_lyapunov_swingup_replay
@@ -437,13 +438,12 @@ def watch_child_with_preemption(
 def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoolState, ...]:
     """Read live anonymized `U1`/`U2`/`U3` CU balances & active sessions via `bitflux-colab`."""
     exe = shutil.which("bitflux-colab") or shutil.which("bitflux-colab.cmd")
-    fallback = (
-        SlotPoolState(slot="u1", authenticated=True, balance_cu=4992.0, active_sessions=("physproof-gut-pci",)),
-        SlotPoolState(slot="u2", authenticated=True, balance_cu=2499.0),
-        SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.0),
+    # An unreadable balance counts as none, so that nothing paid starts on a guess.
+    unknown = tuple(
+        SlotPoolState(slot=slot, authenticated=False, balance_cu=0.0) for slot in TRI_ULTRA_SLOTS
     )
     if not exe:
-        return fallback
+        return unknown
     try:
         proc = subprocess.run(
             [exe, "status", "--json"],
@@ -453,7 +453,7 @@ def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoo
             check=False,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
-            return fallback
+            return unknown
         doc = json.loads(proc.stdout)
         colab_doc = doc.get("colab") or {}
         by_slot = colab_doc.get("by_slot") or {}
@@ -485,9 +485,9 @@ def probe_tri_ultra_slots_from_bitflux(timeout_s: float = 15.0) -> tuple[SlotPoo
                     days_until_next_expiry=days_until,
                 )
             )
-        return tuple(result) if len(result) == 3 else fallback
+        return tuple(result) if len(result) == 3 else unknown
     except (subprocess.SubprocessError, OSError, ValueError, KeyError):
-        return fallback
+        return unknown
 
 
 def load_or_init_sidecar_sim_ledger(

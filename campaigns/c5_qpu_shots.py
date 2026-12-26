@@ -928,22 +928,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
     from campaigns.colab_runner import (
+        DEFAULT_LEDGER_PATH,
         CampaignRunSpec,
         CliColabBackend,
         LaneBCampaignRunner,
-        SpendLedger,
+        open_lane_b_ledger,
     )
+    from campaigns.paid_session import exit_on_sigterm
 
-    parser = argparse.ArgumentParser(description="Campaign C5 6-Archive QPU Colab L4 runner & verifier")
+    parser = argparse.ArgumentParser(description="Campaign C5 6-Archive QPU Colab runner & verifier")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_run = sub.add_parser("run-colab", help="Run C5 on dedicated exp-c5-qpu Colab L4 (or CPU download)")
+    p_run = sub.add_parser("run-colab", help="Run C5 on dedicated exp-c5-qpu Colab CPU")
     p_run.add_argument("--out-raw", required=True)
     p_run.add_argument("--out-witness", required=True)
     p_run.add_argument("--out-attribution", required=True)
-    p_run.add_argument("--ledger", default="out/wave2_spend_ledger.jsonl")
+    p_run.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH))
     p_run.add_argument("--session-name", default="exp-c5-qpu")
-    p_run.add_argument("--sku", default="l4", choices=("cpu-highram", "l4"))
+    p_run.add_argument("--sku", default="cpu-highram", choices=("cpu-highram",))
     p_run.add_argument("--ttl-minutes", type=int, default=90)
 
     p_resyn = sub.add_parser("resynthesize", help="Re-synthesize C5 witness bundle from raw summary JSON offline")
@@ -968,22 +970,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     script = build_c5_colab_shell_script()
     verify_c5_embedded_syntax(script)
 
-    # Note: Lane-B circuit-breaker enforces 0 GPUs during WAN download (`has_wan_download=True` requires CPU SKU)
-    # For pure WAN fetch + numpy/h5py reduction, `cpu-highram` (0.26 CU/hr) is faster, cheaper, and 100% WAN-lock compliant;
-    # or split WAN download on CPU -> L4 compute! Respect `has_wan_download` lock strictly.
-    use_sku = args.sku
-    has_wan = use_sku == "cpu-highram"
+    # The script downloads its archives, and Lane-B allows no GPU while a download runs, so only
+    # the CPU machine is offered. The reduction is numpy/h5py and would not use a GPU anyway.
     backend = CliColabBackend(timeout_s=900)
-    ledger = SpendLedger(path=Path(args.ledger))
+    ledger = open_lane_b_ledger(Path(args.ledger))
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
     spec = CampaignRunSpec(
         campaign_id="C5",
         session_name=args.session_name,
-        sku=use_sku,
-        estimated_cu=0.50 if use_sku == "l4" else 0.15,
+        sku=args.sku,
+        estimated_cu=0.15,
         ttl_minutes=args.ttl_minutes,
         requires_fp64=False,
-        has_wan_download=has_wan,
+        has_wan_download=True,
     )
 
     captured: dict[str, Any] = {}
@@ -1004,6 +1003,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_budget(None)
         return {"rc": rc, "ok": rc == 0 and "raw" in captured}
 
+    exit_on_sigterm()
     res = runner.run_campaign(spec, payload_fn=payload)
     print("C5_RUNNER_RES=", json.dumps({k: v for k, v in res.items() if k != "payload"}, sort_keys=True))
     if "raw" not in captured:
@@ -1018,6 +1018,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     print("C5_DUAL_WITNESS=", json.dumps(bundle["ibm_pauli_diamond_dual_witness"], sort_keys=True))
     print("C5_NEG_CTRL_REJECTED=", bundle["negative_control_infeasible_dual"]["rejected_as_expected"])
+    runner.raise_if_machine_may_be_running()
     return 0
 
 

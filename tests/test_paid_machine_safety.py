@@ -1,0 +1,496 @@
+"""No paid machine may be left running unnoticed. All tests run against `tests.fake_colab`."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from campaigns import colab_runner, overnight_combo_a_sweep, overnight_wave2_gpu_sweep, wave3_kernel_replay_loop
+from campaigns import c1_nist_bell, c2_lvk_kerr_area, c3a_cern_dimuon, c4_jax_cosmology, c5_qpu_shots
+from campaigns import fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
+from control import clf_cbf_crown_nd
+from tests.fake_colab import FakeColab
+
+
+def _outcome(fn, *args, **kwargs) -> tuple[object, str]:
+    """Run a program entry point. Returns (exit code or exception name, everything printed)."""
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            code: object = fn(*args, **kwargs)
+        except SystemExit as exc:
+            code = exc.code
+        except BaseException as exc:
+            code = type(exc).__name__
+            print(exc, file=out)
+    return code or 0, out.getvalue()
+
+
+class _InTempDir(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        os.chdir(tmp.name)
+        self.tmp = Path(tmp.name)
+        self.cloud = FakeColab()
+
+
+class TestPaidSession(_InTempDir):
+    def _session(self):
+        from campaigns.paid_session import PaidSession
+
+        session = PaidSession(slot="u1", name="exp-ctrl-x", runner=self.cloud.run)
+        session.check_before_start()
+        return session
+
+    def test_normal_run_stops_the_machine(self) -> None:
+        session = self._session()
+        self.assertEqual(session.new(["--high-mem"]).returncode, 0)
+        self.assertEqual(self.cloud.running(), ["u1:exp-ctrl-x"])
+        self.assertTrue(session.stop().confirmed)
+        self.assertEqual(self.cloud.running(), [])
+
+    def test_machine_left_by_a_killed_start_is_reported_and_not_stopped(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000
+        session = self._session()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            session.new([])
+        outcome = session.stop()
+        self.assertFalse(outcome.confirmed)
+        self.assertIn("m-s-1", outcome.detail)
+        self.assertEqual(self.cloud.running(), ["u1:?m-s-1"])
+
+    def test_unnamed_machine_that_ran_before_is_not_blamed_on_this_start(self) -> None:
+        self.cloud.unnamed["u1"].add("m-s-sibling")
+        self.cloud.unavailable = lambda slot, args: True
+        session = self._session()
+        self.assertNotEqual(session.new([]).returncode, 0)
+        self.assertTrue(session.stop().confirmed)
+        self.assertEqual(self.cloud.running(), ["u1:?m-s-sibling"])
+
+    def test_failed_stop_or_unreadable_listing_is_never_confirmed(self) -> None:
+        for stop_mode, listing_mode in (("fail", "ok"), ("hang", "ok"), ("fail", "fail"), ("hang", "hang")):
+            with self.subTest(stop=stop_mode, listing=listing_mode):
+                self.cloud = FakeColab()
+                session = self._session()
+                session.new([])
+                self.cloud.stop_mode, self.cloud.listing_mode = stop_mode, listing_mode
+                self.assertFalse(session.stop().confirmed)
+
+    def test_start_is_refused_when_listing_fails_or_name_already_runs(self) -> None:
+        from campaigns.paid_session import NotSafeToStartError
+
+        self.cloud.listing_mode = "fail"
+        with self.assertRaises(NotSafeToStartError):
+            self._session()
+        self.cloud.listing_mode = "ok"
+        self.cloud.named["u1"]["exp-ctrl-x"] = "m-s-other"
+        with self.assertRaises(NotSafeToStartError):
+            self._session()
+        self.assertEqual(self.cloud.running(), ["u1:exp-ctrl-x"])
+
+    def test_watchdog_gives_the_machine_back_and_not_only_the_worker(self) -> None:
+        """Runs the real watchdog with a fake `google.colab`, `sleep` and `kill`."""
+        from campaigns.paid_session import render_vm_watchdog
+
+        source = render_vm_watchdog(7)
+        compile(source, "<watchdog>", "exec")
+        pkg = self.tmp / "google" / "colab"
+        pkg.mkdir(parents=True)
+        (self.tmp / "google" / "__init__.py").write_text("")
+        (pkg / "__init__.py").write_text("")
+        log = self.tmp / "log"
+        (pkg / "runtime.py").write_text(f"def unassign():\n    open({str(log)!r}, 'a').write('unassign\\n')\n")
+        shell = f"sleep() {{ echo sleep $1 >> {log}; }}; kill() {{ echo kill $* >> {log}; }}; "
+        seen: list[list[str]] = []
+        with mock.patch.object(subprocess, "Popen", lambda cmd, **kw: seen.append((cmd, kw))):
+            exec(source, {})
+        cmd, kw = seen[0]
+        self.assertTrue(kw["start_new_session"])
+        env = {**kw["env"], "PYTHONPATH": str(self.tmp)}
+        subprocess.run(["sh", "-c", shell + cmd[2]], env=env, check=True, timeout=20)
+        lines = log.read_text().splitlines()
+        self.assertEqual(lines[:3], ["sleep 7", f"kill -9 {os.getpid()}", "unassign"])
+        self.assertIn("kill -KILL 1", lines)
+
+    def test_sigterm_still_runs_the_cleanup(self) -> None:
+        code = (
+            "import os, signal, sys\n"
+            "from campaigns.paid_session import exit_on_sigterm\n"
+            "exit_on_sigterm()\n"
+            "try:\n    os.kill(os.getpid(), signal.SIGTERM)\n    signal.pause()\n"
+            "finally:\n    print('cleaned up')\n"
+        )
+        repo = Path(__file__).resolve().parent.parent
+        done = subprocess.run([sys.executable, "-c", code], cwd=repo, capture_output=True, text=True, timeout=20)
+        self.assertEqual((done.returncode, done.stdout.strip()), (143, "cleaned up"))
+
+
+class TestLaneBRunner(_InTempDir):
+    def _run(self, payload=lambda name, heartbeat: {"x": 1}, **spec):
+        with self.cloud.installed():
+            backend = colab_runner.CliColabBackend(timeout_s=900)
+            self.ledger = colab_runner.SpendLedger(self.tmp / "ledger.jsonl")
+            self.runner = colab_runner.LaneBCampaignRunner(backend=backend, ledger=self.ledger)
+            fields = {
+                "campaign_id": "C1", "session_name": "exp-c1-x", "sku": "a100", "estimated_cu": 1.0,
+                "ttl_minutes": 60, "local_hour": 12, **spec,
+            }
+            return self.runner.run_campaign(colab_runner.CampaignRunSpec(**fields), payload_fn=payload)
+
+    def test_failed_stop_is_not_a_success_and_leaves_the_watchdog_armed(self) -> None:
+        """A3: the watchdog was disarmed first, and the result said ok."""
+        scripts: list[str] = []
+        self.cloud.on_exec = lambda slot, args, stdin: (scripts.append(stdin), (0, "WATCHDOG_ARMED"))[1]
+        self.cloud.stop_mode = "fail"
+        res = self._run()
+        self.assertEqual(self.cloud.running(), ["u1:exp-c1-x"])
+        self.assertEqual(len(scripts), 1, "only the script that arms the watchdog may run")
+        self.assertFalse(res["ok"])
+        self.assertNotEqual(self.ledger.records[-1].status, "completed")
+        self.assertIn("stop", self.ledger.records[-1].notes)
+        with self.assertRaises(RuntimeError):
+            self.runner.raise_if_machine_may_be_running()
+
+    def test_interrupted_start_is_cleaned_up_and_recorded(self) -> None:
+        """A4: the machine only counted as ours after `start` had returned."""
+        def interrupted(cmd, **kwargs):
+            done = self.cloud.run(cmd, **kwargs)
+            if "start" in cmd:
+                raise KeyboardInterrupt
+            return done
+
+        with self.cloud.installed(), mock.patch.object(subprocess, "run", interrupted):
+            backend = colab_runner.CliColabBackend(timeout_s=900, runner_fn=interrupted)
+            ledger = colab_runner.SpendLedger()
+            runner = colab_runner.LaneBCampaignRunner(backend=backend, ledger=ledger)
+            spec = colab_runner.CampaignRunSpec(
+                campaign_id="C1", session_name="exp-c1-x", sku="a100", estimated_cu=1.0,
+                ttl_minutes=60, local_hour=12,
+            )
+            with self.assertRaises(KeyboardInterrupt):
+                runner.run_campaign(spec, payload_fn=lambda name, hb: {})
+        self.assertEqual(self.cloud.running(), [])
+        self.assertEqual(len(ledger.records), 1)
+
+    def test_timed_out_start_with_unnamed_machine_is_reported(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000
+        code, printed = _outcome(self._run)
+        self.assertEqual(code, "TimeoutExpired")
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+        self.assertIn("m-s-1", self.ledger.records[-1].notes)
+
+    def test_refused_start_costs_nothing_and_adds_no_row(self) -> None:
+        self.cloud.unavailable = lambda slot, args: True
+        code, _ = _outcome(self._run)
+        self.assertEqual(code, "LaneBError")
+        self.assertEqual(self.ledger.records, ())
+        self.runner.raise_if_machine_may_be_running()
+
+    def test_campaign_cap_limits_estimate_and_lease(self) -> None:
+        """C2: C2 and C4 name a cap of 4.5 and 3 CU, and 15 CU was what the code enforced."""
+        status = colab_runner.CloudStatusSnapshot(active_sessions=(), treasury_cu_balance=5000.0)
+        base = {
+            "campaign_id": "C4", "session_name": "exp-c4-x", "sku": "a100", "ttl_minutes": 45,
+            "local_hour": 12, "max_run_cu": 2.75,
+        }
+        ledger = colab_runner.SpendLedger()
+        ok = colab_runner.evaluate_preflight(
+            colab_runner.CampaignRunSpec(estimated_cu=2.5, **base), status=status, ledger=ledger
+        )
+        self.assertTrue(ok.ok, ok.violations)
+        self.assertLessEqual(ok.effective_ttl_minutes / 60 * 11.77, 2.75)
+        over = colab_runner.evaluate_preflight(
+            colab_runner.CampaignRunSpec(estimated_cu=2.8, **base), status=status, ledger=ledger
+        )
+        self.assertFalse(over.ok)
+        running = colab_runner.check_runtime_budget(
+            sku="a100", elapsed_s=900, ledger=ledger, treasury_start_cu=5000.0, local_hour=12, max_run_cu=2.75
+        )
+        self.assertFalse(running.ok)
+
+    def test_all_five_campaigns_share_one_ledger(self) -> None:
+        """C1: two ledger files gave the daily and the program cap twice."""
+        self.cloud.on_exec = lambda slot, args, stdin: (1, "no result")
+        old = self.tmp / "out" / "wave2_spend_ledger.jsonl"
+        colab_runner.SpendLedger(old).append(self._record("old", 24.9))
+        for module, argv in (
+            (c1_nist_bell, ["run-colab", "--out-raw", "r", "--out-cert", "c"]),
+            (c2_lvk_kerr_area, ["run-colab"]),
+            (c4_jax_cosmology, ["run-colab"]),
+            (c5_qpu_shots, ["run-colab", "--out-raw", "r", "--out-witness", "w", "--out-attribution", "a"]),
+        ):
+            with self.subTest(module=module.__name__), self.cloud.installed():
+                code, printed = _outcome(module.main, argv)
+                self.assertEqual(code, "CircuitBreakerTrippedError", printed)
+                self.assertIn("daily", printed)
+        self.assertEqual(self.cloud.started(), [])
+
+    def _record(self, run_id: str, cu: float):
+        today = colab_runner.dt.datetime.now(colab_runner.dt.timezone.utc).strftime("%Y-%m-%d")
+        return colab_runner.SpendRecord(
+            run_id=run_id, utc_date=today, timestamp_utc="t", campaign_id="C1", session_name="exp-c1-x",
+            sku="l4", wall_s=1.0, cu_spent=cu, status="completed",
+        )
+
+    def test_two_runs_do_not_overwrite_each_others_rows(self) -> None:
+        path = self.tmp / "shared.jsonl"
+        first, second = colab_runner.SpendLedger(path), colab_runner.SpendLedger(path)
+        for i in range(3):
+            first.append(self._record(f"a{i}", 4.0))
+            second.append(self._record(f"b{i}", 4.0))
+        self.assertEqual(colab_runner.SpendLedger(path).program_cu_spent(), 24.0)
+
+    def test_campaign_program_fails_when_the_stop_fails(self) -> None:
+        raw = "C1_REDUCTION_JSON_BEGIN\n{}\nC1_REDUCTION_JSON_END"
+        self.cloud.on_exec = lambda slot, args, stdin: (0, raw)
+        self.cloud.stop_mode = "hang"
+        cert = {"holdouts": {}, "negative_control_lhv_uniform": {"pass_no_false_violation": True}}
+        with self.cloud.installed(), mock.patch.object(
+            c1_nist_bell, "synthesize_c1_certificate_bundle", return_value=cert
+        ):
+            code, _ = _outcome(c1_nist_bell.main, ["run-colab", "--out-raw", "r", "--out-cert", "c"])
+        self.assertEqual(code, "MachineMayBeRunningError")
+        self.assertTrue((self.tmp / "c").is_file(), "the result is still saved")
+
+    def test_c5_downloads_on_a_cpu_machine_only(self) -> None:
+        """C3: the default was a GPU, declared as "no download" although the script downloads."""
+        self.cloud.on_exec = lambda slot, args, stdin: (1, "")
+        argv = ["run-colab", "--out-raw", "r", "--out-witness", "w", "--out-attribution", "a"]
+        for extra in ([], ["--sku", "l4"]):
+            with self.cloud.installed():
+                code, _ = _outcome(c5_qpu_shots.main, argv + extra)
+            self.assertNotEqual(code, 0)
+        self.assertEqual([a for _, a in self.cloud.started() if "--gpu" in a], [])
+        self.assertEqual(len(self.cloud.started()), 1)
+
+
+class TestOvernightSweeps(_InTempDir):
+    def _main(self, module, *argv: str) -> tuple[object, str]:
+        with (
+            self.cloud.installed(),
+            mock.patch.dict(os.environ, {"LIVE_INGEST_TOKEN": "x", "SYNC_TOKEN": "y"}),
+            mock.patch.object(sys, "argv", ["prog", *argv]),
+        ):
+            return _outcome(module.main)
+
+    SWEEPS = (
+        (overnight_combo_a_sweep, ("--lane", "u1")),
+        (overnight_wave2_gpu_sweep, ("--lane", "u3_ctrl")),
+        (wave3_kernel_replay_loop, ("--mode", "gpu-export")),
+    )
+
+    def test_normal_run_stops_its_machine_and_leaves_others_alone(self) -> None:
+        self.cloud.named["u1"]["physproof"] = "m-s-other"
+        code, printed = self._main(overnight_combo_a_sweep, "--lane", "u1")
+        self.assertEqual(code, 0, printed)
+        self.assertEqual(self.cloud.running(), ["u1:physproof"])
+
+    def test_no_machine_is_forgotten_after_a_slow_start(self) -> None:
+        """A1: a slow `new` was given up after 35 s and its machine kept billing."""
+        self.cloud.create_s = lambda slot, args: 60.0
+        code, printed = self._main(overnight_combo_a_sweep, "--lane", "u1")
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+
+    def test_hung_start_ends_with_an_error_and_starts_nothing_more(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000
+        for module, argv in self.SWEEPS:
+            with self.subTest(module=module.__name__):
+                self.cloud.calls.clear()
+                code, printed = self._main(module, *argv)
+                self.assertEqual(code, "MachineMayBeRunningError")
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertEqual(len(self.cloud.started()), 1)
+
+    def test_unavailable_machine_type_falls_back(self) -> None:
+        self.cloud.unavailable = lambda slot, args: "H100" in args or slot == "u1"
+        code, printed = self._main(overnight_combo_a_sweep, "--lane", "u1")
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+        self.assertEqual(self.cloud.started()[-1], ("u3", ["new", "-s", "exp-sweep-c2c4-u1", "--gpu", "A100", "--high-mem"]))
+
+    def test_failed_stop_gives_a_failing_exit(self) -> None:
+        """A2: the return code of the only stop was ignored."""
+        for mode in ("fail", "hang"):
+            for module, argv in self.SWEEPS[:2]:
+                with self.subTest(mode=mode, module=module.__name__):
+                    self.cloud = FakeColab()
+                    self.cloud.stop_mode = mode
+                    code, _ = self._main(module, *argv)
+                    self.assertEqual(code, "MachineMayBeRunningError")
+
+    def test_worker_script_gives_the_machine_back_at_the_time_limit(self) -> None:
+        script = overnight_combo_a_sweep.build_u1_c2c4_worker_script(sku_name="H100", cu_hr=14.5, max_hours=2.0)
+        compile(script, "<worker>", "exec")
+        self.assertIn("runtime.unassign()", script)
+        self.assertIn("sleep 7440", script)
+
+    def test_low_or_unknown_balance_starts_nothing(self) -> None:
+        """C4: the 5,500 CU floor was only printed."""
+        for balances in ({"u1": 3510.0, "u2": 2490.0, "u3": 2490.0}, {"u1": None, "u2": None, "u3": None}):
+            for module, argv in self.SWEEPS:
+                if module is wave3_kernel_replay_loop:
+                    balances = {**balances, "u3": balances["u3"] and 1005.0}
+                if module is overnight_wave2_gpu_sweep:
+                    balances = {**balances, "u3": balances["u3"] and 1005.0}
+                with self.subTest(module=module.__name__, balances=balances):
+                    self.cloud = FakeColab()
+                    self.cloud.balances = dict(balances)
+                    code, _ = self._main(module, *argv)
+                    self.assertEqual(code, "RuntimeError")
+                    self.assertEqual(self.cloud.started(), [])
+
+
+class TestGpuSwarm(_InTempDir):
+    def setUp(self) -> None:
+        super().setUp()
+
+        def transfer(slot: str, args: list[str]) -> tuple[int, str]:
+            if args[0] == "download":
+                Path(args[-1]).write_text("{}")
+            return 0, ""
+
+        self.cloud.on_transfer = transfer
+        # Slow local proofs between the waves, which have nothing to do with the machines.
+        for name, value in (("merge_and_verify_bab_shards", {}), ("audit_clfcbf_negative_controls", {}), ("emit_lean4_clfcbf_cert", "")):
+            patcher = mock.patch.object(clf_cbf_crown_nd, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _main(self, *extra: str) -> tuple[object, str]:
+        argv = ["--execute", "--confirm-swarm-cap", "100", "--artifact-dir", "art", "--ledger", "fleet.json"]
+        with self.cloud.installed():
+            return _outcome(tri_ultra_swarm_runner.main, argv + list(extra))
+
+    def _rows(self):
+        return fleet_arbiter.SharedFleetLedger(self.tmp / "fleet.json").entries
+
+    def test_normal_run_stops_all_machines_and_records_them(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+        self.assertEqual([r.status for r in self._rows()], ["COMPLETED"] * 5)
+
+    def test_hung_start_is_reported_and_the_second_wave_does_not_start(self) -> None:
+        """A5: after a timed-out `new` no stop was sent, and wave 2 started more machines."""
+        self.cloud.create_s = lambda slot, args: 10_000
+        code, printed = self._main()
+        self.assertEqual(code, 1)
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+        self.assertEqual(len(self.cloud.started()), 3)
+        self.assertEqual({a[2] for _, a in self.cloud.commands("stop")}, {a[2] for _, a in self.cloud.started()})
+        self.assertEqual([r.status for r in self._rows()], ["FAILED"] * 3)
+
+    def test_failed_or_hung_stop_is_not_completed(self) -> None:
+        """B1: the job counted as completed, and a hung stop lost ledger and receipt."""
+        for mode in ("fail", "hang"):
+            with self.subTest(mode=mode):
+                self.cloud.stop_mode = mode
+                code, printed = self._main()
+                self.assertEqual(code, 1)
+                self.assertNotIn("VM stopped cleanly", printed)
+                self.assertTrue((self.tmp / "art" / "tri_ultra_swarm_receipt.json").is_file())
+                self.assertNotIn("COMPLETED", [r.status for r in self._rows()])
+                self.assertEqual(len(self.cloud.started()), 3)
+            self.setUp()
+
+    def test_unreadable_listing_starts_nothing(self) -> None:
+        self.cloud.listing_mode = "fail"
+        code, _ = self._main()
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.cloud.started(), [])
+
+    def test_telemetry_error_after_the_run_keeps_the_ledger(self) -> None:
+        """C7"""
+        def emit(**kwargs):
+            if kwargs["trigger"] != "build_wave":
+                raise OSError("telemetry is down")
+            return {"ok": True}
+
+        with mock.patch.object(tri_ultra_swarm_runner, "emit_live_dashboard_dispatch", emit):
+            code, printed = self._main("--live-telemetry")
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+        self.assertEqual(len(self._rows()), 5)
+
+    def test_missing_balance_is_not_reported_as_spent(self) -> None:
+        """E: a slot without an answer was reported as 2490 CU spent."""
+        def execute(slot: str, args: list[str], stdin: str) -> tuple[int, str]:
+            self.cloud.balances = {"u1": None, "u2": None, "u3": None}
+            return 0, ""
+
+        self.cloud.on_exec = execute
+        self._main()
+        receipt = json.loads((self.tmp / "art" / "tri_ultra_swarm_receipt.json").read_text())
+        self.assertEqual(receipt["settled_cu_by_slot"], {"u1": None, "u2": None, "u3": None})
+
+    def test_dry_run_never_starts_a_machine(self) -> None:
+        """D: --dry-run was ignored next to --execute."""
+        code, _ = self._main("--dry-run")
+        self.assertEqual((code, self.cloud.started()), (2, []))
+
+    def test_dry_run_does_not_invent_balances(self) -> None:
+        self.cloud.balances = {"u1": None, "u2": None, "u3": None}
+        with self.cloud.installed():
+            code, printed = _outcome(tri_ultra_swarm_runner.main, ["--dry-run"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("4980", printed)
+
+    def test_interrupt_stops_the_machines(self) -> None:
+        def interrupted(futures):
+            futures = list(futures)
+            if not self.interrupted:
+                self.interrupted = True
+                raise SystemExit(143)
+            return iter(futures)
+
+        self.interrupted = False
+        with mock.patch.object(tri_ultra_swarm_runner, "as_completed", interrupted):
+            code, _ = self._main()
+        self.assertEqual((code, self.cloud.running()), (143, []))
+        self.assertEqual(len(self._rows()), 3)
+
+
+class TestBalancesAndFleetLedger(_InTempDir):
+    def test_unreadable_status_gives_no_balance(self) -> None:
+        """E: without an answer the probe returned 4992, 2499 and 2499 CU as if they were read."""
+        self.cloud.balances = {"u1": None, "u2": None, "u3": None}
+        with self.cloud.installed():
+            unknown = overnight_sidecar.probe_tri_ultra_slots_from_bitflux()
+        self.assertEqual([(s.authenticated, s.balance_cu) for s in unknown], [(False, 0.0)] * 3)
+        self.cloud.balances = {"u1": 4000.0, "u2": 2000.0, "u3": 2000.0}
+        with self.cloud.installed():
+            known = overnight_sidecar.probe_tri_ultra_slots_from_bitflux()
+        self.assertEqual([s.balance_cu for s in known], [4000.0, 2000.0, 2000.0])
+
+    def test_two_runs_do_not_overwrite_each_others_rows(self) -> None:
+        """C6: rows were lost, so the daily cap was checked against too little."""
+        def entry(run_id: str):
+            return fleet_arbiter.FleetSpendEntry(
+                run_id=run_id, utc_date="2026-12-26", timestamp_utc="t", tenant=fleet_arbiter.TENANT_PHYSPROOF,
+                slot="u1", session_name="exp-x", sku="l4", cu_spent=4.0, status="completed",
+            )
+
+        path = self.tmp / "fleet.json"
+        first, second = fleet_arbiter.SharedFleetLedger(path), fleet_arbiter.SharedFleetLedger(path)
+        for _ in range(3):
+            first.append(entry("a"))
+            second.append(entry("b"))
+        self.assertEqual(fleet_arbiter.SharedFleetLedger(path).day_total_cu("2026-12-26"), 24.0)
+
+    def test_planning_command_needs_real_balances(self) -> None:
+        code, _ = _outcome(
+            fleet_arbiter.main, ["allocate", "--session-name", "exp-x", "--sku", "l4", "--estimated-cu", "1"]
+        )
+        self.assertEqual(code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()
