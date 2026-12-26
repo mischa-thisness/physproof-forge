@@ -39,6 +39,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
 
@@ -71,6 +72,11 @@ from forge.autophysis_stream import (
     ALLOWED_ROOMS,
     build_autophysis_payload,
     emit_autophysis_event,
+)
+from campaigns.paid_session import (
+    NotSafeToStartError,
+    PaidSession,
+    exit_on_sigterm,
 )
 from guards.pple_receipt import assert_zero_pii
 
@@ -450,7 +456,10 @@ def list_slot_sessions(
     slot: str,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> tuple[str, ...]:
-    """Snapshot currently active session names/endpoints on `slot` (`u1`|`u2`|`u3`)."""
+    """Snapshot currently active session names/endpoints on `slot` (`u1`|`u2`|`u3`).
+
+    Raises if the listing fails: an unreadable list is not an empty one.
+    """
     proc = runner(
         ["bitflux-colab", "--slot", slot, "sessions"],
         stdin=subprocess.DEVNULL,
@@ -459,6 +468,8 @@ def list_slot_sessions(
         check=False,
         timeout=45,
     )
+    if proc.returncode != 0:
+        raise NotSafeToStartError(f"Cannot list the machines on {slot.upper()} (rc={proc.returncode})")
     blob = (proc.stdout or "") + "\n" + (proc.stderr or "")
     if "no active sessions" in blob.lower():
         return ()
@@ -608,13 +619,8 @@ def _build_remote_script_for_job(
     return script_path
 
 
-def _provision_slot_with_failover(
-    *,
-    slot: str,
-    job: SwarmJobSpec,
-    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-) -> tuple[str, str]:
-    """Provision `job.session_name` on `slot` with fail-closed FP64-safe SKU failover."""
+def _provision_slot_with_failover(*, session: PaidSession, job: SwarmJobSpec) -> tuple[str, str]:
+    """Provision `job.session_name` with fail-closed FP64-safe SKU failover."""
     viols = validate_swarm_job_fp64_sku(job)
     if viols:
         raise CircuitBreakerTrippedError("FP64 SKU lock tripped before provisioning", viols)
@@ -625,26 +631,19 @@ def _provision_slot_with_failover(
         flags = _SKU_TO_COLAB_FLAG.get(sk)
         if flags is None:
             continue
-        cmd = ["bitflux-colab", "--slot", slot, "new", "-s", job.session_name, *flags]
-        proc = runner(
-            cmd,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=240,
-        )
+        proc = session.new(flags)
         if proc.returncode == 0:
             return sk, ("; ".join(fallback_reasons) if fallback_reasons else "primary_sku_allocated")
+        session.stop_or_raise()
         err_blob = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
         if _TRANSIENT_503_RE.search(err_blob):
             fallback_reasons.append(f"{sk}_http_503_unavailable")
             continue
         raise RuntimeError(
-            f"Colab provision failed on {slot} ({job.session_name}, {sk}): {err_blob[-300:]}"
+            f"Colab provision failed on {session.slot} ({job.session_name}, {sk}): {err_blob[-300:]}"
         )
     raise RuntimeError(
-        f"All candidate SKUs exhausted on {slot} for {job.session_name}: {fallback_reasons}"
+        f"All candidate SKUs exhausted on {session.slot} for {job.session_name}: {fallback_reasons}"
     )
 
 
@@ -709,6 +708,8 @@ def _run_single_swarm_job(
     pre_existing_sessions: tuple[str, ...],
     artifact_dir: Path,
     live_telemetry: bool,
+    session: PaidSession,
+    cancelled: threading.Event,
     extra_context: dict[str, Any] | None = None,
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> dict[str, Any]:
@@ -717,13 +718,19 @@ def _run_single_swarm_job(
     badge = slot.upper()
     allocated_sku = ""
     fallback_reason = ""
-    provisioned = False
     local_result_path = artifact_dir / f"{job.job_id.lower()}_result.json"
     result_payload: dict[str, Any] = {}
     status = "FAILED"
     error_msg = ""
 
     try:
+        assert_cross_fleet_session_safe(
+            caller_tenant=TENANT_PHYSPROOF,
+            target_session=job.session_name,
+            owned_sessions=(job.session_name,),
+            pre_existing_sessions=pre_existing_sessions,
+        )
+        session.check_before_start()
         if live_telemetry:
             emit_live_dashboard_dispatch(
                 room=job.live_room,
@@ -734,10 +741,11 @@ def _run_single_swarm_job(
                 delta=f"pool={badge} sku={job.sku}",
             )
 
-        allocated_sku, fallback_reason = _provision_slot_with_failover(
-            slot=slot, job=job, runner=runner
-        )
-        provisioned = True
+        if cancelled.is_set():
+            raise RuntimeError("swarm interrupted before the start")
+        allocated_sku, fallback_reason = _provision_slot_with_failover(session=session, job=job)
+        if cancelled.is_set():
+            raise RuntimeError("swarm interrupted during the start")
 
         _arm_in_vm_watchdog(
             slot=slot,
@@ -833,48 +841,38 @@ def _run_single_swarm_job(
         error_msg = str(exc)[:500]
         status = "FAILED"
     finally:
-        if provisioned:
-            assert_cross_fleet_session_safe(
-                caller_tenant=TENANT_PHYSPROOF,
-                target_session=job.session_name,
-                owned_sessions=(job.session_name,),
-                pre_existing_sessions=pre_existing_sessions,
-            )
-            runner(
-                [
-                    "bitflux-colab",
-                    "--slot",
-                    slot,
-                    "--no-stream",
-                    "stop",
-                    "-s",
-                    job.session_name,
-                ],
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=90,
-            )
+        stop = session.stop()
+
+    if not stop.confirmed:
+        print(session.warning(stop), file=sys.stderr, flush=True)
+        error_msg = f"{error_msg}; {session.warning(stop)}".lstrip("; ")[:800]
+        if status == "COMPLETED":
+            status = "STOP_UNCONFIRMED"
 
     elapsed_s = round(time.perf_counter() - t0, 3)
-    sku_rate = COLAB_SKUS.get(allocated_sku, COLAB_SKUS["cpu-highram"]).cu_per_hr if allocated_sku else 0.0
+    billed_sku = allocated_sku or ("" if stop.confirmed else normalize_sku(job.sku))
+    sku_rate = COLAB_SKUS.get(billed_sku, COLAB_SKUS["cpu-highram"]).cu_per_hr if billed_sku else 0.0
     est_cu_burned = round(sku_rate * (elapsed_s / 3600.0), 4)
 
     if live_telemetry:
-        emit_live_dashboard_dispatch(
-            room=job.live_room,
-            trigger="milestone" if status == "COMPLETED" else "checkpoint",
-            title=f"[{badge}] {status}: {job.target_label}",
-            summary=(
-                f"Session {job.session_name} ({allocated_sku or job.sku}) finished in {elapsed_s:.1f}s "
-                f"(~{est_cu_burned:.2f} CU est, VM stopped cleanly)."
-                if status == "COMPLETED"
-                else f"Session {job.session_name} failed ({error_msg[:180]}); VM stopped cleanly."
-            ),
-            module="PhysProof.Forge.TriUltraSwarm",
-            delta=f"pool={badge} sku={allocated_sku or job.sku} elapsed={elapsed_s:.1f}s",
-        )
+        try:
+            emit_live_dashboard_dispatch(
+                room=job.live_room,
+                trigger="milestone" if status == "COMPLETED" else "checkpoint",
+                title=f"[{badge}] {status}: {job.target_label}",
+                summary=(
+                    f"Session {job.session_name} ({allocated_sku or job.sku}) finished in {elapsed_s:.1f}s "
+                    f"(~{est_cu_burned:.2f} CU est, VM stopped cleanly)."
+                    if status == "COMPLETED"
+                    else f"Session {job.session_name} failed ({error_msg[:180]}); "
+                    + ("VM stopped cleanly." if stop.confirmed else "VM MAY STILL BE RUNNING.")
+                ),
+                module="PhysProof.Forge.TriUltraSwarm",
+                delta=f"pool={badge} sku={allocated_sku or job.sku} elapsed={elapsed_s:.1f}s",
+            )
+        except Exception as exc:
+            # The result and the spend still have to be recorded.
+            print(f"Live dispatch failed for {job.job_id}: {exc}", file=sys.stderr, flush=True)
 
     return {
         "job_id": job.job_id,
@@ -888,6 +886,7 @@ def _run_single_swarm_job(
         "fallback_reason": fallback_reason,
         "requires_fp64": job.requires_fp64,
         "status": status,
+        "stop_confirmed": stop.confirmed,
         "elapsed_s": elapsed_s,
         "estimated_cu_burned": est_cu_burned,
         "result_path": str(local_result_path.name) if local_result_path.is_file() else "",
@@ -932,9 +931,34 @@ def execute_swarm(
     slot_by_job = {j["job_id"]: j["chosen_slot"] for j in plan["jobs"]}
     all_runs: list[dict[str, Any]] = []
     extra_ctx: dict[str, Any] = {}
+    cancelled = threading.Event()
+
+    def record(rec: dict[str, Any]) -> None:
+        """Write the spend down at once: a later error must not lose it."""
+        all_runs.append(rec)
+        now = dt.datetime.now(dt.timezone.utc)
+        ledger.append(
+            FleetSpendEntry(
+                run_id=f"swarm-{rec['job_id'].lower()}-{int(time.time())}",
+                utc_date=now.strftime("%Y-%m-%d"),
+                timestamp_utc=now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                tenant=TENANT_PHYSPROOF,
+                slot=rec["slot"],
+                session_name=rec["session_name"],
+                sku=rec["allocated_sku"] or rec["requested_sku"],
+                cu_spent=rec["estimated_cu_burned"],
+                status=rec["status"],
+            )
+        )
 
     for wave_num in sorted({j.wave for j in jobs}):
+        if not all(r["stop_confirmed"] for r in all_runs):
+            break  # start nothing more while a machine may be running unnoticed
         wave_jobs = [j for j in jobs if j.wave == wave_num]
+        sessions = {
+            j.job_id: PaidSession(slot=str(slot_by_job[j.job_id]), name=j.session_name)
+            for j in wave_jobs
+        }
         with ThreadPoolExecutor(max_workers=min(3, len(wave_jobs))) as pool:
             futs = {
                 pool.submit(
@@ -944,13 +968,25 @@ def execute_swarm(
                     pre_existing_sessions=pre_existing.get(str(slot_by_job[j.job_id]), ()),
                     artifact_dir=artifact_dir,
                     live_telemetry=live_telemetry,
+                    session=sessions[j.job_id],
+                    cancelled=cancelled,
                     extra_context=extra_ctx,
-                ): j
+                )
                 for j in wave_jobs
             }
-            for fut in as_completed(futs):
-                rec = fut.result()
-                all_runs.append(rec)
+            try:
+                for fut in as_completed(futs):
+                    record(fut.result())
+                    futs.discard(fut)
+            except BaseException:
+                # Stopping the machines ends the remote jobs, so that the workers can return.
+                cancelled.set()
+                for session in sessions.values():
+                    session.stop()
+                for fut in as_completed(futs):
+                    if fut.exception() is None:
+                        record(fut.result())
+                raise
 
         # Feed Wave 1 trained 12D weights + standalone Lean v4.37.0 files into Wave 2 cleanly.
         # The Lean files replay margins of the hand-written fixture. They say nothing about the
@@ -982,34 +1018,30 @@ def execute_swarm(
                 lean_certs_b64[ns] = _b64.b64encode(_zlib.compress(src.encode("utf-8"))).decode("ascii")
             extra_ctx["lean_certs_b64"] = lean_certs_b64
 
-    slots_after = load_live_slot_states_from_bitflux()
-    post_sessions = {sl: list_slot_sessions(sl) for sl in TRI_ULTRA_SLOTS}
+    # The runs are over and recorded. What cannot be read now is reported as null, not as zero.
+    try:
+        bal_after = {s.slot: s.balance_cu for s in load_live_slot_states_from_bitflux()}
+    except Exception as exc:
+        print(f"Cannot read the balances after the run: {exc}", file=sys.stderr, flush=True)
+        bal_after = {}
+    post_sessions: dict[str, tuple[str, ...] | None] = {}
+    for sl in TRI_ULTRA_SLOTS:
+        try:
+            post_sessions[sl] = list_slot_sessions(sl)
+        except Exception as exc:
+            print(f"Cannot list {sl.upper()} after the run: {exc}", file=sys.stderr, flush=True)
+            post_sessions[sl] = None
 
     bal_before = {s.slot: s.balance_cu for s in slots_before}
-    bal_after = {s.slot: s.balance_cu for s in slots_after}
     settled_by_slot = {
-        sl: round(max(0.0, bal_before.get(sl, 0.0) - bal_after.get(sl, 0.0)), 4)
+        sl: round(max(0.0, bal_before[sl] - bal_after[sl]), 4)
+        if sl in bal_before and sl in bal_after
+        else None
         for sl in TRI_ULTRA_SLOTS
     }
-    total_settled_cu = round(sum(settled_by_slot.values()), 4)
-
-    utc_now = dt.datetime.now(dt.timezone.utc)
-    utc_date = utc_now.strftime("%Y-%m-%d")
-    utc_iso = utc_now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    for rec in all_runs:
-        ledger.append(
-            FleetSpendEntry(
-                run_id=f"swarm-{rec['job_id'].lower()}-{int(time.time())}",
-                utc_date=utc_date,
-                timestamp_utc=utc_iso,
-                tenant=TENANT_PHYSPROOF,
-                slot=rec["slot"],
-                session_name=rec["session_name"],
-                sku=rec["allocated_sku"] or rec["requested_sku"],
-                cu_spent=rec["estimated_cu_burned"],
-                status=rec["status"],
-            )
-        )
+    settled = [v for v in settled_by_slot.values() if v is not None]
+    total_settled_cu = round(sum(settled), 4) if len(settled) == len(TRI_ULTRA_SLOTS) else None
+    utc_iso = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     receipt = {
         "schema": SCHEMA_SWARM_RECEIPT,
@@ -1021,7 +1053,8 @@ def execute_swarm(
         "settled_cu_by_slot": settled_by_slot,
         "total_settled_cu": total_settled_cu,
         "post_stop_active_sessions": post_sessions,
-        "all_completed": all(r["status"] == "COMPLETED" for r in all_runs),
+        "all_completed": len(all_runs) == len(jobs)
+        and all(r["status"] == "COMPLETED" for r in all_runs),
         "runs": all_runs,
     }
     assert_zero_pii(json.dumps(receipt, sort_keys=True), context="tri_ultra_swarm_receipt")
@@ -1037,7 +1070,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        default=True,
         help="Validate 3-pool swarm plan without provisioning Colab VMs (default).",
     )
     parser.add_argument(
@@ -1072,6 +1104,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Optional append-only SharedFleetLedger JSON path.",
     )
     args = parser.parse_args(argv)
+    if args.dry_run and args.execute:
+        parser.error("--dry-run and --execute exclude each other")
 
     if args.probe_dashboards:
         res = probe_live_dashboards(dry_run=False)
@@ -1085,6 +1119,7 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        exit_on_sigterm()
         receipt = execute_swarm(
             max_swarm_cu=args.confirm_swarm_cap,
             artifact_dir=Path(args.artifact_dir),
@@ -1094,17 +1129,14 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(receipt, indent=2, sort_keys=True))
         return 0 if receipt["all_completed"] else 1
 
-    # Dry-run pre-flight against live balances (falling back to synthetic snapshot if offline)
+    # Dry-run pre-flight against live balances. Without them the plan is refused.
     try:
         slots = load_live_slot_states_from_bitflux()
         pre_existing = {sl: list_slot_sessions(sl) for sl in TRI_ULTRA_SLOTS}
-    except Exception:
-        slots = [
-            SlotPoolState(slot="u1", authenticated=True, balance_cu=4980.0),
-            SlotPoolState(slot="u2", authenticated=True, balance_cu=2492.0),
-            SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.0),
-        ]
-        pre_existing = {sl: () for sl in TRI_ULTRA_SLOTS}
+    except Exception as exc:
+        print(f"Live balances or sessions are unknown: {exc}", file=sys.stderr)
+        slots = []
+        pre_existing = {}
 
     plan = plan_swarm_wave(
         slots=slots,

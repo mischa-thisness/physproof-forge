@@ -45,10 +45,11 @@ from campaigns.overnight_combo_a_sweep import (
     OBSERVATORY_URL,
     SKU_CU_HR,
     _shared_telemetry_preamble,
-    allocate_colab_session,
+    allocated_colab_session,
     resolve_observatory_tokens,
     upload_and_exec_colab,
 )
+from campaigns.paid_session import exit_on_sigterm
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_WAVE3_EXPORT = "physproof-wave3-q411-crown-export/v1"
@@ -2732,19 +2733,18 @@ def run_u3_gpu_export(
     ingest_token, sync_token = resolve_observatory_tokens()
     session = "exp-wave3-ctrl-u3"
     remote_out = "/tmp/wave3_ctrl_export.json"
-    slot, sku, fb = allocate_colab_session("u3", session, ["T4", "L4", "G4", "CPU"], alt_slots=[], per_try_timeout_s=40)
-    script = build_wave3_u3_gpu_exporter_script(
-        sku_name=f"{sku} ({slot.upper()})",
-        cu_hr=SKU_CU_HR[sku],
-        cu_cap=cu_cap,
-        max_hours=max_hours,
-        fallback_reason=fb,
-        run_id=run_id,
-        cegis_steps=cegis_steps,
-        remote_out_path=remote_out,
-    )
-    print(f"[WAVE3] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr)", flush=True)
-    try:
+    with allocated_colab_session("u3", session, ["T4", "L4", "G4", "CPU"], cu_cap=cu_cap) as (slot, sku, fb):
+        print(f"[WAVE3] Allocated {slot.upper()} session={session} sku={sku} ({SKU_CU_HR[sku]} CU/hr)", flush=True)
+        script = build_wave3_u3_gpu_exporter_script(
+            sku_name=f"{sku} ({slot.upper()})",
+            cu_hr=SKU_CU_HR[sku],
+            cu_cap=cu_cap,
+            max_hours=max_hours,
+            fallback_reason=fb,
+            run_id=run_id,
+            cegis_steps=cegis_steps,
+            remote_out_path=remote_out,
+        )
         rc = upload_and_exec_colab(
             slot=slot,
             session=session,
@@ -2767,15 +2767,6 @@ def run_u3_gpu_export(
         if dl.returncode != 0 or not out_export_json.is_file():
             raise RuntimeError(f"Failed downloading {remote_out} from {slot}/{session}: {dl.stderr}")
         return json.loads(out_export_json.read_text(encoding="utf-8"))
-    finally:
-        print(f"[WAVE3] Stopping owned GPU session {session} on {slot.upper()} (leaving all sibling sessions untouched)...", flush=True)
-        subprocess.run(
-            ["bitflux-colab", "--slot", slot, "--no-stream", "stop", "-s", session],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
 
 
 def build_lab_sweep_ctrl_payload(
@@ -2921,6 +2912,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if out["all_ok"] else 1
 
     if args.mode == "gpu-export":
+        exit_on_sigterm()
         export_doc = run_u3_gpu_export(
             out_export_json=args.export_json,
             run_id=args.run_id,

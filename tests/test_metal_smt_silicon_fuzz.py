@@ -367,31 +367,23 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
         self.assertIn("has_unproven_witness", py_src)
         self.assertNotIn('or (killed and spec["module_name"] == "pp_mac61_unit")', py_src)
 
-    def test_colab_u3_fallback_uses_valid_cli_and_gates_teardown_on_provision(self) -> None:
-        import subprocess
+    def test_colab_u3_fallback_uses_valid_cli_and_keeps_siblings(self) -> None:
         import tempfile
         from pathlib import Path
-        from unittest import mock
         from campaigns import metal_smt_silicon_fuzz as m
+        from tests.fake_colab import FakeColab
 
-        calls: list[list[str]] = []
-
-        def fake_subproc(cmd: list[str], *, timeout_s: int = 120) -> subprocess.CompletedProcess[str]:
-            calls.append(list(cmd))
-            if "new" in cmd:
-                return subprocess.CompletedProcess(cmd, 1, "", "503 capacity")
-            return subprocess.CompletedProcess(cmd, 0, "[exp-lane2-crypto-u3]\n", "")
-
-        with tempfile.TemporaryDirectory() as td:
+        cloud = FakeColab()
+        cloud.named["u3"]["exp-lane2-crypto-u3"] = "m-s-sibling"
+        cloud.unavailable = lambda slot, args: True
+        with tempfile.TemporaryDirectory() as td, cloud.installed():
             tar_p = Path(td) / "dummy.tar.gz"
             tar_p.write_bytes(b"tar")
-            with mock.patch.object(m, "_run_subprocess", side_effect=fake_subproc):
-                with self.assertRaises(RuntimeError):
-                    m.run_colab_u3_fallback_campaign(tarball_path=tar_p, queries=1_000_000)
+            with self.assertRaises(RuntimeError):
+                m.run_colab_u3_fallback_campaign(tarball_path=tar_p, queries=1_000_000)
 
-        # Must NOT have called stop when `new` failed (provisioned == False), and must have used `new -s`
-        self.assertTrue(any("new" in c and "-s" in c for c in calls))
-        self.assertFalse(any("stop" in c for c in calls))
+        self.assertEqual([a[:2] for _, a in cloud.started()], [["new", "-s"]])
+        self.assertEqual(cloud.running(), ["u3:exp-lane2-crypto-u3"])
 
 
 if __name__ == "__main__":
