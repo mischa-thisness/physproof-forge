@@ -604,11 +604,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
     from campaigns.colab_runner import (
+        DEFAULT_LEDGER_PATH,
         CampaignRunSpec,
         CliColabBackend,
         LaneBCampaignRunner,
-        SpendLedger,
+        open_lane_b_ledger,
     )
+    from campaigns.paid_session import exit_on_sigterm
 
     parser = argparse.ArgumentParser(description="Campaign C3a CERN CC0 CMS DoubleMuon runner & LEE analyzer")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -617,7 +619,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run.add_argument("--meta-json", required=True, help="JSON from CERN Open Data API with 57 root:// URIs")
     p_run.add_argument("--out-raw", required=True)
     p_run.add_argument("--out-cert", required=True)
-    p_run.add_argument("--ledger", default="out/wave2_spend_ledger.jsonl")
+    p_run.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH))
     p_run.add_argument("--session-name", default="exp-c3a-cern")
     p_run.add_argument("--workers", type=int, default=4)
     p_run.add_argument("--max-files", type=int, default=0, help="Optional cap (0 = all 57 files)")
@@ -653,7 +655,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     verify_c3a_embedded_syntax(script)
 
     backend = CliColabBackend(timeout_s=5400)
-    ledger = SpendLedger(path=Path(args.ledger))
+    ledger = open_lane_b_ledger(Path(args.ledger))
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
     spec = CampaignRunSpec(
         campaign_id="C3a",
@@ -683,6 +685,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_budget(None)
         return {"rc": rc, "ok": rc == 0 and "raw" in captured}
 
+    exit_on_sigterm()
     res = runner.run_campaign(spec, payload_fn=payload)
     print("C3A_RUNNER_RES=", json.dumps({k: v for k, v in res.items() if k != "payload"}, sort_keys=True))
     if "raw" not in captured:
@@ -713,6 +716,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             indent=2,
         ),
     )
+    runner.raise_if_machine_may_be_running()
     return 0
 
 

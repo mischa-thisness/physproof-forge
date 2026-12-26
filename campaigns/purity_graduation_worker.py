@@ -74,12 +74,17 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from campaigns.fleet_arbiter import PER_SLOT_RESERVE_FLOOR_CU, TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU
+from campaigns.fleet_arbiter import (
+    PER_SLOT_RESERVE_FLOOR_CU,
+    TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU,
+    reserve_floor_violations,
+)
 from campaigns.overnight_sidecar import (
     DEFAULT_DESK_PRESENCE_URL,
     probe_desk_presence,
     probe_tri_ultra_slots_from_bitflux,
 )
+from campaigns.paid_session import PaidSession, exit_on_sigterm
 from campaigns.purity_overnight_runner import (
     DEFAULT_LIVE_ENDPOINT,
     MAX_INGEST_BYTES,
@@ -1337,6 +1342,8 @@ def run_colab_kernel_verification(
         "--no-gcs-cache",
     ]
 
+    machine = PaidSession(slot=slot, name=safe_session, runner=runner_fn)
+    machine.adopt(start_unclear=True)
     t0 = time.monotonic()
     colab_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     verified: list[GraduationCandidate] = []
@@ -1536,19 +1543,28 @@ def run_colab_kernel_verification(
         if wake_lock_held:
             wake_lock_released_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         # Mandatory fail-safe teardown: always stop our dedicated exp-* session.
-        p_stop = runner_fn(
-            [*base_cmd, "stop"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=90,
-            check=False,
-        )
-        stop_rc = int(p_stop.returncode)
-        colab_stopped = stop_rc == 0
+        try:
+            p_stop = runner_fn(
+                [*base_cmd, "stop"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=90,
+                check=False,
+            )
+            stop_rc = int(p_stop.returncode)
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            print(f"[purity] stop: {type(exc).__name__}", file=sys.stderr, flush=True)
+        colab_stopped = stop_rc == 0 and not timed_out
+        if not colab_stopped:
+            # Ask the client itself, which also shows a machine that is already gone.
+            stopped = machine.stop()
+            colab_stopped = stopped.confirmed
+            if not colab_stopped:
+                print(machine.warning(stopped), file=sys.stderr, flush=True)
 
     colab_finished_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     elapsed_s = round(time.monotonic() - t0, 2)
@@ -1913,6 +1929,8 @@ def run_purity_graduation(
     )
     effective_slot = resolve_colab_slot(slots, str(expiry_drain["effective_slot"]))
     expiry_drain["effective_slot"] = effective_slot
+    cu_check["violations"] = reserve_floor_violations(slots, effective_slot)
+    cu_check["ok"] = cu_check["ok"] and not cu_check["violations"]
     effective_batch_size = int(expiry_drain["effective_batch_size"])
 
     wt_info = prepare_isolated_worktree(
@@ -2273,6 +2291,20 @@ def _append_run_event_log(path: Path, report: dict[str, Any]) -> None:
         f.write(encoded + "\n")
 
 
+# A second try gives the same answer or needs a person first, so the service that starts this script
+# should not restart it (systemd: RestartPreventExitStatus=3).
+EXIT_DO_NOT_RETRY = 3
+
+
+def exit_code(report: dict[str, Any], *, execute: bool) -> int:
+    colab = report.get("colab_verification")
+    if colab and not colab["colab_stopped"]:
+        return EXIT_DO_NOT_RETRY
+    if report["status"] in ("BLOCKED_BY_HYGIENE_GATE", "BLOCKED_BY_POST_HYGIENE_GATE"):
+        return EXIT_DO_NOT_RETRY
+    return 0 if report["status"] in ("VERIFIED_AND_COMMITTED" if execute else "DRY_RUN_READY", "NO_CANDIDATES") else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Bounded Colab-Verified PhysProof Zero-Mathlib Purity Graduation Worker"
@@ -2304,6 +2336,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--digest-out", type=Path, default=None)
     parser.add_argument("--event-log", type=Path, default=None, help="Optional append-only JSONL run log path")
     args = parser.parse_args(argv)
+    exit_on_sigterm()
 
     t_run = time.monotonic()
     run_started_utc = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -2343,9 +2376,7 @@ def main(argv: list[str] | None = None) -> int:
         _append_run_event_log(args.event_log, report)
 
     print(rendered, end="")
-    if not do_execute:
-        return 0 if report["status"] in ("DRY_RUN_READY", "NO_CANDIDATES") else 1
-    return 0 if report["status"] in ("VERIFIED_AND_COMMITTED", "NO_CANDIDATES") else 1
+    return exit_code(report, execute=do_execute)
 
 
 if __name__ == "__main__":
