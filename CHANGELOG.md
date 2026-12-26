@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documents That a Machine Can Check (`SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/docs-gate.json`, `docs/facts.json`, `.github/workflows/docs.yml` — 2026-12-24):** a private route for security reports, rules for contributions, and a gate that compares figures with commands, shared texts with `physproof-live/docs/shared/`, and strong words with graded evidence. It plants deliberate errors to test itself.
 
 ### Changed
+- **No More Windows Jobs (`.github/workflows/ci.yml`, `README.md`, `TRUST.md` — 2026-12-26):** the project is no longer used on Windows, so CI runs on Linux only. Linux runs the same 768 tests and 281 mutants and audits the same packages. Nothing tests the Windows branches in the code any more.
 - **Figures and Authorship (`README.md`, `llms.txt`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` — 2026-12-24):** `CITATION.cff` still gave 227 mutants and 60 test files. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini, and `README.md` and `llms.txt` list what nobody should claim.
 
 ### Fixed
