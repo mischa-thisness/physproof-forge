@@ -19,10 +19,11 @@ from unittest import mock
 from campaigns import colab_runner, overnight_combo_a_sweep, overnight_wave2_gpu_sweep, wave3_kernel_replay_loop
 from campaigns import c1_nist_bell, c2_lvk_kerr_area, c3a_cern_dimuon, c4_jax_cosmology, c5_qpu_shots
 from campaigns import conjecture_falsifier, fleet_arbiter, overnight_sidecar, tri_ultra_swarm_runner
-from campaigns import weakbsd_replay_runner
+from campaigns import crsi_sim_bakeoff, purity_graduation_worker, weakbsd_replay_runner
 from control import clf_cbf_crown_nd
 from forge import prover_swarm
-from tests.fake_colab import FakeColab
+from tests.fake_colab import REAL_RUN, FakeColab
+from tests.test_purity_graduation_worker import _make_mini_physproof
 
 
 def _outcome(fn, *args, **kwargs) -> tuple[object, str]:
@@ -826,6 +827,158 @@ class TestWeakBSDOnGoogleCloud(_InTempDir):
         self.assertGreater(self.ssh_n, 2)
         self.assertIn("Hardware probe failed", printed)
         self.assertEqual(self.vms, set())
+
+
+class TestSimulatorBakeoff(_InTempDir):
+    def setUp(self) -> None:
+        super().setUp()
+        patcher = mock.patch.object(
+            crsi_sim_bakeoff,
+            "build_bakeoff_sim_and_receipt",
+            lambda **k: {"teardown_confirmed": k["teardown_confirmed"]},
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.worker = ""
+
+        def execute(slot, args, stdin):
+            self.worker = Path(args[args.index("-f") + 1]).read_text()
+            return 0, ""
+
+        def transfer(slot, args):
+            Path(args[-1]).write_text("{}")
+            return 0, ""
+
+        self.cloud.on_exec, self.cloud.on_transfer = execute, transfer
+
+    def _main(self, *more: str) -> tuple[object, str]:
+        with self.cloud.installed():
+            return _outcome(crsi_sim_bakeoff.main, ["--execute", "--receipt-out", "r.json", *more])
+
+    def test_normal_run_stops_the_machine_and_arms_the_watchdog(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), len(self.cloud.started())), (0, [], 1), printed)
+        self.assertIn("runtime.unassign()", self.worker)
+        compile(self.worker, "<worker>", "exec")
+
+    def test_failed_stop_is_not_a_success(self) -> None:
+        for mode in ("fail", "hang"):
+            with self.subTest(mode):
+                self.cloud.named["u1"].clear()
+                self.cloud.stop_mode = mode
+                code, printed = self._main()
+                self.assertNotEqual(code, 0)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertFalse(json.loads(Path("r.json").read_text())["teardown_confirmed"])
+
+    def test_slow_start_is_reported(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000
+        code, printed = self._main()
+        self.assertNotEqual(code, 0)
+        self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+
+    def test_nothing_starts_on_an_unknown_or_low_balance_or_unreadable_list(self) -> None:
+        for name, change in {
+            "unknown": lambda c: c.balances.update(u1=None),
+            "low": lambda c: c.balances.update(u1=3000.0),
+            "listing": lambda c: setattr(c, "listing_mode", "fail"),
+        }.items():
+            with self.subTest(name):
+                self.cloud = FakeColab()
+                change(self.cloud)
+                code, _ = self._main()
+                self.assertNotEqual(code, 0)
+                self.assertEqual(self.cloud.started(), [])
+
+    def test_dry_run_with_execute_is_refused(self) -> None:
+        code, _ = self._main("--dry-run")
+        self.assertEqual((code, self.cloud.started()), (2, []))
+
+
+class TestPurityJob(_InTempDir):
+    """The nightly job. Its machine is started and stopped by `physproof-colab.py`, which is faked too."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        _make_mini_physproof(self.tmp / "src" / "PhysProof")
+        for name in ("check_lean_hygiene.py", "physproof-colab.py"):
+            (self.tmp / name).write_text("")
+        self.hygiene_rc = 0
+        self.build = "ok"  # ok, killed while the machine starts
+        self.stop = "ok"  # ok, fail, hang, gone
+        self.cloud.on_other = self._other
+        self.runs = 0
+
+    def _other(self, words: list[str], **kwargs):
+        if words[0] == "git":
+            return REAL_RUN(words, **kwargs)
+        line = " ".join(words)
+        if "check_lean_hygiene.py" in line:
+            return subprocess.CompletedProcess(words, self.hygiene_rc, stdout="", stderr="")
+        slot, name = words[words.index("--slot") + 1], words[words.index("-s") + 1]
+        if words[-1] == "stop":
+            if self.stop == "hang":
+                raise subprocess.TimeoutExpired(words, kwargs["timeout"])
+            if self.stop == "ok":
+                self.cloud.named[slot].pop(name, None)
+            return subprocess.CompletedProcess(words, 0 if self.stop == "ok" else 1, stdout="", stderr="")
+        self.runs += 1
+        if self.build == "killed":
+            self.cloud.unnamed[slot].add("m-s-late")
+            raise subprocess.TimeoutExpired(words, kwargs["timeout"])
+        if self.stop != "gone":
+            self.cloud.named[slot][name] = "m-s-purity"
+        return subprocess.CompletedProcess(words, 0, stdout="ok", stderr="")
+
+    def _main(self, *more: str) -> tuple[object, str]:
+        argv = ["--source-repo", str(self.tmp / "src" / "PhysProof"), "--worktree-dir", str(self.tmp / f"wt-{self.stop}" / "PhysProof"),
+                "--hygiene-script", "check_lean_hygiene.py", "--colab-script", "physproof-colab.py",
+                "--rejected-cache", "rejected.json", "--report-out", "report.json", "--event-log", "events.jsonl",
+                "--execute", *more]
+        with self.cloud.installed(), mock.patch.object(purity_graduation_worker, "probe_desk_presence", lambda u: None):
+            return _outcome(purity_graduation_worker.main, argv)
+
+    def test_normal_run(self) -> None:
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running(), self.runs), (0, [], 1), printed)
+
+    def test_failed_stop_is_not_a_success_and_keeps_the_records(self) -> None:
+        self.cloud.stop_mode = "fail"
+        for mode in ("fail", "hang"):
+            with self.subTest(mode):
+                self.stop = mode
+                code, printed = self._main()
+                self.assertEqual(code, 78)
+                self.assertIn("MACHINE MAY STILL BE RUNNING", printed)
+                self.assertFalse(json.loads(Path("events.jsonl").read_text().splitlines()[-1])["colab_stopped"])
+                self.assertTrue(Path("report.json").is_file())
+
+    def test_second_way_to_stop_is_tried(self) -> None:
+        self.stop = "fail"
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+
+    def test_machine_that_is_already_gone_counts_as_stopped(self) -> None:
+        self.stop = "gone"
+        code, printed = self._main()
+        self.assertEqual((code, self.cloud.running()), (0, []), printed)
+
+    def test_machine_left_by_a_killed_start_is_reported(self) -> None:
+        self.build = "killed"
+        code, printed = self._main()
+        self.assertEqual(code, 78)
+        self.assertIn("m-s-late", printed)
+
+    def test_failed_document_check_starts_nothing_and_asks_for_no_retry(self) -> None:
+        self.hygiene_rc = 1
+        code, _ = self._main()
+        self.assertEqual((code, self.runs), (78, 0))
+
+    def test_floor_of_the_chosen_account_counts(self) -> None:
+        self.cloud.balances.update(u1=6000.0, u2=5.0)
+        code, _ = self._main("--slot", "u2")
+        self.assertNotEqual(code, 0)
+        self.assertEqual(self.runs, 0)
 
 
 class TestBalancesAndFleetLedger(_InTempDir):

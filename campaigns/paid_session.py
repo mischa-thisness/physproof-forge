@@ -167,10 +167,14 @@ class PaidSession:
         self._baseline = found
         return found
 
-    def adopt(self) -> None:
-        """Take over a session that already runs. From here on `stop()` has to be called."""
+    def adopt(self, *, start_unclear: bool = False) -> None:
+        """Take over a session that another program starts. From here on `stop()` has to be called.
+
+        `start_unclear` is for a program that may be killed while it starts the machine.
+        """
         self._baseline = self.listing() or SlotListing()
         self.attempted = True
+        self._start_unclear = start_unclear
 
     def new(self, flags: Sequence[str], *, timeout_s: int = NEW_SESSION_TIMEOUT_S) -> Any:
         """Run `new`. From here on `stop()` has to be called, whatever happens."""
