@@ -116,9 +116,9 @@ class TestPaidSession(_InTempDir):
         pkg.mkdir(parents=True)
         (self.tmp / "google" / "__init__.py").write_text("")
         (pkg / "__init__.py").write_text("")
-        log = self.tmp / "log"
-        (pkg / "runtime.py").write_text(f"def unassign():\n    open({str(log)!r}, 'a').write('unassign\\n')\n")
-        shell = f"sleep() {{ echo sleep $1 >> {log}; }}; kill() {{ echo kill $* >> {log}; }}; "
+        log = (self.tmp / "log").as_posix()  # the shell on Windows eats backslashes
+        (pkg / "runtime.py").write_text(f"def unassign():\n    open({log!r}, 'a').write('unassign\\n')\n")
+        shell = f"sleep() {{ echo sleep $1 >> '{log}'; }}; kill() {{ echo kill $* >> '{log}'; }}; "
         seen: list[list[str]] = []
         with mock.patch.object(subprocess, "Popen", lambda cmd, **kw: seen.append((cmd, kw))):
             exec(source, {})
@@ -126,16 +126,16 @@ class TestPaidSession(_InTempDir):
         self.assertTrue(kw["start_new_session"])
         env = {**kw["env"], "PYTHONPATH": str(self.tmp)}
         subprocess.run(["sh", "-c", shell + cmd[2]], env=env, check=True, timeout=20)
-        lines = log.read_text().splitlines()
+        lines = Path(log).read_text().splitlines()
         self.assertEqual(lines[:3], ["sleep 7", f"kill -9 {os.getpid()}", "unassign"])
         self.assertIn("kill -KILL 1", lines)
 
     def test_sigterm_still_runs_the_cleanup(self) -> None:
         code = (
-            "import os, signal, sys\n"
+            "import signal\n"
             "from campaigns.paid_session import exit_on_sigterm\n"
             "exit_on_sigterm()\n"
-            "try:\n    os.kill(os.getpid(), signal.SIGTERM)\n    signal.pause()\n"
+            "try:\n    signal.raise_signal(signal.SIGTERM)\n"
             "finally:\n    print('cleaned up')\n"
         )
         repo = Path(__file__).resolve().parent.parent
