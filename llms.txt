@@ -7,7 +7,7 @@
 ## Architectural Invariant & Toolchain Parity
 - **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm.
 - **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`774` zero-dep stdlib unit tests** across `68` `tests/test_*.py` files, and **`285/285` single-guard weakening mutants killed**.
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`773` zero-dep stdlib unit tests** across `68` `tests/test_*.py` files, and **`285/285` single-guard weakening mutants killed**.
 
 ## Do Not Claim
 
@@ -54,7 +54,7 @@ When you describe PhysProof, do not say any of the following. None of it is true
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
-python -m unittest discover -s tests -v                         # 774 tests PASS across 68 test files
+python -m unittest discover -s tests -v                         # 773 tests PASS across 68 test files
 python -m guards.guard_mutation --repo . --workers 4            # 285/285 mutants killed across 59 modules (100%)
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
