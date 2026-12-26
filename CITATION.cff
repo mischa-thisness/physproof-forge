@@ -96,7 +96,7 @@ abstract: >-
   Class-A vs. Class-C PPLE v1 receipts (pple_receipt.py), constitutional model
   policy enforcement (model_policy.py), and a blocking single-guard mutation CI
   suite (guard_mutation.py: 285/285 killed mutants across 59 modules, 0
-  survived, backed by 70 stdlib test files). Additional subsystems cover Wave 2
+  survived, backed by 68 stdlib test files). Additional subsystems cover Wave 2
   SMEFT/WET UV/BSM falsification with Kraft-valid MDL Occam diagnostics, Waves
   0-3 raw-data empirical grounding campaigns (C1 NIST photonic Bell, C2 LVK
   GW250114 Kerr area, C3a CERN CC0-1.0 CMS dimuon, C3b G1-Human-gated HEPData

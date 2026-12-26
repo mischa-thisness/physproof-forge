@@ -1,13 +1,13 @@
 {
   "note": "Written by physproof-live/scripts/docs_gate.py. Do not edit.",
-  "measured_on_top_of": "9debbde65066f29b572056cdc1c0ba7675c1463b",
+  "measured_on_top_of": "e2ed0306c9b9066bd2c84dbd75cf4ad1fb1899d3",
   "facts": {
     "unit_tests": {
       "value": "774",
       "command": "git grep -hE '^[[:space:]]+def test_' -- 'tests/*.py' | wc -l"
     },
     "test_files": {
-      "value": "70",
+      "value": "68",
       "command": "git ls-files 'tests/test_*.py' | wc -l"
     },
     "guard_mutants": {
