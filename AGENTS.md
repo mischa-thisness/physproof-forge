@@ -35,6 +35,7 @@ Layer 6.5 zero-trust off-kernel synthesis, exact `Q4.11` CROWN BaB certificate r
 Run all three zero-dependency checks before finalizing any change:
 ```bash
 python -m unittest discover -s tests -v                         # Expect: 768 tests across 68 test files PASS
+# The same tests, several files at a time (as in CI): python tools/run_tests.py
 python -m guards.guard_mutation --repo . --workers 4            # Expect: 281/281 killed (0 survived) across 58 modules
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
