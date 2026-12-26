@@ -149,8 +149,8 @@ class TestUnitsHnf(unittest.TestCase):
         rep = run_50_physics_files_benchmark(pp_root, limit=50)
         self.assertEqual(rep["files_scanned"], 50)
         self.assertEqual(rep["ast_rewrites"], 0)
-        self.assertGreaterEqual(rep["contradiction_free_pct"], 75.0)
-        self.assertTrue(rep["g2_chart_corpus_pass"])
+        self.assertGreaterEqual(rep["textbook_identities_consistent_pct"], 75.0)
+        self.assertTrue(rep["textbook_identities_pass"])
 
 
 if __name__ == "__main__":

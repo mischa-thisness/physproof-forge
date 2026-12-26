@@ -5,7 +5,7 @@ Combines strictly permissive native Windows 11 packages (`OMP/OPENBLAS/MKL_NUM_T
   - `wilson==2.5.2` (MIT) + `flavio==2.8.0` (MIT): 4D WET `(C9_bsmumu, C10_bsmumu,
     C9p_bsmumu, C10p_bsmumu)` over 8 real LHCb/CMS/ATLAS/Belle flavor observables
     that exactly overlap `smelli`'s `fast_likelihood_quarks.yaml`.
-  - `pyhf==0.8.0` (Apache-2.0): exact HistFactory 2-bin high-pT dim-6 LHC channel.
+  - `pyhf==0.8.0` (Apache-2.0): 2-bin high-pT dim-6 channel with placeholder yields (not LHC data).
   - `pdg==2026.0` (Modified BSD API + CC BY 4.0 runtime SQLite): live PDG 2026
     `S007NE` (`N_nu = 2.9963(74)`) + active WP25 Muon g-2 residual (`+385 +/- 637 e-12`)
     with automatic `ATTRIBUTION.json` emission (never copied into CC0 `PhysProof`).
@@ -174,7 +174,8 @@ def build_mvw2_likelihood_context(
         step[j] = eps
         jac[:, j] = (_eval_flavio_obs_exact(step, MVW2_8_OBSERVABLES) - sm_preds) / eps
 
-    # Exact Apache-2.0 pyhf 2-bin HistFactory LHC high-pT dim-6 contact-interaction channel
+    # Placeholder for an LHC high-pT channel: signal, background and "observed" yields have no source
+    # and the observation equals the background. Don't read a limit from LHC data out of it.
     # Signal scales quadratically with ||theta||^2 / Lambda^4 (contact interaction interference/sq)
     pyhf_model = pyhf.simplemodels.uncorrelated_background(
         signal=[6.0, 4.5],

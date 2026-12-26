@@ -683,16 +683,24 @@ def verify_werner_holevo_certificate(
     lean_version_str = ""
     lean_kernel_ms: float | None = None
     lean_axioms: list[str] = []
+    lean_skip_reason = "" if check_lean else "not requested"
     if check_lean:
+        lean_bin: Path | None = None
         try:
-            lean_verdict = verify_closure_with_lean(ndjson_text, decl_name, lean_path=lean_path)
+            lean_bin = locate_lean(lean_path)
+        except LeanCheckError as exc:
+            if require_lean:
+                raise WernerHolevoError(f"Stock Lean v4.37.0 verification required but not found: {exc}") from exc
+            lean_skip_reason = "Lean v4.37.0 not installed"
+        if lean_bin is not None:
+            try:
+                lean_verdict = verify_closure_with_lean(ndjson_text, decl_name, lean_path=lean_bin)
+            except LeanCheckError as exc:
+                raise WernerHolevoError(f"Stock Lean v4.37.0 REJECTED {decl_name}: {exc}") from exc
             lean_checked = True
             lean_version_str = str(lean_verdict.get("lean") or "")
             lean_kernel_ms = float(lean_verdict.get("kernel_ms", 0.0))
             lean_axioms = list(lean_verdict.get("axioms") or [])
-        except LeanCheckError as exc:
-            if require_lean:
-                raise WernerHolevoError(f"Stock Lean v4.37.0 verification required but failed: {exc}") from exc
 
     receipt: dict[str, Any] = {
         "schema": SCHEMA_WERNER_HOLEVO_CERT,
@@ -727,6 +735,7 @@ def verify_werner_holevo_certificate(
         "mmb_sha256": hashlib.sha256(mmb_bytes).hexdigest(),
         "lpr_lines": len(lpr_text.strip().splitlines()),
         "lean_checked": lean_checked,
+        "lean_skip_reason": lean_skip_reason,
         "lean_version": lean_version_str,
         "lean_kernel_ms": lean_kernel_ms,
         "lean_axioms": lean_axioms,

@@ -7,7 +7,7 @@
 ## Architectural Invariant & Toolchain Parity
 - **Layer 6.5 (Zero Kernel Authority):** `physproof-forge` has **zero authority inside any proof kernel**. Every neural controller, Lyapunov certificate tree, UV/BSM candidate, empirical grounding witness, and formalization patch synthesized here is untrusted until independently verified by Lean `v4.37.0`, `PhysProof`'s `9` compile-time root linters, and Rust `nanoda_lib 0.4.33` Wasm.
 - **Target Toolchains:** Both `PhysProof` and `physproof-system` run **`Lean v4.37.0`** (`leanprover/lean4:v4.37.0`); `physproof-forge` dynamically resolves `PhysProof/lean-toolchain` with a `leanprover/lean4:v4.37.0` fallback.
-- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`768` zero-dep stdlib unit tests** across `68` `tests/test_*.py` files, and **`281/281` single-guard weakening mutants killed**.
+- **Core Runtime & Verification Gates:** Pure Python `>= 3.10` standard library (`dependencies = []` in `pyproject.toml`), **`774` zero-dep stdlib unit tests** across `68` `tests/test_*.py` files, and **`285/285` single-guard weakening mutants killed**.
 
 ## Do Not Claim
 
@@ -47,15 +47,15 @@ When you describe PhysProof, do not say any of the following. None of it is true
   - `kernel_primitives.py` — Rejects closures that redefine functions the kernel computes natively (`Nat.add`, `Nat.mul`, …) or use their names without `Nat`; `counting_probe` finds kernel builds that lose count of their variables.
   - `spdx_audit.py` — Root `dependencies = []`, transitive wheel/binary/bundled-data audit, 4-tier dataset/surface firewall, and fail-closed `CC-BY-4.0` / `arXiv:2612.15100` `anc/` clean-room provenance guard (`DR-20261215-97B8`).
   - `spec_amendment_critic.py` — Standalone proof-blind spec-amendment review gate with `ESCALATE_BUG_CANDIDATE` on weakening and SHA-256 hash-chained `amendments.jsonl` logs (`CNL-20261209-2612`).
-  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`281/281` mutants killed across `58` modules: `11` `guards/` + `25` `campaigns/` + `13` `forge/` + `4` `control/` + `3` `tools/` + `2` `wave2/`).
+  - `guard_mutation.py` — Isolated single-guard mutation CI gate (`285/285` mutants killed across `59` modules: `11` `guards/` + `25` `campaigns/` + `13` `forge/` + `4` `control/` + `3` `tools/` + `2` `wave2/`).
   - `pple_receipt.py`, `saturation.py`, `blind_review.py` — Split `PPLE v1` binary encoder + Class-C receipt validator, order-invariant saturation stoppers, and fail-closed 3-mode blind audit + clean-room reproduction gate.
 - **`wave2/` (SMEFT/WET UV Falsification & `G2-Phase2` Benchmarks):** `grammar.py`, `uv_models.py`, `likelihood.py`, `occam.py`, `emit_theory_cert.py`, `run_mvw2_pilot.py`, `run_uv_sweep.py`, `benchmarks/{colab_class_smelli_bench,rtx5090_sbi_calibration}.py`.
 - **`campaigns/` (Waves 0–3, Tri-Ultra Shared Fleet, Anti-Goodhart Arena & Overnight Discovery):** `physproof_bench_arena.py`, `colab_runner.py`, `fleet_arbiter.py`, `nightly_orchestrator.py`, `overnight_sidecar.py`, `rtx5090_cegis_crypto.py`, `lyapunov_swingup_discovery.py`, `purity_graduation_worker.py`, `purity_overnight_runner.py`, `quest_publisher.py`, `pple_fixtures.py`, `omnibus_extractor.py`, `c1_nist_bell.py`, `c2_lvk_kerr_area.py`, `c3a_cern_dimuon.py`, `c3b_hepdata_pyhf.py`, `c4_jax_cosmology.py`, `c5_qpu_shots.py`, `__init__.py`.
 
 ## Verification Commands (Zero Third-Party Dependencies)
 ```bash
-python -m unittest discover -s tests -v                         # 768 tests PASS across 68 test files
-python -m guards.guard_mutation --repo . --workers 4            # 281/281 mutants killed across 58 modules (100%)
+python -m unittest discover -s tests -v                         # 774 tests PASS across 68 test files
+python -m guards.guard_mutation --repo . --workers 4            # 285/285 mutants killed across 59 modules (100%)
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
 

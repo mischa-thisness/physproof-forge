@@ -425,10 +425,9 @@ class TestPqcSuperoptSwarm(unittest.TestCase):
             gate = xfer["repair_churn_gate"]
             self.assertTrue(gate["ok"])
             self.assertLessEqual(gate["repair_churn_ratio"], 0.40)
-            self.assertEqual(gate["mutant_retention_rate"], 1.0)
-            self.assertEqual(gate["rtl_killed"], 11)
-            self.assertEqual(gate["cmos_killed"], 6)
-            self.assertEqual(gate["forged_lrat_killed"], 6)
+            # The seed has no hardware-mutant counts and this campaign runs none.
+            for key in ("mutant_retention_rate", "rtl_killed", "cmos_killed", "forged_lrat_killed"):
+                self.assertIsNone(gate[key], key)
             self.assertTrue(out_p.is_file())
             written = json.loads(out_p.read_text(encoding="utf-8"))
             self.assertEqual(written["carried_from"]["source_isa"], "RV64IM")
@@ -452,6 +451,15 @@ class TestPqcSuperoptSwarm(unittest.TestCase):
                     policy_model="Gemini Neon (High)",
                     rtl_killed=10,
                 )
+            measured = apply_cross_isa_system_sim_transfer(
+                carried_system_sim_path=seed_p,
+                kernels=receipt["kernels"],
+                mutant_suite=receipt["mutant_suite"],
+                rtl_killed=11,
+                cmos_killed=6,
+                forged_lrat_killed=6,
+            )
+            self.assertEqual(measured["repair_churn_gate"]["mutant_retention_rate"], 1.0)
 
 
 if __name__ == "__main__":

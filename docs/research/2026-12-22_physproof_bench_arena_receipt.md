@@ -1,5 +1,7 @@
 # PhysProof-Bench Wave 1 Receipt — Live Anti-Goodhart 3-Axis AI-for-Physics Arena (`exp4-wave1-2026-12-22`)
 
+> **Correction (2026-12-26).** The column "False Greens" in the table of contestants was a fixed zero and is withdrawn. The count for the planted traps was measured.
+
 > **Date:** `2026-12-22` · **Schema:** `physproof-bench/v1` · **Run Mode:** `live_verified` · **Trust Tier:** `class_c_empirical_unverified_by_kernel` (`kernel_authority == 0` for aggregate leaderboard; every individual proof checked independently by canonical stock `leanprover/lean4:v4.37.0`, unmodified `nanoda_lib 0.4.33` `kernel.wasm`, and `#![no_std]` Rust `noetheron.wasm`) · **Compute:** Colab `U3` (`exp-bench-u3`, T4 High-RAM, `0.08308 CU / 5.00 CU` cap, `152.59 s`, `teardown_confirmed = true`, pre-existing siblings preserved)
 
 ## 1. Unified Anti-Goodhart Benchmark Surface

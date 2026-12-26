@@ -42,7 +42,7 @@ class TestAutophysisOedAndMetrology(unittest.TestCase):
         zero_ball = empirical_bernstein_dyadic_lb([0] * 128, scale_exp=-20, range_b_scaled=S, log_inv_delta_scaled=6 * S)
         self.assertFalse(zero_ball.strictly_positive())
 
-    def test_autophysis_oed_suite_nulls_wp25_and_class_a_witnesses(self) -> None:
+    def test_autophysis_oed_suite_never_promotes_made_up_samples(self) -> None:
         rep = run_autophysis_arbball_oed_suite()
         self.assertEqual(rep["neural_surrogates_in_e4"], 0)
         self.assertEqual(rep["copyleft_bytes"], 0)
@@ -50,11 +50,12 @@ class TestAutophysisOedAndMetrology(unittest.TestCase):
         self.assertEqual(rep["synthetic_null_false_positives"], 0)
         self.assertFalse(rep["wp25_muon_g2_null_control"]["class_a_promoted"])
         self.assertEqual(rep["wp25_muon_g2_null_control"]["verdict"], "HOLD_CLASS_C")
-        self.assertGreaterEqual(rep["prospective_witnesses_class_a_eligible"], 2)
+        self.assertEqual(rep["prospective_witnesses_class_a_eligible"], 0)
         self.assertTrue(rep["g2_oed_gate_pass"])
         for edag in rep["witness_edags"]:
             self.assertEqual(edag["schema"], "noetheron-edag/v0.1")
-            self.assertEqual(edag["epistemic_class_code"], "0x0007")
+            self.assertTrue(edag["synthetic_samples"])
+            self.assertEqual(edag["epistemic_class_code"], "0x0005")
             self.assertGreater(edag["eig_lo_scaled"], 0)
 
     def test_canonical_5_standard_metrology_and_agm_defeaters(self) -> None:

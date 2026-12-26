@@ -1250,7 +1250,8 @@ def emit_wave3_lean4_kernel_replay_cert(
 
     The Lean v4.37.0 kernel itself executes exact Q4.11/Q20 Back-Substituting CROWN,
     exact nonlinear plant enclosures (`sin` Taylor + Lagrange remainder & exact `q^3`),
-    correlated CLF contraction, CBF forward invariance, unsafe barrier separation,
+    correlated CLF contraction, CBF forward invariance, unsafe barrier separation (each on
+    `LEAN_LEAVES_PER_PLANT` leaves; the other leaves pass only the Python checker),
     full root-slice partition area & disjointness check, Naive IBP failure witness,
     and all 4 tamper mutants for 12D Quadrotor, 16D Earnshaw MagLev, and 20D Orbital!
     """
@@ -2769,6 +2770,10 @@ def run_u3_gpu_export(
         return json.loads(out_export_json.read_text(encoding="utf-8"))
 
 
+# The Lean file runs `checkLeaf` on the tightest safe, four quadrant, tightest unsafe and trap-ball leaves.
+LEAN_LEAVES_PER_PLANT = 7
+
+
 def build_lab_sweep_ctrl_payload(
     export_doc: Dict[str, Any],
     bundles: Dict[str, PlantCertBundle],
@@ -2844,8 +2849,8 @@ def build_lab_sweep_ctrl_payload(
             "ibp_safe_pct": rep["ibp_safe_pct"],
             "ibp_mean_ugap": rep["ibp_mean_ugap"],
             "crown_vs_ibp_ugap_ratio": rep["crown_vs_ibp_ugap_ratio"],
-            "deadstick_u0_div_pct": raw_p.get("deadstick_u0_div_pct", 80.5),
-            "active_ctrl_contract_pct": raw_p.get("active_ctrl_contract_pct", 99.9),
+            "deadstick_u0_div_pct": raw_p.get("deadstick_u0_div_pct"),
+            "active_ctrl_contract_pct": raw_p.get("active_ctrl_contract_pct"),
             "mutants_killed": rep["mutants"]["killed"],
             "mutants_total": rep["mutants"]["total"],
             "spec_sha256": rep["spec_sha256"],
@@ -2857,6 +2862,14 @@ def build_lab_sweep_ctrl_payload(
     q12 = systems_payload["quadrotor3d12d"]
     m16 = systems_payload["maglev3d16d"]
     o20 = systems_payload["orbital20d"]
+    lean_leaves = LEAN_LEAVES_PER_PLANT * len(PLANT_ORDER) if lean_verified else 0
+    passed = sum(r["leaves_total"] - r["crown_failures"] for r in reports.values())
+    killed = sum(r["mutants"]["killed"] for r in reports.values())
+    planted = sum(r["mutants"]["total"] for r in reports.values())
+    per_plant = " · ".join(
+        f"{name} ({p['leaves_total']} leaves, {p['certified_pct']}%)"
+        for name, p in (("12D Quad", q12), ("16D MagLev", m16), ("20D Orbital", o20))
+    )
     return {
         "status": "KERNEL_VERIFIED" if lean_verified else "REPLAY_VERIFIED",
         "kernel_authority": 1 if lean_verified else 0,
@@ -2867,23 +2880,23 @@ def build_lab_sweep_ctrl_payload(
         "lean_compile_s": round(lean_elapsed_s, 2),
         "active_system": "quadrotor3d12d",
         "phase": (
-            f"KERNEL_VERIFIED (Lean v4.37.0 CIC_0, 0 sorry, 0 axioms): "
-            f"12D Quad ({q12['leaves_total']} leaves, 100%) · 16D MagLev ({m16['leaves_total']} leaves, 100%) · "
-            f"20D Orbital ({o20['leaves_total']} leaves, 100%) · 12/12 mutants killed"
+            f"Exact Python checker: {per_plant} · {killed}/{planted} mutants killed · "
+            f"Lean's kernel: {lean_leaves} of {total_leaves} leaves"
         ),
         "leaves_total": total_leaves,
-        "certified_pct": 100.0,
-        "cegis_steps": 18000,
-        "cegis_target": 18000,
-        "mutants_killed": 12,
-        "mutants_total": 12,
+        "leaves_checked_by_lean": lean_leaves,
+        "certified_pct": round(100.0 * passed / total_leaves, 2),
+        "cegis_steps": export_doc.get("cegis_steps"),
+        "cegis_target": export_doc.get("cegis_steps"),
+        "mutants_killed": killed,
+        "mutants_total": planted,
         "bab_boxes": q12["bab_boxes"],
         "ibp_boxes": q12["ibp_boxes"],
         "systems": systems_payload,
         "readout": (
-            f"Lean v4.37.0 KernelReplay closed (kernel_authority=1, 0 axioms, 0 sorry): "
-            f"exact Q4.11 Back-Substituting CROWN certifies 100% ({total_leaves} leaves across 12D/16D/20D; "
-            f"Naive IBP passes only {q12['ibp_safe_pct']}%/{m16['ibp_safe_pct']}%/{o20['ibp_safe_pct']}% safe leaves). "
+            f"An exact integer checker in Python passes {passed} of {total_leaves} leaves across 12D/16D/20D "
+            f"(Q4.11 Back-Substituting CROWN). Lean's kernel checks {lean_leaves} of them. "
+            f"Naive IBP passes only {q12['ibp_safe_pct']}%/{m16['ibp_safe_pct']}%/{o20['ibp_safe_pct']}% of the safe leaves. "
             f"Click anywhere on the (q0, v0) mosaic to drop live trajectories!"
         ),
     }

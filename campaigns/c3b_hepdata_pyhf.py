@@ -221,6 +221,7 @@ def evaluate_staged_c3b_workspace(
     observed: list[int] = []
     background: list[float] = []
     signal: list[float] = []
+    signal_names: set[str] = set()
     for ch in channels:
         cname = ch["name"]
         ch_obs = obs_map.get(cname)
@@ -234,13 +235,21 @@ def evaluate_staged_c3b_workspace(
             sdata = sample.get("data", [])
             if len(sdata) != nb:
                 raise ValueError(f"Sample {sname!r} bin count mismatch in channel {cname!r}")
-            is_sig = any(k in sname for k in ("sig", "lq", "s3", "u1", model_id.lower()))
-            target_arr = ch_sig if is_sig else ch_bkg
+            if model_id.lower() in sname:
+                signal_names.add(sname)
+                target_arr = ch_sig
+            elif any(k in sname for k in ("sig", "lq", "s3", "u1")):
+                continue
+            else:
+                target_arr = ch_bkg
             for i in range(nb):
                 target_arr[i] += float(sdata[i])
         observed.extend(int(round(v)) for v in ch_obs)
         background.extend(ch_bkg)
         signal.extend(ch_sig)
+
+    if len(signal_names) != 1:
+        raise ValueError(f"c3b_signal_ambiguous: {model_id} needs exactly one signal sample, found {sorted(signal_names)}")
 
     cls_res = evaluate_histfactory_poisson_cls(
         model_id=model_id,

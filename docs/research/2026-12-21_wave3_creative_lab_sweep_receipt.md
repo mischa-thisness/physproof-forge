@@ -1,5 +1,7 @@
 # Wave 3 Creative-Intelligence `#lab/sweep` Overnight Campaign Receipt (`kernel_authority: 0 -> 1`)
 
+> **Correction (2026-12-26).** Lean's kernel checks 21 of the 249 leaves: seven per plant (the tightest safe one, four safe ones from the quadrants, the tightest unsafe one and one in the trap ball), plus the completeness of each partition. The exact Python checker passes all 249. So `kernel_authority = 1` covers the 21, not the "100.0%".
+
 - **Date:** 2026-12-21 / 2026-12-22 UTC
 - **Authors:** M-Gemini (Mischa directing architecture, physics invariants, and production verification; Gemini via Google Antigravity composing, synthesizing, and auditing — AI strictly outside every formal kernel TCB)
 - **Compute Budget & Guardrails:** `~0.35 CU` total spent across Tri-Ultra `U3` (`<= 25.0 CU` cap, `>= 5,500 CU` reserve floor maintained at `> 9,940 CU`, `$0.00` paid GCP, `0` owned VMs left running, `0` sibling Colab sessions disturbed)

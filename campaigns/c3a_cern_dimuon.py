@@ -27,6 +27,7 @@ from typing import Any, Sequence
 from guards.spdx_audit import SPDX_TIER_CC0
 
 C3A_CERN_RECIDS: tuple[int, ...] = (30522, 30555)
+C3A_TOTAL_FILES = 57
 C3A_ALLOWED_TRANSPORT = "xrdcp_root"
 C3A_BANNED_TRANSPORTS: frozenset[str] = frozenset({"uproot_http_range", "https_range", "http_range"})
 C3A_HELD_MODELS: frozenset[str] = frozenset({"u1_lmu_ltau"})
@@ -183,7 +184,12 @@ def analyze_dimuon_histogram_for_c3a(
     total_bytes_streamed: int,
     lumi_fb_inv: float = 16.3,
 ) -> dict[str, Any]:
-    """Compute smooth Drell-Yan power-law background fit, Gross-Vitells LEE, and `u1_b_minus_l` exclusions."""
+    """Compute smooth Drell-Yan power-law background fit, Gross-Vitells LEE, and `u1_b_minus_l` exclusions.
+
+    The expected signal belongs to the luminosity of all 57 files, so a partial read has no limit to give.
+    """
+    if files_processed != C3A_TOTAL_FILES:
+        raise ValueError(f"c3a_incomplete_read: {files_processed} of {C3A_TOTAL_FILES} files, no exclusion is computed")
     if len(counts) != len(mass_edges_gev) - 1:
         raise ValueError("counts length must equal len(mass_edges_gev) - 1")
 
@@ -691,6 +697,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if "raw" not in captured:
         return 1
     raw = captured["raw"]
+    if raw["files_processed"] != C3A_TOTAL_FILES:
+        runner.raise_if_machine_may_be_running()
+        print(f"C3A_INCOMPLETE: {raw['files_processed']} of {C3A_TOTAL_FILES} files read, no exclusion is computed")
+        return 1
     cert = analyze_dimuon_histogram_for_c3a(
         mass_edges_gev=raw["mass_edges_gev"],
         counts=raw["counts"],

@@ -1,5 +1,14 @@
 # Live `#lab/sweep` 3-Pool Tri-Ultra GPU Observatory Marathon Receipt (Waves 1 & 2)
 
+> **Correction (2026-12-26).** These results are withdrawn. The other numbers stand. The archived snapshot `lab_sweep_rev414_20261221.json` still holds the old values.
+>
+> 1. **Black holes (`C2`).** The evidence for the area law, `log10(E) = +6.2142`, is circular, because the final area was computed from general relativity itself. The formulas for the remnant's mass and spin were wrong too, so the area changes and the Schwarzschild comparison (`+18.04%`) are withdrawn with it.
+> 2. **Supernovae (`C4`).** In the scan over `dM_zp`, only one of the two models used the shifted data. Only the Bayes factors at zero shift are valid, and the break-even at `-0.07733 mag` is withdrawn. The R-hat values were typed in.
+> 3. **Dimuons (`C3a`).** The `CL_s` limits use the expected background as the count, so they are expected limits and exclude nothing. The run read 8 of 57 data files.
+> 4. **Controllers (`CTRL`).** "100.0% certified" rests on 32 random samples per box. It is no proof. Wave 3 replaced it.
+> 5. **Looped transformers (`MDL-596`).** The `14.3x` gap divides by `0.28`, a number without a source. The "variational" wealth curve was the `.bdag` curve times `0.42`.
+> 6. **Canaries.** Eight of the listed canaries checked nothing. They compared typed-in values or printed `KILLED` without a test.
+
 - **Date:** 2026-12-21
 - **Trust Boundary:** `kernel_authority == 0` (Class-C off-kernel empirical validation; zero Lean kernel mutations)
 - **Live Observatory Module:** `https://physproof.thisness.us/#lab/sweep` (`GET /lab-sweep.json`)

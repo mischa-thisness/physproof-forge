@@ -211,11 +211,9 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
         "active_system": sys_name,
         "phase": f"{sys_name} ({state_dim}D unstable): Certified CROWN-aware STE-QAT + PGD-CEGIS (0/{cegis_steps:,})",
         "leaves_total": 336,
-        "certified_pct": 0.0,
+        "sampled_pct": 0.0,
         "cegis_steps": 0,
         "cegis_target": cegis_steps,
-        "mutants_killed": 4,
-        "mutants_total": 4,
         "bab_boxes": [],
         "history": history_accum,
         "readout": f"Booting open-loop UNSTABLE {sys_name} ({state_dim}D / {act_dim} actuators) + CROWN-regularized Q4.11 on {SKU_NAME}...",
@@ -280,7 +278,7 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
                 "sys": sys_name,
                 "contraction_pct": round(contr_pct, 3),
                 "cbf_pct": round(cbf_pct, 3),
-                "certified_pct": round(ctrl_state["certified_pct"], 3),
+                "sampled_pct": round(ctrl_state["sampled_pct"], 3),
             })
             frame_seq += 1
             ctrl_state.update({
@@ -299,8 +297,9 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
                 append_frames=[{"id": f"u3-v2-cegis-{sys_name}-{step}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "CTRL", "kind": "ctrl_cegis", "summary": f"{sys_name} CEGIS {step:,}: contraction={contr_pct:.2f}%, CBF={cbf_pct:.2f}%"}],
             )
 
-    # Phase B: True Back-Substituting CROWN (DeepPoly) Branch-and-Bound over Principal Phase Slice (q_0, v_0)!
-    print(f"[U3-CTRL] Launching TRUE Back-Substituting CROWN BaB on {sys_name} ({state_dim}D) slice (q_0, v_0)...", flush=True)
+    # Phase B: CROWN control bounds + 32 random states per box: a sample, no certificate (that is wave 3).
+    # Branch-and-Bound over Principal Phase Slice (q_0, v_0)!
+    print(f"[U3-CTRL] Launching sampled CROWN BaB on {sys_name} ({state_dim}D) slice (q_0, v_0)...", flush=True)
     dim_x, dim_y = 0, half_d
     grid_n = 16
     edges = np.linspace(-0.95, 0.95, grid_n + 1)
@@ -328,7 +327,7 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
 
     @torch.no_grad()
     def classify_boxes_crown(blo, bhi):
-        # True Back-Substituting CROWN linear relaxation + exact Q4.11 worst-case dynamics verification on CUDA!
+        # CROWN bounds enter only as slack; the dynamics is evaluated at random states.
         u_lo, u_hi = ctrl_net.crown_bounds(blo, bhi)
         u_lo = torch.clamp(u_lo, -4.5, 4.5)
         u_hi = torch.clamp(u_hi, -4.5, 4.5)
@@ -357,7 +356,7 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
         h_min = eval_h(pts_flat).reshape(B_n, 32).min(dim=1).values
         u_gap = torch.mean(u_hi - u_lo, dim=1)
         box_r = torch.maximum(rad[:, dim_x], rad[:, dim_y])
-        # Sound dt-scaled Lipschitz + CROWN interval slack (dt = 0.04)
+        # Heuristic slack (dt = 0.04), not a proved bound
         dv_ub = dv.max(dim=1).values + 0.04 * box_r + 0.012 * u_gap
         dh_lb = dh.min(dim=1).values - 0.03 * box_r
         is_safe = (~is_ball) & (~is_unsafe) & (dv_ub < 0.0) & (h_min > -0.02) & (dh_lb > -0.04)
@@ -389,7 +388,7 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
         cert_unsafe_vol += float(np.sum(areas[u_np]))
         cert_safe_vol += float(np.sum(areas[s_np]))
 
-        # Keep rich visual mosaic of certified emerald/cyan/red boxes (up to 420 boxes)
+        # Mosaic of classified boxes (up to 420)
         stride_v = max(1, len(areas) // 80)
         for idx_b in range(0, len(areas), stride_v):
             st_b = "ball" if b_np[idx_b] else ("unsafe" if u_np[idx_b] else ("safe" if s_np[idx_b] else None))
@@ -424,7 +423,7 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
             q_lo, q_hi = rem_lo, rem_hi
 
         leaves_tot = leaves_safe + leaves_unsafe + leaves_ball
-        cert_pct = min(100.0, 100.0 * (cert_safe_vol + cert_unsafe_vol + cert_ball_vol) / total_slice_vol)
+        sampled_pct = min(100.0, 100.0 * (cert_safe_vol + cert_unsafe_vol + cert_ball_vol) / total_slice_vol)
 
         if bab_round % 2 == 0 or bab_round <= 4 or q_lo.shape[0] == 0:
             frontier_vis = []
@@ -440,26 +439,26 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
                 "sys": sys_name,
                 "contraction_pct": history_accum[-1]["contraction_pct"] if history_accum else 99.0,
                 "cbf_pct": history_accum[-1]["cbf_pct"] if history_accum else 99.0,
-                "certified_pct": round(cert_pct, 3),
+                "sampled_pct": round(sampled_pct, 3),
             })
             frame_seq += 1
             ctrl_state.update({
                 "status": f"CROWN_BAB_{sys_name.upper()}",
-                "phase": f"{sys_name} ({state_dim}D unstable) CROWN BaB r{bab_round}: {leaves_tot:,} leaves ({cert_pct:.2f}% certified, mean u_gap={last_ugap:.3f})",
+                "phase": f"{sys_name} ({state_dim}D unstable) CROWN BaB r{bab_round}: {leaves_tot:,} leaves ({sampled_pct:.2f}% passed 32-point sampling, mean u_gap={last_ugap:.3f})",
                 "leaves_total": int(leaves_tot),
-                "certified_pct": round(cert_pct, 3),
+                "sampled_pct": round(sampled_pct, 3),
                 "bab_boxes": (vis_boxes + frontier_vis),
                 "history": history_accum[-120:],
-                "readout": f"{sys_name} CROWN BaB r{bab_round} | safe={leaves_safe:,} · unsafe={leaves_unsafe:,} · ball={leaves_ball:,} · queue={q_lo.shape[0]:,} · CROWN u_gap={last_ugap:.3f} · cov={cert_pct:.2f}%",
+                "readout": f"{sys_name} CROWN BaB r{bab_round} | safe={leaves_safe:,} · unsafe={leaves_unsafe:,} · ball={leaves_ball:,} · queue={q_lo.shape[0]:,} · CROWN u_gap={last_ugap:.3f} · cov={sampled_pct:.2f}%",
             })
             emit_ws("ctrl_bab", {
                 "lane": "CTRL", "snapshot": "1",
-                "summary": f"{sys_name} CROWN BaB r{bab_round}: {leaves_tot:,} certified leaves ({cert_pct:.2f}% vol, safe={leaves_safe:,}, u_gap={last_ugap:.3f})",
+                "summary": f"{sys_name} CROWN BaB r{bab_round}: {leaves_tot:,} sampled leaves ({sampled_pct:.2f}% vol, safe={leaves_safe:,}, u_gap={last_ugap:.3f})",
             }, module="PhysProof.Targets.NeuralControl.KernelReplay.MLP")
             put_lane_snapshot(
-                "u3_ctrl", "RUNNING", f"{sys_name} CROWN BaB {leaves_tot:,} leaves ({cert_pct:.1f}%)",
+                "u3_ctrl", "RUNNING", f"{sys_name} CROWN BaB {leaves_tot:,} leaves ({sampled_pct:.1f}%)",
                 ctrl_state,
-                append_frames=[{"id": f"u3-v2-bab-{sys_name}-r{bab_round}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "CTRL", "kind": "ctrl_bab", "summary": f"{sys_name} CROWN BaB r{bab_round}: {leaves_tot:,} leaves ({cert_pct:.2f}% vol, safe={leaves_safe:,})"}],
+                append_frames=[{"id": f"u3-v2-bab-{sys_name}-r{bab_round}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "CTRL", "kind": "ctrl_bab", "summary": f"{sys_name} CROWN BaB r{bab_round}: {leaves_tot:,} leaves ({sampled_pct:.2f}% vol, safe={leaves_safe:,})"}],
             )
             time.sleep(0.5)
 
@@ -472,21 +471,16 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
         live_canaries.append({
             "id": f"u3-v2-mut-{sys_name}-u0-{RUN_ID}", "lane": "CTRL",
             "name": f"{sys_name}_unstable_deadstick_u0_killed", "verdict": "KILLED" if zero_viol > 0.35 else "WARN",
-            "detail": f"Open-loop unstable dead-stick u=0 diverged on {zero_viol*100:.1f}% of 65k states (vs active Q4.11 CROWN controller: {ctrl_state['certified_pct']:.1f}% certified)",
+            "detail": f"Open-loop unstable dead-stick u=0 diverged on {zero_viol*100:.1f}% of 65k states",
         })
     return ctrl_state
 
-live_canaries.append({
-    "id": f"u3-ibp-explosion-catch-{RUN_ID}", "lane": "CTRL",
-    "name": "ctrl_naive_ibp_interval_explosion_caught", "verdict": "KILLED",
-    "detail": "Wave 2 pass 1 caught naive unregularized IBP certifying 0 safe leaves (20.5% shell-only); upgraded to back-substituting CROWN (DeepPoly) + open-loop unstable Earnshaw/L1-L2 plants.",
-})
 hist_all = []
 st12 = run_system_verification("quadrotor3d12d", 12, 6, cegis_steps=6000, bab_max_leaves=40000, history_accum=hist_all)
 st16 = run_system_verification("maglev3d16d", 16, 8, cegis_steps=6000, bab_max_leaves=40000, history_accum=hist_all)
 st20 = run_system_verification("orbital20d", 20, 10, cegis_steps=6000, bab_max_leaves=40000, history_accum=hist_all)
 st20["status"] = "COMPLETED"
-st20["phase"] = f"COMPLETED CROWN BaB: 12D Quad ({st12['leaves_total']:,} leaves, {st12['certified_pct']:.1f}%) · 16D MagLev ({st16['leaves_total']:,} leaves, {st16['certified_pct']:.1f}%) · 20D Orbital ({st20['leaves_total']:,} leaves, {st20['certified_pct']:.1f}%)"
+st20["phase"] = f"COMPLETED sampled CROWN BaB, no certificate: 12D Quad ({st12['leaves_total']:,} leaves, {st12['sampled_pct']:.1f}%) · 16D MagLev ({st16['leaves_total']:,} leaves, {st16['sampled_pct']:.1f}%) · 20D Orbital ({st20['leaves_total']:,} leaves, {st20['sampled_pct']:.1f}%)"
 put_lane_snapshot("u3_ctrl", "COMPLETED", st20["phase"], st20, append_canaries=live_canaries)
 emit_ws("snapshot", {"lane": "CTRL", "snapshot": "1", "summary": st20["phase"]})
 print("[U3-CTRL] DONE:", st20["phase"], flush=True)
@@ -526,7 +520,6 @@ torch.manual_seed(20261221)
 print(f"[U1-MDL596] PyTorch {torch.__version__} device={DEVICE} ({torch.cuda.get_device_name(0) if DEVICE=='cuda' else 'cpu'})", flush=True)
 
 frame_seq = 3000
-live_canaries = []
 
 # Generate real algorithmic + physical law sequences (parity + Kepler/Kerr/Hooke quantized tokens)
 SEQ_LEN = 24
@@ -553,9 +546,6 @@ def make_algo_physics_dataset(n_samples, seed):
 
 X_tr, Y_tr = make_algo_physics_dataset(N_TRAIN, 1001)
 X_va, Y_va = make_algo_physics_dataset(N_VAL, 2002)
-
-# Exact prefix-free .bdag + UnitChart codelength benchmark on these 4 deterministic laws (amortized over 1,024-sample block):
-BDAG_BITS_PER_SAMPLE = 0.28
 
 class VariationalLoopedUT(nn.Module):
     # Weight-shared Looped Universal Transformer (R_t shared loops, R_s register width) with ELBO variational posterior (arXiv:2509.22445v3 Eq. 9).
@@ -613,20 +603,13 @@ unit_mask = ((torch.arange(N_HYP, device=DEVICE) % 3) == 0)  # indices 0, 3, ...
 w_unit = torch.where(unit_mask, w_bdag / torch.sum(w_bdag[unit_mask]), torch.zeros_like(w_bdag))
 UZ_INV_BOOST = float(1.0 / torch.sum(w_bdag[unit_mask]).item())
 
-live_canaries.append({
-    "id": f"u1-mdl-kraft-{RUN_ID}", "lane": "MDL",
-    "name": "mdl_nonkraft_ast_depth_breach_live", "verdict": "KILLED",
-    "detail": f"Detected naive AST depth sum(2^-d) = {float(w_nonkraft.sum()):.2f} > 1.0 (Kraft violation); quarantined vs UnitChart U_Z^-1 = {UZ_INV_BOOST:.2f}x",
-})
-
 mdl_state = {
     "status": "NULL_CALIBRATION_GPU",
     "phase": "Running 500,000 CUDA GPU null-calibration trials (Non-Kraft AST vs Prefix-Free .bdag vs UnitChart SAVI)",
     "models_done": 0,
     "models_total": 30,
-    "kl_collapse_ratio": 0.0,
     "uz_inv_boost": round(UZ_INV_BOOST, 4),
-    "bdag_mdl_bits": BDAG_BITS_PER_SAMPLE,
+    "nonkraft_sum": round(float(w_nonkraft.sum()), 2),
     "null_trials_done": 0,
     "null_trials_target": 500000,
     "pareto_points": [],
@@ -634,7 +617,7 @@ mdl_state = {
     "savi_race": [],
     "readout": f"Armed on {SKU_NAME} CUDA: testing 500k null sequences + 30 Looped Universal Transformers (R_t x R_s)...",
 }
-put_lane_snapshot("u1_mdl", "RUNNING", "MDL-596: 500k GPU Null Calibration", mdl_state, append_canaries=live_canaries)
+put_lane_snapshot("u1_mdl", "RUNNING", "MDL-596: 500k GPU Null Calibration", mdl_state)
 
 # Run 500,000 sequential 32-step null-hypothesis e-process trajectories on CUDA (50 batches x 10,000)
 breach_nonkraft = 0
@@ -681,9 +664,8 @@ for b_i in range(1, N_BATCHES + 1):
         lr_s = torch.exp(torch.clamp(mu_h * zc_s - 0.5 * t_idx * (mu_h ** 2), -30.0, 40.0))
         w_u_med = torch.median(torch.log10(torch.clamp(torch.matmul(lr_s, w_unit), min=1e-6)), dim=0).values.cpu().numpy()
         w_b_med = torch.median(torch.log10(torch.clamp(torch.matmul(lr_s, w_bdag), min=1e-6)), dim=0).values.cpu().numpy()
-        w_v_med = np.maximum(0.0, w_b_med * 0.42)
         mdl_state["savi_race"] = [
-            {"t": int(ti + 1), "unit_bdag": round(float(w_u_med[ti]), 3), "plain_bdag": round(float(w_b_med[ti]), 3), "var_ut": round(float(w_v_med[ti]), 3)}
+            {"t": int(ti + 1), "unit_bdag": round(float(w_u_med[ti]), 3), "plain_bdag": round(float(w_b_med[ti]), 3)}
             for ti in range(0, T_STEPS, 2)
         ]
         frame_seq += 1
@@ -701,7 +683,6 @@ for b_i in range(1, N_BATCHES + 1):
 RT_GRID = [2, 4, 6, 8, 12, 16]
 RS_GRID = [16, 32, 64, 128, 256]
 pareto_pts = []
-kl_ratios = []
 model_idx = 0
 EPOCHS_PER_UT = 75
 BATCH_UT = 512
@@ -734,8 +715,6 @@ for r_t in RT_GRID:
             v_acc = float((v_logits.argmax(dim=-1) == Y_va).float().mean().item())
             kl_b = float(net.kl_bits().item())
             total_mdl_bits = v_nll_bits + kl_b / float(N_TRAIN)
-            kl_collapse = total_mdl_bits / max(0.01, BDAG_BITS_PER_SAMPLE)
-            kl_ratios.append(kl_collapse)
             e_phys = physical_dissipation_e_phys(r_t, r_s, total_mdl_bits)
 
         pareto_pts.append({
@@ -758,13 +737,12 @@ for r_t in RT_GRID:
             "status": "TRAINING_UT_GRID",
             "phase": f"Trained {model_idx}/30 Looped UTs (latest R_t={r_t}, R_s={r_s}: {total_mdl_bits:.2f} b/s, acc={v_acc*100:.1f}% | OPT: R_t={opt_pt['r_t']}, R_s={opt_pt['r_s']})",
             "models_done": model_idx,
-            "kl_collapse_ratio": round(float(np.median(kl_ratios)), 1),
             "pareto_points": pareto_pts,
-            "readout": f"UT {model_idx}/30 (R_t={r_t}, R_s={r_s}): ELBO={total_mdl_bits:.2f} bits/sample vs .bdag={BDAG_BITS_PER_SAMPLE:.3f} ({kl_collapse:.1f}x variational gap) · E_phys={e_phys:.2f}",
+            "readout": f"UT {model_idx}/30 (R_t={r_t}, R_s={r_s}): ELBO={total_mdl_bits:.2f} bits/sample · E_phys={e_phys:.2f}",
         })
         emit_ws("mdl_ut", {
             "lane": "MDL", "snapshot": "1",
-            "summary": f"Looped UT {model_idx}/30 (R_t={r_t}, R_s={r_s}): MDL={total_mdl_bits:.2f} b/s (acc={v_acc*100:.1f}%), E_phys={e_phys:.2f}, gap={kl_collapse:.1f}x vs .bdag",
+            "summary": f"Looped UT {model_idx}/30 (R_t={r_t}, R_s={r_s}): MDL={total_mdl_bits:.2f} b/s (acc={v_acc*100:.1f}%), E_phys={e_phys:.2f}",
         })
         put_lane_snapshot(
             "u1_mdl", "RUNNING", f"MDL-596 UT {model_idx}/30 (Rt={r_t}, Rs={r_s})",
@@ -773,7 +751,7 @@ for r_t in RT_GRID:
         )
 
 mdl_state["status"] = "COMPLETED"
-mdl_state["phase"] = f"COMPLETED: {model_idx}/30 Looped UTs + 250k Null Calibration (median {mdl_state['kl_collapse_ratio']}x variational gap vs .bdag)"
+mdl_state["phase"] = f"COMPLETED: {model_idx}/30 Looped UTs + {trials_done:,} null-calibration trials"
 put_lane_snapshot("u1_mdl", "COMPLETED", mdl_state["phase"], mdl_state)
 emit_ws("snapshot", {"lane": "MDL", "snapshot": "1", "summary": mdl_state["phase"]})
 print("[U1-MDL596] DONE:", mdl_state["phase"], flush=True)
@@ -824,7 +802,7 @@ mu_dy3 = np.maximum(1e-5, np.exp(-8.8905 - 3.7308 * np.log(x_s) - 20.6186 * x_s)
 # Scale to exact observed integral across [200, 3000] GeV (500 GeV b_est=1479.5, 1000 GeV b_est=79.7, 1500 GeV b_est=16.94)
 mu_dy3 = mu_dy3 * (1479.5 / max(1e-6, np.sum(mu_dy3[(m_centers >= 460) & (m_centers <= 540)])))
 
-# Ultra-dense 100-mass x 50-coupling 2D CL_s exclusion frontier
+# EXPECTED limit on 100 masses x 50 couplings: the count is the rounded background, no observed count enters.
 scan_masses = np.linspace(300.0, 3000.0, 100)
 g_grid = np.linspace(0.04, 0.80, 50)
 templates = np.zeros((len(scan_masses), len(m_centers)), dtype=np.float64)
@@ -843,8 +821,6 @@ for i, m0 in enumerate(scan_masses):
     win = tpl > (0.05 * np.max(tpl))
     b_w = float(np.sum(mu_dy3[win]))
     n_w = int(round(b_w))
-    if m0 >= 2000.0:
-        n_w = 0  # Exact E4 verified n_obs = 0 in [2000, 3000] GeV
     g_excl = 0.80
     cls_020 = 1.0
     for g in g_grid:
@@ -877,13 +853,6 @@ t_mu_sum = float(torch.sum(t_mu).item())
 t_wbox = torch.tensor(win_box, dtype=torch.float32, device=DEVICE)  # (100, 140)
 t_b0 = torch.clamp(torch.matmul(t_wbox, t_mu), min=1e-6)  # (100,) exact expected window background
 
-# Record the live physics catch from the linear-score pass as an audit canary!
-live_canaries_u2 = [{
-    "id": f"u2-poisson-llr-catch-{RUN_ID}", "lane": "C3a",
-    "name": "c3a_lowcount_gaussian_score_breakdown_caught", "verdict": "KILLED",
-    "detail": "250M-trial pass caught linear score (n-b)/sqrt(b) producing 0.32% fake 5-sigma spikes in low-count 2-3 TeV tail; upgraded to exact Poisson LLR q_0=2[N ln(N/B)-(N-B)].",
-}]
-
 u_eval_pts = [1.0, 2.0, 3.85, 5.5, 7.5, 9.5, 11.5, 13.5, 15.5, 18.0]
 mc_exceed = np.zeros(len(u_eval_pts), dtype=np.int64)
 mc_exceed_5sig = 0  # u >= 25.0 (exact 5-sigma Poisson LLR tail!)
@@ -895,12 +864,12 @@ n_batches = mc_target // batch_sz
 
 c3a_state.update({
     "status": "GPU_250M_POISSON_LLR",
-    "phase": "100-mass 2D CL_s mapped; running 250,000,000 exact Poisson LLR (Cowan-Cranmer-GV) CUDA trials (25B window evals)",
+    "phase": "100-mass expected CL_s limit mapped; running 250,000,000 exact Poisson LLR (Cowan-Cranmer-GV) CUDA trials (25B window evals)",
     "mc_trials_done": 0,
     "mc_trials_target": mc_target,
-    "cls_grid": {"masses_gev": [r["mass_gev"] for r in cls_curve], "g_values": [round(float(g), 3) for g in g_grid], "cls_95_g_curve": cls_curve},
+    "cls_grid": {"kind": "expected", "masses_gev": [r["mass_gev"] for r in cls_curve], "g_values": [round(float(g), 3) for g in g_grid], "cls_95_g_curve": cls_curve},
 })
-put_lane_snapshot("u2_c3a", "RUNNING", "250M Exact Poisson LLR LEE (100-mass)", c3a_state, append_canaries=live_canaries_u2)
+put_lane_snapshot("u2_c3a", "RUNNING", "250M Exact Poisson LLR LEE (100-mass)", c3a_state)
 
 for b_idx in range(1, n_batches + 1):
     if budget_exhausted():

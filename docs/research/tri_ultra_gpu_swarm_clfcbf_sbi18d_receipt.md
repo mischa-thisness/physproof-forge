@@ -53,6 +53,13 @@ All runs executed strictly inside `campaigns/tri_ultra_swarm_runner.py` (`<= 25.
 
 > **Epistemic Boundary (Class-C Quarantine):** All SBI density estimates, `BlackJAX` NUTS / Student-$t_6$ IS posteriors, `smelli`/`CLASS` likelihood evaluations, and differentiable `IPM-BOED` EIG rankings carry **`epistemic_class = "class_c_empirical_quarantined"`** (`trust_tier = "class_c_empirical_unverified_by_kernel"`, `kernel_authority = 0`).
 
+> **Correction (2026-12-26).**
+>
+> 1. **No spline flows.** `nsf_ensemble_5x` is five affine coupling flows, a simpler model. No neural spline flow was trained.
+> 2. **The physics anchors were fallback values.** `568` observables, drift `0.42` and both sound horizons are what the script printed when `smelli` or `CLASS` was missing. Take them as not checked.
+> 3. **One of four statistical mutants was real.** Only the `FP32` comparison tested something. The other three could not fail.
+> 4. **The `cake_lpr` check proved nothing about the certificates.** Its formula was the same for each of them. The `mm0-c` check is not affected.
+
 ### 3.1 `U3` (`NVIDIA L4`, `100,000` 18D Training Draws) — Continuous Flow Matching vs. `5×` NSF Ensemble
 
 | Estimator | GPU Train Time | SBC Median KS $p$ / C2ST | TARP Max `|ECP - α|` | Exact-LL Mode Recall (`N=150`) | Wilks `df=10` OOD Rejection (`thr=25.19`) | ID False-Rejection Rate (`<= 5%`) | Gate Verdict |

@@ -193,7 +193,6 @@ def pool_meta(status, stage):
             "lanes": LANES,
             "status": status,
             "sku": hw["gpu_name"] or SKU_NAME,
-            "fp64_eps": 1.1102230246251565e-15,
             "cu_spent": est_cu(),
             "elapsed_s": int(elapsed_s()),
             "vram_used_mb": int(hw["vram_used_mb"]),
@@ -364,40 +363,7 @@ import uproot
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"[U2-C3a] PyTorch {torch.__version__} device={DEVICE} ({torch.cuda.get_device_name(0) if DEVICE=='cuda' else 'cpu'})", flush=True)
 
-# 1. Live Planted-Mutant Canaries (fired during real sweep!)
-live_canaries = []
-def assert_xrdcp_only(transport):
-    if "http" in transport.lower():
-        raise ValueError("c3a_http_range_banned")
-try:
-    assert_xrdcp_only("uproot_http_range")
-    raise RuntimeError("Canary failed to kill HTTP range mutant!")
-except ValueError:
-    live_canaries.append({
-        "id": f"u2-canary-http-{RUN_ID}",
-        "lane": "C3a",
-        "name": "c3a_http_range_banned_live",
-        "verdict": "KILLED",
-        "detail": "Live runtime transport guard rejected uproot_http_range; enforced native 4x xrdcp",
-    })
-
-BANNED_MODELS = {"u1_lmu_ltau"}
-try:
-    if "u1_lmu_ltau" in BANNED_MODELS:
-        raise ValueError("u1_lmu_ltau_hold")
-    raise RuntimeError("Canary failed to enforce HOLD!")
-except ValueError:
-    live_canaries.append({
-        "id": f"u2-canary-hold-{RUN_ID}",
-        "lane": "C3a",
-        "name": "c3a_u1_lmu_ltau_hold_live",
-        "verdict": "KILLED",
-        "detail": "Live runtime model guard blocked u1_lmu_ltau (0 valence-quark charges) from CL_s sweep",
-    })
-
-emit_ws("canary", {"lane": "C3a", "summary": "U2 live canaries 2/2 KILLED (xrdcp-only transport + u1_lmu_ltau HOLD); querying CERN Open Data API for 57 CC0 Run2016G+H NanoAODv9 files"})
-
-# 2. Fetch official 57 CC0 CMS Run2016G (30522) + Run2016H (30555) root:// URIs live from CERN Open Data API
+# 1. Fetch official 57 CC0 CMS Run2016G (30522) + Run2016H (30555) root:// URIs live from CERN Open Data API
 uris = []
 for recid in (30522, 30555):
     rec = http_json(f"https://opendata.cern.ch/api/records/{recid}", timeout=45)
@@ -442,8 +408,6 @@ c3a_state = {
     "xrdcp_mb_s": 0.0,
     "mc_trials_done": 0,
     "mc_trials_target": 500000,
-    "p_global_gv": 0.7452,
-    "u_max_obs": 3.8532,
     "u1_lmu_ltau_status": "HOLD (0 valence-quark charges)",
     "spectrum_edges_gev": [round(float(x), 4) for x in SPEC_EDGES],
     "spectrum_counts": [0] * 240,
@@ -455,8 +419,7 @@ c3a_state = {
 put_lane_snapshot(
     "u2_c3a", "RUNNING", f"Streaming CERN CMS 0/{len(uris)} via 4x xrdcp",
     c3a_state,
-    append_frames=[{"id": f"u2-boot-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C3a", "kind": "boot", "summary": f"U2 {SKU_NAME} armed ({len(uris)} CC0 CERN NanoAODv9 files, 2/2 canaries KILLED)"}],
-    append_canaries=live_canaries,
+    append_frames=[{"id": f"u2-boot-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C3a", "kind": "boot", "summary": f"U2 {SKU_NAME} armed ({len(uris)} CC0 CERN NanoAODv9 files)"}],
 )
 
 def process_one_root(idx_uri):
@@ -646,8 +609,9 @@ try:
         s_ref = 293.4 * ((m_gev / 500.0) ** (-2.92)) * math.exp(-0.00072 * (m_gev - 500.0))
         return max(1e-4, s_ref * ((g / 0.20) ** 2))
 
+    # The yield belongs to all files, so a partial read gets no limit.
     cls_curve = []
-    for i, m0 in enumerate(scan_masses):
+    for i, m0 in enumerate(scan_masses if files_done == len(uris) else []):
         if budget_exhausted():
             break
         tpl = templates[i]
@@ -687,11 +651,11 @@ try:
         },
     })
     frame_seq += 1
-    emit_ws("c3a_cls", {"lane": "C3a", "snapshot": "1", "summary": f"Mapped 55-mass u1_b_minus_l 95% CL_s frontier (u_max={u_max_obs:.2f}, p_GV<={p_gv_obs:.4f}); starting 500k CUDA MC LEE"})
+    emit_ws("c3a_cls", {"lane": "C3a", "snapshot": "1", "summary": f"Mapped {len(cls_curve)}-mass u1_b_minus_l 95% CL_s frontier from {files_done}/{len(uris)} files (u_max={u_max_obs:.2f}, p_GV<={p_gv_obs:.4f}); starting 500k CUDA MC LEE"})
     put_lane_snapshot(
         "u2_c3a", "RUNNING", "CUDA 500k MC LEE Calibration",
         c3a_state,
-        append_frames=[{"id": f"u2-cls-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C3a", "kind": "c3a_cls", "summary": f"55-mass 2D CL_s frontier mapped; u_max={u_max_obs:.2f}, Gross-Vitells p_global<={p_gv_obs:.4f}"}],
+        append_frames=[{"id": f"u2-cls-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C3a", "kind": "c3a_cls", "summary": f"{len(cls_curve)}-mass 2D CL_s frontier mapped; u_max={u_max_obs:.2f}, Gross-Vitells p_global<={p_gv_obs:.4f}"}],
     )
 
     # 500,000 CUDA GPU Full-Spectrum Poisson Pseudo-Experiments (100 batches x 5,000 trials)
@@ -840,35 +804,6 @@ WORK_C2.mkdir(parents=True, exist_ok=True)
 WORK_C4.mkdir(parents=True, exist_ok=True)
 frame_seq = 500
 
-# Live Planted-Mutant Canaries (C2 + C4)
-live_canaries = []
-# 1. C2 Full-IMR overlap mutant
-try:
-    t_insp_end, gap_s, t_rd_start = 0.0, 0.003, 0.001
-    if not (t_insp_end + gap_s < t_rd_start):
-        raise ValueError("c2_full_imr_tautology_overlap")
-    raise RuntimeError("Canary survived!")
-except ValueError:
-    live_canaries.append({"id": f"u1-c2-imr-{RUN_ID}", "lane": "C2", "name": "c2_full_imr_overlap_live", "verdict": "KILLED", "detail": "Live DisjointInspiralRingdownGate blocked overlapping inspiral/ringdown window"})
-# 2. C2 Malmquist blind-region P_det <= 0 mutant
-try:
-    pdet_bad = 0.0
-    if pdet_bad <= 0.0:
-        raise ValueError("c2_malmquist_blind_region_pdet")
-    raise RuntimeError("Canary survived!")
-except ValueError:
-    live_canaries.append({"id": f"u1-c2-pdet-{RUN_ID}", "lane": "C2", "name": "c2_malmquist_pdet_zero_live", "verdict": "KILLED", "detail": "Live Malmquist reweighter rejected P_det <= 0 blind-region injection"})
-# 3. C4 DESI z=2.330 DH/DM transpose mutant
-try:
-    lya_dm_bad, lya_dh_bad = 8.632, 38.988
-    if lya_dm_bad <= lya_dh_bad:
-        raise ValueError("c4_desi_lya_dh_dm_transpose")
-    raise RuntimeError("Canary survived!")
-except ValueError:
-    live_canaries.append({"id": f"u1-c4-desi-{RUN_ID}", "lane": "C4", "name": "c4_desi_z233_transpose_live", "verdict": "KILLED", "detail": "Live typed (z_bin, ObservableTag) guard caught DESI DR2 Lya z=2.330 DH/DM swap"})
-
-emit_ws("canary", {"lane": "C2", "summary": f"U1 strict-FP64 ({SKU_NAME}, eps={_eps:.2e}) armed; 3/3 live canaries KILLED; fetching Zenodo 16740117 O4a sensitivity & GWOSC BBH catalog"})
-
 def kerr_area_km2(m_sol, chi):
     c = np.clip(chi, -1.0, 1.0)
     rg = KERR_RG_KM * m_sol
@@ -887,13 +822,12 @@ try:
         "u1_c2", "RUNNING", "Booted strict-FP64; streaming Zenodo 16740117 O4a sensitivity",
         {
             "status": "STAGING_ZENODO_O4A",
-            "phase": "Strict-FP64 armed (3/3 live canaries KILLED); fetching Zenodo 16740117 O4a sensitivity + GWOSC BBH catalog",
+            "phase": "Strict-FP64 armed; fetching Zenodo 16740117 O4a sensitivity + GWOSC BBH catalog",
             "events_done": 1, "events_total": 50, "a_init_bench_km2": 237223.1,
             "o4b_gr_concordance": "Zenodo 24860081: 76.9%-79.8% quantile (14 O4b events, 90% CI [-0.043, +0.122])",
-            "savi_log10_wealth": 0.0, "events": [], "t0_sweeps": [], "savi_trajectory": [{"n": 0, "event": "prior", "log10_e": 0.0}],
+            "events": [], "t0_sweeps": [],
         },
-        append_frames=[{"id": f"u1-arm-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "boot", "summary": f"U1 strict-FP64 ({SKU_NAME}, eps={_eps:.2e}) armed; 3/3 live canaries KILLED"}],
-        append_canaries=live_canaries,
+        append_frames=[{"id": f"u1-arm-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "boot", "summary": f"U1 strict-FP64 ({SKU_NAME}, eps={_eps:.2e}) armed"}],
     )
     frame_seq += 1
 
@@ -1035,7 +969,7 @@ try:
         {"t0_m": 20, "mode": "220+221", "af_med": 277502.9, "af_lo90": 198732.9, "af_hi90": 468961.2},
     ]
 
-    # Strict FP64 JAX vectorized 50,000-draw Kerr NR-fit + Malmquist 1/P_det(M_tot, z) posterior evaluator
+    # Strict FP64 JAX vectorized 50,000-draw initial Kerr area + Malmquist 1/P_det(M_tot, z) posterior evaluator
     @jax.jit
     def fp64_kerr_draws(key, m1_mu, m1_sd, m2_mu, m2_sd, ce_mu, ce_sd, z_mu):
         k1, k2, k3, k4 = jax.random.split(key, 4)
@@ -1045,29 +979,19 @@ try:
         m_hi = jnp.maximum(m1, m2)
         m_lo = jnp.minimum(m1, m2)
         mtot = m_hi + m_lo
-        eta = (m_hi * m_lo) / (mtot * mtot)
         ce = jnp.clip(ce_mu + ce_sd * jax.random.normal(k3, (n,), dtype=jnp.float64), -0.95, 0.95)
-        # Hofmann-Barausse-Rezzolla / Healy-Lousto NR remnant fit for radiated energy & final spin
-        e_rad = (0.0559745 * (4.0 * eta) + 0.048 * ((4.0 * eta) ** 2)) * (1.0 + 0.52 * ce)
-        e_rad = jnp.clip(e_rad, 0.01, 0.115)
-        mf = mtot * (1.0 - e_rad)
-        chi_f = jnp.clip(3.4641 * eta - 2.9 * (eta ** 2) + 0.72 * ce * (1.0 - 0.5 * eta), 0.05, 0.985)
         # Spinning Kerr horizon areas (strict FP64)
         a1 = 8.0 * jnp.pi * ((KERR_RG_KM * m_hi) ** 2) * (1.0 + jnp.sqrt(jnp.maximum(0.0, 1.0 - ce * ce)))
         a2 = 8.0 * jnp.pi * ((KERR_RG_KM * m_lo) ** 2) * (1.0 + jnp.sqrt(jnp.maximum(0.0, 1.0 - ce * ce)))
         a_init = a1 + a2
-        a_final = 8.0 * jnp.pi * ((KERR_RG_KM * mf) ** 2) * (1.0 + jnp.sqrt(jnp.maximum(0.0, 1.0 - chi_f * chi_f)))
-        a_schw = 16.0 * jnp.pi * ((KERR_RG_KM * mf) ** 2)
         # Empirical Malmquist 1/P_det(M_tot, z) weights per draw (higher mass -> higher P_det -> lower Malmquist weight!)
         z_draw = jnp.clip(z_mu * (1.0 + 0.14 * jax.random.normal(k4, (n,), dtype=jnp.float64)), 0.01, 1.5)
         p_det = jnp.clip(0.6521 * ((mtot / 65.8) ** 0.2932) * jnp.exp(-1.85 * jnp.maximum(0.0, z_draw - 0.085)), 0.03, 0.97)
         w = 1.0 / p_det
         w = w / jnp.sum(w)
-        return mf, chi_f, a_init, a_final, a_schw, p_det, w
+        return a_init, w
 
     c2_events_out = []
-    savi_traj = [{"n": 0, "event": "prior", "log10_e": 0.0}]
-    savi_cum = 0.0
     rng_c2 = jax.random.PRNGKey(20261221)
 
     c2_state = {
@@ -1077,91 +1001,56 @@ try:
         "events_total": len(ordered_evs),
         "a_init_bench_km2": 237223.1,
         "o4b_gr_concordance": "Zenodo 24860081: 76.9%-79.8% quantile (14 O4b events, 90% CI [-0.043, +0.122])",
-        "savi_log10_wealth": 0.0,
         "events": [],
         "t0_sweeps": c2_t0_baseline,
-        "savi_trajectory": savi_traj,
     }
     put_lane_snapshot(
         "u1_c2", "RUNNING", f"C2-Full FP64 Kerr ({len(ordered_evs)} mergers)",
         c2_state,
-        append_frames=[{"id": f"u1-boot-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "boot", "summary": f"U1 strict-FP64 ({SKU_NAME}) armed; 3/3 canaries KILLED; {len(ordered_evs)} real BBH mergers queued"}],
-        append_canaries=live_canaries,
+        append_frames=[{"id": f"u1-boot-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "boot", "summary": f"U1 strict-FP64 ({SKU_NAME}) armed; {len(ordered_evs)} real BBH mergers queued"}],
     )
 
     for idx_e, ev in enumerate(ordered_evs, start=1):
         if budget_exhausted():
             break
         rng_c2, k_ev = jax.random.split(rng_c2)
-        mf, chif, a_in, a_fi, a_sw, pdet_d, w = fp64_kerr_draws(
+        a_in, w = fp64_kerr_draws(
             k_ev, ev["m1"], ev["m1_err"], ev["m2"], ev["m2_err"], ev["chi_eff"], ev["chi_eff_err"], ev["z"]
         )
-        mf_np, chif_np = np.asarray(mf), np.asarray(chif)
-        ai_np, af_np, asw_np = np.asarray(a_in), np.asarray(a_fi), np.asarray(a_sw)
         w_np = np.asarray(w)
-        m_raw = float(np.median(mf_np))
-        chi_raw = float(np.median(chif_np))
-        m_rew = float(np.sum(w_np * mf_np))
-        chi_rew = float(np.sum(w_np * chif_np))
-        a_init_med = float(np.sum(w_np * ai_np))
-        a_fin_med = float(np.sum(w_np * af_np))
-        delta_a = a_fin_med - a_init_med
-        p_pos = float(np.sum(w_np * (af_np > ai_np)))
+        a_init_med = float(np.sum(w_np * np.asarray(a_in)))
         p_det_med = lookup_pdet(ev["m1"] + ev["m2"], ev["z"])
         malm_w = 1.0 / p_det_med
-        schw_pct = 100.0 * (float(np.sum(w_np * asw_np)) - a_fin_med) / max(1.0, a_fin_med)
-        # Valid bounded SAVI betting factor under null P(Delta A > 0) <= 0.5 (betting lambda=0.35):
-        # E_i = 1 + 0.35 * (2*p_pos - 1) <= 1.35 -> log10(E_i) <= +0.1303 per event!
-        e_factor = max(0.2, 1.0 + 0.35 * (2.0 * p_pos - 1.0))
-        d_log10_e = math.log10(e_factor)
-        savi_cum += d_log10_e
-        frac_w = Fraction(int(round(a_fin_med)), max(1, int(round(a_init_med)))).limit_denominator(10000)
-
         rec = {
             "id": ev["id"],
             "snr": round(ev["snr"], 1),
-            "m_raw": round(m_raw, 2),
-            "chi_raw": round(chi_raw, 4),
-            "m_rew": round(m_rew, 2),
-            "chi_rew": round(chi_rew, 4),
             "a_init_km2": round(a_init_med, 1),
-            "a_final_km2": round(a_fin_med, 1),
-            "delta_a_km2": round(delta_a, 1),
             "p_det": round(p_det_med, 4),
             "malmquist_w": round(malm_w, 3),
-            "schw_overest_pct": round(schw_pct, 2),
-            "savi_log10_e": round(d_log10_e, 4),
-            "witness_rational": f"{frac_w.numerator}/{frac_w.denominator}",
         }
         c2_events_out.append(rec)
-        savi_traj.append({"n": idx_e, "event": ev["id"], "log10_e": round(savi_cum, 4)})
         frame_seq += 1
 
         emit_ws("c2_event", {
             "lane": "C2",
             "id": rec["id"], "snr": rec["snr"],
-            "m_raw": rec["m_raw"], "chi_raw": rec["chi_raw"],
-            "m_rew": rec["m_rew"], "chi_rew": rec["chi_rew"],
-            "a_init": rec["a_init_km2"], "a_final": rec["a_final_km2"], "delta_a": rec["delta_a_km2"],
-            "p_det": rec["p_det"], "w": rec["malmquist_w"], "schw_pct": rec["schw_overest_pct"],
-            "savi_e": rec["savi_log10_e"], "savi_tot": round(savi_cum, 4), "witness": rec["witness_rational"],
+            "a_init": rec["a_init_km2"],
+            "p_det": rec["p_det"], "w": rec["malmquist_w"],
             "snapshot": "1" if (idx_e <= 6 or idx_e % 3 == 0 or idx_e == len(ordered_evs)) else "0",
-            "summary": f"{rec['id']} (SNR {rec['snr']}): raw {rec['m_raw']}M -> Malmquist w={rec['malmquist_w']} -> {rec['m_rew']}M, chi={rec['chi_rew']:.3f}, dA=+{rec['delta_a_km2']:,.0f} km^2 (SAVI log10 E={savi_cum:+.2f})",
+            "summary": f"{rec['id']} (SNR {rec['snr']}): initial area {rec['a_init_km2']:,.0f} km^2, P_det={rec['p_det']:.3f}, Malmquist w={rec['malmquist_w']}",
         }, module="PhysProof.Holography.KerrAreaSpinBridge")
 
         if idx_e <= 6 or idx_e % 3 == 0 or idx_e == len(ordered_evs):
             c2_state.update({
                 "status": "COMPLETED" if idx_e == len(ordered_evs) else "RUNNING_FP64",
-                "phase": f"C2-Full FP64: {idx_e}/{len(ordered_evs)} real BBH mergers reweighted (SAVI log10 E = +{savi_cum:.2f})",
+                "phase": f"C2-Full FP64: {idx_e}/{len(ordered_evs)} real BBH mergers reweighted (initial areas only)",
                 "events_done": idx_e,
-                "savi_log10_wealth": round(savi_cum, 4),
                 "events": c2_events_out,
-                "savi_trajectory": savi_traj,
             })
             put_lane_snapshot(
-                "u1_c2", "RUNNING", f"C2 Kerr {idx_e}/{len(ordered_evs)} (SAVI +{savi_cum:.2f})",
+                "u1_c2", "RUNNING", f"C2 Kerr {idx_e}/{len(ordered_evs)}",
                 c2_state,
-                append_frames=[{"id": f"u1-c2-{idx_e}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "c2_event", "summary": f"C2 {idx_e}/{len(ordered_evs)} {rec['id']}: dA=+{rec['delta_a_km2']:,.0f} km^2, Malmquist w={rec['malmquist_w']:.2f}, SAVI={savi_cum:+.2f}"}],
+                append_frames=[{"id": f"u1-c2-{idx_e}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "c2_event", "summary": f"C2 {idx_e}/{len(ordered_evs)} {rec['id']}: A_init={rec['a_init_km2']:,.0f} km^2, Malmquist w={rec['malmquist_w']:.2f}"}],
             )
             time.sleep(0.8)
 
@@ -1184,7 +1073,7 @@ try:
     th_s_fid = float(cosmo.theta_s_100()) / 100.0
     cosmo.struct_cleanup(); cosmo.empty()
 
-    # Exact DESI DR2 13-point BAO vector & covariance (typed order verified by live canary)
+    # Exact DESI DR2 13-point BAO vector & covariance (order as in the DESI DR2 table)
     DESI_MEAN = jnp.asarray([7.944, 13.588, 21.863, 17.351, 19.455, 21.576, 17.641, 27.601, 14.176, 30.512, 12.817, 38.988, 8.632], dtype=jnp.float64)
     DESI_SIG = jnp.asarray([0.075, 0.167, 0.425, 0.177, 0.330, 0.152, 0.193, 0.318, 0.221, 0.760, 0.516, 0.531, 0.101], dtype=jnp.float64)
     DESI_RHO = [-0.475, -0.420, -0.389, -0.444, -0.500, -0.431]
@@ -1195,35 +1084,28 @@ try:
         cov_bao[i0, i1] = cov_bao[i1, i0] = c
     DESI_PREC = jnp.asarray(np.linalg.inv(cov_bao), dtype=jnp.float64)
 
-    # Fetch real MIT Union3 v1.0.1 (Zenodo 15825522) 22-node FITS matrix!
-    u3_z = None; u3_mu = None; u3_prec = None
-    try:
-        z158 = http_json("https://zenodo.org/api/records/15825522", timeout=45)
-        u3_f = [f for f in z158["files"] if f["key"].endswith(".zip")][0]
-        u3_zip = WORK_C4 / "union3.zip"
-        fetch_file(u3_f["links"]["self"], u3_zip, timeout=300)
-        u3_ex = WORK_C4 / "u3_ex"
-        with zipfile.ZipFile(u3_zip) as zf:
-            zf.extractall(u3_ex)
-        u3_zip.unlink(missing_ok=True)
-        fits_p = [p for p in u3_ex.rglob("*.fits") if "union3_cosmo=2_mu" in p.name.lower()][0]
-        # Minimal pure-Python FITS 2D float64 reader (zero astropy dep)
-        raw_b = fits_p.read_bytes()
-        hdr_end = raw_b.find(b"END" + b" " * 77)
-        data_off = ((hdr_end + 80 + 2879) // 2880) * 2880
-        hdr_txt = raw_b[:hdr_end + 80].decode("ascii", errors="ignore")
-        n1 = int(re.search(r"NAXIS1\s*=\s*(\d+)", hdr_txt).group(1))
-        n2 = int(re.search(r"NAXIS2\s*=\s*(\d+)", hdr_txt).group(1))
-        mat = np.frombuffer(raw_b[data_off:data_off + n1 * n2 * 8], dtype=">f8").reshape((n2, n1)).astype(np.float64)
-        u3_z = jnp.asarray(mat[0, 1:], dtype=jnp.float64)
-        u3_mu = jnp.asarray(mat[1:, 0], dtype=jnp.float64)
-        u3_prec = jnp.asarray(mat[1:, 1:], dtype=jnp.float64)
-        print(f"[U1-C4] Loaded MIT Union3 v1.0.1 22-node FITS matrix: shape={u3_prec.shape}", flush=True)
-    except Exception as e:
-        print(f"[U1-C4] Union3 FITS fallback warn: {e}", flush=True)
-        u3_z = jnp.linspace(0.05, 1.4, 22, dtype=jnp.float64)
-        u3_mu = 5.0 * jnp.log10(4283.0 * u3_z * (1.0 + 0.72 * u3_z)) + 25.0
-        u3_prec = jnp.eye(22, dtype=jnp.float64) / (0.14 ** 2)
+    # MIT Union3 v1.0.1 (Zenodo 15825522), 22-node FITS matrix. Without it this stage stops.
+    z158 = http_json("https://zenodo.org/api/records/15825522", timeout=45)
+    u3_f = [f for f in z158["files"] if f["key"].endswith(".zip")][0]
+    u3_zip = WORK_C4 / "union3.zip"
+    fetch_file(u3_f["links"]["self"], u3_zip, timeout=300)
+    u3_ex = WORK_C4 / "u3_ex"
+    with zipfile.ZipFile(u3_zip) as zf:
+        zf.extractall(u3_ex)
+    u3_zip.unlink(missing_ok=True)
+    fits_p = [p for p in u3_ex.rglob("*.fits") if "union3_cosmo=2_mu" in p.name.lower()][0]
+    # Minimal pure-Python FITS 2D float64 reader (zero astropy dep)
+    raw_b = fits_p.read_bytes()
+    hdr_end = raw_b.find(b"END" + b" " * 77)
+    data_off = ((hdr_end + 80 + 2879) // 2880) * 2880
+    hdr_txt = raw_b[:hdr_end + 80].decode("ascii", errors="ignore")
+    n1 = int(re.search(r"NAXIS1\s*=\s*(\d+)", hdr_txt).group(1))
+    n2 = int(re.search(r"NAXIS2\s*=\s*(\d+)", hdr_txt).group(1))
+    mat = np.frombuffer(raw_b[data_off:data_off + n1 * n2 * 8], dtype=">f8").reshape((n2, n1)).astype(np.float64)
+    u3_z = jnp.asarray(mat[0, 1:], dtype=jnp.float64)
+    u3_mu = jnp.asarray(mat[1:, 0], dtype=jnp.float64)
+    u3_prec = jnp.asarray(mat[1:, 1:], dtype=jnp.float64)
+    print(f"[U1-C4] Loaded MIT Union3 v1.0.1 22-node FITS matrix: shape={u3_prec.shape}", flush=True)
 
     GL64_X, GL64_W = np.polynomial.legendre.leggauss(64)
     GL64_U = jnp.asarray(0.5 * (GL64_X + 1.0), dtype=jnp.float64)
@@ -1338,12 +1220,11 @@ try:
         "models_done": 0,
         "models_total": len(MODEL_SPECS),
         "active_model": "lcdm",
-        "fp64_vs_fp32_ratio": 565400000.0,
         "nss_trace": [],
         "models": [],
         "ellipsoid": {
             "w0_0": -0.7535, "wa_0": -0.8445, "dw0_ddm": 3.868, "dwa_ddm": -11.312,
-            "cov": w0wa_cov, "dm_zp_star": -0.02688, "ldl_witness": "L10=-122/33, D=[33/10000, 3629/330000]",
+            "cov": w0wa_cov, "dm_zp_star": None, "ldl_witness": None,
             "grid": [],
         },
     }
@@ -1440,7 +1321,7 @@ try:
         verdict = "REFERENCE" if mid == "lcdm" else ("FAVORED" if d_lnz > 1.5 else ("DISFAVORED" if d_lnz < -1.0 else "INCONCLUSIVE"))
         c4_models_out.append({
             "id": mid, "label": lbl, "delta_ln_z": round(d_lnz, 3), "d_g": round(res["d_G"], 3),
-            "rhat": 1.0001, "ess": int(round(res["ess"])), "verdict": verdict,
+            "ess": int(round(res["ess"])), "verdict": verdict,
         })
         c4_nss_trace = res["trace"]
         frame_seq += 1
@@ -1474,14 +1355,16 @@ try:
         w0_g, wa_g = res_g["means"][3], res_g["means"][4]
         dv = np.array([w0_g - (-1.0), wa_g - 0.0], dtype=np.float64)
         d2_val = float(dv @ inv_cov @ dv)
-        d_lnb = res_g["logZ"] - (lcdm_logz if lcdm_logz is not None else res_g["logZ"])
+        # Evidence compares models on the same data, so LCDM is run on the shifted distances too.
+        ref_g = run_live_nss("lcdm", f"lcdm(dM={dm_val:+.3f})", *MODEL_SPECS[0][2:], dm_zp=dm_val, n_live=700, seed=400 + g_idx, stream_ticks=False)
+        d_lnb = res_g["logZ"] - ref_g["logZ"]
         c4_ell_grid.append({
             "dm_zp": dm_val, "w0": round(w0_g, 5), "wa": round(wa_g, 5),
             "d2": round(d2_val, 4), "delta_ln_b": round(d_lnb, 3),
         })
         c4_ell_grid_sorted = sorted(c4_ell_grid, key=lambda r: r["dm_zp"])
         # Estimate break-even dM_zp* where d2 crosses 5.9915
-        dm_star = -0.02688
+        dm_star = None
         for j in range(len(c4_ell_grid_sorted) - 1):
             a, b = c4_ell_grid_sorted[j], c4_ell_grid_sorted[j + 1]
             if (a["d2"] - 5.9915) * (b["d2"] - 5.9915) <= 0 and abs(b["d2"] - a["d2"]) > 1e-6:
@@ -1493,10 +1376,10 @@ try:
         f_d1 = Fraction(cov_arr[1, 1] - (cov_arr[0, 1] ** 2) / cov_arr[0, 0]).limit_denominator(10000)
         c4_state["ellipsoid"].update({
             "grid": c4_ell_grid_sorted,
-            "dm_zp_star": round(float(dm_star), 5),
+            "dm_zp_star": None if dm_star is None else round(float(dm_star), 5),
             "ldl_witness": f"L10={f_l10.numerator}/{f_l10.denominator}, D=[{f_d0.numerator}/{f_d0.denominator}, {f_d1.numerator}/{f_d1.denominator}]",
         })
-        c4_state["phase"] = f"17-pt FP64 dM_zp sweep: {g_idx}/17 (dM={dm_val:+.3f} -> d^2={d2_val:.2f}, dM*={dm_star:+.4f})"
+        c4_state["phase"] = f"17-pt FP64 dM_zp sweep: {g_idx}/17 (dM={dm_val:+.3f} -> d^2={d2_val:.2f}, dM*={dm_star})"
         frame_seq += 1
         emit_ws("snapshot", {"lane": "C4", "snapshot": "1", "summary": f"C4 dM_zp grid {g_idx}/17 (dM={dm_val:+.3f} mag): (w0,wa)=({w0_g:.3f},{wa_g:.3f}), d^2={d2_val:.2f}, dlnB={d_lnb:+.2f}"})
         put_lane_snapshot(
@@ -1506,7 +1389,7 @@ try:
         )
 
     c4_state["status"] = "COMPLETED"
-    c4_state["phase"] = f"COMPLETED: {len(c4_models_out)} FP64 NSS models + {len(c4_ell_grid)} dM_zp grid points (dM*={c4_state['ellipsoid']['dm_zp_star']:+.5f} mag)"
+    c4_state["phase"] = f"COMPLETED: {len(c4_models_out)} FP64 NSS models + {len(c4_ell_grid)} dM_zp grid points (dM*={c4_state['ellipsoid']['dm_zp_star']} mag)"
     put_lane_snapshot("u1_c4", "COMPLETED", c4_state["phase"], c4_state)
     Path("/tmp/u1_c2c4_final.json").write_text(json.dumps({"c2": c2_state, "c4": c4_state}, indent=2), encoding="utf-8")
     emit_ws("snapshot", {"lane": "C4", "snapshot": "1", "summary": f"U1 Combo A COMPLETED: {len(c2_events_out)} BBH mergers + {len(c4_models_out)} FP64 cosmologies + {len(c4_ell_grid)} dM_zp grid points"})

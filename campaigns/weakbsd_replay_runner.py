@@ -2435,6 +2435,15 @@ def run_g2_1_canary(
                 raise MachineMayBeRunningError(machine.warning(stopped))
 
 
+def uses_only_standard_axioms(axioms_txt: str, theorem_name: str = WEAKBSD_MAIN_THEOREM) -> bool:
+    """Whether Lean's `#print axioms` answer names this theorem and no axiom beyond the standard three."""
+    name = re.escape(f"'{theorem_name}'")
+    lists = re.findall(rf"^{name} depends on axioms: \[([^\]]*)\]", axioms_txt, re.M)
+    if not lists:
+        return re.search(rf"^{name} does not depend on any axioms\s*$", axioms_txt, re.M) is not None
+    return all({a.strip() for a in found.split(",")} <= EXPECTED_STANDARD_AXIOMS for found in lists)
+
+
 def watch_detached_replay(
     *,
     session: str = DEFAULT_SESSION_NAME,
@@ -2592,6 +2601,9 @@ def watch_detached_replay(
             if st.get("rc") is not None:
                 final_rc = int(st["rc"])
                 status_out = str(st.get("status") or ("PASSED" if final_rc == 0 else f"FAILED_RC_{final_rc}"))
+                if final_rc == 0 and not uses_only_standard_axioms(str(st.get("axioms_excerpt") or "")):
+                    status_out = "AXIOM_AUDIT_FAILED"
+                    final_rc = 1
                 break
 
             if time.time() - last_ckpt_ts >= ckpt_interval_s and built > initial_built:

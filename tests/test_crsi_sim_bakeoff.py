@@ -189,7 +189,14 @@ class TestCrsiSimBakeoff(unittest.TestCase):
             self.assertTrue(any("stalled_setting_dependent_adapter" in t for t in receipt["sim_memory"]["rule9_prune_triggers"]))
             self.assertGreater(receipt["evolve_progression"]["delta_r0_to_r4_evolve"], 0)
             self.assertGreater(receipt["evolve_progression"]["rule9_probe_reduction_pct"], 0.0)
-            self.assertGreater(receipt["blind_heldout_one_shot"]["delta_r0_to_r4_heldout"], 0)
+            held_out = receipt["blind_heldout_one_shot"]
+            self.assertGreater(held_out["delta_r0_to_r4_heldout"], 0)
+            # Rules that fit held-out targets only are named and don't count as a blind gain.
+            self.assertFalse(held_out["is_blind"])
+            self.assertIn("cic0_mediant_lt", held_out["heldout_only_rules"])
+            self.assertNotIn("cic0_decide", held_out["heldout_only_rules"])
+            self.assertLess(held_out["delta_r0_to_r4_heldout_shared_rules"], held_out["delta_r0_to_r4_heldout"])
+            self.assertEqual(receipt["policy_models"]["model_calls"], 0)
             self.assertTrue(receipt["blind_heldout_one_shot"]["zero_sim_write_enforced"])
             assert_zero_pii(json.dumps(receipt, sort_keys=True), context="test_bakeoff_receipt")
 
