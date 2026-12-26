@@ -8,7 +8,7 @@ For a change to this repository:
 2. **Run the gates.** They need only Python:
 
    ```bash
-   python -m unittest discover -s tests
+   python tools/run_tests.py
    python -m guards.guard_mutation --repo . --workers 4
    python -m guards.spdx_audit --repo . --check-pyproject --check-source
    ```
