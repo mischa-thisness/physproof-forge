@@ -47,6 +47,14 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable, Protocol
 
+from campaigns.paid_session import (
+    LIST_TIMEOUT_S,
+    STOP_ATTEMPTS,
+    STOP_TIMEOUT_S,
+    MachineMayBeRunningError,
+    merge_ledger_rows,
+    parse_sessions_listing,
+)
 from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths
 
 # ---------------------------------------------------------------------------
@@ -54,6 +62,16 @@ from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths
 # ---------------------------------------------------------------------------
 SCHEMA_LEDGER = "physproof-lane-b-spend-ledger/v1"
 SCHEMA_EVENT = "physproof-lane-b-cloud-event/v1"
+
+# One ledger for all five campaigns, because the daily and program caps apply to their sum.
+DEFAULT_LEDGER_PATH = Path("out/lane_b_spend_ledger.jsonl")
+LEGACY_LEDGER_PATHS: tuple[Path, ...] = (
+    Path("out/wave2_spend_ledger.jsonl"),
+    Path("out/wave3_spend_ledger.jsonl"),
+)
+# The client may ask four times for up to 120 s each, with pauses in between. Killing it earlier can
+# leave a machine that nobody has a name for.
+START_TIMEOUT_S = 600
 
 LANE_B_MAX_CU_PER_RUN: float = 15.0
 LANE_B_MAX_CU_PER_DAY: float = 25.0
@@ -305,6 +323,8 @@ class CloudStatusSnapshot:
 
     active_sessions: tuple[str, ...]
     treasury_cu_balance: float
+    # Machines that this computer has no name for: started elsewhere, or by a start that was cut off.
+    unnamed_endpoints: tuple[str, ...] = ()
     observed_utc: str = field(
         default_factory=lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     )
@@ -328,6 +348,8 @@ class CampaignRunSpec:
     local_hour: int | None = None
     utc_date: str | None = None
     enforce_ttl_within_run_cap: bool = False
+    # The campaign's own cap, when it is lower than LANE_B_MAX_CU_PER_RUN.
+    max_run_cu: float = LANE_B_MAX_CU_PER_RUN
 
 
 @dataclass(frozen=True)
@@ -361,21 +383,29 @@ class SpendRecord:
 class SpendLedger:
     """Append-only Lane-B CU spend ledger (per-day and Waves 0-3 program accounting)."""
 
-    def __init__(self, path: Path | None = None, records: Iterable[SpendRecord] = ()) -> None:
+    def __init__(
+        self,
+        path: Path | None = None,
+        records: Iterable[SpendRecord] = (),
+        *,
+        also_counted: Iterable[SpendRecord] = (),
+    ) -> None:
         self.path = path
         self._records: list[SpendRecord] = list(records)
+        # Spend recorded in other files: counts towards the caps, is never written to this file.
+        self._also_counted: tuple[SpendRecord, ...] = tuple(also_counted)
         if path is not None and path.is_file():
-            self._load()
+            self._records = self._read_records(path)
 
-    def _load(self) -> None:
-        assert self.path is not None
-        doc = json.loads(self.path.read_text(encoding="utf-8"))
+    @staticmethod
+    def _read_records(path: Path) -> list[SpendRecord]:
+        doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("schema") != SCHEMA_LEDGER:
             raise ValueError(f"Unexpected spend ledger schema: {doc.get('schema')!r}")
         raw_recs = doc.get("records", [])
         if not isinstance(raw_recs, list):
             raise ValueError("Spend ledger 'records' must be a list")
-        self._records = [
+        return [
             SpendRecord(
                 run_id=str(r["run_id"]),
                 utc_date=str(r["utc_date"]),
@@ -395,12 +425,15 @@ class SpendLedger:
     def records(self) -> tuple[SpendRecord, ...]:
         return tuple(self._records)
 
+    def _counted(self) -> list[SpendRecord]:
+        return [*self._also_counted, *self._records]
+
     def program_cu_spent(self) -> float:
-        return round(sum(r.cu_spent for r in self._records), 6)
+        return round(sum(r.cu_spent for r in self._counted()), 6)
 
     def day_cu_spent(self, utc_date: str | None = None) -> float:
         target_day = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        return round(sum(r.cu_spent for r in self._records if r.utc_date == target_day), 6)
+        return round(sum(r.cu_spent for r in self._counted() if r.utc_date == target_day), 6)
 
     def append(self, record: SpendRecord) -> None:
         if not math.isfinite(record.cu_spent) or record.cu_spent < 0.0:
@@ -409,6 +442,9 @@ class SpendLedger:
             raise ValueError(f"SpendRecord.wall_s must be finite and >= 0, got {record.wall_s!r}")
         serialized_rec = json.dumps(dataclasses.asdict(record), sort_keys=True)
         assert_zero_pii(serialized_rec, context="lane_b_spend_record")
+        if self.path is not None and self.path.is_file():
+            # Another campaign may have written to the shared file since it was read.
+            self._records = merge_ledger_rows(self._records, self._read_records(self.path))
         self._records.append(record)
         if self.path is not None:
             self.save()
@@ -441,6 +477,16 @@ class SpendLedger:
                 )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(payload, encoding="utf-8", newline="\n")
+
+
+def open_lane_b_ledger(path: Path = DEFAULT_LEDGER_PATH) -> SpendLedger:
+    """Open the shared spend ledger, counting what earlier runs wrote to the per-wave files."""
+    others = [
+        p
+        for p in (DEFAULT_LEDGER_PATH, *LEGACY_LEDGER_PATHS)
+        if p.is_file() and p.resolve() != path.resolve()
+    ]
+    return SpendLedger(path, also_counted=[r for p in others for r in SpendLedger(p).records])
 
 
 def evaluate_preflight(
@@ -542,9 +588,13 @@ def evaluate_preflight(
     proj_prog = round(prog_before + est_cu, 6)
     proj_treasury = round(treasury - est_cu, 6)
 
-    if est_cu > LANE_B_MAX_CU_PER_RUN:
+    run_cap = min(LANE_B_MAX_CU_PER_RUN, float(spec.max_run_cu))
+    if not math.isfinite(run_cap) or run_cap <= 0.0:
+        violations.append(f"invalid_max_run_cu: {spec.max_run_cu!r}")
+        run_cap = 0.0
+    if est_cu > run_cap:
         violations.append(
-            f"per_run_cu_cap_exceeded: estimated_cu={est_cu:.3f} > {LANE_B_MAX_CU_PER_RUN:.1f} CU/run"
+            f"per_run_cu_cap_exceeded: estimated_cu={est_cu:.3f} > {run_cap:.2f} CU/run"
         )
     if proj_day > LANE_B_MAX_CU_PER_DAY:
         violations.append(
@@ -566,7 +616,7 @@ def evaluate_preflight(
     remaining_cu = max(
         0.0,
         min(
-            LANE_B_MAX_CU_PER_RUN,
+            run_cap,
             LANE_B_MAX_CU_PER_DAY - day_before,
             LANE_B_MAX_CU_PROGRAM - prog_before,
             treasury - TREASURY_HARD_RESERVE_FLOOR_CU,
@@ -582,10 +632,10 @@ def evaluate_preflight(
 
     if spec.enforce_ttl_within_run_cap and isinstance(spec.ttl_minutes, int):
         raw_ttl_cu = (spec.ttl_minutes / 60.0) * sku_spec.cu_per_hr
-        if raw_ttl_cu > LANE_B_MAX_CU_PER_RUN:
+        if raw_ttl_cu > run_cap:
             violations.append(
                 f"ttl_worst_case_exceeds_run_cap: {spec.ttl_minutes}m on {sku_key} = "
-                f"{raw_ttl_cu:.2f} CU > {LANE_B_MAX_CU_PER_RUN:.1f} CU/run"
+                f"{raw_ttl_cu:.2f} CU > {run_cap:.2f} CU/run"
             )
 
     return PreflightVerdict(
@@ -623,6 +673,7 @@ def check_runtime_budget(
     utc_date: str | None = None,
     local_hour: int | None = None,
     local_gpu_load_pct: float = 0.0,
+    max_run_cu: float = LANE_B_MAX_CU_PER_RUN,
 ) -> RuntimeBreakerVerdict:
     """Evaluate runtime heartbeat against all hard Lane-B CU & daytime GPU breakers."""
     sku_key = normalize_sku(sku)
@@ -653,8 +704,9 @@ def check_runtime_budget(
                 f"treasury_reserve_floor:{treasury_rem:.2f}<{TREASURY_HARD_RESERVE_FLOOR_CU:.2f}"
             )
 
-    if run_cu > LANE_B_MAX_CU_PER_RUN:
-        tripped.append(f"per_run_cu_abort:{run_cu:.3f}>{LANE_B_MAX_CU_PER_RUN:.1f}")
+    run_cap = min(LANE_B_MAX_CU_PER_RUN, max_run_cu)
+    if run_cu > run_cap:
+        tripped.append(f"per_run_cu_abort:{run_cu:.3f}>{run_cap:.2f}")
     if day_total > LANE_B_MAX_CU_PER_DAY:
         tripped.append(f"daily_cu_breaker:{day_total:.3f}>{LANE_B_MAX_CU_PER_DAY:.1f}")
     if prog_total > LANE_B_MAX_CU_PROGRAM:
@@ -797,7 +849,11 @@ def render_in_vm_ttl_watchdog_script(
 
 
 def render_watchdog_disarm_script(session_name: str) -> str:
-    """Return POSIX command to disarm an armed in-VM TTL watchdog before clean stop."""
+    """Return the POSIX command that disarms an armed in-VM TTL watchdog.
+
+    For use by hand only. The runner never disarms: if its stop fails, the watchdog is what still
+    ends the machine.
+    """
     ok_name, err = validate_expedition_session_name(session_name)
     if not ok_name:
         raise ValueError(f"Invalid expedition session name for disarm: {err}")
@@ -930,7 +986,13 @@ class CliColabBackend:
         self._runner_fn = runner_fn
         self._session_endpoints: dict[str, str] = {}
 
-    def _run(self, args: list[str], *, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
+    def _run(
+        self,
+        args: list[str],
+        *,
+        stdin_text: str | None = None,
+        timeout_s: int | None = None,
+    ) -> subprocess.CompletedProcess[str]:
         slot_prefix = ["--slot", self.slot] if self.slot else []
         cmd = (
             [sys.executable, self.colab_bin, *slot_prefix, *args]
@@ -944,29 +1006,32 @@ class CliColabBackend:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=self.timeout_s,
+            timeout=timeout_s or self.timeout_s,
             check=False,
         )
 
     def cloud_status(self) -> CloudStatusSnapshot:
-        sess_proc = self._run(["sessions"])
+        sess_proc = self._run(["sessions"], timeout_s=LIST_TIMEOUT_S)
         if sess_proc.returncode != 0:
             raise LaneBError(f"colab sessions failed (rc={sess_proc.returncode})")
-        usage_proc = self._run(["usage"])
+        listing = parse_sessions_listing(sess_proc.stdout)
+        usage_proc = self._run(["usage"], timeout_s=LIST_TIMEOUT_S)
         if usage_proc.returncode != 0:
             raise LaneBError(f"colab usage failed (rc={usage_proc.returncode})")
         return CloudStatusSnapshot(
             active_sessions=parse_colab_sessions_output(sess_proc.stdout),
             treasury_cu_balance=parse_colab_usage_output(usage_proc.stdout),
+            unnamed_endpoints=tuple(sorted(listing.unnamed)) if listing else (),
         )
 
     def start_session(self, session_name: str, sku: str) -> None:
         args = build_colab_start_args(session_name, sku)
-        proc = self._run(args)
+        timeout_s = max(self.timeout_s, START_TIMEOUT_S)
+        proc = self._run(args, timeout_s=timeout_s)
         if proc.returncode != 0 and "--high-mem" in args and normalize_sku(sku) in FP64_ALLOWED_GPU_SKUS:
             # Some Colab GPU backends reject --high-mem when standard high-VRAM shape is default
             fallback_args = [a for a in args if a != "--high-mem"]
-            proc = self._run(fallback_args)
+            proc = self._run(fallback_args, timeout_s=timeout_s)
         if proc.returncode != 0:
             detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-400:]
             raise LaneBError(
@@ -979,7 +1044,7 @@ class CliColabBackend:
             if m_ep:
                 self._session_endpoints[session_name] = m_ep.group(1)
             else:
-                sess_p = self._run(["sessions"])
+                sess_p = self._run(["sessions"], timeout_s=LIST_TIMEOUT_S)
                 if sess_p.returncode == 0:
                     for ln in (sess_p.stdout or "").splitlines():
                         if ln.strip().startswith(f"[{session_name}]"):
@@ -1029,10 +1094,10 @@ class CliColabBackend:
             raise SiblingSessionProtectionError(
                 f"Backend refused to stop protected sibling session {session_name!r}"
             )
-        proc = self._run(["stop", "-s", session_name])
-        ep = self._session_endpoints.pop(session_name, None)
+        proc = self._run(["stop", "-s", session_name], timeout_s=STOP_TIMEOUT_S)
+        ep = self._session_endpoints.get(session_name)
         if proc.returncode != 0 and ep:
-            proc = self._run(["stop", "-s", ep])
+            proc = self._run(["stop", "-s", ep], timeout_s=STOP_TIMEOUT_S)
         if proc.returncode != 0:
             detail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-300:]
             raise LaneBError(f"colab stop failed for {session_name} (rc={proc.returncode}): {detail}")
@@ -1057,6 +1122,8 @@ class LaneBCampaignRunner:
         self._clock = clock
         self._owned_sessions: set[str] = set()
         self._pre_existing_sessions: set[str] = set()
+        self._maybe_running: list[str] = []
+        self.cu_spent = 0.0  # by all runs of this runner
 
     @property
     def owned_sessions(self) -> frozenset[str]:
@@ -1081,6 +1148,43 @@ class LaneBCampaignRunner:
         )
         self.backend.stop_session(session_name)
         self._owned_sessions.discard(session_name.strip().lower())
+
+    def raise_if_machine_may_be_running(self) -> None:
+        """Raise if a stop could not be confirmed, so that the program ends with an error."""
+        if self._maybe_running:
+            raise MachineMayBeRunningError("; ".join(self._maybe_running))
+
+    def _stop_and_confirm(
+        self, session_name: str, before: CloudStatusSnapshot, *, start_unclear: bool
+    ) -> str:
+        """Stop the owned session. Returns "" if it is certainly gone, else what is known."""
+        key = session_name.strip().lower()
+        problem = ""
+        for _ in range(STOP_ATTEMPTS):
+            self._owned_sessions.add(key)
+            try:
+                self.safe_stop_session(session_name, pre_existing_sessions=before.active_sessions)
+                if not start_unclear:
+                    return ""
+                problem = "stop reported success after an unclear start"
+            except Exception as exc:
+                # The text may hold local paths, which the ledger refuses, so only the type is kept.
+                print(f"Stopping {session_name} failed: {exc}", file=sys.stderr, flush=True)
+                problem = f"stop failed ({type(exc).__name__})"
+            try:
+                now = self.backend.cloud_status()
+            except Exception as exc:
+                problem += f"; listing failed ({type(exc).__name__})"
+                continue
+            if key in {s.strip().lower() for s in now.active_sessions}:
+                problem += "; still listed"
+                continue
+            strangers = sorted(set(now.unnamed_endpoints) - set(before.unnamed_endpoints))
+            if strangers:
+                return f"new machine without a name: {', '.join(strangers)}"
+            self._owned_sessions.discard(key)
+            return ""
+        return problem
 
     def run_campaign(
         self,
@@ -1119,9 +1223,11 @@ class LaneBCampaignRunner:
         sku_spec = COLAB_SKUS[sku_key]
         started_monotonic = self._clock()
         started = False
+        start_refused = False
         run_status = "failed"
         run_notes = ""
         result_payload: dict[str, Any] = {}
+        outcome: dict[str, Any] = {}
         reported_cu: float | None = None
         run_id = f"{spec.session_name}-{int(time.time())}"
         utc_date = spec.utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
@@ -1140,6 +1246,7 @@ class LaneBCampaignRunner:
                 utc_date=utc_date,
                 local_hour=spec.local_hour,
                 local_gpu_load_pct=spec.local_gpu_load_pct,
+                max_run_cu=spec.max_run_cu,
             )
             hb_ev = build_cloud_event(
                 "budget_heartbeat" if rb.ok else "circuit_breaker_tripped",
@@ -1165,10 +1272,15 @@ class LaneBCampaignRunner:
             return rb
 
         try:
-            # 3. Start dedicated expedition session & register ownership
-            self.backend.start_session(spec.session_name, sku_key)
-            started = True
+            # 3. Register ownership, then start the dedicated session. An interrupted or timed-out
+            # start can leave a machine behind, so from here on the `finally:` block always stops it.
             self._owned_sessions.add(spec.session_name.strip().lower())
+            try:
+                self.backend.start_session(spec.session_name, sku_key)
+            except LaneBError:
+                start_refused = True
+                raise
+            started = True
             self.backend.emit_event(
                 "run_started",
                 build_cloud_event(
@@ -1214,14 +1326,17 @@ class LaneBCampaignRunner:
             heartbeat()
             run_status = "completed"
             run_notes = "clean_completion"
-            return {
-                "ok": True,
-                "run_id": run_id,
-                "session_name": spec.session_name,
-                "sku": sku_key,
-                "preflight": dataclasses.asdict(verdict),
-                "result": result_payload,
-            }
+            outcome.update(
+                {
+                    "ok": True,
+                    "run_id": run_id,
+                    "session_name": spec.session_name,
+                    "sku": sku_key,
+                    "preflight": dataclasses.asdict(verdict),
+                    "result": result_payload,
+                }
+            )
+            return outcome
         except CircuitBreakerTrippedError as exc:
             run_status = "aborted_circuit_breaker"
             run_notes = "; ".join(exc.violations)[:240]
@@ -1231,27 +1346,27 @@ class LaneBCampaignRunner:
             run_notes = type(exc).__name__
             raise
         finally:
-            if started:
-                elapsed_s = max(0.0, self._clock() - started_monotonic)
-                wall_cu = (elapsed_s / 3600.0) * sku_spec.cu_per_hr
-                final_cu = round(max(wall_cu, reported_cu or 0.0), 6)
-                # Best-effort disarm before clean stop (if VM is still alive)
-                try:
-                    self.backend.exec_script(
-                        spec.session_name,
-                        render_watchdog_disarm_script(spec.session_name),
-                    )
-                except Exception:
-                    pass
-                # Layer-2 sibling-lock-aware caller teardown
-                stop_ok = False
-                stop_err = ""
-                try:
-                    self.safe_stop_session(spec.session_name, pre_existing_sessions=pre_existing)
-                    stop_ok = True
-                except Exception as exc:
-                    stop_err = f"{type(exc).__name__}: {exc}"[:200]
+            elapsed_s = max(0.0, self._clock() - started_monotonic)
+            wall_cu = (elapsed_s / 3600.0) * sku_spec.cu_per_hr
+            final_cu = round(max(wall_cu, reported_cu or 0.0), 6)
+            self.cu_spent += final_cu
+            # The in-VM watchdog stays armed: if this stop fails, it still ends the machine.
+            stop_err = self._stop_and_confirm(spec.session_name, status, start_unclear=not started)
+            stop_ok = not stop_err
+            if stop_err:
+                if run_status == "completed":
+                    run_status = "stop_unconfirmed"
+                self._maybe_running.append(f"{spec.session_name} ({stop_err})")
+                outcome["ok"] = False
+                print(
+                    f"MACHINE MAY STILL BE RUNNING (and billing): {self._maybe_running[-1]}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+            outcome["stop_ok"] = stop_ok
 
+            # A refused start that left nothing behind cost nothing, so it gets no ledger row.
+            if not (start_refused and stop_ok):
                 self.ledger.append(
                     SpendRecord(
                         run_id=run_id,
@@ -1263,13 +1378,14 @@ class LaneBCampaignRunner:
                         wall_s=round(elapsed_s, 3),
                         cu_spent=final_cu,
                         status=run_status,
-                        notes=run_notes if not stop_err else f"{run_notes}; stop_err={stop_err}",
+                        notes=run_notes if stop_ok else f"{run_notes}; stop_err={stop_err}",
                     )
                 )
+                ended = "session_stopped" if stop_ok else "session_stop_failed"
                 self.backend.emit_event(
-                    "session_stopped",
+                    ended,
                     build_cloud_event(
-                        "session_stopped",
+                        ended,
                         campaign_id=spec.campaign_id,
                         session_name=spec.session_name,
                         sku=sku_key,

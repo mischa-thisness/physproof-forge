@@ -1185,11 +1185,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     import argparse
 
     from campaigns.colab_runner import (
+        DEFAULT_LEDGER_PATH,
         CampaignRunSpec,
         CliColabBackend,
         LaneBCampaignRunner,
-        SpendLedger,
+        open_lane_b_ledger,
     )
+    from campaigns.paid_session import exit_on_sigterm
 
     parser = argparse.ArgumentParser(description="Campaign C1 NIST Bell Colab runner & verifier")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1197,7 +1199,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run = sub.add_parser("run-colab", help="Run C1 5-file NIST reduction on dedicated exp-c1-nist")
     p_run.add_argument("--out-raw", required=True, help="Output path for raw reduction JSON")
     p_run.add_argument("--out-cert", required=True, help="Output path for synthesized C1 certificate JSON")
-    p_run.add_argument("--ledger", default="out/wave2_spend_ledger.jsonl", help="Spend ledger path")
+    p_run.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH), help="Spend ledger path")
     p_run.add_argument("--session-name", default="exp-c1-nist")
     p_run.add_argument("--ttl-minutes", type=int, default=60)
 
@@ -1217,7 +1219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     script = build_c1_reduction_shell_script()
     verify_embedded_script_syntax(script)
     backend = CliColabBackend(timeout_s=900)
-    ledger = SpendLedger(path=Path(args.ledger))
+    ledger = open_lane_b_ledger(Path(args.ledger))
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
     spec = CampaignRunSpec(
         campaign_id="C1",
@@ -1247,6 +1249,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         check_budget(None)
         return {"rc": rc, "ok": rc == 0 and "raw" in captured}
 
+    exit_on_sigterm()
     res = runner.run_campaign(spec, payload_fn=payload)
     print("C1_RUNNER_RES=", json.dumps({k: v for k, v in res.items() if k != "payload"}, sort_keys=True))
     if "raw" not in captured:
@@ -1261,6 +1264,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"merkle={h['merkle']['merkle_root'][:16]}..."
         )
     print("NEG_CTRL_PASS=", cert["negative_control_lhv_uniform"]["pass_no_false_violation"])
+    runner.raise_if_machine_may_be_running()
     return 0
 
 
