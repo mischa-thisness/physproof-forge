@@ -106,6 +106,8 @@ DEFAULT_BATCH_SIZE = 5
 DEFAULT_EXPIRY_DRAIN_BATCH_SIZE = 12
 DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU = 500.0
 DEFAULT_MAX_REVERSE_DEPS_TO_BUILD = 12
+# A new Colab machine needs up to about 100 minutes to compile the library before it reaches the edited files.
+DEFAULT_MAX_MINUTES = 150
 MAX_RDEP_DIRECT_IMPORTS = 15
 MAX_RDEP_PROJECT_CONE = 45
 UMBRELLA_TARGET_EXCLUSIONS = frozenset({
@@ -1312,7 +1314,7 @@ def run_colab_kernel_verification(
     edited_candidates: Sequence[GraduationCandidate],
     build_targets: Sequence[str],
     modules: dict[str, ModuleInfo] | None = None,
-    max_minutes: int = 35,
+    max_minutes: int = DEFAULT_MAX_MINUTES,
     python_exe: str = sys.executable,
     runner_fn: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
@@ -1906,7 +1908,7 @@ def run_purity_graduation(
     push_branch_remote: str | None = None,
     endpoint: str = DEFAULT_LIVE_ENDPOINT,
     desk_presence_url: str = DEFAULT_DESK_PRESENCE_URL,
-    max_minutes: int = 35,
+    max_minutes: int = DEFAULT_MAX_MINUTES,
     runner_fn: Callable[..., Any] = subprocess.run,
     slots_probe_fn: Callable[[], list[Any]] = probe_tri_ultra_slots_from_bitflux,
     desk_probe_fn: Callable[[str], Any] = probe_desk_presence,
@@ -2300,7 +2302,8 @@ def exit_code(report: dict[str, Any], *, execute: bool) -> int:
     colab = report.get("colab_verification")
     if colab and not colab["colab_stopped"]:
         return EXIT_DO_NOT_RETRY
-    if report["status"] in ("BLOCKED_BY_HYGIENE_GATE", "BLOCKED_BY_POST_HYGIENE_GATE"):
+    # After a timeout, a retry on another new machine would only hit the same limit.
+    if report["status"] in ("BLOCKED_BY_HYGIENE_GATE", "BLOCKED_BY_POST_HYGIENE_GATE", "COLAB_BUILD_TIMEOUT"):
         return EXIT_DO_NOT_RETRY
     return 0 if report["status"] in ("VERIFIED_AND_COMMITTED" if execute else "DRY_RUN_READY", "NO_CANDIDATES") else 1
 
@@ -2321,7 +2324,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expiry-drain-batch-size", type=int, default=DEFAULT_EXPIRY_DRAIN_BATCH_SIZE)
     parser.add_argument("--expiry-drain-threshold-cu", type=float, default=DEFAULT_EXPIRY_DRAIN_THRESHOLD_CU)
     parser.add_argument("--no-co-graduate", action="store_true", help="Disable atomic co-graduation of transitive assert_no_sorry callers")
-    parser.add_argument("--max-minutes", type=int, default=35)
+    parser.add_argument("--max-minutes", type=int, default=DEFAULT_MAX_MINUTES)
     parser.add_argument("--desk-presence-url", default=os.environ.get("DESK_PRESENCE_STATUS_URL", DEFAULT_DESK_PRESENCE_URL))
     parser.add_argument("--endpoint", default=DEFAULT_LIVE_ENDPOINT)
     parser.add_argument("--execute", action="store_true", help="Run live Colab Lean verification and commit to isolated nightly branch")
