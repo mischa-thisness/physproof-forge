@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **No More Windows Jobs (`.github/workflows/ci.yml`, `README.md`, `TRUST.md` — 2026-12-26):** the project is no longer used on Windows, so CI runs on Linux only. Linux runs the same 768 tests and 281 mutants and audits the same packages. Nothing tests the Windows branches in the code any more.
 - **Figures and Authorship (`README.md`, `llms.txt`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` — 2026-12-24):** `CITATION.cff` still gave 227 mutants and 60 test files. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini, and `README.md` and `llms.txt` list what nobody should claim.
+- **Faster Corner Search (`control/polytope_crown_6d.py`, `tests/test_polytope_crown_6d.py` — 2026-12-26):** `quad_lyap_zbox_upper_q20_nd` steps from corner to corner in Gray code order and updates the exact integer value instead of computing it again. A test compares it with the plain sum.
 
 ### Fixed
 - **Paid Machines Are Stopped for Certain, or the Run Fails Loudly (`campaigns/paid_session.py`, all scripts that start a paid machine, `tools/provision_gcp_billing_killswitch.py`, `tests/{fake_colab,test_paid_machine_safety}.py` — 2026-12-26):**

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import itertools
 import random
 import re
 import struct
@@ -20,6 +21,7 @@ from control.polytope_crown_6d import (
     ISA_RV64GC,
     MLPNQ411,
     PCBM_HEADER_SIZE,
+    Q4,
     Q_SCALE,
     Q_WEIGHT_STEP,
     STEP_REAL_REGISTRY,
@@ -202,6 +204,15 @@ class TestPolytopeCrown6D(unittest.TestCase):
             dv_up_real = to_real(affn_quad_diff_upper_q20(r, spec.p_mat, s_nxt_aff, s_aff, spec.rho_q20))
             v_lo_real = to_real(quad_lyap_zbox_lower_q20_nd(box, pz, spec.lam_min_q20))
             v_hi_real = to_real(quad_lyap_zbox_upper_q20_nd(box, pz))
+
+            # The bound is the largest value over all corners. The function steps from corner to corner, so compare it
+            # with the plain sum at each corner, also for a matrix that is not symmetric and a box with a flat axis.
+            skew = [[rng.randint(-(2**30), 2**30) for _ in range(dim)] for _ in range(dim)]
+            flat = QBoxN((QBox1(axes[0].lo, axes[0].lo), *axes[1:]))
+            for bx, mat in ((box, pz), (box, skew), (flat, skew)):
+                corners = itertools.product(*((a.lo, a.hi) for a in bx.axes))
+                exact = max(sum(c[i] * mat[i][j] * c[j] for i in range(dim) for j in range(dim)) for c in corners)
+                self.assertEqual(quad_lyap_zbox_upper_q20_nd(bx, mat), -(-exact // Q4))
 
             s_nxt_lo = [to_real(affn_lower(r, a)) for a in s_nxt_aff]
             s_nxt_hi = [to_real(affn_upper(r, a)) for a in s_nxt_aff]
