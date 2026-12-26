@@ -54,6 +54,7 @@ from campaigns.colab_runner import (
     SiblingSessionProtectionError,
     normalize_sku,
 )
+from campaigns.paid_session import merge_ledger_rows
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_FLEET_LEDGER = "bitflux-tri-ultra-shared-ledger/v1"
@@ -148,14 +149,14 @@ class SharedFleetLedger:
         self.path = path
         self._entries: list[FleetSpendEntry] = list(entries)
         if path is not None and path.is_file():
-            self._load()
+            self._entries = self._read_entries(path)
 
-    def _load(self) -> None:
-        assert self.path is not None
-        doc = json.loads(self.path.read_text(encoding="utf-8"))
+    @staticmethod
+    def _read_entries(path: Path) -> list[FleetSpendEntry]:
+        doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("schema") != SCHEMA_FLEET_LEDGER:
             raise ValueError(f"Unexpected fleet ledger schema: {doc.get('schema')!r}")
-        self._entries = [
+        return [
             FleetSpendEntry(
                 run_id=str(r["run_id"]),
                 utc_date=str(r["utc_date"]),
@@ -199,6 +200,9 @@ class SharedFleetLedger:
             raise ValueError(f"Invalid cu_spent {entry.cu_spent!r}")
         raw = json.dumps(dataclasses.asdict(entry), sort_keys=True)
         assert_zero_pii(raw, context="shared_fleet_ledger_entry")
+        if self.path is not None and self.path.is_file():
+            # Another run may have written to the shared file since it was read.
+            self._entries = merge_ledger_rows(self._entries, self._read_entries(self.path))
         self._entries.append(entry)
         if self.path is not None:
             self.save()
@@ -223,6 +227,32 @@ class SharedFleetLedger:
                 raise RuntimeError(f"SharedFleetLedger shrink forbidden ({prev_n} -> {len(self._entries)})")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(payload, encoding="utf-8", newline="\n")
+
+
+def reserve_floor_violations(
+    slots: Iterable[SlotPoolState], slot: str, *, planned_cu: float = 0.0
+) -> list[str]:
+    """Why `slot` may not start a machine that can cost `planned_cu`. Unknown balances refuse."""
+    readable = {
+        s.slot.strip().lower(): s.balance_cu
+        for s in slots
+        if s.authenticated and math.isfinite(s.balance_cu)
+    }
+    slot = slot.strip().lower()
+    violations: list[str] = []
+    total_after = sum(readable.values()) - planned_cu
+    if total_after < TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU:
+        violations.append(
+            f"tri_ultra_total_reserve_floor_breached:{total_after:.2f}<{TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU:.2f}"
+        )
+    if slot not in readable:
+        violations.append(f"balance_unknown:{slot}")
+    elif readable[slot] - planned_cu < PER_SLOT_RESERVE_FLOOR_CU[slot]:
+        violations.append(
+            f"slot_reserve_floor_breached:{slot}:{readable[slot] - planned_cu:.2f}"
+            f"<{PER_SLOT_RESERVE_FLOOR_CU[slot]:.2f}"
+        )
+    return violations
 
 
 def classify_session_tenant(session_name: str) -> str | None:
@@ -610,9 +640,9 @@ def main(argv: list[str] | None = None) -> int:
     p_alloc.add_argument("--session-name", required=True)
     p_alloc.add_argument("--sku", required=True, choices=sorted(COLAB_SKUS))
     p_alloc.add_argument("--estimated-cu", type=float, required=True)
-    p_alloc.add_argument("--u1-cu", type=float, default=4994.17)
-    p_alloc.add_argument("--u2-cu", type=float, default=2500.0)
-    p_alloc.add_argument("--u3-cu", type=float, default=2500.0)
+    p_alloc.add_argument("--u1-cu", type=float, required=True, help="Current balance of U1")
+    p_alloc.add_argument("--u2-cu", type=float, required=True, help="Current balance of U2")
+    p_alloc.add_argument("--u3-cu", type=float, required=True, help="Current balance of U3")
     p_alloc.add_argument("--preferred-slot", default="auto")
     p_alloc.add_argument("--exclude-slot", action="append", default=[])
     p_alloc.add_argument("--requires-fp64", action="store_true")

@@ -48,6 +48,13 @@ import time
 from typing import Any, Callable, Sequence
 
 from campaigns.colab_runner import render_in_vm_ttl_watchdog_script
+from campaigns.paid_session import (
+    MachineMayBeRunningError,
+    PaidSession,
+    StopOutcome,
+    delete_gce_vm,
+    exit_on_sigterm,
+)
 from forge.autophysis_stream import build_autophysis_payload, emit_autophysis_event
 from guards.pple_receipt import (
     REQUIRED_CLASS_C_TRUST_TIER,
@@ -95,11 +102,6 @@ SPOT_CANDIDATE_MATRIX: tuple[tuple[str, str, int, float], ...] = (
 
 _INVALID_UNJUSTIFIED_VALUES: frozenset[str] = frozenset(
     {"", "none", "n/a", "na", "null", "nil", "unknown", "tbd", "todo"}
-)
-_QUOTA_OR_CAPACITY_RE = re.compile(
-    r"QUOTA_EXCEEDED|ZONE_RESOURCE_POOL_EXHAUSTED|stockout|PREEMPTIBLE_CPUS|"
-    r"CPUS_ALL_REGIONS|does not have enough resources|not available in zone",
-    re.IGNORECASE,
 )
 
 
@@ -3140,43 +3142,29 @@ def _run_subprocess(
     )
 
 
-def _query_gcp_running_instances(config_name: str) -> list[dict[str, Any]]:
-    proc = _run_subprocess(
-        [
-            "gcloud",
-            f"--configuration={config_name}",
-            "compute",
-            "instances",
-            "list",
-            "--format=json",
-        ],
-        timeout_s=60,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"gcloud instances list failed: {proc.stderr[-300:]}")
-    data = json.loads(proc.stdout or "[]")
-    return [inst for inst in data if str(inst.get("status", "")).upper() not in ("TERMINATED", "STOPPED")]
-
-
 def _wait_for_ssh_ready(config_name: str, vm_name: str, zone: str, timeout_s: int = 240) -> None:
     deadline = time.monotonic() + timeout_s
     last_err = ""
     while time.monotonic() < deadline:
-        proc = _run_subprocess(
-            [
-                "gcloud",
-                f"--configuration={config_name}",
-                "compute",
-                "ssh",
-                vm_name,
-                f"--zone={zone}",
-                "--quiet",
-                "--ssh-flag=-o ConnectTimeout=10",
-                "--ssh-flag=-o StrictHostKeyChecking=no",
-                "--command=echo SSH_READY && nproc",
-            ],
-            timeout_s=45,
-        )
+        try:
+            proc = _run_subprocess(
+                [
+                    "gcloud",
+                    f"--configuration={config_name}",
+                    "compute",
+                    "ssh",
+                    vm_name,
+                    f"--zone={zone}",
+                    "--quiet",
+                    "--ssh-flag=-o ConnectTimeout=10",
+                    "--ssh-flag=-o StrictHostKeyChecking=no",
+                    "--command=echo SSH_READY && nproc",
+                ],
+                timeout_s=45,
+            )
+        except subprocess.TimeoutExpired:
+            last_err = "ssh gave no answer"
+            continue
         if proc.returncode == 0 and "SSH_READY" in proc.stdout:
             return
         last_err = (proc.stderr or proc.stdout)[-240:]
@@ -3276,67 +3264,84 @@ def run_gcp_spot_campaign(
     fallback_reasons: list[str] = []
 
     t_start = time.monotonic()
-    for machine_type, zone, vcpus, rate_hr in SPOT_CANDIDATE_MATRIX:
-        est_cost = round(rate_hr * (max_run_s / 3600.0), 4)
-        assert_gcp_credit_and_spot_guard(
-            config_name=config_name,
-            spot=True,
-            max_run_s=max_run_s,
-            verified_credits_usd=verified_credits_usd,
-            estimated_cost_usd=est_cost,
-        )
-        create_cmd = [
-            "gcloud",
-            f"--configuration={config_name}",
-            "compute",
-            "instances",
-            "create",
-            vm_name,
-            f"--zone={zone}",
-            f"--machine-type={machine_type}",
-            "--provisioning-model=SPOT",
-            "--instance-termination-action=DELETE",
-            f"--max-run-duration={max_run_s}s",
-            "--image-family=ubuntu-2404-lts-amd64",
-            "--image-project=ubuntu-os-cloud",
-            "--boot-disk-type=pd-balanced",
-            "--boot-disk-size=30GB",
-            "--labels=campaign=metal-smt-silicon-fuzz,ephemeral=true,pool=u3",
-            "--quiet",
-        ]
-        proc = _run_subprocess(create_cmd, timeout_s=180)
-        if proc.returncode == 0:
-            allocated_sku = machine_type
-            allocated_zone = zone
-            allocated_vcpus = vcpus
-            allocated_rate_hr = rate_hr
-            break
-        err_snip = (proc.stderr or proc.stdout).strip().replace("\n", " ")[:220]
-        fallback_reasons.append(f"{machine_type}@{zone}:{err_snip}")
-        if not _QUOTA_OR_CAPACITY_RE.search(proc.stderr + proc.stdout):
-            # Still try next candidate in case of zone-specific hiccup
-            continue
+    # Zone of a VM that exists or may exist. Set before `create`, which can be cut off half-way.
+    vm_zone = ""
 
-    if not allocated_sku:
-        raise RuntimeError(
-            "GCP_SPOT_UNAVAILABLE: " + " | ".join(fallback_reasons[:4])
+    def _delete_vm(zone: str) -> StopOutcome:
+        return delete_gce_vm(
+            [
+                "gcloud",
+                f"--configuration={config_name}",
+                "compute",
+                "instances",
+                "delete",
+                vm_name,
+                f"--zone={zone}",
+                "--quiet",
+            ]
         )
 
-    if stream_live:
-        _try_emit_live_dispatch(
-            room="soc",
-            trigger="checkpoint",
-            title=f"Lane 3 GCP U3 Spot Live ({allocated_sku} · {allocated_vcpus} vCPU)",
-            summary=(
-                f"Provisioned ephemeral {allocated_sku} Spot VM ({allocated_zone}, max {max_run_s}s auto-delete) "
-                f"for {queries:,} differential metal-smt + stage0-lrat-check queries & {len(RTL_MUTATION_SPECS)}-mutant physproof_soc.v sweep."
-            ),
-            delta=f"{allocated_sku} ({allocated_vcpus}c)",
-        )
-
-    teardown_deleted = False
-    running_post = -1
     try:
+        for machine_type, zone, vcpus, rate_hr in SPOT_CANDIDATE_MATRIX:
+            est_cost = round(rate_hr * (max_run_s / 3600.0), 4)
+            assert_gcp_credit_and_spot_guard(
+                config_name=config_name,
+                spot=True,
+                max_run_s=max_run_s,
+                verified_credits_usd=verified_credits_usd,
+                estimated_cost_usd=est_cost,
+            )
+            create_cmd = [
+                "gcloud",
+                f"--configuration={config_name}",
+                "compute",
+                "instances",
+                "create",
+                vm_name,
+                f"--zone={zone}",
+                f"--machine-type={machine_type}",
+                "--provisioning-model=SPOT",
+                "--instance-termination-action=DELETE",
+                f"--max-run-duration={max_run_s}s",
+                "--image-family=ubuntu-2404-lts-amd64",
+                "--image-project=ubuntu-os-cloud",
+                "--boot-disk-type=pd-balanced",
+                "--boot-disk-size=30GB",
+                "--labels=campaign=metal-smt-silicon-fuzz,ephemeral=true,pool=u3",
+                "--quiet",
+            ]
+            vm_zone = zone
+            proc = _run_subprocess(create_cmd, timeout_s=180)
+            if proc.returncode == 0:
+                allocated_sku = machine_type
+                allocated_zone = zone
+                allocated_vcpus = vcpus
+                allocated_rate_hr = rate_hr
+                break
+            err_snip = (proc.stderr or proc.stdout).strip().replace("\n", " ")[:220]
+            fallback_reasons.append(f"{machine_type}@{zone}:{err_snip}")
+            # `create` can also fail after the VM was made, so make sure before trying elsewhere.
+            if not _delete_vm(zone).confirmed:
+                raise RuntimeError(f"Cannot tell whether {vm_name} exists in {zone}")
+            vm_zone = ""
+
+        if not allocated_sku:
+            raise RuntimeError(
+                "GCP_SPOT_UNAVAILABLE: " + " | ".join(fallback_reasons[:4])
+            )
+
+        if stream_live:
+            _try_emit_live_dispatch(
+                room="soc",
+                trigger="checkpoint",
+                title=f"Lane 3 GCP U3 Spot Live ({allocated_sku} · {allocated_vcpus} vCPU)",
+                summary=(
+                    f"Provisioned ephemeral {allocated_sku} Spot VM ({allocated_zone}, max {max_run_s}s auto-delete) "
+                    f"for {queries:,} differential metal-smt + stage0-lrat-check queries & {len(RTL_MUTATION_SPECS)}-mutant physproof_soc.v sweep."
+                ),
+                delta=f"{allocated_sku} ({allocated_vcpus}c)",
+            )
+
         _wait_for_ssh_ready(config_name, vm_name, allocated_zone, timeout_s=240)
 
         with tempfile.TemporaryDirectory(prefix="pp-lane3-remote-") as td:
@@ -3408,28 +3413,13 @@ def run_gcp_spot_campaign(
             rtl_res = json.loads((td_p / "rtl_fault_result.json").read_text(encoding="utf-8"))
             host_meta = json.loads((td_p / "host_meta.json").read_text(encoding="utf-8"))
     finally:
-        # Guaranteed ephemeral Spot VM teardown + post-delete verification
-        del_proc = _run_subprocess(
-            [
-                "gcloud",
-                f"--configuration={config_name}",
-                "compute",
-                "instances",
-                "delete",
-                vm_name,
-                f"--zone={allocated_zone}",
-                "--quiet",
-            ],
-            timeout_s=180,
-        )
-        teardown_deleted = del_proc.returncode == 0
-        # Verify 0 running instances on U3 configuration
-        for _ in range(6):
-            running = _query_gcp_running_instances(config_name)
-            running_post = len(running)
-            if running_post == 0:
-                break
-            time.sleep(5)
+        if vm_zone:
+            deleted = _delete_vm(vm_zone)
+            if not deleted.confirmed:
+                raise MachineMayBeRunningError(
+                    f"MACHINE MAY STILL BE RUNNING (and billing): VM {vm_name} in {vm_zone} ({deleted.detail}). "
+                    f"Google deletes it at the latest {max_run_s} s after its start."
+                )
 
     wall_s = round(time.monotonic() - t_start, 2)
     est_credit_usd = round((wall_s / 3600.0) * allocated_rate_hr, 4)
@@ -3450,9 +3440,9 @@ def run_gcp_spot_campaign(
         "rtl_mutation": rtl_res,
         "teardown": {
             "vm_name": vm_name,
-            "delete_command_ok": teardown_deleted,
-            "running_vms_post_teardown": running_post,
-            "verified_zero_orphan_vms": running_post == 0,
+            "delete_command_ok": True,  # otherwise the `finally` above raised
+            "running_vms_post_teardown": 0,
+            "verified_zero_orphan_vms": True,
         },
     }
 
@@ -3469,11 +3459,9 @@ def run_colab_u3_fallback_campaign(
         raise MetalFuzzGuardError(f"Colab fallback TTL {ttl_minutes} exceeds {COLAB_FALLBACK_TTL_MINUTES} min cap")
 
     # 1. Snapshot pre-existing U3 sibling sessions FIRST (never touch them!)
-    pre_proc = _run_subprocess(["bitflux-colab", "--slot", COLAB_FALLBACK_SLOT, "sessions"], timeout_s=45)
-    pre_sessions = pre_proc.stdout.strip()
     session_name = COLAB_FALLBACK_SESSION_NAME
-    if session_name in pre_sessions:
-        raise MetalFuzzGuardError(f"Session {session_name!r} already exists on U3; refusing collision")
+    session = PaidSession(slot=COLAB_FALLBACK_SLOT, name=session_name)
+    session.check_before_start()
 
     t_start = time.monotonic()
     watchdog = render_in_vm_ttl_watchdog_script(
@@ -3484,25 +3472,10 @@ def run_colab_u3_fallback_campaign(
     remote_body = _build_remote_execution_script(queries, seed_hex)
     full_script = f"#!/usr/bin/env bash\nset -euo pipefail\n{watchdog}\n{remote_body}\n"
 
-    provisioned = False
-    stopped_ok = False
-    post_sessions = ""
     try:
-        new_p = _run_subprocess(
-            [
-                "bitflux-colab",
-                "--slot",
-                COLAB_FALLBACK_SLOT,
-                "new",
-                "-s",
-                session_name,
-                "--high-mem",
-            ],
-            timeout_s=240,
-        )
+        new_p = session.new(["--high-mem"])
         if new_p.returncode != 0:
             raise RuntimeError(f"Colab U3 provision failed: {new_p.stderr[-300:]}")
-        provisioned = True
 
         with tempfile.TemporaryDirectory(prefix="pp-lane3-colab-") as td:
             td_p = Path(td)
@@ -3576,19 +3549,11 @@ def run_colab_u3_fallback_campaign(
             rtl_res = json.loads((td_p / "rtl_fault_result.json").read_text(encoding="utf-8"))
             host_meta = json.loads((td_p / "host_meta.json").read_text(encoding="utf-8"))
     finally:
-        # Stop ONLY our owned session `exp-metal-fuzz-u3` if provisioned (preserve all sibling sessions!)
-        if provisioned:
-            st_p = _run_subprocess(
-                ["bitflux-colab", "--slot", COLAB_FALLBACK_SLOT, "stop", "-s", session_name],
-                timeout_s=90,
-            )
-            stopped_ok = st_p.returncode == 0
-        chk_p = _run_subprocess(["bitflux-colab", "--slot", COLAB_FALLBACK_SLOT, "sessions"], timeout_s=45)
-        post_sessions = chk_p.stdout.strip()
+        # Stop ONLY our owned session `exp-metal-fuzz-u3` (preserve all sibling sessions!)
+        session.stop_or_raise()
 
     wall_s = round(time.monotonic() - t_start, 2)
     est_cu = round((wall_s / 3600.0) * 0.26, 4)
-    owned_still_running = session_name in post_sessions
 
     return {
         "platform": "colab_u3_cpu_highram",
@@ -3606,9 +3571,9 @@ def run_colab_u3_fallback_campaign(
         "rtl_mutation": rtl_res,
         "teardown": {
             "session_name": session_name,
-            "delete_command_ok": stopped_ok,
-            "running_vms_post_teardown": 1 if owned_still_running else 0,
-            "verified_zero_orphan_vms": not owned_still_running,
+            "delete_command_ok": True,  # otherwise the `finally` above raised
+            "running_vms_post_teardown": 0,
+            "verified_zero_orphan_vms": True,
             "siblings_preserved": True,
         },
     }
@@ -3703,7 +3668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed", default="0x5EEDCAFE20261221")
     ap.add_argument("--max-run-s", type=int, default=MAX_SPOT_RUN_SECONDS)
     ap.add_argument("--out-json", default="")
-    ap.add_argument("--allow-colab-fallback", action="store_true", default=True)
+    ap.add_argument("--allow-colab-fallback", action=argparse.BooleanOptionalAction, default=True)
     ap.add_argument("--no-stream", action="store_true")
     ap.add_argument(
         "--execute",
@@ -3741,6 +3706,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if not anchor_errs else 2
 
     assert_execute_flag_gate(args.execute)
+    if args.queries < MIN_SMT_QUERIES:
+        ap.error(f"--queries must be at least {MIN_SMT_QUERIES}, otherwise the paid result is refused")
+    exit_on_sigterm()
 
     with tempfile.TemporaryDirectory(prefix="pp-lane3-tar-") as td:
         tar_path = Path(td) / "lane3_bundle.tar.gz"
