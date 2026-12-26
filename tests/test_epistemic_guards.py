@@ -1,7 +1,6 @@
 """Zero-dependency unit tests & fail-closed negative controls for saturation, blind review & receipts."""
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -229,7 +228,7 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
         self.assertFalse(gate_drift["promotion_allowed"])
         self.assertTrue(any("log_b10 drift" in e for e in gate_drift["validation_errors"]))
 
-        # NaN drift, excessive max_drift_nats ceiling, or reproducer overlapping blind reviewer must fail closed
+        # NaN drift or an excessive max_drift_nats ceiling must fail closed
         nan_repro = _passing_repro("proposer-alpha")
         nan_repro["reproduced_log_b10"] = float("nan")
         gate_nan = evaluate_wave2_promotion_gate(
@@ -253,19 +252,6 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
             clean_room_reproduction=cap_repro,
         )
         self.assertFalse(gate_cap["promotion_allowed"])
-
-        overlap_audits = _passing_audits("proposer-alpha")
-        overlap_repro = _passing_repro("proposer-alpha")
-        overlap_repro["reproducer_id"] = overlap_audits[0]["reviewer_id"]
-        gate_overlap = evaluate_wave2_promotion_gate(
-            claimant_id="proposer-alpha",
-            real_log_b10_trial_adjusted=3.4,
-            mdl_prefers="BSM_4D_WET",
-            prior_sign_flip=False,
-            blind_audits=overlap_audits,
-            clean_room_reproduction=overlap_repro,
-        )
-        self.assertFalse(gate_overlap["promotion_allowed"])
 
     def test_reproducer_overlap_and_nan_drift_rejected(self) -> None:
         overlap_audits = _passing_audits("proposer-alpha")

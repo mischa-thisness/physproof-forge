@@ -7,7 +7,6 @@ import subprocess
 import sys
 import unittest
 
-from campaigns.fleet_arbiter import SlotPoolState
 from campaigns.overnight_sidecar import (
     DeskPresenceSnapshot,
     LocalGpuSnapshot,
@@ -19,40 +18,7 @@ from campaigns.overnight_sidecar import (
     validate_isolated_worktree_root,
     watch_child_with_preemption,
 )
-
-
-def _sample_slots() -> tuple[SlotPoolState, ...]:
-    return (
-        SlotPoolState(slot="u1", authenticated=True, balance_cu=4992.5, active_sessions=("physproof-gut-pci",)),
-        SlotPoolState(slot="u2", authenticated=True, balance_cu=2499.7),
-        SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.9),
-    )
-
-
-def _away_desk() -> DeskPresenceSnapshot:
-    return classify_desk_presence_payload(
-        {
-            "ok": True,
-            "proximity_state": "sleep_mode",
-            "sleep_mode": True,
-            "displays_asleep": True,
-            "screen_locked": False,
-            "paused": False,
-            "idle_sec": 3600.0,
-        }
-    )
-
-
-def _cool_gpu() -> LocalGpuSnapshot:
-    return LocalGpuSnapshot(
-        available=True,
-        gpu_name="RTX 5090 Laptop GPU",
-        used_vram_mib=2400.0,
-        total_vram_mib=24463.0,
-        temp_c=52.0,
-        power_w=18.0,
-        foreign_compute_vram_mib=0.0,
-    )
+from tests.overnight_fixtures import _away_desk, _cool_gpu, _sample_slots
 
 
 class TestOvernightSidecar(unittest.TestCase):

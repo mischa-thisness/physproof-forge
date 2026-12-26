@@ -1,23 +1,19 @@
 """Pure-stdlib unit tests for campaigns.purity_overnight_runner."""
 from __future__ import annotations
 
-import ast
 import datetime as dt
 import io
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest import mock
 import urllib.error
 
-from campaigns.fleet_arbiter import SlotPoolState
 from campaigns.overnight_sidecar import (
     DeskPresenceSnapshot,
-    LocalGpuSnapshot,
     classify_desk_presence_payload,
 )
 from campaigns.purity_overnight_runner import (
@@ -33,6 +29,8 @@ from campaigns.purity_overnight_runner import (
     rank_purity_targets,
     resolve_engine_ingest_token,
 )
+from tests.import_scan import third_party_imports
+from tests.overnight_fixtures import _away_desk, _cool_gpu, _sample_slots
 
 
 def _sample_grad_doc() -> dict:
@@ -89,28 +87,6 @@ def _sample_meta_doc() -> dict:
     }
 
 
-def _sample_slots() -> tuple[SlotPoolState, ...]:
-    return (
-        SlotPoolState(slot="u1", authenticated=True, balance_cu=4992.5, active_sessions=("physproof-gut-pci",)),
-        SlotPoolState(slot="u2", authenticated=True, balance_cu=2498.6),
-        SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.1),
-    )
-
-
-def _away_desk() -> DeskPresenceSnapshot:
-    return classify_desk_presence_payload(
-        {
-            "ok": True,
-            "proximity_state": "sleep_mode",
-            "sleep_mode": True,
-            "displays_asleep": True,
-            "screen_locked": False,
-            "paused": False,
-            "idle_sec": 3600.0,
-        }
-    )
-
-
 def _present_desk() -> DeskPresenceSnapshot:
     return classify_desk_presence_payload(
         {
@@ -125,15 +101,19 @@ def _present_desk() -> DeskPresenceSnapshot:
     )
 
 
-def _cool_gpu() -> LocalGpuSnapshot:
-    return LocalGpuSnapshot(
-        available=True,
-        gpu_name="RTX 5090 Laptop GPU",
-        used_vram_mib=2100.0,
-        total_vram_mib=24463.0,
-        temp_c=49.0,
-        power_w=17.0,
-        foreign_compute_vram_mib=0.0,
+def _report(**overrides) -> dict:
+    return build_purity_overnight_report(
+        **{
+            "grad_doc": _sample_grad_doc(),
+            "meta_doc": _sample_meta_doc(),
+            "desk": _away_desk(),
+            "gpu": _cool_gpu(),
+            "slots": _sample_slots(),
+            "worktree_root": "V:/forge-nightly/worktrees",
+            "now_local": dt.datetime(2026, 12, 18, 2, 45, tzinfo=dt.timezone.utc),
+            "top_k": 5,
+            **overrides,
+        }
     )
 
 
@@ -141,17 +121,7 @@ class TestPurityOvernightRunner(unittest.TestCase):
     def test_pure_stdlib_imports_only(self) -> None:
         repo_root = Path(__file__).resolve().parent.parent
         mod_path = repo_root / "campaigns" / "purity_overnight_runner.py"
-        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
-        stdlib = set(sys.stdlib_module_names)
-        allowed_local = {"campaigns", "guards", "forge"}
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    self.assertIn(top, stdlib | allowed_local, f"Unexpected import: {alias.name}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split(".")[0]
-                self.assertIn(top, stdlib | allowed_local, f"Unexpected from-import: {node.module}")
+        self.assertEqual(third_party_imports(mod_path, ("campaigns", "guards", "forge")), set())
 
     def test_deterministic_graduation_and_debt_ranking(self) -> None:
         doc = _sample_grad_doc()
@@ -188,19 +158,8 @@ class TestPurityOvernightRunner(unittest.TestCase):
         self.assertEqual(r1["frontier_summary"]["two_hop_candidates"], 1)
 
     def test_sidecar_integration_desk_presence_and_fail_closed_arming(self) -> None:
-        now_night = dt.datetime(2026, 12, 18, 2, 45, tzinfo=dt.timezone.utc)
         # Unarmed default MUST fail closed
-        unarmed = build_purity_overnight_report(
-            grad_doc=_sample_grad_doc(),
-            meta_doc=_sample_meta_doc(),
-            desk=_away_desk(),
-            gpu=_cool_gpu(),
-            slots=_sample_slots(),
-            worktree_root="V:/forge-nightly/worktrees",
-            now_local=now_night,
-            armed_by_human=False,
-            top_k=5,
-        )
+        unarmed = _report(armed_by_human=False)
         self.assertEqual(unarmed["schema"], SCHEMA_PURITY_RUNNER_REPORT)
         self.assertEqual(unarmed["kernel_authority"], 0)
         self.assertFalse(unarmed["autonomous_rsi_default_enabled"])
@@ -208,48 +167,18 @@ class TestPurityOvernightRunner(unittest.TestCase):
         self.assertEqual(len(unarmed["gate_stepper"]), 5)
 
         # Armed + AWAY + isolated worktree + overnight window -> ready_to_execute=True
-        armed = build_purity_overnight_report(
-            grad_doc=_sample_grad_doc(),
-            meta_doc=_sample_meta_doc(),
-            desk=_away_desk(),
-            gpu=_cool_gpu(),
-            slots=_sample_slots(),
-            worktree_root="V:/forge-nightly/worktrees",
-            now_local=now_night,
-            armed_by_human=True,
-            top_k=5,
-        )
+        armed = _report(armed_by_human=True)
         self.assertTrue(armed["ready_to_execute"])
         self.assertTrue(armed["sidecar"]["gate"]["local_gpu_allowed"])
         self.assertEqual(len(armed["sidecar"]["tri_ultra_pools"]), 3)
 
         # DeskPresence PRESENT blocks local GPU while preserving fail-closed safety
-        present_rep = build_purity_overnight_report(
-            grad_doc=_sample_grad_doc(),
-            meta_doc=_sample_meta_doc(),
-            desk=_present_desk(),
-            gpu=_cool_gpu(),
-            slots=_sample_slots(),
-            worktree_root="V:/forge-nightly/worktrees",
-            now_local=now_night,
-            armed_by_human=True,
-            top_k=5,
-        )
+        present_rep = _report(desk=_present_desk(), armed_by_human=True)
         self.assertFalse(present_rep["sidecar"]["gate"]["local_gpu_allowed"])
         self.assertTrue(present_rep["sidecar"]["gate"]["preempt_required"])
 
         # Live checkout path violates worktree confinement -> ready_to_execute=False
-        bad_wt = build_purity_overnight_report(
-            grad_doc=_sample_grad_doc(),
-            meta_doc=_sample_meta_doc(),
-            desk=_away_desk(),
-            gpu=_cool_gpu(),
-            slots=_sample_slots(),
-            worktree_root="D:/Projects/physproof-forge",
-            now_local=now_night,
-            armed_by_human=True,
-            top_k=5,
-        )
+        bad_wt = _report(worktree_root="D:/Projects/physproof-forge", armed_by_human=True)
         self.assertFalse(bad_wt["sidecar"]["gate"]["worktree_root_ok"])
         self.assertFalse(bad_wt["ready_to_execute"])
 
@@ -294,18 +223,7 @@ class TestPurityOvernightRunner(unittest.TestCase):
                     resolve_engine_ingest_token(allow_op_fallback=True)
 
     def test_room_engine_telemetry_dry_run_live_post_and_secret_redaction(self) -> None:
-        now_night = dt.datetime(2026, 12, 18, 2, 45, tzinfo=dt.timezone.utc)
-        report = build_purity_overnight_report(
-            grad_doc=_sample_grad_doc(),
-            meta_doc=_sample_meta_doc(),
-            desk=_away_desk(),
-            gpu=_cool_gpu(),
-            slots=_sample_slots(),
-            worktree_root="V:/forge-nightly/worktrees",
-            now_local=now_night,
-            armed_by_human=True,
-            top_k=5,
-        )
+        report = _report(armed_by_human=True)
 
         # Query & header URL modes
         q_url, q_hdrs = build_engine_room_url_and_headers("https://physproof.thisness.us/", "secret-tok", op_mode="query")
@@ -438,51 +356,19 @@ class TestPurityOvernightRunner(unittest.TestCase):
     def test_purity_runner_persists_sim_ledger_and_enforces_neon_floor(self) -> None:
         from guards.model_policy import ModelPolicyViolationError
 
-        now_night = dt.datetime(2026, 12, 18, 2, 45, tzinfo=dt.timezone.utc)
         with tempfile.TemporaryDirectory() as td:
             sim_p = Path(td) / "purity_sim.json"
-            r1 = build_purity_overnight_report(
-                grad_doc=_sample_grad_doc(),
-                meta_doc=_sample_meta_doc(),
-                desk=_away_desk(),
-                gpu=_cool_gpu(),
-                slots=_sample_slots(),
-                worktree_root="V:/forge-nightly/worktrees",
-                now_local=now_night,
-                armed_by_human=False,
-                sim_ledger_path=sim_p,
-                policy_model="Gemini Neon (High)",
-            )
+            r1 = _report(armed_by_human=False, sim_ledger_path=sim_p, policy_model="Gemini Neon (High)")
             self.assertTrue(sim_p.is_file())
             self.assertFalse(r1["sim_memory"]["loaded_existing"])
             self.assertEqual(len(r1["sim_ledger_sha256"]), 64)
             self.assertFalse(r1["autonomous_rsi_default_enabled"])
 
-            r2 = build_purity_overnight_report(
-                grad_doc=_sample_grad_doc(),
-                meta_doc=_sample_meta_doc(),
-                desk=_away_desk(),
-                gpu=_cool_gpu(),
-                slots=_sample_slots(),
-                worktree_root="V:/forge-nightly/worktrees",
-                now_local=now_night,
-                armed_by_human=False,
-                sim_ledger_path=sim_p,
-                policy_model="Gemini Neon (XHigh)",
-            )
+            r2 = _report(armed_by_human=False, sim_ledger_path=sim_p, policy_model="Gemini Neon (XHigh)")
             self.assertTrue(r2["sim_memory"]["loaded_existing"])
 
             with self.assertRaises(ModelPolicyViolationError):
-                build_purity_overnight_report(
-                    grad_doc=_sample_grad_doc(),
-                    meta_doc=_sample_meta_doc(),
-                    desk=_away_desk(),
-                    gpu=_cool_gpu(),
-                    slots=_sample_slots(),
-                    worktree_root="V:/forge-nightly/worktrees",
-                    now_local=now_night,
-                    policy_model="Gemini 4 Argon",
-                )
+                _report(policy_model="Gemini 4 Argon")
 
 
 if __name__ == "__main__":

@@ -1,13 +1,9 @@
 """Pure-stdlib unit tests for N-DOF Polytope CROWN exact integer verifier, Lean 4 emitter, and Verified Metal .pcbm RV64IM lowering."""
 from __future__ import annotations
 
-import ast
 import copy
 import random
-import struct
-import sys
 import unittest
-from pathlib import Path
 
 from control.polytope_crown_nd import (
     CAP_WX_STRICT,
@@ -50,21 +46,10 @@ from control.polytope_crown_nd import (
     verify_pcbm_v1_and_stage0_vcg,
     verify_tree_exact,
 )
+from tests.test_polytope_crown_6d import _rebuild_pcbm_with_mutated_text
 
 
 class TestPolytopeCrownND(unittest.TestCase):
-    def test_zero_third_party_imports_in_module(self) -> None:
-        mod_path = Path(__file__).resolve().parent.parent / "control" / "polytope_crown_nd.py"
-        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
-        stdlib = set(sys.stdlib_module_names)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    top = alias.name.split(".")[0]
-                    self.assertIn(top, stdlib, f"Non-stdlib import found: {alias.name}")
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                top = node.module.split(".")[0]
-                self.assertIn(top, stdlib, f"Non-stdlib from-import found: {node.module}")
 
     def test_ediv_and_q411_invariants(self) -> None:
         for a in (-10_000_000, -513, -512, -1, 0, 1, 512, 10_000_000):
@@ -276,17 +261,8 @@ class TestPolytopeCrownND(unittest.TestCase):
         # Negative binary mutant 2: privileged MRET injection fails Stage-0 VCG even with valid CRCs
         mret_words = list(bundle["words"])
         mret_words[-3] = 0x3020_0073  # MRET
-        # Reconstruct .pcbm with recomputed CRCs to ensure Stage-0 VCG catches the privileged insn itself
-        from control.polytope_crown_nd import crc32_ieee
-
-        bad_text = b"".join(struct.pack("<I", w) for w in mret_words)
-        hdr_prefix = bundle["pcbm_bytes"][:64]
-        proof = bytearray(bundle["pcbm_bytes"][PCBM_HEADER_SIZE + bundle["text_size_bytes"] :])
-        struct.pack_into("<I", proof, 24, crc32_ieee(bad_text))
-        struct.pack_into("<I", proof, 32, crc32_ieee(bytes(proof[:32]) + bytes(proof[36:])))
-        h_crc = crc32_ieee(hdr_prefix)
-        p_crc = crc32_ieee(bad_text + bytes(proof))
-        bad_pcbm = hdr_prefix + struct.pack("<II", h_crc, p_crc) + bad_text + bytes(proof)
+        # Recomputed CRCs, so that Stage-0 VCG catches the privileged insn itself
+        bad_pcbm = _rebuild_pcbm_with_mutated_text(bundle, mret_words)
         vcg_bad = verify_pcbm_v1_and_stage0_vcg(bad_pcbm)
         self.assertFalse(vcg_bad["ok"])
         self.assertIn("forbidden_or_unknown_insn", vcg_bad["error"])

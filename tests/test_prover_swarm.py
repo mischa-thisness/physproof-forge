@@ -9,24 +9,40 @@ from contextlib import redirect_stdout
 
 from campaigns.colab_runner import SiblingSessionProtectionError
 from forge.prover_swarm import (
+    ACTIVE_PROVER_POLICY_MODEL,
     AUTONOMOUS_PROVER_DEFAULT_ENABLED,
     BENCHMARK_TARGETS,
     DEFAULT_PROVER_SESSION_NAME,
+    DEFAULT_TABLE4_COL2_BUDGETS,
     KERNEL_AUTHORITY,
     MAX_PROVER_TTL_MINUTES,
+    MIN_PROVER_TREASURY_FLOOR_CU,
+    MODEL_CANDIDATE_CHAIN,
+    SUB_NEON_OPEN_WEIGHTS_DISABLED,
+    TABLE4_COL1_REUSABLE_CORE,
+    TABLE4_COL3_TIER_RULES,
     ForbiddenTacticError,
     PromotionFirewallError,
+    ProverSwarmError,
     ProverSwarmUnarmedError,
     ProverVerificationResult,
     StatementPinViolationError,
+    Table4ModelAdapter,
     assert_no_forbidden_tactics,
+    assert_prover_cu_budget_and_floor,
+    assert_prover_model_policy,
     assert_prover_session_safe_to_stop,
     assert_prover_swarm_armed,
     assert_statement_pin_preserved,
     assert_stock_lean_verified_for_promotion,
     build_dry_run_plan,
     build_prover_pple_v1_index,
+    check_epistemic_quality_interlock,
+    create_prover_swarm_sim_ledger,
+    extract_lean_candidate_adapter,
     main,
+    parse_print_axioms_strict,
+    partition_benchmark_targets,
     render_prover_watchdog_script,
     render_remote_prover_swarm_script,
 )
@@ -324,8 +340,6 @@ class TestProverSwarmGuards(unittest.TestCase):
             main(["--execute"])
 
     def test_statement_pin_rejects_prefix_variable_def_and_trailing_shadow_smuggling(self) -> None:
-        from forge.prover_swarm import BENCHMARK_TARGETS, assert_statement_pin_preserved
-
         target = BENCHMARK_TARGETS[0]
         # 1. variable (h_poison : False) prefix smuggling
         var_smuggle = f"variable (h_poison : False)\n{target.statement_code} := False.elim h_poison"
@@ -341,8 +355,6 @@ class TestProverSwarmGuards(unittest.TestCase):
             assert_statement_pin_preserved(target, trailing_smuggle)
 
     def test_strict_print_axioms_parser_accepts_single_anchored_output(self) -> None:
-        from forge.prover_swarm import parse_print_axioms_strict
-
         ok_zero, ax_zero, _ = parse_print_axioms_strict(
             "'cic0_nat_add_comm_assoc' does not depend on any axioms\n",
             "cic0_nat_add_comm_assoc",
@@ -358,8 +370,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertEqual(ax_std, ["Classical.choice", "propext"])
 
     def test_strict_print_axioms_parser_blocks_trace_spoofing_and_missing_output(self) -> None:
-        from forge.prover_swarm import parse_print_axioms_strict
-
         # Spoof via trace printing zero-axiom string alongside real depends-on line -> fail closed
         spoofed = (
             "'cic0_nat_add_comm_assoc' does not depend on any axioms\n"
@@ -373,8 +383,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertFalse(ok_missing)
 
     def test_forbidden_tactics_blocks_bv_decide_trace_loginfo_and_metaprogramming(self) -> None:
-        from forge.prover_swarm import assert_no_forbidden_tactics
-
         for bad in (
             'theorem t : True := by bv_decide',
             'theorem t : True := by trace "does not depend on any axioms"; trivial',
@@ -388,12 +396,6 @@ class TestProverSwarmGuards(unittest.TestCase):
                     assert_no_forbidden_tactics(bad)
 
     def test_cu_budget_and_treasury_floor_enforced_fail_closed(self) -> None:
-        from forge.prover_swarm import (
-            MIN_PROVER_TREASURY_FLOOR_CU,
-            ProverSwarmError,
-            assert_prover_cu_budget_and_floor,
-        )
-
         # Valid bounded L4 60m run well above 3500 CU floor
         est = assert_prover_cu_budget_and_floor(
             sku_chain=("l4",),
@@ -410,20 +412,6 @@ class TestProverSwarmGuards(unittest.TestCase):
             )
 
     def test_neon_quarantine_table4_separation_p5_p8_interlock_and_12_12_split(self) -> None:
-        from forge.prover_swarm import (
-            ACTIVE_PROVER_POLICY_MODEL,
-            DEFAULT_TABLE4_COL2_BUDGETS,
-            MODEL_CANDIDATE_CHAIN,
-            SUB_NEON_OPEN_WEIGHTS_DISABLED,
-            TABLE4_COL1_REUSABLE_CORE,
-            TABLE4_COL3_TIER_RULES,
-            Table4ModelAdapter,
-            assert_prover_model_policy,
-            check_epistemic_quality_interlock,
-            create_prover_swarm_sim_ledger,
-            extract_lean_candidate_adapter,
-            partition_benchmark_targets,
-        )
         from guards.model_policy import ModelPolicyViolationError
 
         # 1. Quarantine 7B HF open-weights chain and enforce >= Neon
@@ -505,8 +493,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertEqual(sim_ledger.heldout_split_sha256, split.heldout_split_sha256)
 
     def test_interlock_accepts_clean_historical_fixes(self) -> None:
-        from forge.prover_swarm import check_epistemic_quality_interlock
-
         t_cic0 = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
         t_std = next(t for t in BENCHMARK_TARGETS if t.target_id == "qi_hilbert_parallelogram_law")
 
@@ -531,8 +517,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertEqual(v1.violations, ())
 
     def test_interlock_rejects_dead_have_and_historical_audit_catches(self) -> None:
-        from forge.prover_swarm import check_epistemic_quality_interlock
-
         t_cic0 = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
         t_std = next(t for t in BENCHMARK_TARGETS if t.target_id == "qi_gibbs_kl_scalar_ineq")
 
@@ -624,8 +608,6 @@ class TestProverSwarmGuards(unittest.TestCase):
                 self.assertIn(expected_token, " ".join(r_done.advisory_violations))
 
     def test_interlock_rejects_loc_bloat_over_15_to_1(self) -> None:
-        from forge.prover_swarm import check_epistemic_quality_interlock
-
         target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
         bloated = f"{target.statement_code} := by\n" + ("  try omega\n" * 35)
         verdict = check_epistemic_quality_interlock(target, bloated, rejection_count=0)
@@ -635,8 +617,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertTrue(any("proof_loc_bloat" in v for v in verdict.violations))
 
     def test_interlock_breaks_deadlock_at_max_rej_2(self) -> None:
-        from forge.prover_swarm import check_epistemic_quality_interlock
-
         target = next(t for t in BENCHMARK_TARGETS if t.target_id == "p82_pilab_mediant_left")
         dirty = f"{target.statement_code} := by\n  have _ := 1\n  omega\n"
         verdict = check_epistemic_quality_interlock(target, dirty, rejection_count=2)
@@ -646,12 +626,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertTrue(any("dead_have_discard" in v for v in verdict.advisory_violations))
 
     def test_prover_model_policy_accepts_neon_and_legacy_fixture_opt_in(self) -> None:
-        from forge.prover_swarm import (
-            ACTIVE_PROVER_POLICY_MODEL,
-            MODEL_CANDIDATE_CHAIN,
-            assert_prover_model_policy,
-        )
-
         spec = assert_prover_model_policy("Gemini Neon (High)", model_candidates=("Gemini Neon (XHigh)",))
         self.assertEqual(spec.canonical_id, "Gemini Neon (High)")
         spec_fix = assert_prover_model_policy(
@@ -662,12 +636,6 @@ class TestProverSwarmGuards(unittest.TestCase):
         self.assertEqual(spec_fix.family, "neon")
 
     def test_prover_model_policy_quarantines_7b_open_weights_chain(self) -> None:
-        from forge.prover_swarm import (
-            ACTIVE_PROVER_POLICY_MODEL,
-            MODEL_CANDIDATE_CHAIN,
-            SUB_NEON_OPEN_WEIGHTS_DISABLED,
-            assert_prover_model_policy,
-        )
         from guards.model_policy import ModelPolicyViolationError
 
         self.assertTrue(SUB_NEON_OPEN_WEIGHTS_DISABLED)

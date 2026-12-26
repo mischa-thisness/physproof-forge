@@ -8,7 +8,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from campaigns.fleet_arbiter import SharedFleetLedger, SlotPoolState
+from campaigns.fleet_arbiter import SharedFleetLedger
 from campaigns.lyapunov_swingup_discovery import (
     emit_lean4_frontier_cert,
     load_embedded_frontier_bundle,
@@ -17,7 +17,6 @@ from campaigns.lyapunov_swingup_discovery import (
     verify_frontier_system_payload,
 )
 from campaigns.overnight_sidecar import (
-    LocalGpuSnapshot,
     classify_desk_presence_payload,
     execute_bounded_night_shift,
 )
@@ -33,28 +32,7 @@ from campaigns.rtx5090_cegis_crypto import (
     run_crypto_mutant_suite,
 )
 from guards.pple_receipt import find_pii_or_local_paths
-
-
-def _sample_slots() -> tuple[SlotPoolState, ...]:
-    return (
-        SlotPoolState(slot="u1", authenticated=True, balance_cu=4989.0, active_sessions=("physproof-gut-pci",)),
-        SlotPoolState(slot="u2", authenticated=True, balance_cu=2498.5),
-        SlotPoolState(slot="u3", authenticated=True, balance_cu=2499.9),
-    )
-
-
-def _away_desk():
-    return classify_desk_presence_payload(
-        {
-            "ok": True,
-            "proximity_state": "sleep_mode",
-            "sleep_mode": True,
-            "displays_asleep": True,
-            "screen_locked": False,
-            "paused": False,
-            "idle_sec": 1800.0,
-        }
-    )
+from tests.overnight_fixtures import _away_desk, _cool_gpu, _sample_slots
 
 
 def _present_desk():
@@ -68,18 +46,6 @@ def _present_desk():
             "paused": False,
             "idle_sec": 1.0,
         }
-    )
-
-
-def _cool_gpu() -> LocalGpuSnapshot:
-    return LocalGpuSnapshot(
-        available=True,
-        gpu_name="RTX 5090 Laptop GPU",
-        used_vram_mib=2100.0,
-        total_vram_mib=24463.0,
-        temp_c=49.0,
-        power_w=16.0,
-        foreign_compute_vram_mib=0.0,
     )
 
 

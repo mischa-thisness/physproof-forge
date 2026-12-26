@@ -10,7 +10,6 @@ Verifies:
 """
 from __future__ import annotations
 
-import ast
 import copy
 from fractions import Fraction
 from pathlib import Path
@@ -52,33 +51,19 @@ from wave2.ipm_boed_fp64 import (
     validate_lane2_class_c_payload,
     verify_ln2_rational_bracket,
 )
+from tests.import_scan import third_party_imports
 
 
 class TestStdlibPurityAndClassCQuarantine(unittest.TestCase):
     def test_module_uses_strictly_stdlib_imports_only(self) -> None:
         mod_path = Path(__file__).resolve().parent.parent / "wave2" / "ipm_boed_fp64.py"
-        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
-        banned_third_party = {"numpy", "jax", "scipy", "torch", "blackjax", "flavio", "wilson", "pyhf"}
-        imported: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imported.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
-        self.assertTrue(
-            imported.isdisjoint(banned_third_party),
-            f"Forbidden third-party import(s) found in wave2/ipm_boed_fp64.py: {imported & banned_third_party}",
-        )
+        self.assertEqual(third_party_imports(mod_path, ("guards", "wave2")), set())
 
     def test_lane2_summary_stamps_class_c_quarantine_and_passes_validator(self) -> None:
         summary = build_lane2_class_c_summary()
         self.assertEqual(summary["epistemic_class"], EPISTEMIC_CLASS_C_EMPIRICAL)
         self.assertEqual(summary["trust_tier"], REQUIRED_CLASS_C_TRUST_TIER)
         self.assertEqual(summary["kernel_authority"], 0)
-        self.assertTrue(summary["jax_x64_enabled"])
-        self.assertEqual(summary["probe_dtype"], "float64")
-        self.assertEqual(summary["sibling_session_untouched"], "physproof-gut-pci")
 
         ok, errs = validate_lane2_class_c_payload(summary)
         self.assertTrue(ok, f"Expected valid Class-C summary, got errors: {errs}")

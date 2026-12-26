@@ -11,7 +11,6 @@ Verifies:
 """
 from __future__ import annotations
 
-import ast
 import copy
 import json
 from pathlib import Path
@@ -42,24 +41,13 @@ from wave2.charm_loop_fp64_audit import (
     validate_charm_loop_class_c_receipt,
     validate_two_sampler_agreement,
 )
+from tests.import_scan import third_party_imports
 
 
 class TestStdlibPurityAndFp64Precision(unittest.TestCase):
     def test_module_uses_strictly_stdlib_imports_only(self) -> None:
         mod_path = Path(__file__).resolve().parent.parent / "wave2" / "charm_loop_fp64_audit.py"
-        tree = ast.parse(mod_path.read_text(encoding="utf-8"))
-        banned = {"numpy", "jax", "scipy", "torch", "blackjax", "flavio", "wilson", "smelli", "classy", "pyhf"}
-        imported: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    imported.add(alias.name.split(".")[0])
-            elif isinstance(node, ast.ImportFrom) and node.module:
-                imported.add(node.module.split(".")[0])
-        self.assertTrue(
-            imported.isdisjoint(banned),
-            f"Forbidden third-party import(s) found in wave2/charm_loop_fp64_audit.py: {imported & banned}",
-        )
+        self.assertEqual(third_party_imports(mod_path, ("guards",)), set())
 
     def test_fp64_vs_fp32_detects_multiscale_covariance_breakdown(self) -> None:
         # Multi-scale flavor covariance spanning BR(B0->mumu) ~ 1e-10 (var ~ 1e-20) and P5' ~ O(1)
