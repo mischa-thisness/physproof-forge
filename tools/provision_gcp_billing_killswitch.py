@@ -618,7 +618,8 @@ def provision_killswitch(
             _rest_json("POST", budgets_url, token=tok, quota_project=project_id, body=b_body)
             created_budgets.append(dname)
         elif not _budget_reaches_killswitch(found, b_body):
-            url = f"https://billingbudgets.googleapis.com/v1/{found['name']}"
+            mask = "budgetFilter,amount,thresholdRules,notificationsRule"
+            url = f"https://billingbudgets.googleapis.com/v1/{found['name']}?updateMask={mask}"
             _rest_json("PATCH", url, token=tok, quota_project=project_id, body=b_body)
             repaired_budgets.append(dname)
 

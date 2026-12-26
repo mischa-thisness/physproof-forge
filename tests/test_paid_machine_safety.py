@@ -1112,7 +1112,7 @@ class TestBillingKillSwitch(_InTempDir):
             return {"budgets": self.budgets[n : n + 1], **more}
         self.writes.append((method, body["displayName"]))
         if method == "PATCH":
-            next(b for b in self.budgets if url.endswith(b["name"])).update(body)
+            next(b for b in self.budgets if b["name"] in url).update(body)
         else:
             self.budgets.append({**body, "name": f"billingAccounts/A/budgets/{len(self.budgets)}"})
         return {}
@@ -1189,6 +1189,21 @@ class TestBalancesAndFleetLedger(_InTempDir):
             first.append(entry("a"))
             second.append(entry("b"))
         self.assertEqual(fleet_arbiter.SharedFleetLedger(path).day_total_cu("2026-12-26"), 24.0)
+
+    def _floor(self, balances: dict, slot: str) -> list[str]:
+        slots = [
+            fleet_arbiter.SlotPoolState(slot=s, authenticated=b is not None, balance_cu=b or 0.0)
+            for s, b in balances.items()
+        ]
+        return fleet_arbiter.reserve_floor_violations(slots, slot, planned_cu=10.0)
+
+    def test_floor_lets_a_slot_with_enough_balance_start(self) -> None:
+        self.assertEqual(self._floor({"u1": 4000.0, "u2": 1010.0, "u3": 2000.0}, "u2"), [])
+
+    def test_floor_refuses_an_unknown_or_low_balance(self) -> None:
+        self.assertEqual(self._floor({"u1": 6000.0, "u2": None, "u3": 2000.0}, "u2"), ["balance_unknown:u2"])
+        low = self._floor({"u1": 6000.0, "u2": 1009.0, "u3": 2000.0}, "u2")
+        self.assertEqual(low, ["slot_reserve_floor_breached:u2:999.00<1000.00"])
 
     def test_planning_command_needs_real_balances(self) -> None:
         code, _ = _outcome(
