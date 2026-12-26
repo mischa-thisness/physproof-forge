@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Documents That a Machine Can Check (`SECURITY.md`, `CONTRIBUTING.md`, `docs/CLAIMS.md`, `docs/docs-gate.json`, `docs/facts.json`, `.github/workflows/docs.yml` — 2026-12-24):** a private route for security reports, rules for contributions, and a gate that compares figures with commands, shared texts with `physproof-live/docs/shared/`, and strong words with graded evidence. It plants deliberate errors to test itself.
 
 ### Changed
+- **Nightly Purity Job Gets Enough Time (`campaigns/purity_graduation_worker.py`, `tests/test_purity_graduation_worker.py` — 2026-12-26):** the build limit was 35 minutes, less than a new machine needs before it reaches the edited files, so eight of nine runs verified nothing. It is now 150 minutes. After a timeout the program ends with exit code 3, so that the service does not try again on another machine.
 - **Figures and Authorship (`README.md`, `llms.txt`, `AGENTS.md`, `CITATION.cff`, `docs/README.md` — 2026-12-24):** `CITATION.cff` still gave 227 mutants and 60 test files. Figures about the other repositories were out of date and are gone. The authorship statement names Claude next to Gemini, and `README.md` and `llms.txt` list what nobody should claim.
 
 ### Fixed

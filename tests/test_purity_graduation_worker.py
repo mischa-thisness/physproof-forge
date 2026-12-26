@@ -2,15 +2,19 @@
 """Unit tests for campaigns/purity_graduation_worker.py (pure stdlib, zero PII)."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from campaigns.fleet_arbiter import SlotPoolState
 from campaigns.overnight_sidecar import DeskPresenceSnapshot
 from campaigns.purity_graduation_worker import (
+    EXIT_BUILD_TIMEOUT,
     GraduationCandidate,
     LINUX_VMA_PREFLIGHT_CEILING,
     ModuleInfo,
@@ -25,6 +29,7 @@ from campaigns.purity_graduation_worker import (
     compute_frontier_metrics,
     evaluate_u1_expiry_drain,
     has_lean_verdict,
+    main as worker_main,
     render_morning_digest_markdown,
     resolve_colab_slot,
     run_hygiene_gate,
@@ -639,6 +644,13 @@ class TestPurityGraduationWorker(unittest.TestCase):
             self.assertFalse(rej_cache.exists())
             wt_status = subprocess.check_output(["git", "-C", str(wt_dir), "status", "--porcelain"], text=True)
             self.assertEqual(wt_status.strip(), "")
+
+            # The nightly service must be able to tell this from other failures, because it repeats those.
+            with (
+                mock.patch("campaigns.purity_graduation_worker.run_purity_graduation", return_value=report),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                self.assertEqual(worker_main(["--execute"]), EXIT_BUILD_TIMEOUT)
 
     def test_end_to_end_co_graduation_reverts_parent_if_caller_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as td:
