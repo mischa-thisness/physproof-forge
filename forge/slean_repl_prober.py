@@ -22,9 +22,12 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from typing import Any, Sequence
 
@@ -40,11 +43,17 @@ STANDARD_AXIOMS: frozenset[str] = frozenset({"propext", "Classical.choice", "Quo
 ZERO_AXIOMS: frozenset[str] = frozenset()
 LEAN_VER_RE = re.compile(r"v?(4\.\d+\.\d+(?:-rc\d+)?)")
 DECL_HEAD_RE = re.compile(
-    r"^\s*(?:noncomputable\s+|private\s+|protected\s+)*(?:theorem|lemma|def|abbrev)\s+([A-Za-z0-9_'.]+)",
+    r"^\s*(?:@\[[^\]]*\]\s*|noncomputable\s+|private\s+|protected\s+)*(?:theorem|lemma|def|abbrev)\s+([A-Za-z0-9_'.]+)",
     re.MULTILINE,
 )
 PRINT_AXIOMS_LIST_RE = re.compile(r"depends on axioms:\s*\[([^\]]*)\]")
 DOES_NOT_DEPEND_RE = re.compile(r"does not depend on any axioms")
+DEFAULT_SEED_TIMEOUT_S = 120.0
+DEFAULT_IMPORT_TIMEOUT_S = 900.0
+
+
+class SleanReplTimeout(RuntimeError):
+    """The REPL gave no answer in time and was stopped."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -163,6 +172,18 @@ def parse_print_axioms_message(text: str) -> list[str]:
     return [x for x in raw_items if x]
 
 
+def parse_axioms_of_decl(text: str, decl_name: str) -> list[str] | None:
+    """Read the whole reply to `#print axioms <decl_name>`; None if it isn't exactly one answer about that name."""
+    m = re.fullmatch(
+        r"'([^\n]+)' (?:does not depend on any axioms|depends on axioms:\s*\[([^\]]*)\])", text.strip()
+    )
+    if not m or not (m.group(1) == decl_name or m.group(1).endswith("." + decl_name)):
+        return None
+    if m.group(2) is None:
+        return []
+    return [x.strip() for x in m.group(2).split(",") if x.strip()] or None
+
+
 def read_framed_json_object(stream: Any) -> dict[str, Any]:
     """Read one JSON object from `lean repl` stdout with string-aware brace tracking."""
     buf: list[str] = []
@@ -232,22 +253,36 @@ class SleanReplSession:
             default_extra.update(extra_env)
         self.env = _elan_path_env(default_extra)
         self._proc: subprocess.Popen[str] | None = None
+        self._stderr: Any = None
         self.base_env_id: int | None = None
 
     def start(self) -> "SleanReplSession":
         if self._proc is not None:
             return self
+        # A file, not a pipe: nobody reads stderr while the REPL runs, and a full pipe would block it.
+        self._stderr = tempfile.TemporaryFile()
         self._proc = subprocess.Popen(
             self.cmd,
             cwd=str(self.repo_dir),
             env=self.env,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=self._stderr,
             text=True,
             bufsize=1,
+            start_new_session=(os.name == "posix"),  # so that a timeout can stop elan, lake and lean together
         )
         return self
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen[str]) -> None:
+        try:
+            if os.name == "posix":
+                os.killpg(proc.pid, signal.SIGKILL)
+            else:
+                proc.kill()
+        except OSError:  # already gone
+            pass
 
     def close(self) -> None:
         proc = self._proc
@@ -264,11 +299,11 @@ class SleanReplSession:
             proc.wait(timeout=5.0)
         except Exception:
             try:
-                proc.kill()
+                self._kill(proc)
                 proc.wait(timeout=2.0)
             except Exception:
                 pass
-        for stream in (proc.stdout, proc.stderr):
+        for stream in (proc.stdout, self._stderr):
             try:
                 if stream and not stream.closed:
                     stream.close()
@@ -281,22 +316,44 @@ class SleanReplSession:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self.close()
 
-    def send_raw(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def send_raw(self, payload: dict[str, Any], *, timeout_s: float = DEFAULT_SEED_TIMEOUT_S) -> dict[str, Any]:
+        """Send one command and read its answer. After a timeout the REPL is stopped and its environments are gone."""
         if self._proc is None:
             self.start()
         assert self._proc is not None
         if self._proc.poll() is not None:
             stderr_tail = ""
-            if self._proc.stderr:
-                try:
-                    stderr_tail = self._proc.stderr.read()[-1000:]
-                except Exception:
-                    pass
+            try:
+                self._stderr.seek(0)
+                stderr_tail = self._stderr.read().decode("utf-8", errors="replace")[-1000:]
+            except Exception:
+                pass
             raise RuntimeError(f"slean repl exited prematurely (rc={self._proc.returncode}): {stderr_tail}")
         assert self._proc.stdin is not None and self._proc.stdout is not None
-        self._proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n\n")
-        self._proc.stdin.flush()
-        return read_framed_json_object(self._proc.stdout)
+        proc = self._proc
+        timed_out = threading.Event()
+
+        def stop() -> None:
+            timed_out.set()
+            self._kill(proc)
+
+        timer = threading.Timer(timeout_s, stop)
+        timer.daemon = True
+        timer.start()
+        try:
+            proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n\n")
+            proc.stdin.flush()
+            answer = read_framed_json_object(proc.stdout)
+        except (EOFError, OSError, ValueError):
+            if not timed_out.is_set():
+                raise
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            self.close()
+            self.base_env_id = None
+            raise SleanReplTimeout(f"slean repl gave no answer in {timeout_s:g} s and was stopped")
+        return answer
 
     def import_header(self, imports: Sequence[str] | str) -> tuple[int, float]:
         """Import shared modules once and record `base_env_id` for O(1) seed rollback."""
@@ -313,7 +370,7 @@ class SleanReplSession:
         if not header_cmd:
             header_cmd = "#eval 0"
         t0 = time.monotonic()
-        resp = self.send_raw({"cmd": header_cmd})
+        resp = self.send_raw({"cmd": header_cmd}, timeout_s=DEFAULT_IMPORT_TIMEOUT_S)
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
         msgs = resp.get("messages") or []
         errs = [str(m.get("data", "")) for m in msgs if m.get("severity") == "error"]
@@ -332,6 +389,7 @@ class SleanReplSession:
         env_id: int | None = None,
         tier: str = "standard",
         check_axioms: bool = True,
+        timeout_s: float = DEFAULT_SEED_TIMEOUT_S,
     ) -> SeedProbeVerdict:
         if tier not in ("standard", "zero_axiom"):
             raise ValueError(f"Unsupported axiom tier={tier!r}; expected 'standard' or 'zero_axiom'")
@@ -342,7 +400,7 @@ class SleanReplSession:
             req["env"] = parent_env
 
         t0 = time.monotonic()
-        resp = self.send_raw(req)
+        resp = self.send_raw(req, timeout_s=timeout_s)
         elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
 
         msgs = resp.get("messages") or []
@@ -373,16 +431,17 @@ class SleanReplSession:
             for ax in cheat["axioms"]:
                 axioms_found.add(str(ax))
 
-        if check_axioms and not errors and child_env is not None and decl_name:
-            ax_resp = self.send_raw({"cmd": f"#print axioms {decl_name}", "env": child_env})
-            for m in ax_resp.get("messages") or []:
-                sev = str(m.get("severity", ""))
-                data = str(m.get("data", "")).strip()
-                if sev == "error":
-                    errors.append(data)
-                else:
-                    for ax in parse_print_axioms_message(data):
-                        axioms_found.add(ax)
+        if check_axioms and not errors and (child_env is None or not decl_name):
+            errors.append("axioms not checked: " + ("the REPL returned no environment" if decl_name else "no declaration name found"))
+        elif check_axioms and not errors:
+            ax_resp = self.send_raw({"cmd": f"#print axioms {decl_name}", "env": child_env}, timeout_s=timeout_s)
+            replies = ax_resp.get("messages") or []
+            errors.extend(str(m.get("data", "")).strip() for m in replies if m.get("severity") == "error")
+            axioms = parse_axioms_of_decl("\n".join(str(m.get("data", "")) for m in replies), decl_name)
+            if axioms is not None:
+                axioms_found.update(axioms)
+            elif not errors:
+                errors.append(f"axioms not checked: unreadable reply to #print axioms {decl_name}")
 
         if "sorryAx" in axioms_found:
             has_sorry = True
@@ -417,6 +476,7 @@ def probe_seed_batch(
     check_axioms: bool = True,
     slean_toolchain: str | None = None,
     repl_cmd: Sequence[str] | None = None,
+    seed_timeout_s: float = DEFAULT_SEED_TIMEOUT_S,
 ) -> dict[str, Any]:
     """Import header once in `slean repl` and evaluate/rank all candidate `/theorem-solve` seeds."""
     with SleanReplSession(
@@ -427,9 +487,32 @@ def probe_seed_batch(
     ) as session:
         base_env_id, import_ms = session.import_header(imports)
         t_batch0 = time.monotonic()
-        verdicts: list[SeedProbeVerdict] = [
-            session.probe_seed(seed, env_id=base_env_id, tier=tier, check_axioms=check_axioms) for seed in seeds
-        ]
+        verdicts: list[SeedProbeVerdict] = []
+        for seed in seeds:
+            if session.base_env_id is None:  # the seed before this one ran into the timeout
+                session.import_header(imports)
+            t_seed0 = time.monotonic()
+            try:
+                verdicts.append(
+                    session.probe_seed(seed, tier=tier, check_axioms=check_axioms, timeout_s=seed_timeout_s)
+                )
+            except SleanReplTimeout as exc:
+                verdicts.append(
+                    SeedProbeVerdict(
+                        seed_id=seed.seed_id,
+                        accepted=False,
+                        elapsed_ms=round((time.monotonic() - t_seed0) * 1000.0, 2),
+                        has_error=True,
+                        has_sorry=False,
+                        hidden_sorry=False,
+                        decl_name=seed.decl_name or extract_first_decl_name(seed.code),
+                        axioms=(),
+                        disallowed_axioms=(),
+                        errors=(str(exc),),
+                        warnings=(),
+                        child_env_id=None,
+                    )
+                )
         batch_ms = round((time.monotonic() - t_batch0) * 1000.0, 2)
 
     ranked = sorted(
@@ -480,6 +563,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seeds-json", default=None, help="JSON file containing `[{\"seed_id\": ..., \"code\": ...}]`")
     ap.add_argument("--tier", choices=("standard", "zero_axiom"), default="standard", help="Axiom policy tier")
     ap.add_argument("--no-check-axioms", action="store_true", help="Skip automatic `#print axioms` child-env check")
+    ap.add_argument("--seed-timeout", type=float, default=DEFAULT_SEED_TIMEOUT_S, help="Seconds before a seed is given up")
     ap.add_argument("--slean-toolchain", default=None, help="Explicit elan slean toolchain override")
     args = ap.parse_args(argv)
 
@@ -508,6 +592,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tier=args.tier,
         check_axioms=not args.no_check_axioms,
         slean_toolchain=args.slean_toolchain,
+        seed_timeout_s=args.seed_timeout,
     )
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if report["accepted_seed_ids"] else 1

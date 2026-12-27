@@ -27,6 +27,8 @@ from typing import Any, Sequence
 
 MAX_ALLOWED_DRIFT_NATS: float = 1.5
 MAX_ALLOWED_MODE_L2_DISTANCE: float = 0.25
+# The receipts round log B_10 to five decimals
+CLAIMED_LOG_B10_ROUNDING: float = 1e-5
 
 REQUIRED_WAVE2_AUDIT_MODES: tuple[str, ...] = (
     "look_elsewhere_and_prior",
@@ -224,8 +226,12 @@ def validate_blind_review_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
             errs.append(f"anti-collusion violation: reproducer_id overlaps blind reviewer ({rep_id!r})")
         if repro.get("from_spec_only") is not True:
             errs.append("clean_room_reproduction must set from_spec_only=True")
-        if not str(repro.get("spec_sha256", "")).strip():
+        # The reproduction has to be of this claim: the same spec and the same claimed evidence
+        spec_sha = str(repro.get("spec_sha256", "")).strip()
+        if not spec_sha:
             errs.append("clean_room_reproduction missing spec_sha256")
+        elif spec_sha != str(gate.get("candidate_spec_sha256") or "").strip():
+            errs.append("clean_room_reproduction spec_sha256 is not the gate's candidate_spec_sha256")
         if not str(repro.get("independent_sampler", "")).strip():
             errs.append("clean_room_reproduction missing independent_sampler")
         if repro.get("passed") is not True:
@@ -246,6 +252,16 @@ def validate_blind_review_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
                 )
         except (KeyError, TypeError, ValueError):
             errs.append("clean_room_reproduction missing numeric claimant_log_b10 / reproduced_log_b10")
+        try:
+            if not math.isclose(
+                float(repro["claimant_log_b10"]),
+                float(gate["real_log_b10_trial_adjusted"]),
+                rel_tol=0.0,
+                abs_tol=CLAIMED_LOG_B10_ROUNDING,
+            ):
+                errs.append("clean_room_reproduction claimant_log_b10 is not the gate's real_log_b10_trial_adjusted")
+        except (KeyError, TypeError, ValueError):
+            errs.append("missing numeric real_log_b10_trial_adjusted to compare with claimant_log_b10")
         try:
             mode_dist = float(repro["mode_l2_distance"])
             max_mode = float(repro.get("max_mode_l2_distance", MAX_ALLOWED_MODE_L2_DISTANCE))
@@ -276,8 +292,13 @@ def evaluate_wave2_promotion_gate(
     blind_audits: Sequence[dict[str, Any]] | None = None,
     clean_room_reproduction: dict[str, Any] | None = None,
     log_b10_threshold_nats: float = 2.0,
+    candidate_spec_sha256: str = "",
 ) -> dict[str, Any]:
-    """Build and fail-closed evaluate the Wave 2 promotion gate for a receipt."""
+    """Build and fail-closed evaluate the Wave 2 promotion gate for a receipt.
+
+    `candidate_spec_sha256` is the value of the same name in the blind review packet. A promotion
+    needs it, because the clean-room reproduction must be of that spec.
+    """
     claims_non_null, claim_reason = classify_non_null_discovery_claim(
         real_log_b10_trial_adjusted=real_log_b10_trial_adjusted,
         mdl_prefers=mdl_prefers,
@@ -289,6 +310,8 @@ def evaluate_wave2_promotion_gate(
             "claims_non_null_discovery": False,
             "claim_classification_reason": claim_reason,
             "claimant_id": claimant_id,
+            "real_log_b10_trial_adjusted": real_log_b10_trial_adjusted,
+            "candidate_spec_sha256": candidate_spec_sha256,
             "required_audit_modes": list(REQUIRED_WAVE2_AUDIT_MODES),
             "blind_audits": list(blind_audits or []),
             "clean_room_reproduction": clean_room_reproduction,
@@ -302,6 +325,8 @@ def evaluate_wave2_promotion_gate(
         "claims_non_null_discovery": True,
         "claim_classification_reason": claim_reason,
         "claimant_id": claimant_id,
+        "real_log_b10_trial_adjusted": real_log_b10_trial_adjusted,
+        "candidate_spec_sha256": candidate_spec_sha256,
         "required_audit_modes": list(REQUIRED_WAVE2_AUDIT_MODES),
         "blind_audits": audits_list,
         "clean_room_reproduction": clean_room_reproduction,
@@ -323,6 +348,8 @@ def evaluate_wave2_promotion_gate(
         "claims_non_null_discovery": True,
         "claim_classification_reason": claim_reason,
         "claimant_id": claimant_id,
+        "real_log_b10_trial_adjusted": real_log_b10_trial_adjusted,
+        "candidate_spec_sha256": candidate_spec_sha256,
         "required_audit_modes": list(REQUIRED_WAVE2_AUDIT_MODES),
         "blind_audits": audits_list,
         "clean_room_reproduction": clean_room_reproduction,
@@ -386,7 +413,8 @@ def validate_static_audit_gate(gate: dict[str, Any]) -> tuple[bool, list[str]]:
         `axiom_and_def_surface_auditor`) with distinct reviewer IDs != claimant_id.
       - Narrative stripping (`narrative_stripped == True`) for every mode and
         `include_proof_body == False` strictly for `warrant_fidelity_auditor`.
-      - Distinct 4th `reproducer_id` confirmation seat when `confirmed == True`.
+      - Distinct 4th `reproducer_id` confirmation seat, unless the gate sets
+        `require_reproducer_seat` to false.
     """
     errs: list[str] = []
     if not isinstance(gate, dict):

@@ -5,15 +5,17 @@ Strictly off-kernel (`KERNEL_AUTHORITY == 0`), zero third-party dependencies in 
 (Python >= 3.10 standard library only). Computes exact stabilizer-polytope vertex sets
 (`n=1 -> 6`, `n=2 -> 60`, `n=3 -> 1,080` in `{-1, 0, +1}^{4^n - 1}`), validates exact
 integer Farkas dual witnesses discovered on Google Colab `U3`, compiles each witness
-into a zero-axiom pure-`CIC_0` proof closure (`MagicFarkas.farkas_sound`), and verifies
-every closure + fail-closed tamper mutant through BOTH:
+into a zero-axiom pure-`CIC_0` proof closure (`MagicFarkas.farkas_sound`), and runs
+every closure + fail-closed tamper mutant through two programs. Only the first one checks the proof:
   1. `ndjson_pin --tier zero_axiom` + `kernel_primitives` + `nanoda_lib 0.4.33` (`kernel.wasm`)
-  2. `noetheron-core-bdag` (`noetheron.wasm`, `rc == 0`, `flags == 0`, `< 200 ms` 1T).
+  2. `noetheron-core-bdag` (`noetheron.wasm`, `rc == 0`, `flags == 0`, `< 200 ms` 1T): structure
+     and hashes of the `.bdag` file. It has no type checker and also accepts a false certificate.
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from fractions import Fraction
 import gzip
 import hashlib
 import json
@@ -70,7 +72,7 @@ const [wasmPath, bdagPath] = process.argv.slice(1);
   const t0 = performance.now();
   const rc = ex.noetheron_verify_bdag(bdagBytes.length, 0);
   const ms = performance.now() - t0;
-  const flags = typeof ex.noetheron_last_flags === 'function' ? ex.noetheron_last_flags() : 0;
+  const flags = typeof ex.noetheron_last_flags === 'function' ? ex.noetheron_last_flags() : -1;
   const hSig = Buffer.from(mem.slice(digPtr, digPtr + 32)).toString('hex');
   console.log(JSON.stringify({ ok: rc === 0 && flags === 0, rc, flags, ms: Number(ms.toFixed(3)), h_sig: hSig, bytes: bdagBytes.length }));
 })().catch((err) => {
@@ -374,7 +376,7 @@ def default_magic_certificate_specs() -> tuple[MagicCertificateSpec, ...]:
             cert_dual_y=(1, 1, 1, 1, 1),
             cert_bound_b=1,
             cert_bound_abs=1,
-            description="Exact rational 2-qubit |CS> state (Dx=2, zero rounding). Full 15D Colab U3 affine Farkas dual achieves optimal RoM(|CS>)=11/5=2.2 across all 60 vertices; 5-Pauli support projection certifies RoM>=2.0 across all 10 distinct projected vertices in pure CIC_0.",
+            description="Exact rational 2-qubit |CS> state (Dx=2, zero rounding). Full 15D Colab U3 affine Farkas dual certifies RoM(|CS>)>=11/5=2.2 (equality: magic_2q_cs_exact_rom) across all 60 vertices; 5-Pauli support projection certifies RoM>=2.0 across all 10 distinct projected vertices in pure CIC_0.",
         ),
         MagicCertificateSpec(
             cert_id="magic_3q_ccz",
@@ -399,7 +401,7 @@ def default_magic_certificate_specs() -> tuple[MagicCertificateSpec, ...]:
             cert_dual_y=(1, 1, 1, -1, 1),
             cert_bound_b=2,
             cert_bound_abs=2,
-            description="Exact rational 3-qubit |CCZ> state (Dx=4, zero rounding). Full 63D Colab U3 affine Farkas dual achieves Howard-Campbell optimal RoM(|CCZ>)=23/9=2.5556 across all 1,080 vertices; 5-Pauli support projection certifies all 27 distinct projected vertices (covering all 1,080 stabilizer states) in pure CIC_0.",
+            description="Exact rational 3-qubit |CCZ> state (Dx=4, zero rounding). Full 63D Colab U3 affine Farkas dual certifies the lower bound RoM(|CCZ>)>=23/9=2.5556 across all 1,080 vertices (no primal decomposition here, so equality is not proved); 5-Pauli support projection certifies all 27 distinct projected vertices (covering all 1,080 stabilizer states) in pure CIC_0.",
         ),
     )
 
@@ -628,6 +630,7 @@ def compile_and_verify_cic0_certificate(
             nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
         ),
         "noetheron_wasm_ok": bool(noeth_rec.get("ok")),
+        "noetheron_checks_proof": False,
         "noetheron_wasm_rc": int(noeth_rec.get("rc", -1)),
         "noetheron_flags": int(noeth_rec.get("flags", -1)),
         "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
@@ -742,6 +745,7 @@ def compile_and_verify_strong_duality_cic0(
             nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
         ),
         "noetheron_wasm_ok": bool(noeth_rec.get("ok")),
+        "noetheron_checks_proof": False,
         "noetheron_wasm_rc": int(noeth_rec.get("rc", -1)),
         "noetheron_flags": int(noeth_rec.get("flags", -1)),
         "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
@@ -967,6 +971,12 @@ def run_tamper_mutants(
     return mutants
 
 
+def full_rom_lower_bound(spec: MagicCertificateSpec) -> Fraction:
+    """The bound on RoM(target) that the affine dual gives if `|y.v + y0| <= full_bound_abs` for all v."""
+    num = sum(a * b for a, b in zip(spec.full_dual_y, spec.target_num)) + spec.full_dual_y0 * spec.target_den
+    return Fraction(abs(num), spec.target_den * spec.full_bound_abs)
+
+
 def generate_magic_polytope_receipt(
     out_dir: Path,
     *,
@@ -1000,6 +1010,11 @@ def generate_magic_polytope_receipt(
             raise MagicFarkasGuardError(
                 f"{spec.cert_id}: affine RoM bound violated ({max_affine_abs} > {spec.full_bound_abs})"
             )
+        rom_lower_bound = full_rom_lower_bound(spec)
+        if rom_lower_bound > spec.full_rom_exact_value + 1e-8:
+            raise MagicFarkasGuardError(
+                f"{spec.cert_id}: stated RoM {spec.full_rom_exact_label} is below the dual bound {rom_lower_bound}"
+            )
         short_name = spec.theorem_name.split(".")[-1]
         cert = compile_and_verify_cic0_certificate(
             cert_id=spec.cert_id,
@@ -1028,6 +1043,9 @@ def generate_magic_polytope_receipt(
             "target_den": spec.target_den,
             "full_rom_exact_label": spec.full_rom_exact_label,
             "full_rom_exact_value": spec.full_rom_exact_value,
+            # The label is a stated value for the ideal state. The dual proves only this bound.
+            "full_rom_exact_proved": False,
+            "full_rom_lower_bound": str(rom_lower_bound),
             "full_dual_max_vertex_dot": full_check["max_vertex_dot"],
             "full_dual_y0": spec.full_dual_y0,
             "full_dual_bound_abs": spec.full_bound_abs,
@@ -1094,6 +1112,8 @@ def generate_magic_polytope_receipt(
         "target_den": cs_spec.target_den,
         "full_rom_exact_label": "11/5",
         "full_rom_exact_value": 2.2,
+        "full_rom_exact_proved": True,
+        "full_rom_lower_bound": str(full_rom_lower_bound(cs_spec)),
         "full_dual_max_vertex_dot": cs_spec.full_bound_b,
         "full_dual_y0": cs_spec.full_dual_y0,
         "full_dual_bound_abs": cs_spec.full_bound_abs,
@@ -1250,7 +1270,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     for c in receipt["certificates"]:
         print(
             f"[PASS] {c['id']:13s} | {c['n_qubits']}q ({c['full_vertex_count']:4d} verts -> {c['projected_vertex_count']:2d} proj) | "
-            f"RoM={c['full_rom_exact_label']:7s} | kernel.wasm={c['kernel_wasm_ms']:6.2f} ms ({c['kernel_decls']} decls, axioms={len(c['axioms'])}) | "
+            f"RoM{'=' if c['full_rom_exact_proved'] else '>='}{c['full_rom_lower_bound']:6s} | kernel.wasm={c['kernel_wasm_ms']:6.2f} ms ({c['kernel_decls']} decls, axioms={len(c['axioms'])}) | "
             f"noetheron.wasm={c['noetheron_wasm_ms']:5.2f} ms (rc={c['noetheron_wasm_rc']}, flags={c['noetheron_flags']}, {c['bdag_exprs']} exprs)"
         )
     for m in receipt["tamper_mutants"]:

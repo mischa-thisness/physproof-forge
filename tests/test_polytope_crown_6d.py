@@ -90,7 +90,9 @@ class TestPolytopeCrown6D(unittest.TestCase):
             self.assertEqual(third_party_imports(path), set(), path.name)
 
         # Zero-PII check across module & test file (skipping the opaque base64 payload lines)
-        non_b64_src = src.split("EMBEDDED_PHASE2_ZLIB_B64")[0]
+        non_b64_src, payload_lines = re.subn(r'^    "[A-Za-z0-9+/=]+"$', "", src, flags=re.MULTILINE)
+        self.assertGreater(payload_lines, 100)
+        self.assertIn("def ", non_b64_src.rpartition("EMBEDDED_PHASE2_ZLIB_B64")[2])  # the code after the payload stays
         test_src = Path(__file__).read_text(encoding="utf-8")
         pii_patterns = (
             r"[A-Za-z]:\\Users\\",

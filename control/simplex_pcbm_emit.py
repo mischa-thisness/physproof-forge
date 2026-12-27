@@ -2,7 +2,7 @@
 
 Matches:
   - `PhysProof.Foundations.NeuralControl.SimplexEnvelope0` (Q20 Picard-Taylor tube & Simplex gate)
-  - `PhysProofSoC.Q411MacTile` (`SOC-015` exact Int64 split-K associativity & `Q4.11` saturation)
+  - `PhysProofSoC.Q411MacTile` (`SOC-015` exact MAC & `Q4.11` saturation)
   - `PhysProofOS.Q411PcbmCompiler0` (straight-line branchless RV64IM lowering)
   - `physproof-system/metal/tcb/vm-pcbm-auth` (`PCA1` dual-key Wegman-Carter F_{P61} MAC + optional Ed25519)
 
@@ -138,7 +138,7 @@ def q411_relu(x: int) -> int:
 
 
 def q411_mac_exact(ws: Sequence[int], xs: Sequence[int], *, split_k: int = 1) -> int:
-    """Exact Int64 split-K MAC accumulator (`SOC-015` `Q411MacTile`): zero split-K drift."""
+    """Exact split-K MAC (`SOC-015` `Q411MacTile`) over unbounded integers: the same for every K."""
     if len(ws) != len(xs):
         raise SimplexPcbmError(f"MAC length mismatch: {len(ws)} != {len(xs)}")
     if split_k not in (1, 2, 4, 8):
@@ -765,7 +765,10 @@ def verify_simplex_pcbm_bundle(
       2. `.pcbm` v1 header + CRC32 + Stage-0 RV64IM VCG;
       3. Exact Picard-Taylor ODE margin `claimed_eps_ode >= eps_ode_margin(ctrl.ode_spec)` (no zero-margin downgrade);
       4. Bit-exact RV64IM replay parity AND closed-loop safety `deltaV(u_out) + eps_ode <= -rho_decay` on every test state;
-      5. Split-K `1/2/4/8` bit-exact neural invariance & separate `TOPLOC` provenance verdict (never conflated with PCC safety).
+      5. Separate `TOPLOC` provenance verdict (never conflated with PCC safety).
+
+    Split-K invariance is not verified here: `q411_mac_exact` adds unbounded integers, so its
+    result is the same for every K by construction, whatever a real MAC tile does.
     """
     from control.polytope_crown_6d import PCBM_HEADER_SIZE, verify_pcbm_v1_rv64im_stage0_vcg
 
@@ -798,11 +801,6 @@ def verify_simplex_pcbm_bundle(
     toploc_results: list[dict[str, Any]] = []
     for idx, x in enumerate(test_states):
         ref = eval_simplex_dual_controller(ctrl, x, split_k=1)
-        for sk in (2, 4, 8):
-            ref_sk = eval_simplex_dual_controller(ctrl, x, split_k=sk)
-            if ref_sk["u_nn"] != ref["u_nn"]:
-                raise SimplexPcbmError(f"Split-K={sk} divergence on state {idx}")
-
         sim = simulate_simplex_rv64im(words, x)
         if (
             sim["u_out"] != ref["u_out"]

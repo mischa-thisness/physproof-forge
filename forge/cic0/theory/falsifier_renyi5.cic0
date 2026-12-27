@@ -1,5 +1,10 @@
 -- Zero-axiom pure-CIC_0 falsification of the Werner-Holevo d = 3 Renyi-5
--- Minimum Output Entropy Multiplicativity Conjecture (J. Math. Phys. 43, 4353, 2002).
+-- Minimum Output Entropy Multiplicativity Conjecture (J. Math. Phys. 43, 4353, 2002),
+-- for real symmetric density matrices.
+--
+-- `WernerHolevoRenyi5Conjecture` below has real symmetric states only, also for the two
+-- single-copy states. The conjecture itself allows complex Hermitian single-copy states.
+-- That these can't do better than the bound 1/16 either is not proved here.
 --
 -- Proved over every nontrivial ordered Q-algebra `Lifted.OrdRing` (including R) with:
 --   * Strictly 0 axioms, 0 Quot, 0 opaque constants;

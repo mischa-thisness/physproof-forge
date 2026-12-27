@@ -179,6 +179,10 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+# Longest dotted or dashed name, counted in words, that the scan for held-out hashes reads as one id
+_MAX_JOINED_WORDS = 12
+
+
 def _hash_target_id(target_id: str) -> str:
     return _sha256_text(f"physproof-heldout-id/v1:{target_id.strip()}")
 
@@ -364,7 +368,10 @@ class SimLedger:
             raise HeldOutLeakageError("Disjointness violation: evolve_id matches registered held_out hash.")
 
         self._staged: dict[str, StagedAttempt] = {}
-        self._attempt_seq: int = sum(len(p.get("attempts", [])) for p in self.problems)
+        # Continue after the highest number in use: an attempt that was staged but never committed used one up too.
+        attempts = [a for p in self.problems for a in p.get("attempts", [])]
+        used = (re.search(r"-A(\d+)$", str(a.get("attempt_id", ""))) for a in attempts)
+        self._attempt_seq: int = max([len(attempts), *(int(m.group(1)) for m in used if m)])
 
     @classmethod
     def from_split(
@@ -390,6 +397,30 @@ class SimLedger:
                 raise HeldOutLeakageError(
                     f"Held-out leakage BLOCKED in {field_name}: target {tid!r} belongs to X_heldout and may NEVER enter ForgeSIM."
                 )
+
+    def _assert_no_held_out_name(self, text: str, *, field_name: str, held_out_ids: Iterable[str] = ()) -> None:
+        """Raise if free text names a held-out target.
+
+        A ledger loaded without its held-out ids knows only their hashes, so every word and every
+        run of joined words such as `Foo.bar'` is hashed. An id with a space in it is found only
+        when the id itself is known.
+        """
+        for ho_id in sorted(self._held_out_ids | set(held_out_ids)):
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(ho_id)}(?![A-Za-z0-9_])", text):
+                raise HeldOutLeakageError(f"Held-out leakage BLOCKED in {field_name}: {ho_id!r} appeared in the text.")
+        if not self._held_out_id_hashes:
+            return
+        candidates: set[str] = set()
+        for token in set(text.split()):
+            words = list(re.finditer(r"\w+", token))
+            for i, first in enumerate(words):
+                for last in words[i : i + _MAX_JOINED_WORDS]:
+                    end = last.end()
+                    candidates.add(token[first.start() : end])
+                    while token[end : end + 1] == "'":
+                        end += 1
+                        candidates.add(token[first.start() : end])
+        self._assert_not_held_out(sorted(candidates), field_name=field_name)
 
     def _assert_valid_evolve_targets(self, target_ids: Sequence[str], *, field_name: str) -> None:
         self._assert_not_held_out(target_ids, field_name=field_name)
@@ -554,6 +585,8 @@ class SimLedger:
             sort_keys=True,
         )
         _scrub_sim_payload(stage_check_blob, context="forge_sim_stage_attempt")
+        self._assert_no_held_out_name(root_cause, field_name="root_cause")
+        self._assert_no_held_out_name(action_summary, field_name="action_summary")
 
         # Resolve or create problem P_i
         target_prob: dict[str, Any] | None = None
@@ -618,7 +651,7 @@ class SimLedger:
         if isinstance(total, bool) or not isinstance(total, int) or total < 0:
             raise SimFirewallError(f"total must be a non-negative integer (got {total!r}).")
         cu_val = float(cu_consumed)
-        if cu_val < 0.0 or cu_val != cu_val:
+        if cu_val < 0.0 or not math.isfinite(cu_val):
             raise SimFirewallError(f"cu_consumed must be a finite non-negative float (got {cu_consumed!r}).")
 
         staged = self._staged[attempt_id]
@@ -667,6 +700,8 @@ class SimLedger:
             record["notes"] = extra_notes.strip()
 
         _scrub_sim_payload(json.dumps(record, sort_keys=True), context="forge_sim_commit_attempt")
+        self._assert_no_held_out_name(observation_summary, field_name="observation_summary")
+        self._assert_no_held_out_name(extra_notes, field_name="extra_notes")
 
         prob = self._find_problem_by_id(staged.problem_id)
         if prob is None:
@@ -677,6 +712,7 @@ class SimLedger:
             staged.attempt_mode == "rule9_prune"
             and self.subtractive_lock
             and self.subtractive_lock.get("active")
+            and passed_set  # with no baseline, 0 passes would count as "no regression"
             and len(source_regressions) == 0
             and len(passed_set) >= len(base_set)
         ):
@@ -897,7 +933,7 @@ def render_sim_for_optimizer(
     if current_policy_model is not None:
         assert_physproof_model_allowed(current_policy_model, run_scope="standard", target_module_count=1)
 
-    all_held_out = set(ledger._held_out_ids) | {str(x).strip() for x in held_out_ids if str(x).strip()}
+    extra_held_out = {str(x).strip() for x in held_out_ids if str(x).strip()}
     prune_triggers = ledger.rule9_prune_triggers(current_policy_model=current_policy_model)
 
     lines: list[str] = [
@@ -963,11 +999,7 @@ def render_sim_for_optimizer(
                 )
 
     rendered = "\n".join(lines) + "\n"
-    for ho_id in sorted(all_held_out):
-        if ho_id and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ho_id)}(?![A-Za-z0-9_])", rendered):
-            raise HeldOutLeakageError(
-                f"Held-out leakage BLOCKED during render_sim_for_optimizer: {ho_id!r} appeared in optimizer prompt."
-            )
+    ledger._assert_no_held_out_name(rendered, field_name="render_sim_for_optimizer", held_out_ids=extra_held_out)
     _scrub_sim_payload(rendered, context="forge_sim_render_optimizer")
     return rendered
 

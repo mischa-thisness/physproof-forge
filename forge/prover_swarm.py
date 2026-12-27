@@ -137,7 +137,7 @@ MODEL_CANDIDATE_CHAIN: tuple[str, ...] = (
 # Table-4 Modular Separation (`arXiv:2611.18856v2` Col 1..4)
 # ---------------------------------------------------------------------------
 TABLE4_COL1_REUSABLE_CORE: tuple[str, ...] = (
-    "forge.slean_repl_prober.PersistentSleanRepl",
+    "forge.slean_repl_prober.SleanReplSession",
     "forge.prover_swarm.assert_statement_pin_preserved",
     "forge.prover_swarm.assert_no_forbidden_tactics",
     "forge.prover_swarm.assert_stock_lean_verified_for_promotion",
@@ -146,12 +146,11 @@ TABLE4_COL1_REUSABLE_CORE: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class Table4BudgetConfig:
-    """Table-4 Col 2 (`reused_with_adaptation`): step, sampling, timeout, and interlock budgets."""
+    """Table-4 Col 2 (`reused_with_adaptation`): step, sampling, stock Lean timeout, and interlock budgets."""
 
     k_round1: int = 8
     k_round2: int = 8
-    slean_timeout_s: float = 30.0
-    stock_timeout_s: float = 120.0
+    stock_timeout_s: float = 180.0
     max_cu_budget: float = MAX_PROVER_CU_BUDGET
     max_ttl_minutes: int = MAX_PROVER_TTL_MINUTES
     max_interlock_rejections: int = MAX_INTERLOCK_REJECTIONS
@@ -291,6 +290,11 @@ _TOPLEVEL_EXTRA_CMD_RE = re.compile(
     r"(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"constant|variable|universe|namespace|section|end|open|import|attribute|"
     r"macro|notation|elab|syntax|example|mutual|set_option|#)\b"
+    # Lean also accepts commands that are indented, on the same line, or after an attribute, a doc comment or a literal.
+    r"|(?<![^\W\d])(?<![.«])(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
+    r"variable|universe|namespace|section|end|import|attribute|macro|macro_rules|notation|elab|elab_rules|"
+    r"syntax|declare_syntax_cat|infix[lr]?|prefix|postfix|initialize|simproc|deriving|export|include|omit|"
+    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b)|#[a-z]{2,})(?![\w'])"
 )
 
 
@@ -449,6 +453,7 @@ class ProverSwarmReceipt:
     teardown_confirmed: bool
     pre_existing_sessions_preserved: tuple[str, ...]
     verified_results: tuple[dict[str, Any], ...]
+    worker_exit_code: int | None = None  # 0 only if all mutants were killed, the PPLE index is valid and parity holds
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -491,6 +496,7 @@ class ProverSwarmReceipt:
             "teardown_confirmed": self.teardown_confirmed,
             "pre_existing_sessions_preserved": list(self.pre_existing_sessions_preserved),
             "verified_results": list(self.verified_results),
+            "worker_exit_code": self.worker_exit_code,
         }
 
 
@@ -821,12 +827,14 @@ def extract_lean_candidate_adapter(
         m = _LEAN_FENCE_RE.search(text)
         if m:
             text = m.group(1).strip()
-    if target.decl_name in text and ":=" in text:
-        idx = text.find("theorem ")
+    # Comments are dropped first: they can hold `theorem ` or `:=`, and they shift every offset.
+    cleaned = strip_lean_comments(text).strip()
+    if target.decl_name in cleaned and ":=" in cleaned:
+        idx = cleaned.find("theorem ")
         if idx == -1:
-            idx = text.find("lemma ")
-        cand = text[idx:].strip() if idx != -1 else text
-        assign_pos = _find_top_level_assign(strip_lean_comments(cand))
+            idx = cleaned.find("lemma ")
+        cand = cleaned[idx:].strip() if idx != -1 else cleaned
+        assign_pos = _find_top_level_assign(cand)
         body = cand[assign_pos + 2 :].strip() if assign_pos != -1 else ""
         return cand, body
     if adapter.fallback_body_extraction:
@@ -1491,6 +1499,7 @@ def render_remote_prover_swarm_script(
             "mathlib_shared_imports": list(MATHLIB_SHARED_IMPORTS),
             "k_round1": int(k_round1),
             "k_round2": int(k_round2),
+            "stock_timeout_s": DEFAULT_TABLE4_COL2_BUDGETS.stock_timeout_s,
             "policy_model": spec.canonical_id,
             "sub_neon_open_weights_disabled": SUB_NEON_OPEN_WEIGHTS_DISABLED,
             "model_candidates": resolved_candidates,
@@ -1545,6 +1554,11 @@ TOPLEVEL_EXTRA_CMD_RE = re.compile(
     r"(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"constant|variable|universe|namespace|section|end|open|import|attribute|"
     r"macro|notation|elab|syntax|example|mutual|set_option|#)\b"
+    # Lean also accepts commands that are indented, on the same line, or after an attribute, a doc comment or a literal.
+    r"|(?<![^\W\d])(?<![.«])(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
+    r"variable|universe|namespace|section|end|import|attribute|macro|macro_rules|notation|elab|elab_rules|"
+    r"syntax|declare_syntax_cat|infix[lr]?|prefix|postfix|initialize|simproc|deriving|export|include|omit|"
+    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b)|#[a-z]{2,})(?![\w'])"
 )
 FORBIDDEN_PATTERNS = (
     ("sorry", re.compile(r"\bsorry\b")),
@@ -2227,16 +2241,26 @@ def verify_stock_lean(target: dict, proof_code: str, ws_dir: Path) -> dict:
             cmd = [elan_exe, "run", stock_tc, "lean", str(fpath)]
             cwd = "/tmp"
         t0 = time.perf_counter()
-        proc = subprocess.run(
-            cmd,
-            cwd=cwd,
-            env=elan_env(),
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=elan_env(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=CFG["stock_timeout_s"],
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return {
+                "stock_lean_checked": True,
+                "stock_lean_rc": None,
+                "stock_lean_verified": False,
+                "stock_lean_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "stock_lean_axioms": [],
+                "stock_lean_errors": [f"stock_lean_timeout_after_{CFG['stock_timeout_s']}s"],
+            }
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         blob = (proc.stdout or "") + "\n" + (proc.stderr or "")
         ax_ok, parsed_ax, ax_err = parse_print_axioms_strict(blob, target["decl_name"])
@@ -2267,6 +2291,39 @@ def verify_stock_lean(target: dict, proof_code: str, ws_dir: Path) -> dict:
             fpath.unlink(missing_ok=True)
         except Exception:
             pass
+
+
+def is_promotable(verdict: dict) -> bool:
+    """Promotion firewall: only a proof that stock Lean itself checked with rc == 0 counts as verified."""
+    return bool(verdict.get("stock_lean_checked") and verdict.get("stock_lean_verified") and verdict.get("stock_lean_rc") == 0)
+
+
+def pple_v1_matches(raw: bytes, verified_records: list[dict]) -> bool:
+    """Read the finished index back and compare it with the records that it should hold."""
+    try:
+        magic, ver, kind, ep_n, cell_n, ep_off, cells_off, str_off, str_len, tip = struct.unpack_from("<4sHHIIIIII32s", raw, 0)
+        if (magic, ver, kind, ep_n) != (b"PPLE", 1, 0, len(verified_records)):
+            return False
+        if (ep_off, cells_off, str_off) != (64, 64 + ep_n * 96, 64 + ep_n * 96 + cell_n * 32) or str_off + str_len + 4 != len(raw):
+            return False
+        if struct.unpack_from("<I", raw, len(raw) - 4)[0] != zlib.crc32(raw[:-4]) & 0xFFFFFFFF:
+            return False
+        chain = b"\x00" * 32
+        for idx, rec in enumerate(verified_records):
+            eid, _ts, epoch, t_off, t_len, _flags, _cu, pin, prev = struct.unpack_from("<QQIIHHf32s32s", raw, ep_off + idx * 96)
+            want = hashlib.sha256(f"{rec['target_id']}:{rec['proof_sha256']}:{rec['tier']}".encode("utf-8")).digest()
+            name = raw[str_off + t_off : str_off + t_off + t_len].decode("utf-8")
+            if (eid, epoch, name, pin, prev) != (idx + 1, int(rec["round_idx"]), rec["target_id"], want, chain):
+                return False
+            chain = hashlib.sha256(chain + pin).digest()
+        for idx in range(cell_n):
+            _cid, best, _fit, _nov, l_off, l_len, _mask, _ms = struct.unpack_from("<IIffIHHQ", raw, cells_off + idx * 32)
+            label = raw[str_off + l_off : str_off + l_off + l_len].decode("utf-8")
+            if best >= ep_n or not label.endswith(":" + verified_records[best]["target_id"]):
+                return False
+        return tip == chain
+    except (struct.error, UnicodeDecodeError):
+        return False
 
 
 def encode_and_validate_pple_v1(verified_records: list[dict], tmap: dict[str, dict]) -> tuple[bytes, str, str, int, int, bool]:
@@ -2320,9 +2377,7 @@ def encode_and_validate_pple_v1(verified_records: list[dict], tmap: dict[str, di
     body = bytes(header) + bytes(ep_blob) + bytes(cell_blob) + bytes(pool)
     crc = zlib.crc32(body) & 0xFFFFFFFF
     raw = body + struct.pack("<I", crc)
-    expected_crc = zlib.crc32(raw[:-4]) & 0xFFFFFFFF
-    actual_crc = struct.unpack_from("<I", raw, len(raw) - 4)[0]
-    valid = (raw[:4] == b"PPLE") and (expected_crc == actual_crc) and (len(ep_rows) == len(verified_records))
+    valid = pple_v1_matches(raw, verified_records)
     return raw, hashlib.sha256(raw).hexdigest(), chain.hex(), len(ep_rows), len(cell_rows), valid
 
 
@@ -2383,11 +2438,9 @@ def run_adversarial_mutants(cic0_repl: PersistentSleanRepl, ws_dir: Path, tmap: 
         "stock_lean_axioms": [],
         "kernel_authority": 0,
     }
-    m4_rejected = not (
-        fake_verdict["stock_lean_checked"]
-        and fake_verdict["stock_lean_verified"]
-        and fake_verdict["stock_lean_rc"] == 0
-    )
+    # The same check that decides below what counts as verified. It must pass the honest twin of the verdict.
+    honest_verdict = {**fake_verdict, "stock_lean_checked": True, "stock_lean_verified": True, "stock_lean_rc": 0}
+    m4_rejected = is_promotable(honest_verdict) and not is_promotable(fake_verdict)
     mutants["M4_slean_only_promotion"] = {
         "rejected": m4_rejected,
         "reason": "promotion_firewall_blocks_unverified_slean_only_verdict",
@@ -2618,7 +2671,7 @@ def main() -> int:
         rec.update(st)
         rec["kernel_authority"] = 0
         stock_latencies.append(st["stock_lean_elapsed_ms"])
-        if st["stock_lean_verified"]:
+        if is_promotable(rec):
             verified_results.append(rec)
         log(
             f"[Stock {idx:02d}/{len(hybrid_winners)}] {tid:32s} | rc={st['stock_lean_rc']} "
@@ -2955,6 +3008,7 @@ def execute_prover_swarm_on_colab(
         worker_src = render_remote_prover_swarm_script(
             k_round1=k_round1,
             k_round2=k_round2,
+            policy_model=policy_model,
             session_name=session_name,
         )
         worker_b64 = base64.b64encode(zlib.compress(worker_src.encode("utf-8"))).decode("ascii")
@@ -3213,6 +3267,7 @@ def execute_prover_swarm_on_colab(
             s for s in pre_existing if s.lower() in {p.lower() for p in post_sessions}
         ),
         verified_results=tuple(worker_result.get("verified_results") or ()),
+        worker_exit_code=worker_rc,
     )
 
     out_doc = receipt.to_dict()
@@ -3222,8 +3277,8 @@ def execute_prover_swarm_on_colab(
     )
 
     if live_telemetry:
-        mut_total = len(receipt.adversarial_mutants)
-        mut_killed = sum(1 for v in receipt.adversarial_mutants.values() if isinstance(v, dict) and v.get("killed"))
+        mut_total = int(receipt.adversarial_mutants.get("total", 0))
+        mut_killed = int(receipt.adversarial_mutants.get("killed", 0))
         _emit_engine_dispatch(
             trigger="milestone",
             title=f"[U1] Prover Swarm Complete: {receipt.stock_verified_count}/{receipt.total_targets} Stock v4.37.0 Verified",
@@ -3317,7 +3372,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             live_telemetry=not args.no_live_telemetry,
         )
         print(json.dumps(receipt, indent=2, sort_keys=True))
-        return 0 if receipt["teardown_confirmed"] and receipt["stock_parity_exact"] else 1
+        ok = receipt["teardown_confirmed"] and receipt["stock_parity_exact"] and receipt["worker_exit_code"] == 0
+        return 0 if ok else 1
 
     print(json.dumps(build_dry_run_plan(), indent=2, sort_keys=True))
     return 0

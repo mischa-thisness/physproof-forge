@@ -26,7 +26,8 @@ fail-over to `Colab U3` High-RAM CPU (`exp-metal-fuzz-u3`, sibling-lock protecte
        `pp_pmp_entry`, `pp_pmp_firewall`, `pp_pmp_firewall8`, `tt_um_physproof_guard`);
      - Parallel `iverilog -g2005` + `vvp` simulation against unmodified `tb_physproof_soc.v`
        paired with `yosys` formal equivalence miters (`equiv_make` / `equiv_status -assert`)
-       to prove 100% semantic non-equivalence and expose real testbench coverage gaps.
+       to flag every mutant that Yosys cannot prove equivalent. That is no proof of
+       non-equivalence: Yosys can also fail on equivalent logic that it cannot solve.
 """
 from __future__ import annotations
 
@@ -294,7 +295,7 @@ def assert_rtl_mutation_floor(
     killed = int(rtl.get("killed", -1))
     survived = int(rtl.get("survived", -1))
     build_errors = int(rtl.get("build_errors", -1))
-    yosys_non_equiv = int(rtl.get("yosys_non_equiv_verified", -1))
+    yosys_equiv_not_proven = int(rtl.get("yosys_equiv_not_proven", -1))
     kill_rate = float(rtl.get("kill_rate", -1.0))
 
     if tested < MIN_RTL_MUTANTS:
@@ -310,9 +311,9 @@ def assert_rtl_mutation_floor(
             f"Inconsistent RTL mutant accounting: killed={killed}, survived={survived}, "
             f"build_errors={build_errors}, tested={tested}"
         )
-    if yosys_non_equiv != tested:
+    if yosys_equiv_not_proven != tested:
         raise MetalFuzzGuardError(
-            f"Yosys non-equivalence verification incomplete: {yosys_non_equiv}/{tested}"
+            f"Yosys equivalence check incomplete (not flagged as unproven): {yosys_equiv_not_proven}/{tested}"
         )
     expected_rate = killed / tested
     if not math.isfinite(kill_rate) or abs(kill_rate - expected_rate) > 1e-4:
@@ -449,11 +450,11 @@ def validate_metal_fuzz_receipt(
 
 
 # ---------------------------------------------------------------------------
-# Systematic 72-Mutant RTL Security & Functional Fault Catalog (`physproof_soc.v`)
+# Systematic 81-Mutant RTL Security & Functional Fault Catalog (`physproof_soc.v`)
 # ---------------------------------------------------------------------------
 
 RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
-    # --- Subsystem 1: vault_gate (pp_vault_gate, 11 mutants) ---
+    # --- Subsystem 1: vault_gate (pp_vault_gate, 13 mutants) ---
     RtlMutantSpec(
         mutant_id="vg_mmode_eq_umode",
         subsystem="vault_gate",
@@ -645,7 +646,7 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         replacement="    assign next_cfg = (locked ? new_cfg : old_cfg);",
         description="Swaps PMP lock mux branches (allows writes only when locked)",
     ),
-    # --- Subsystem 3: ct_mul_ctrl (pp_ct_mul_ctrl, 15 mutants) ---
+    # --- Subsystem 3: ct_mul_ctrl (pp_ct_mul_ctrl, 16 mutants) ---
     RtlMutantSpec(
         mutant_id="ctmul_op_and_instead_or",
         subsystem="ct_mul_ctrl",
@@ -702,8 +703,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_ct_mul_ctrl",
         line_hint=146,
         security_class="ct_mul_timing_fault",
-        anchor="    assign at_final_cycle = (cycle_cnt == 2'h3);",
-        replacement="    assign at_final_cycle = (cycle_cnt == 2'h2);",
+        anchor="    assign mul_busy = ((rst_n & op_valid) & op_ct_mul);\n    assign at_final_cycle = (cycle_cnt == 2'h3);",
+        replacement="    assign mul_busy = ((rst_n & op_valid) & op_ct_mul);\n    assign at_final_cycle = (cycle_cnt == 2'h2);",
         description="Shortens fixed 4-cycle multiply schedule to 3 cycles",
     ),
     RtlMutantSpec(
@@ -712,8 +713,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_ct_mul_ctrl",
         line_hint=146,
         security_class="zkt_timing_side_channel",
-        anchor="    assign at_final_cycle = (cycle_cnt == 2'h3);",
-        replacement="    assign at_final_cycle = ((cycle_cnt == 2'h3) | (rs1_val == 64'd0));",
+        anchor="    assign mul_busy = ((rst_n & op_valid) & op_ct_mul);\n    assign at_final_cycle = (cycle_cnt == 2'h3);",
+        replacement="    assign mul_busy = ((rst_n & op_valid) & op_ct_mul);\n    assign at_final_cycle = ((cycle_cnt == 2'h3) | (rs1_val == 64'd0));",
         description="Injects secret-dependent early completion when rs1_val == 0 (Zkt violation)",
     ),
     RtlMutantSpec(
@@ -722,8 +723,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_ct_mul_ctrl",
         line_hint=147,
         security_class="zkt_timing_side_channel",
-        anchor="    assign early_exit_en = 1'h0;",
-        replacement="    assign early_exit_en = (rs1_val == 64'd0);",
+        anchor="    assign early_exit_en = 1'h0;\n    assign mul_done = (mul_busy & at_final_cycle);",
+        replacement="    assign early_exit_en = (rs1_val == 64'd0);\n    assign mul_done = (mul_busy & at_final_cycle);",
         description="Drives early_exit_en from secret operand rs1_val == 0",
     ),
     RtlMutantSpec(
@@ -732,8 +733,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_ct_mul_ctrl",
         line_hint=147,
         security_class="zkt_timing_side_channel",
-        anchor="    assign early_exit_en = 1'h0;",
-        replacement="    assign early_exit_en = 1'h1;",
+        anchor="    assign early_exit_en = 1'h0;\n    assign mul_done = (mul_busy & at_final_cycle);",
+        replacement="    assign early_exit_en = 1'h1;\n    assign mul_done = (mul_busy & at_final_cycle);",
         description="Sticks early_exit_en permanently high",
     ),
     RtlMutantSpec(
@@ -806,7 +807,7 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         replacement="    assign mul_busy = (rst_n & op_ct_mul);",
         description="Ignores op_valid=0 strobe in pp_ct_mul_ctrl (probes TB bubble coverage)",
     ),
-    # --- Subsystem 4: custom0_dec (pp_custom0_dec, 9 mutants) ---
+    # --- Subsystem 4: custom0_dec (pp_custom0_dec, 10 mutants) ---
     RtlMutantSpec(
         mutant_id="c0_opcode_corrupt",
         subsystem="custom0_dec",
@@ -907,7 +908,7 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         replacement="    assign is_pp_zeroize = ((is_custom0 & (funct3 == 3'h1)) & (funct7 == 7'h0));",
         description="Drops rs2==0 reserved-field check on pp.zeroize (probes TB malformed-rs2 coverage)",
     ),
-    # --- Subsystem 5: mac61_alu (pp_mac61_unit, 9 mutants) ---
+    # --- Subsystem 5: mac61_alu (pp_mac61_unit, 11 mutants) ---
     RtlMutantSpec(
         mutant_id="mac61_k1_mask_trunc",
         subsystem="mac61_alu",
@@ -1018,7 +1019,7 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         replacement="    assign ge_p61 = 1'b0;",
         description="Disables canonical s2==P61->0 reduction (probes TB coverage of tag_out==0)",
     ),
-    # --- Subsystem 6: landauer_csr (pp_popcount8 + pp_landauer_counter, 6 mutants) ---
+    # --- Subsystem 6: landauer_csr (pp_popcount8 + pp_landauer_counter, 7 mutants) ---
     RtlMutantSpec(
         mutant_id="land_pop8_drop_q1",
         subsystem="landauer_csr",
@@ -1089,7 +1090,7 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         replacement="    wire [4:0] es3 = 5'd0;",
         description="Zeroes upper bytes [63:48] of Landauer counter (probes TB high-byte coverage)",
     ),
-    # --- Subsystem 7: pmp_firewall (pp_pmp_entry, pp_pmp_firewall, pp_pmp_firewall8, 14 mutants) ---
+    # --- Subsystem 7: pmp_firewall (pp_pmp_entry, pp_pmp_firewall, pp_pmp_firewall8, 16 mutants) ---
     RtlMutantSpec(
         mutant_id="pmpe_napot_invert",
         subsystem="pmp_firewall",
@@ -1397,6 +1398,17 @@ fn smt_rotr(smt: &mut SmtContext, a: &BvExpr, r: usize) -> BvExpr {
     let hi = smt.bv_shl_const(a, w - r);
     smt.bv_or(&lo, &hi)
 }
+
+/// Where a disagreement happened. `rng_state` is the generator state right before the query, so
+/// `Rng(rng_state)` passed to the same family function builds exactly this query again.
+struct Witness {
+    thread: usize,
+    index: usize,
+    family: usize,
+    rng_state: u64,
+}
+
+const MAX_WITNESSES_PER_THREAD: usize = 16;
 
 #[derive(Default, Clone)]
 struct FamilyStats {
@@ -2475,7 +2487,7 @@ fn main() {
     let per_thread = total_queries / threads;
     let rem = total_queries % threads;
 
-    let thread_results: Vec<[FamilyStats; 5]> = thread::scope(|s| {
+    let thread_results: Vec<([FamilyStats; 5], Vec<Witness>)> = thread::scope(|s| {
         let mut handles = Vec::with_capacity(threads);
         for tid in 0..threads {
             let n = per_thread + if tid < rem { 1 } else { 0 };
@@ -2483,6 +2495,7 @@ fn main() {
             handles.push(s.spawn(move || {
                 let mut rng = Rng::new(seed);
                 let mut fstats: [FamilyStats; 5] = Default::default();
+                let mut witnesses = Vec::new();
                 for idx in 0..n {
                     // Weighted mix: 25% arith/shift/rot, 20% PQC, 20% arrays, 15% cap bounds, 20% random DAGs
                     let fam = match idx % 20 {
@@ -2492,6 +2505,8 @@ fn main() {
                         13..=15 => 3,
                         _ => 4,
                     };
+                    let rng_state = rng.0;
+                    let before = fstats[fam].soundness_disagreements;
                     match fam {
                         0 => run_family_bv_arith_shift_rotate(&mut rng, &mut fstats[0]),
                         1 => run_family_pqc_montgomery_barrett(&mut rng, &mut fstats[1]),
@@ -2499,8 +2514,13 @@ fn main() {
                         3 => run_family_hw_cap_bounds_64(&mut rng, &mut fstats[3]),
                         _ => run_family_random_qf_abv_dags(&mut rng, &mut fstats[4]),
                     }
+                    if fstats[fam].soundness_disagreements > before
+                        && witnesses.len() < MAX_WITNESSES_PER_THREAD
+                    {
+                        witnesses.push(Witness { thread: tid, index: idx, family: fam, rng_state });
+                    }
                 }
-                fstats
+                (fstats, witnesses)
             }));
         }
         handles.into_iter().map(|h| h.join().unwrap()).collect()
@@ -2509,7 +2529,7 @@ fn main() {
     let elapsed_s = t0.elapsed().as_secs_f64();
 
     let mut per_fam: [FamilyStats; 5] = Default::default();
-    for tr in &thread_results {
+    for (tr, _) in &thread_results {
         for f in 0..5 {
             per_fam[f].merge(&tr[f]);
         }
@@ -2558,6 +2578,18 @@ fn main() {
     }
     fam_json.push('}');
 
+    let witnesses_json = thread_results
+        .iter()
+        .flat_map(|(_, witnesses)| witnesses)
+        .map(|w| {
+            format!(
+                "{{\"thread\":{},\"index\":{},\"family\":\"{}\",\"rng_state_hex\":\"0x{:016x}\"}}",
+                w.thread, w.index, family_names[w.family], w.rng_state
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+
     let mut forged_cases_json = String::from("[");
     for (idx, fc) in forged_cases.iter().enumerate() {
         if idx > 0 {
@@ -2580,6 +2612,7 @@ fn main() {
 \"sat_count\":{},\
 \"unsat_count\":{},\
 \"soundness_disagreements\":{},\
+\"disagreement_witnesses\":[{}],\
 \"sat_model_failures\":{},\
 \"lrat_slice_verified\":{},\
 \"lrat_binary_verified\":{},\
@@ -2601,6 +2634,7 @@ fn main() {
         agg.sat,
         agg.unsat,
         agg.soundness_disagreements,
+        witnesses_json,
         agg.sat_model_failures,
         agg.lrat_slice_verified,
         agg.lrat_binary_verified,
@@ -2706,7 +2740,7 @@ def run_cmd(cmd: list[str], timeout: int = 60) -> tuple[int, str, float]:
         return 124, f"TIMEOUT: {{exc}}", round((time.perf_counter() - t0) * 1000.0, 2)
 
 
-def yosys_check_non_equiv(gold_path: Path, mut_path: Path, mod: str) -> dict[str, Any]:
+def yosys_check_equiv_not_proven(gold_path: Path, mut_path: Path, mod: str) -> dict[str, Any]:
     bbs = BLACKBOXES.get(mod, [])
     bb_cmd = "".join(f"blackbox {{b}}; " for b in bbs)
     copy_bb = "".join(f"design -copy-from gold -as {{b}} ={{b}}; " for b in bbs)
@@ -2714,7 +2748,7 @@ def yosys_check_non_equiv(gold_path: Path, mut_path: Path, mod: str) -> dict[str
         prove_cmd = "equiv_struct; equiv_induct; equiv_simple -seq 2 -undef; equiv_status -assert"
     elif mod == "pp_mac61_unit":
         # For 64x64 multiplier datapath, check structural + bounded SAT (short timeout);
-        # non-equivalence yields rapid SAT counterexample or unproven equiv cell!
+        # an unproven equiv cell can mean a real difference or a multiplier that Yosys cannot solve.
         prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
     else:
         prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
@@ -2729,15 +2763,16 @@ def yosys_check_non_equiv(gold_path: Path, mut_path: Path, mod: str) -> dict[str
     # Fail closed on timeouts (rc == 124) or Yosys errors: require explicit equiv_status unproven output!
     proved_equiv = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
     has_unproven_witness = ("Found " in out and "unproven" in out) or ("Equivalence check failed" in out)
-    non_equiv = (rc != 0) and (rc != 124) and (not proved_equiv) and has_unproven_witness
+    # "Unproven" does not mean "different": Yosys gives no counterexample here.
+    not_proven = (rc != 0) and (rc != 124) and (not proved_equiv) and has_unproven_witness
     return {{
-        "non_equiv_verified": non_equiv,
+        "equiv_not_proven": not_proven,
         "proved_equiv": proved_equiv,
         "rc": rc,
         "elapsed_ms": dt_ms,
         "note": (
-            "equiv_assert_failed_non_equiv"
-            if non_equiv
+            "equiv_not_proven"
+            if not_proven
             else ("timeout" if rc == 124 else scrub_paths(out[-180:]))
         ),
     }}
@@ -2813,7 +2848,7 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
             "security_class": spec["security_class"],
             "status": "build_error",
             "killed": False,
-            "yosys_non_equiv": False,
+            "yosys_equiv_not_proven": False,
             "detail": f"anchor count={{cnt}}",
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
         }}
@@ -2835,7 +2870,7 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
                 "security_class": spec["security_class"],
                 "status": "build_error",
                 "killed": False,
-                "yosys_non_equiv": False,
+                "yosys_equiv_not_proven": False,
                 "detail": f"iverilog compile failed: {{scrub_paths(out_c[-200:])}}",
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
             }}
@@ -2844,9 +2879,9 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
         tb_passed = (rc_s == 0) and ("RTL_TB_OK" in out_s) and ("FAIL " not in out_s) and ("RTL_TB_FAIL" not in out_s)
         killed = not tb_passed
 
-        # Formal Yosys non-equivalence check (kept strictly separate from simulation kills)
-        ys_res = yosys_check_non_equiv(gold_path, mut_v, spec["module_name"])
-        non_equiv_ok = bool(ys_res["non_equiv_verified"])
+        # Yosys equivalence check (kept strictly separate from simulation kills)
+        ys_res = yosys_check_equiv_not_proven(gold_path, mut_v, spec["module_name"])
+        not_proven_ok = bool(ys_res["equiv_not_proven"])
 
         first_fail = ""
         for line in out_s.splitlines():
@@ -2866,7 +2901,7 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
             "sim_rc": rc_s,
             "compile_ms": dt_c,
             "sim_ms": dt_s,
-            "yosys_non_equiv": non_equiv_ok,
+            "yosys_equiv_not_proven": not_proven_ok,
             "yosys_ms": ys_res["elapsed_ms"],
             "first_tb_failure": first_fail[:180],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -2914,21 +2949,21 @@ def main() -> int:
     killed = sum(1 for r in results if r["status"] == "killed")
     survived = sum(1 for r in results if r["status"] == "survived")
     build_errors = sum(1 for r in results if r["status"] == "build_error")
-    yosys_non_equiv_verified = sum(1 for r in results if r["yosys_non_equiv"])
+    yosys_equiv_not_proven = sum(1 for r in results if r["yosys_equiv_not_proven"])
     tested = len(results)
     kill_rate = round(killed / tested, 6) if tested else 0.0
 
     by_subsystem: dict[str, dict[str, Any]] = {{}}
     for r in results:
         sub = r["subsystem"]
-        ent = by_subsystem.setdefault(sub, {{"tested": 0, "killed": 0, "survived": 0, "yosys_non_equiv": 0}})
+        ent = by_subsystem.setdefault(sub, {{"tested": 0, "killed": 0, "survived": 0, "yosys_equiv_not_proven": 0}})
         ent["tested"] += 1
         if r["status"] == "killed":
             ent["killed"] += 1
         elif r["status"] == "survived":
             ent["survived"] += 1
-        if r["yosys_non_equiv"]:
-            ent["yosys_non_equiv"] += 1
+        if r["yosys_equiv_not_proven"]:
+            ent["yosys_equiv_not_proven"] += 1
     for ent in by_subsystem.values():
         ent["kill_rate"] = round(ent["killed"] / ent["tested"], 6) if ent["tested"] else 0.0
 
@@ -2944,7 +2979,7 @@ def main() -> int:
             "line_hint": r["line_hint"],
             "security_class": r["security_class"],
             "description": r.get("description", ""),
-            "yosys_non_equiv": r["yosys_non_equiv"],
+            "yosys_equiv_not_proven": r["yosys_equiv_not_proven"],
         }}
         for r in results
         if r["status"] == "survived"
@@ -2966,8 +3001,8 @@ def main() -> int:
         "survived": survived,
         "build_errors": build_errors,
         "kill_rate": kill_rate,
-        "yosys_non_equiv_verified": yosys_non_equiv_verified,
-        "yosys_non_equiv_rate": round(yosys_non_equiv_verified / tested, 6) if tested else 0.0,
+        "yosys_equiv_not_proven": yosys_equiv_not_proven,
+        "yosys_equiv_not_proven_rate": round(yosys_equiv_not_proven / tested, 6) if tested else 0.0,
         "workers": workers,
         "mean_mutant_ms": mean_ms,
         "p95_mutant_ms": p95_ms,
@@ -2980,7 +3015,7 @@ def main() -> int:
     print(
         f"RTL_MUT_DONE tested={{tested}} killed={{killed}} survived={{survived}} "
         f"build_errors={{build_errors}} kill_rate={{kill_rate:.4f}} "
-        f"yosys_non_equiv={{yosys_non_equiv_verified}}/{{tested}} elapsed_s={{report['elapsed_s']:.2f}}"
+        f"yosys_equiv_not_proven={{yosys_equiv_not_proven}}/{{tested}} elapsed_s={{report['elapsed_s']:.2f}}"
     )
     return 0
 
@@ -3201,11 +3236,17 @@ echo "[3/5] Building metal-smt + stage0-lrat-check differential fuzz driver (--r
 (cd metal && cargo build --release -p metal-smt --example lane3_differential_fuzz)
 
 echo "[4/5] Running {queries} differential QF_ABV + PQC + Capability queries across $CORES cores..."
+SMT_RC=0
 ./metal/target/release/examples/lane3_differential_fuzz \\
   --queries {queries} \\
   --threads "$CORES" \\
   --seed {seed_hex} \\
-  --out-json "/tmp/pp_lane3_work/metal_smt_result.json"
+  --out-json "/tmp/pp_lane3_work/metal_smt_result.json" || SMT_RC=$?
+# Exit code 2 is a finding (a disagreement or an accepted forged proof). Its result file must
+# reach the caller, which refuses the receipt and keeps the file.
+if [ "$SMT_RC" -ne 0 ] && [ "$SMT_RC" -ne 2 ]; then
+  exit "$SMT_RC"
+fi
 
 echo "[5/5] Running 81-mutant RTL fault injection + Yosys formal equivalence sweep across $CORES cores..."
 python3 ./rtl_fault_runner.py \\
@@ -3574,7 +3615,6 @@ def run_colab_u3_fallback_campaign(
             "delete_command_ok": True,  # otherwise the `finally` above raised
             "running_vms_post_teardown": 0,
             "verified_zero_orphan_vms": True,
-            "siblings_preserved": True,
         },
     }
 
@@ -3642,6 +3682,18 @@ def assemble_verified_receipt(
     if not ok:
         raise MetalFuzzGuardError(f"Assembled campaign receipt failed fail-closed validation: {errs}")
     return receipt, pple_raw
+
+
+def _keep_refused_run(run_result: dict[str, Any], out_json: str, reason: str) -> None:
+    """Keep the raw result of a finished paid run that gets no receipt, e.g. a found disagreement."""
+    text = json.dumps({"refused_because": reason, "run_result": run_result}, indent=2, sort_keys=True) + "\n"
+    if not out_json:
+        print(text, file=sys.stderr, end="")
+        return
+    out_p = Path(out_json).with_suffix(".refused.json")
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    out_p.write_text(text, encoding="utf-8")
+    print(f"No receipt. The raw result is kept next to it: {out_p.name}", file=sys.stderr)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -3734,11 +3786,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             else:
                 raise
 
-    receipt, _pple_raw = assemble_verified_receipt(
-        run_result=run_result,
-        provenance=provenance,
-        min_queries=MIN_SMT_QUERIES,
-    )
+    try:
+        receipt, _pple_raw = assemble_verified_receipt(
+            run_result=run_result,
+            provenance=provenance,
+            min_queries=MIN_SMT_QUERIES,
+        )
+    except Exception as exc:
+        _keep_refused_run(run_result, args.out_json, str(exc))
+        raise
 
     if not args.no_stream:
         smt = receipt["metal_smt"]
@@ -3754,12 +3810,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"0 soundness disagreements, {smt['lrat_binary_verified']:,}/{smt['unsat_count']:,} UNSAT LRAT verified, "
                 f"{smt['forged_lrat_controls']['killed']}/{smt['forged_lrat_controls']['total']} forged-LRAT killed; "
                 f"RTL {rtl['killed']}/{rtl['mutants_tested']} ({rtl['kill_rate']*100:.2f}%) TB killed, "
-                f"{rtl['yosys_non_equiv_verified']}/{rtl['mutants_tested']} Yosys non-equiv verified, 0 orphan VMs."
+                f"{rtl['yosys_equiv_not_proven']}/{rtl['mutants_tested']} not proven equivalent by Yosys, 0 orphan VMs."
             ),
             delta=f"{smt['total_queries']:,} SMT + {rtl['killed']}/{rtl['mutants_tested']} RTL",
             breakthrough=(
                 f"Zero soundness disagreements across {smt['total_queries']:,} QF_ABV+PQC+Cap queries; "
-                f"exposed {rtl['survived']} formally non-equivalent tb_physproof_soc.v coverage gaps."
+                f"exposed {rtl['survived']} RTL mutants that tb_physproof_soc.v does not catch."
             ),
         )
 

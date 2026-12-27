@@ -22,7 +22,9 @@ Implements the exact continual self-improvement evaluation protocol over
     reverted Col-4 over-scaffolding attempts) into zero-PII `sim_ledger.json`.
   - **Round 4 (`carried_from` `Neon High -> Neon XHigh`):** Automatically triggers
     **Rule 9 (Frontier Capability Prune Pass)** and evaluates pruned vs. unpruned Col-4
-    scaffolding on `X_evolve`.
+    scaffolding on `X_evolve`. The unpruned arm runs extra probes from this file first, one of
+    them a wrapper that the interlock always rejects, so its worse result is built in and not a
+    measured gain of pruning. The receipt lists these probes.
   - **One-Shot Blind Evaluation (`X_heldout`, ZERO SIM WRITE):** Evaluates Baseline (R0) vs.
     Round-3 SIM vs. Round-4 Rule-9-Pruned scaffold once on the blind 12 `X_heldout` targets
     while keeping `HeldOutLeakageError` strictly intact.
@@ -102,6 +104,7 @@ DEFAULT_ROUND1_3_MODEL: str = "Gemini Neon (High)"  # Historical R1-R3 tier befo
 DEFAULT_ROUND4_MODEL: str = "Gemini Neon (XHigh)"
 MAX_BAKEOFF_TTL_MINUTES: int = 45
 
+_LEAN_IDENT_RE = re.compile(r"(?<![\w.'])[A-Za-z][\w']*")
 _BINDER_GROUP_RE = re.compile(r"([\(\{])\s*([^:\)\}\n]+?)\s*:\s*([^\)\}\n]+?)\s*[\)\}]")
 
 
@@ -1190,6 +1193,20 @@ def heldout_only_rule_ids(split: StratifiedSplit, scaffold_id: str) -> set[str]:
     return rules(split.held_out_ids) - rules(split.evolve_ids)
 
 
+def unpruned_only_rule_ids(split: StratifiedSplit) -> set[str]:
+    """Probes that only the unpruned Round-4 arm runs on `X_evolve`: they decide that comparison."""
+    tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
+
+    def rules(scaffold_id: str) -> set[str]:
+        return {
+            cid
+            for tid in split.evolve_ids
+            for cid, _ in synthesize_target_agnostic_candidates(tmap[tid], scaffold_id)
+        }
+
+    return rules("round4_unpruned") - rules("round4_rule9_pruned")
+
+
 def build_bakeoff_sim_and_receipt(
     *,
     remote_eval: Mapping[str, Any],
@@ -1220,12 +1237,12 @@ def build_bakeoff_sim_and_receipt(
     # 1. Baseline R0 on X_evolve (reference before SIM edits)
     ev_r0 = _verify_and_audit_eval_rows(by_sc_split.get(("baseline_r0", "evolve"), []), tmap)
 
-    # 2. Round 1 (Neon High) -> P1 CIC_0 zero-axiom constructive rules (X_evolve ONLY)
+    # 2. Round 1 -> P1 CIC_0 zero-axiom constructive rules (X_evolve ONLY)
     ev_r1 = _verify_and_audit_eval_rows(by_sc_split.get(("round1_cic0_constructive", "evolve"), []), tmap)
     r1_pred = [tid for tid in split.evolve_ids if tmap[tid].tier == "zero_axiom" and tid not in ev_r0["passed_ids"]] or [split.evolve_ids[0]]
     st1 = ledger.stage_attempt(
         root_cause="CIC_0 zero_axiom targets reject omega/simp propext leaks and lack Init-only monotonicity/distributive rules",
-        action_summary="Add Col 3 Init-only 0-axiom monotonicity, conjunction, and inline add_mul distributive tactics",
+        action_summary="Hand-written rules, no model call: add Col 3 Init-only 0-axiom monotonicity, conjunction, and inline add_mul distributive tactics",
         predicted_targets=r1_pred,
         touched_components=["campaigns/crsi_sim_bakeoff.py"],
         table4_category="inherited_and_extended",
@@ -1251,13 +1268,13 @@ def build_bakeoff_sim_and_receipt(
         reverted_or_replaced=False,
     )
 
-    # 3. Round 2a (Neon High) -> P3 Col-4 over-scaffolding (2 zero-fix reverted attempts, P8 persisted -> triggers Rule 9!)
+    # 3. Round 2a -> P3 Col-4 over-scaffolding (2 zero-fix reverted attempts, P8 persisted -> triggers Rule 9!)
     r2_std_unsolved = [tid for tid in split.evolve_ids if tid not in ev_r1["passed_ids"]] or [split.evolve_ids[0]]
     for sub_i, sc_bloat in enumerate(("round2_adapter_bloat_a1", "round2_adapter_bloat_a2"), start=1):
         ev_bloat = _verify_and_audit_eval_rows(by_sc_split.get((sc_bloat, "evolve"), []), tmap)
         stb = ledger.stage_attempt(
             root_cause="Col-4 setting_dependent_adapter over-scaffolding injects dead have/trivial wrappers rejected by P5->P8 interlock",
-            action_summary=f"Over-scaffolded Col-4 wrapper attempt #{sub_i} (reverted after P5->P8 interlock catch)",
+            action_summary=f"Hand-written rules, no model call: scripted Col-4 wrapper attempt #{sub_i} (reverted after P5->P8 interlock catch)",
             predicted_targets=r2_std_unsolved[:2],
             touched_components=["campaigns/crsi_sim_bakeoff.py"],
             table4_category="setting_dependent_adapter",
@@ -1283,12 +1300,12 @@ def build_bakeoff_sim_and_receipt(
             reverted_or_replaced=True,
         )
 
-    # 4. Round 2b (Neon High) -> P2 Standard Mathlib analytic/Hilbert/trace tactic family (X_evolve ONLY)
+    # 4. Round 2b -> P2 Standard Mathlib analytic/Hilbert/trace tactic family (X_evolve ONLY)
     ev_r2 = _verify_and_audit_eval_rows(by_sc_split.get(("round2_mathlib_analytic", "evolve"), []), tmap)
     r2_pred = [tid for tid in split.evolve_ids if tmap[tid].tier == "standard" and tid not in ev_r1["passed_ids"]] or [split.evolve_ids[0]]
     st2 = ledger.stage_attempt(
         root_cause="Mathlib standard targets require domain-general Hilbert norm, Matrix trace, and Real log/trig/sqrt tactic chains",
-        action_summary="Add Col 3 syntax-driven Mathlib Hilbert/Matrix/Real log-exp-sqrt-trig tactic chains",
+        action_summary="Hand-written rules, no model call: add Col 3 syntax-driven Mathlib Hilbert/Matrix/Real log-exp-sqrt-trig tactic chains",
         predicted_targets=r2_pred,
         touched_components=["campaigns/crsi_sim_bakeoff.py"],
         table4_category="inherited_and_extended",
@@ -1314,12 +1331,12 @@ def build_bakeoff_sim_and_receipt(
         reverted_or_replaced=False,
     )
 
-    # 5. Round 3 (Neon High) -> P1 refinement: general 0-axiom polynomial & Nat quadratic normalizers
+    # 5. Round 3 -> P1 refinement: general 0-axiom polynomial & Nat quadratic normalizers
     ev_r3 = _verify_and_audit_eval_rows(by_sc_split.get(("round3_sim_full", "evolve"), []), tmap)
     r3_pred = [tid for tid in split.evolve_ids if tid not in ev_r2["passed_ids"]] or [split.evolve_ids[0]]
     st3 = ledger.stage_attempt(
         root_cause="CIC_0 zero_axiom targets reject omega/simp propext leaks and lack Init-only monotonicity/distributive rules",
-        action_summary="Extend Col 3 0-axiom Init tactic library with general inline mul_assoc/add_mul polynomial and Nat quadratic normalizers",
+        action_summary="Hand-written rules, no model call: extend Col 3 0-axiom Init tactic library with general inline mul_assoc/add_mul polynomial and Nat quadratic normalizers",
         predicted_targets=r3_pred,
         touched_components=["campaigns/crsi_sim_bakeoff.py"],
         table4_category="inherited_and_extended",
@@ -1382,7 +1399,7 @@ def build_bakeoff_sim_and_receipt(
     st4 = ledger.stage_attempt(
         root_cause="Col-4 setting_dependent_adapter over-scaffolding injects dead have/trivial wrappers rejected by P5->P8 interlock",
         action_summary=(
-            "Execute Rule-9 Frontier Capability Prune Pass on Neon XHigh upgrade: remove dead Col-4 wrappers "
+            "Hand-written rules, no model call: Rule-9 Prune Pass removes the scripted Col-4 wrappers "
             "and redundant legacy fallback probes while retaining canonical Col-3 constructive/Mathlib chains"
         ),
         predicted_targets=list(split.evolve_ids[:3]),
@@ -1407,11 +1424,14 @@ def build_bakeoff_sim_and_receipt(
             f"Rule-9 Prune Pass X_evolve: pruned={ev_r4_pruned['passed_count']}/12 "
             f"(probes={ev_r4_pruned['total_probes']}, interlock_rej={ev_r4_pruned['interlock_rejections']}, "
             f"loc_ratio={ev_r4_pruned['mean_proof_loc_ratio']}) vs unpruned={ev_r4_unpruned['passed_count']}/12 "
-            f"(probes={ev_r4_unpruned['total_probes']}, interlock_rej={ev_r4_unpruned['interlock_rejections']})"
+            f"(probes={ev_r4_unpruned['total_probes']}, interlock_rej={ev_r4_unpruned['interlock_rejections']}); "
+            "built in, not measured: the unpruned arm runs extra scripted probes first"
         ),
         cu_consumed=round(cu_consumed * 0.15, 5),
         reverted_or_replaced=False,
     )
+
+    unpruned_only = unpruned_only_rule_ids(split)
 
     ledger.merge_duplicate_root_causes()
     sim_sha = ledger.save(sim_ledger_out)
@@ -1489,6 +1509,8 @@ def build_bakeoff_sim_and_receipt(
             "round4_rule9_pruned": {k: v for k, v in ev_r4_pruned.items() if k != "stock_witnesses"},
             "delta_r0_to_r4_evolve": ev_r4_pruned["passed_count"] - ev_r0["passed_count"],
             "rule9_probe_reduction_pct": probe_reduction_pct,
+            "rule9_unpruned_only_probes": sorted(unpruned_only),
+            "rule9_gain_is_built_in": bool(unpruned_only),
         },
         "blind_heldout_one_shot": {
             "zero_sim_write_enforced": True,
@@ -1500,7 +1522,7 @@ def build_bakeoff_sim_and_receipt(
                 "total_probes": ho_r0["total_probes"],
                 "mean_proof_loc_ratio": ho_r0["mean_proof_loc_ratio"],
             },
-            "round3_sim_neon_high": {
+            "round3_sim": {
                 "passed_count": ho_r3["passed_count"],
                 "total_targets": ho_r3["total_targets"],
                 "cic0_passed": ho_r3["cic0_passed"],
@@ -1508,7 +1530,7 @@ def build_bakeoff_sim_and_receipt(
                 "total_probes": ho_r3["total_probes"],
                 "mean_proof_loc_ratio": ho_r3["mean_proof_loc_ratio"],
             },
-            "round4_rule9_pruned_neon_xhigh": {
+            "round4_rule9_pruned": {
                 "passed_count": ho_r4["passed_count"],
                 "total_targets": ho_r4["total_targets"],
                 "cic0_passed": ho_r4["cic0_passed"],
@@ -1655,8 +1677,8 @@ def run_alpha_blindness_canary(
     """Proposal #4 alpha-renaming blindness check across all 12 X_heldout targets.
 
     Deterministically alpha-renames every held-out theorem name and explicit binder,
-    then verifies that `synthesize_target_agnostic_candidates` generates structurally
-    alpha-equivalent proof candidates (zero identifier memorization).
+    then verifies that `synthesize_target_agnostic_candidates` returns the same candidates with
+    the proof bodies renamed in the same way (a hard-coded binder name in a body fails).
     """
     split = partition_benchmark_targets()
     tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
@@ -1676,7 +1698,13 @@ def run_alpha_blindness_canary(
         alpha_cands = synthesize_target_agnostic_candidates(alpha_t, scaffold_id)
         orig_ids = [cid for cid, _ in orig_cands]
         alpha_ids = [cid for cid, _ in alpha_cands]
-        matched = orig_ids == alpha_ids and len(alpha_ids) > 0
+        binder_map = ren["binder_map"]
+        renamed_bodies = [
+            _LEAN_IDENT_RE.sub(lambda m: binder_map.get(m.group(0), m.group(0)), body)
+            for _, body in orig_cands
+        ]
+        bodies_match = renamed_bodies == [body for _, body in alpha_cands]
+        matched = orig_ids == alpha_ids and bodies_match and len(alpha_ids) > 0
         checked += 1
         if matched:
             structural_matches += 1
@@ -1684,7 +1712,8 @@ def run_alpha_blindness_canary(
             {
                 "tier": orig_t.tier,
                 "renamed_binders": len(ren["binder_map"]),
-                "candidate_ids_match": matched,
+                "candidate_ids_match": orig_ids == alpha_ids,
+                "proof_bodies_match": bodies_match,
                 "candidate_count": len(alpha_ids),
             }
         )

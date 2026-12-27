@@ -49,6 +49,9 @@ def parse_pdg_2026_record(doc: dict[str, Any]) -> MetrologyMeasurement:
     unc_f = Fraction(unc_str)
     if unc_f <= 0:
         raise ValueError(f"PDG record {pid} must have strictly positive uncertainty")
+    if doc.get("error_negative"):
+        # Asymmetric errors: keep the larger side, as the HEPData adapter does
+        unc_f = max(unc_f, abs(Fraction(str(doc["error_negative"]))))
     return MetrologyMeasurement(
         source_standard="PDG-2026.0",
         record_id=pid,
@@ -57,7 +60,7 @@ def parse_pdg_2026_record(doc: dict[str, Any]) -> MetrologyMeasurement:
         value_rat=(val_f.numerator, val_f.denominator),
         uncertainty_rat=(unc_f.numerator, unc_f.denominator),
         cal_ancestors=tuple(str(x) for x in (doc.get("cal_ancestors") or [f"PDG-2026.0:{pid}"])),
-        doi=str(doc.get("doi") or "10.1093/ptep/ptac097"),
+        doi=str(doc.get("doi") or "").strip(),
     )
 
 
@@ -92,8 +95,12 @@ def parse_hepdata_101_table(doc: dict[str, Any]) -> list[MetrologyMeasurement]:
                     tot_var += e * e
             if tot_var <= 0:
                 raise ValueError(f"HEPData bin {vi}:{bi} missing positive error")
-            # Conservative outward rational sqrt bound (6 decimal digits)
-            sigma_f = Fraction(math.ceil(math.sqrt(float(tot_var)) * 1_000_000), 1_000_000)
+            # Conservative outward rational sqrt bound (6 decimal digits, more for sigma < 1,
+            # so that rounding up never adds more than one part in a million)
+            scale = 1_000_000
+            while tot_var * scale * scale < 10**12:
+                scale *= 10
+            sigma_f = Fraction(math.isqrt(math.ceil(tot_var * scale * scale) - 1) + 1, scale)
             out.append(
                 MetrologyMeasurement(
                     source_standard="HEPData-1.0.1",
@@ -202,7 +209,7 @@ def parse_bipm_dsi_quantity(doc: dict[str, Any]) -> MetrologyMeasurement:
         value_rat=(val_f.numerator, val_f.denominator),
         uncertainty_rat=(std_unc.numerator, std_unc.denominator),
         cal_ancestors=tuple(str(x) for x in (doc.get("cal_ancestors") or ["BIPM-SI-2019"])),
-        doi=str(doc.get("doi") or "10.59161/CGPM2018RES1E"),
+        doi=str(doc.get("doi") or "").strip(),
     )
 
 

@@ -10,7 +10,8 @@ Every item is serialized as a narrative-stripped static packet with BOTH:
     `axiom_and_def_surface_auditor`),
   - `code_signatures_only`: comments/docstrings AND proof bodies stripped (strictly for
     blind `warrant_fidelity_auditor` with `include_proof_body=False`),
-  - `transitive_data_defs`: relevant 2+-hop project data definitions.
+  - `transitive_data_defs`: always empty here (`[]`): this builder does not collect project data
+    definitions from other files, so an auditor sees only the slice itself.
 """
 from __future__ import annotations
 
@@ -282,10 +283,10 @@ def _load_src(rel: str, source_kind: str) -> str:
 
 
 def main() -> int:
+    global PHYSPROOF_DIR
     ap = argparse.ArgumentParser(description="Build 36-item stratified M0 vacuity benchmark.")
     ap.add_argument("--physproof-dir", type=Path, default=PHYSPROOF_DIR)
     args = ap.parse_args()
-    global PHYSPROOF_DIR
     PHYSPROOF_DIR = args.physproof_dir.resolve()
 
     items_out: list[dict[str, Any]] = []

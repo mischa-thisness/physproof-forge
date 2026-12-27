@@ -3,14 +3,14 @@
 
 Pure Python >= 3.10 standard-library module (`schema: "physproof-sim-skeleton-bridge/v1"`,
 `KERNEL_AUTHORITY == 0`):
-  - **SystemSIM -> ForgeSIM:** Extracts target-agnostic pure-`CIC_0` proof skeletons
-    (constructive `Nat`/`Int`/`BitVec` arithmetic identities, monotone bounds, bitwise
-    mask/shift/fold lemmas) from verified `physproof-system-sim/v1` ledgers and imports
-    them strictly as read-only untrusted candidate seeds into `ForgeSIM`'s `zero_axiom`
-    stratum.
-  - **ForgeSIM -> SystemSIM:** Extracts verified pure-`CIC_0` `Q4.11` / `GramPSD` /
-    constructive arithmetic skeletons from `physproof-forge-sim/v1` ledgers (while
-    enforcing `HeldOutLeakageError` so zero `X_heldout` targets ever cross the bridge).
+  - The skeletons are four fixed hints (`SYSTEM_CIC0_SKELETON_TEMPLATES`). No proof is
+    read from a ledger: the text of solved problems only selects which hints apply.
+  - **SystemSIM -> ForgeSIM:** Selects hints by the keywords in the solved problems of a
+    `physproof-system-sim/v1` ledger and imports them strictly as read-only untrusted
+    candidate seeds into `ForgeSIM`'s `zero_axiom` stratum.
+  - **ForgeSIM -> SystemSIM:** Selects hints the same way from a `physproof-forge-sim/v1`
+    ledger (while enforcing `HeldOutLeakageError` so zero `X_heldout` targets ever cross
+    the bridge).
   - Enforces fail-closed Constitutional Model Policy (`>= Gemini Neon`), TCB path
     filtering (`guards/*`, `metal/tcb/*`, `TRUST.md`, `Linter.lean`, `RootGates.lean`,
     `..`), and zero-PII scrubbing on every export and import.
@@ -27,7 +27,6 @@ from typing import Any, Iterable, Mapping, Sequence
 from forge.sim_ledger import (
     KERNEL_AUTHORITY,
     SCHEMA_FORGE_SIM,
-    HeldOutLeakageError,
     SimFirewallError,
     SimLedger,
     assert_sim_touched_components_allowed,
@@ -88,12 +87,18 @@ def _assert_bridge_components_safe(components: Sequence[str]) -> tuple[str, ...]
     return assert_sim_touched_components_allowed(components)
 
 
-def _match_skeletons(corpus_tokens: Sequence[str], *, include_unmatched: bool = False) -> list[dict[str, Any]]:
+def _has_keyword(keyword: str, haystack: str) -> bool:
+    """Whole words (or their plural) only: `mod` is in `p61_mod_reduce`, not in `module`. A keyword ending in `_` is a prefix."""
+    end = "" if keyword.endswith("_") else r"s?(?![a-z0-9])"
+    return re.search(rf"(?<![a-z0-9]){re.escape(keyword)}{end}", haystack) is not None
+
+
+def _match_skeletons(corpus_tokens: Sequence[str]) -> list[dict[str, Any]]:
     haystack = " ".join(corpus_tokens).lower()
     extracted: list[dict[str, Any]] = []
     for tmpl in SYSTEM_CIC0_SKELETON_TEMPLATES:
-        matched_kw = [kw for kw in tmpl["trigger_keywords"] if kw in haystack]
-        if matched_kw or include_unmatched:
+        matched_kw = [kw for kw in tmpl["trigger_keywords"] if _has_keyword(kw, haystack)]
+        if matched_kw:
             extracted.append(
                 {
                     "skeleton_id": tmpl["skeleton_id"],
@@ -113,7 +118,7 @@ def extract_system_sim_cic0_skeletons(
     *,
     policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
-    """Extract read-only pure-`CIC_0` proof skeletons from a verified `SystemSIM` ledger."""
+    """Select the fixed pure-`CIC_0` skeleton hints that match the solved problems of a `SystemSIM` ledger."""
     spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     raw = system_sim_path.read_text(encoding="utf-8")
     assert_zero_pii(raw, context=f"sim_bridge_read:{system_sim_path.name}")
@@ -131,7 +136,7 @@ def extract_system_sim_cic0_skeletons(
     for prob in doc.get("problems") or []:
         if not isinstance(prob, dict):
             continue
-        corpus_tokens.append(str(prob.get("root_cause") or ""))
+        verified_before = verified_attempts
         for att in prob.get("attempts") or []:
             if not isinstance(att, dict):
                 continue
@@ -144,8 +149,10 @@ def extract_system_sim_cic0_skeletons(
                 corpus_tokens.append(str(att.get("action") or ""))
                 corpus_tokens.append(str(att.get("observation") or ""))
                 corpus_tokens.extend(str(t) for t in (out.get("fixed") or []))
+        if verified_attempts > verified_before:
+            corpus_tokens.append(str(prob.get("root_cause") or ""))
 
-    extracted = _match_skeletons(corpus_tokens, include_unmatched=verified_attempts > 0)
+    extracted = _match_skeletons(corpus_tokens)
 
     bundle: dict[str, Any] = {
         "schema": SCHEMA_SIM_BRIDGE,
@@ -169,17 +176,16 @@ def extract_forge_sim_cic0_skeletons(
     held_out_ids: Iterable[str] = (),
     policy_model: str = DEFAULT_PHYSPROOF_MODEL,
 ) -> dict[str, Any]:
-    """Reverse bridge (`ForgeSIM -> SystemSIM`): extract `CIC_0` skeletons with zero held-out leakage."""
+    """Reverse bridge (`ForgeSIM -> SystemSIM`): select matching `CIC_0` hints with zero held-out leakage."""
     spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     ledger = SimLedger.load(forge_sim_path, held_out_ids=held_out_ids)
-    all_held_out = set(ledger._held_out_ids) | {str(x).strip() for x in held_out_ids if str(x).strip()}
 
     corpus_tokens: list[str] = []
     verified_attempts = 0
     for prob in ledger.problems:
         if str(prob.get("stratum", "")).strip() not in ("zero_axiom", "default", ""):
             continue
-        corpus_tokens.append(str(prob.get("root_cause") or ""))
+        verified_before = verified_attempts
         for att in prob.get("attempts") or []:
             touched = att.get("touched_components") or []
             if touched:
@@ -189,7 +195,11 @@ def extract_forge_sim_cic0_skeletons(
                 verified_attempts += 1
                 corpus_tokens.append(str(att.get("action") or ""))
                 corpus_tokens.append(str(att.get("observation") or ""))
+        if verified_attempts > verified_before:
+            corpus_tokens.append(str(prob.get("root_cause") or ""))
 
+    # The bundle holds only fixed text, so the ledger text that selects the hints is checked as well.
+    ledger._assert_no_held_out_name(" ".join(corpus_tokens), field_name="ForgeSIM->SystemSIM export source text")
     extracted = _match_skeletons(corpus_tokens)
 
     bundle: dict[str, Any] = {
@@ -203,12 +213,7 @@ def extract_forge_sim_cic0_skeletons(
         "skeleton_count": len(extracted),
         "skeletons": extracted,
     }
-    rendered = json.dumps(bundle, sort_keys=True)
-    for ho_id in sorted(all_held_out):
-        if ho_id and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ho_id)}(?![A-Za-z0-9_])", rendered):
-            raise HeldOutLeakageError(
-                f"Held-out target {ho_id!r} leaked into ForgeSIM->SystemSIM bridge export."
-            )
+    ledger._assert_no_held_out_name(json.dumps(bundle, sort_keys=True), field_name="ForgeSIM->SystemSIM bridge export")
     bundle["bundle_sha256"] = _sha256_obj(bundle)
     assert_zero_pii(json.dumps(bundle, sort_keys=True), context="sim_bridge_export_forge")
     return bundle
@@ -235,11 +240,7 @@ def import_skeletons_into_forge_sim(
     # Check held-out leakage across entire incoming bundle
     bundle_text = json.dumps(bridge_bundle, sort_keys=True)
     assert_zero_pii(bundle_text, context="sim_bridge_import")
-    for ho_id in sorted(ledger._held_out_ids):
-        if ho_id and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ho_id)}(?![A-Za-z0-9_])", bundle_text):
-            raise HeldOutLeakageError(
-                f"Held-out target {ho_id!r} leaked inside incoming SystemSIM bridge bundle."
-            )
+    ledger._assert_no_held_out_name(bundle_text, field_name="incoming SystemSIM bridge bundle")
 
     skeletons = bridge_bundle.get("skeletons") or []
     if not isinstance(skeletons, list) or not skeletons:
@@ -271,10 +272,10 @@ def import_skeletons_into_forge_sim(
     )
     rec = ledger.commit_attempt_outcome(
         attempt_id=staged.attempt_id,
-        passed_targets=[evolve_target],
-        total=1,
+        passed_targets=[],
+        total=0,
         observation_summary=(
-            f"Read-only SystemSIM->ForgeSIM skeleton seed registered "
+            f"Read-only SystemSIM->ForgeSIM skeleton seed registered, no proof was tried "
             f"(bundle_sha={str(bridge_bundle.get('bundle_sha256') or '')[:12]}, count={len(skel_ids)})"
         ),
         cu_consumed=0.0,

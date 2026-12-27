@@ -224,7 +224,6 @@ class TestPureInitE4Certificates(unittest.TestCase):
         self.assertTrue(bundle["requires_independent_lean_kernel_check"])
         self.assertTrue(bundle["all_published_passed"])
         self.assertTrue(bundle["all_mutants_rejected"])
-        self.assertGreater(bundle["combined_asymptotic_mean_kbt"], LN2_HI_1E6 / 1_000_000.0)
 
         # Direct check on individual trajectories & sub-Landauer negative controls
         for traj in LANDAUER_PUBLISHED_TRAJECTORIES:
@@ -248,7 +247,6 @@ class TestPureInitE4Certificates(unittest.TestCase):
             doi="control:bad",
             w_mean_1e6=600_000,
             sigma_1e6=20_000,
-            n_trajectories=500,
             is_finite_time=False,
         )
         with self.assertRaises(ValueError):

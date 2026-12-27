@@ -7,7 +7,9 @@ Pure-stdlib, zero-dependency orchestration & verification module (`etier=5`,
   `BlackJAX 1.7.1` Apache-2.0, `anesthetic` MIT, `CC-BY-4.0` runtime-only
   DESI DR2 / ACT DR6, and strictly `/tmp`-only wiped `spdx=null` catalogs;
   rejects PyPI naming-collision or copyleft packages and any non-CC0 leak onto
-  `PhysProof` / R2 surfaces fail-closed).
+  `PhysProof` / R2 surfaces fail-closed). `run_c4_colab` checks both remote scripts
+  this way before a machine starts. One named exception: `classy` (CLASS) runs only as
+  the reference solver on the Stage 1 machine and is never cached for Stage 2.
 - Typed `(z_bin, ObservableTag)` DESI DR2 BAO loader explicitly handling the
   Lya `z_eff = 2.330` `(DH_over_rs, DM_over_rs)` file-order swap, permuting
   the `13x13` covariance identically, and rejecting planted transpose mutants.
@@ -28,6 +30,7 @@ import hashlib
 import json
 import math
 import re
+import shlex
 import shutil
 import time
 from fractions import Fraction
@@ -67,7 +70,22 @@ C4_ALLOWED_RUNTIME_PACKAGES: dict[str, dict[str, str]] = {
     "jaxlib": {"pinned": "jaxlib", "spdx": "Apache-2.0"},
     "numpy": {"pinned": "numpy", "spdx": "BSD-3-Clause"},
     "scipy": {"pinned": "scipy", "spdx": "BSD-3-Clause"},
+    "optax": {"pinned": "optax", "spdx": "Apache-2.0"},
+    "chex": {"pinned": "chex", "spdx": "Apache-2.0"},
+    "toolz": {"pinned": "toolz", "spdx": "BSD-3-Clause"},
+    "pyyaml": {"pinned": "pyyaml", "spdx": "MIT"},
 }
+
+# Not on the permissive allowlist (license: docs/research/DR-20261208-D203_*.md): the CLASS reference
+# solver, installed on the Stage 1 machine only. Caching it for Stage 2 or installing it there is refused.
+C4_STAGE1_REFERENCE_TOOLS: frozenset[str] = frozenset({"classy"})
+C4_CANDL_DATA_CLONE = "/tmp/c4_candl_data"
+_PIP_OPTIONS_WITH_VALUE: frozenset[str] = frozenset({"--wheel-dir", "--dest", "--find-links"})
+
+# Largest accepted deviations from the reference values (candl_data test value; CLASS v3.4.5).
+# The recorded run stayed at or below 7.66e-4 against CLASS (docs/research/W3_campaign_receipts.md).
+C4_CANDL_MAX_ABS_ERROR = 1e-5
+C4_CLASS_MAX_REL_ERROR = 1e-3
 
 C4_PRIMARY_DATASETS: dict[str, dict[str, Any]] = {
     "candl_data": {
@@ -208,6 +226,56 @@ def validate_c4_dataset_surface(
             f"c4_non_cc0_surface_violation: dataset={dataset_id!r} (tier={tier}) forbidden on {target_surface!r}"
         )
     return tier
+
+
+def validate_c4_remote_script(
+    script: str,
+    *,
+    ephemeral_urls: Sequence[tuple[str, str]] = (),
+    reference_tools: frozenset[str] = frozenset(),
+) -> None:
+    """Apply the G0-SPDX package and dataset checks to everything a C4 shell script installs or downloads."""
+    for line in script.split("<<'PY'\n", 1)[0].splitlines():
+        tokens = shlex.split(line, comments=True)
+        if "pip" not in tokens:
+            continue
+        args = tokens[tokens.index("pip") + 1:]
+        for stop, tok in enumerate(args):
+            if tok in ("||", "&&", ";", "|") or tok.startswith(("2>", ">")):
+                args = args[:stop]
+                break
+        offline = "--no-index" in args
+        skip_value = False
+        command = ""
+        for tok in args:
+            if skip_value:
+                skip_value = False
+            elif tok.startswith("-"):
+                skip_value = tok in _PIP_OPTIONS_WITH_VALUE
+            elif not command:
+                command = tok
+            elif tok == "pip" or tok == C4_CANDL_DATA_CLONE or (offline and tok == "$whl"):
+                continue
+            elif not (command == "install" and canonicalize_pkg_name(tok) in reference_tools):
+                validate_c4_package(tok)
+
+    ephemeral = {url: slot for slot, url in ephemeral_urls}
+    for slot, url in ephemeral_urls:
+        validate_c4_dataset_surface(
+            dataset_id=slot, spdx=None, source_ref=url, target_surface="ephemeral_tmp"
+        )
+    for url in re.findall(r"https?://[^\s'\"\\]+", script):
+        if url in ephemeral:
+            continue
+        ref = url.removesuffix(".git").replace("zenodo.org/api/records/", "zenodo.org/records/")
+        meta = next((m for m in C4_PRIMARY_DATASETS.values() if m["source_ref"] == ref), None)
+        if meta is None:
+            raise ValueError(f"c4_undeclared_dataset: {url!r} is not in C4_PRIMARY_DATASETS")
+        tier = validate_c4_dataset_surface(
+            dataset_id=meta["dataset_id"], spdx=meta["spdx"], source_ref=url, target_surface="ephemeral_tmp"
+        )
+        if tier != meta["expected_tier"]:
+            raise ValueError(f"c4_dataset_tier_mismatch: {url!r} is {tier}, declared {meta['expected_tier']}")
 
 
 def normalize_observable_tag(raw_tag: str) -> str:
@@ -401,6 +469,16 @@ def exact_rational_mahalanobis_sq(
     }
 
 
+def rational_w0wa_covariance(c00: float, c01: float, c11: float) -> list[list[Fraction]]:
+    """Round a `(w0, wa)` covariance to rationals: 6 decimals, finer when a variance is too small for that."""
+    den = 1_000_000
+    smallest = min(c00, c11)
+    while 0.0 < smallest * den < 100.0:
+        den *= 10
+    f00, f01, f11 = (Fraction(round(c * den), den) for c in (c00, c01, c11))
+    return [[f00, f01], [f01, f11]]
+
+
 def compute_delta_mzp_conditioned_ellipsoid(
     *,
     w0_mean: float,
@@ -418,7 +496,9 @@ def compute_delta_mzp_conditioned_ellipsoid(
 
     Computes `d_M^2((-1, 0); Delta M_zp)` in exact rational arithmetic for every zero-point shift
     in `delta_mzp_grid_mag`, plus the exact closed-form minimum `|Delta M_zp^*|` needed to pull
-    LambdaCDM `(-1, 0)` inside the 2-dof `2-sigma` ellipsoid (`d_M^2 <= 6.1801`).
+    LambdaCDM `(-1, 0)` inside the 2-dof `2-sigma` ellipsoid (`d_M^2 <= 6.1801`), or `None` if no
+    shift does. `within_efstathiou_systematic_band` says whether that shift has the measured sign
+    and is no larger than the measured offset plus one error (`-0.0440 <= Delta M_zp^* <= 0`).
     """
     if sigma_w0 <= 0.0 or sigma_wa <= 0.0 or not (-1.0 < rho_w0_wa < 1.0):
         raise ValueError("c4_invalid_w0wa_covariance_params")
@@ -426,10 +506,10 @@ def compute_delta_mzp_conditioned_ellipsoid(
     def _to_frac(x: float) -> Fraction:
         return Fraction(round(x * quant_den), quant_den)
 
-    c00 = _to_frac(sigma_w0 * sigma_w0)
-    c11 = _to_frac(sigma_wa * sigma_wa)
-    c01 = _to_frac(rho_w0_wa * sigma_w0 * sigma_wa)
-    cov_rat = [[c00, c01], [c01, c11]]
+    cov_rat = rational_w0wa_covariance(
+        sigma_w0 * sigma_w0, rho_w0_wa * sigma_w0 * sigma_wa, sigma_wa * sigma_wa
+    )
+    (c00, c01), (_, c11) = cov_rat
     # Verify PSD via exact rational LDL^T
     exact_rational_ldlt(cov_rat)
 
@@ -467,8 +547,8 @@ def compute_delta_mzp_conditioned_ellipsoid(
             r2 = (-b_q + math.sqrt(disc)) / (2.0 * a_q)
             dmzp_star = min((r1, r2), key=lambda r: abs(r))
         else:
-            # Closest approach point along sensitivity ray if ray misses the 2-sigma contour
-            dmzp_star = -b_q / (2.0 * a_q)
+            # The sensitivity ray misses the 2-sigma contour: no shift brings LambdaCDM inside
+            dmzp_star = float("inf")
     else:
         dmzp_star = float("inf")
 
@@ -479,7 +559,7 @@ def compute_delta_mzp_conditioned_ellipsoid(
         "efstathiou_measured_offset_mag": -0.0360,
         "efstathiou_conservative_se_mag": 0.0080,
         "within_efstathiou_systematic_band": (
-            math.isfinite(dmzp_star) and abs(dmzp_star) <= 0.0440
+            math.isfinite(dmzp_star) and -0.0440 <= dmzp_star <= 0.0
         ),
     }
 
@@ -575,6 +655,7 @@ def build_c4_attribution_manifest(
                 "verified_sha256": run.get("sha256", ""),
                 "verified_md5": run.get("md5", ""),
                 "verified_bytes": int(run.get("bytes", 0)),
+                "verified_covers": run.get("covers", ""),
                 "zero_bytes_in_physproof_or_r2": True,
             }
         )
@@ -598,6 +679,7 @@ def build_c4_attribution_manifest(
         "generated_utc": generated_utc,
         "zero_bundled_raw_data": True,
         "runtime_packages": C4_ALLOWED_RUNTIME_PACKAGES,
+        "stage1_reference_tools": sorted(C4_STAGE1_REFERENCE_TOOLS),
         "primary_datasets": entries,
         "ephemeral_tmp_only_inputs": ephemeral_summary,
     }
@@ -724,9 +806,12 @@ try:
     shutil.copytree(act_dir, bundle_dir / act_dir.name)
     test_spec = cd_root / 'tests' / 'ACT_DR6_TTTEEE_test_spec.txt'
     shutil.copy2(test_spec, bundle_dir / 'ACT_DR6_TTTEEE_test_spec.txt')
+    bundle_files = sorted((p.relative_to(bundle_dir).as_posix(), p) for p in bundle_dir.rglob('*') if p.is_file())
+    bundle_list = ''.join(f'{{hashlib.sha256(p.read_bytes()).hexdigest()}}  {{rel}}\\n' for rel, p in bundle_files)
     manifest['artifacts']['candl_data'] = {{
-        'bytes': sum(p.stat().st_size for p in bundle_dir.rglob('*') if p.is_file()),
-        'sha256': hashlib.sha256(test_spec.read_bytes()).hexdigest(),
+        'bytes': sum(p.stat().st_size for _, p in bundle_files),
+        'sha256': hashlib.sha256(bundle_list.encode('utf-8')).hexdigest(),
+        'covers': 'all files of the staged ACT bundle: SHA-256 of the sorted "<sha256>  <path>" list',
         'act_yaml_rel': str(Path(act_dir.name) / act_yaml.name),
         'candl_data_version': str(getattr(candl_data, '__version__', 'git-main')),
     }}
@@ -906,6 +991,7 @@ try:
             'bytes': int(sum(f.get('size', 0) for f in z197.get('files', []))),
             'n_files': len(z197.get('files', [])),
             'md5': f0.get('checksum', '').replace('md5:', ''),
+            'covers': 'not downloaded: size of all files and MD5 of the first file, as Zenodo lists them',
             'license': str(z197.get('metadata', {{}}).get('license', {{}}).get('id', 'cc-by-4.0')),
         }}
     except Exception as e:
@@ -1228,6 +1314,7 @@ if act_rel and (STAGE / 'candl_act_bundle' / act_rel).is_file():
         'vmap_batch_256_ms': round(v_wall * 1000.0, 3),
         'evals_per_sec_fp64': round(256.0 / max(v_wall, 1e-9), 1),
     }}
+    assert candl_summary['abs_error_vs_official'] <= {C4_CANDL_MAX_ABS_ERROR!r}, f"candl-like misses the official ACT_DR6_TTTEEE test value: {{candl_summary}}"
     print('[C4-GPU-FP64] candl-like ACT_DR6_TTTEEE FP64 verified:', candl_summary, flush=True)
 
 # 3. Load DESI DR2 13-point BAO + CMB compressed prior + SNe Ia precision matrices in strict FP64
@@ -1361,6 +1448,7 @@ if 'class_bao_13' in arrs and cls_fid:
         'cpl_bao_max_rel_err_vs_class': round(float(rel_cpl), 7),
         'cpl_theta_s_rel_err_vs_class': round(float(rel_th_cpl), 7),
     }}
+    assert all(v <= {C4_CLASS_MAX_REL_ERROR!r} for v in class_check.values()), f"JAX integrator disagrees with CLASS v3.4.5: {{class_check}}"
     print('[C4-GPU-FP64] JAX FP64 vs CLASS v3.4.5 validation:', class_check, flush=True)
 
 # Build SN Ia likelihoods (Woodbury M_B-marginalized in strict FP64, with Delta M_zp shift on z < 0.1!)
@@ -1570,11 +1658,17 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
     dead_list = []
     t_ns0 = time.time()
     n_iters = 0
-    while n_iters < 320:
+    while True:
         integ = getattr(state, 'integrator', None)
         if integ is not None and hasattr(integ, 'logZ_live') and hasattr(integ, 'logZ'):
+            stop_reason = 'max_iterations_before_convergence'
             if n_iters > 5 and float(integ.logZ_live - integ.logZ) < -3.0:
+                stop_reason = 'converged'
                 break
+        else:
+            stop_reason = 'max_iterations_without_convergence_test'
+        if n_iters >= 320:
+            break
         rng, k_step = jax.random.split(rng)
         state, dead_info = step_fn(k_step, state)
         dead_list.append(dead_info)
@@ -1597,7 +1691,7 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
     stds = {{names[i]: round(float(np.sqrt(np.sum(w_post * ((samples_np[:, i] - means[names[i]]) ** 2)))), 6) for i in range(dim)}}
     out_rec = {{
         'dataset': sn_key, 'model': model_kind, 'prior': prior_name, 'delta_mzp_mag': delta_mzp,
-        'n_live': n_live, 'n_iters': n_iters, 'wall_s': round(time.time() - t_ns0, 2),
+        'n_live': n_live, 'n_iters': n_iters, 'stop_reason': stop_reason, 'wall_s': round(time.time() - t_ns0, 2),
         'prior_valid_fraction': round(frac_valid, 5),
         'chi2_map': round(chi2_map, 4), 'x_map': x_map,
         'logZ': round(logZ_val, 5), 'logZ_std': round(logZ_std, 5),
@@ -1615,7 +1709,7 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
         rho = c01 / math.sqrt(max(c00 * c11, 1e-18))
         out_rec['w0_wa_cov'] = [[round(c00, 8), round(c01, 8)], [round(c01, 8), round(c11, 8)]]
         out_rec['rho_w0_wa'] = round(rho, 5)
-    print(f'[C4-NSS] {{sn_key}} {{model_kind}} {{prior_name}} dMzp={{delta_mzp:+.3f}}: chi2={{chi2_map:.2f}} logZ={{logZ_val:.2f}}+-{{logZ_std:.2f}} dG={{d_g_val:.2f}} ({{out_rec["wall_s"]}}s)', flush=True)
+    print(f'[C4-NSS] {{sn_key}} {{model_kind}} {{prior_name}} dMzp={{delta_mzp:+.3f}}: chi2={{chi2_map:.2f}} logZ={{logZ_val:.2f}}+-{{logZ_std:.2f}} dG={{d_g_val:.2f}} {{stop_reason}} ({{out_rec["wall_s"]}}s)', flush=True)
     return out_rec
 
 runs = []
@@ -1688,6 +1782,26 @@ def _extract_json_block(stdout: str, begin_marker: str, end_marker: str) -> dict
     return json.loads(body)
 
 
+def check_c4_reference_errors(gpu_results: dict[str, Any]) -> dict[str, str]:
+    """Refuse results whose likelihood or integrator misses its reference value; name comparisons that did not run."""
+    candl = gpu_results.get("candl_act_dr6_fp64") or {}
+    candl_ran = not candl.get("skipped", not candl)
+    if candl_ran:
+        err = float(candl.get("abs_error_vs_official", math.nan))
+        if not err <= C4_CANDL_MAX_ABS_ERROR:
+            raise ValueError(
+                f"c4_candl_reference_mismatch: abs error {err} vs official value (max {C4_CANDL_MAX_ABS_ERROR})"
+            )
+    vs_class = gpu_results.get("class_v345_validation") or {}
+    for name, rel_err in vs_class.items():
+        if not float(rel_err) <= C4_CLASS_MAX_REL_ERROR:
+            raise ValueError(f"c4_class_reference_mismatch: {name}={rel_err} (max {C4_CLASS_MAX_REL_ERROR})")
+    return {
+        "candl_act_dr6_official_value": "passed" if candl_ran else "not_run",
+        "jax_vs_class_v345": "passed" if vs_class else "not_run",
+    }
+
+
 def assemble_c4_witness(
     *,
     stage_manifest: dict[str, Any],
@@ -1696,6 +1810,7 @@ def assemble_c4_witness(
     gpu_run_meta: dict[str, Any],
 ) -> dict[str, Any]:
     """Assemble full `out/c4_cosmology_witness.json` with exact rational LDL^T & prior-reversal audit."""
+    reference_checks = check_c4_reference_errors(gpu_results)
     runs = gpu_results.get("nss_runs", [])
     by_key: dict[tuple[str, str, str, float], dict[str, Any]] = {
         (r["dataset"], r["model"], r["prior"], round(float(r["delta_mzp_mag"]), 4)): r
@@ -1736,10 +1851,7 @@ def assemble_c4_witness(
         w0_m = float(w0wa_nom["posterior_mean"]["w0"])
         wa_m = float(w0wa_nom["posterior_mean"]["wa"])
         cov = w0wa_nom["w0_wa_cov"]
-        cov_rat = [
-            [Fraction(round(cov[0][0] * 1_000_000), 1_000_000), Fraction(round(cov[0][1] * 1_000_000), 1_000_000)],
-            [Fraction(round(cov[1][0] * 1_000_000), 1_000_000), Fraction(round(cov[1][1] * 1_000_000), 1_000_000)],
-        ]
+        cov_rat = rational_w0wa_covariance(cov[0][0], cov[0][1], cov[1][1])
         delta_vec = [
             Fraction(round((w0_m - (-1.0)) * 10_000), 10_000),
             Fraction(round((wa_m - 0.0) * 10_000), 10_000),
@@ -1773,10 +1885,7 @@ def assemble_c4_witness(
                 w0_s = float(rw["posterior_mean"]["w0"])
                 wa_s = float(rw["posterior_mean"]["wa"])
                 cov_s = rw["w0_wa_cov"]
-                cov_r = [
-                    [Fraction(round(cov_s[0][0] * 1_000_000), 1_000_000), Fraction(round(cov_s[0][1] * 1_000_000), 1_000_000)],
-                    [Fraction(round(cov_s[1][0] * 1_000_000), 1_000_000), Fraction(round(cov_s[1][1] * 1_000_000), 1_000_000)],
-                ]
+                cov_r = rational_w0wa_covariance(cov_s[0][0], cov_s[0][1], cov_s[1][1])
                 mah_s = exact_rational_mahalanobis_sq(
                     [Fraction(round((w0_s + 1.0) * 10_000), 10_000), Fraction(round(wa_s * 10_000), 10_000)],
                     cov_r,
@@ -1855,6 +1964,16 @@ def assemble_c4_witness(
         "class_v345_vs_jax_fp64": gpu_results.get("class_v345_validation", {}),
         "sn_galerkin_exactness": gpu_results.get("sn_galerkin_exactness", {}),
         "candl_act_dr6_fp64": gpu_results.get("candl_act_dr6_fp64", {}),
+        "reference_checks": reference_checks,
+        "nested_sampling_not_converged": [
+            {
+                **{k: r[k] for k in ("dataset", "model", "prior", "delta_mzp_mag")},
+                "n_iters": r.get("n_iters"),
+                "stop_reason": r.get("stop_reason", "not_recorded"),
+            }
+            for r in runs
+            if r.get("stop_reason") != "converged"
+        ],
         "desi_dr2_typed_bao_audit": {
             **stage_manifest.get("checks", {}).get("desi_dr2_live_bao", {}),
             "planted_z233_transpose_mutant_rejected": planted_mutant_caught,
@@ -1879,6 +1998,12 @@ def run_c4_colab(
     ledger_path: Path = DEFAULT_LEDGER_PATH,
 ) -> dict[str, Any]:
     """Execute Campaign C4 split Stage 1 (CPU WAN) -> Stage 2 (FP64 A100/H100 or native FP64 CPU)."""
+    validate_c4_remote_script(
+        build_c4_cpu_staging_script(ephemeral_sn_urls=ephemeral_urls),
+        ephemeral_urls=ephemeral_urls,
+        reference_tools=C4_STAGE1_REFERENCE_TOOLS,
+    )
+    validate_c4_remote_script(build_c4_gpu_fp64_script(n_live=n_live))
     stage_dir_local = Path("out/c4_staged")
     stage_dir_local.mkdir(parents=True, exist_ok=True)
     handoff_local = stage_dir_local / "c4_gpu_handoff.tar.gz"
@@ -1915,7 +2040,7 @@ def run_c4_colab(
     try:
         run_tag = time.strftime("%H%M%S", time.gmtime())
         if gpu_sku == "cpu-highram":
-            # Coordinator-approved native x86_64 IEEE-754 FP64 mode during Colab A100/H100 HTTP 503 outage:
+            # Coordinator-approved native x86_64 IEEE-754 FP64 mode, e.g. when Colab has no A100/H100:
             # Stage 1 WAN + CLASS + ephemeral /tmp staging, wipe /tmp/c4_cosmo_ephemeral, then Stage 2 strict FP64!
             def unified_payload(sess: str, hb: Any) -> dict[str, Any]:
                 t_s1 = time.monotonic()
@@ -1967,7 +2092,7 @@ def run_c4_colab(
                 "sku": "cpu-highram",
                 "wall_s": w2,
                 "cu_spent": round((w2 / 3600.0) * 0.26, 6),
-                "gpu_fallback_reason": gpu_fallback_reason or "colab_a100_h100_http_503_service_unavailable",
+                "gpu_fallback_reason": gpu_fallback_reason or "cpu_highram_selected_no_reason_given",
             }
         else:
             # Stage 1: CPU High-RAM WAN download, CLASS v3.4.5, Union3 MIT, candl_data MIT, ephemeral SNe

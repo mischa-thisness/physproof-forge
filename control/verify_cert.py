@@ -18,6 +18,12 @@ from control.q411_crown import (
 )
 
 
+def _require(condition: bool, message: str) -> None:
+    """Stop with exit code 1. Not an `assert`: `python -O` removes those."""
+    if not condition:
+        raise SystemExit(f"verify_cert: {message}")
+
+
 def main() -> None:
     if len(sys.argv) < 2:
         print("Usage: python -m control.verify_cert <duffing_cert.json>", file=sys.stderr)
@@ -28,19 +34,19 @@ def main() -> None:
     tree = tree_from_dict(data["tree"], spec.domain)
     c_trap = int(data.get("summary", {}).get("c_trap_q20", 16384))
 
-    assert check_ball_in_domain(spec), "check_ball_in_domain failed"
-    assert check_ball_trap(spec, c_trap), f"check_ball_trap(c_trap={c_trap}) failed"
-    assert verify_tree_exact(spec, spec.domain, tree), "verify_tree_exact failed"
+    _require(check_ball_in_domain(spec), "check_ball_in_domain failed")
+    _require(check_ball_trap(spec, c_trap), f"check_ball_trap(c_trap={c_trap}) failed")
+    _require(verify_tree_exact(spec, spec.domain, tree), "verify_tree_exact failed")
     digest = spec_sha256(spec)
-    assert digest == data["summary"]["sha256"], f"SHA-256 mismatch: {digest} != {data['summary']['sha256']}"
+    _require(digest == data["summary"]["sha256"], f"SHA-256 mismatch: {digest} != {data['summary']['sha256']}")
 
     passive = test_passive_baseline_fails(spec)
-    assert not passive["passive_verified"], "Passive u=0 unexpectedly passed!"
+    _require(not passive["passive_verified"], "Passive u=0 unexpectedly passed!")
 
     import copy
     tampered = copy.deepcopy(spec)
     tampered.controller.out_bias -= Q_WEIGHT_STEP
-    assert not verify_tree_exact(tampered, tampered.domain, tree), "1-LSB bias tamper was NOT rejected!"
+    _require(not verify_tree_exact(tampered, tampered.domain, tree), "1-LSB bias tamper was NOT rejected!")
 
     relu = check_nonlinear_relu_activity(spec)
     print(json.dumps({

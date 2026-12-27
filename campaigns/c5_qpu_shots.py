@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import time
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Sequence
@@ -245,6 +246,24 @@ def validate_arm_shot_budget(
         )
 
 
+# Archives with one sample count: its key, and the metrics that must stay null when it is zero
+_ZERO_SAMPLE_METRICS: dict[int, tuple[str, tuple[str, ...]]] = {
+    17817109: ("n_shots_total", ("hoeffding_eps_1e4", "max_connected_corr_by_distance")),
+    14641262: (
+        "n_shots",
+        (
+            "atom_loading_efficiency_eta",
+            "unmasked_rydberg_exc_mean",
+            "presequence_masked_rydberg_exc_mean",
+            "defect_bias_exc_abs",
+            "max_nn_correlator_bias_unmasked_vs_masked",
+            "hoeffding_eps_1e4",
+        ),
+    ),
+    23339851: ("n_shots_total", ("p1_min", "p1_max", "kl_to_mixed_bits_range", "hoeffding_eps_1e4")),
+}
+
+
 def validate_c5_archive_metrics(zenodo_id: int, metrics: dict[str, Any]) -> None:
     """Fail-closed zero-sample vacuity guard across all 6 C5 QPU archives."""
     status = str(metrics.get("status") or "empirical_parsed")
@@ -264,14 +283,31 @@ def validate_c5_archive_metrics(zenodo_id: int, metrics: dict[str, Any]) -> None
     elif zenodo_id == 20768087:
         n_bits = int(metrics.get("n_syndrome_bits") or 0)
         if n_bits <= 0:
-            if metrics.get("mean_defect_rate") is not None or metrics.get("diamond_upper_with_slack") is not None:
+            if any(
+                metrics.get(k) is not None
+                for k in ("mean_defect_rate", "mean_syndrome_bit_rate", "diamond_upper_with_slack")
+            ):
                 raise ValueError(
                     "c5_zero_sample_syndrome_vacuity: Zenodo 20768087 has n_syndrome_bits=0 "
-                    "and MUST NOT emit non-null mean_defect_rate or diamond_upper_with_slack"
+                    "and MUST NOT emit non-null mean_defect_rate, mean_syndrome_bit_rate or diamond_upper_with_slack"
                 )
             if status != "checksum_verified_only":
                 raise ValueError(
                     f"c5_zero_sample_status_mismatch: Zenodo 20768087 with n_syndrome_bits=0 "
+                    f"must have status='checksum_verified_only', got {status!r}"
+                )
+    elif zenodo_id in _ZERO_SAMPLE_METRICS:
+        count_key, metric_keys = _ZERO_SAMPLE_METRICS[zenodo_id]
+        if int(metrics.get(count_key) or 0) <= 0:
+            invented = [k for k in metric_keys if metrics.get(k) is not None]
+            if invented:
+                raise ValueError(
+                    f"c5_zero_sample_metric_vacuity: Zenodo {zenodo_id} has {count_key}=0 "
+                    f"and MUST NOT emit non-null {', '.join(invented)}"
+                )
+            if status != "checksum_verified_only":
+                raise ValueError(
+                    f"c5_zero_sample_status_mismatch: Zenodo {zenodo_id} with {count_key}=0 "
                     f"must have status='checksum_verified_only', got {status!r}"
                 )
     elif zenodo_id == 24031814:
@@ -363,9 +399,12 @@ def verify_pauli_diamond_dual_witness(
 def build_c5_attribution_manifest(
     archive_results: dict[str, Any],
     *,
-    generated_utc: str = "2026-12-14T08:00:00Z",
+    generated_utc: str | None = None,
 ) -> dict[str, Any]:
-    """Generate `ATTRIBUTION.json` pinning all 6 runtime-only `CC-BY-4.0` QPU Zenodo archives."""
+    """Generate `ATTRIBUTION.json` pinning all 6 runtime-only `CC-BY-4.0` QPU Zenodo archives.
+
+    `generated_utc` defaults to the current time.
+    """
     entries = []
     for zid in sorted(C5_QPU_ARCHIVES.keys()):
         meta = C5_QPU_ARCHIVES[zid]
@@ -389,7 +428,7 @@ def build_c5_attribution_manifest(
     return {
         "schema": "physproof-c5-attribution-v1",
         "campaign_id": "C5",
-        "generated_utc": generated_utc,
+        "generated_utc": generated_utc or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "charter_id": "CNL-20261214-15F6",
         "zero_bundled_raw_data": True,
         "archives": entries,
@@ -572,8 +611,18 @@ def analyze_17817109(zip_path):
                         lr_corr_by_dist[str(r)] = max(lr_corr_by_dist.get(str(r), 0.0), round(mx, 6))
             f.visititems(visit)
     shutil.rmtree(extract_dir, ignore_errors=True)
-    eps = hoeffding_eps(max(1, n_shots_total))
+    if n_shots_total <= 0:
+        return {{
+            'status': 'checksum_verified_only',
+            'n_h5_files': len(h5_files),
+            'n_shots_total': 0,
+            'hoeffding_eps_1e4': None,
+            'max_connected_corr_by_distance': None,
+            'sample_datasets': shapes,
+        }}
+    eps = hoeffding_eps(n_shots_total)
     return {{
+        'status': 'empirical_parsed',
         'n_h5_files': len(h5_files),
         'n_shots_total': n_shots_total,
         'hoeffding_eps_1e4': round(eps, 6),
@@ -670,30 +719,43 @@ def analyze_14641262(json_path):
     post_arr = np.asarray(post_rows, dtype=np.int64)
     n_valid = int(pre_arr.shape[0])
     n_atoms = int(pre_arr.shape[1]) if n_valid > 0 else 0
-    # Unmasked Rydberg excitation fraction (treats missing preSequence=0 atoms as postSequence=0 -> biased!)
-    # In Braket AHS: preSequence=1 atom loaded, postSequence=0 atom excited to Rydberg state, postSequence=1 ground state.
-    unmasked_exc = float(np.mean(1 - post_arr)) if n_valid > 0 else 0.0
-    # Properly preSequence-masked excitation fraction (conditioned on loaded atoms preSequence==1)
     loaded_mask = (pre_arr == 1)
     n_loaded_sites = int(np.sum(loaded_mask))
-    load_eff = float(np.mean(loaded_mask)) if n_valid > 0 else 0.0
-    masked_exc = float(np.mean((1 - post_arr)[loaded_mask])) if n_loaded_sites > 0 else 0.0
+    if n_loaded_sites <= 0:
+        return {{
+            'status': 'checksum_verified_only',
+            'n_shots': n_valid,
+            'n_atoms': n_atoms,
+            'n_perfect_load_shots': n_perfect_load,
+            'atom_loading_efficiency_eta': None,
+            'unmasked_rydberg_exc_mean': None,
+            'presequence_masked_rydberg_exc_mean': None,
+            'defect_bias_exc_abs': None,
+            'max_nn_correlator_bias_unmasked_vs_masked': None,
+            'hoeffding_eps_1e4': None,
+            'presequence_mask_applied': False,
+        }}
+    # Unmasked Rydberg excitation fraction (treats missing preSequence=0 atoms as postSequence=0 -> biased!)
+    # In Braket AHS: preSequence=1 atom loaded, postSequence=0 atom excited to Rydberg state, postSequence=1 ground state.
+    unmasked_exc = float(np.mean(1 - post_arr))
+    # Properly preSequence-masked excitation fraction (conditioned on loaded atoms preSequence==1)
+    load_eff = float(np.mean(loaded_mask))
+    masked_exc = float(np.mean((1 - post_arr)[loaded_mask]))
     # Compare nearest-neighbor two-point correlator <n_i n_(i+1)> - <n_i><n_(i+1)> unmasked vs preSequence-masked
     exc = (1 - post_arr).astype(np.float64)
-    unm_corrs = []
-    msk_corrs = []
+    nn_biases = []
     for i in range(max(0, n_atoms - 1)):
         c_unm = float(np.mean(exc[:, i] * exc[:, i + 1]) - np.mean(exc[:, i]) * np.mean(exc[:, i + 1]))
-        unm_corrs.append(c_unm)
         both_loaded = loaded_mask[:, i] & loaded_mask[:, i + 1]
         if np.sum(both_loaded) > 10:
             e1 = exc[both_loaded, i]
             e2 = exc[both_loaded, i + 1]
             c_msk = float(np.mean(e1 * e2) - np.mean(e1) * np.mean(e2))
-            msk_corrs.append(c_msk)
-    max_corr_bias = max((abs(a - b) for a, b in zip(unm_corrs, msk_corrs)), default=0.0)
-    eps = hoeffding_eps(max(1, n_valid))
+            nn_biases.append(abs(c_unm - c_msk))  # only pairs with enough jointly loaded shots
+    max_corr_bias = max(nn_biases, default=None)
+    eps = hoeffding_eps(n_valid)
     return {{
+        'status': 'empirical_parsed',
         'n_shots': n_valid,
         'n_atoms': n_atoms,
         'n_perfect_load_shots': n_perfect_load,
@@ -701,7 +763,7 @@ def analyze_14641262(json_path):
         'unmasked_rydberg_exc_mean': round(unmasked_exc, 6),
         'presequence_masked_rydberg_exc_mean': round(masked_exc, 6),
         'defect_bias_exc_abs': round(abs(unmasked_exc - masked_exc), 6),
-        'max_nn_correlator_bias_unmasked_vs_masked': round(max_corr_bias, 6),
+        'max_nn_correlator_bias_unmasked_vs_masked': round(max_corr_bias, 6) if max_corr_bias is not None else None,
         'hoeffding_eps_1e4': round(eps, 6),
         'presequence_mask_applied': True,
     }}
@@ -716,10 +778,15 @@ def analyze_23339851(tgz_path):
     n_shots_total = 0
     p1_values = []
     sample_info = []
+    n_pickled_refused = 0
     for p in npz_files:
-        z = np.load(p, allow_pickle=True)
+        z = np.load(p, allow_pickle=False)
         for k in z.files:
-            arr = z[k]
+            try:
+                arr = z[k]
+            except ValueError:  # object array: loading it would unpickle downloaded data
+                n_pickled_refused += 1
+                continue
             if isinstance(arr, np.ndarray) and arr.size >= 100 and np.issubdtype(arr.dtype, np.number):
                 flat = np.asarray(arr, dtype=np.float64).ravel()
                 uniq = np.unique(flat[:min(500, flat.size)])
@@ -731,15 +798,29 @@ def analyze_23339851(tgz_path):
                         sample_info.append({{'file': p.name, 'key': k, 'shape': list(arr.shape), 'p1': round(p1, 6)}})
                     break
     shutil.rmtree(extract_dir, ignore_errors=True)
+    if n_shots_total <= 0:
+        return {{
+            'status': 'checksum_verified_only',
+            'n_npz_files': len(npz_files),
+            'n_pickled_arrays_refused': n_pickled_refused,
+            'n_shots_total': 0,
+            'p1_min': None,
+            'p1_max': None,
+            'kl_to_mixed_bits_range': None,
+            'hoeffding_eps_1e4': None,
+            'sample_files': sample_info,
+        }}
     # Sandwiched Renyi / binary KL contraction diagnostic across observed excited-state populations
-    p_min = min(p1_values) if p1_values else 0.5
-    p_max = max(p1_values) if p1_values else 0.5
+    p_min = min(p1_values)
+    p_max = max(p1_values)
     # D_KL(p || 0.5) = 1 - H_2(p) >= 0 (contraction toward maximally mixed fixed point)
     d_kl_max = 1.0 - binary_entropy_bits(p_min)
     d_kl_min = 1.0 - binary_entropy_bits(p_max)
-    eps = hoeffding_eps(max(1, n_shots_total))
+    eps = hoeffding_eps(n_shots_total)
     return {{
+        'status': 'empirical_parsed',
         'n_npz_files': len(npz_files),
+        'n_pickled_arrays_refused': n_pickled_refused,
         'n_shots_total': n_shots_total,
         'p1_min': round(p_min, 6),
         'p1_max': round(p_max, 6),
@@ -759,6 +840,7 @@ def analyze_24031814(tgz_path):
     hp002_arm_a_fid = None
     hp002_arm_a_shots = 0
     hp002_arm_a_basis_shots = {{}}
+    hp002_arm_a_circuit_shots = []
     hp002_job_id = None
     hp002_total_shots = 0
     for p in all_files:
@@ -787,6 +869,7 @@ def analyze_24031814(tgz_path):
                     sh = int(cr.get('shots', 0))
                     bs = str(cr.get('basis', ''))
                     hp002_arm_a_shots += sh
+                    hp002_arm_a_circuit_shots.append(sh)
                     hp002_arm_a_basis_shots[bs] = hp002_arm_a_basis_shots.get(bs, 0) + sh
     shutil.rmtree(extract_dir, ignore_errors=True)
     spb = min(hp002_arm_a_basis_shots.values()) if hp002_arm_a_basis_shots else 0
@@ -802,6 +885,8 @@ def analyze_24031814(tgz_path):
         'arm_a_unduplicated_shots': hp002_arm_a_shots,
         'arm_a_shots_per_basis': spb,
         'arm_a_basis_shots': hp002_arm_a_basis_shots,
+        'arm_a_n_circuits': len(hp002_arm_a_circuit_shots),
+        'arm_a_shots_per_circuit': hp002_arm_a_circuit_shots[0] if len(set(hp002_arm_a_circuit_shots)) == 1 else None,
         'hoeffding_3basis_eps_1e4': round(eps_3b, 6) if eps_3b is not None else None,
         'holevo_1qubit_ceiling_bits': 1.0,
         'phase_aliasing_mse_floor': round((math.pi ** 2) / 16.0, 6),
@@ -874,21 +959,30 @@ def synthesize_c5_witness_bundle(raw_summary: dict[str, Any]) -> dict[str, Any]:
     # Exact 3-basis Bell-fidelity Hoeffding radius (F = (1 + <XX> - <YY> + <ZZ>)/4, M = shots_per_basis)
     eps_rate = hoeffding_3basis_bell_fidelity_slack(shots_per_basis, delta=1e-4)
 
-    p_num, p_den = rational_upper_bound(min(0.5, err_rate), denom=10_000)
-    z_num, z_den = rational_upper_bound(min(0.5, err_rate + eps_rate), denom=10_000)
+    # 2*p is the diamond distance of the Pauli channel for every p in [0, 1], so 1 is the only valid clip.
+    p_num, p_den = rational_upper_bound(err_rate, denom=10_000)
+    z_num, z_den = rational_upper_bound(min(1.0, err_rate + eps_rate), denom=10_000)
     dual_witness = verify_pauli_diamond_dual_witness(p_num, p_den, z_num, z_den)
     dual_witness["source_archive"] = "Zenodo-24031814 (ibm_fez OSIRIS HP-002 Arm A infidelity 1 - F_arm_a)"
     dual_witness["noise_model_scope"] = (
         "Effective 1-qubit Pauli-noise channel Phi_p parameterized strictly by p_err = 1 - F_arm_a "
         "(2*p_err diamond bound applies to this effective Pauli-noise model, NOT full process tomography)"
     )
+    # Circuit layout as parsed from the records; null when the summary does not contain it.
+    n_circuits = osiris.get("arm_a_n_circuits") or None
+    shots_per_circuit = osiris.get("arm_a_shots_per_circuit")
+    if n_circuits and shots_per_circuit and n_circuits * shots_per_circuit != arm_a_shots:
+        raise ValueError(
+            f"c5_arm_circuit_shot_mismatch: {n_circuits} circuits * {shots_per_circuit} shots != "
+            f"arm_a_unduplicated_shots={arm_a_shots}"
+        )
     dual_witness["arm_a_shot_budget"] = {
-        "job_id": osiris.get("hp002_job_id", "dbnchbgqtr0c73acppe0"),
+        "job_id": osiris.get("hp002_job_id") or None,
         "arm": "Arm A (Full-Access Inverse)",
-        "n_blocks": 3,
+        "n_blocks": n_circuits // 3 if n_circuits and n_circuits % 3 == 0 else None,
         "tomography_bases": ["XX", "YY", "ZZ"],
-        "n_circuits_arm_a": 9,
-        "shots_per_circuit": 2048,
+        "n_circuits_arm_a": n_circuits,
+        "shots_per_circuit": shots_per_circuit,
         "shots_per_basis": shots_per_basis,
         "n_shots_arm_a_unduplicated": arm_a_shots,
         "hp002_all_4_arms_unique_shots": hp002_unique_shots,
@@ -912,7 +1006,7 @@ def synthesize_c5_witness_bundle(raw_summary: dict[str, Any]) -> dict[str, Any]:
         "archives_empirically_parsed_count": sum(
             1
             for e in archives.values()
-            if isinstance(e, dict) and e.get("metrics", {}).get("status", "empirical_parsed") == "empirical_parsed"
+            if isinstance(e, dict) and e.get("metrics") and e["metrics"].get("status", "empirical_parsed") == "empirical_parsed"
         ),
         "archives": archives,
         "ibm_pauli_diamond_dual_witness": dual_witness,

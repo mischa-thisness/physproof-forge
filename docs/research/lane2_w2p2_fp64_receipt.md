@@ -87,9 +87,8 @@ Implemented in pure Python stdlib (`wave2/ipm_boed_fp64.py`) with exact rational
 ### 5.1 `LandauerRawTrajectoryCert`
 - **Certified Rational $\ln 2$ Bracket (8-term monotone arctanh series in `Fraction`):** `693147 / 10^6 < ln(2) < 693148 / 10^6`.
 - **Published Peer-Reviewed Trajectories (zero raw archives; scaled by $10^6$ in $k_B T$):**
-  - Bérut et al. (Nature 483, 187–189, 2012, `doi:10.1038/nature10872`): asymptotic `0.710000 ± 0.050000 k_B T` (`W_mean >= ln2_hi`, `W - sigma >= 0.95 * ln2_hi`, `PASS`), finite-time $\tau = 5\text{ s}$ `1.050000 ± 0.070000 k_B T` (`W - 3*sigma = 0.840000 >= ln2_hi`, `PASS`).
-  - Jun, Gavrilov & Bechhoefer (PRL 113, 190601, 2014, Table I, `doi:10.1103/PhysRevLett.113.190601`): asymptotic `0.710000 ± 0.030000 k_B T` (`W_mean >= ln2_hi`, `W - sigma = 0.680000 >= 0.98 * ln2_hi`, `PASS`), finite-time $4\tau_0$ `0.860000 ± 0.030000 k_B T` (`W - 3*sigma = 0.770000 >= ln2_hi`, `PASS`).
-  - Exact inverse-variance combined asymptotic mean: `0.710000 ± 0.025725 k_B T` (`> 1.0243 k_B T ln 2`).
+  - Jun, Gavrilov & Bechhoefer (PRL 113, 190601, 2014, Table I, `doi:10.1103/PhysRevLett.113.190601`): asymptotic `0.710000 ± 0.030000 k_B T` (`W_mean >= ln2_hi`, `W - sigma = 0.680000 >= 0.95 * ln2_hi`, `PASS`).
+  - Withdrawn: three further values (two attributed to Bérut et al. 2012, one finite-time value attributed to Jun et al. 2014), the cycle counts, and the combined mean built on them. The cited papers do not print them.
 - **Planted Sub-Landauer Negative Controls (`2/2 REJECTED`):** `mutantSubLandauerAsymptotic` (`0.520000 ± 0.030000 k_B T`, `> 5 sigma` violation below `ln2_lo`) and `mutantSubLandauerFiniteTime` (`0.700000 ± 0.030000 k_B T`, fails `3 sigma` finite-time margin) both evaluate `checkLandauerTrajectory = false` (`by decide`).
 
 ### 5.2 `AlphaRecoilTabletopCert`

@@ -5,11 +5,12 @@ Strictly off-kernel (`KERNEL_AUTHORITY == 0`), zero third-party dependencies in 
 (Python >= 3.10 standard library only). Compiles exact finite gate-table erasure lower bounds
 (`1-bit reset`, `2-bit NAND fiber=3`, `3-bit majority fiber=4`, `4-bit register clear fiber=16`)
 into pure-Peano zero-axiom `CIC_0` proof closures (`LandauerErasure.landauer_sound`),
-de-accelerating `Nat.{add,mul,ble,pow,beq}` to `Nat.peano_*`, and verifies every closure +
-fail-closed tamper mutant through BOTH:
+de-accelerating `Nat.{add,mul,ble,pow,beq}` to `Nat.peano_*`, and runs every closure +
+fail-closed tamper mutant through two programs. Only the first one checks the proof:
   1. `ndjson_pin --tier zero_axiom` + `kernel_primitives` + `nanoda_lib 0.4.33` (`kernel.wasm`,
      `proves_target == True`, `changed_builtins == []`, `< 200 ms` 1T Chrome 500 KB stack)
-  2. `noetheron-core-bdag` (`noetheron.wasm`, `rc == 0`, `flags == 0`, `< 200 ms` 1T).
+  2. `noetheron-core-bdag` (`noetheron.wasm`, `rc == 0`, `flags == 0`, `< 200 ms` 1T): structure
+     and hashes of the `.bdag` file. It has no type checker and also accepts a false certificate.
 """
 from __future__ import annotations
 
@@ -162,7 +163,7 @@ def compile_and_verify_landauer_certificate(
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Compile a validated Landauer spec to pure-Peano CIC_0 `.ndjson.gz` + `.bdag` and dual-Wasm check."""
+    """Compile a validated Landauer spec to pure-Peano CIC_0 `.ndjson.gz` + `.bdag`; check the proof and the file structure."""
     spec_summary = validate_landauer_erasure_spec(
         table=table,
         target_output=target_output,
@@ -223,6 +224,7 @@ def compile_and_verify_landauer_certificate(
             nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
         ),
         "noetheron_wasm_ok": bool(noeth_rec.get("ok")),
+        "noetheron_checks_proof": False,
         "noetheron_wasm_rc": int(noeth_rec.get("rc", -1)),
         "noetheron_flags": int(noeth_rec.get("flags", -1)),
         "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
@@ -321,7 +323,7 @@ def generate_landauer_erasure_receipt(
     noetheron_wasm_path: Path | None = None,
     specs: Sequence[LandauerCertificateSpec] | None = None,
 ) -> dict[str, Any]:
-    """Generate, dual-Wasm verify, mutant-test, and guard-validate the Landauer erasure receipt."""
+    """Generate, check (kernel.wasm: proof, noetheron.wasm: file structure), mutant-test, and guard-validate the Landauer erasure receipt."""
     chosen = tuple(specs) if specs is not None else default_landauer_certificate_specs()
     out_dir.mkdir(parents=True, exist_ok=True)
     cert_rows: list[dict[str, Any]] = []
@@ -378,7 +380,7 @@ def generate_landauer_erasure_receipt(
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compile and dual-Wasm verify pure-Peano CIC_0 Landauer erasure certificates."
+        description="Compile pure-Peano CIC_0 Landauer erasure certificates and check them with kernel.wasm (proof) and noetheron.wasm (file structure)."
     )
     parser.add_argument("--out-dir", type=Path, required=True, help="Output directory for .ndjson.gz, .bdag, and JSON receipt")
     parser.add_argument("--kernel-wasm", type=Path, default=None, help="Explicit path to kernel.wasm")

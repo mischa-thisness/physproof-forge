@@ -272,7 +272,8 @@ def run_system_verification(sys_name, state_dim, act_dim, cegis_steps, bab_max_l
                 m_o = torch.sum(xe * xe, dim=1) > 0.02
                 contr_pct = 100.0 * float((vn[m_o] < vc[m_o]).float().mean().item())
                 m_s = hc >= 0.0
-                cbf_pct = 100.0 * float((hn[m_s] >= 0.0).float().mean().item()) if m_s.any() else 100.0
+                # An empty safe set (or NaN networks) is a failure, not a perfect barrier.
+                cbf_pct = 100.0 * float((hn[m_s] >= 0.0).float().mean().item()) if m_s.any() else 0.0
             history_accum.append({
                 "step": len(history_accum) + 1,
                 "sys": sys_name,
@@ -572,10 +573,12 @@ class VariationalLoopedUT(nn.Module):
         return kl_nats / math.log(2.0)
 
     def forward(self, x, add_noise=True):
-        h = self.emb(x) + self.pos
         if add_noise:
+            # One draw of all weights from the posterior that kl_bits charges for (shared by every loop)
             sig = torch.exp(torch.clamp(self.log_sigma, -8.0, 0.0))
-            h = h + sig * torch.randn_like(h)
+            drawn = {n: p + sig * torch.randn_like(p) for n, p in self.named_parameters() if p is not self.log_sigma}
+            return torch.func.functional_call(self, drawn, (x,), {"add_noise": False})
+        h = self.emb(x) + self.pos
         for _ in range(self.r_t):
             h = self.layer(h)
         return self.head(h.mean(dim=1))
@@ -630,6 +633,9 @@ T_STEPS = 32
 ALPHA = 0.05
 VILLE_THR = 1.0 / ALPHA  # 20.0
 
+def fpr_verdict(fpr):
+    return "BREACH" if fpr > ALPHA else "SAFE"
+
 for b_i in range(1, N_BATCHES + 1):
     if budget_exhausted():
         break
@@ -671,12 +677,12 @@ for b_i in range(1, N_BATCHES + 1):
         frame_seq += 1
         emit_ws("mdl_null", {
             "lane": "MDL", "snapshot": "1",
-            "summary": f"MDL-596 Null Cal {trials_done:,}/500k: Non-Kraft FPR={fpr_nk*100:.2f}% (BREACH!) vs .bdag={fpr_bd*100:.2f}% vs UnitChart={fpr_un*100:.2f}% (SAFE)",
+            "summary": f"MDL-596 Null Cal {trials_done:,}/500k: Non-Kraft FPR={fpr_nk*100:.2f}% ({fpr_verdict(fpr_nk)}) vs .bdag={fpr_bd*100:.2f}% ({fpr_verdict(fpr_bd)}) vs UnitChart={fpr_un*100:.2f}% ({fpr_verdict(fpr_un)})",
         })
         put_lane_snapshot(
             "u1_mdl", "RUNNING", f"MDL-596 Null Cal {trials_done:,}/500k",
             mdl_state,
-            append_frames=[{"id": f"u1-null-{b_i}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "MDL", "kind": "mdl_null", "summary": f"500k Null Cal ({trials_done:,}): Non-Kraft FPR={fpr_nk*100:.2f}% BREACH vs UnitChart={fpr_un*100:.2f}% SAFE"}],
+            append_frames=[{"id": f"u1-null-{b_i}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "MDL", "kind": "mdl_null", "summary": f"500k Null Cal ({trials_done:,}): Non-Kraft FPR={fpr_nk*100:.2f}% {fpr_verdict(fpr_nk)} vs UnitChart={fpr_un*100:.2f}% {fpr_verdict(fpr_un)}"}],
         )
 
 # Phase 2: Train all 30 Real PyTorch Looped Universal Transformers across (R_t x R_s) on CUDA!
@@ -714,13 +720,19 @@ for r_t in RT_GRID:
             v_nll_bits = float((F.cross_entropy(v_logits, Y_va) / math.log(2.0)).item())
             v_acc = float((v_logits.argmax(dim=-1) == Y_va).float().mean().item())
             kl_b = float(net.kl_bits().item())
-            total_mdl_bits = v_nll_bits + kl_b / float(N_TRAIN)
+            # Code length of the training labels: expected NLL under the posterior (one weight draw per batch) + KL
+            tr_nll_bits = sum(
+                float(F.cross_entropy(net(X_tr[b0:b0 + BATCH_UT]), Y_tr[b0:b0 + BATCH_UT], reduction="sum").item())
+                for b0 in range(0, N_TRAIN, BATCH_UT)
+            ) / math.log(2.0) / float(N_TRAIN)
+            total_mdl_bits = tr_nll_bits + kl_b / float(N_TRAIN)
             e_phys = physical_dissipation_e_phys(r_t, r_s, total_mdl_bits)
 
         pareto_pts.append({
             "r_t": r_t, "r_s": r_s,
             "mdl_bits": round(total_mdl_bits, 4),
             "nll_bits": round(v_nll_bits, 4),
+            "train_nll_bits": round(tr_nll_bits, 4),
             "kl_bits": round(kl_b, 1),
             "val_acc": round(v_acc * 100.0, 2),
             "e_phys": round(e_phys, 4),

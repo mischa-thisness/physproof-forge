@@ -81,8 +81,29 @@ def conservative_poisson_lambda_rat(lam_tot: float, *, den: int = 100) -> tuple[
     """
     if not math.isfinite(lam_tot) or lam_tot <= 0.0 or den <= 0:
         raise ValueError(f"c3a_invalid_poisson_mean: lam_tot={lam_tot}, den={den}")
+    while Fraction(lam_tot) * den < 1:
+        den *= 10  # a finer denominator, so that the floor is not 0
     num = max(1, math.floor(lam_tot * den))
     return (num, den)
+
+
+def _poisson_cdf_float(n_obs: int, lam: float) -> float:
+    """`P(N <= n_obs | lam)` in float64, summed downwards from `k = n_obs`; 0.0 where it underflows."""
+    if n_obs >= lam:
+        # The upper tail is the short sum here, and its terms fall from `k = n_obs + 1` on.
+        k, term = n_obs + 1, math.exp((n_obs + 1) * math.log(lam) - lam - math.lgamma(n_obs + 2))
+        tail = 0.0
+        while term > 1e-18:
+            tail += term
+            k += 1
+            term *= lam / k
+        return max(0.0, 1.0 - tail)
+    term = math.exp(n_obs * math.log(lam) - lam - math.lgamma(n_obs + 1))
+    total = 0.0
+    for k in range(n_obs, -1, -1):
+        total += term
+        term *= k / lam
+    return min(1.0, total)
 
 
 def count_gross_vitells_upcrossings(q_profile: Sequence[float], u0: float = 1.0) -> int:
@@ -218,7 +239,7 @@ def analyze_dimuon_histogram_for_c3a(
             piv = max(range(col, 3), key=lambda r: abs(m[r][col]))
             m[col], m[piv] = m[piv], m[col]
             if abs(m[col][col]) < 1e-15:
-                return (0.0, -4.2, 8.0)
+                raise ValueError("c3a_background_fit_failed: singular Drell-Yan fit, no exclusion is computed")
             for r in range(col + 1, 3):
                 f = m[r][col] / m[col][col]
                 for k in range(col, 4):
@@ -228,17 +249,18 @@ def analyze_dimuon_histogram_for_c3a(
             sol[r] = (m[r][3] - sum(m[r][k] * sol[k] for k in range(r + 1, 3))) / m[r][r]
         return (sol[0], sol[1], sol[2])
 
-    if len(rows_x) >= 5:
-        ata = [[0.0] * 3 for _ in range(3)]
-        aty = [0.0] * 3
-        for xvec, yval, wval in zip(rows_x, ys, ws):
-            for r in range(3):
-                aty[r] += wval * xvec[r] * yval
-                for c_idx in range(3):
-                    ata[r][c_idx] += wval * xvec[r] * xvec[c_idx]
-        c0, c1, c2 = _solve_3x3(ata, aty)
-    else:
-        c0, c1, c2 = -15.0, -4.2, 8.0
+    if len(rows_x) < 5:
+        raise ValueError(
+            f"c3a_background_fit_failed: {len(rows_x)} usable bins above 200 GeV, 5 are needed, no exclusion is computed"
+        )
+    ata = [[0.0] * 3 for _ in range(3)]
+    aty = [0.0] * 3
+    for xvec, yval, wval in zip(rows_x, ys, ws):
+        for r in range(3):
+            aty[r] += wval * xvec[r] * yval
+            for c_idx in range(3):
+                ata[r][c_idx] += wval * xvec[r] * xvec[c_idx]
+    c0, c1, c2 = _solve_3x3(ata, aty)
 
     # Evaluate Poisson local excess test statistic q_i = 2 * [n_i ln(n_i / b_i) - (n_i - b_i)] for n_i > b_i else 0
     q_profile: list[float] = []
@@ -344,9 +366,9 @@ def analyze_dimuon_histogram_for_c3a(
             else:
                 p_sb_ub = 1.0
             rat_ub = [min(1_000_000, math.ceil(p_sb_ub * 1_000_000)), 1_000_000]
-        z_b = (n_win - b_win) / math.sqrt(max(1.0, b_win))
-        cl_b = max(0.05, 0.5 * (1.0 + math.erf(z_b / math.sqrt(2.0))))
-        cl_s_ub = min(1.0, p_sb_ub / cl_b)
+        # A small CL_b has to stay small: raising it would lower CL_s and exclude signals the data cannot exclude.
+        cl_b = _poisson_cdf_float(n_win, b_win)
+        cl_s_ub = min(1.0, p_sb_ub / cl_b) if cl_b > 0.0 else 1.0
         u1_bl_results.append({
             "model_id": "u1_b_minus_l",
             "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=False),
@@ -701,14 +723,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         runner.raise_if_machine_may_be_running()
         print(f"C3A_INCOMPLETE: {raw['files_processed']} of {C3A_TOTAL_FILES} files read, no exclusion is computed")
         return 1
-    cert = analyze_dimuon_histogram_for_c3a(
-        mass_edges_gev=raw["mass_edges_gev"],
-        counts=raw["counts"],
-        total_events_scanned=raw["total_events_scanned"],
-        total_dimuon_pairs=raw["total_dimuon_pairs"],
-        files_processed=raw["files_processed"],
-        total_bytes_streamed=raw["total_bytes_streamed"],
-    )
+    try:
+        cert = analyze_dimuon_histogram_for_c3a(
+            mass_edges_gev=raw["mass_edges_gev"],
+            counts=raw["counts"],
+            total_events_scanned=raw["total_events_scanned"],
+            total_dimuon_pairs=raw["total_dimuon_pairs"],
+            files_processed=raw["files_processed"],
+            total_bytes_streamed=raw["total_bytes_streamed"],
+        )
+    except ValueError:
+        runner.raise_if_machine_may_be_running()
+        raise
     Path(args.out_cert).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out_cert).write_text(json.dumps(cert, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(

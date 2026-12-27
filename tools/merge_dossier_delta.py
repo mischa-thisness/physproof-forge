@@ -58,6 +58,10 @@ def _trim_words(text: str, max_words: int, min_words: int = 0) -> str:
     return text
 
 
+class IncompleteDeltaError(ValueError):
+    """The author's input leaves out a finding that this tool must not make up."""
+
+
 def merge_one_module(
     skel: dict[str, Any],
     delta: dict[str, Any],
@@ -183,9 +187,7 @@ def merge_one_module(
         hyp_delta = "Explicit Lean 4 typeclass and domain binders enforce all paper assumptions."
 
     d_par = d_lit.get("ecosystem_parity") or (pilot.get("literature") or {}).get("ecosystem_parity") or {}
-    nov = str(d_par.get("novelty_class") or "first_in_lean4")
-    if nov not in ("first_known_formalization", "first_in_lean4", "stronger_or_cleaner", "independent_reformalization", "upstream_port", "scaffolding_or_toy"):
-        nov = "first_in_lean4"
+    nov = str(d_par.get("novelty_class") or "")
 
     # Gate 19 deterministic novelty_class lock
     exp_grade = skel["epistemic_audit"]["headline_scope_grade"]
@@ -194,12 +196,18 @@ def merge_one_module(
         nov = "upstream_port"
     elif exp_grade in ("toy_model", "statement_only") or exp_perm:
         nov = "scaffolding_or_toy"
+    elif nov not in ("first_known_formalization", "first_in_lean4", "stronger_or_cleaner", "independent_reformalization", "upstream_port", "scaffolding_or_toy"):
+        raise IncompleteDeltaError(f"{mod}: literature.ecosystem_parity.novelty_class is missing or unknown ({nov!r})")
+    if nov == "first_known_formalization":
+        unsurveyed = [k for k in ("mathlib4", "coq_rocq", "isabelle_afp") if not d_par.get(k)]
+        if unsurveyed:
+            raise IncompleteDeltaError(f"{mod}: first_known_formalization needs a survey of {', '.join(unsurveyed)}")
 
-    p_mathlib = _trim_words(str(d_par.get("mathlib4") or "None in Mathlib4 for this specific physical formalization."), 16)
-    p_physlib = _trim_words(str(d_par.get("physlib_physlean") or "Absent from Physlib."), 14)
-    p_coq = _trim_words(str(d_par.get("coq_rocq") or "None."), 12)
-    p_isa = _trim_words(str(d_par.get("isabelle_afp") or "None."), 12)
-    p_oth = _trim_words(str(d_par.get("other_lean") or "Standalone PhysProof formalization."), 14)
+    p_mathlib = _trim_words(str(d_par.get("mathlib4") or "Not surveyed."), 16)
+    p_physlib = _trim_words(str(d_par.get("physlib_physlean") or "Not surveyed."), 14)
+    p_coq = _trim_words(str(d_par.get("coq_rocq") or "Not surveyed."), 12)
+    p_isa = _trim_words(str(d_par.get("isabelle_afp") or "Not surveyed."), 12)
+    p_oth = _trim_words(str(d_par.get("other_lean") or "Not surveyed."), 14)
 
     if nov == "first_known_formalization":
         for pv in (p_mathlib, p_coq, p_isa):
@@ -230,20 +238,26 @@ def merge_one_module(
         if in_omni and omnibus_dois and b_ck not in omnibus_dois:
             in_omni = False
         eb = b.get("error_budget") or {}
-        yr_b = int(b.get("year") or 2022) if str(b.get("year") or "").isdigit() else 2022
+        # Without a year of its own, a benchmark has the year of the paper it cites (from the citation lock).
+        yr_s = str(b.get("year") or (lock_entries[b_ck].get("resolved") or {}).get("year") or "")
+        missing = [k for k in ("experiment", "measured_value", "agreement_sigma") if not b.get(k)]
+        if not yr_s.isdigit():
+            missing.append("year")
+        if missing:
+            raise IncompleteDeltaError(f"{mod}: benchmark {b_bk} lacks {', '.join(missing)}")
         valid_benchmarks.append({
-            "experiment": str(b.get("experiment") or "Published benchmark")[:70],
+            "experiment": str(b["experiment"])[:70],
             "bib_key": b_bk,
             "citation_key": b_ck,
-            "year": max(1900, min(2100, yr_b)),
-            "method_apparatus": _trim_words(str(b.get("method_apparatus") or "Laboratory measurement apparatus"), 14),
-            "measured_value": str(b.get("measured_value") or "Published value")[:60],
+            "year": max(1900, min(2100, int(yr_s))),
+            "method_apparatus": _trim_words(str(b.get("method_apparatus") or "Not stated."), 14),
+            "measured_value": str(b["measured_value"])[:60],
             "error_budget": {
-                "stat_1sigma": str(eb.get("stat_1sigma") or "combined_only (published 1-sigma)")[:55],
-                "sys_1sigma": str(eb.get("sys_1sigma") or "not_separately_reported")[:55],
-                "theory_or_model_err": str(eb.get("theory_or_model_err") or "Exact kernel bound")[:55],
+                "stat_1sigma": str(eb.get("stat_1sigma") or "not_stated")[:55],
+                "sys_1sigma": str(eb.get("sys_1sigma") or "not_stated")[:55],
+                "theory_or_model_err": str(eb.get("theory_or_model_err") or "not_stated")[:55],
             },
-            "agreement_sigma": str(b.get("agreement_sigma") or "Consistent within 2 sigma")[:50],
+            "agreement_sigma": str(b["agreement_sigma"])[:50],
             "falsifies_rivals": [str(x)[:50] for x in (b.get("falsifies_rivals") or [])[:2]],
             "indirect_downstream": bool(b.get("indirect_downstream", False)),
             "in_physproof_omnibus": in_omni,
@@ -404,7 +418,7 @@ def merge_one_module(
         guard0 = skel["epistemic_audit"]["adversarial_guards"][0] if skel["epistemic_audit"]["adversarial_guards"] else None
         cfs.append({
             "hypothesis_label": "Core domain & regularity binder",
-            "formal_binder": str(skel["default_headline_decl"] or m_decls[0]).rsplit(".", 1)[-1][:45],
+            "formal_binder": str(skel["default_headline_decl"] or min(m_decls)).rsplit(".", 1)[-1][:45],
             "what_breaks_if_dropped": "Omitting the explicit typeclass or domain hypothesis breaks kernel well-typedness and admits boundary countermodels.",
             "witness_kind": "kernel_theorem" if guard0 else "structural_boundary",
             "kernel_witness_decl": guard0,
@@ -692,8 +706,11 @@ def merge_one_module(
             c_base = int((115 if ctier == "deep" else 68) * scale)
             orig_k = doc["literature"]["lineage"]["origin"]["bib_key"]
             man_ks = [b for b in doc["literature"]["bib_keys"] if lock_entries.get(bib_to_canon.get(b, ""), {}).get("status") == "manual_primary_source"]
-            doc["literature"]["bib_keys"] = list(dict.fromkeys([orig_k] + man_ks[:1]))
-            doc["literature"]["lineage"]["direct_formalized_source"]["bib_key"] = doc["literature"]["bib_keys"][-1]
+            direct_k = doc["literature"]["lineage"]["direct_formalized_source"]["bib_key"]
+            keep_ks = [orig_k, direct_k]
+            if not set(keep_ks) & set(man_ks):
+                keep_ks += man_ks[:1]
+            doc["literature"]["bib_keys"] = list(dict.fromkeys(keep_ks))
             doc["literature"]["lineage"]["origin"]["ref"] = doc["literature"]["lineage"]["origin"]["ref"][:22]
             doc["literature"]["lineage"]["origin"]["role"] = _trim_chars_clean(doc["literature"]["lineage"]["origin"]["role"], max(20, c_base), 8)
             doc["pedagogy"]["glossary_anchors"] = doc["pedagogy"]["glossary_anchors"][: (1 if scale > 0.6 else 0)]
@@ -813,22 +830,33 @@ def merge_cone_deltas(
     if missing_mods:
         return False, {"ok": False, "errors": [f"Missing authored deltas for {len(missing_mods)} module(s): {missing_mods[:8]}"], "written_paths": []}
 
-    written_paths: list[Path] = []
+    docs: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    incomplete: list[str] = []
     for mod, skel in sorted(skeletons.items()):
-        doc = merge_one_module(
-            skel,
-            deltas_by_mod[mod],
-            vd=vd,
-            mv2=mv2,
-            all_decls=all_decls,
-            decls_by_mod=decls_by_mod,
-            companion_decls=companion_decls,
-            mod_metrics=mod_metrics,
-            lock_entries=lock_entries,
-            bib_to_canon=bib_to_canon,
-            glossary_ids=glossary_ids,
-            omnibus_dois=omnibus_dois,
-        )
+        try:
+            doc = merge_one_module(
+                skel,
+                deltas_by_mod[mod],
+                vd=vd,
+                mv2=mv2,
+                all_decls=all_decls,
+                decls_by_mod=decls_by_mod,
+                companion_decls=companion_decls,
+                mod_metrics=mod_metrics,
+                lock_entries=lock_entries,
+                bib_to_canon=bib_to_canon,
+                glossary_ids=glossary_ids,
+                omnibus_dois=omnibus_dois,
+            )
+        except IncompleteDeltaError as exc:
+            incomplete.append(str(exc))
+        else:
+            docs.append((skel, doc))
+    if incomplete:
+        return False, {"ok": False, "errors": incomplete, "written_paths": []}
+
+    written_paths: list[Path] = []
+    for skel, doc in docs:
         dest = live_dir / skel["target_relpath"]
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

@@ -13,9 +13,10 @@ Implements Wave 1C PR-1C.1 (`CNL-20261220-3702` · `DR-20261219-E82E`):
      multiplier `U` (det = +/-1), computing exact `ker_Z(A)` and solving exact
      integer dimensional systems `A x = b` with explicit anti-vacuity (`d = 0`
      collapse rejection).
-  4. 1-line `Coord(UnitChart.Natural, [d])` header checker over `PhysProof/Physics/*`
-     files (`>= 75%` contradiction-free on 50 files, 0 AST rewrites) plus a
-     40-mutant dimensional test suite (`>= 95%` = 38+/40 killed, 0 vacuous passes).
+  4. A guess of the unit chart for each `PhysProof/Physics/*` file from the symbol names in it,
+     plus a check of a few fixed textbook identities in that chart. The files' own equations
+     are not read, so this says nothing about whether they are dimensionally right.
+  5. A 40-mutant dimensional test suite (`>= 95%` = 38+/40 killed, 0 vacuous passes).
 """
 from __future__ import annotations
 
@@ -534,7 +535,7 @@ def run_40_mutant_benchmark() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# 50-File PhysProof/Physics/* 1-Line Header Quotient-Chart Analysis (0 AST Rewrites)
+# Unit chart guess and fixed textbook identities for 50 PhysProof/Physics/* files
 # ---------------------------------------------------------------------------
 _DECL_RE = re.compile(r"^(?:noncomputable\s+)?(?:def|theorem|lemma)\s+([A-Za-z0-9_'.]+)", re.MULTILINE)
 

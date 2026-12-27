@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
@@ -11,7 +12,7 @@ from campaigns.landauer_erasure_cert import (
     generate_landauer_erasure_receipt,
 )
 from campaigns.magic_polytope_cert import locate_noetheron_wasm
-from forge.nanoda_fastpath import locate_kernel
+from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.landauer_erasure_guard import (
     KERNEL_AUTHORITY,
     SCHEMA_LANDAUER_ERASURE_RECEIPT,
@@ -174,11 +175,13 @@ class TestLandauerErasureCampaign(unittest.TestCase):
             self.assertGreaterEqual(res["deficit"], 1, spec.cert_id)
 
     def test_end_to_end_dual_wasm_and_tamper_mutants(self) -> None:
+        if shutil.which("node") is None or resolve_default_kernel_wasm() is None:
+            self.skipTest("Node.js or a local kernel.wasm is not available")
         try:
-            _, kwasm = locate_kernel(None)
             nwasm = locate_noetheron_wasm(None)
-        except Exception:
-            self.skipTest("Local kernel.wasm or noetheron.wasm unavailable in isolated stage")
+        except FileNotFoundError:
+            self.skipTest("Local noetheron.wasm is not available")
+        _, kwasm = locate_kernel(None)  # a kernel that is there but fails its self-test is an error, not a skip
         with tempfile.TemporaryDirectory(prefix="pp-landauer-e2e-") as td:
             receipt = generate_landauer_erasure_receipt(
                 Path(td),

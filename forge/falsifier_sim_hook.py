@@ -34,6 +34,7 @@ import hashlib
 import importlib
 import inspect
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -79,9 +80,10 @@ SCHEMA_FALSIFIER_SIM_HOOK = "physproof-falsifier-sim-hook/v1"
 STATUS_FALSIFIED_CLASS_A = "FALSIFIED_CLASS_A_BEFORE_PROVE"
 STATUS_NO_COUNTEREXAMPLE = "NO_COUNTEREXAMPLE_FOUND"
 STATUS_CLASS_C_UNVERIFIED = "CLASS_C_CANDIDATE_UNVERIFIED"
+STATUS_INVALID_INPUT = "INVALID_CANDIDATE_INPUT"
 
 ALLOWED_INVOKE_PROVER_STATUSES: frozenset[str] = frozenset(
-    {STATUS_NO_COUNTEREXAMPLE, STATUS_CLASS_C_UNVERIFIED}
+    {STATUS_NO_COUNTEREXAMPLE, STATUS_CLASS_C_UNVERIFIED, STATUS_INVALID_INPUT}
 )
 
 SUPPORTED_FALSIFIER_FAMILIES: frozenset[str] = frozenset(
@@ -110,6 +112,10 @@ _LOCAL_HOSTNAME_RE = re.compile(
 
 class FalsifierHookError(ValueError):
     """Fail-closed exception for pre-proving falsifier gate or SIM hook violations."""
+
+
+class CandidateInputError(FalsifierError):
+    """`candidate_params` cannot be read as a candidate, so nothing was probed."""
 
 
 @dataclass(frozen=True)
@@ -141,20 +147,36 @@ def _is_exact_int(val: Any) -> bool:
 
 def _as_int_triple(val: Any, *, field_name: str) -> tuple[int, int, int]:
     if not isinstance(val, (list, tuple)) or len(val) != 3 or not all(_is_exact_int(x) for x in val):
-        raise FalsifierError(f"Expected 3-integer tuple for {field_name}, got {val!r}")
+        raise CandidateInputError(f"Expected 3-integer tuple for {field_name}, got {val!r}")
     return (int(val[0]), int(val[1]), int(val[2]))
+
+
+def _require_positive(params: Mapping[str, Any], *keys: str) -> None:
+    for k in keys:
+        if params[k] < 1:
+            raise CandidateInputError(f"Parameter {k!r} must be >= 1, got {params[k]!r}")
+
+
+def _has_non_finite_float(val: Any) -> bool:
+    if isinstance(val, float):
+        return not math.isfinite(val)
+    if isinstance(val, Mapping):
+        return any(_has_non_finite_float(v) for v in val.values())
+    if isinstance(val, (list, tuple)):
+        return any(_has_non_finite_float(v) for v in val)
+    return False
 
 
 def _parse_block_spec(raw: Any, *, field_name: str) -> BlockProjectorSpec:
     if isinstance(raw, BlockProjectorSpec):
         return raw
     if not isinstance(raw, Mapping):
-        raise FalsifierError(f"Expected BlockProjectorSpec or mapping for {field_name}")
+        raise CandidateInputError(f"Expected BlockProjectorSpec or mapping for {field_name}")
     mode = str(raw.get("mode", "")).strip()
     corner = raw.get("corner")
     blocks_raw = raw.get("blocks")
     if not _is_exact_int(corner) or not isinstance(blocks_raw, (list, tuple)):
-        raise FalsifierError(f"Invalid BlockProjectorSpec fields in {field_name}")
+        raise CandidateInputError(f"Invalid BlockProjectorSpec fields in {field_name}")
     blocks = tuple(_as_int_triple(blk, field_name=f"{field_name}.block") for blk in blocks_raw)
     return BlockProjectorSpec(mode=mode, corner=int(corner), blocks=blocks)
 
@@ -177,13 +199,14 @@ def _resolve_loewner(params: Mapping[str, Any]) -> tuple[LoewnerWitness, dict[st
     exact_keys = ("den", "a00", "a01", "a11", "b00", "b01", "b11", "vx", "vy")
     if all(k in params for k in exact_keys):
         if not all(_is_exact_int(params[k]) for k in exact_keys):
-            raise FalsifierError("Loewner exact witness parameters must all be integers")
+            raise CandidateInputError("Loewner exact witness parameters must all be integers")
+        _require_positive(params, "den")
         witness = LoewnerWitness(**{k: int(params[k]) for k in exact_keys})
         return witness, validate_loewner_witness(witness)
     if all(k in params for k in ("A", "B", "v")):
         witness = snap_loewner_from_gpu(dict(params))
         return witness, validate_loewner_witness(witness)
-    raise FalsifierError("Unsupported candidate_params schema for loewner_square")
+    raise CandidateInputError("Unsupported candidate_params schema for loewner_square")
 
 
 def _resolve_i3322(params: Mapping[str, Any]) -> tuple[I3322Witness, dict[str, Any]]:
@@ -191,10 +214,13 @@ def _resolve_i3322(params: Mapping[str, Any]) -> tuple[I3322Witness, dict[str, A
     if all(k in params for k in exact_keys):
         for k in ("dim", "psi_den", "a_den", "b_den"):
             if not _is_exact_int(params[k]):
-                raise FalsifierError(f"I3322 parameter {k!r} must be an integer")
+                raise CandidateInputError(f"I3322 parameter {k!r} must be an integer")
+        _require_positive(params, "dim", "psi_den", "a_den", "b_den")
         psi_raw = params["psi_diag"]
         if not isinstance(psi_raw, (list, tuple)) or not all(_is_exact_int(x) for x in psi_raw):
-            raise FalsifierError("I3322 psi_diag must be a sequence of integers")
+            raise CandidateInputError("I3322 psi_diag must be a sequence of integers")
+        if len(psi_raw) != params["dim"]:
+            raise CandidateInputError(f"I3322 psi_diag needs dim={params['dim']} entries, got {len(psi_raw)}")
         a_raw = params["a_specs"]
         b_raw = params["b_specs"]
         if (
@@ -203,7 +229,7 @@ def _resolve_i3322(params: Mapping[str, Any]) -> tuple[I3322Witness, dict[str, A
             or not isinstance(b_raw, (list, tuple))
             or len(b_raw) != 3
         ):
-            raise FalsifierError("I3322 a_specs and b_specs must each have length 3")
+            raise CandidateInputError("I3322 a_specs and b_specs must each have length 3")
         a_specs = tuple(_parse_block_spec(s, field_name=f"a_specs[{i}]") for i, s in enumerate(a_raw))
         b_specs = tuple(_parse_block_spec(s, field_name=f"b_specs[{i}]") for i, s in enumerate(b_raw))
         witness = I3322Witness(
@@ -217,9 +243,13 @@ def _resolve_i3322(params: Mapping[str, Any]) -> tuple[I3322Witness, dict[str, A
         )
         return witness, validate_i3322_witness(witness)
     if "dim" in params and "c_angles" in params:
+        if len(params["c_angles"]) != int(params["dim"]) - 1:
+            raise CandidateInputError(
+                f"I3322 c_angles needs dim - 1 entries for dim={params['dim']}, got {len(params['c_angles'])}"
+            )
         witness = snap_i3322_from_gpu(dict(params))
         return witness, validate_i3322_witness(witness)
-    raise FalsifierError("Unsupported candidate_params schema for i3322_ceiling")
+    raise CandidateInputError("Unsupported candidate_params schema for i3322_ceiling")
 
 
 def _resolve_kirkwood_dirac(params: Mapping[str, Any]) -> tuple[KirkwoodDiracWitness, dict[str, Any]]:
@@ -227,7 +257,8 @@ def _resolve_kirkwood_dirac(params: Mapping[str, Any]) -> tuple[KirkwoodDiracWit
     if all(k in params for k in exact_keys):
         for k in ("rho_den", "e_den", "f_den"):
             if not _is_exact_int(params[k]):
-                raise FalsifierError(f"Kirkwood-Dirac denominator {k!r} must be an integer")
+                raise CandidateInputError(f"Kirkwood-Dirac denominator {k!r} must be an integer")
+        _require_positive(params, "rho_den", "e_den", "f_den")
         witness = KirkwoodDiracWitness(
             rho_den=int(params["rho_den"]),
             rho=_as_int_triple(params["rho"], field_name="rho"),
@@ -240,20 +271,21 @@ def _resolve_kirkwood_dirac(params: Mapping[str, Any]) -> tuple[KirkwoodDiracWit
     if all(k in params for k in ("rho", "E", "F")):
         witness = snap_kirkwood_dirac_from_gpu(dict(params))
         return witness, validate_kirkwood_dirac_witness(witness)
-    raise FalsifierError("Unsupported candidate_params schema for kirkwood_dirac")
+    raise CandidateInputError("Unsupported candidate_params schema for kirkwood_dirac")
 
 
 def _resolve_yoshida4(params: Mapping[str, Any]) -> tuple[Yoshida4Witness, dict[str, Any]]:
     if "h_num" in params and "h_den" in params:
         if not (_is_exact_int(params["h_num"]) and _is_exact_int(params["h_den"])):
-            raise FalsifierError("Yoshida-4 h_num and h_den must be integers")
+            raise CandidateInputError("Yoshida-4 h_num and h_den must be integers")
+        _require_positive(params, "h_den")
         witness = Yoshida4Witness(h_num=int(params["h_num"]), h_den=int(params["h_den"]))
         return witness, validate_yoshida4_witness(witness)
     if "h_candidate" in params or "h" in params:
         raw_h = params["h_candidate"] if "h_candidate" in params else params["h"]
         witness = snap_yoshida4_from_gpu({"h_candidate": float(raw_h)})
         return witness, validate_yoshida4_witness(witness)
-    raise FalsifierError("Unsupported candidate_params schema for yoshida4_stability")
+    raise CandidateInputError("Unsupported candidate_params schema for yoshida4_stability")
 
 
 def _resolve_werner_holevo(
@@ -288,8 +320,19 @@ def _resolve_werner_holevo(
             "forge.werner_holevo_cic0 lacks compile_werner_holevo_disproof; deferring fail-open to prover.",
         )
 
+    vec = next((params[k] for k in ("w", "psi", "state_vec", "state") if params.get(k) is not None), None)
+    if (
+        not isinstance(vec, (list, tuple))
+        or len(vec) != 9
+        or not all(_is_exact_int(x) or isinstance(x, float) for x in vec)
+    ):
+        raise CandidateInputError("werner_holevo_renyi5 needs a vector of 9 numbers under 'w'")
+    # A float vector still has to be snapped to integers, also under the witness field name 'w'
+    needs_snap = snapper is not None and any(isinstance(x, float) for x in vec)
+    wh_error = getattr(wh_mod, "WernerHolevoError", FalsifierError)
+
     witness: Any = None
-    if witness_cls is not None:
+    if witness_cls is not None and not needs_snap:
         if is_dataclass(witness_cls):
             cls_fields = {f.name for f in fields(witness_cls)}
         else:
@@ -313,13 +356,19 @@ def _resolve_werner_holevo(
                 witness = None
 
     if witness is None and snapper is not None:
-        witness = snapper(dict(params))
+        try:
+            witness = snapper(dict(params))
+        except wh_error as exc:
+            raise FalsifierError(str(exc)) from exc
 
     if witness is None:
-        raise FalsifierError("Unsupported candidate_params schema for werner_holevo_renyi5")
+        raise CandidateInputError("Unsupported candidate_params schema for werner_holevo_renyi5")
 
     if validator is not None:
-        meta = validator(witness)
+        try:
+            meta = validator(witness)
+        except wh_error as exc:
+            raise FalsifierError(str(exc)) from exc
     else:
         meta = {
             "conjecture_id": "werner_holevo_renyi5_nonmultiplicative",
@@ -339,7 +388,8 @@ def assert_falsify_before_prove_gate(result: Mapping[str, Any]) -> None:
             `noetheron_bdag_flags & 0x3E == 0`, non-empty BLAKE3 `H_sig` and `.mmb` digest);
           * `saved_prover_budget`, if present, MUST be `True`.
       - When `should_invoke_prover is True`:
-          * `status` MUST be in `{"NO_COUNTEREXAMPLE_FOUND", "CLASS_C_CANDIDATE_UNVERIFIED"}`;
+          * `status` MUST be in `{"NO_COUNTEREXAMPLE_FOUND", "CLASS_C_CANDIDATE_UNVERIFIED",
+            "INVALID_CANDIDATE_INPUT"}`;
           * `saved_prover_budget` MUST be `False`.
     """
     if not isinstance(result, Mapping):
@@ -402,6 +452,8 @@ def probe_speculative_obligation(
     Returns a zero-PII `physproof-falsifier-sim-hook/v1` result dict:
       - No violating witness found (or `werner_holevo_cic0` absent):
         `status="NO_COUNTEREXAMPLE_FOUND"`, `should_invoke_prover=True`, `saved_prover_budget=False`.
+      - `candidate_params` unreadable (missing or misspelled key, wrong type or length), nothing probed:
+        `status="INVALID_CANDIDATE_INPUT"`, `should_invoke_prover=True`, `saved_prover_budget=False`.
       - Exact counterexample found with `verify_kernels=False`:
         `status="CLASS_C_CANDIDATE_UNVERIFIED"`, `should_invoke_prover=True`, `saved_prover_budget=False`
         (unverified Class-C candidates NEVER suppress Lean proving!).
@@ -438,14 +490,14 @@ def probe_speculative_obligation(
         context=f"falsifier_hook_input:{obligation_id}",
     )
 
-    def _no_counterexample(note: str) -> dict[str, Any]:
+    def _no_counterexample(note: str, status: str = STATUS_NO_COUNTEREXAMPLE) -> dict[str, Any]:
         out: dict[str, Any] = {
             "schema": SCHEMA_FALSIFIER_SIM_HOOK,
             "kernel_authority": KERNEL_AUTHORITY,
             "obligation_id": obligation_id,
             "family": family,
             "domain": domain,
-            "status": STATUS_NO_COUNTEREXAMPLE,
+            "status": status,
             "should_invoke_prover": True,
             "saved_prover_budget": False,
             "probe_note": note,
@@ -458,6 +510,8 @@ def probe_speculative_obligation(
     compiler: Callable[[Any], tuple[str, str, dict[str, Any]]]
 
     try:
+        if _has_non_finite_float(obligation.candidate_params):
+            raise CandidateInputError("candidate_params contain a NaN or infinite number")
         if family == "loewner_square":
             witness, meta = _resolve_loewner(obligation.candidate_params)
             compiler = compile_loewner_disproof
@@ -481,8 +535,10 @@ def probe_speculative_obligation(
             witness = wh_witness
             meta = wh_meta
             compiler = wh_compiler
-    except (FalsifierError, ValueError, TypeError) as exc:
-        return _no_counterexample(f"No valid counterexample found for {family}: {exc}")
+    except (ValueError, TypeError, LookupError) as exc:
+        if isinstance(exc, FalsifierError) and not isinstance(exc, CandidateInputError):
+            return _no_counterexample(f"No valid counterexample found for {family}: {exc}")
+        return _no_counterexample(f"Unreadable candidate_params for {family}: {exc}", STATUS_INVALID_INPUT)
 
     witness_dict = _witness_to_dict(witness)
     exact_metrics = {k: v for k, v in meta.items() if k != "mm0_claim"}

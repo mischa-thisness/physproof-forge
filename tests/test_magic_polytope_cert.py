@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import copy
+from functools import partial
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from campaigns.magic_polytope_cert import (
     default_magic_certificate_specs,
@@ -14,7 +17,7 @@ from campaigns.magic_polytope_cert import (
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
 )
-from forge.nanoda_fastpath import locate_kernel
+from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
     KERNEL_AUTHORITY,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
@@ -278,20 +281,26 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.assertGreater(res["margin_num"], 0, spec.cert_id)
 
     def test_end_to_end_dual_wasm_and_tamper_mutants(self) -> None:
+        if shutil.which("node") is None or resolve_default_kernel_wasm() is None:
+            self.skipTest("Node.js or a local kernel.wasm is not available")
         try:
-            _, kwasm = locate_kernel(None)
             nwasm = locate_noetheron_wasm(None)
-        except Exception:
-            self.skipTest("Local kernel.wasm or noetheron.wasm unavailable in isolated stage")
+        except FileNotFoundError:
+            self.skipTest("Local noetheron.wasm is not available")
+        _, kwasm = locate_kernel(None)  # a kernel that is there but fails its self-test is an error, not a skip
         with tempfile.TemporaryDirectory(prefix="pp-magic-e2e-") as td:
             specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS (< 1s total)
-            receipt = generate_magic_polytope_receipt(
-                Path(td),
-                kernel_wasm_path=kwasm,
-                noetheron_wasm_path=nwasm,
-                specs=specs,
-            )
-            validate_magic_cert_receipt(receipt)
+            # Is the certificate right? The time budget would answer how busy this machine is, so it is lifted here;
+            # test_rejects_... above checks that the guard enforces it.
+            validate = partial(validate_magic_cert_receipt, max_wasm_ms=float("inf"))
+            with mock.patch("campaigns.magic_polytope_cert.validate_magic_cert_receipt", validate):
+                receipt = generate_magic_polytope_receipt(
+                    Path(td),
+                    kernel_wasm_path=kwasm,
+                    noetheron_wasm_path=nwasm,
+                    specs=specs,
+                )
+            validate(receipt)
             self.assertEqual(len(receipt["certificates"]), 4)
             cert_ids = {c["id"] for c in receipt["certificates"]}
             self.assertIn("magic_2q_cs_exact_rom", cert_ids)

@@ -4,7 +4,8 @@ Strictly gated on Gate `G1-Human`:
 - NEVER sends automated HTTP requests to `hepdata.net` and NEVER attempts to bypass
   Cloudflare Turnstile or any anti-bot challenge.
 - Requires an explicit human-downloaded local HistFactory JSON / tarball staged with
-  a pinned SHA-256 and `ATTRIBUTION.json` (`CC-BY-4.0` or verified per-record license).
+  a pinned SHA-256 and `ATTRIBUTION.json` (`record_id` and `license_spdx`: `CC-BY-4.0`
+  or the verified per-record license; a missing or blocked license is refused).
 - Supports offline pure-stdlib HistFactory workspace inspection + rational CL_s /
   profile-likelihood receipt validation for 5 TeV `scalar_lq_s3` and `vector_lq_u1`
   (`arXiv:2503.20023`, `JHEP 12 (2025) 052`, `etier=5`), while keeping `u1_lmu_ltau`
@@ -19,7 +20,7 @@ import math
 from pathlib import Path
 from typing import Any, Sequence
 
-from guards.spdx_audit import SPDX_TIER_CC_BY_4, SPDX_TIER_HARD_BLOCKED, classify_spdx_policy
+from guards.spdx_audit import SPDX_TIER_HARD_BLOCKED, SPDX_TIER_SPDX_NULL, classify_spdx_policy
 
 C3B_HEPDATA_RECORD_ID = "ins2904423"
 C3B_TARGET_MODELS: tuple[str, ...] = ("scalar_lq_s3", "vector_lq_u1")
@@ -35,7 +36,6 @@ def verify_g1_human_staged_workspace(
     *,
     expected_sha256: str,
     attribution_path: Path,
-    license_spdx: str = "CC-BY-4.0",
 ) -> dict[str, Any]:
     """Fail-closed Gate `G1-Human` validator for a human-downloaded HEPData `ins2904423` workspace."""
     if not workspace_path.is_file():
@@ -47,13 +47,22 @@ def verify_g1_human_staged_workspace(
         raise GateG1HumanRequiredError(
             f"G1-Human gate blocked: missing {attribution_path.name} alongside staged HEPData workspace."
         )
+    attr = json.loads(attribution_path.read_text(encoding="utf-8"))
+    if attr.get("record_id") != C3B_HEPDATA_RECORD_ID:
+        raise ValueError(
+            f"ATTRIBUTION.json record_id mismatch: got {attr.get('record_id')!r}, expected {C3B_HEPDATA_RECORD_ID!r}"
+        )
+    # The license is the one the human wrote down for this record; none stated means not allowed.
+    license_spdx = attr.get("license_spdx")
     tier = classify_spdx_policy(
         dataset_id=f"hepdata-{C3B_HEPDATA_RECORD_ID}",
-        spdx=license_spdx,
+        spdx=license_spdx if isinstance(license_spdx, str) else None,
         source_ref=f"https://www.hepdata.net/record/{C3B_HEPDATA_RECORD_ID}",
     )
-    if tier == SPDX_TIER_HARD_BLOCKED:
-        raise ValueError(f"G0-SPDX rejected HEPData record: tier={tier}")
+    if tier in (SPDX_TIER_HARD_BLOCKED, SPDX_TIER_SPDX_NULL):
+        raise ValueError(
+            f"G0-SPDX rejected HEPData record: ATTRIBUTION.json license_spdx={license_spdx!r}, tier={tier}"
+        )
 
     raw = workspace_path.read_bytes()
     actual_sha = hashlib.sha256(raw).hexdigest()
@@ -61,11 +70,6 @@ def verify_g1_human_staged_workspace(
     if len(exp_clean) != 64 or actual_sha != exp_clean:
         raise ValueError(
             f"G1-Human SHA-256 mismatch for {workspace_path.name}: got {actual_sha[:16]}..., expected {exp_clean[:16]}..."
-        )
-    attr = json.loads(attribution_path.read_text(encoding="utf-8"))
-    if attr.get("record_id") != C3B_HEPDATA_RECORD_ID:
-        raise ValueError(
-            f"ATTRIBUTION.json record_id mismatch: got {attr.get('record_id')!r}, expected {C3B_HEPDATA_RECORD_ID!r}"
         )
     return {
         "gate": "G1-Human",

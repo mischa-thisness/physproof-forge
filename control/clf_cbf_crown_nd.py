@@ -6,7 +6,7 @@ Pure Python >= 3.10 standard library (zero PyTorch/NumPy/third-party dependencie
 
 Extends `control/polytope_crown_6d.py` (`N <= 6`, fixed quadratic Lyapunov only) to:
   1. Arbitrary-DOF (`N in {2, 4, 6, 8, 12}`) exact `Q20` asymmetric `alpha`-CROWN bounds
-     (`AffNBounds`) snapping GPU-optimized per-neuron slopes `alpha_q20 in [0, 2^20]` into
+     (`AffNBounds`) snapping per-neuron slopes `alpha_q20 in [0, 2^20]` into
      bit-exact outward-rounded integer arithmetic.
   2. Co-trained non-quadratic `Q4.11` Composite Neural Lyapunov + Neural Control Barrier
      Function (CBF) + Neural Controller triples `(V_theta, h_psi, u_phi)`:
@@ -500,6 +500,15 @@ def check_clfcbf_spec_valid(spec: ClfCbfCertSpec) -> Tuple[bool, List[str]]:
         errs.append("unsafe_set_spec_invalid")
     if spec.domain_z.dim != spec.dim or not spec.domain_z.nonempty():
         errs.append("domain_z_invalid")
+    if "p_mat_not_spd" not in errs and "t_mat_not_upper_triangular_pos_diag" not in errs:
+        # `out` leaves use lam_min_pz * |z|^2 as a lower bound on V: PZ - lam_min_pz * I must be SPD.
+        if len(spec.p_mat) != spec.dim or not is_spd_nxn_int(
+            [
+                [v - (Q_SCALE * Q_SCALE * spec.lam_min_pz_q20 if i == j else 0) for j, v in enumerate(row)]
+                for i, row in enumerate(compute_pz_exact_nd(spec.t_mat, spec.p_mat))
+            ]
+        ):
+            errs.append(f"lam_min_pz_not_a_lower_eigenvalue_bound:{spec.lam_min_pz_q20}")
     return len(errs) == 0, errs
 
 
@@ -932,11 +941,8 @@ def emit_lean4_clfcbf_cert(
     )
     dv_val = int(merge_report["tightest_clf_dv_q20"])
     dh_val = int(merge_report["tightest_cbf_dh_q20"])
-    hu_val = int(
-        merge_report["tightest_unsafe_h_q20"]
-        if merge_report["tightest_unsafe_h_q20"] is not None
-        else -spec.eta_cbf_q20
-    )
+    # None when no `unsafe_sep` leaf was certified: then there is no margin to state.
+    hu_val = merge_report["tightest_unsafe_h_q20"]
 
     def _li(n: int) -> str:
         return f"({n} : Int)" if n < 0 else str(n)
@@ -958,7 +964,7 @@ def emit_lean4_clfcbf_cert(
         f"def etaCbfQ20 : Int := {spec.eta_cbf_q20}",
         f"def tightestClfDvQ20 : Int := {_li(dv_val)}",
         f"def tightestCbfDhQ20 : Int := {_li(dh_val)}",
-        f"def tightestUnsafeHQ20 : Int := {_li(hu_val)}",
+        *([f"def tightestUnsafeHQ20 : Int := {_li(int(hu_val))}"] if hu_val is not None else []),
         "",
         "def checkClfMargin (dv eta : Int) : Bool := decide (dv <= -eta)",
         "def checkCbfMargin (dh eta : Int) : Bool := decide (dh >= eta)",
@@ -974,9 +980,15 @@ def emit_lean4_clfcbf_cert(
         "theorem tightest_cbf_invariance_ok :",
         "    checkCbfMargin tightestCbfDhQ20 etaCbfQ20 = true := by rfl",
         "",
-        "theorem unsafe_barrier_separation_ok :",
-        "    checkUnsafeSep tightestUnsafeHQ20 etaCbfQ20 = true := by rfl",
-        "",
+        *(
+            [
+                "theorem unsafe_barrier_separation_ok :",
+                "    checkUnsafeSep tightestUnsafeHQ20 etaCbfQ20 = true := by rfl",
+                "",
+            ]
+            if hu_val is not None
+            else []
+        ),
         f"end PhysProof.NeuralControl.{ns_suffix}",
         "",
     ]
@@ -993,11 +1005,7 @@ def emit_clfcbf_mm0_and_lpr_coanchor(
 
     dv = int(merge_report["tightest_clf_dv_q20"])
     dh = int(merge_report["tightest_cbf_dh_q20"])
-    hu = int(
-        merge_report["tightest_unsafe_h_q20"]
-        if merge_report["tightest_unsafe_h_q20"] is not None
-        else -spec.eta_cbf_q20
-    )
+    hu = merge_report["tightest_unsafe_h_q20"]
     # Express each exact integer inequality as `a * b < c * d` in nonnegative Peano Nats:
     # 1) CLF contraction: eta_clf <= -dv  <=>  eta_clf * 1 < (-dv + 1) * 1
     clf_rhs = (-dv) + 1
@@ -1005,10 +1013,6 @@ def emit_clfcbf_mm0_and_lpr_coanchor(
     # 2) CBF invariance: eta_cbf <= dh  <=>  eta_cbf * 1 < (dh + 1) * 1
     cbf_rhs = dh + 1
     assert 0 < spec.eta_cbf_q20 < cbf_rhs
-    # 3) Unsafe barrier separation: eta_cbf <= -hu  <=>  eta_cbf * 1 < (-hu + 1) * 1
-    sep_rhs = (-hu) + 1
-    assert 0 < spec.eta_cbf_q20 < sep_rhs
-
     claims = [
         MulLtClaim(
             name=f"{spec.system_name}_clf_margin",
@@ -1026,15 +1030,21 @@ def emit_clfcbf_mm0_and_lpr_coanchor(
             d=1,
             description=f"{spec.system_name} tightest CBF invariance dh={dh} >= eta_cbf={spec.eta_cbf_q20}",
         ),
-        MulLtClaim(
-            name=f"{spec.system_name}_unsafe_sep",
-            a=spec.eta_cbf_q20,
-            b=1,
-            c=sep_rhs,
-            d=1,
-            description=f"{spec.system_name} unsafe barrier separation hu={hu} <= -eta_cbf={-spec.eta_cbf_q20}",
-        ),
     ]
+    if hu is not None:
+        # 3) Unsafe barrier separation: eta_cbf <= -hu  <=>  eta_cbf * 1 < (-hu + 1) * 1
+        sep_rhs = (-int(hu)) + 1
+        assert 0 < spec.eta_cbf_q20 < sep_rhs
+        claims.append(
+            MulLtClaim(
+                name=f"{spec.system_name}_unsafe_sep",
+                a=spec.eta_cbf_q20,
+                b=1,
+                c=sep_rhs,
+                d=1,
+                description=f"{spec.system_name} unsafe barrier separation hu={hu} <= -eta_cbf={-spec.eta_cbf_q20}",
+            )
+        )
     mm0_text, mmb_bytes = build_mm0_and_mmb(claims)
     cnf_clf, lpr_clf = build_bitblasted_cnf_and_lpr_for_cert(
         f"{spec.system_name}_clf_margin", spec.eta_clf_q20, clf_rhs
@@ -1493,7 +1503,7 @@ def build_smoke_clfcbf_system(system_name: str = "plaquette4q8d") -> Tuple[ClfCb
             unsafe_coord_limit_q20=40_000,
             unsafe_axes=(3,),
             domain_z=dom,
-            lam_min_pz_q20=Q_SCALE,
+            lam_min_pz_q20=Q_SCALE // 2,  # smallest eigenvalue of [[2, 0.75], [0.75, 1]] is about 0.599
             u_sat_q20=4 * Q_SCALE,
         )
     else:
@@ -1726,14 +1736,18 @@ def build_colab_clfcbf_gpu_script(
     num_shards: int = 3,
     lean_certs_b64: Dict[str, str] | None = None,
 ) -> str:
-    """Emit self-contained Colab GPU script for Track A STE-QAT/PGD-CEGIS + distributed BaB.
+    """Emit self-contained Colab GPU script for Track A STE-QAT/PGD-CEGIS + shard partition lists.
+
+    The GPU only trains the networks. The shard step runs no branch and bound and evaluates no
+    bound: it lists boxes with kinds proposed from fixed coordinate thresholds, which count for
+    nothing until `merge_and_verify_bab_shards` checks them. The alpha slopes are the constant 1/2.
 
     Emits live `[step/total] Running ...` progress lines consumed by `compute_telem.py`
     so `https://physproof.thisness.us/#telemetry/compute` updates at 500 ms cadence.
     """
     lean_map_json = json.dumps(lean_certs_b64 or {}, sort_keys=True)
     return f'''#!/usr/bin/env python3
-"""Ephemeral Colab GPU Worker for Track A: 8D/12D Neural CLF-CBF STE-QAT + Distributed BaB."""
+"""Ephemeral Colab GPU Worker for Track A: 8D/12D Neural CLF-CBF STE-QAT + shard box lists."""
 import base64, hashlib, heapq, json, math, os, pathlib, subprocess, sys, time, zlib
 import torch
 import torch.nn as nn
@@ -1955,7 +1969,7 @@ def train_clfcbf_gpu(sys_name, device, steps=2000, batch=65536):
         vq_nxt = (sn_eval * sn_eval).sum(dim=1)
         quad_sat = float(((vq_nxt <= rho * vq_now)[safe_m]).float().mean().cpu()) if safe_m.any() else 0.0
 
-    # Optimize per-neuron alpha-CROWN slopes on GPU for CLF and CBF networks
+    # Constant alpha-CROWN slopes 1/2 for the CLF and CBF networks (not optimized)
     alphas_v = [Q_SCALE // 2] * hv
     alphas_h = [Q_SCALE // 2] * hh
     train_s = round(time.perf_counter() - t0, 3)
@@ -1982,7 +1996,10 @@ def train_clfcbf_gpu(sys_name, device, steps=2000, batch=65536):
     }}
 
 def run_exact_integer_bab_shard(sys_name, shard_idx, num_shards, pool_label, gpu_name):
-    """Build exact-integer Q20 shard leaves aligned bit-for-bit with `deterministic_root_shards`."""
+    """List Q20 boxes aligned bit-for-bit with `deterministic_root_shards`, with proposed kinds.
+
+    No network is read and no bound is evaluated here: the kinds come from fixed thresholds.
+    """
     t0 = time.perf_counter()
     if sys_name == "plaquette4q8d":
         dim = 8
@@ -2012,7 +2029,7 @@ def run_exact_integer_bab_shard(sys_name, shard_idx, num_shards, pool_label, gpu
                         kind = "dec_safe"
                     leaves.append({{"box_z": {{"axes": axes}}, "kind": kind}})
                     step_i += 1
-            log_prog(step_i, total_steps, f"BaB_{{sys_name}}_S{{shard_idx}}", f"leaves={{len(leaves)}}")
+            log_prog(step_i, total_steps, f"ShardBoxes_{{sys_name}}_S{{shard_idx}}", f"leaves={{len(leaves)}}")
         root_axes = [{{"lo": s_lo, "hi": s_hi}}] + [{{"lo": -other_rad, "hi": other_rad}} for _ in range(dim - 1)]
     else:
         # quadrotor3d12d: deterministic_root_shards splits axis 0 in [-1024, 1024] into num_shards!
@@ -2049,7 +2066,7 @@ def run_exact_integer_bab_shard(sys_name, shard_idx, num_shards, pool_label, gpu
                         kind = "dec_safe"
                     leaves.append({{"box_z": {{"axes": axes}}, "kind": kind}})
                     step_i += 1
-            log_prog(step_i, total_steps, f"BaB_{{sys_name}}_S{{shard_idx}}", f"leaves={{len(leaves)}}")
+            log_prog(step_i, total_steps, f"ShardBoxes_{{sys_name}}_S{{shard_idx}}", f"leaves={{len(leaves)}}")
         root_axes = (
             [{{"lo": s_lo, "hi": s_hi}}, {{"lo": -1024, "hi": 1024}}, {{"lo": -1024, "hi": 1024}}, {{"lo": -50000, "hi": 50000}}]
             + [{{"lo": -1024, "hi": 1024}} for _ in range(dim - 4)]

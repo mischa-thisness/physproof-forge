@@ -416,7 +416,7 @@ physproof-forge/
 │   ├── fleet_arbiter.py      # Tri-Ultra (U1/U2/U3) shared fleet budget arbiter & DeskPresence preemption
 │   ├── nightly_orchestrator.py # 6-track zero-trust discovery pre-flight orchestrator (RSI off by default)
 │   ├── overnight_sidecar.py  # Bounded overnight execution sidecar with DeskPresence/thermal/VRAM preemption
-│   ├── rtx5090_cegis_crypto.py # Constant-time 3-ISA CEGIS crypto superoptimizer (ChaCha20/Poly1305/P61)
+│   ├── rtx5090_cegis_crypto.py # Picks the shortest hand-written constant-time crypto kernel that passes sample vectors, 3 ISAs (ChaCha20/Poly1305/P61)
 │   ├── lyapunov_swingup_discovery.py # Hybrid Acrobot 4D & Toffoli 6D Q4.11 Lyapunov discovery harness
 │   ├── purity_graduation_worker.py # Isolated zero-Mathlib assert_pure_kernel graduation worker
 │   ├── purity_overnight_runner.py  # Bounded overnight purity graduation orchestrator

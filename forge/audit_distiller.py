@@ -8,8 +8,10 @@ Pure Python >= 3.10 standard-library module (`schema: "physproof-audit-distiller
   2. Filters fail-closed to actionable `critical` / `high` findings (`DISTILLABLE_SEVERITIES`),
      validates `>= Gemini Neon` provenance via `guards.model_policy`, enforces the
      `ForgeSIM` TCB firewall (`assert_sim_touched_components_allowed`), and scrubs zero-PII.
-  3. Maps each catch against live `$0` static checks in `forge.prover_swarm.check_epistemic_quality_interlock`
-     to classify `covered_by_interlock` vs. `open_interlock_gap`.
+  3. Runs the live `$0` check `forge.prover_swarm.check_epistemic_quality_interlock` on the Lean code
+     the audit rejected (`rejected_code`): `covered_by_interlock` only if that check rejects it too,
+     otherwise (also when a catch carries no code) `open_interlock_gap`. Keyword matches in the prose
+     are kept as a hint (`matched_rules`) and never count as coverage.
   4. Compiles every catch into a deterministic `ForgeSIM` problem/attempt record (`P8`
      failure persistence: `fixed=[]` while unmitigated, `fixed=[target_id]` once a `$0`
      interlock check + fixture + `guard_mutation.py` mutant covers it), followed by
@@ -47,7 +49,7 @@ _VERDICT_TO_SEVERITY: dict[str, str] = {
     "PASS": "info",
 }
 
-# Known deterministic $0 interlock rules already implemented in `forge/prover_swarm.py`
+# Prose keywords hinting at one of the deterministic $0 interlock rules already implemented in `forge/prover_swarm.py`
 # (`check_epistemic_quality_interlock` + `assert_no_forbidden_tactics` + `assert_statement_pin_preserved`).
 INTERLOCK_RULE_SIGNATURES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -85,10 +87,33 @@ INTERLOCK_RULE_SIGNATURES: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _live_interlock_findings(catch: Mapping[str, Any]) -> list[str]:
+    """Findings of the live `$0` interlock on the code the audit rejected (empty without code)."""
+    code = str(catch.get("rejected_code") or "").strip()
+    if not code:
+        return []
+    from forge.prover_swarm import ProverTarget, check_epistemic_quality_interlock
+
+    # The whole code as statement: the proof-length ratio then never rejects by itself.
+    target = ProverTarget(
+        target_id=str(catch.get("id") or "UNLABELED"),
+        niche="blind_audit",
+        tier=str(catch.get("tier") or "standard"),
+        imports=(),
+        statement_code=code,
+        decl_name="",
+        statement_sha256=hashlib.sha256(code.encode("utf-8")).hexdigest(),
+    )
+    return list(check_epistemic_quality_interlock(target, code).violations)
+
+
 def classify_interlock_coverage(
     catch: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Check whether a blind-audit catch is already covered by a `$0` interlock rule."""
+    """Check whether the live `$0` interlock rejects the code a blind audit rejected.
+
+    `matched_rules` only lists rules whose keywords occur in the prose; it is no evidence of coverage.
+    """
     text = " ".join(
         str(catch.get(k) or "")
         for k in ("id", "title", "rejected_shortcut", "kernel_fix", "first_unjustified_step", "findings_text")
@@ -97,10 +122,12 @@ def classify_interlock_coverage(
     for rule_id, pat in INTERLOCK_RULE_SIGNATURES:
         if pat.search(text):
             matched.append(rule_id)
+    findings = _live_interlock_findings(catch)
     return {
-        "covered": bool(matched),
+        "covered": bool(findings),
         "matched_rules": matched,
-        "status": "covered_by_interlock" if matched else "open_interlock_gap",
+        "interlock_findings": findings,
+        "status": "covered_by_interlock" if findings else "open_interlock_gap",
     }
 
 
@@ -160,7 +187,8 @@ def normalize_blind_audit_workflow_result(
         passed = bool(aud.get("passed", False))
         if passed and verdict == "PASS":
             continue
-        severity = _VERDICT_TO_SEVERITY.get(verdict, "high")
+        # `passed: false` with verdict PASS contradicts itself: raise it instead of dropping it as info.
+        severity = "high" if verdict == "PASS" else _VERDICT_TO_SEVERITY.get(verdict, "high")
         mode = str(aud.get("failure_mode") or f"mode_{idx}").strip()
         gap = str(aud.get("first_unjustified_step") or "unspecified_gap").strip()
         findings = [str(f).strip() for f in (aud.get("findings") or []) if str(f).strip()]
@@ -178,6 +206,7 @@ def normalize_blind_audit_workflow_result(
                 "first_unjustified_step": gap,
                 "rejected_shortcut": findings_text,
                 "findings_text": findings_text,
+                "rejected_code": str(aud.get("rejected_code") or workflow_result.get("rejected_code") or ""),
                 "kernel_fix": "",
                 "caught_before_merge": True,
             }
@@ -205,12 +234,12 @@ def distill_audit_catches_into_sim(
     spec = assert_physproof_model_allowed(policy_model, run_scope="standard", target_module_count=1)
     clean_components = assert_sim_touched_components_allowed(touched_components)
 
-    # Register target_id in evolve scope only if ledger has no fixed evolve set or already contains it
+    # Never book a catch on another target: with a fixed evolve set, target_id must be in it
     evolve_target = str(target_id).strip()
     if not evolve_target:
         raise SimFirewallError("target_id must be a non-empty string.")
     if ledger._evolve_ids and evolve_target not in ledger._evolve_ids:
-        evolve_target = sorted(ledger._evolve_ids)[0]
+        raise SimFirewallError(f"target_id {evolve_target!r} is not in the ledger's evolve set.")
 
     distilled: list[dict[str, Any]] = []
     skipped_low_severity: list[str] = []
@@ -231,7 +260,7 @@ def distill_audit_catches_into_sim(
 
         root_cause = f"Blind audit catch {cid} ({sev}): {title}"
         action_summary = (
-            f"Verified $0 interlock coverage ({', '.join(cov['matched_rules'])}) for {cid}"
+            f"Live $0 interlock rejects the audited code ({', '.join(f.split(':', 1)[0] for f in cov['interlock_findings'])}) for {cid}"
             if cov["covered"]
             else f"Opened P5->P8 epistemic interlock gap for {cid}; requires $0 check + negative fixture + guard mutant"
         )
@@ -275,6 +304,7 @@ def distill_audit_catches_into_sim(
             "attempt_id": rec["attempt_id"],
             "status": cov["status"],
             "matched_rules": cov["matched_rules"],
+            "interlock_findings": cov["interlock_findings"],
         }
         distilled.append(entry)
         if cov["covered"]:
@@ -310,6 +340,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--sim-ledger", required=True, help="Path to ForgeSIM sim_ledger.json (created or updated)")
     ap.add_argument("--policy-model", default=DEFAULT_PHYSPROOF_MODEL, help="Policy model (>= Gemini Neon)")
     ap.add_argument("--round", dest="round_num", type=int, default=1)
+    ap.add_argument(
+        "--target-id",
+        default="epistemic_interlock_ratchet",
+        help="Evolve target to book the catches on; must be in the ledger's evolve set if it has one",
+    )
     ap.add_argument("--out", default="", help="Optional path to write distillation summary JSON")
     args = ap.parse_args(argv)
 
@@ -334,6 +369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ledger,
         policy_model=args.policy_model,
         round_num=args.round_num,
+        target_id=args.target_id,
     )
     ledger.save(sim_path)
     if args.out:

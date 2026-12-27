@@ -95,6 +95,8 @@ For a full Gate `G2-Phase2` hybrid episode (`2,000` parallel `CLASS v3.4.5` eval
 | **Misspecification Gate**: Exact-LL Goodness-of-Fit OOD Rejection | **`98.0%`** (`OOD med χ²=53.78` vs `ID=5.81`, thr `21.96`) | **`99.0%`** (`OOD med χ²=58.69` vs `ID=10.02`, thr `25.19`) | **`>= 95.0%`** | **PASS** |
 | **Misspecification Gate**: In-Distribution False-Rejection Rate | **`0.0%` (`0.000`)** | **`1.0%` (`0.010`)** | **`<= 5.0%`** | **PASS** |
 
+**Correction:** In this recorded run the OOD trials also had `1.5×` the stated noise, on top of the `+6.5σ` shift, so its OOD rejection rates and OOD median χ² mix both effects. The driver now injects only the shift; no repeat run is recorded here yet.
+
 This empirically validates the `arXiv:2508.15593` hybrid screening architecture: RTX 5090 NPE proposes `512` high-density candidates in `~0.5–1.1 ms`, achieving `100.0%` exact-likelihood mode recall, while mandatory exact-likelihood goodness-of-fit re-scoring neutralizes amortized overconfidence on misspecified data (`98–99%` OOD rejection vs `0–1%` ID FPR).
 
 ---

@@ -214,22 +214,26 @@ class TestSimLedger(unittest.TestCase):
                     provenance=_valid_prov(),
                 )
 
-        # 4. Held-out ID text leaked into root_cause fails closed in render_sim_for_optimizer
+        # 4. Held-out ID text leaked into root_cause fails closed in stage_attempt and in render_sim_for_optimizer
         bad_ledger = SimLedger.from_split(split)
-        st = bad_ledger.stage_attempt(
-            root_cause=f"Leaky mention of {ho0} in prose",
-            action_summary="Attempt",
-            predicted_targets=[ev0],
-            touched_components=["forge/prover_swarm.py"],
-            table4_category="reused_directly",
-            provenance=_valid_prov(),
-        )
+        leaky = f"Leaky mention of {ho0} in prose"
+        clean = {
+            "action_summary": "Attempt",
+            "predicted_targets": [ev0],
+            "touched_components": ["forge/prover_swarm.py"],
+            "table4_category": "reused_directly",
+            "provenance": _valid_prov(),
+        }
+        with self.assertRaises(HeldOutLeakageError):
+            bad_ledger.stage_attempt(root_cause=leaky, **clean)
+        st = bad_ledger.stage_attempt(root_cause="Clean prose", **clean)
         bad_ledger.commit_attempt_outcome(
             attempt_id=st.attempt_id,
             passed_targets=[ev0],
             total=12,
             observation_summary="done",
         )
+        bad_ledger.problems[0]["root_cause"] = leaky  # as an older version stored it
         with self.assertRaises(HeldOutLeakageError):
             render_sim_for_optimizer(bad_ledger)
 

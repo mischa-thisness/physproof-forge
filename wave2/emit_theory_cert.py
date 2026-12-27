@@ -350,7 +350,12 @@ const [wasmPath, ndjsonPath, targetDecl] = process.argv.slice(1);
             raise RuntimeError(f"nanoda_lib kernel.wasm Node runner failed:\n{node_res.stderr}")
         wasm_out = json.loads(node_res.stdout.strip().splitlines()[-1])
         rep = wasm_out["report"]
-        ok = bool(rep.get("ok"))
+        # `ok` alone only says that the kernel accepted the file, not that the file proves the target.
+        ok = (
+            rep.get("ok") is True
+            and rep.get("target_found") is True
+            and rep.get("target_is_proof") is True
+        )
         axioms = rep.get("axioms", [])
         raw_mib = float(wasm_out["raw_mib"])
         verify_ms = float(wasm_out["verify_ms"])
@@ -446,6 +451,7 @@ def render_human_verdict_card(
     gate_blocked = bool(gate.get("claims_non_null_discovery")) and not bool(
         gate.get("promotion_allowed")
     )
+    pple_ok = pple_edge_report.get("validate_pple_rc") == 0
     all_pass = (
         planted_controls["passed"] == planted_controls["total"]
         and bool(nanoda_report["gate_g1_wasm_pass"])
@@ -453,6 +459,7 @@ def render_human_verdict_card(
         and bool(real_occam["two_sampler_gate_pass"])
         and bool(smelli_audit["gate_k2_pass"])
         and null_occam["nautilus_1x"]["log_b10"] < 2.0
+        and pple_ok
     )
     verdict = "PASS — GATE G1-MVW2 CLEARED" if all_pass else "FAIL — KILL CRITERION TRIGGERED"
     if all_pass and gate_blocked:
@@ -477,7 +484,7 @@ def render_human_verdict_card(
 | **4. Synthetic Null** | 4D WET Null `log B_10` (`nautilus` vs `dynesty`) | `log B_10 = {null_occam['nautilus_1x']['log_b10']}` (`±1 dec`: `{null_occam['prior_decade_sweep']['prior_0_1x_log_b10']}` / `{null_occam['prior_decade_sweep']['prior_10_0x_log_b10']}`), drift `{null_occam['two_sampler_drift_nats']} nats`, MDL `{null_occam['clean_room_mdl']['mdl_prefers']}` | `log B_10 < +2.0` (0 false BSM), drift `<= 1.5 nats` | `{'PASS' if null_occam['nautilus_1x']['log_b10'] < 2.0 and null_occam['two_sampler_gate_pass'] else 'FAIL'}` |
 | **5. Real 8-Obs Data** | Live `flavio`+`pyhf`+`PDG26`+`WP25` (`anesthetic d_G`) | `log B_10 = {real_occam['nautilus_1x']['log_b10']}`, `d_G = {real_occam['nautilus_1x']['d_g_anesthetic']}`, `dChi2 = {real_occam['profile_dchi2']}`, drift `{real_occam['two_sampler_drift_nats']} nats`, prior flip `{real_occam['prior_decade_sweep']['sign_flip_detected']}` | Two-sampler drift `<= 1.5 nats` | `{'PASS' if real_occam['two_sampler_gate_pass'] else 'FAIL'}` |
 | **6. Post-Hoc `smelli`** | Top surviving posterior modes (`fork->spawn`, BLAS=1) | Max `|dChi2_fast - dChi2_smelli_matched| = {smelli_audit['max_abs_dchi2_drift']}` across `{smelli_audit['modes_audited']}` modes (`{smelli_audit['elapsed_s']} s`) | `<= 2.0 dChi2` | `{'PASS' if smelli_audit['gate_k2_pass'] else 'FAIL'}` |
-| **7. Split `PPLE v1`** | `edge.wasm::validate_pple` + Zero-PII Receipt | `validate_pple_rc = {pple_edge_report.get('validate_pple_rc', 'n/a')}` (`{pple_edge_report.get('bytes', 0)} B`), `0` PII findings | `rc == 0`, exact `trust_tier` | `{'PASS' if pple_edge_report.get('validate_pple_rc', 0) == 0 else 'FAIL'}` |
+| **7. Split `PPLE v1`** | `edge.wasm::validate_pple` + Zero-PII Receipt | `validate_pple_rc = {pple_edge_report.get('validate_pple_rc', 'n/a')}` (`{pple_edge_report.get('bytes', 0)} B`), `0` PII findings | `rc == 0`, exact `trust_tier` | `{'PASS' if pple_ok else 'FAIL'}` |
 | **8. Blind Review Gate** | 3-Mode Blind Audit + Clean-Room Repro | `{gate['gate_status']}` (`claims_non_null={gate['claims_non_null_discovery']}`, `promotion_allowed={gate['promotion_allowed']}`) | Required iff non-null discovery claimed | `{gate_status_badge}` |
 | **9. Loop Saturation** | Trial-Adjusted Occam / Budget Monitor | `{sat['status']}` — {sat['reason']} | Halt early on plateau or trial budget | `{sat_badge}` |
 

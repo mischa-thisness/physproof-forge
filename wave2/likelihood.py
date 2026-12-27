@@ -60,7 +60,7 @@ class Mvw2LikelihoodContext:
     exp_central: np.ndarray
     inv_cov: np.ndarray
     cov: np.ndarray
-    jacobian_sm: np.ndarray  # exact finite-diff Jacobian dO/dC at SM for fast vectorized mode + exact checks
+    jacobian_sm: np.ndarray  # finite-diff Jacobian dO/dC at SM for the fast linear mode
     pyhf_model: Any
     pyhf_data: list[float]
     pdg_nnu_val: float
@@ -163,7 +163,7 @@ def build_mvw2_likelihood_context(
 
     inv_cov = np.linalg.inv(cov)
 
-    # Compute exact finite-difference Jacobian at SM (8x4) for quadratic-exact sanity cross-checks
+    # Compute the finite-difference Jacobian at SM (8x4) for the fast linear mode
     eps = 1e-3
     jac = np.zeros((len(MVW2_8_OBSERVABLES), 4), dtype=np.float64)
     for j in range(4):
@@ -298,9 +298,10 @@ def loglike_4d_wet_exact(
 ) -> float:
     """Evaluate joint log-likelihood (flavio 8-obs + pyhf 2-bin) in `float64`.
 
-    When `use_exact_flavio=False`, uses the exact quadratic Taylor expansion of the
-    8 `flavio` observables around SM (verified against exact `flavio` + exact `smelli`
-    at every surviving posterior mode in post-hoc auditing). When `use_exact_flavio=True`,
+    When `use_exact_flavio=False`, uses the first-order (linear) Taylor expansion of the
+    8 `flavio` observables around SM, so second-order terms such as `C10^2` in
+    `BR(Bs->mumu)` are missing (`posthoc_smelli_mode_audit` measures the difference from
+    exact `flavio` + exact `smelli` at every surviving posterior mode). When `use_exact_flavio=True`,
     calls `wilson` + `flavio.np_prediction` directly for every observable.
     """
     th = np.asarray(theta, dtype=np.float64)
@@ -315,7 +316,7 @@ def loglike_4d_wet_exact(
     if not include_pyhf:
         return ll_flav
 
-    # LHC dim-6 contact interaction signal strength mu = 0.05 * ||theta||^2 (non-negative)
+    # Placeholder dim-6 contact interaction signal strength mu = 0.05 * ||theta||^2 (non-negative)
     mu_sig = 0.05 * float(np.dot(th, th))
     pars = [mu_sig] + list(ctx.pyhf_model.config.suggested_init()[1:])
     ll_pyhf = float(ctx.pyhf_model.logpdf(pars, ctx.pyhf_data)[0])

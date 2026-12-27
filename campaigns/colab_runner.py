@@ -1324,11 +1324,13 @@ class LaneBCampaignRunner:
             # 5. Execute campaign workload
             result_payload = payload_fn(spec.session_name, heartbeat)
             heartbeat()
-            run_status = "completed"
-            run_notes = "clean_completion"
+            # A payload that reports its own failure instead of raising did not complete.
+            payload_ok = result_payload.get("ok") is not False
+            run_status = "completed" if payload_ok else "failed"
+            run_notes = "clean_completion" if payload_ok else "payload_reported_failure"
             outcome.update(
                 {
-                    "ok": True,
+                    "ok": payload_ok,
                     "run_id": run_id,
                     "session_name": spec.session_name,
                     "sku": sku_key,

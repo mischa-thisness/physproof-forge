@@ -90,6 +90,7 @@
       "source_ref": "https://github.com/Lbalkenhol/candl_data",
       "spdx_tier": "PERMISSIVE_RUNTIME",
       "verified_bytes": 31290954,
+      "verified_covers": "bytes: whole ACT bundle; sha256: ACT_DR6_TTTEEE_test_spec.txt only",
       "verified_md5": "",
       "verified_sha256": "aecd6dfb6445489489fe5a4c015bbc86ba51cc2d4107d6c93d3c0a52599e5da8",
       "zero_bytes_in_physproof_or_r2": true

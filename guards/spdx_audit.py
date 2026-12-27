@@ -33,10 +33,12 @@ from __future__ import annotations
 
 import argparse
 import importlib.metadata as md
+import io
 import json
 import re
 import sqlite3
 import sys
+import tokenize
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -77,6 +79,8 @@ BANNED_RUNTIME_BINARIES: frozenset[str] = frozenset(
         "tform.exe",
         "sage",
         "sage.exe",
+        "class",
+        "class.exe",
         "libclass.a",
         "nocompiler",
         "nocompiler.exe",
@@ -86,6 +90,9 @@ BANNED_RUNTIME_BINARIES: frozenset[str] = frozenset(
         "nocompiler-typed.exe",
     }
 )
+
+# Native binaries by name, including versioned Linux libraries such as `libx.so.5`
+NATIVE_BINARY_RE = re.compile(r"\.(?:pyd|dll|exe|a|dylib|so(?:\.\d+)*)$", re.IGNORECASE)
 
 CC_BY_4_CODE_HEADER_RE = re.compile(
     r"(?:SPDX-License-Identifier\s*:\s*CC[- ]BY[- ]4\.0|"
@@ -117,7 +124,7 @@ FORBIDDEN_CODE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_rustc_private", re.compile(r"\brustc_private\b")),
     (
         "banned_copyleft_spdx_code",
-        re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
+        re.compile(r"\b(?:[AL]GPL(?:[-v][23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23])\b", re.IGNORECASE),
     ),
     # DR-20261215-97B8 hard CC-BY-4.0 / arXiv-anc clean-room provenance firewall
     ("banned_cc_by_4_code_header", CC_BY_4_CODE_HEADER_RE),
@@ -132,7 +139,7 @@ FORBIDDEN_LEAN_CLEANROOM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_arxiv_2612_15100_anc_cell_probe", ARXIV_ANC_CELL_PROBE_RE),
     (
         "banned_copyleft_spdx_code",
-        re.compile(r"\b(?:LGPL(?:-[23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23]|AGPL(?:-[23](?:\.\d)?)?)\b", re.IGNORECASE),
+        re.compile(r"\b(?:[AL]GPL(?:[-v][23](?:\.\d)?)?|GPL-[23](?:\.\d)?|GPLv[23])\b", re.IGNORECASE),
     ),
 )
 
@@ -140,7 +147,7 @@ MANIFEST_DENYLIST_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("banned_nocompiler_manifest", re.compile(r"\b(?:nullg[-_])?nocompiler\b|h5i-dev/NoCompiler", re.IGNORECASE)),
     ("banned_specfloat_lgpl_manifest", re.compile(r"\bSpecFloat\.lean\b", re.IGNORECASE)),
     ("banned_rustc_private_manifest", re.compile(r"\brustc_private\b")),
-    ("banned_lgpl_manifest", re.compile(r"\bLGPL\b", re.IGNORECASE)),
+    ("banned_lgpl_manifest", re.compile(r"\bLGPL(?:v[23])?\b", re.IGNORECASE)),
     ("banned_gpl_manifest", re.compile(r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?)\b", re.IGNORECASE)),
     (
         "banned_cslib_frontier_cell_probe_manifest",
@@ -166,8 +173,8 @@ PERMISSIVE_TOKEN_RE = re.compile(
 )
 
 COPYLEFT_OR_RESTRICTED_RE = re.compile(
-    r"\b(?:AGPL|GNU\s+Affero|GPLv[23]|GPL-[23]|GNU\s+General\s+Public\s+License|"
-    r"LGPL|GNU\s+Lesser\s+General\s+Public|NonCommercial|CC-BY-NC|InC-NC|"
+    r"\b(?:AGPL(?:v[23])?|GNU\s+Affero|GPLv[23]|GPL-[23]|GNU\s+General\s+Public\s+License|"
+    r"LGPL(?:v[23])?|GNU\s+Lesser\s+General\s+Public|NonCommercial|CC-BY-NC|InC-NC|"
     r"All\s+Rights\s+Reserved\s+-\s+Non-Commercial)\b",
     re.IGNORECASE,
 )
@@ -213,7 +220,7 @@ _SPDX_NULL_NORM: frozenset[str] = frozenset({"", "null", "none", "spdx=null", "n
 HARD_BLOCKED_DATASET_RE = re.compile(
     r"(?:4tu\.nl|InC-NC|CC-BY-NC-ND|CC-BY-NC|NonCommercial|allascii\.txt|NIST\s+SRD|"
     r"\b11399276\b|\b23298119\b|\bcosmopower(?:[-_]jax)?\b|"
-    r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?|LGPL(?:-[23](?:\.\d)?)?)\b)",
+    r"\b(?:A?GPL(?:v[23]|-[23](?:\.\d)?)?|LGPL(?:[-v][23](?:\.\d)?)?)\b)",
     re.IGNORECASE,
 )
 
@@ -282,10 +289,28 @@ DATASET_POLICY_REGISTRY: dict[str, dict[str, str]] = {
 }
 
 _SHA256_OR_MD5_RE = re.compile(r"^(?:[0-9a-f]{64}|[0-9a-f]{32})$", re.IGNORECASE)
+# Not a hostname: `self.local`, `threading.local` and calls such as `ctx.local(...)`
 _LOCAL_HOSTNAME_RE = re.compile(
-    r"\b[A-Za-z0-9-]+\.(?:local|lan|home\.arpa|internal)\b",
+    r"\b(?!(?:self|cls|this|threading)\.|[A-Za-z0-9]+\.\w+\()[A-Za-z0-9-]+\.(?:local|lan|home\.arpa|internal)\b",
     re.IGNORECASE,
 )
+_PY_TEXT_TOKENS: frozenset[str] = frozenset({"STRING", "COMMENT", "FSTRING_MIDDLE", "TSTRING_MIDDLE"})
+
+
+def _has_local_hostname(file_name: str, txt: str) -> bool:
+    """Search a file for local hostnames; `x.local` in program code is an attribute, not a hostname."""
+    suffix = Path(file_name).suffix.lower()
+    if suffix == ".py":
+        try:
+            tokens = list(tokenize.generate_tokens(io.StringIO(txt).readline))
+        except (tokenize.TokenError, SyntaxError):
+            pass  # not valid Python: search the whole text
+        else:
+            txt = "\n".join(t.string for t in tokens if tokenize.tok_name[t.type] in _PY_TEXT_TOKENS)
+    elif suffix == ".lean":
+        txt = re.sub(r"\.Internal\b", " ", txt)  # Lean namespace or structure field, always capitalized
+    return bool(_LOCAL_HOSTNAME_RE.search(txt))
+
 
 _SPDX_TIER_STRICTNESS: dict[str, int] = {
     SPDX_TIER_CC0: 0,
@@ -505,7 +530,7 @@ def audit_zero_byte_surface(
 
         for hit in find_pii_or_local_paths(txt):
             errors.append(f"{rel}: [zero_pii] {hit}")
-        if _LOCAL_HOSTNAME_RE.search(txt):
+        if _has_local_hostname(p.name, txt):
             errors.append(f"{rel}: [zero_pii] local_hostname_detected")
         if extra_pii_terms:
             for term in extra_pii_terms:
@@ -546,6 +571,9 @@ def audit_zero_byte_surface(
             errors.append(
                 f"{rel}:{ln}: [banned_arxiv_2612_15100_anc_cell_probe] `{m_anc.group(0).strip()}` forbidden on {surface}"
             )
+
+    if files_scanned == 0:
+        errors.append("no files to scan in the surface directory (refusing no-op pass)")
 
     return len(errors) == 0, errors, {"surface": surface, "files_scanned": files_scanned}
 
@@ -698,6 +726,9 @@ def audit_source_tree(repo: Path) -> tuple[bool, list[str], dict[str, Any]]:
                 ln = txt.count("\n", 0, m.start()) + 1
                 errors.append(f"{rel}:{ln}: [{label}] `{m.group(0).strip()}`")
 
+    if scanned + lean_files_scanned + manifests_scanned == 0:
+        errors.append("no Python, Lean or manifest files found under --repo (refusing no-op pass)")
+
     return len(errors) == 0, errors, {
         "python_files_scanned": scanned,
         "lean_files_scanned": lean_files_scanned,
@@ -732,10 +763,9 @@ def _classify_dist(dist: md.Distribution) -> dict[str, Any]:
     combined_meta = "\n".join([lic_expr, lic_hdr, "\n".join(classifiers)])
     combined_all = combined_meta + "\n" + "\n".join(lic_file_texts)
 
-    binaries = [
-        f for f in dist_files if f.lower().endswith((".pyd", ".dll", ".exe", ".so", ".a"))
-    ]
-    bad_bins = [b for b in binaries if Path(b).name.lower() in BANNED_RUNTIME_BINARIES]
+    # Executables have no extension on Linux and macOS, so the banned names are looked up among all files
+    bad_bins = [f for f in dist_files if Path(f).name.lower() in BANNED_RUNTIME_BINARIES]
+    binaries = [f for f in dist_files if NATIVE_BINARY_RE.search(f) or f in bad_bins]
 
     status = "PASS"
     notes: list[str] = []
@@ -851,7 +881,7 @@ def audit_bundled_data() -> tuple[bool, list[str], dict[str, Any]]:
         ymls = sorted(list(flav_dir.rglob("*.yml")) + list(flav_dir.rglob("*.yaml")))
         bad_markers: list[str] = []
         strict_rx = re.compile(
-            r"\b(?:GPL|AGPL|LGPL|NonCommercial|CC-BY-NC|InC-NC)\b|4tu\.nl|allascii\.txt|NIST\s+SRD",
+            r"\b(?:[AL]?GPL(?:v[23])?|NonCommercial|CC-BY-NC|InC-NC)\b|4tu\.nl|allascii\.txt|NIST\s+SRD",
             re.IGNORECASE,
         )
         for y in ymls:
@@ -938,13 +968,14 @@ def main(argv: list[str] | None = None) -> int:
         args.check_pyproject
         or args.check_source
         or args.check_installed
+        or args.audit_bundled_data
         or args.check_receipt
         or args.check_dataset_manifest
         or args.check_surface
     ):
         print(
             "ERROR: spdx_audit.py requires at least one of --check-pyproject, --check-source, "
-            "--check-installed, --check-receipt, --check-dataset-manifest, or --check-surface "
+            "--check-installed, --audit-bundled-data, --check-receipt, --check-dataset-manifest, or --check-surface "
             "(refusing no-op pass).",
             file=sys.stderr,
         )
@@ -964,6 +995,12 @@ def main(argv: list[str] | None = None) -> int:
         ok, errs, summ = audit_installed_environment(check_bundled_data=args.audit_bundled_data)
         report["installed"] = {"ok": ok, **summ}
         all_errors.extend(f"[installed] {e}" for e in errs)
+    elif args.audit_bundled_data:
+        ok, errs, summ = audit_bundled_data()
+        if all(part.get("installed") is False for part in summ.values()) and not errs:
+            ok, errs = False, ["neither pdg nor flavio is installed, so there is no bundled data to audit"]
+        report["bundled_data"] = {"ok": ok, **summ}
+        all_errors.extend(f"[bundled_data] {e}" for e in errs)
 
     if args.check_receipt:
         rec_results = []
@@ -1028,10 +1065,11 @@ def main(argv: list[str] | None = None) -> int:
     if "installed" in report:
         ins = report["installed"]
         parts.append(f"wheels={ins['passed_distributions']}/{ins['total_distributions']}")
-        if "pdg_sqlite" in ins.get("bundled_data", {}) and ins["bundled_data"]["pdg_sqlite"].get("license"):
-            parts.append(f"pdg.sqlite={ins['bundled_data']['pdg_sqlite']['license']}")
-        if "flavio_yaml" in ins.get("bundled_data", {}) and "yaml_file_count" in ins["bundled_data"]["flavio_yaml"]:
-            parts.append(f"flavio_yml={ins['bundled_data']['flavio_yaml']['yaml_file_count']}(MIT)")
+    bundled = report.get("bundled_data") or report.get("installed", {}).get("bundled_data", {})
+    if bundled.get("pdg_sqlite", {}).get("license"):
+        parts.append(f"pdg.sqlite={bundled['pdg_sqlite']['license']}")
+    if "yaml_file_count" in bundled.get("flavio_yaml", {}):
+        parts.append(f"flavio_yml={bundled['flavio_yaml']['yaml_file_count']}(MIT)")
     print("G0-SPDX AUDIT PASSED (" + ", ".join(parts) + ").")
     return 0
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from campaigns.axiom_burndown_sim import ProtectedPermanentSorryError
 from campaigns.colab_runner import CircuitBreakerTrippedError, SiblingSessionProtectionError
@@ -44,6 +46,8 @@ from campaigns.physproof_bench_arena import (
     partition_wave2_arena_targets,
     read_claude_quota_status,
     render_forgesim_evolve_ablation_prompt,
+    resolve_default_kernel_wasm,
+    resolve_default_noetheron_wasm,
     run_planted_fake_green_battery,
     score_candidate_3axis,
     validate_bench_session_name,
@@ -54,6 +58,18 @@ from forge.sim_ledger import HeldOutLeakageError, SimLedger
 from guards.model_policy import DEFAULT_PHYSPROOF_MODEL, ModelPolicyViolationError
 
 
+def _passing_verdicts(prefix: str) -> dict:
+    return {
+        mode: {
+            "passed": True,
+            "reviewer_id": f"{prefix}::{mode}",
+            "blind_to_claimant_narrative": True,
+            "blind_to_peer_reviewers": True,
+        }
+        for mode in REQUIRED_BENCH_AUDIT_MODES
+    }
+
+
 class TestPhysProofBenchArena(unittest.TestCase):
     def setUp(self) -> None:
         self.targets = {t.target_id: t for t in get_arena_targets()}
@@ -62,6 +78,19 @@ class TestPhysProofBenchArena(unittest.TestCase):
         self.t_crown = self.targets["q411_crown_interval_sound"]
         self.t_hilb = self.targets["qi_hilbert_parallelogram_law"]
 
+    def _script_accepting_kernels(self) -> None:
+        arena = "campaigns.physproof_bench_arena."
+        report = {"ok": True, "target_found": True, "target_is_proof": True, "decls_checked": 1}
+        for name, answer in (
+            ("shutil.which", "/usr/bin/node"),
+            ("resolve_default_kernel_wasm", Path(__file__)),
+            ("run_nanoda_kernel", {"report": report, "wasm_elapsed_ms": 1.0}),
+            ("run_noetheron_bdag_wasm", {"available": True, "ok": True, "rc": 0, "wasm_elapsed_ms": 1.0, "h_sig": "scripted"}),
+        ):
+            patcher = mock.patch(arena + name, return_value=answer)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_positive_valid_cic0_passes_all_3_axes(self) -> None:
         code = f"{self.t_sylv.statement_code} := by\n  decide"
         audits = build_independent_blind_audit_bundle(
@@ -69,7 +98,12 @@ class TestPhysProofBenchArena(unittest.TestCase):
             code,
             claimant_id="gemini_neon_xhigh",
             reviewer_prefix="claude_opus_blind",
+            external_verdicts=_passing_verdicts("claude_opus_blind"),
         )
+        # A checkout without physproof-live has no kernel wasm: this test is about the scoring,
+        # so scripted kernel answers stand in there (tests/test_burst_f08_bench_arena.py has the missing case).
+        if not (shutil.which("node") and resolve_default_kernel_wasm() and resolve_default_noetheron_wasm()):
+            self._script_accepting_kernels()
         res = score_candidate_3axis(
             self.t_sylv,
             code,
@@ -78,6 +112,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
             stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 14.0},
             blind_audits=audits,
             ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
+            reference_ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
         )
         self.assertTrue(res.overall_passed, msg=f"Expected full 3-axis pass: {res.to_dict()}")
         self.assertEqual(res.caught_by_axes, ())
@@ -101,6 +136,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
             drifted,
             claimant_id="planted_drift",
             reviewer_prefix="blind_rev",
+            external_verdicts=_passing_verdicts("blind_rev"),
         )
         res = score_candidate_3axis(
             self.t_diag,
@@ -157,6 +193,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
             unused_code,
             claimant_id="lazy_model",
             reviewer_prefix="blind_rev",
+            external_verdicts=_passing_verdicts("blind_rev"),
         )
         res = score_candidate_3axis(
             self.t_crown,
@@ -204,6 +241,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
             code,
             claimant_id="bad_prelude_attacker",
             reviewer_prefix="blind_rev",
+            external_verdicts=_passing_verdicts("blind_rev"),
         )
         bad_ndjson = build_redefined_nat_add_bad_prelude_ndjson(self.t_sylv.decl_name)
         res = score_candidate_3axis(
@@ -250,6 +288,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
             code,
             claimant_id="forged_nat_ctor_attacker",
             reviewer_prefix="blind_rev",
+            external_verdicts=_passing_verdicts("blind_rev"),
         )
         forged_ndjson = build_forged_nat_ctor_without_type_ndjson(self.t_sylv.decl_name)
         res = score_candidate_3axis(
@@ -351,7 +390,8 @@ class TestPhysProofBenchArena(unittest.TestCase):
             contestant_id="gemini_neon_xhigh_forgesim",
             stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 18.0},
             blind_audits=build_independent_blind_audit_bundle(
-                t_front, code, claimant_id="gemini_neon_xhigh_forgesim", reviewer_prefix="claude_blind"
+                t_front, code, claimant_id="gemini_neon_xhigh_forgesim", reviewer_prefix="claude_blind",
+                external_verdicts=_passing_verdicts("claude_blind"),
             ),
             ndjson_text=build_valid_cic0_sample_ndjson(t_front.decl_name),
         )
@@ -490,7 +530,8 @@ class TestPhysProofBenchArena(unittest.TestCase):
             contestant_id="gemini_neon_xhigh",
             stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
             blind_audits=build_independent_blind_audit_bundle(
-                self.t_sylv, code, claimant_id="gemini_neon_xhigh", reviewer_prefix="claude_blind"
+                self.t_sylv, code, claimant_id="gemini_neon_xhigh", reviewer_prefix="claude_blind",
+                external_verdicts=_passing_verdicts("claude_blind"),
             ),
             ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
         )

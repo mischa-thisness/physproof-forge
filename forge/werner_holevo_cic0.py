@@ -12,13 +12,15 @@ Stdlib-only (`pyproject.toml` `dependencies = []`, `KERNEL_AUTHORITY == 0`, zero
        - Strictly 0 axioms, 0 Quot, 0 opaque constants;
        - Strictly ZERO native `Nat` arithmetic shortcuts (`prepare_primitive_audit.law_checked == []`,
          `deaccelerated == []`, `nonzero_nat_literals == []`).
-  3. Verifies every compiled closure through ALL 5+1 independent stages:
+  3. Checks every compiled closure in four stages, plus stock Lean when it is installed, and writes
+     proof files for two more checkers that it doesn't run:
        - Stage 1: `guards.ndjson_pin.audit_closure(..., tier="zero_axiom")`
        - Stage 2: `guards.kernel_primitives` + `assert_zero_nat_shortcuts`
        - Stage 3: Unmodified Rust `nanoda_lib 0.4.33` `kernel.wasm` (`< 1 MiB` raw, `< 500 ms` 1T)
        - Stage 4: Binary `.bdag` v0.1 (`forge/bdag_exporter.py`) + unmodified Rust `noetheron.wasm`
          (`flags == 0`, `< 500 ms` 1T, BLAKE3 `H_sig`)
-       - Stage 5: Independent non-Lean co-anchors (`mm0-c` `.mm0`/`.mmb` v1 + CakeML `.cnf`/`.lpr`)
+       - Stage 5: Writes `.mm0`/`.mmb` v1 for `mm0-c` and `.cnf`/`.lpr` for CakeML `cake_lpr`. Neither
+         program is started here, so these files are not verified.
        - Stage 6: Stock `Lean v4.37.0` C++ kernel (`forge/cic0/lean/CheckClosure.lean`) when installed.
 """
 from __future__ import annotations
@@ -49,6 +51,7 @@ from forge.mm0_edag_coanchor import (
     build_mm0_and_mmb,
 )
 from forge.nanoda_fastpath import (
+    KernelRefusal,
     NanodaFastPathError,
     resolve_default_kernel_wasm,
     verify_cic0_closure_with_nanoda,
@@ -115,6 +118,10 @@ const fs = require('node:fs');
 
 class WernerHolevoError(ValueError):
     """Fail-closed error for witness validation, zero-shortcut guards, or kernel verification."""
+
+
+class NoetheronRefusal(WernerHolevoError):
+    """noetheron.wasm ran and refused the closure."""
 
 
 @dataclass(frozen=True)
@@ -453,7 +460,7 @@ def compile_werner_holevo_disproof(
 
 
 # ---------------------------------------------------------------------------
-# 3. Zero-Nat-Shortcut Guard & 5+1 Independent Kernel Verification Stack
+# 3. Zero-Nat-Shortcut Guard & Kernel Verification Stack
 # ---------------------------------------------------------------------------
 def assert_zero_nat_shortcuts(ndjson_text: str) -> dict[str, Any]:
     """Fail-closed guard proving ZERO native `Nat` arithmetic shortcuts exist in the closure."""
@@ -537,10 +544,10 @@ def verify_bdag_with_noetheron_wasm(
         )
     out = json.loads(proc.stdout)
     if not out.get("ok") or int(out.get("rc", -1)) != 0:
-        raise WernerHolevoError(f"noetheron.wasm REJECTED .bdag payload: {out}")
+        raise NoetheronRefusal(f"noetheron.wasm REJECTED .bdag payload: {out}")
     flags = int(out.get("flags", 0))
     if (flags & NOETHERON_FORBIDDEN_CIC0_FLAGS) != 0:
-        raise WernerHolevoError(
+        raise NoetheronRefusal(
             f"noetheron.wasm detected non-pure-CIC_0 flags=0x{flags:04x} "
             f"(forbidden mask 0x{NOETHERON_FORBIDDEN_CIC0_FLAGS:04x})"
         )
@@ -585,7 +592,10 @@ def verify_werner_holevo_certificate(
     max_raw_bytes: int = WERNER_HOLEVO_MAX_RAW_BYTES,
     max_wasm_ms: float = WERNER_HOLEVO_MAX_WASM_MS,
 ) -> dict[str, Any]:
-    """Run the full 5+1 fail-closed verification stack on a Werner-Holevo CIC_0 disproof closure."""
+    """Run the fail-closed verification stack on a Werner-Holevo CIC_0 disproof closure.
+
+    Stage 5 only writes the `.mm0`/`.mmb` and `.cnf`/`.lpr` files; no `mm0-c` or `cake_lpr` runs.
+    """
     raw_bytes = ndjson_text.encode("utf-8")
     if len(raw_bytes) >= max_raw_bytes:
         raise WernerHolevoError(
@@ -644,7 +654,7 @@ def verify_werner_holevo_certificate(
         if out_dir is not None:
             (work_dir / f"{CONJECTURE_ID}.bdag").write_bytes(bdag_bytes)
 
-        # Stage 5: Non-Lean co-anchors (`mm0-c` binary Peano `.mm0`/`.mmb` v1 + CakeML `.cnf`/`.lpr`)
+        # Stage 5: Write the files for `mm0-c` (`.mm0`/`.mmb` v1) and CakeML (`.cnf`/`.lpr`); nothing checks them here
         mm0_text, mmb_bytes = build_mm0_and_mmb([mm0_claim])
         if mmb_bytes[:4] != b"MM0B":
             raise WernerHolevoError("Invalid MMB v1 header")
@@ -869,8 +879,9 @@ def run_werner_holevo_tamper_mutants(
                 check_lean=False,
             )
         except (WernerHolevoError, NanodaFastPathError) as exc:
-            nanoda_rejected = True
-            m3_reason = f"nanoda_rejected={str(exc)[:100]}"
+            # A missing kernel or a slow machine is no verdict, so only the kernel's own refusal counts.
+            nanoda_rejected = isinstance(exc, KernelRefusal) or isinstance(exc.__cause__, KernelRefusal)
+            m3_reason = f"{'nanoda_rejected' if nanoda_rejected else 'no_nanoda_verdict'}={str(exc)[:100]}"
 
         spoof_lines = [
             json.dumps({"meta": {"format": {"version": "3.1.0"}}}),
@@ -888,8 +899,8 @@ def run_werner_holevo_tamper_mutants(
             try:
                 verify_bdag_with_noetheron_wasm(sp_bdag, noetheron_wasm_path=noetheron_wasm_path)
             except WernerHolevoError as exc:
-                noetheron_rejected = True
-                m3_reason += f" | noetheron_rejected={str(exc)[:70]}"
+                noetheron_rejected = isinstance(exc, NoetheronRefusal)
+                m3_reason += f" | {'noetheron_rejected' if noetheron_rejected else 'no_noetheron_verdict'}={str(exc)[:70]}"
 
         m3_killed = bool(nanoda_rejected and noetheron_rejected)
     except Exception as exc:
@@ -903,7 +914,7 @@ def run_werner_holevo_tamper_mutants(
     })
 
     if not all(r["killed"] for r in results):
-        survivors = [r["mutant_id"] for r in results if not r["killed"]]
+        survivors = [f"{r['mutant_id']} ({r['reason']})" for r in results if not r["killed"]]
         raise WernerHolevoError(f"Werner-Holevo tamper mutant(s) SURVIVED: {survivors}")
     return results
 

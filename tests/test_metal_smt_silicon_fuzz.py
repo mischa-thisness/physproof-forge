@@ -89,8 +89,8 @@ def _sample_valid_run_result() -> dict:
             "survived": 7,
             "build_errors": 0,
             "kill_rate": round(66 / 73, 6),
-            "yosys_non_equiv_verified": 73,
-            "yosys_non_equiv_rate": 1.0,
+            "yosys_equiv_not_proven": 73,
+            "yosys_equiv_not_proven_rate": 1.0,
             "elapsed_s": 14.2,
             "surviving_mutants": [],
         },
@@ -265,9 +265,9 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
         with self.assertRaises(MetalFuzzGuardError):
             assert_rtl_mutation_floor(bad4, min_kill_rate=0.90)
 
-        # Incomplete Yosys non-equivalence check
+        # Incomplete Yosys equivalence check
         bad5 = copy.deepcopy(base)
-        bad5["rtl_mutation"]["yosys_non_equiv_verified"] = 70
+        bad5["rtl_mutation"]["yosys_equiv_not_proven"] = 70
         with self.assertRaises(MetalFuzzGuardError):
             assert_rtl_mutation_floor(bad5)
 
@@ -363,9 +363,23 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
 
     def test_yosys_check_non_equiv_rejects_timeout_and_crash_in_rendered_runner(self) -> None:
         py_src = render_rtl_fault_runner_py()
-        self.assertIn("(rc != 124)", py_src)
-        self.assertIn("has_unproven_witness", py_src)
         self.assertNotIn('or (killed and spec["module_name"] == "pp_mac61_unit")', py_src)
+
+        runner: dict[str, object] = {"__name__": "rendered_runner"}
+        exec(compile(py_src, "rendered_runner", "exec"), runner)
+        unproven = "Found 3 $equiv cells in equiv:\n  Of those cells 2 are proven and 1 are unproven."
+        for case, rc, out, counted in (
+            ("unproven cell", 1, unproven, True),
+            ("assert failed", 1, "ERROR: Equivalence check failed!", True),
+            ("timeout", 124, "TIMEOUT: " + unproven, False),
+            ("crash", -11, "Segmentation fault", False),
+            ("syntax error", 1, "ERROR: syntax error, unexpected TOK_ID", False),
+            ("proved equal", 0, "Equivalence successfully proven!", False),
+        ):
+            with self.subTest(case):
+                runner["run_cmd"] = lambda cmd, timeout=60: (rc, out, 1.0)
+                res = runner["yosys_check_equiv_not_proven"](Path("gold.v"), Path("mutant.v"), "pp_popcount8")
+                self.assertIs(res["equiv_not_proven"], counted, res)
 
     def test_colab_u3_fallback_uses_valid_cli_and_keeps_siblings(self) -> None:
         import tempfile

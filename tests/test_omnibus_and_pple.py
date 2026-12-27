@@ -190,7 +190,11 @@ class TestOmnibusExtractor(unittest.TestCase):
                 "    { datum := sample_tight, band := (Set.Icc (99 / 100) (101 / 100)), holds := tight_band_holds }\n"
                 "  ]\n\n"
                 "def rawValidationRegistry : List PhysProof.Validation.RawData.RawDataDischarge :=\n"
-                "  [PhysProof.Validation.RawData.BellBridge.hensen2015RawDataDischarge]\n"
+                "  [PhysProof.Validation.RawData.BellBridge.hensen2015RawDataDischarge]\n\n"
+                "theorem validationRegistry_length : validationRegistry.length = 2 := by rfl\n"
+                "theorem refutationRegistry_length : refutationRegistry.length = 1 := by rfl\n"
+                "theorem bandRegistry_length : bandRegistry.length = 1 := by rfl\n"
+                "theorem rawValidationRegistry_length : rawValidationRegistry.length = 1 := rfl\n"
                 "end PhysProof\n",
                 encoding="utf-8",
             )
@@ -212,7 +216,8 @@ class TestOmnibusExtractor(unittest.TestCase):
             p0, p1 = omn["predictions"]
             self.assertEqual(p0["containment_mode"], "strict_subset")
             self.assertAlmostEqual(p0["padding_ratio"], 2.0)
-            self.assertEqual(p0["prior_regime"], "DirectPriorFree")
+            # Nobody audited this entry: the regime is only the default of the Lean field.
+            self.assertEqual(p0["prior_regime"], "UnauditedLegacy")
             self.assertEqual(p1["prior_regime"], "ConditionalBranch")
             self.assertGreater(p1["padding_ratio"], 200000.0)
             self.assertEqual(omn["raw_discharges"][0]["n_trials"], 245)
@@ -247,6 +252,14 @@ class TestOmnibusExtractor(unittest.TestCase):
             b4 = next(b for b in v2["bridge_cards"] if b["id"] == "B4")
             self.assertIn("4.29 sigma P-ACT-LB2", b4["headline"])
 
+            # The bridge only counts as merged when its Lean module is in the repository.
+            b2_lean = val_dir / "ParticlePhysics" / "VudNeutronSuperallowedRatio.lean"
+            b2_lean.parent.mkdir(parents=True)
+            b2_lean.write_text(
+                "theorem vud_neutron_superallowed_bridge_verdict : True := trivial\n"
+                "assert_pure_kernel vud_neutron_superallowed_bridge_verdict\n",
+                encoding="utf-8",
+            )
             landed_dir = Path(td) / "landed"
             emit_three_lab_v2_shards(
                 physproof_repo=repo,

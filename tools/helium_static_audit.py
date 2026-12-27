@@ -40,6 +40,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from forge.lean_comments import strip_lean_comments_preserve_strings  # noqa: E402
 from guards.blind_review import (  # noqa: E402
     REQUIRED_STATIC_AUDIT_MODES,
     STATIC_AUDIT_PASS1_MODEL,
@@ -286,6 +287,73 @@ def build_prompt_for_mode(item_packet: dict[str, Any], mode: str) -> str:
     )
 
 
+_MODULE_MARKER_RE = re.compile(r"^(?:-- === MODULE.*===|```.*)$", re.M)
+_THEOREM_RE = re.compile(r"^[^\n`]*?\b(?:theorem|lemma)\s", re.M)
+
+
+def _has_lean_comment(code_text: str) -> bool:
+    """True if the text still has Lean comments, apart from the module lines written by this tool."""
+    return any(
+        strip_lean_comments_preserve_strings(part) != part
+        for part in _MODULE_MARKER_RE.split(code_text)
+    )
+
+
+def _has_theorem_proof(code_text: str) -> bool:
+    """True if a theorem or lemma in the text still carries its `:=` proof (default arguments do not count)."""
+    for m in _THEOREM_RE.finditer(code_text):
+        depth = 0
+        for tok in re.finditer(r"[(\[{⦃]|[)\]}⦄]|:=|\n\s*\n|\n(?=\S)", code_text[m.end():]):
+            t = tok.group(0)
+            if t.startswith("\n"):
+                break
+            if t == ":=":
+                if depth <= 0:
+                    if not re.match(r"\s*(?:by\s*)?/\*", code_text[m.end() + tok.end():]):
+                        return True
+                    break
+            else:
+                depth += 1 if t in "([{⦃" else -1
+    return False
+
+
+def _isolation_flags(item_packet: dict[str, Any], mode: str, num_turns: Any) -> dict[str, bool]:
+    """The three flags of the blind gate, measured on the text that was sent and on the reply."""
+    include_body = bool(MODE_INSTRUCTIONS[mode]["include_proof_body"])
+    code_text = item_packet["code_with_proofs" if include_body else "code_signatures_only"]
+    return {
+        "narrative_stripped": not _has_lean_comment(code_text),
+        # A reply that took more than one turn saw something besides its one prompt.
+        "blind_to_peer_reviewers": num_turns == 1,
+        "include_proof_body": include_body or _has_theorem_proof(code_text),
+    }
+
+
+def _check_blind_gate(
+    module: str, recs: dict[str, Any], reproducer: dict[str, Any] | None = None
+) -> tuple[bool, list[str]]:
+    """The blind gate for one item, plus: no two seats may share one conversation."""
+    seats = [recs[m] for m in REQUIRED_STATIC_AUDIT_MODES]
+    gate: dict[str, Any] = {
+        "claimant_id": f"physproof-author:{module}",
+        "blind_audits": seats,
+        "require_reproducer_seat": reproducer is not None,
+    }
+    if reproducer is not None:
+        gate["reproducer_seat"] = {
+            "reproducer_id": reproducer["reviewer_id"],
+            "narrative_stripped": reproducer["narrative_stripped"],
+        }
+        seats = seats + [reproducer]
+    _, errs = validate_static_audit_gate(gate)
+    if reproducer is not None and reproducer.get("blind_to_peer_reviewers") is not True:
+        errs.append("reproducer_seat must set blind_to_peer_reviewers=True")
+    talks = [r["conversation_id"] for r in seats if r.get("conversation_id")]
+    if len(set(talks)) != len(talks):
+        errs.append("anti-collusion violation: two audit seats share one conversation_id")
+    return not errs, errs
+
+
 def _parse_agy_envelope(stdout_s: str) -> dict[str, Any]:
     """Parse either stream-json NDJSON (`event=result`) or single-object JSON from `agy`."""
     lines = [ln.strip() for ln in stdout_s.splitlines() if ln.strip()]
@@ -407,14 +475,13 @@ async def audit_single_mode_cached(
     """Run one blind mode with semaphore bounding + atomic JSON checkpoint resume."""
     item_id = item_packet["item_id"]
     ckpt = checkpoint_path(cache_root, sha, item_id, mode)
-    include_body = bool(MODE_INSTRUCTIONS[mode]["include_proof_body"])
     prompt = build_prompt_for_mode(item_packet, mode)
     prompt_sha256 = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
     if not force and ckpt.is_file():
         cached = json.loads(ckpt.read_text(encoding="utf-8"))
         if cached.get("prompt_sha256") == prompt_sha256 and cached.get("model") == model:
-            return cached
+            return {**cached, **_isolation_flags(item_packet, mode, cached.get("num_turns"))}
 
     last_err: str = ""
     async with sem:
@@ -426,9 +493,7 @@ async def audit_single_mode_cached(
                     "module": item_packet["module"],
                     "failure_mode": mode,
                     "reviewer_id": reviewer_id,
-                    "narrative_stripped": True,
-                    "blind_to_peer_reviewers": True,
-                    "include_proof_body": include_body,
+                    **_isolation_flags(item_packet, mode, call_out.get("num_turns")),
                     "prompt_sha256": prompt_sha256,
                     **call_out,
                 }
@@ -453,6 +518,13 @@ async def run_batch_audit(
     force: bool = False,
 ) -> dict[str, Any]:
     """Run Pass 1 (Helium High) + Pass 2 (3-mode Blind Helium XHigh) off-board."""
+    # Refuse a packet that is not stripped before any model run is spent on it.
+    for item in items:
+        if _has_lean_comment(item["code_with_proofs"]) or _has_lean_comment(item["code_signatures_only"]):
+            raise ValueError(f"{item['item_id']}: the packet still holds Lean comments of the author")
+        if _has_theorem_proof(item["code_signatures_only"]):
+            raise ValueError(f"{item['item_id']}: code_signatures_only still holds a proof")
+
     sem = asyncio.Semaphore(concurrency)
     tasks: list[asyncio.Task[dict[str, Any]]] = []
     meta_order: list[tuple[str, str]] = []
@@ -505,12 +577,8 @@ async def run_batch_audit(
     if run_pass2:
         for it in items:
             iid = it["item_id"]
-            gate = {
-                "claimant_id": f"physproof-author:{it['module']}",
-                "blind_audits": [by_item[iid][m] for m in REQUIRED_STATIC_AUDIT_MODES],
-                "require_reproducer_seat": False,  # 4th reproducer seat fires on positive triage hits
-            }
-            ok, errs = validate_static_audit_gate(gate)
+            # The 4th reproducer seat fires later, on positive triage hits.
+            ok, errs = _check_blind_gate(it["module"], by_item[iid])
             if not ok:
                 gate_errors[iid] = errs
 
@@ -584,9 +652,11 @@ def format_triage_digest(
 # --- G5 Off-Board 240-Run Static-Packet Cone Sweep (CNL-20261221-1D2A) ---
 
 _HEADLINE_SCOPE_RE = re.compile(
-    r"headline_scope\s+([A-Za-z0-9_.']+)\s*(.*?)\n(?=\n|headline_scope|assert_headline_scope_count|--|/-|$)",
-    re.S,
+    r"^headline_scope\s+([A-Za-z0-9_.']+)\s*(.*?)\n(?=\n|headline_scope|assert_headline_scope_count|--|/-|$)",
+    re.S | re.M,
 )
+# The ledger's own controls: entries it must reject, written under a `#guard_msgs ... in` line.
+_GUARDED_ENTRY_RE = re.compile(r"#guard_msgs[^\n]*\bin\s*\Z")
 
 
 def _load_headline_claims(physproof_dir: Path, git_rev: str | None) -> dict[str, list[str]]:
@@ -610,6 +680,8 @@ def _load_headline_claims(physproof_dir: Path, git_rev: str | None) -> dict[str,
         except Exception:
             continue
         for m in _HEADLINE_SCOPE_RE.finditer(txt):
+            if _GUARDED_ENTRY_RE.search(txt[max(0, m.start() - 200) : m.start()]):
+                continue
             decl = m.group(1).strip()
             body = " ".join(m.group(2).split())[:320]
             claims_by_token.setdefault(decl, []).append(f"{decl}: {body}")
@@ -656,10 +728,10 @@ def build_cone_item_packets(
                     text=True,
                     stderr=subprocess.DEVNULL,
                 )
-            fp = physproof_dir / rel
-            return fp.read_text(encoding="utf-8", errors="replace") if fp.is_file() else ""
-        except Exception:
-            return ""
+            return (physproof_dir / rel).read_text(encoding="utf-8", errors="replace")
+        except (OSError, subprocess.CalledProcessError) as exc:
+            where = f"git revision {git_rev}" if git_rev else str(physproof_dir)
+            raise RuntimeError(f"Cannot read module {mod} ({rel}) from {where}") from exc
 
     items: list[dict[str, Any]] = []
     for cone in authored:
@@ -891,16 +963,8 @@ async def run_corpus_cone_sweep(
             for iid, rec in zip(repro_ids, repro_results):
                 results_by_item[iid]["reproducer_seat"] = rec
                 # Validate full 4-seat blind + distinct reproducer_id anti-collusion gate
-                gate = {
-                    "claimant_id": f"physproof-author:{next(x['module'] for x in cones if x['item_id'] == iid)}",
-                    "blind_audits": [results_by_item[iid][m] for m in REQUIRED_STATIC_AUDIT_MODES],
-                    "require_reproducer_seat": True,
-                    "reproducer_seat": {
-                        "reproducer_id": rec["reviewer_id"],
-                        "narrative_stripped": rec["narrative_stripped"],
-                    },
-                }
-                ok, errs = validate_static_audit_gate(gate)
+                module = next(x["module"] for x in cones if x["item_id"] == iid)
+                ok, errs = _check_blind_gate(module, results_by_item[iid], rec)
                 if not ok:
                     blind_gate_errors[iid] = errs
         return repro_ids
@@ -950,7 +1014,7 @@ async def run_corpus_cone_sweep(
                 results_by_item.setdefault(iid, {}).update(recs)
             blind_gate_errors.update(esc_batch["blind_gate_errors"])
             escalated_ids = [it["item_id"] for it in esc_items]
-            await confirm_with_reproducer(esc_items)
+            repro_ids += await confirm_with_reproducer(esc_items)
 
     total_runs = (
         len(items)
@@ -968,7 +1032,11 @@ async def run_corpus_cone_sweep(
         "pass1_cones": len(items),
         "pass2_cone_ids": [it["item_id"] for it in pass2_items],
         "spotcheck_cone_ids": [it["item_id"] for it in spot_items],
-        "reproducer_confirmed_ids": repro_ids,
+        "reproducer_run_ids": repro_ids,
+        "reproducer_confirmed_ids": [
+            iid for iid in repro_ids
+            if results_by_item[iid]["reproducer_seat"]["result"].get("defect_detected")
+        ],
         "spotcheck_p0_p1_escapes": spot_escapes,
         "dissent_trigger_threshold": 2,
         "dissent_triggered": dissent_triggered,
@@ -1073,7 +1141,7 @@ def format_g5_triage_digest(
         "",
         f"- **Ruling & Policy:** `CNL-20261221-1D2A` Gate G5 · `M#11633` (`corpus_module_swarm >= 50` modules) · `kernel_authority == 0` (off-kernel triage only; zero paid APIs; zero `/swarm`; atomic `os.replace` checkpoints).",
         f"- **Slicer Parity (`PhysProof @ {sweep['sha']}`):** {sr_txt}",
-        f"- **Sweep Accounting:** Pass 1 `Helium High` = `{sweep['pass1_cones']}` authored cones · Pass 2 `3-mode Blind Helium XHigh` = `{len(sweep['pass2_cone_ids'])} x 3 = {len(sweep['pass2_cone_ids']) * 3}` runs · 4th `reproducer_id` confirmation = `{len(sweep['reproducer_confirmed_ids'])}` runs · `10%` Spot-Check = `{len(sweep['spotcheck_cone_ids'])} x 3 = {len(sweep['spotcheck_cone_ids']) * 3}` runs · Total = `{sweep['total_llm_runs']}` runs · Blind Gate Errors = `{len(sweep['blind_gate_errors'])}`.",
+        f"- **Sweep Accounting:** Pass 1 `Helium High` = `{sweep['pass1_cones']}` authored cones · Pass 2 `3-mode Blind Helium XHigh` = `{len(sweep['pass2_cone_ids'])} x 3 = {len(sweep['pass2_cone_ids']) * 3}` runs · 4th `reproducer_id` seat = `{len(sweep['reproducer_run_ids'])}` runs, `{len(sweep['reproducer_confirmed_ids'])}` confirmed · `10%` Spot-Check = `{len(sweep['spotcheck_cone_ids'])} x 3 = {len(sweep['spotcheck_cone_ids']) * 3}` runs · Total = `{sweep['total_llm_runs']}` runs · Blind Gate Errors = `{len(sweep['blind_gate_errors'])}`.",
         f"- **Dissent Trigger:** {dissent_str}.",
         "",
         "## Ranked Triage Queue (Merged G5 Confirmed Hits + `benchmarks/g5_g8_triage_seed.json`)",
@@ -1095,6 +1163,17 @@ def format_g5_triage_digest(
     return "\n".join(lines)
 
 
+def _commit_label(physproof_dir: Path, git_rev: str | None) -> str:
+    """Short commit of the sources that are read; `-dirty` if the working tree differs from it."""
+    git = ["git", "-C", str(physproof_dir)]
+    label = subprocess.check_output(
+        [*git, "rev-parse", "--short=8", "--verify", f"{git_rev or 'HEAD'}^{{commit}}"], text=True
+    ).strip()
+    if git_rev is None and subprocess.check_output([*git, "status", "--porcelain"], text=True).strip():
+        label += "-dirty"
+    return label
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run zero-tool Helium static audit over narrative-stripped Lean packets.")
     grp = ap.add_mutually_exclusive_group(required=True)
@@ -1105,7 +1184,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed-json", type=Path, default=REPO_ROOT / "benchmarks" / "g5_g8_triage_seed.json")
     ap.add_argument("--pass2-count", type=int, default=42)
     ap.add_argument("--spotcheck-fraction", type=float, default=0.10)
-    ap.add_argument("--sha", type=str, default="3cf2cffb", help="Commit SHA key for ~/.cache/physproof-forge/<sha>/")
+    ap.add_argument("--sha", type=str, default=None, help="Commit SHA key for ~/.cache/physproof-forge/<sha>/ (default: the commit that is read)")
     ap.add_argument("--cache-root", type=Path, default=DEFAULT_CACHE_ROOT)
     ap.add_argument("--concurrency", type=int, default=DEFAULT_SEMAPHORE_LIMIT)
     ap.add_argument("--report-out", type=Path, default=DEFAULT_CACHE_ROOT / "m0_benchmark_report.json")
@@ -1118,6 +1197,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.slicer_dir is not None:
         if args.physproof_dir is None:
             ap.error("--physproof-dir is required with --slicer-dir")
+        if args.sha is None:
+            args.sha = _commit_label(args.physproof_dir, args.git_rev)
         seed_doc = json.loads(args.seed_json.read_text(encoding="utf-8")) if args.seed_json and args.seed_json.is_file() else None
         seed_mods = {str(it["module"]) for it in (seed_doc or {}).get("items") or [] if it.get("module")}
         slicer_report_path = args.slicer_dir / "slicer_report.json"
@@ -1153,6 +1234,7 @@ def main(argv: list[str] | None = None) -> int:
             "total_authored_cones": sweep["total_authored_cones"],
             "pass2_cones": len(sweep["pass2_cone_ids"]),
             "spotcheck_cones": len(sweep["spotcheck_cone_ids"]),
+            "reproducer_runs": len(sweep["reproducer_run_ids"]),
             "reproducer_confirmed": len(sweep["reproducer_confirmed_ids"]),
             "spotcheck_escapes": len(sweep["spotcheck_p0_p1_escapes"]),
             "dissent_triggered": sweep["dissent_triggered"],
@@ -1163,6 +1245,8 @@ def main(argv: list[str] | None = None) -> int:
 
     bench = json.loads(args.benchmark.read_text(encoding="utf-8"))
     items: list[dict[str, Any]] = bench["items"]
+    if args.sha is None:
+        args.sha = bench.get("git_rev") or ap.error("--sha is required: the benchmark names no git_rev")
     run_p1 = not args.pass2_only
     run_p2 = not args.pass1_only
 

@@ -167,6 +167,10 @@ def est_cu():
 def budget_exhausted():
     return elapsed_s() >= TTL_S or est_cu() >= CU_CAP
 
+def final_status(*done_and_planned):
+    # COMPLETED only if every (done, planned) pair is finished; a run cut off early is PARTIAL.
+    return "COMPLETED" if all(done >= planned for done, planned in done_and_planned) else "PARTIAL"
+
 def probe_gpu_hw():
     try:
         cp = subprocess.run(
@@ -297,10 +301,12 @@ def put_lane_snapshot(merge_lane, status, stage, lane_payload, append_frames=Non
                 if resp.status == 200:
                     return True
         except urllib.error.HTTPError as he:
-            if he.code == 409:
+            err_text = he.read().decode("utf-8", "replace")[:160]
+            # The site also answers 409 for files that only its release changes: no retry helps then.
+            if he.code == 409 and "only_a_site_release_changes_this_file" not in err_text:
                 time.sleep(0.35 + random.random() * 0.65)
                 continue
-            print(f"[SWEEP-PUT-WARN] HTTP {{he.code}}: {{he.read().decode('utf-8','replace')[:160]}}", flush=True)
+            print(f"[SWEEP-PUT-WARN] HTTP {{he.code}}: {{err_text}}", flush=True)
             return False
         except Exception as e:
             print(f"[SWEEP-PUT-WARN] {{type(e).__name__}}: {{e}}", flush=True)
@@ -618,7 +624,7 @@ try:
         win = tpl > (0.05 * np.max(tpl))
         n_w = int(np.sum(y_obs[win]))
         b_w = float(np.sum(mu_dy[win]))
-        g_excl = 0.80
+        g_excl = None  # stays None if no coupling on the grid is excluded
         cls_020 = 1.0
         for g in g_grid:
             s_tot = s_yield_bml(float(m0), float(g)) * float(np.sum(tpl[win]))
@@ -628,11 +634,11 @@ try:
             cls_val = min(1.0, p_sb / p_b)
             if abs(g - 0.20) < 0.012:
                 cls_020 = cls_val
-            if cls_val <= 0.05 and g < g_excl:
+            if cls_val <= 0.05 and g_excl is None:
                 g_excl = float(g)
         cls_curve.append({
             "mass_gev": round(float(m0), 1),
-            "g_excl_95": round(g_excl, 4),
+            "g_excl_95": None if g_excl is None else round(g_excl, 4),
             "cls_at_020": float(f"{cls_020:.4e}"),
             "excluded_020": bool(cls_020 <= 0.05),
             "n_obs_win": n_w,
@@ -720,8 +726,9 @@ try:
                 p_gv = min(1.0, p_loc + mean_up * math.exp(-0.5 * max(0.0, u_thr - u0_ref)))
                 p_mc = max(1e-5, float(mc_exceed[k]) / max(1, mc_total))
                 lee_pts.append({"u": round(float(u_thr), 2), "p_gv": round(p_gv, 6), "p_mc": round(p_mc, 6)})
+            lee_obs = lee_pts[u_eval_pts.index(round(u_max_obs, 2))]
             c3a_state.update({
-                "status": "GPU_MC_LEE_ACTIVE" if b_idx < n_batches else "COMPLETED",
+                "status": "GPU_MC_LEE_ACTIVE",
                 "phase": f"CUDA MC LEE: {mc_total:,}/{mc_target:,} pseudo-experiments (mean upcrossings N(1)={mean_up:.2f})",
                 "mc_trials_done": int(mc_total),
                 "mc_trials_target": int(mc_target),
@@ -732,11 +739,11 @@ try:
                 "lane": "C3a",
                 "trials": mc_total,
                 "snapshot": "1",
-                "summary": f"CUDA MC LEE {mc_total:,}/{mc_target:,} trials | E[N(u0=1)]={mean_up:.2f} | p_MC(u_obs)={lee_pts[min(3,len(lee_pts)-1)]['p_mc']:.4f} vs GV {lee_pts[min(3,len(lee_pts)-1)]['p_gv']:.4f}",
+                "summary": f"CUDA MC LEE {mc_total:,}/{mc_target:,} trials | E[N(u0=1)]={mean_up:.2f} | p_MC(u_obs)={lee_obs['p_mc']:.4f} vs GV {lee_obs['p_gv']:.4f}",
             })
             put_lane_snapshot(
                 "u2_c3a",
-                "COMPLETED" if b_idx == n_batches else "RUNNING",
+                "RUNNING",
                 f"CUDA MC LEE {mc_total:,}/{mc_target:,}",
                 c3a_state,
                 append_frames=[{"id": f"u2-mc{b_idx}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C3a", "kind": "c3a_mc", "summary": f"GPU MC LEE {mc_total:,}/{mc_target:,} trials (E[N(1)]={mean_up:.2f})"}],
@@ -746,10 +753,14 @@ try:
                 time.sleep(2.0)
 
     # Save final receipt
+    c3a_status = final_status(
+        (files_done, len(uris)), (len(cls_curve), len(scan_masses)), (mc_total, mc_target)
+    )
+    c3a_state["files_done"] = files_done
+    c3a_state["status"] = c3a_status
+    c3a_state["phase"] = f"{c3a_status}: {files_done}/{len(uris)} CC0 CERN files ({total_pairs:,} dimuons) + {mc_total:,}/{mc_target:,} CUDA MC LEE trials"
     Path("/tmp/c3a_sweep_final.json").write_text(json.dumps(c3a_state, indent=2), encoding="utf-8")
-    c3a_state["status"] = "COMPLETED"
-    c3a_state["phase"] = f"COMPLETED: {files_done}/{len(uris)} CC0 CERN files ({total_pairs:,} dimuons) + {mc_total:,} CUDA MC LEE trials"
-    put_lane_snapshot("u2_c3a", "COMPLETED", c3a_state["phase"], c3a_state)
+    put_lane_snapshot("u2_c3a", c3a_status, c3a_state["phase"], c3a_state)
     emit_ws("snapshot", {"lane": "C3a", "snapshot": "1", "summary": c3a_state["phase"]})
     print("[U2-C3a] DONE:", c3a_state["phase"], flush=True)
 finally:
@@ -853,7 +864,8 @@ try:
                     if "far" in fn.lower():
                         arr_f = np.asarray(ev[fn][:], dtype=np.float64)
                         det |= (np.isfinite(arr_f) & (arr_f > 0) & (arr_f < 1.0))
-                p_det_grid = np.full((len(m_bins) - 1, len(z_bins) - 1), 0.35, dtype=np.float64)
+                # Cells with too few injections stay NaN and use the analytic formula below.
+                p_det_grid = np.full((len(m_bins) - 1, len(z_bins) - 1), np.nan, dtype=np.float64)
                 for im in range(len(m_bins) - 1):
                     for iz in range(len(z_bins) - 1):
                         sel = (mtot_i >= m_bins[im]) & (mtot_i < m_bins[im + 1]) & (z_i >= z_bins[iz]) & (z_i < z_bins[iz + 1])
@@ -866,17 +878,20 @@ try:
     except Exception as e:
         print(f"[U1-C2] Zenodo 16740117 warn ({e}); using Wave 3 verified O4a calibration", flush=True)
 
-    def lookup_pdet(mtot, z):
-        if p_det_grid is not None:
-            im = int(np.clip(np.searchsorted(m_bins, mtot) - 1, 0, len(m_bins) - 2))
-            iz = int(np.clip(np.searchsorted(z_bins, z) - 1, 0, len(z_bins) - 2))
-            return float(np.clip(p_det_grid[im, iz], 0.03, 0.98))
+    # One P_det for the weights of the draws and for the published values.
+    def pdet(mtot, z):
         # Calibrated empirical O4a analytic fallback matched to Zenodo 16740117 (P_det(65 M_sun, z=0.09)=0.652)
-        val = 0.6521 * ((max(15.0, mtot) / 65.8) ** 0.2932) * math.exp(-1.85 * max(0.0, z - 0.085))
-        return float(np.clip(val, 0.04, 0.96))
+        val = jnp.clip(0.6521 * ((jnp.maximum(15.0, mtot) / 65.8) ** 0.2932) * jnp.exp(-1.85 * jnp.maximum(0.0, z - 0.085)), 0.04, 0.96)
+        if p_det_grid is None:
+            return val
+        im = jnp.clip(jnp.searchsorted(jnp.asarray(m_bins), mtot) - 1, 0, len(m_bins) - 2)
+        iz = jnp.clip(jnp.searchsorted(jnp.asarray(z_bins), z) - 1, 0, len(z_bins) - 2)
+        cell = jnp.asarray(p_det_grid)[im, iz]
+        return jnp.where(jnp.isnan(cell), val, jnp.clip(cell, 0.03, 0.98))
 
     # A2. Query live GWOSC v2 API for real confirmed high-SNR BBH mergers (GWTC-3 / GWTC-2.1 / GWTC-1), with verified published LVK catalog backup if GWOSC DNS is down
     gw_catalog_events = []
+    n_incomplete = 0
     for cat_url in (
         "https://gwosc.org/eventapi/json/GWTC-3-confident/",
         "https://gwosc.org/eventapi/json/GWTC-2.1-confident/",
@@ -892,22 +907,28 @@ try:
                 z_ev = ed.get("redshift")
                 mf = ed.get("final_mass_source")
                 chi_eff = ed.get("chi_eff")
+                m1_up, m2_up, chi_up = (ed.get(k) for k in ("mass_1_source_upper", "mass_2_source_upper", "chi_eff_upper"))
                 if all(v is not None for v in (m1, m2, snr, z_ev)) and float(m2) >= 5.0 and float(snr) >= 10.5:
+                    # No spin or error is made up: an event without one is left out.
+                    if any(v is None for v in (chi_eff, m1_up, m2_up, chi_up)):
+                        n_incomplete += 1
+                        continue
                     gw_catalog_events.append({
                         "id": str(ed.get("commonName") or ek).split("-")[0],
                         "snr": float(snr),
                         "m1": float(m1),
-                        "m1_err": abs(float(ed.get("mass_1_source_upper") or (0.12 * float(m1)))),
+                        "m1_err": abs(float(m1_up)),
                         "m2": float(m2),
-                        "m2_err": abs(float(ed.get("mass_2_source_upper") or (0.14 * float(m2)))),
-                        "chi_eff": float(chi_eff or 0.05),
-                        "chi_eff_err": abs(float(ed.get("chi_eff_upper") or 0.12)),
+                        "m2_err": abs(float(m2_up)),
+                        "chi_eff": float(chi_eff),
+                        "chi_eff_err": abs(float(chi_up)),
                         "z": float(z_ev),
                         "mf_cat": float(mf) if mf is not None else None,
                     })
         except Exception as e:
             print(f"[U1-C2] GWOSC catalog warn ({cat_url}): {e}", flush=True)
 
+    print(f"[U1-C2] Left out {n_incomplete} catalog entries without a spin or an error", flush=True)
     if len(gw_catalog_events) < 10:
         # Published LVK GWTC-1/2.1/3 high-SNR BBH mergers (PRX 9 031040, PRX 11 021053, PRX 13 041039)
         for row in (
@@ -986,8 +1007,7 @@ try:
         a_init = a1 + a2
         # Empirical Malmquist 1/P_det(M_tot, z) weights per draw (higher mass -> higher P_det -> lower Malmquist weight!)
         z_draw = jnp.clip(z_mu * (1.0 + 0.14 * jax.random.normal(k4, (n,), dtype=jnp.float64)), 0.01, 1.5)
-        p_det = jnp.clip(0.6521 * ((mtot / 65.8) ** 0.2932) * jnp.exp(-1.85 * jnp.maximum(0.0, z_draw - 0.085)), 0.03, 0.97)
-        w = 1.0 / p_det
+        w = 1.0 / pdet(mtot, z_draw)
         w = w / jnp.sum(w)
         return a_init, w
 
@@ -1019,7 +1039,7 @@ try:
         )
         w_np = np.asarray(w)
         a_init_med = float(np.sum(w_np * np.asarray(a_in)))
-        p_det_med = lookup_pdet(ev["m1"] + ev["m2"], ev["z"])
+        p_det_med = float(pdet(ev["m1"] + ev["m2"], ev["z"]))
         malm_w = 1.0 / p_det_med
         rec = {
             "id": ev["id"],
@@ -1053,6 +1073,15 @@ try:
                 append_frames=[{"id": f"u1-c2-{idx_e}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C2", "kind": "c2_event", "summary": f"C2 {idx_e}/{len(ordered_evs)} {rec['id']}: A_init={rec['a_init_km2']:,.0f} km^2, Malmquist w={rec['malmquist_w']:.2f}"}],
             )
             time.sleep(0.8)
+    c2_status = final_status((len(c2_events_out), len(ordered_evs)))
+    if c2_status != "COMPLETED":
+        c2_state.update({
+            "status": c2_status,
+            "phase": f"C2-Full FP64 stopped at the budget limit: {len(c2_events_out)}/{len(ordered_evs)} real BBH mergers reweighted (initial areas only)",
+            "events_done": len(c2_events_out),
+            "events": c2_events_out,
+        })
+        put_lane_snapshot("u1_c2", "RUNNING", f"C2 Kerr {len(c2_events_out)}/{len(ordered_evs)} (stopped early)", c2_state)
 
     # =========================================================================
     # STAGE B: C4-FULL STRICT-FP64 BLACKJAX NSS + 6-MODEL RACE + 17-PT dM_zp GRID
@@ -1073,10 +1102,10 @@ try:
     th_s_fid = float(cosmo.theta_s_100()) / 100.0
     cosmo.struct_cleanup(); cosmo.empty()
 
-    # Exact DESI DR2 13-point BAO vector & covariance (order as in the DESI DR2 table)
-    DESI_MEAN = jnp.asarray([7.944, 13.588, 21.863, 17.351, 19.455, 21.576, 17.641, 27.601, 14.176, 30.512, 12.817, 38.988, 8.632], dtype=jnp.float64)
+    # Exact DESI DR2 13-point BAO vector & covariance (values and order of DESI_DR2_G6_CANONICAL_BAO in campaigns/c4_jax_cosmology.py)
+    DESI_MEAN = jnp.asarray([7.942, 13.588, 21.863, 17.351, 19.455, 21.576, 17.641, 27.601, 14.176, 30.512, 12.817, 38.988, 8.632], dtype=jnp.float64)
     DESI_SIG = jnp.asarray([0.075, 0.167, 0.425, 0.177, 0.330, 0.152, 0.193, 0.318, 0.221, 0.760, 0.516, 0.531, 0.101], dtype=jnp.float64)
-    DESI_RHO = [-0.475, -0.420, -0.389, -0.444, -0.500, -0.431]
+    DESI_RHO = [-0.459, -0.404, -0.416, -0.434, -0.500, -0.431]
     cov_bao = np.diag(np.asarray(DESI_SIG) ** 2)
     for bi, rho in enumerate(DESI_RHO):
         i0, i1 = 1 + 2 * bi, 2 + 2 * bi
@@ -1229,7 +1258,13 @@ try:
         },
     }
 
+    def peak_weights(logws):
+        # Weights relative to the largest one of the whole run.
+        top = max(logws)
+        return [round(math.exp(max(-40.0, lw - top)), 5) for lw in logws]
+
     def run_live_nss(model_id, label, lo_np, hi_np, names, dm_zp=0.0, n_live=800, seed=101, stream_ticks=True):
+        # Returns None if the budget ran out before the sampling was finished.
         global frame_seq
         dim = len(lo_np)
         lo_j = jnp.asarray(lo_np, dtype=jnp.float64)
@@ -1260,11 +1295,11 @@ try:
         step_fn = jax.jit(algo.step)
         dead_list = []
         trace_local = []
-        max_logw = -1e30
+        trace_logw = []
         n_it = 0
         while n_it < 240:
             if budget_exhausted():
-                break
+                return None
             integ = getattr(st_ns, "integrator", None)
             if integ is not None and hasattr(integ, "logZ_live") and hasattr(integ, "logZ"):
                 if n_it > 8 and float(integ.logZ_live - integ.logZ) < -3.2:
@@ -1278,8 +1313,9 @@ try:
                 lz = float(integ.logZ) if (integ is not None and hasattr(integ, "logZ")) else -20.0
                 ll_d = float(np.mean(np.asarray(d_info.particles.loglikelihood))) if hasattr(d_info, "particles") else lz
                 logw = ll_d - neg_ln_x
-                max_logw = max(max_logw, logw)
-                w_norm = math.exp(max(-40.0, logw - max_logw))
+                trace_logw.append(logw)
+                # Live view: relative to the largest weight so far. The snapshot trace is redone at the end.
+                w_norm = peak_weights(trace_logw)[-1]
                 pt_tr = {"neg_ln_x": round(neg_ln_x, 3), "weight": round(w_norm, 5), "ln_z": round(lz, 4), "model": label}
                 trace_local.append(pt_tr)
                 emit_ws("c4_nss", {
@@ -1300,11 +1336,10 @@ try:
         ess = float(1.0 / np.sum(wp * wp))
         means = [float(np.sum(wp * pos[:, i])) for i in range(dim)]
         cov_m = np.cov(pos.T, aweights=wp)
-        # Re-normalize trace weights cleanly around peak
+        # The peak is only known now, so the trace weights are computed again from the logs.
         if trace_local:
-            pk = max(t["weight"] for t in trace_local) or 1.0
-            for t in trace_local:
-                t["weight"] = round(t["weight"] / pk, 5)
+            for t, w in zip(trace_local, peak_weights(trace_logw)):
+                t["weight"] = w
         return {"logZ": lz_val, "d_G": dg_val, "ess": ess, "means": means, "cov": cov_m, "trace": trace_local, "n_iters": n_it}
 
     # B1. Run all 5 cosmological models in strict FP64 BlackJAX NSS
@@ -1312,6 +1347,8 @@ try:
         if budget_exhausted():
             break
         res = run_live_nss(mid, lbl, lo_np, hi_np, names, dm_zp=0.0, n_live=1000, seed=100 + m_idx, stream_ticks=True)
+        if res is None:
+            break
         if mid == "lcdm":
             lcdm_logz = res["logZ"]
         d_lnz = res["logZ"] - (lcdm_logz if lcdm_logz is not None else res["logZ"])
@@ -1352,11 +1389,15 @@ try:
         if budget_exhausted():
             break
         res_g = run_live_nss("w0wa", f"w0wa(dM={dm_val:+.3f})", lo_w, hi_w, names_w, dm_zp=dm_val, n_live=700, seed=300 + g_idx, stream_ticks=False)
+        if res_g is None:
+            break
         w0_g, wa_g = res_g["means"][3], res_g["means"][4]
         dv = np.array([w0_g - (-1.0), wa_g - 0.0], dtype=np.float64)
         d2_val = float(dv @ inv_cov @ dv)
         # Evidence compares models on the same data, so LCDM is run on the shifted distances too.
         ref_g = run_live_nss("lcdm", f"lcdm(dM={dm_val:+.3f})", *MODEL_SPECS[0][2:], dm_zp=dm_val, n_live=700, seed=400 + g_idx, stream_ticks=False)
+        if ref_g is None:
+            break
         d_lnb = res_g["logZ"] - ref_g["logZ"]
         c4_ell_grid.append({
             "dm_zp": dm_val, "w0": round(w0_g, 5), "wa": round(wa_g, 5),
@@ -1388,11 +1429,13 @@ try:
             append_frames=[{"id": f"u1-dm-{g_idx}-{RUN_ID}", "seq": frame_seq, "ts_utc": utc_now(), "lane": "C4", "kind": "c4_dmzp", "summary": f"dM_zp={dm_val:+.3f} mag: d^2(LCDM)={d2_val:.2f}, dlnB={d_lnb:+.2f}"}],
         )
 
-    c4_state["status"] = "COMPLETED"
-    c4_state["phase"] = f"COMPLETED: {len(c4_models_out)} FP64 NSS models + {len(c4_ell_grid)} dM_zp grid points (dM*={c4_state['ellipsoid']['dm_zp_star']} mag)"
-    put_lane_snapshot("u1_c4", "COMPLETED", c4_state["phase"], c4_state)
+    c4_status = final_status((len(c4_models_out), len(MODEL_SPECS)), (len(c4_ell_grid), len(dm_grid_vals)))
+    u1_status = "COMPLETED" if c2_status == c4_status == "COMPLETED" else "PARTIAL"
+    c4_state["status"] = c4_status
+    c4_state["phase"] = f"{c4_status}: {len(c4_models_out)}/{len(MODEL_SPECS)} FP64 NSS models + {len(c4_ell_grid)}/{len(dm_grid_vals)} dM_zp grid points (dM*={c4_state['ellipsoid']['dm_zp_star']} mag)"
+    put_lane_snapshot("u1_c4", u1_status, c4_state["phase"], c4_state)
     Path("/tmp/u1_c2c4_final.json").write_text(json.dumps({"c2": c2_state, "c4": c4_state}, indent=2), encoding="utf-8")
-    emit_ws("snapshot", {"lane": "C4", "snapshot": "1", "summary": f"U1 Combo A COMPLETED: {len(c2_events_out)} BBH mergers + {len(c4_models_out)} FP64 cosmologies + {len(c4_ell_grid)} dM_zp grid points"})
+    emit_ws("snapshot", {"lane": "C4", "snapshot": "1", "summary": f"U1 Combo A {u1_status}: {len(c2_events_out)} BBH mergers + {len(c4_models_out)} FP64 cosmologies + {len(c4_ell_grid)} dM_zp grid points"})
     print("[U1-C2C4] DONE!", flush=True)
 finally:
     shutil.rmtree(WORK_C2, ignore_errors=True)

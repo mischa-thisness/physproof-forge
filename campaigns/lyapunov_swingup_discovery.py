@@ -10,9 +10,10 @@ via GPU STE-QAT + exact integer `Q4.11` BaB on Google Colab `U2`:
   1. `acrobot_hybrid4d`: Hybrid Global Double-Pendulum / Acrobot Energy-Pumping +
      Upright `Aff4` Catch Controller (`4 -> 8 -> 1` `Q4.11` ReLU MLP):
        - Stage A: Exact `Q20` global energy-pumping contraction from hanging-down
-         equilibrium (`e = 2.0`) into the upright catch zone (`e <= e_catch`) with
-         verified handoff strictly inside `Omega_c` of the upright basin (`passive u = 0`
-         and `1-LSB` gain tamper rejected).
+         equilibrium (`e = 2.0`) into the upright catch zone (`e <= e_catch`) (`passive u = 0`
+         and `1-LSB` gain tamper rejected). The handoff into `Omega_c` is not proved: the
+         bound `handoff_v_upper_q20` is an input of the certificate. Only its comparison with
+         the verified `sublevel_c_q20` of the upright controller is checked.
        - Stage B: Exact integer `Aff4` oblique parallelotope contraction (`rho < 1`)
          around the unstable inverted upright equilibrium (`1-LSB` bias/weight tamper
          and passive `u = 0` rejected).
@@ -23,7 +24,9 @@ via GPU STE-QAT + exact integer `Q4.11` BaB on Google Colab `U2`:
          tamper and uncontrolled decoherence `u = 0` rejected).
 
 Also emits standalone zero-Mathlib (`import Init` only, `0` axioms, `0` `sorry`,
-`0` `native_decide`) Lean `v4.37.0` certificates for both systems.
+`0` `native_decide`) Lean `v4.37.0` files for both systems. They prove the spec check, the
+ball trap, the tightest leaf and the energy tiles. The replay of all leaves and the check that
+the energy tiles cover the domain run only in this Python file.
 """
 from __future__ import annotations
 
@@ -33,6 +36,7 @@ import copy
 from dataclasses import asdict, dataclass
 import datetime as dt
 import hashlib
+from itertools import combinations
 import json
 from pathlib import Path
 import time
@@ -326,6 +330,7 @@ def verify_acrobot_global_energy_pumping(
 
     # Verify full coverage of [e_catch, e_max] x [w_min, w_max] with zero gaps
     covered_area = 0
+    placed: List[Tuple[int, int, int, int]] = []
     worst_dv: Optional[int] = None
     failed_tiles = 0
     for idx, tile in enumerate(tiles):
@@ -335,6 +340,7 @@ def verify_acrobot_global_energy_pumping(
             failed_tiles += 1
             continue
         covered_area += (ehi - elo) * (whi - wlo)
+        placed.append((elo, ehi, wlo, whi))
         u_raw_lo = (k_pump * ((elo * wlo) // Q_SCALE)) // Q_SCALE + u_bias_q20
         u_lo = min(u_max, u_raw_lo)
         pump_lo = (g_pump * ((u_lo * wlo) // Q_SCALE)) // Q_SCALE
@@ -353,6 +359,13 @@ def verify_acrobot_global_energy_pumping(
     expected_area = (e_max - e_catch) * (w_max - w_min)
     if covered_area != expected_area:
         violations.append(f"tile_area_mismatch:{covered_area}!={expected_area}")
+    # Equal total area means full coverage only if no two tiles overlap.
+    overlaps = sum(
+        a[0] < b[1] and b[0] < a[1] and a[2] < b[3] and b[2] < a[3]
+        for a, b in combinations(placed, 2)
+    )
+    if overlaps:
+        violations.append(f"overlapping_tiles:{overlaps}")
     if failed_tiles > 0:
         violations.append(f"energy_contraction_failed_tiles:{failed_tiles}")
 
@@ -649,6 +662,9 @@ def verify_frontier_system_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
         e_clean = verify_acrobot_global_energy_pumping(ecert)
         e_pass = verify_acrobot_global_energy_pumping(ecert, passive_u0=True)
         e_lsb = verify_acrobot_global_energy_pumping(ecert, tamper_gain_1lsb=True)
+        basin_c_ok = int(ecert["upright_sublevel_c_q20"]) == spec.sublevel_c
+        if not basin_c_ok:
+            violations.append(f"{spec.name}:energy_sublevel_differs_from_verified_upright_sublevel")
         if not e_clean["ok"]:
             violations.append(f"{spec.name}:global_energy_pumping_failed")
         if e_pass["ok"]:
@@ -661,7 +677,8 @@ def verify_frontier_system_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
             "worst_dv_q20": e_clean["worst_dv_q20"],
             "eta_e_q20": e_clean["eta_e_q20"],
             "rho_e_q20": e_clean["rho_e_q20"],
-            "handoff_inside_upright_basin": e_clean["handoff_inside_upright_basin"],
+            "handoff_inside_upright_basin": e_clean["handoff_inside_upright_basin"] and basin_c_ok,
+            "handoff_v_upper_recomputed": False,
             "passive_u0_rejected": not e_pass["ok"],
             "gain_1lsb_tamper_rejected": not e_lsb["ok"],
         }
@@ -998,12 +1015,20 @@ def emit_lean4_frontier_cert(
         tree_section = f"def systemCertLeafCount : Nat := {leaf_cnt}"
 
     energy_block = _lean_global_energy_block(payload.get("global_energy_pumping"))
+    energy_note = (
+        "\nEvery listed energy tile contracts; that the tiles cover the energy domain is checked only in Python."
+        "\n`energyHandoffV` is an input that nothing derives from the catch zone."
+        if energy_block
+        else ""
+    )
 
     return f"""import Init
 
 /-! Track 3 Frontier Non-Local Lyapunov — {spec.name} ({spec.dim}D -> {c.hidden_dim} -> {c.out_dim}) Q4.11 Certificate.
 Zero Mathlib dependencies (`import Init` only), 0 axioms, 0 sorry, 0 native_decide.
-Exact `Q20 = 2^20` outward-rounded `AffN` replay over oblique Cholesky parallelotopes `s = (T / 2^20) z`. -/
+Exact `Q20 = 2^20` outward-rounded `AffN` replay over oblique Cholesky parallelotopes `s = (T / 2^20) z`.
+Proved here: the spec check, the ball trap and the tightest leaf. The other leaves of the {leaf_cnt}-leaf tree
+are not replayed in this file; the Python verifier replays them.{energy_note} -/
 
 namespace PhysProof.NeuralControl.{ns_suffix}
 

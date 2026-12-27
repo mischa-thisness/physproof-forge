@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Third independent kernel check for `ForgeFalsifier` closures: stock Lean v4.37.0 + concrete Q/R bridge.
+"""Second independent type check for `ForgeFalsifier` closures: stock Lean v4.37.0 + concrete Q/R bridge.
 
 Complements unmodified Rust `nanoda_lib 0.4.33` (`kernel.wasm`) and `noetheron.wasm` by handing
 each compiled `lean4export 3.1.0` NDJSON disproof closure directly to Lean v4.37.0's C++ kernel:

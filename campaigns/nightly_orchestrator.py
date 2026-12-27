@@ -17,8 +17,10 @@ preserving:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import datetime as dt
 import json
+from pathlib import Path
 from typing import Any, Iterable
 
 from campaigns.fleet_arbiter import (
@@ -157,7 +159,9 @@ class NightShiftArmConfig:
     max_parallel_llm_workers_per_slot: int = 2
     desk_presence_state: str = "AWAY"
     foreign_interactive_vram_mib: float = 0.0
-    utc_date: str = "2026-12-17"
+    utc_date: str = field(
+        default_factory=lambda: dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    )
 
 
 def build_night_shift_plan(
@@ -311,6 +315,8 @@ def build_night_shift_plan(
         "max_episodes": arm.max_episodes,
         "max_parallel_llm_workers_per_slot": arm.max_parallel_llm_workers_per_slot,
         "planned_total_cu": cum_planned_cu,
+        "utc_date": arm.utc_date,
+        "spend_ledger_loaded": ledger is not None,
         "pt_protopia_reserved_cu": 50.0,
         "tracks": planned_tracks,
     }
@@ -330,15 +336,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-episodes", type=int, default=32)
     parser.add_argument("--max-cu", type=float, default=60.0)
     parser.add_argument("--desk-presence", default="AWAY")
-    parser.add_argument("--u1-cu", type=float, default=4994.17)
-    parser.add_argument("--u2-cu", type=float, default=2500.0)
-    parser.add_argument("--u3-cu", type=float, default=2500.0)
+    # This planner reads no account. A pool whose balance is not given counts as not signed in.
+    parser.add_argument("--u1-cu", type=float, default=None, help="Current balance of U1")
+    parser.add_argument("--u2-cu", type=float, default=None, help="Current balance of U2")
+    parser.add_argument("--u3-cu", type=float, default=None, help="Current balance of U3")
+    parser.add_argument(
+        "--ledger",
+        type=Path,
+        default=None,
+        help="Shared spend ledger (default: ~/.config/bitflux/shared_cu_ledger.json)",
+    )
     args = parser.parse_args(argv)
+    ledger_path = args.ledger or Path.home() / ".config" / "bitflux" / "shared_cu_ledger.json"
+    if not ledger_path.is_file():
+        parser.error("no spend ledger found, so today's spend is unknown; pass --ledger")
 
-    slots = (
-        SlotPoolState(slot="u1", authenticated=True, balance_cu=args.u1_cu, active_sessions=("physproof-gut-pci",)),
-        SlotPoolState(slot="u2", authenticated=True, balance_cu=args.u2_cu),
-        SlotPoolState(slot="u3", authenticated=True, balance_cu=args.u3_cu),
+    slots = tuple(
+        SlotPoolState(slot=slot, authenticated=balance is not None, balance_cu=balance or 0.0)
+        for slot, balance in (("u1", args.u1_cu), ("u2", args.u2_cu), ("u3", args.u3_cu))
     )
     arm = NightShiftArmConfig(
         armed_by_human=bool(args.arm_bounded_night_shift),
@@ -346,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
         max_total_cu=args.max_cu,
         desk_presence_state=args.desk_presence,
     )
-    plan = build_night_shift_plan(arm=arm, slots=slots)
+    plan = build_night_shift_plan(arm=arm, slots=slots, ledger=SharedFleetLedger(path=ledger_path))
     print(json.dumps(plan, indent=2, sort_keys=True))
     return 0 if plan["ok"] else 1
 

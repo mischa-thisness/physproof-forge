@@ -107,6 +107,9 @@ def validate_landauer_cert_receipt(
         cid = str(cert.get("id") or "<unnamed>")
         if cert.get("tier") != "zero_axiom":
             raise LandauerErasureGuardError(f"{cid}: tier must be 'zero_axiom'")
+        for key in ("axioms", "quots_used", "opaques_used", "kernel_changed_builtins"):
+            if not isinstance(cert.get(key), list):
+                raise LandauerErasureGuardError(f"{cid}: {key} must be present as a list")
         if cert.get("axioms") or cert.get("quots_used") or cert.get("opaques_used"):
             raise LandauerErasureGuardError(f"{cid}: non-empty axioms/quots/opaques in pure-CIC_0 cert")
         if cert.get("kernel_wasm_ok") is not True or cert.get("kernel_proves_target") is not True:

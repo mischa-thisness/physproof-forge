@@ -929,6 +929,8 @@ def emit_lean4_cartpole_cert(
 ) -> str:
     """Emit standalone zero-Mathlib (`import Init` only) Lean 4 certificate module.
 
+    The Lean theorems cover the spec, the ball trap, the tightest leaf and the leaf count, not every
+    leaf: the whole tree is replayed only by `verify_tree_exact` here.
     Fails closed if exact integer verification or negative controls fail before emission.
     """
     if not check_spec_valid(spec):
@@ -983,7 +985,10 @@ def emit_lean4_cartpole_cert(
 
 /-! Track 2 Lane 1 — 4D Nonlinear CartPole Q4.11 Polytope CROWN Certificate.
 Zero Mathlib dependencies (`import Init` only). Exact `Q20 = 2^20` outward-rounded `Aff4`
-replay over oblique Cholesky parallelotopes `s = (T / 2^20) z`. -/
+arithmetic over oblique Cholesky parallelotopes `s = (T / 2^20) z`.
+Lean checks the spec, the ball trap, the tightest leaf and the leaf count. No theorem below states
+that `checkCertTree4` accepts the tree: the whole tree was replayed only in Python
+(`control/polytope_crown_nd.py`). -/
 
 namespace PhysProof.NeuralControl.CartPole4DCert
 
@@ -1530,6 +1535,8 @@ PCBM_MAGIC: bytes = b"PCBM"
 PCBM_VERSION_1: int = 1
 PCBM_HEADER_SIZE: int = 72
 PCBM_HEADER_CRC_LEN: int = 64
+PCBM_MAX_TEXT_SIZE: int = 262_144
+PCBM_MAX_WCET_CYCLES: int = 1_000_000
 ISA_RV64GC: int = 3
 CAP_WX_STRICT: int = 1 << 4
 
@@ -1675,7 +1682,10 @@ def _emit_const_i32(words: List[int], rd: int, val: int) -> None:
     lo = ((val + 2048) & 0xFFF) - 2048
     hi = val - lo
     words.append(_rv_lui(rd, hi))
-    if lo != 0:
+    if hi == 1 << 31:
+        # RV64 LUI sign-extends 0x8000_0000 to -2^31; XORI with lo < 0 also flips the upper bits back.
+        words.append(_rv_xori(rd, rd, lo))
+    elif lo != 0:
         words.append(_rv_addi(rd, rd, lo))
 
 
@@ -1858,8 +1868,12 @@ def verify_pcbm_v1_and_stage0_vcg(pcbm_bytes: bytes) -> Dict[str, Any]:
         return {"ok": False, "error": "header_crc_mismatch"}
     if len(pcbm_bytes) != PCBM_HEADER_SIZE + text_sz + proof_sz:
         return {"ok": False, "error": "payload_length_mismatch"}
-    if text_sz == 0 or (text_sz & 3) != 0 or entry_off != 0:
+    if text_sz == 0 or text_sz > PCBM_MAX_TEXT_SIZE or (text_sz & 3) != 0 or entry_off != 0:
         return {"ok": False, "error": "invalid_text_geometry"}
+    if not (0 < wcet <= PCBM_MAX_WCET_CYCLES):
+        return {"ok": False, "error": "invalid_wcet"}
+    if a_sz == 0 or a_base + a_sz >= 1 << 64:
+        return {"ok": False, "error": "invalid_arena_window"}
 
     text = pcbm_bytes[PCBM_HEADER_SIZE : PCBM_HEADER_SIZE + text_sz]
     proof = pcbm_bytes[PCBM_HEADER_SIZE + text_sz :]
@@ -1962,6 +1976,8 @@ def verify_pcbm_v1_and_stage0_vcg(pcbm_bytes: bytes) -> Dict[str, Any]:
                 return {"ok": False, "error": f"store_oob_at_{idx}"}
             if addr < STAGE0_MONITOR_BASE + STAGE0_MONITOR_SIZE and STAGE0_MONITOR_BASE < addr + 8:
                 return {"ok": False, "error": f"store_monitor_overlap_at_{idx}"}
+            if addr < UMODE_CODE_BASE + text_sz and UMODE_CODE_BASE < addr + 8:
+                return {"ok": False, "error": f"store_code_overlap_at_{idx}"}
             mem_ops += 1
         elif op == _OP_SYSTEM and w == 0x0000_0073:  # ECALL
             if exact_reg[_REG_A7] != PCBM_ECALL_EXIT:

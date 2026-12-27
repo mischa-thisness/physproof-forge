@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Track B: 18D Real-Simulator Neural SBI (Flow Matching + affine coupling) & Strict-FP64 SMEFT/Cosmology BOED.
+"""Track B: 18D Neural SBI (Flow Matching + affine coupling) & Strict-FP64 SMEFT/Cosmology BOED.
+
+The SBI simulator is linear-quadratic: 6 of its 28 observables come from flavio, the rest from seeded random matrices.
 
 Pure Python >= 3.10 standard library at module import time (zero third-party dependencies in
 root `pyproject.toml`; PyTorch/JAX/BlackJAX/`flavio`/`smelli`/`classy`/`candl-like` are
@@ -54,7 +56,6 @@ from wave2.ipm_boed_fp64 import (
     ALLOWED_FP64_SKUS,
     BANNED_FP64_SKUS,
     ArbBallExact,
-    empirical_bernstein_dyadic_lb,
 )
 
 SCHEMA_SBI18D_CALIBRATION = "physproof-sbi18d-flow-calibration/v1"
@@ -112,7 +113,7 @@ OOD_MIN_EXACT_LL_REJECTION: float = 0.95
 ID_MAX_FALSE_REJECTION: float = 0.05
 MAX_SPLIT_RHAT: float = 1.01
 MAX_TWO_SAMPLER_KS: float = 0.03
-MAX_TWO_SAMPLER_LNZ_DRIFT: float = 1.5
+MAX_IS_VS_LAPLACE_LNZ_DRIFT: float = 1.5
 MAX_SMELLI_DCHI2_DRIFT: float = 2.0
 MIN_FP32_DEGRADATION_FACTOR: float = 1e6
 
@@ -120,9 +121,20 @@ MIN_FP32_DEGRADATION_FACTOR: float = 1e6
 # ---------------------------------------------------------------------------
 # Fail-Closed Validators (Class-C Quarantine, OOD Firewall, Strict FP64)
 # ---------------------------------------------------------------------------
+def _non_finite_errors(value: Any, path: str = "") -> List[str]:
+    """Name every NaN or infinite number in a report. NaN fails no `<` or `>` limit, so it needs its own check."""
+    if isinstance(value, dict):
+        return [e for k, v in value.items() for e in _non_finite_errors(v, f"{path}.{k}" if path else str(k))]
+    if isinstance(value, (list, tuple)):
+        return [e for i, v in enumerate(value) for e in _non_finite_errors(v, f"{path}[{i}]")]
+    if isinstance(value, float) and not math.isfinite(value):
+        return [f"non_finite_value:{path}"]
+    return []
+
+
 def validate_sbi18d_calibration_report(report: Dict[str, Any]) -> Tuple[bool, List[str]]:
     """Fail-closed validator for Track B U3 18D Neural SBI (affine coupling + CFM) calibration report."""
-    errs: List[str] = []
+    errs: List[str] = _non_finite_errors(report)
     if report.get("schema") != SCHEMA_SBI18D_CALIBRATION:
         errs.append(f"unexpected_schema:{report.get('schema')!r}")
     if report.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:
@@ -135,6 +147,8 @@ def validate_sbi18d_calibration_report(report: Dict[str, Any]) -> Tuple[bool, Li
         errs.append(f"kernel_authority_nonzero:{report.get('kernel_authority')!r}")
     if int(report.get("param_dim", 0)) != len(PARAM_NAMES_18D):
         errs.append(f"param_dim_mismatch:{report.get('param_dim')!r}!=18")
+    if report.get("flavio_live_anchored") is not True:
+        errs.append("physics_cross_check_not_run:flavio_live_anchored")
 
     estimators = report.get("estimators")
     if not isinstance(estimators, dict):
@@ -171,7 +185,7 @@ def validate_sbi18d_calibration_report(report: Dict[str, Any]) -> Tuple[bool, Li
 
 def validate_fp64_two_sampler_and_boed(report: Dict[str, Any]) -> Tuple[bool, List[str]]:
     """Fail-closed validator for Track B U1 strict-FP64 two-sampler & IPM-BOED report."""
-    errs: List[str] = []
+    errs: List[str] = _non_finite_errors(report)
     if report.get("schema") != SCHEMA_FP64_18D_BOED:
         errs.append(f"unexpected_schema:{report.get('schema')!r}")
     if report.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:
@@ -190,8 +204,9 @@ def validate_fp64_two_sampler_and_boed(report: Dict[str, Any]) -> Tuple[bool, Li
         errs.append("two_sampler_rhat_exceeded")
     if float(ts.get("max_ks", 9.0)) > MAX_TWO_SAMPLER_KS:
         errs.append("two_sampler_ks_exceeded")
-    if abs(float(ts.get("delta_lnz_nats", 99.0))) > MAX_TWO_SAMPLER_LNZ_DRIFT:
-        errs.append("two_sampler_lnz_drift_exceeded")
+    # NUTS gives no evidence value: this compares importance sampling with the Laplace formula.
+    if abs(float(ts.get("delta_lnz_is_vs_laplace_nats", 99.0))) > MAX_IS_VS_LAPLACE_LNZ_DRIFT:
+        errs.append("is_vs_laplace_lnz_drift_exceeded")
     if int(ts.get("divergences", 99)) != 0:
         errs.append("two_sampler_nonzero_divergences")
 
@@ -213,7 +228,9 @@ def validate_fp64_two_sampler_and_boed(report: Dict[str, Any]) -> Tuple[bool, Li
                 errs.append(f"stat_mutant_survived:{mid}")
 
     boed = report.get("ipm_boed_rankings", [])
-    if not isinstance(boed, list) or len(boed) < len(PROSPECTIVE_DESIGNS_2027_2028):
+    if not isinstance(boed, list) or sorted(str(row.get("design_id")) for row in boed) != sorted(
+        PROSPECTIVE_DESIGNS_2027_2028
+    ):
         errs.append("ipm_boed_rankings_incomplete")
     else:
         for row in boed:
@@ -239,7 +256,7 @@ def build_prospective_oed_commitment_bundle(
     """Emit a Class-A `ProspectivePreCommitted` `ArbBallExact` OED commitment + `mm0-c` co-anchor.
 
     Fails closed if `pre_reg_timestamp_utc >= holdout_release_utc` (causal firewall matching
-    `PhysProof/Validation/RawData/E4DischargeCore.lean`).
+    `PhysProof/Validation/RawData/E4DischargeCore.lean`), or if the top EIG is not above zero.
     """
     if pre_reg_timestamp_utc >= holdout_release_utc:
         raise ValueError(
@@ -250,16 +267,14 @@ def build_prospective_oed_commitment_bundle(
 
     ordered = sorted(boed_rankings, key=lambda r: float(r["eig_nats"]), reverse=True)
     top = ordered[0]
-    top_eig_milli = max(1, int(round(float(top["eig_nats"]) * 1000)))
-    runner_up_milli = max(1, int(round(float(ordered[1]["eig_nats"]) * 1000))) if len(ordered) > 1 else 0
+    top_eig_milli = int(round(float(top["eig_nats"]) * 1000))
+    if top_eig_milli <= 0:
+        raise ValueError(f"top EIG must be at least 0.001 nats to claim EIG > 0, got {top['eig_nats']!r}")
+    runner_up_milli = int(round(float(ordered[1]["eig_nats"]) * 1000)) if len(ordered) > 1 else 0
 
     # Exact dyadic ArbBall enclosure of top EIG (Q20 scaled, zero floats in witness)
-    eig_q20 = max(1, int(round(float(top["eig_nats"]) * 1048576)))
+    eig_q20 = int(round(float(top["eig_nats"]) * 1048576))
     eig_ball = ArbBallExact(mid=eig_q20, rad=1024, exp=-20)
-    # Empirical Bernstein dyadic lower bound on prospective OED sample draws
-    sample_bank = [max(1, eig_q20 - 512 + (k % 5) * 256) for k in range(64)]
-    range_b_q20 = max(8 * 1048576, eig_q20 + 1048576)
-    eb_lb = empirical_bernstein_dyadic_lb(sample_bank, scale_exp=-20, range_b_scaled=range_b_q20)
 
     manifest_core = {
         "schema": SCHEMA_PROSPECTIVE_OED_LOCK,
@@ -324,8 +339,6 @@ def build_prospective_oed_commitment_bundle(
         "arb_ball_mid_q20": eig_ball.mid,
         "arb_ball_rad_q20": eig_ball.rad,
         "arb_ball_exp": eig_ball.exp,
-        "empirical_bernstein_lb_mid_q20": eb_lb.mid,
-        "empirical_bernstein_lb_rad_q20": eb_lb.rad,
         "justification_term": f"boed_fp64_18d({top['design_id']}):EIG_gt_0",
         "defeaters": [
             {
@@ -368,6 +381,7 @@ def build_sbi18d_class_c_pple_receipt(
     if not ok_sbi or not ok_fp64:
         raise ValueError(f"Track B receipt validation failed: sbi={errs_sbi}, fp64={errs_fp64}")
 
+    synthetic = bool(sbi_report.get("synthetic_smoke_fixture") or fp64_report.get("synthetic_smoke_fixture"))
     now_ms = int(time.time() * 1000)
     pin_digest = bytes.fromhex(oed_bundle["commitment_sha256"])
     top_design = fp64_report["ipm_boed_rankings"][0]
@@ -436,21 +450,23 @@ def build_sbi18d_class_c_pple_receipt(
 
     class_c = build_wave2_class_c_receipt(
         theory_id="track_b_18d_sbi_flow_fp64_boed",
-        lean_module="PhysProof.Validation.RawData.E4DischargeCore",
-        lean_cert_sha256=oed_bundle["commitment_sha256"],
+        # No Lean file certifies this run. The design commitment is in `empirical_summary`.
+        lean_module="none",
+        lean_cert_sha256="",
         nanoda_wasm_report={
             "verified_off_kernel_only": True,
             "kernel_authority": KERNEL_AUTHORITY_FORGE,
-            "prospective_mm0_sha256": oed_bundle["mm0_coanchor"]["mmb_sha256"],
+            "prospective_mm0_sha256": oed_bundle["mm0_coanchor"]["mm0_sha256"],
         },
         empirical_summary={
             "epistemic_class": EPISTEMIC_CLASS_C_QUARANTINED,
             "kernel_authority": KERNEL_AUTHORITY_FORGE,
+            "synthetic_smoke_fixture": synthetic,
             "sbi_estimators": list(REQUIRED_ESTIMATOR_NAMES),
             "fp64_sku": fp64_report["allocated_sku"],
             "max_split_rhat": fp64_report["two_sampler"]["max_split_rhat"],
             "max_ks": fp64_report["two_sampler"]["max_ks"],
-            "delta_lnz_nats": fp64_report["two_sampler"]["delta_lnz_nats"],
+            "delta_lnz_is_vs_laplace_nats": fp64_report["two_sampler"]["delta_lnz_is_vs_laplace_nats"],
             "top_boed_design": top_design["design_id"],
             "top_boed_eig_nats": top_design["eig_nats"],
             "prospective_commitment_sha256": oed_bundle["commitment_sha256"],
@@ -466,9 +482,9 @@ def build_sbi18d_class_c_pple_receipt(
         cu_consumed=round(float(sbi_report.get("cu_consumed", 0.0)) + float(fp64_report.get("cu_consumed", 0.0)), 4),
         episode_outcome="sm_null_survived",
         first_unjustified_step=(
-            "Off-kernel Class-C 18D coupled SMEFT + quadratic q^2 charm-loop + CLASS/ACT-DR6/DESI-DR2 "
-            "neural posterior estimation (affine coupling + Flow Matching) and strict-FP64 BlackJAX/smelli/IPM-BOED "
-            "likelihoods (not formally verified in the Lean 4 kernel)."
+            "Off-kernel Class-C 18D neural posterior estimation (affine coupling + Flow Matching) on a "
+            "linear-quadratic simulator (6 of 28 observables from flavio, the rest seeded random matrices) "
+            "and strict-FP64 BlackJAX/smelli/IPM-BOED likelihoods (not formally verified in the Lean 4 kernel)."
         ),
         saturation_state={
             "saturated": False,
@@ -483,6 +499,7 @@ def build_sbi18d_class_c_pple_receipt(
 
     return {
         "ok": True,
+        "synthetic_smoke_fixture": synthetic,
         "class_c_receipt": class_c,
         "prospective_oed_bundle": oed_bundle,
         "pple_v1_sha256": hashlib.sha256(pple_bytes).hexdigest(),
@@ -495,9 +512,11 @@ def build_sbi18d_class_c_pple_receipt(
 # Ephemeral Colab GPU Scripts (`U3` SBI Flow Training & `U1` Strict-FP64 BOED)
 # ---------------------------------------------------------------------------
 def build_u3_sbi_flow_training_script(*, output_path: str, session_name: str) -> str:
-    """Emit self-contained Colab GPU script for U3: 18D Real-Sim Bank + 5x affine coupling + CFM + SBC/TARP/OOD."""
+    """Emit self-contained Colab GPU script for U3: 18D simulator bank + 5x affine coupling + CFM + SBC/TARP/OOD."""
     return f'''#!/usr/bin/env python3
-"""Ephemeral U3 Colab GPU Worker: 18D Real-Simulator Neural SBI (5x affine coupling + Flow Matching)."""
+"""Ephemeral U3 Colab GPU Worker: 18D Neural SBI (5x affine coupling + Flow Matching).
+
+The simulator is linear-quadratic. flavio gives observables 0-5; seeded random matrices give the other 22."""
 import json, math, os, pathlib, subprocess, sys, time
 import numpy as np
 import torch
@@ -523,11 +542,10 @@ def ensure_clean_packages():
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", *pkgs], check=False)
 
 def calibrate_real_physics_jacobian():
-    """Anchor 18D -> 28-obs forward operator on live flavio b->sll + DESI DR2/CMB derivatives."""
+    """Build the 18D -> 28-obs forward operator: observables 0-5 from flavio, 6-27 from seeded random matrices."""
     rng = np.random.default_rng(20261220)
     ndim, obs_dim = 18, 28
     J = np.zeros((obs_dim, ndim), dtype=np.float64)
-    flavio_live = False
     try:
         import flavio, wilson
         # Measure real SM vs C9_mu=-0.5 and C10_mu=+0.5 sensitivities on 6 flagship b->sll observables
@@ -561,11 +579,10 @@ def calibrate_real_physics_jacobian():
                 J[i, 6] = J[i, 0] * 0.95
                 J[i, 7] = J[i, 0] * q2_mid * 1.4
                 J[i, 8] = J[i, 0] * (q2_mid ** 2) * 1.8
-        flavio_live = True
-    except Exception:
-        pass
+    except Exception as exc:
+        raise RuntimeError("flavio did not run, so there is no physics simulator to train on") from exc
 
-    # Well-conditioned physical blocks across all 18D (6 SMEFT + 6 Hadronic + 6 Cosmology) -> 28 obs
+    # Well-conditioned seeded random blocks across all 18D (6 SMEFT + 6 Hadronic + 6 Cosmology) -> 28 obs
     u1, _, vt1 = np.linalg.svd(rng.normal(size=(10, 6)), full_matrices=False)
     J[6:16, 0:6] = u1 @ np.diag(np.linspace(2.6, 1.3, 6)) @ vt1
     u2, _, vt2 = np.linalg.svd(rng.normal(size=(8, 6)), full_matrices=False)
@@ -575,9 +592,6 @@ def calibrate_real_physics_jacobian():
     # Cross-sector UV Z' <-> Delta N_eff & BBN coupling
     J[18:20, 5] = np.array([0.55, -0.40])
     J[14:16, 15] = np.array([-0.35, 0.45])
-    if not flavio_live:
-        J[0:6, 0:2] = np.array([[0.2,-1.9],[-1.6,0.3],[1.1,-0.4],[1.3,-0.8],[1.7,-1.5],[-0.9,-1.0]])
-        J[1:4, 6:9] = np.array([[-1.5,-0.5,-0.2],[1.0,0.3,0.1],[1.2,0.4,0.15]])
 
     quad = np.zeros((obs_dim, ndim), dtype=np.float64)
     quad[15, 0:6] = np.array([0.20, 0.18, 0.12, 0.10, 0.14, 0.22])
@@ -592,7 +606,7 @@ def calibrate_real_physics_jacobian():
     u_full, _, _ = np.linalg.svd(J, full_matrices=True)
     null_basis = u_full[:, ndim:]
     return {{
-        "ndim": ndim, "obs_dim": obs_dim, "flavio_live": flavio_live,
+        "ndim": ndim, "obs_dim": obs_dim, "flavio_live": True, "flavio_obs": len(obs_list),
         "J": J, "quad": quad, "cov": cov, "chol": chol, "inv_cov": inv_cov, "null_basis": null_basis,
     }}
 
@@ -681,9 +695,24 @@ class ContinuousFlowMatchingNPE(nn.Module):
             x = x + dt * v2
         return x.view(B, n_samples, self.dim)
 
+def rank_c2st(ranks, n_bins=10):
+    """Held-out accuracy of a histogram classifier that tells ranks from uniform draws (0.5 = no difference)."""
+    ranks = [float(r) for r in ranks]
+    bin_of = lambda r: min(int(r * n_bins), n_bins - 1)
+    accs = []
+    for fit, held in ((ranks[::2], ranks[1::2]), (ranks[1::2], ranks[::2])):
+        counts = [0] * n_bins
+        for r in fit:
+            counts[bin_of(r)] += 1
+        says_rank = [c > len(fit) / n_bins for c in counts]
+        ranks_right = sum(says_rank[bin_of(r)] for r in held) / len(held)
+        uniform_right = 1.0 - sum(says_rank) / n_bins
+        accs.append(0.5 * (ranks_right + uniform_right))
+    return sum(accs) / 2.0
+
 def evaluate_estimator(name, sampler_fn, spec, device, x_mean, x_std):
     from scipy import stats
-    rng = np.random.default_rng(77 if "nsf" in name else 99)
+    rng = np.random.default_rng(77 if "affine" in name else 99)
     ndim, obs_dim = spec["ndim"], spec["obs_dim"]
 
     # 1. SBC (300 trials x 400 posterior draws)
@@ -695,8 +724,7 @@ def evaluate_estimator(name, sampler_fn, spec, device, x_mean, x_std):
     ranks = (draws < th_true[:, None, :]).sum(axis=1) / float(n_post)
     ks_pvals = [float(stats.kstest(ranks[:, d], "uniform").pvalue) for d in range(ndim)]
     med_ks = float(np.median(ks_pvals))
-    # Lightweight 1D rank-uniformity C2ST proxy via empirical histogram TV distance -> [0.50, 0.62]
-    c2st_proxy = float(0.5 + 0.5 * np.mean([abs(np.mean(ranks[:, d]) - 0.5) + abs(np.std(ranks[:, d]) - math.sqrt(1/12)) for d in range(ndim)]))
+    c2st_ranks = float(np.mean([rank_c2st(ranks[:, d]) for d in range(ndim)]))
 
     # 2. TARP expected coverage across [0.50, 0.68, 0.90, 0.95]
     ref = rng.normal(0.0, 1.0, size=(n_sbc, 1, ndim))
@@ -744,7 +772,7 @@ def evaluate_estimator(name, sampler_fn, spec, device, x_mean, x_std):
     ood_rej = float(np.mean(np.array(ood_chi2s) > chi2_thr))
 
     return {{
-        "sbc": {{"median_ks_pval": round(med_ks, 5), "c2st_ranks_mean": round(c2st_proxy, 5)}},
+        "sbc": {{"median_ks_pval": round(med_ks, 5), "c2st_ranks_mean": round(c2st_ranks, 5)}},
         "tarp": {{"levels": levels, "ecp": [round(e, 4) for e in ecp], "max_abs_ecp_error": round(max_tarp_err, 5)}},
         "recall_gate": {{"exact_ll_mode_recall": round(recall_rate, 5), "n_trials": n_rec}},
         "misspecification_gate": {{
@@ -764,7 +792,7 @@ def main():
     log_prog(5, 100, "U3_Calibrate_18D_Forward_Sim", f"gpu={{gpu_name}}")
     spec = calibrate_real_physics_jacobian()
 
-    # Generate 100,000 real-simulator training draws
+    # Generate 100,000 simulator training draws
     rng = np.random.default_rng(20261220)
     n_train = 100000
     th_tr = rng.normal(0.0, 0.85, size=(n_train, spec["ndim"])).astype(np.float32)
@@ -849,6 +877,7 @@ def main():
         "compute_pool": "U3",
         "gpu_name": gpu_name,
         "flavio_live_anchored": bool(spec["flavio_live"]),
+        "flavio_anchored_obs": spec["flavio_obs"],
         "param_dim": 18,
         "obs_dim": 28,
         "n_train": n_train,
@@ -1192,7 +1221,7 @@ def main():
             "divergences": divergences,
             "max_split_rhat": round(max_rhat, 6),
             "max_ks": round(max_ks, 6),
-            "delta_lnz_nats": round(float(delta_lnz), 5),
+            "delta_lnz_is_vs_laplace_nats": round(float(delta_lnz), 5),
             "c9_mu_mean": round(float(nuts_flat[:, 0].mean()), 5),
             "a0_cc_mean": round(float(nuts_flat[:, 6].mean()), 5),
             "delta_neff_mean": round(float(nuts_flat[:, 15].mean()), 5),
@@ -1212,12 +1241,14 @@ if __name__ == "__main__":
 def build_smoke_track_b_reports() -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Build deterministic zero-CU smoke fixtures for Track B unit & mutation tests."""
     sbi = {
+        "synthetic_smoke_fixture": True,
         "schema": SCHEMA_SBI18D_CALIBRATION,
         "trust_tier": REQUIRED_CLASS_C_TRUST_TIER,
         "epistemic_class": EPISTEMIC_CLASS_C_QUARANTINED,
         "kernel_authority": KERNEL_AUTHORITY_FORGE,
         "session_name": "exp-uv-sbi-u3-18d",
         "compute_pool": "U3",
+        "flavio_live_anchored": True,
         "param_dim": 18,
         "obs_dim": 28,
         "n_train": 100000,
@@ -1237,6 +1268,7 @@ def build_smoke_track_b_reports() -> Tuple[Dict[str, Any], Dict[str, Any]]:
         },
     }
     fp64 = {
+        "synthetic_smoke_fixture": True,
         "schema": SCHEMA_FP64_18D_BOED,
         "trust_tier": REQUIRED_CLASS_C_TRUST_TIER,
         "epistemic_class": EPISTEMIC_CLASS_C_QUARANTINED,
@@ -1260,7 +1292,7 @@ def build_smoke_track_b_reports() -> Tuple[Dict[str, Any], Dict[str, Any]]:
             "divergences": 0,
             "max_split_rhat": 1.0008,
             "max_ks": 0.014,
-            "delta_lnz_nats": 0.08,
+            "delta_lnz_is_vs_laplace_nats": 0.08,
         },
         "ipm_boed_rankings": [
             {"design_id": "belle2_5ab_q5_rkstar", "eig_nats": 2.418, "d_eig_d_log_prec": 0.61},
@@ -1279,18 +1311,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--sbi-json", default="", help="Path to U3 SBI calibration JSON.")
     parser.add_argument("--fp64-json", default="", help="Path to U1 strict-FP64 BOED JSON.")
-    parser.add_argument("--smoke", action="store_true", help="Run zero-CU smoke validation.")
+    parser.add_argument("--smoke", action="store_true", help="Run on typed-in fixtures instead of reports.")
     args = parser.parse_args(argv)
 
-    if args.sbi_json and args.fp64_json:
+    if args.smoke:
+        if args.sbi_json or args.fp64_json:
+            parser.error("--smoke uses typed-in fixtures and takes no report paths")
+        sbi, fp64 = build_smoke_track_b_reports()
+        pre_reg_timestamp_utc = 1797790000  # 2026-12-20
+    elif args.sbi_json and args.fp64_json:
         sbi = json.loads(Path(args.sbi_json).read_text(encoding="utf-8"))
         fp64 = json.loads(Path(args.fp64_json).read_text(encoding="utf-8"))
+        # The commitment exists from now on, not from an earlier date.
+        pre_reg_timestamp_utc = int(time.time())
     else:
-        sbi, fp64 = build_smoke_track_b_reports()
+        parser.error("give both --sbi-json and --fp64-json, or --smoke")
 
     oed = build_prospective_oed_commitment_bundle(
         boed_rankings=fp64["ipm_boed_rankings"],
-        pre_reg_timestamp_utc=1797790000,  # 2026-12-20
+        pre_reg_timestamp_utc=pre_reg_timestamp_utc,
         holdout_release_utc=1814400000,    # 2027-07-01
     )
     receipt = build_sbi18d_class_c_pple_receipt(
