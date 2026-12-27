@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -114,6 +115,9 @@ class TestSleanReplProberHermetic(unittest.TestCase):
         self.assertTrue(rep_cic0["requires_stock_lean_verification"])
         self.assertEqual(rep_cic0["accepted_seed_ids"], ["s_pure_ok"])
         self.assertEqual(rep_cic0["ranked_seed_ids"][0], "s_pure_ok")
+
+        # The report reads the same after a round trip through JSON, so no field is a tuple.
+        self.assertEqual(json.loads(json.dumps(rep_cic0)), rep_cic0)
 
         by_id = {v["seed_id"]: v for v in rep_cic0["verdicts"]}
         self.assertFalse(by_id["s_err"]["accepted"])
