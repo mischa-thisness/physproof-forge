@@ -50,6 +50,7 @@ IMMUTABLE_EXACT_PATHS: frozenset[str] = frozenset(
         "PhysProof/Axioms/DegenerateStatements.lean",
         "PhysProof/Foundations/InformationTheory/CompassionateDecisionAudit.lean",
         "PhysProof/Foundations/Metatheory/PisoAuditCli.lean",
+        "PhysProof/Foundations/Metatheory/StatementCoupling.lean",
         "PhysProof/Targets/TheoryCerts/Contract.lean",
         "TRUST.md",
         "README.md",
