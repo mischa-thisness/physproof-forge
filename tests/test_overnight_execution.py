@@ -61,12 +61,12 @@ class TestCegisCryptoSuperopt(unittest.TestCase):
         self.assertEqual(receipt["pple_v1"]["episode_count"], 9)
 
         for k in receipt["kernels"]:
-            self.assertTrue(k["verified"], msg=f"Kernel failed: {k}")
+            self.assertTrue(k["passed_sample_vectors"], msg=f"Kernel failed: {k}")
             self.assertEqual(k["branch_count"], 0)
             self.assertEqual(k["secret_memory_accesses"], 0)
             self.assertEqual(k["var_latency_ops"], 0)
             self.assertGreater(k["insns_saved"], 0)
-            self.assertEqual(k["vectors_verified"], 1024)
+            self.assertEqual(k["vectors_checked"], 1024)
 
         # Verify exact adversarial cryptographic boundary vectors explicitly
         cc_arm = _build_chacha20_candidate("AArch64")

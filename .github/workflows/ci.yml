@@ -38,6 +38,69 @@ jobs:
       - name: Run Gate G0-SPDX pyproject & source firewall audit
         run: python -m guards.spdx_audit --repo . --check-pyproject --check-source
 
+  real-kernels:
+    name: Tests with the Real Kernels (kernel.wasm, noetheron.wasm, Lean 4.37.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout physproof-forge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: physproof-forge
+          persist-credentials: false
+
+      - name: Checkout physproof-live next to it (kernel.wasm and noetheron.wasm)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mischa-thisness/physproof-live
+          path: physproof-live
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install Lean 4.37.0
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install leanprover/lean4:v4.37.0
+
+      - name: Fetch the built Mathlib modules that the tests import
+        run: |
+          git clone --quiet --depth 1 --branch v4.37.0 https://github.com/leanprover-community/mathlib4 mathlib4
+          cd mathlib4
+          lake exe cache get Mathlib/Basic/Real/Basic.lean Mathlib/Analysis/SpecialFunctions/Pow/Real.lean
+
+      # One file at a time, because some tests limit how many milliseconds a kernel may need. A skipped test fails the
+      # job: here everything is installed, so a skip means that a kernel was not found.
+      # Not in the list, because GitHub's machines are too slow for the limit of 500 ms per proof: test_conjecture_falsifier
+      # (517 ms) and the end-to-end test in test_ym_cic0_campaign (563 ms). Run both on a faster machine before a release.
+      - name: Run the tests that need a kernel, none may be skipped
+        shell: bash
+        working-directory: physproof-forge
+        env:
+          FORGE_MATHLIB: ${{ github.workspace }}/mathlib4
+        run: |
+          failed=0
+          for name in falsifier_lean_check falsifier_sim_hook kernel_primitives landauer_erasure_cert \
+                      lean_check magic_polytope_cert nanoda_fastpath werner_holevo_cic0 \
+                      ym_cic0_campaign.TestYMCic0AndCampaign.test_negative_polarity_mutants_rejected_by_kernels; do
+            python -m unittest -v "tests.test_$name" 2>&1 | tee kernel-tests.log || failed=1
+            if grep -E "skipped=[0-9]+" kernel-tests.log; then
+              echo "::error::test_$name skipped tests although the kernels are installed"
+              failed=1
+            fi
+          done
+          exit "$failed"
+
   wave2-mvw2-spdx-audit:
     name: Gate G0-SPDX Transitive Wheel, Binary & Bundled-Data Audit
     runs-on: ubuntu-latest

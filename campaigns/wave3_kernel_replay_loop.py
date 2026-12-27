@@ -17,6 +17,11 @@ Pipeline:
      Q20/Q4.11 arithmetic (bit-exact parity), proves exact root-slice partition completeness
      (0 gaps, 0 overlaps), and kills 4/4 tamper mutants per plant (1-LSB controller bias tamper,
      1-LSB weight/CBF tamper, dead-stick open-loop `u=0`, and unsafe exterior barrier breach).
+     The required CLF margin is set after the search to that of the worst leaf, so the two 1-LSB
+     mutants fail there by construction. The report also counts the kills at the search margin.
+     Every leaf check covers ONE step. The leaves cover only the tube where all coordinates except
+     `(q_0, v_0)` are within `TRANS_RAD_Q20`, and nothing proves that the next state stays in it, so
+     the checks do not add up to forward invariance (`leaves_next_state_in_region` counts it).
   4. Emits a standalone pure `CIC_0` (`0` sorry, `0` axioms, `0` `native_decide`) Lean v4.37.0
      `KernelReplay` certificate (`Wave3UnstableCtrlCert.lean`) for compilation on U3 Colab via
      `physproof-colab`.
@@ -25,7 +30,7 @@ Pipeline:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import math
@@ -68,6 +73,7 @@ DT_Q20 = 41943             # 0.04 in Q20 (exact rational 41943 / 1048576)
 SLICE_LO_Q20 = -996147     # -0.95 in Q20
 SLICE_HI_Q20 = 996147      # +0.95 in Q20
 TRANS_RAD_Q20 = 15729      # 0.015 in Q20
+SEARCH_MARGIN_Q20 = 256    # CLF/CBF margin during the leaf search, before it is tightened
 
 
 @dataclass(frozen=True)
@@ -265,7 +271,7 @@ class PlantCertBundle:
     rho_q20: int           # CLF contraction factor (e.g. 996147 ~ 0.95 or 1015808 = 31/32)
     gamma_cbf_q20: int     # Discrete-time CBF decay rate (e.g. 131072 = 1/8)
     eta_clf_q20: int       # Strict CLF contraction margin (> 0)
-    eta_cbf_q20: int       # Strict CBF invariance & unsafe separation margin (> 0)
+    eta_cbf_q20: int       # Strict one-step CBF & unsafe separation margin (> 0)
     trans_rad_q20: int     # Transverse half-width for dims outside (q_0, v_0)
     leaves: Tuple[Dict[str, Any], ...]
 
@@ -897,6 +903,14 @@ def verify_leaf_exact(
         next_lo[m] = c_next[m] - r_tot
         next_hi[m] = c_next[m] + r_tot
 
+    in_region = all(
+        lo_r <= next_lo[m] and next_hi[m] <= hi_r
+        for m in range(dim)
+        for lo_r, hi_r in [
+            (SLICE_LO_Q20, SLICE_HI_Q20) if m in (0, d) else (-bundle.trans_rad_q20, bundle.trans_rad_q20)
+        ]
+    )
+
     # CLF residual bounds (on x and x')
     _, _, _, clf_x_lo_l, clf_x_hi_l, _ = crown_mlp_affine_bounds(bundle.clf_res, lo, hi)
     _, _, _, clf_n_lo_l, clf_n_hi_l, _ = crown_mlp_affine_bounds(bundle.clf_res, next_lo, next_hi)
@@ -906,7 +920,7 @@ def verify_leaf_exact(
     _, _, _, cbf_n_lo_l, cbf_n_hi_l, _ = crown_mlp_affine_bounds(bundle.cbf_res, next_lo, next_hi)
     one_minus_gamma = Q_SCALE - bundle.gamma_cbf_q20
 
-    # Correlated CLF contraction & CBF invariance
+    # Correlated one-step CLF contraction & CBF condition
     dv_quad_ub, v_next_quad_ub = correlated_quad_diff_upper_q20(
         xc, rad, c_next, j_mat, e_next, d,
         bundle.p_qq_q20, bundle.p_qv_q20, bundle.p_vv_q20, bundle.rho_q20,
@@ -923,7 +937,7 @@ def verify_leaf_exact(
     dh_lb = ediv_floor(bundle.gamma_cbf_q20 * bundle.r_safe_sq_q20, Q_SCALE) - dv_cbf_quad_ub + cbf_res_term_lb
 
     if status == "ball":
-        # Forward-invariant equilibrium trap ball strictly inside safe set
+        # Equilibrium ball strictly inside the safe set; one step from this box stays in the ball
         v_next_total_ub = v_next_quad_ub + clf_n_hi_l[0]
         ok = (v_quad_hi <= bundle.v_ball_max_q20) and (v_next_total_ub <= bundle.v_ball_max_q20) and (h_lo >= bundle.eta_cbf_q20)
         return {
@@ -931,12 +945,13 @@ def verify_leaf_exact(
             "status": status,
             "h_lo_q20": h_lo,
             "v_next_ub_q20": v_next_total_ub,
+            "next_state_in_region": in_region,
             "dv_ub_q20": dv_total_ub,
             "dh_lb_q20": dh_lb,
             "mean_u_gap": diag["mean_u_gap"],
         }
 
-    # status == "safe": strict CLF contraction AND strict CBF forward invariance
+    # status == "safe": strict one-step CLF contraction AND strict one-step CBF condition
     ok = (dv_total_ub <= -bundle.eta_clf_q20) and (dh_lb >= bundle.eta_cbf_q20)
     return {
         "ok": ok,
@@ -944,6 +959,7 @@ def verify_leaf_exact(
         "dv_ub_q20": dv_total_ub,
         "dh_lb_q20": dh_lb,
         "h_lo_q20": h_lo,
+        "next_state_in_region": in_region,
         "mean_u_gap": diag["mean_u_gap"],
     }
 
@@ -1153,6 +1169,8 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
     # 2. Replay EVERY leaf with Back-Substituting CROWN AND with Naive IBP
     crown_fail = 0
     ibp_safe_pass = 0
+    ibp_safe_pass_search = 0
+    next_in_region = 0
     safe_count = 0
     unsafe_count = 0
     ball_count = 0
@@ -1169,6 +1187,7 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
         res_c = verify_leaf_exact(bundle, leaf, mode="crown")
         if not res_c["ok"]:
             crown_fail += 1
+        next_in_region += bool(res_c.get("next_state_in_region"))
         st = leaf["status"]
         if st == "safe":
             safe_count += 1
@@ -1182,6 +1201,8 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
             ibp_ugaps.append(res_i["mean_u_gap"])
             if res_i["ok"]:
                 ibp_safe_pass += 1
+            if res_i["dv_ub_q20"] <= -SEARCH_MARGIN_Q20 and res_i["dh_lb_q20"] >= SEARCH_MARGIN_Q20:
+                ibp_safe_pass_search += 1
         elif st == "unsafe":
             unsafe_count += 1
             if res_c["h_hi_q20"] is not None and res_c["h_hi_q20"] > tightest_unsafe_h:
@@ -1195,8 +1216,13 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
     # 3. 4/4 Tamper Mutants
     if tightest_safe_idx < 0 or tightest_unsafe_idx < 0:
         mutants = {"ok": False, "killed": 0, "total": 4}
+        killed_at_search_margin = 0
     else:
         mutants = audit_four_tamper_mutants(bundle, tightest_safe_idx, tightest_unsafe_idx)
+        at_search_margin = replace(bundle, eta_clf_q20=SEARCH_MARGIN_Q20, eta_cbf_q20=SEARCH_MARGIN_Q20)
+        killed_at_search_margin = audit_four_tamper_mutants(
+            at_search_margin, tightest_safe_idx, tightest_unsafe_idx
+        )["killed"]
 
     mean_crown_ugap = sum(crown_ugaps) / max(1, len(crown_ugaps))
     mean_ibp_ugap = sum(ibp_ugaps) / max(1, len(ibp_ugaps))
@@ -1226,6 +1252,7 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
         "crown_mean_ugap": round(mean_crown_ugap, 6),
         "ibp_safe_passed": ibp_safe_pass,
         "ibp_safe_pct": round(ibp_safe_pct, 2),
+        "ibp_safe_pct_at_search_margin": round(100.0 * ibp_safe_pass_search / max(1, safe_count), 2),
         "ibp_mean_ugap": round(mean_ibp_ugap, 6),
         "crown_vs_ibp_ugap_ratio": round(mean_ibp_ugap / max(1e-6, mean_crown_ugap), 2),
         "tightest_safe_idx": tightest_safe_idx,
@@ -1234,7 +1261,10 @@ def verify_plant_bundle_end_to_end(bundle: PlantCertBundle) -> Dict[str, Any]:
         "tightest_unsafe_idx": tightest_unsafe_idx,
         "tightest_unsafe_h_q20": tightest_unsafe_h,
         "ball_idx": ball_idx,
+        "leaves_next_state_in_region": next_in_region,
+        "forward_invariance_checked": False,
         "mutants": mutants,
+        "mutants_killed_at_search_margin": killed_at_search_margin,
     }
 
 
@@ -1250,10 +1280,11 @@ def emit_wave3_lean4_kernel_replay_cert(
 
     The Lean v4.37.0 kernel itself executes exact Q4.11/Q20 Back-Substituting CROWN,
     exact nonlinear plant enclosures (`sin` Taylor + Lagrange remainder & exact `q^3`),
-    correlated CLF contraction, CBF forward invariance, unsafe barrier separation (each on
+    correlated one-step CLF contraction and CBF condition, unsafe barrier separation (each on
     `LEAN_LEAVES_PER_PLANT` leaves; the other leaves pass only the Python checker),
     full root-slice partition area & disjointness check, Naive IBP failure witness,
-    and all 4 tamper mutants for 12D Quadrotor, 16D Earnshaw MagLev, and 20D Orbital!
+    and all 4 tamper mutants for 12D Quadrotor, 16D Earnshaw MagLev, and 20D Orbital.
+    `*_trap_ball_invariant_ok` is a one-step check of one leaf, not a proof of invariance.
     """
     for name in PLANT_ORDER:
         if not reports[name]["ok"]:
@@ -2499,8 +2530,8 @@ def train_and_export_plant(name, sp):
     cbf_q20 = to_q20_tuple(cbf_d)
 
     # Exact integer Back-Substituting CROWN BaB partition of [-0.95, +0.95]^2
-    eta_clf_init = 256
-    eta_cbf_init = 256
+    eta_clf_init = {SEARCH_MARGIN_Q20}
+    eta_cbf_init = {SEARCH_MARGIN_Q20}
     n_grid = 8
     edges = [SLICE_LO_Q20 + ((SLICE_HI_Q20 - SLICE_LO_Q20) * i) // n_grid for i in range(n_grid + 1)]
     edges[0] = SLICE_LO_Q20; edges[-1] = SLICE_HI_Q20
@@ -2528,7 +2559,7 @@ def train_and_export_plant(name, sp):
         else:
             leaves.append(dict(x0_q20=x0, x1_q20=x1, y0_q20=y0, y1_q20=y1, status="unknown", dv_ub_q20=info.get("dv"), dh_lb_q20=info.get("dh")))
 
-    # Calibrate tight eta_clf_q20 = -tightest_safe_dv_ub so even a single 1-LSB tamper crosses the certified margin!
+    # Tighten the margins to the worst leaf. It then has no slack, so that 1-LSB mutants fail there by construction.
     safe_dvs = [lf["dv_ub_q20"] for lf in leaves if lf["status"] == "safe" and lf["dv_ub_q20"] is not None]
     safe_dhs = [lf["dh_lb_q20"] for lf in leaves if lf["status"] == "safe" and lf["dh_lb_q20"] is not None]
     unsafe_hs = [lf["h_hi_q20"] for lf in leaves if lf["status"] == "unsafe" and lf["h_hi_q20"] is not None]
@@ -2665,7 +2696,7 @@ def build_smoke_plant_bundle(plant_name: str = "quadrotor3d12d") -> PlantCertBun
         p_qq_q20=pqq, p_qv_q20=pqv, p_vv_q20=pvv,
         r_safe_sq_q20=r_safe, v_ball_max_q20=v_ball,
         rho_q20=rho, gamma_cbf_q20=gamma,
-        eta_clf_q20=256, eta_cbf_q20=256,
+        eta_clf_q20=SEARCH_MARGIN_Q20, eta_cbf_q20=SEARCH_MARGIN_Q20,
         trans_rad_q20=TRANS_RAD_Q20, leaves=(),
     )
 
@@ -2853,6 +2884,9 @@ def build_lab_sweep_ctrl_payload(
             "active_ctrl_contract_pct": raw_p.get("active_ctrl_contract_pct"),
             "mutants_killed": rep["mutants"]["killed"],
             "mutants_total": rep["mutants"]["total"],
+            "mutants_killed_at_search_margin": rep["mutants_killed_at_search_margin"],
+            "ibp_safe_pct_at_search_margin": rep["ibp_safe_pct_at_search_margin"],
+            "leaves_next_state_in_region": rep["leaves_next_state_in_region"],
             "spec_sha256": rep["spec_sha256"],
             "ctrl_q11": b.ctrl.to_compact_q11_dict(),
             "bab_boxes": bab_boxes,
@@ -2866,6 +2900,7 @@ def build_lab_sweep_ctrl_payload(
     passed = sum(r["leaves_total"] - r["crown_failures"] for r in reports.values())
     killed = sum(r["mutants"]["killed"] for r in reports.values())
     planted = sum(r["mutants"]["total"] for r in reports.values())
+    killed_search = sum(r["mutants_killed_at_search_margin"] for r in reports.values())
     per_plant = " · ".join(
         f"{name} ({p['leaves_total']} leaves, {p['certified_pct']}%)"
         for name, p in (("12D Quad", q12), ("16D MagLev", m16), ("20D Orbital", o20))
@@ -2880,7 +2915,8 @@ def build_lab_sweep_ctrl_payload(
         "lean_compile_s": round(lean_elapsed_s, 2),
         "active_system": "quadrotor3d12d",
         "phase": (
-            f"Exact Python checker: {per_plant} · {killed}/{planted} mutants killed · "
+            f"Exact Python checker: {per_plant} · {killed}/{planted} mutants killed "
+            f"({killed_search}/{planted} at the search margin) · "
             f"Lean's kernel: {lean_leaves} of {total_leaves} leaves"
         ),
         "leaves_total": total_leaves,
@@ -2896,7 +2932,9 @@ def build_lab_sweep_ctrl_payload(
         "readout": (
             f"An exact integer checker in Python passes {passed} of {total_leaves} leaves across 12D/16D/20D "
             f"(Q4.11 Back-Substituting CROWN). Lean's kernel checks {lean_leaves} of them. "
-            f"Naive IBP passes only {q12['ibp_safe_pct']}%/{m16['ibp_safe_pct']}%/{o20['ibp_safe_pct']}% of the safe leaves. "
+            f"Each check covers one step and does not prove that later states stay in the checked region. "
+            f"At the search margin, naive IBP passes {q12['ibp_safe_pct_at_search_margin']}%/"
+            f"{m16['ibp_safe_pct_at_search_margin']}%/{o20['ibp_safe_pct_at_search_margin']}% of the safe leaves. "
             f"Click anywhere on the (q0, v0) mosaic to drop live trajectories!"
         ),
     }

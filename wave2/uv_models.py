@@ -13,6 +13,8 @@ Implements physically faithful, tree-level SMEFT/WET matching templates mapping
     extra `U(1)'` mixed/cubic/gravitational cancellation);
   - Exact integer EFThedron / Bellazzini-Adams elastic positivity cones
     (`PositivitySpec`: `c_hh >= 0, c_wwww >= 0, c_ll >= 0, c_hq^2 <= c_hh * c_ll`).
+    The four coefficients are typed-in weights times one common scale `(g / M)^2`, so the
+    result is a property of the template and the same for every `(g_eff, M_TeV)`.
 
 Four anomaly-free UV templates + explicit falsifiable negative-control mutants:
   1. `u1_lmu_ltau`   : Gauged U(1)_{L_mu - L_tau} Z' (vector muon C9, C10=0)
@@ -146,7 +148,8 @@ class UvModelTemplate:
     amu_loop_prefactor: float   # Signed 1-loop g-2 coefficient (vector Z' uses Leveille integral)
     use_vector_zprime_amu: bool
     nnu_shift_coeff: float      # Effective Delta N_nu coefficient at (g/M)^2
-    positivity_weights: tuple[int, int, int, int]  # Integer cone ratios (wHH, wWWWW, wLL, wHQ)
+    # Typed-in integer cone ratios (wHH, wWWWW, wLL, wHQ). They alone decide the positivity result.
+    positivity_weights: tuple[int, int, int, int]
     trident_scale_tev: float    # 2-sigma neutrino trident M/g scale in TeV (0 if unconstrained)
     description: str
 
@@ -192,7 +195,8 @@ class UvModelTemplate:
         delta_nnu = self.nnu_shift_coeff * ratio_sq * log_factor
         n_nu = 3.0 + delta_nnu
 
-        # Exact integer-scaled EFThedron / Bellazzini-Adams positivity cone
+        # Exact integer-scaled EFThedron / Bellazzini-Adams positivity cone. The common scale cancels
+        # in every inequality, so this is no test of (g_eff, M_TeV).
         # Scale by 10^4 TeV^2 so multi-TeV (g/M)^2 ~ 0.01 maps to clean positive integers
         scale_int = max(1, int(round(ratio_sq * 10000.0))) if abs(g) > 0.0 else 0
         w_hh, w_wwww, w_ll, w_hq = self.positivity_weights
@@ -516,7 +520,8 @@ def build_uv_cert_controls(
     """Build Cert #2 passing multi-TeV UV candidate PLUS 4 falsifiable negative-control mutants.
 
     Negative controls test EVERY clause of `Contract.lean` + extended U(1)' anomalies:
-      1. `mutantAnomalousU1Gauge`: broken SM hypercharge (plus Python check of U(1)_{B-L} w/o nu_R).
+      1. `mutantAnomalousU1Gauge`: three-generation U(1)_{B-L} without nu_R. Its SM hypercharges are
+         the normal ones; only the B-L charge is anomalous.
       2. `mutantPositivityNegativeCoupling`: ghost/negative-coupling violation (`c_ll = -4 < 0`).
       3. `mutantLightLmuLtauWp20`: light 100 MeV U(1)_{L_mu-L_tau} Z' tuned to obsolete WP20 +249e-11
          (refuted at > 3.3 sigma by active 2025 WP25 + Fermilab Run 1-6).
@@ -587,6 +592,7 @@ def build_uv_cert_controls(
         "candidate_g_eff": round(candidate_g_eff, 6),
         "candidate_m_tev": round(candidate_m_tev, 6),
         "candidate_contract_pass": check_contract(candidate),
+        "candidate_positivity_tests_the_point": False,  # fixed by the template's typed-in weights
         "candidate_extended_anomalies": check_extended_anomalies(candidate_template.fermion_spectrum),
         "u1_bl_without_nur_rejected": not bl_no_nur_audit["all_ok"],
         "u1_bl_without_nur_anomalies": bl_no_nur_audit,
@@ -647,6 +653,22 @@ def _fmt_lean_contract_def(name: str, spec: TheoryCertSpec) -> str:
         f"  muonDeltaAmu1e12 := {_fmt_lean_int(spec.muon_delta_amu_1e12)}\n"
         f"  nNu1e4 := {_fmt_lean_int(spec.n_nu_1e4)}\n"
     )
+
+
+def vector_zprime_uv_params(template: UvModelTemplate, g_eff: float, m_tev: float) -> VectorZPrimeUvParams:
+    """Round a U(1)_{L_mu-L_tau} point to the integers of `Contract.checkVectorZPrimeUvMatching`.
+
+    Build the candidate at `g_1e4 / 1e4` and `m_gev / 1e3`, so that both describe the same point.
+    """
+    if template.model_id != TEMPLATE_U1_LMU_LTAU.model_id:
+        raise ValueError(
+            f"No UV matching check for {template.model_id}: a certificate for it would lack "
+            "candidate_uv_matching_ok, which PhysProof/Validation/RootGates.lean needs"
+        )
+    g_1e4 = int(round(g_eff * 10000.0))
+    m_gev = int(round(m_tev * 1000.0))
+    pred = template.eval_point(g_1e4 / 10000.0, m_gev / 1000.0)
+    return VectorZPrimeUvParams(g_1e4=g_1e4, m_gev=m_gev, scale_1e4=pred.positivity.c_wwww)
 
 
 def render_uv_theory_cert_lean(
@@ -728,6 +750,7 @@ def render_uv_theory_cert_lean(
             assert_lines.append(f"assert_pure_kernel {ex_name}")
 
     assert_lines.append("assert_pure_kernel cert_bundle_all_controls_pass")
+    assert_lines += [ln.replace("assert_pure_kernel", "assert_zero_axioms") for ln in assert_lines]
     extra_block = ("\n".join(extra_theorems) + "\n") if extra_theorems else ""
 
     src = (

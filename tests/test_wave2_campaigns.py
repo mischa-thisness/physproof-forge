@@ -391,7 +391,7 @@ class TestC3aAndC3bCollider(unittest.TestCase):
                     "channels": [{"name": "sr", "samples": [{"name": n, "data": [v]} for n, v in samples]}],
                     "observations": [{"name": "sr", "data": [20]}],
                 }), encoding="utf-8")
-                attr.write_text(json.dumps({"record_id": C3B_HEPDATA_RECORD_ID}), encoding="utf-8")
+                attr.write_text(json.dumps({"record_id": C3B_HEPDATA_RECORD_ID, "license_spdx": "CC-BY-4.0"}), encoding="utf-8")
                 return evaluate_staged_c3b_workspace(
                     ws, expected_sha256=hashlib.sha256(ws.read_bytes()).hexdigest(), attribution_path=attr,
                     model_id="scalar_lq_s3",
@@ -432,7 +432,7 @@ class TestC3aAndC3bCollider(unittest.TestCase):
             raw_bytes = json.dumps(ws_doc).encode("utf-8")
             missing_ws.write_bytes(raw_bytes)
             sha = hashlib.sha256(raw_bytes).hexdigest()
-            attr_p.write_text(json.dumps({"record_id": C3B_HEPDATA_RECORD_ID}), encoding="utf-8")
+            attr_p.write_text(json.dumps({"record_id": C3B_HEPDATA_RECORD_ID, "license_spdx": "CC-BY-4.0"}), encoding="utf-8")
 
             res = evaluate_staged_c3b_workspace(
                 missing_ws,

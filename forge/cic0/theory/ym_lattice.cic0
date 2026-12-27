@@ -390,6 +390,10 @@ theorem area_law_creutz_pos_of_check (w : AreaLawWitness) (h : checkAreaLawWitne
   have h8 := (Lifted.band_elim h7).2;
   (Lifted.band_elim h8).2
 
+-- Read this claim part by part. betaNum/betaDen, the five Wilson values and the four links are
+-- separate numbers in the witness, and nothing here says that they come from one lattice
+-- configuration. So it proves these inequalities and identities, not an area law or a Creutz
+-- ratio of a lattice theory at coupling betaNum/betaDen.
 def AreaLawClaim (w : AreaLawWitness) : Prop :=
   (bLt (bMul b24 w.betaNum) w.betaDen = Bool.true)
   ∧ (bLt (bMul w.w11 w.w22) (bMul w.w12 w.w21) = Bool.true)

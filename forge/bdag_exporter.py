@@ -6,10 +6,14 @@ binary `.bdag` v0.1 payloads verified by `noetheron-core-bdag`.
 
 Supports:
   - `mode="full"`: exact matched-cone binary encoding (apples-to-apples vs `.ndjson.gz`).
-  - `mode="pruned"`: Plane-2 `(H_sig, H_cert)` signature-cut cone pruning that cuts
-    both `Init.*`/`Std.*`/`Lean.*` (`Init.bdag`, ~1,094 decls) and Mathlib4 lemma
-    boundaries into `DECL_OPAQUE_BOUNDARY` nodes while propagating transitive
-    `FLAG_LEAN_COMPAT` / `FLAG_CLASSICAL` / `FLAG_QUOT` taint bits.
+  - `mode="pruned"`: Plane-2 `(H_sig, H_cert)` signature-cut cone pruning that turns
+    some library declarations into `DECL_OPAQUE_BOUNDARY` nodes carrying
+    `FLAG_LEAN_COMPAT` / `FLAG_CLASSICAL` / `FLAG_QUOT` taint bits. The NDJSON does not
+    say which module a declaration comes from, so the cut goes by declaration name only:
+    a short list of core names plus names that start with `Init.`, `Mathlib.` and so on.
+    Most library lemmas (`Nat.add`, `Real.sqrt`) match neither and are kept in full.
+  - Anything the format cannot hold exactly (a Nat literal above 64 bits, a string above
+    65,535 bytes, an unknown expression or level kind) raises `ValueError`.
   - Honest `ConvCert` completeness accounting: explicitly reports whether the
     closure is a self-contained Plane-1 `CIC_0` / `RegVM` / `LRAT` proof or a
     Plane-2 Mathlib4 closure requiring heuristic `is_def_eq` WHNF traces absent
@@ -66,6 +70,8 @@ FLAG_OPAQUE = 1 << 3
 FLAG_PRUNED_BOUNDARY = 1 << 4
 FLAG_CUSTOM_AXIOM = 1 << 5
 
+# Prefixes of declaration names, not of modules: `Nat.add` lives in module `Init.Prelude`
+# but does not start with `Init.`, so it is not matched.
 INIT_CUT_PREFIXES = ("Init.", "Std.", "Lean.")
 MATHLIB_CUT_PREFIXES = (
     "Mathlib.",
@@ -77,6 +83,9 @@ MATHLIB_CUT_PREFIXES = (
 )
 
 DECL_KEYS = ("axiom", "def", "thm", "opaque", "quot", "inductive")
+
+MAX_U64 = 0xFFFFFFFFFFFFFFFF
+MAX_STR_BYTES = 0xFFFF
 
 
 @dataclass(frozen=True)
@@ -370,8 +379,10 @@ def export_ndjson_to_bdag(
             names_buf.extend(sb)
         elif kind == NAME_NUM:
             parent, v = data
+            if not 0 <= v <= MAX_U64:
+                raise ValueError(f"Name {old}: number {v} does not fit in 64 bits")
             names_buf.append(NAME_NUM)
-            names_buf.extend(struct.pack("<IQ", name_remap[parent], v & 0xFFFFFFFFFFFFFFFF))
+            names_buf.extend(struct.pack("<IQ", name_remap[parent], v))
 
     sorted_levels = sorted(used_levels)
     lvl_remap = {old: idx for idx, old in enumerate(sorted_levels)}
@@ -394,8 +405,10 @@ def export_ndjson_to_bdag(
         elif "param" in lv:
             levels_buf.append(LEVEL_PARAM)
             levels_buf.extend(struct.pack("<I", name_remap[int(lv["param"])]))
-        else:
+        elif "zero" in lv:
             levels_buf.append(LEVEL_ZERO)
+        else:
+            raise ValueError(f"Level {old}: unsupported kind {sorted(k for k in lv if k != 'il')}")
 
     sorted_exprs = sorted(used_exprs)
     expr_remap = {old: idx for idx, old in enumerate(sorted_exprs)}
@@ -461,17 +474,20 @@ def export_ndjson_to_bdag(
                 expr_remap[int(p["struct"])],
             ))
         elif "natVal" in e:
+            n = int(e["natVal"])
+            if not 0 <= n <= MAX_U64:
+                raise ValueError(f"Expression {old}: Nat literal does not fit in 64 bits")
             exprs_buf.append(EXPR_NAT_LIT)
-            exprs_buf.extend(struct.pack("<Q", int(e["natVal"]) & 0xFFFFFFFFFFFFFFFF))
+            exprs_buf.extend(struct.pack("<Q", n))
         elif "strVal" in e:
             sb = str(e["strVal"]).encode("utf-8")
+            if len(sb) > MAX_STR_BYTES:
+                raise ValueError(f"Expression {old}: string literal of {len(sb)} bytes is over {MAX_STR_BYTES}")
             exprs_buf.append(EXPR_STR_LIT)
-            exprs_buf.extend(struct.pack("<H", min(len(sb), 65535)))
-            exprs_buf.extend(sb[:65535])
+            exprs_buf.extend(struct.pack("<H", len(sb)))
+            exprs_buf.extend(sb)
         else:
-            # Fallback to Sort(0) for unknown auxiliary metadata
-            exprs_buf.append(EXPR_SORT)
-            exprs_buf.extend(struct.pack("<I", 0))
+            raise ValueError(f"Expression {old}: unsupported kind {sorted(k for k in e if k != 'ie')}")
 
     # Build declarations buffer
     decls_buf = bytearray()
@@ -549,7 +565,8 @@ def export_ndjson_to_bdag(
         "lean4export 3.1.0 NDJSON omits Lean C++ type_checker.cpp is_def_eq reduction traces; "
         "Mathlib4 typeclass diamonds / Quot.lift / Prop-PI require >1,500 LOC heuristic WHNF search"
         if requires_heuristic
-        else "Plane-1 CIC_0 finite closure (self-contained RegVM/LRAT/Ext-EDAG eligible)"
+        else "no Classical.choice, propext, quotient or Mathlib-prefixed name in the closure; "
+        "the NDJSON names no modules, so other Mathlib lemmas are not detected"
     )
 
     stats = ExportStats(

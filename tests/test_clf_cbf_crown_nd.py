@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import random
 import re
 import unittest
 from unittest import mock
@@ -37,8 +38,14 @@ from control.polytope_crown_6d import (
 
 class TestClfCbfCrownND(unittest.TestCase):
     def test_affn_bounds_alpha_crown_soundness_8d_and_12d(self) -> None:
+        def linear_part(f: AffN, x: tuple[int, ...]) -> int:
+            return f.c0 * Q_SCALE + sum(c * xi for c, xi in zip(f.coeffs, x))
+
+        rng = random.Random(0)
         for dim in (8, 12):
             radii = (4096,) * dim
+            points = [(0,) * dim, radii, tuple(-r for r in radii)]
+            points += [tuple(rng.randint(-r, r) for r in radii) for _ in range(200)]
             coeffs = tuple(Q_SCALE // 2 if i == 0 else Q_SCALE // 16 for i in range(dim))
             a = AffN(0, coeffs, 16)
             for alpha in (0, Q_SCALE // 4, Q_SCALE // 2, Q_SCALE):
@@ -47,6 +54,15 @@ class TestClfCbfCrownND(unittest.TestCase):
                 hi_v = affn_upper(radii, b.hi)
                 self.assertLessEqual(lo_v, hi_v)
                 self.assertGreaterEqual(hi_v, 0)
+                self.assertLess(affn_lower(radii, a), 0)
+                self.assertGreater(affn_upper(radii, a), 0)
+                # At every sampled point the two bounds must enclose the ReLU of the neuron (all values times Q)
+                for x in points:
+                    value = linear_part(a, x)
+                    for err in (-a.err, 0, a.err):
+                        relu = max(0, value + err * Q_SCALE)
+                        self.assertLessEqual(linear_part(b.lo, x) - b.lo.err * Q_SCALE, relu, (dim, alpha, x))
+                        self.assertGreaterEqual(linear_part(b.hi, x) + b.hi.err * Q_SCALE, relu, (dim, alpha, x))
 
     def test_plaquette8d_and_quadrotor12d_end_to_end_pass(self) -> None:
         for sname in CLFCBF_SYSTEM_NAMES:

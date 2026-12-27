@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from campaigns.colab_runner import PROTECTED_SIBLING_SESSIONS
-from forge.nanoda_fastpath import NanodaFastPathError
+from forge.nanoda_fastpath import KernelRefusal, NanodaFastPathError
 from forge.ym_cic0_cert import build_from_wave2_results, verify_bdag_with_noetheron
 from guards.pple_receipt import assert_zero_pii
 
@@ -67,7 +67,7 @@ def validate_cu_budget(
         raise YMCampaignGuardError(f"Negative CU estimate {est} invalid.")
     if est > cap:
         raise YMCampaignGuardError(f"Estimated CU {est:.2f} exceeds hard expedition cap {cap:.2f} CU.")
-    if treas - est < TREASURY_FLOOR_CU:
+    if not treas - est >= TREASURY_FLOOR_CU:  # also refuses NaN
         raise YMCampaignGuardError(
             f"Post-run treasury {treas - est:.2f} CU breaches floor {TREASURY_FLOOR_CU:.2f} CU."
         )
@@ -91,8 +91,13 @@ def build_lab_ym_manifest(
     wave2b_receipt: dict[str, Any],
     *,
     wave1_summary: dict[str, Any] | None = None,
+    tamper_rcs: dict[str, int] | None = None,
 ) -> dict[str, Any]:
-    """Assemble the zero-PII `public/data/lab-ym.json` payload for the lazy `#lab/ym` Observatory panel."""
+    """Assemble the zero-PII `public/data/lab-ym.json` payload for the lazy `#lab/ym` Observatory panel.
+
+    `tamper_rcs` holds what noetheron.wasm answered to each tampered `.bdag`. What was not recorded
+    is null in the manifest.
+    """
     su2 = gpu_results.get("su2_4d") or {}
     su3 = gpu_results.get("su3_4d") or {}
     gribov = gpu_results.get("gribov_3d") or {}
@@ -101,6 +106,12 @@ def build_lab_ym_manifest(
     grib_c = closures.get("ym_gribov_copy_cic0") or {}
 
     hw = gpu_results.get("hardware") or {}
+    fp64 = hw.get("fp64_verified") is True
+    rcs = tamper_rcs or {}
+
+    def _rejected(key: str) -> bool | None:
+        return rcs[key] != 0 if key in rcs else None
+
     manifest: dict[str, Any] = {
         "schema": "ppl-lab-ym-v1",
         "kernel_authority": 0,
@@ -161,11 +172,11 @@ def build_lab_ym_manifest(
             },
         },
         "compute": {
-            "compute_pool": str(hw.get("compute_pool", "U1")),
-            "fp64_enabled": bool(hw.get("fp64_verified", True)),
-            "accelerator": str(hw.get("sku") or hw.get("device_kind") or "cpu_highram"),
-            "gpu_name": str(hw.get("gpu_name") or hw.get("sku") or "Colab FP64"),
-            "precision": "IEEE-754 FP64",
+            "compute_pool": hw.get("compute_pool"),
+            "fp64_enabled": fp64,
+            "accelerator": hw.get("sku") or hw.get("device_kind"),
+            "gpu_name": hw.get("gpu_name") or hw.get("sku"),
+            "precision": "IEEE-754 FP64" if fp64 else None,
             "estimated_cu": float(
                 gpu_results["estimated_cu_consumed"]
                 if "estimated_cu_consumed" in gpu_results
@@ -212,8 +223,8 @@ def build_lab_ym_manifest(
                 "ndjson_gz_filename": "ym_area_law_cic0.ndjson.gz",
                 "bdag_filename": "ym_area_law_cic0.bdag",
                 "tamper_bdag_filename": "ym_area_law_cic0_tamper.bdag",
-                "tamper_bdag_rc": 2,
-                "zero_axioms": True,
+                "tamper_bdag_rc": rcs.get("ym_area_law_cic0"),
+                "zero_axioms": area_c["axioms"] == [] if "axioms" in area_c else None,
                 "raw_bytes": area_c.get("raw_bytes", 0),
                 "gz_bytes": area_c.get("gz_bytes", 0),
                 "decls_checked": area_c.get("decls_checked", 0),
@@ -234,8 +245,8 @@ def build_lab_ym_manifest(
                 "ndjson_gz_filename": "ym_gribov_copy_cic0.ndjson.gz",
                 "bdag_filename": "ym_gribov_copy_cic0.bdag",
                 "tamper_bdag_filename": "ym_gribov_copy_cic0_tamper.bdag",
-                "tamper_bdag_rc": 2,
-                "zero_axioms": True,
+                "tamper_bdag_rc": rcs.get("ym_gribov_copy_cic0"),
+                "zero_axioms": grib_c["axioms"] == [] if "axioms" in grib_c else None,
                 "raw_bytes": grib_c.get("raw_bytes", 0),
                 "gz_bytes": grib_c.get("gz_bytes", 0),
                 "decls_checked": grib_c.get("decls_checked", 0),
@@ -255,18 +266,18 @@ def build_lab_ym_manifest(
             {
                 "key": "ym_area_law_cic0",
                 "bdag_filename": "ym_area_law_cic0_tamper.bdag",
-                "bdag_rc": 2,
+                "bdag_rc": rcs.get("ym_area_law_cic0"),
                 "kernel_tamper_mode": "corrupt_target_thm_expr",
                 "description": "1-byte flipped Durhuus-Frohlich area-law .bdag + mutated target thm proof term in .ndjson",
-                "rejected": True,
+                "rejected": _rejected("ym_area_law_cic0"),
             },
             {
                 "key": "ym_gribov_copy_cic0",
                 "bdag_filename": "ym_gribov_copy_cic0_tamper.bdag",
-                "bdag_rc": 2,
+                "bdag_rc": rcs.get("ym_gribov_copy_cic0"),
                 "kernel_tamper_mode": "corrupt_target_thm_expr",
                 "description": "1-byte flipped 3D Coulomb Gribov-copy .bdag + mutated target thm proof term in .ndjson",
-                "rejected": True,
+                "rejected": _rejected("ym_gribov_copy_cic0"),
             },
         ],
     }
@@ -279,39 +290,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--results-json", type=Path, required=True, help="Wave 2A FP64 gpu_ym_results.json")
     ap.add_argument("--closures-dir", type=Path, required=True, help="Output directory for .ndjson.gz/.bdag/.mm0/.mmb")
     ap.add_argument("--manifest-out", type=Path, required=True, help="Output path for lab-ym.json")
+    ap.add_argument("--treasury-cu", type=float, required=True, help="CU left on the account now (floor: 3,500 after the run)")
     args = ap.parse_args(argv)
 
     gpu_results = json.loads(args.results_json.read_text(encoding="utf-8"))
     hw = gpu_results.get("hardware") or {}
-    sku = str(hw.get("sku") or hw.get("device_kind") or "cpu_highram").lower()
-    validate_fp64_sku(sku, jax_enable_x64=bool(hw.get("fp64_verified", True)))
+    sku = str(hw.get("sku") or hw.get("device_kind") or "").lower()
+    validate_fp64_sku(sku, jax_enable_x64=hw.get("fp64_verified") is True)
     est_cu = float(
         gpu_results["estimated_cu_consumed"]
         if "estimated_cu_consumed" in gpu_results
         else gpu_results.get("estimated_cu", 0.5)
     )
-    validate_cu_budget(est_cu)
+    validate_cu_budget(est_cu, treasury_cu=args.treasury_cu)
 
     receipt = build_from_wave2_results(gpu_results, args.closures_dir)
     # Emit deterministic proof-body-corrupted .bdag tamper fixtures verified to fail in noetheron.wasm for BOTH closures
+    tamper_rcs: dict[str, int] = {}
     for stem in ("ym_area_law_cic0", "ym_gribov_copy_cic0"):
         bdag_p = args.closures_dir / f"{stem}.bdag"
-        if bdag_p.exists():
-            orig = bdag_p.read_bytes()
-            tampered: bytes | None = None
-            for offset in (len(orig) - 1, len(orig) // 2, 64, 16, 4):
-                if 0 <= offset < len(orig):
-                    cand = bytearray(orig)
-                    cand[offset] ^= 0xFF
-                    try:
-                        verify_bdag_with_noetheron(bytes(cand))
-                    except NanodaFastPathError:
-                        tampered = bytes(cand)
-                        break
-            if tampered is None:
-                raise YMCampaignGuardError(f"Failed to construct a noetheron.wasm-rejected BDAG tamper fixture for {stem}.")
-            (args.closures_dir / f"{stem}_tamper.bdag").write_bytes(tampered)
-    manifest = build_lab_ym_manifest(gpu_results, receipt)
+        if not bdag_p.exists():
+            raise YMCampaignGuardError(f"Missing {bdag_p.name}: no tamper fixture can be made for it.")
+        orig = bdag_p.read_bytes()
+        for offset in (len(orig) - 1, len(orig) // 2, 64, 16, 4):
+            if 0 <= offset < len(orig):
+                cand = bytearray(orig)
+                cand[offset] ^= 0xFF
+                try:
+                    verify_bdag_with_noetheron(bytes(cand))
+                except KernelRefusal as exc:
+                    tamper_rcs[stem] = exc.rc
+                    (args.closures_dir / f"{stem}_tamper.bdag").write_bytes(cand)
+                    break
+                except NanodaFastPathError:
+                    continue  # a crash or a missing kernel is not a rejection
+        if stem not in tamper_rcs:
+            raise YMCampaignGuardError(f"Failed to construct a noetheron.wasm-rejected BDAG tamper fixture for {stem}.")
+    manifest = build_lab_ym_manifest(gpu_results, receipt, tamper_rcs=tamper_rcs)
     args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
     args.manifest_out.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(json.dumps(receipt, indent=2))

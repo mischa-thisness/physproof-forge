@@ -520,18 +520,18 @@ def build_gate_stepper_stages(
         },
         {
             "step": "02 · VCG / FUZZ",
-            "status": "pass" if gate.get("local_gpu_allowed") else "warn",
+            "status": "warn",  # This runner only plans: it never runs a VCG or fuzz check.
             "detail": (
-                f"DeskPresence={gate.get('desk_presence_state', 'PRESENT')} · "
+                f"Not run · DeskPresence={gate.get('desk_presence_state', 'PRESENT')} · "
                 f"local_gpu_allowed={bool(gate.get('local_gpu_allowed', False))} · "
                 f"within_window={bool(gate.get('within_window', False))}"
             ),
         },
         {
             "step": "03 · LRAT GATE",
-            "status": "pass" if not gate.get("preempt_required") else "warn",
+            "status": "warn",  # No LRAT check runs here either.
             "detail": (
-                f"Tri-Ultra pools={len(sidecar_report.get('tri_ultra_pools') or [])} · "
+                f"Not run · preempt_required={bool(gate.get('preempt_required', False))} · Tri-Ultra pools={len(sidecar_report.get('tri_ultra_pools') or [])} · "
                 f"planned_cu={((sidecar_report.get('night_shift_plan') or {}).get('planned_total_cu', 0.0))}"
             ),
         },

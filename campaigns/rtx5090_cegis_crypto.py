@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Constant-Time CEGIS Crypto Superoptimizer & Exact Bitvec Verifier (3 ISAs).
+"""Constant-Time Crypto Kernels: Pick the Shortest Candidate That Passes Sample Vectors (3 ISAs).
 
 Pure Python >= 3.10 standard library (`kernel_authority == 0`, zero third-party
 dependencies, zero PII / local paths / workstation hostnames).
 
 Targets 3 real ISAs (`RV64IM`, `AArch64`, `x86_64`) across 3 cryptographic
-primitives using Counterexample-Guided Inductive Synthesis (CEGIS) over a
-typed straight-line constant-time register IR + exact bitvector semantics:
+primitives. Each primitive has three hand-written candidates (one deliberately
+wrong, one shortened, the baseline) in a typed straight-line constant-time
+register IR. The shortest one whose output equals the reference on all sample
+vectors wins. Nothing is synthesized, and agreement on samples (10,000 per
+primitive by default) is no proof of equivalence. The primitives:
 
   1. `chacha20_qr`: RFC 8439 ChaCha20 ARX Quarter-Round (`u32` rotate-add-xor)
      with fused `ROR32`/`ROL32` instruction compression & register minimization.
@@ -21,6 +24,9 @@ Includes:
   - Static Constant-Time (CT) Information-Flow / Taint Verifier rejecting
     secret-dependent branches, secret-indexed memory loads/stores, variable-
     latency division instructions, and secret shift amounts.
+  - Per-ISA check that every immediate fits one instruction. Larger constants are
+    loaded into registers first, and those instructions count. Registers are
+    three-operand: two-operand `x86_64` code needs extra moves that are not counted.
   - Constructive mutant suite killing >= 4/4 cryptographic mutants
     (`branching_leak_injection`, `wrong_mersenne_fold_carry`,
     `chacha_1bit_rotation_error`, `poly1305_off_by_one_modulus`, plus
@@ -31,7 +37,7 @@ Includes:
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import datetime as dt
 import hashlib
 import json
@@ -84,7 +90,6 @@ _COMMON_OPCODES: frozenset[str] = frozenset(
         "SUB64",
         "SUBI64",
         "MUL64",
-        "MULI64",
         "MULHU64",
         "AND64",
         "ANDI64",
@@ -99,8 +104,10 @@ _COMMON_OPCODES: frozenset[str] = frozenset(
 ISA_ALLOWED_OPCODES: dict[str, frozenset[str]] = {
     "RV64IM": _COMMON_OPCODES,
     "AArch64": _COMMON_OPCODES | {"ROR32I", "EXTR64I"},
-    "x86_64": _COMMON_OPCODES | {"SHRD64I", "ROL32I"},
+    "x86_64": _COMMON_OPCODES | {"SHRD64I", "ROL32I", "MULI64"},
 }
+# Fewer sample vectors than this say too little about a kernel.
+MIN_VECTORS_PER_PRIMITIVE: int = 64
 
 
 @dataclass(frozen=True)
@@ -174,6 +181,81 @@ class ConstantTimeVerdict:
     violations: tuple[str, ...]
 
 
+def _is_aarch64_bitmask(v: int) -> bool:
+    """True if `v` is a bitmask immediate: a rotated run of ones, repeated in equal elements."""
+    v &= MASK64
+    for size in (2, 4, 8, 16, 32, 64):
+        ones = (1 << size) - 1
+        elem = v & ones
+        if elem in (0, ones) or v != sum(elem << k for k in range(0, 64, size)):
+            continue
+        rotated = ((elem >> 1) | (elem << (size - 1))) & ones
+        return (elem ^ rotated).bit_count() == 2
+    return False
+
+
+def immediate_is_encodable(isa: str, op: str, imm: int) -> bool:
+    """True if `op` with the constant `imm` is one instruction on `isa`."""
+    if op in ("SHL32I", "SHR32I", "ROL32I", "ROR32I"):
+        return 0 <= imm < 32
+    if op in ("SHL64I", "SHR64I", "SAR64I", "SHRD64I", "EXTR64I"):
+        return 0 <= imm < 64
+    if op not in ("MOVI", "ADDI64", "SUBI64", "ANDI64", "MULI64"):
+        return True
+    val = _to_signed64(-imm if op == "SUBI64" else imm)
+    if isa == "RV64IM":  # addi/andi take 12 signed bits, lui sets bits 12..31
+        if op == "MULI64":
+            return False
+        return -2048 <= val < 2048 or (op == "MOVI" and val & 0xFFF == 0 and -(1 << 31) <= val < (1 << 31))
+    if isa == "AArch64":
+        if op == "MOVI":  # movz, movn or orr with a bitmask
+            return _is_aarch64_bitmask(val) or any(
+                (x & MASK64) & ~(0xFFFF << k) == 0 for x in (val, ~val) for k in (0, 16, 32, 48)
+            )
+        if op == "ANDI64":
+            return _is_aarch64_bitmask(val)
+        return op != "MULI64" and (abs(val) < 4096 or (abs(val) & 0xFFF == 0 and abs(val) < 1 << 24))
+    if isa == "x86_64":  # mov takes 64 bits, everything else 32 signed bits
+        return op == "MOVI" or -(1 << 31) <= val < (1 << 31)
+    return False
+
+
+_REGISTER_FORM: dict[str, str] = {"ADDI64": "ADD64", "SUBI64": "SUB64", "ANDI64": "AND64", "MULI64": "MUL64"}
+
+
+def _load_large_constants(prog: CryptoKernelProgram) -> CryptoKernelProgram:
+    """Put constants that fit no immediate field into registers at the start of the program."""
+    const_regs: dict[int, int] = {}
+    prelude: list[CryptoInsn] = []
+    body: list[CryptoInsn] = []
+
+    def emit(op: str, dst: int, src: int, imm: int) -> None:
+        text = f"movi r{dst}, #{imm}" if op == "MOVI" else f"{op[:3].lower()} r{dst}, r{src}, #{imm}"
+        prelude.append(CryptoInsn(op, dst, src, -1, imm, asm=text))
+
+    for ins in prog.insns:
+        if immediate_is_encodable(prog.isa, ins.op, ins.imm):
+            body.append(ins)
+            continue
+        const = ins.imm & MASK64
+        if const not in const_regs:
+            reg = const_regs[const] = prog.num_regs + len(const_regs)
+            if immediate_is_encodable(prog.isa, "MOVI", const):
+                emit("MOVI", reg, -1, const)
+            elif const & (const + 1) == 0:  # 2^k - 1
+                emit("MOVI", reg, -1, -1)
+                emit("SHR64I", reg, reg, 64 - const.bit_length())
+            else:
+                raise ValueError(f"No short load for constant {const:#x} on {prog.isa}")
+        reg = const_regs[const]
+        if ins.op == "MOVI":
+            body.append(CryptoInsn("MOV", ins.dst, reg, asm=f"mov r{ins.dst}, r{reg}"))
+        else:
+            op = _REGISTER_FORM[ins.op]
+            body.append(CryptoInsn(op, ins.dst, ins.src1, reg, asm=f"{op[:3].lower()} r{ins.dst}, r{ins.src1}, r{reg}"))
+    return replace(prog, num_regs=prog.num_regs + len(const_regs), insns=tuple(prelude + body))
+
+
 def verify_constant_time_program(prog: CryptoKernelProgram) -> ConstantTimeVerdict:
     """Fail-closed constant-time taint & ISA legality audit."""
     violations: list[str] = []
@@ -214,6 +296,8 @@ def verify_constant_time_program(prog: CryptoKernelProgram) -> ConstantTimeVerdi
         if op not in allowed_ops:
             violations.append(f"illegal_isa_opcode:{prog.isa}:{pc}:{op}")
             continue
+        if not immediate_is_encodable(prog.isa, op, ins.imm):
+            violations.append(f"immediate_not_encodable:{prog.isa}:{pc}:{op}:{ins.imm:#x}")
         for reg in (ins.dst, ins.src1, ins.src2):
             if reg >= prog.num_regs:
                 violations.append(f"register_oob:{prog.isa}:{pc}:r{reg}>={prog.num_regs}")
@@ -590,7 +674,7 @@ def _build_poly1305_program(
     lies in `{0, 1, 2, 3, 4}` so upper limbs `g1..g4` are identically zero:
       - Eliminates masking `g1..g3` during carry propagation (only carry bit needed),
       - Replaces 3-op branchless select on `h1..h4` with single `AND h_i, h_i, mask`,
-      - Uses 3-op XOR-select on `h0` only, cutting 63 -> 51 insns & 14 -> 8 regs!
+      - Uses 3-op XOR-select on `h0` only, which saves 12 insns & 6 regs.
     """
     insns: list[CryptoInsn] = []
 
@@ -654,7 +738,7 @@ def _build_poly1305_program(
             insns.append(CryptoInsn("OR64", idx, idx, 13, asm=f"or h{idx}, h{idx}, t"))
         nregs = 14
 
-    return CryptoKernelProgram(
+    return _load_large_constants(CryptoKernelProgram(
         primitive="poly1305_reduce",
         isa=isa,
         variant=variant,
@@ -663,7 +747,7 @@ def _build_poly1305_program(
         out_regs=(0, 1, 2, 3, 4),
         secret_in_regs=(0, 1, 2, 3, 4),
         insns=tuple(insns),
-    )
+    ))
 
 
 def _build_p61_program(
@@ -730,7 +814,7 @@ def _build_p61_program(
         insns.append(CryptoInsn("OR64", 0, 2, 4, asm="or out, s2, diff"))
         nregs = 8
 
-    return CryptoKernelProgram(
+    return _load_large_constants(CryptoKernelProgram(
         primitive="p61_cw_mac_fold",
         isa=isa,
         variant=variant,
@@ -739,11 +823,11 @@ def _build_p61_program(
         out_regs=(0, ),
         secret_in_regs=(0, 1),
         insns=tuple(insns),
-    )
+    ))
 
 
 # ---------------------------------------------------------------------------
-# CEGIS Synthesis & Exact Verification Engine
+# Candidate Selection on Sample Vectors
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class CegisVerificationResult:
@@ -762,7 +846,7 @@ def verify_crypto_program(
     prog: CryptoKernelProgram,
     vectors: Sequence[tuple[int, ...]],
 ) -> CegisVerificationResult:
-    """Verify BOTH static constant-time safety AND exact bitvec equivalence over `vectors`."""
+    """Check static constant-time safety, and agreement with the reference on `vectors` only."""
     ct = verify_constant_time_program(prog)
     if not ct.ok:
         return CegisVerificationResult(
@@ -840,7 +924,7 @@ def synthesize_cegis_primitive(
     isa: str,
     vectors: Sequence[tuple[int, ...]],
 ) -> dict[str, Any]:
-    """Run CEGIS loop: test shortest constant-time candidate, harvest counterexamples, converge."""
+    """Return the shortest hand-written candidate that agrees with the reference on all `vectors`."""
     baseline, candidates = _cegis_candidate_pool(primitive, isa)
     base_res = verify_crypto_program(baseline, vectors[:64])
     if not base_res.ok:
@@ -869,7 +953,7 @@ def synthesize_cegis_primitive(
             rejected_candidates.append({"variant": cand.variant, "reason": "cegis_active_set_cex"})
             continue
 
-        # Full exact verification over all 10,000+ vectors
+        # Compare on all sample vectors
         full_res = verify_crypto_program(cand, vectors)
         if full_res.ok:
             chosen = cand
@@ -889,7 +973,8 @@ def synthesize_cegis_primitive(
         "primitive": primitive,
         "isa": isa,
         "variant": chosen.variant,
-        "verified": True,
+        "passed_sample_vectors": True,
+        "equivalence_proved": False,
         "baseline_insns": base_n,
         "superoptimized_insns": opt_n,
         "insns_saved": base_n - opt_n,
@@ -899,7 +984,7 @@ def synthesize_cegis_primitive(
         "branch_count": chosen_res.ct_verdict.branch_count,
         "secret_memory_accesses": chosen_res.ct_verdict.secret_memory_accesses,
         "var_latency_ops": chosen_res.ct_verdict.var_latency_ops,
-        "vectors_verified": chosen_res.vectors_checked,
+        "vectors_checked": chosen_res.vectors_checked,
         "cegis_iterations": iterations,
         "rejected_trials": len(rejected_candidates),
         "program_sha256": chosen.canonical_sha256(),
@@ -1023,6 +1108,8 @@ def run_cegis_crypto_campaign(
     vectors_per_primitive: int = 10_000,
 ) -> dict[str, Any]:
     """Run all 3 primitives x 3 ISAs (9 kernels) + mutant suite + PPLE v1 receipt."""
+    if vectors_per_primitive < MIN_VECTORS_PER_PRIMITIVE:
+        raise ValueError(f"vectors_per_primitive must be at least {MIN_VECTORS_PER_PRIMITIVE}")
     t0 = time.perf_counter()
     vectors_by_prim: dict[str, list[tuple[int, ...]]] = {
         "chacha20_qr": generate_chacha20_vectors(vectors_per_primitive),
@@ -1047,7 +1134,7 @@ def run_cegis_crypto_campaign(
                     timestamp_ms=now_ms + ep_idx,
                     epoch_id=1,
                     target=f"cegis_crypto/{prim}/{isa}",
-                    flags=0x07 | (6 << 4),  # verified + hygiene + layer 6
+                    flags=0x04 | (6 << 4),  # hygiene + layer 6; no proof was checked
                     cu_consumed=0.0,
                     commit_or_pin_sha256=pin_bytes,
                 )
@@ -1086,11 +1173,11 @@ def run_cegis_crypto_campaign(
         "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "kernel_authority": 0,
         "epistemic_class": "candidate_for_class_a_kernel",
-        "ok": all(k["verified"] for k in kernels) and mut_report["all_killed"] and pple_ok,
+        "ok": all(k["passed_sample_vectors"] for k in kernels) and mut_report["all_killed"] and pple_ok,
         "isas": list(SUPPORTED_ISAS),
         "primitives": list(SUPPORTED_PRIMITIVES),
         "vectors_per_primitive": int(vectors_per_primitive),
-        "total_vector_checks": sum(k["vectors_verified"] for k in kernels),
+        "total_vector_checks": sum(k["vectors_checked"] for k in kernels),
         "rfc8439_quarter_round_verified": True,
         "kernels": kernels,
         "mutant_suite": mut_report,
@@ -1110,12 +1197,14 @@ def run_cegis_crypto_campaign(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Constant-Time CEGIS Crypto Superoptimizer & Exact Bitvec Verifier (RV64IM / AArch64 / x86_64)"
+        description="Pick the shortest constant-time crypto candidate that passes sample vectors (RV64IM / AArch64 / x86_64)"
     )
-    parser.add_argument("--vectors", type=int, default=10_000, help="Vectors verified per primitive (default 10000)")
+    parser.add_argument("--vectors", type=int, default=10_000, help=f"Sample vectors per primitive (default 10000, at least {MIN_VECTORS_PER_PRIMITIVE})")
     parser.add_argument("--out", default=None, help="Optional JSON receipt output path")
     args = parser.parse_args(argv)
 
+    if args.vectors < MIN_VECTORS_PER_PRIMITIVE:
+        parser.error(f"--vectors must be at least {MIN_VECTORS_PER_PRIMITIVE}")
     receipt = run_cegis_crypto_campaign(vectors_per_primitive=args.vectors)
     payload = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
     if args.out:

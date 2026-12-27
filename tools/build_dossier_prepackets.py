@@ -8,10 +8,12 @@ Every merge `(C_u, C_v)` is forbidden iff `C_u ->^{>=2} C_v` or `C_v ->^{>=2} C_
 in the quotient DAG, guaranteeing 0 cross-cone cycles (verified by Kahn's sort).
 
 Each authored cone packet combines:
-  1. 1-hop `ExportedInterfaceDigestV2` headers + signatures,
+  1. 1-hop `ExportedInterfaceDigestV2` headers + signatures (shortened with a mark, then names only,
+     when the packet would go over its token cap; the packet says which),
   2. Declaration-scoped `2+`-hop transitive `def`/`structure`/`class`/`abbrev`/`inductive`
      body slicing (ancestor theorem/lemma proof terms stripped; zero `sigs[:28]` truncation),
-  3. Fail-closed `<= 140,000` estimated token cap and `0` truncated `2+`-hop project defs,
+  3. Fail-closed `<= 140,000` estimated token cap and `0` `2+`-hop project defs left out. A cone over the cap is
+     split in two; a single module over the cap gets its defs with the tactic blocks omitted, marked and counted,
   4. `>32 KB` numeric array / certificate-tree elision paired with deterministic pure-Python
      matrix rank & scale non-degeneracy checks (`Toffoli3Q6DCert`, `Quadrotor6DCert`),
   5. Compact `<95 KB` `412`-endpoint vendor boundary stub digest (`OAI`, `TauCeti`,
@@ -30,7 +32,7 @@ import subprocess
 import sys
 from collections import Counter, defaultdict, deque
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 _FORGE_ROOT = str(Path(__file__).resolve().parents[1])
 if _FORGE_ROOT not in sys.path:
@@ -697,6 +699,24 @@ def strip_proofs_from_slice(code: str) -> str:
     return "\n\n".join(parts)
 
 
+def omit_tactic_blocks(body: str) -> str:
+    """Replace each `:= by ...` and `=> by ...` block of a definition, up to its last deeper indented line, by a mark."""
+    out: list[str] = []
+    block_indent: int | None = None
+    for ln in body.splitlines():
+        indent = len(ln) - len(ln.lstrip())
+        if block_indent is not None and (not ln.strip() or indent > block_indent):
+            continue
+        block_indent = None
+        if m := re.search(r"(:=|=>)\s*by\b", ln):
+            # The definition's own body can be less indented than the last line of its long header
+            own_body = not any(":=" in x or "=>" in x for x in out)
+            block_indent = 0 if own_body and m.group(1) == ":=" else indent
+            ln = ln[: m.end()] + " /* tactic block omitted */"
+        out.append(ln)
+    return "\n".join(out)
+
+
 def _extract_signature_from_decl(decl_text: str) -> str:
     """Return declaration header + type signature with theorem/def proof term stripped."""
     # Find top-level `:=` or `where` at paren/bracket/brace depth 0
@@ -731,7 +751,7 @@ def slice_transitive_defs(
     imports_by_mod: dict[str, list[str]],
     decls_by_mod: dict[str, list[dict[str, Any]]],
     *,
-    max_hops: int = 8,
+    max_hops: int | None = None,
 ) -> dict[str, Any]:
     """Declaration-scoped `2+`-hop transitive `def`/`structure`/`class`/`abbrev`/`inductive` body slicer.
 
@@ -740,6 +760,7 @@ def slice_transitive_defs(
     - 2+-hop transitive ancestors: FULL bodies (proof terms stripped if any theorem, complete
       bodies for `def`/`structure`/`class`/`abbrev`/`inductive`) of every referenced project
       data declaration, with ZERO truncation (`truncated_defs == 0` fail-closed invariant).
+      `truncated_defs` counts the ones found but left out because of `max_hops` (no limit by default).
     """
     target_set = set(target_mods)
 
@@ -761,8 +782,6 @@ def slice_transitive_defs(
     q: deque[tuple[str, int]] = deque((m, 0) for m in target_mods)
     while q:
         cur, h = q.popleft()
-        if h >= max_hops:
-            continue
         for imp in imports_by_mod.get(cur, []):
             if imp not in hop_of_mod:
                 hop_of_mod[imp] = h + 1
@@ -780,10 +799,9 @@ def slice_transitive_defs(
             if cur in seen or cur not in hop_of_mod:
                 continue
             seen.add(cur)
-            if hop_of_mod[cur] < max_hops:
-                for nxt in imports_by_mod.get(cur, []):
-                    if nxt not in seen:
-                        dq.append(nxt)
+            for nxt in imports_by_mod.get(cur, []):
+                if nxt not in seen:
+                    dq.append(nxt)
         trans_anc_cache[mod_name] = seen
         return seen
 
@@ -791,6 +809,7 @@ def slice_transitive_defs(
 
     # Declaration-scoped transitive BFS from symbols referenced inside target modules
     visited_defs: dict[tuple[str, str], dict[str, Any]] = {}
+    left_out: set[tuple[str, str]] = set()  # referenced, but in a module more than `max_hops` imports away
     def_queue: deque[tuple[str, dict[str, Any], int]] = deque()
     for m in target_mods:
         anc_m = _trans_ancestors(m)
@@ -808,23 +827,22 @@ def slice_transitive_defs(
                 if cm in target_set or cm not in anc_m:
                     continue
                 key = (cm, cd["name"])
-                if key not in visited_defs:
+                if max_hops is not None and hop_of_mod[cm] > max_hops:
+                    left_out.add(key)
+                elif key not in visited_defs:
                     entry = {
                         "module": cm,
                         "hop": hop_of_mod[cm],
                         "kind": cd["kind"],
                         "name": cd["name"],
                         "body": cd["full_text"],
-                        "truncated": False,
                     }
                     visited_defs[key] = entry
                     def_queue.append((cm, cd, hop_of_mod[cm]))
 
     while def_queue:
-        cm, cd, ch = def_queue.popleft()
-        if ch >= max_hops:
-            continue
-        allowed_mods = set(imports_by_mod.get(cm, [])) | {cm}
+        cm, cd, _ch = def_queue.popleft()
+        allowed_mods = _trans_ancestors(cm) | {cm}  # Lean sees everything that is imported, also indirectly
         for ref in cd["refs"]:
             short_ref = ref.rsplit(".", 1)[-1]
             cands = data_by_full.get(ref) or data_by_short.get(short_ref) or []
@@ -832,25 +850,25 @@ def slice_transitive_defs(
                 if nm in target_set or nm not in allowed_mods or nm not in hop_of_mod:
                     continue
                 key = (nm, nd["name"])
-                if key not in visited_defs:
+                if max_hops is not None and hop_of_mod[nm] > max_hops:
+                    left_out.add(key)
+                elif key not in visited_defs:
                     entry = {
                         "module": nm,
                         "hop": hop_of_mod[nm],
                         "kind": nd["kind"],
                         "name": nd["name"],
                         "body": nd["full_text"],
-                        "truncated": False,
                     }
                     visited_defs[key] = entry
                     def_queue.append((nm, nd, hop_of_mod[nm]))
 
     ordered_defs = sorted(visited_defs.values(), key=lambda x: (x["hop"], x["module"], x["name"]))
-    truncated_defs = sum(1 for x in ordered_defs if x.get("truncated"))
     return {
         "one_hop_imports": one_hop_mods,
         "transitive_data_defs": ordered_defs,
         "hop_2plus_def_count": sum(1 for x in ordered_defs if x["hop"] >= 2),
-        "truncated_defs": truncated_defs,
+        "truncated_defs": len(left_out),
     }
 
 
@@ -916,6 +934,33 @@ def verify_quotient_dag_acyclic(
         return True, edge_count, []
     cyclic = [cones[i]["cone_id"] for i in range(n) if indeg[i] > 0]
     return False, edge_count, cyclic
+
+
+def _cone_stats(cones: list[dict[str, Any]], imports_by_mod: dict[str, list[str]]) -> dict[str, Any]:
+    """Counts for the slicer report. HARD FAIL-CLOSED: no import cycle between ANY cones, authored or Tier-K."""
+    authored_only = [c for c in cones if c["coverage_tier"] != "kernel_only"]
+    acyclic, q_edges, cyclic_ids = verify_quotient_dag_acyclic(cones, imports_by_mod)
+    if not acyclic:
+        raise RuntimeError(
+            f"Order-convex quotient DAG invariant violated: {len(cyclic_ids)} cyclic cones: {cyclic_ids[:10]}"
+        )
+    sizes = sorted(len(c["modules"]) for c in authored_only)
+    return {
+        "total_cones": len(cones),
+        "authored_cones": len(authored_only),
+        "tier_k_cones": len(cones) - len(authored_only),
+        "cross_cone_cycles": 0,
+        "quotient_dag_edges": q_edges,
+        "band_distribution": {
+            b: {
+                "modules": sum(len(c["modules"]) for c in cones if c["band"] == b),
+                "cones": sum(1 for c in authored_only if c["band"] == b),
+            }
+            for b, _, _ in DEPTH_BANDS
+        },
+        "max_authored_cone_size": max(sizes, default=0),
+        "median_authored_cone_size": sizes[len(sizes) // 2] if sizes else 0,
+    }
 
 
 def partition_order_convex_quotient_dag(
@@ -1241,36 +1286,12 @@ def partition_order_convex_quotient_dag(
             "modules": rc["modules"],
         })
 
-    # HARD FAIL-CLOSED CHECK: Verify 0 cross-cone cycles across ALL cones (authored + Tier-K!) via Kahn's sort
-    authored_only = [c for c in cones if c["coverage_tier"] != "kernel_only"]
-    acyclic, q_edges, cyclic_ids = verify_quotient_dag_acyclic(cones, imports_by_mod)
-    if not acyclic:
-        raise RuntimeError(
-            f"Order-convex quotient DAG invariant violated: {len(cyclic_ids)} cyclic cones: {cyclic_ids[:10]}"
-        )
-
     stats = {
-        "total_cones": len(cones),
-        "authored_cones": len(authored_only),
-        "tier_k_cones": len(cones) - len(authored_only),
         "authored_modules": len(authored_mods),
         "tier_k_modules": len(tier_k_mods),
-        "cross_cone_cycles": 0 if acyclic else len(cyclic_ids),
-        "quotient_dag_edges": q_edges,
         "merges_done": merges_done,
         "forbidden_merges_blocked": forbidden_checks_blocked,
-        "band_distribution": {
-            b: {
-                "modules": band_counts[b],
-                "cones": sum(1 for c in authored_only if c["band"] == b),
-            }
-            for b, _, _ in DEPTH_BANDS
-        },
-        "max_authored_cone_size": max((len(c["modules"]) for c in authored_only), default=0),
-        "median_authored_cone_size": (
-            sorted(len(c["modules"]) for c in authored_only)[len(authored_only) // 2]
-            if authored_only else 0
-        ),
+        **_cone_stats(cones, imports_by_mod),
     }
     return cones, stats
 
@@ -1406,7 +1427,7 @@ def _build_all_module_tables(
         raw_src_by_mod[m] = src
         elided_code, el_rec = elide_large_numeric_payloads(src)
         code = elided_code
-        raw_imps = IMPORT_RE.findall(code)
+        raw_imps = IMPORT_RE.findall(strip_lean_comments_preserve_strings(src))  # eliding can drop the import lines
         raw_imports_by_mod[m] = raw_imps
         imports_by_mod[m] = [imp for imp in raw_imps if imp in mod_set and imp != m]
         decls = parse_declarations(code)
@@ -1424,6 +1445,10 @@ def _build_all_module_tables(
         }
 
     return all_mods, raw_imports_by_mod, imports_by_mod, decls_by_mod, ast_by_mod, raw_src_by_mod
+
+
+class PacketTooLargeError(RuntimeError):
+    """The packet of a cone does not fit under the token cap."""
 
 
 def _render_cone_context_markdown(
@@ -1474,7 +1499,7 @@ def _render_cone_context_markdown(
         text = "\n".join(lines) + "\n"
         est_tok = estimate_tokens(text)
         if est_tok > max_tokens:
-            raise RuntimeError(f"Fail-closed: Tier-K cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
+            raise PacketTooLargeError(f"Fail-closed: Tier-K cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
         return text, {
             "cone_id": cid,
             "band": cone["band"],
@@ -1489,50 +1514,64 @@ def _render_cone_context_markdown(
     if trans["truncated_defs"] != 0:
         raise RuntimeError(f"Fail-closed: cone {cid} truncated {trans['truncated_defs']} 2+-hop defs")
 
-    lines = [
-        f"# Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)",
-        "",
-        "## 1-Hop Exported Interface Digest V2",
-    ]
-    for hm in trans["one_hop_imports"]:
-        hai = ast_by_mod[hm]
-        lines.append(f"### `{hm}` ({hai['total_ast_decls']} decls)")
-        for sig in hai["signatures"]:
-            lines.append(f"- `{sig[:260]}`")
+    title = f"# Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)"
 
-    data_defs = ["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, 0 truncated)"]
-    for d in trans["transitive_data_defs"]:
-        if d["hop"] >= 1:
-            data_defs.extend([
-                f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
-                "```lean",
-                d["body"],
-                "```",
-            ])
-    lines.extend(data_defs)
+    def one_hop_digest(max_chars: int | None) -> list[str]:
+        out: list[str] = []
+        for hm in trans["one_hop_imports"]:
+            hai = ast_by_mod[hm]
+            out.append(f"### `{hm}` ({hai['total_ast_decls']} decls)")
+            for sig in hai["signatures"]:
+                if max_chars is not None and len(sig) > max_chars:
+                    out.append(f"- `{sig[:max_chars]}` [cut: {max_chars} of {len(sig)} characters]")
+                else:
+                    out.append(f"- `{sig}`")
+        return out
 
-    lines.extend(["", "## Target Cone Modules (Signatures, Elided Numeric Audits, Zero `sigs[:28]` Cap)"])
-    lines.extend(module_blocks())
+    def data_def_lines(heading_note: str, body_of: Callable[[str], str]) -> list[str]:
+        out = ["", f"## 2+-Hop Transitive Project Data Definitions ({trans['hop_2plus_def_count']} defs, {heading_note})"]
+        for d in trans["transitive_data_defs"]:
+            if d["hop"] >= 1:
+                out.extend([
+                    f"### [hop={d['hop']}] `{d['module']}.{d['name']}` ({d['kind']})",
+                    "```lean",
+                    body_of(d["body"]),
+                    "```",
+                ])
+        return out
 
-    text = "\n".join(lines) + "\n"
-    est_tok = estimate_tokens(text)
+    data_defs = data_def_lines("0 truncated", str)
+    shortened_defs = 0
+    target_part = ["", "## Target Cone Modules (Signatures, Elided Numeric Audits, Zero `sigs[:28]` Cap)", *module_blocks()]
+    for max_chars, heading in (
+        (None, "## 1-Hop Exported Interface Digest V2"),
+        (260, "## 1-Hop Exported Interface Digest V2 (Signatures over 260 characters are cut and marked)"),
+    ):
+        text = "\n".join([title, "", heading, *one_hop_digest(max_chars), *data_defs, *target_part]) + "\n"
+        est_tok = estimate_tokens(text)
+        if est_tok <= max_tokens:
+            break
     if est_tok > max_tokens:
         # Compact 1-hop interface digests first (NEVER truncate 2+-hop project data defs!)
         compact_lines = [
-            f"# Cone Packet `{cid}` ({cone['band']} · depths [{cone['depth_min']}..{cone['depth_max']}] · {len(target_mods)} modules)",
+            title,
             "",
-            "## 1-Hop Exported Interface Digest V2 (Names)",
+            "## 1-Hop Exported Interface Digest V2 (Names only, no signatures: the packet is at its token cap)",
         ]
         for hm in trans["one_hop_imports"]:
             hai = ast_by_mod[hm]
             compact_lines.append(f"- `{hm}`: {', '.join(hai['decl_names'])}")
-        compact_lines.extend(data_defs)
-        compact_lines.extend(["", "## Target Cone Modules (Full Signatures)"])
-        compact_lines.extend(module_blocks())
-        text = "\n".join(compact_lines) + "\n"
+        target_part = ["", "## Target Cone Modules (Full Signatures)", *module_blocks()]
+        text = "\n".join([*compact_lines, *data_defs, *target_part]) + "\n"
         est_tok = estimate_tokens(text)
+        if est_tok > max_tokens and len(target_mods) == 1:
+            # The cone can't be split further: leave out the tactic blocks inside the definitions, each with a mark
+            shortened_defs = sum(omit_tactic_blocks(d["body"]) != d["body"] for d in trans["transitive_data_defs"])
+            data_defs = data_def_lines(f"tactic blocks omitted and marked in {shortened_defs}", omit_tactic_blocks)
+            text = "\n".join([*compact_lines, *data_defs, *target_part]) + "\n"
+            est_tok = estimate_tokens(text)
     if est_tok > max_tokens:
-        raise RuntimeError(f"Fail-closed: cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
+        raise PacketTooLargeError(f"Fail-closed: cone {cid} packet {est_tok} tokens exceeds {max_tokens}")
 
     meta = {
         "cone_id": cid,
@@ -1542,8 +1581,43 @@ def _render_cone_context_markdown(
         "transitive_def_count": len(trans["transitive_data_defs"]),
         "hop_2plus_def_count": trans["hop_2plus_def_count"],
         "truncated_defs": trans["truncated_defs"],
+        "defs_without_tactic_blocks": shortened_defs,
     }
     return text, meta
+
+
+def _render_cone_or_halves(
+    cone: dict[str, Any],
+    depths: dict[str, int],
+    ast_by_mod: dict[str, dict[str, Any]],
+    decls_by_mod: dict[str, list[dict[str, Any]]],
+    imports_by_mod: dict[str, list[str]],
+    *,
+    max_tokens: int = MAX_PACKET_TOKENS,
+) -> list[tuple[dict[str, Any], str, dict[str, Any]]]:
+    """Render the packet of a cone. If it is over the token cap, split the cone in two (`cone_079` -> `cone_079a`, `b`).
+
+    The first half gets the modules with the smaller import depth, so imports between the halves go one way only and
+    the quotient DAG stays acyclic. A single module that doesn't fit is still an error.
+    """
+    try:
+        return [(cone, *_render_cone_context_markdown(cone, ast_by_mod, decls_by_mod, imports_by_mod, max_tokens=max_tokens))]
+    except PacketTooLargeError:
+        if len(cone["modules"]) < 2:
+            raise
+    ordered = sorted(cone["modules"], key=lambda m: (depths[m], m))
+    middle = len(ordered) // 2
+    out: list[tuple[dict[str, Any], str, dict[str, Any]]] = []
+    for suffix, mods in (("a", ordered[:middle]), ("b", ordered[middle:])):
+        half = {
+            **cone,
+            "cone_id": cone["cone_id"] + suffix,
+            "depth_min": depths[mods[0]],
+            "depth_max": depths[mods[-1]],
+            "modules": sorted(mods),
+        }
+        out.extend(_render_cone_or_halves(half, depths, ast_by_mod, decls_by_mod, imports_by_mod, max_tokens=max_tokens))
+    return out
 
 
 def main() -> int:
@@ -1602,8 +1676,8 @@ def main() -> int:
                     ddoc = json.loads(dp.read_text(encoding="utf-8"))
                     if isinstance(ddoc, dict) and ddoc.get("module") and ddoc.get("coverage_tier") != "kernel_only":
                         pilot_mods.add(str(ddoc["module"]))
-                except Exception:
-                    pass
+                except ValueError as exc:  # skipping it would move an authored module to the kernel-only tier
+                    raise RuntimeError(f"Unreadable dossier {dp.relative_to(dossiers_root).as_posix()}: {exc}") from exc
 
     sig_tokens_map = {m: estimate_tokens("\n".join(ast_by_mod[m]["signatures"])) for m in all_mods}
     cones, dag_stats = partition_order_convex_quotient_dag(
@@ -1623,11 +1697,16 @@ def main() -> int:
     manifest_index: list[dict[str, Any]] = []
     packet_stats: list[dict[str, Any]] = []
     max_tok_seen = 0
-    for cone in cones:
+    depths = compute_import_depths(all_mods, imports_by_mod)
+    packets = [p for c in cones for p in _render_cone_or_halves(c, depths, ast_by_mod, decls_by_mod, imports_by_mod)]
+    if len(packets) != len(cones):
+        dag_stats["cones_split_for_token_cap"] = len(packets) - len(cones)
+        cones = [cone for cone, _, _ in packets]
+        dag_stats.update(_cone_stats(cones, imports_by_mod))
+    for cone, md_text, pmeta in packets:
         cid = cone["cone_id"]
         cdir = out_dir / cid
         cdir.mkdir(parents=True, exist_ok=True)
-        md_text, pmeta = _render_cone_context_markdown(cone, ast_by_mod, decls_by_mod, imports_by_mod)
         (cdir / "context_packet.md").write_text(md_text, encoding="utf-8")
         packet_stats.append(pmeta)
         max_tok_seen = max(max_tok_seen, pmeta["estimated_tokens"])
@@ -1665,6 +1744,7 @@ def main() -> int:
         "max_packet_tokens": max_tok_seen,
         "token_cap": MAX_PACKET_TOKENS,
         "total_truncated_defs": sum(p["truncated_defs"] for p in packet_stats),
+        "total_defs_without_tactic_blocks": sum(p.get("defs_without_tactic_blocks", 0) for p in packet_stats),
         "vendor_stub_bytes": vendor_digest["serialized_bytes"],
         "vendor_stub_cap_bytes": MAX_VENDOR_STUB_BYTES,
         "vendor_endpoint_count": vendor_digest["total_endpoints"],

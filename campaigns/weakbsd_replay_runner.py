@@ -33,8 +33,11 @@ for independent kernel replay of `openai/math @ 25d68c071b4859f800ddbe07a3d51f37
          `room="main"`).
   4. Hard Kill Criteria (`K2`) & Sibling Session Protection:
        - Immediately triggers abort + `exp-weakbsd-*` teardown if peak RSS `> 44.0 GiB`,
-         `RADCOM` `precompileModules` fails, elapsed/projected runtime `> 10.0h` or
-         `> 40.0 CU`, or net GCP spend `> $0.50`.
+         `RADCOM` `precompileModules` fails, or elapsed/projected runtime `> 10.0h` or
+         `> 40.0 CU`.
+       - No code measures GCP spend during a run. Instead `gce-highmem-verify` refuses to start
+         if its longest possible run can cost more than `$0.50` beyond `--gcp-credit-usd`. The
+         Colab commands do not check what their GCS checkpoints cost.
        - Fail-closed refusal (`SiblingSessionProtectionError`) to touch or stop pre-existing
          sibling sessions including `m-hm-ase1a0-18vxs6hp1w5sh`.
 """
@@ -101,7 +104,6 @@ GCE_HIGHMEM_ALLOWED_MACHINES: tuple[str, ...] = (
     "n2-highmem-64",
     "n2d-highmem-32",
     "c3-highmem-44",
-    "e2-highmem-32",
 )
 GCE_HIGHMEM_DEFAULT_ZONES: tuple[str, ...] = (
     "us-central1-a",
@@ -746,8 +748,10 @@ def verify_gcs_v4_checkpoint_from_host(
     with urlopen_fn(req, timeout=30) as resp:
         status = getattr(resp, "status", 206)
         cr = resp.headers.get("Content-Range", "")
-        _ = resp.read()
-    size_ok = (f"/{expected_bytes}" in cr) or (status == 200)
+        # A server that ignores Range answers 200 and gives the size in Content-Length.
+        size = cr.rpartition("/")[2] if status == 206 else resp.headers.get("Content-Length", "")
+        _ = resp.read(16)
+    size_ok = size.strip() == str(expected_bytes)
     return {
         "ok": (status in (200, 206)) and size_ok,
         "mode": "range_head_probe",
@@ -1627,7 +1631,7 @@ print("SETUP_JSON:" + json.dumps(info), flush=True)
         raise WeakBSDReplayError(
             f"Toolchain mismatch: expected {PINNED_LEAN_TOOLCHAIN}, got {setup_info['toolchain']}"
         )
-    if setup_info["mathlib_sha"] and not setup_info["mathlib_sha"].startswith(UNPATCHED_MATHLIB_SHA_PREFIX):
+    if not setup_info["mathlib_sha"].startswith(UNPATCHED_MATHLIB_SHA_PREFIX):
         raise WeakBSDReplayError(
             f"Unpatched Mathlib SHA mismatch: expected prefix {UNPATCHED_MATHLIB_SHA_PREFIX}, got {setup_info['mathlib_sha']}"
         )
@@ -1858,7 +1862,9 @@ print("CKPT_JSON:" + json.dumps({{
                 full_sha256_roundtrip=full_sha256_roundtrip,
             )
             info["host_verification"] = host_ver
-            info["sha256_roundtrip_ok"] = bool(host_ver.get("ok"))
+            info["ok"] = bool(host_ver.get("ok"))
+            # None: only the size was checked, nothing was hashed on the host.
+            info["sha256_roundtrip_ok"] = info["ok"] if full_sha256_roundtrip else None
         else:
             info["sha256_roundtrip_ok"] = False
         return info
@@ -1940,7 +1946,10 @@ def restore_checkpoint_from_gcs(
     impersonate_sa: str = "",
     owned_sessions: Iterable[str] = (),
 ) -> dict[str, Any]:
-    """Restore a GCS checkpoint into `.lake/build/lib/lean` with zero VM secrets + SHA-256 verification."""
+    """Restore a GCS checkpoint into `.lake/build/lib/lean` with zero VM secrets.
+
+    The archive is checked only against `expected_sha256`; without it `sha256_match` is None.
+    """
     clean_bucket, obj_path = validate_gcs_checkpoint_object(bucket, source_run_id, filename)
     if expected_sha256 and len(expected_sha256.strip()) != 64:
         raise ValueError(f"expected_sha256 must be 64 hex chars, got {expected_sha256!r}")
@@ -2015,7 +2024,7 @@ print("RESTORE_JSON:" + json.dumps({{
     "ok": ex.returncode == 0 and restored_oleans > 0,
     "bytes": sz,
     "sha256": got_sha,
-    "sha256_match": (got_sha == exp_sha) if exp_sha else True,
+    "sha256_match": (got_sha == exp_sha) if exp_sha else None,
     "restored_oleans": restored_oleans,
     "dt_s": round(time.time() - t0, 1),
     "err": ex.stderr[-250:] if ex.returncode != 0 else "",
@@ -2389,9 +2398,9 @@ def run_g2_1_canary(
             engine_room_heartbeat_ok=any(h.get("ok") for h in receipt["engine_room_heartbeats"]),
             projected_total_hours=float(eta_final["projected_total_hours"]),
             projected_total_cu=float(eta_final["projected_total_cu"]),
-            net_gcp_usd=0.0,
             min_modules=min_modules,
         )
+        receipt["net_gcp_usd"] = None  # not measured
         receipt["gate_evaluation"] = gate_eval
         receipt["status"] = gate_eval["status"]
         receipt["total_elapsed_s"] = round(time.time() - t0, 1)
@@ -2746,6 +2755,8 @@ def resume_full_replay(
             f"sha256_match={restore['sha256_match']}) in {restore['dt_s']}s",
             flush=True,
         )
+        if restore["sha256_match"] is None:
+            print("[resume-full] The restored archive was not checked: no --resume-sha256 was given.", flush=True)
 
         cone = count_target_cone_modules(
             session,
@@ -3769,7 +3780,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_g21.add_argument("--sa-op-doc", default="")
     p_g21.add_argument("--impersonate-sa", default="")
     p_g21.add_argument("--keep-vm-on-pass", action="store_true")
-    p_g21.add_argument("--skip-provision", action="store_true")
+    p_g21.add_argument(
+        "--skip-provision",
+        action="store_true",
+        help="Take over the running --session. It is stopped at the end, so name only one that you started",
+    )
     p_g21.add_argument("--min-modules", type=int, default=G2_1_MIN_MODULES)
     p_g21.add_argument("--timebox-minutes", type=float, default=G2_1_TIMEBOX_MINUTES)
 
@@ -3822,6 +3837,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_stop = sub.add_parser("stop", help="Safely stop owned exp-weakbsd-* session (refuses siblings)")
     p_stop.add_argument("--slot", default=DEFAULT_SLOT, choices=ALLOWED_SLOTS)
     p_stop.add_argument("--session", default=DEFAULT_SESSION_NAME)
+    p_stop.add_argument(
+        "--started-by-me",
+        action="store_true",
+        help="You started this session. Without it a running session is refused, because another run may own it",
+    )
 
     p_gce = sub.add_parser(
         "gce-highmem-verify",
@@ -3956,7 +3976,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if args.cmd == "stop":
-        res = stop_session_safely(args.session, slot=args.slot, owned_sessions=(args.session,))
+        if args.started_by_me:
+            res = stop_session_safely(args.session, slot=args.slot, owned_sessions=(args.session,))
+        else:
+            try:
+                res = stop_session_safely(
+                    args.session, slot=args.slot, pre_existing_sessions=list_slot_sessions(args.slot)
+                )
+            except (SiblingSessionProtectionError, WeakBSDReplayError) as exc:
+                print(f"{exc}. Nothing was stopped. If you started {args.session}, add --started-by-me.")
+                return 1
         print(json.dumps(res, indent=2))
         return 0 if res["ok"] else 1
 

@@ -19,8 +19,8 @@ Implements:
      (`u1_lmu_ltau` charm-loop sweep & 5-experiment IPM-BOED rankings).
   4. Exact rational/integer E4 raw-data certificate verifiers & zero-Mathlib
      `import Init` Lean 4 emitters (0 sorry, `decide`-only) for:
-       - `LandauerRawTrajectoryCert` (Berut et al. Nature 2012; Jun, Gavrilov &
-         Bechhoefer PRL 2014 + planted sub-Landauer negative controls).
+       - `LandauerRawTrajectoryCert` (Jun, Gavrilov & Bechhoefer PRL 2014,
+         Table I + planted sub-Landauer negative controls).
        - `AlphaRecoilTabletopCert` (Morel Rb-87 Nature 2020; Parker Cs-133
          Science 2018; Fan a_e QED PRL 2023; CODATA 2022 + planted zero-tension
          negative control).
@@ -30,6 +30,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import random
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Sequence
@@ -533,9 +534,12 @@ def validate_lane2_class_c_payload(payload: dict[str, Any]) -> tuple[bool, list[
 
     hmc = payload.get("hmc_u1_lmu_ltau", {})
     if isinstance(hmc, dict):
-        if float(hmc.get("max_split_rhat", 99.0)) >= 1.05:
+        # Written so that NaN fails: every comparison with NaN is false.
+        rhat = float(hmc.get("max_split_rhat", 99.0))
+        ess = float(hmc.get("min_ess", 0.0))
+        if not (math.isfinite(rhat) and rhat < 1.05):
             errs.append(f"hmc_rhat_not_converged: max_split_rhat={hmc.get('max_split_rhat')}")
-        if float(hmc.get("min_ess", 0.0)) < 400.0:
+        if not (math.isfinite(ess) and ess >= 400.0):
             errs.append(f"hmc_ess_too_low: min_ess={hmc.get('min_ess')}")
     else:
         errs.append("missing_hmc_u1_lmu_ltau")
@@ -638,49 +642,19 @@ class LandauerTrajectorySpec:
     doi: str
     w_mean_1e6: int
     sigma_1e6: int
-    n_trajectories: int
     is_finite_time: bool
 
 
-# Published peer-reviewed scalar measurements (zero raw archives):
-#   - Berut et al., Nature 483, 187-189 (2012), doi:10.1038/nature10872
-#   - Jun, Gavrilov & Bechhoefer, PRL 113, 190601 (2014), doi:10.1103/PhysRevLett.113.190601
+# The one asymptotic mean work printed in a paper (zero raw archives). Three more values and all cycle
+# counts were withdrawn, because the cited papers do not print them.
 LANDAUER_PUBLISHED_TRAJECTORIES: tuple[LandauerTrajectorySpec, ...] = (
-    LandauerTrajectorySpec(
-        label="Berut2012_Nature483_Asymptotic",
-        citation="Berut et al., Nature 483, 187-189 (2012)",
-        doi="10.1038/nature10872",
-        w_mean_1e6=710_000,   # 0.71 +/- 0.05 k_B T (~1.024 +/- 0.072 k_B T ln 2)
-        sigma_1e6=50_000,
-        n_trajectories=600,
-        is_finite_time=False,
-    ),
-    LandauerTrajectorySpec(
-        label="Berut2012_Nature483_Tau5s",
-        citation="Berut et al., Nature 483, 187-189 (2012), Fig. 3b",
-        doi="10.1038/nature10872",
-        w_mean_1e6=1_050_000,  # 1.05 +/- 0.07 k_B T (finite-time tau = 5 s)
-        sigma_1e6=70_000,
-        n_trajectories=600,
-        is_finite_time=True,
-    ),
     LandauerTrajectorySpec(
         label="Jun2014_PRL113_TableI_Asymptotic",
         citation="Jun, Gavrilov & Bechhoefer, PRL 113, 190601 (2014), Table I",
         doi="10.1103/PhysRevLett.113.190601",
         w_mean_1e6=710_000,   # 0.71 +/- 0.03 k_B T (~1.024 +/- 0.043 k_B T ln 2)
         sigma_1e6=30_000,
-        n_trajectories=1000,
         is_finite_time=False,
-    ),
-    LandauerTrajectorySpec(
-        label="Jun2014_PRL113_Finite4Tau0",
-        citation="Jun, Gavrilov & Bechhoefer, PRL 113, 190601 (2014), finite duration",
-        doi="10.1103/PhysRevLett.113.190601",
-        w_mean_1e6=860_000,   # 0.86 +/- 0.03 k_B T
-        sigma_1e6=30_000,
-        n_trajectories=1000,
-        is_finite_time=True,
     ),
 )
 
@@ -691,7 +665,6 @@ LANDAUER_MUTANT_CONTROLS: tuple[LandauerTrajectorySpec, ...] = (
         doi="control:sub-landauer-asymptotic",
         w_mean_1e6=520_000,   # 0.52 +/- 0.03 k_B T -> W + 5*sigma = 0.67 < ln(2)
         sigma_1e6=30_000,
-        n_trajectories=1000,
         is_finite_time=False,
     ),
     LandauerTrajectorySpec(
@@ -700,7 +673,6 @@ LANDAUER_MUTANT_CONTROLS: tuple[LandauerTrajectorySpec, ...] = (
         doi="control:sub-landauer-finite",
         w_mean_1e6=700_000,   # 0.70 - 3*0.03 = 0.61 < ln(2)
         sigma_1e6=30_000,
-        n_trajectories=1000,
         is_finite_time=True,
     ),
 )
@@ -708,7 +680,7 @@ LANDAUER_MUTANT_CONTROLS: tuple[LandauerTrajectorySpec, ...] = (
 
 def check_landauer_trajectory(t: LandauerTrajectorySpec) -> bool:
     """Bit-exact integer mirror of `LandauerRawTrajectoryCert.checkLandauerTrajectory`."""
-    if t.sigma_1e6 <= 0 or t.n_trajectories < 100:
+    if t.sigma_1e6 <= 0:
         return False
     if t.w_mean_1e6 < LN2_HI_1E6:
         return False
@@ -729,8 +701,8 @@ def render_landauer_raw_trajectory_cert_lean(
     mutants: Sequence[LandauerTrajectorySpec] = LANDAUER_MUTANT_CONTROLS,
 ) -> str:
     """Render standalone zero-Mathlib `import Init` Lean 4 `LandauerRawTrajectoryCert`."""
-    if len(trajectories) < 2 or len(mutants) < 2:
-        raise ValueError("Landauer E4 cert requires >= 2 published trajectories and >= 2 mutants")
+    if len(trajectories) < 1 or len(mutants) < 2:
+        raise ValueError("Landauer E4 cert requires >= 1 published trajectory and >= 2 mutants")
     for t in trajectories:
         if not check_landauer_trajectory(t):
             raise ValueError(f"Refusing to emit Landauer E4 cert: trajectory {t.label!r} failed check")
@@ -747,7 +719,6 @@ def render_landauer_raw_trajectory_cert_lean(
             f'  label := "{spec.label}"\n'
             f"  wMean1e6 := {spec.w_mean_1e6}\n"
             f"  sigma1e6 := {spec.sigma_1e6}\n"
-            f"  nTrajectories := {spec.n_trajectories}\n"
             f"  isFiniteTime := {_lean_bool(spec.is_finite_time)}\n"
         )
 
@@ -760,7 +731,7 @@ def render_landauer_raw_trajectory_cert_lean(
         "import Init\n"
         "\n"
         "/-! Pure-Init E4 Certificate: Landauer Raw Trajectory Work Lower Bounds\n"
-        "    (Berut et al. Nature 2012; Jun, Gavrilov & Bechhoefer PRL 2014).\n"
+        "    (Jun, Gavrilov & Bechhoefer PRL 2014, Table I).\n"
         f"    Epistemic Class: {EPISTEMIC_CLASS_A_CANDIDATE_E4} (pure Init, decide-only, zero axioms). -/\n"
         "\n"
         "namespace PhysProof.Empirical.LandauerRawTrajectoryCert\n"
@@ -772,13 +743,11 @@ def render_landauer_raw_trajectory_cert_lean(
         "  label : String\n"
         "  wMean1e6 : Int\n"
         "  sigma1e6 : Int\n"
-        "  nTrajectories : Nat\n"
         "  isFiniteTime : Bool\n"
         "  deriving Repr, DecidableEq\n"
         "\n"
         "def checkLandauerTrajectory (t : LandauerTrajectory) : Bool :=\n"
         "  t.sigma1e6 > 0 &&\n"
-        "  t.nTrajectories >= 100 &&\n"
         "  t.wMean1e6 >= ln2Hi1e6 &&\n"
         "  (if t.isFiniteTime then\n"
         "    t.wMean1e6 - 3 * t.sigma1e6 >= ln2Hi1e6\n"
@@ -843,11 +812,6 @@ def build_landauer_e4_certificate_bundle() -> dict[str, Any]:
         for m in LANDAUER_MUTANT_CONTROLS
     ]
 
-    # Exact rational inverse-variance weighted asymptotic mean of Berut 2012 + Jun 2014
-    asym = [t for t in LANDAUER_PUBLISHED_TRAJECTORIES if not t.is_finite_time]
-    w_sum = sum(Fraction(1, t.sigma_1e6 * t.sigma_1e6) for t in asym)
-    mean_exact = sum(Fraction(t.w_mean_1e6, t.sigma_1e6 * t.sigma_1e6) for t in asym) / w_sum
-    var_exact = Fraction(1, 1) / w_sum
     lean_src = render_landauer_raw_trajectory_cert_lean()
     return {
         "cert_id": "LandauerRawTrajectoryCert",
@@ -860,9 +824,6 @@ def build_landauer_e4_certificate_bundle() -> dict[str, Any]:
         "all_published_passed": all(c["passed"] for c in pub_checks),
         "mutant_controls": mut_checks,
         "all_mutants_rejected": all(c["rejected"] for c in mut_checks),
-        "combined_asymptotic_mean_rat": [mean_exact.numerator, mean_exact.denominator],
-        "combined_asymptotic_mean_kbt": round(float(mean_exact) / 1_000_000.0, 6),
-        "combined_asymptotic_sigma_kbt": round(math.sqrt(float(var_exact)) / 1_000_000.0, 6),
         "lean_source": lean_src,
         "lean_source_sha256": hashlib.sha256(lean_src.encode("utf-8")).hexdigest(),
     }
@@ -1336,17 +1297,26 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
     hashes are placeholders, so nothing was pre-registered and none of them can be promoted.
     """
     S = 1 << 20
-    # 1. 100 deterministic synthetic null controls (samples centered near 0 with dispersion)
+    # 1. 100 seeded synthetic null controls: 4096 uniform draws on [0, 0.25], so the null mean 0.125 is
+    # exact and the half-width (about 0.008) is small enough for a wrong bound to show. The same draws
+    # shifted by a planted signal of 1/32 must be found, or the zero count would say nothing.
+    null_mean = 1 << 17
+    planted_shift = 1 << 15
     null_false_positives = 0
+    planted_signals_found = 0
     for seed in range(100):
-        # Deterministic centered null draws in [0, 0.25] around mean ~0.125 with variance
-        # large enough that Empirical Bernstein lower bound minus null baseline 0.125 <= 0
-        draws = [((seed * 7919 + i * 104729) % 262144) for i in range(64)]
-        ball = empirical_bernstein_dyadic_lb(draws, scale_exp=-20, range_b_scaled=S, log_inv_delta_scaled=6 * S)
-        # Subtract null expectation (131072 = 0.125) -> excess EIG ball must NOT be strictly positive
-        excess = ball.sub_same_exp(ArbBallExact(131072, 0, -20))
-        if excess.strictly_positive():
-            null_false_positives += 1
+        rng = random.Random(seed)
+        draws = [rng.randint(0, 2 * null_mean) for _ in range(4096)]
+        for shift in (0, planted_shift):
+            ball = empirical_bernstein_dyadic_lb(
+                [x + shift for x in draws], scale_exp=-20, range_b_scaled=S, log_inv_delta_scaled=6 * S
+            )
+            # Subtract the null expectation -> the excess EIG ball is strictly positive only for a signal
+            if ball.sub_same_exp(ArbBallExact(null_mean, 0, -20)).strictly_positive():
+                if shift:
+                    planted_signals_found += 1
+                else:
+                    null_false_positives += 1
 
     # 2. WP25 muon g-2 null control (0.60 sigma -> tension_sigma_tenths = 6 <= 30, must HOLD / Class C)
     wp25_control = ProspectiveOedWitness(
@@ -1435,6 +1405,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         "copyleft_bytes": 0,
         "synthetic_nulls_tested": 100,
         "synthetic_null_false_positives": null_false_positives,
+        "synthetic_planted_signals_found": planted_signals_found,
         "wp25_muon_g2_null_control": {
             "witness_id": wp25_control.witness_id,
             "tension_sigma": wp25_control.tension_sigma_tenths / 10.0,
@@ -1446,6 +1417,7 @@ def run_autophysis_arbball_oed_suite() -> dict[str, Any]:
         "witness_edags": [w.to_edag_payload() for w in witnesses],
         "g2_oed_gate_pass": (
             null_false_positives == 0
+            and planted_signals_found == 100
             and not wp25_control.is_class_a_promotable()
             and not promotable
             and all(w.eig_ball.strictly_positive() for w in witnesses)

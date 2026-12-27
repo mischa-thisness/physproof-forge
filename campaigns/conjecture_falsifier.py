@@ -35,14 +35,16 @@ Pipeline (Class-C GPU search -> Exact Rational/Algebraic Projection -> Class-A 0
      (`Conjecture -> False`, valid over every nontrivial ordered Q-algebra `Lifted.OrdRing`,
      including Q and R, with ZERO `Nat.add`/`Nat.mul`/`Nat.ble`/`Nat.beq` shortcuts and ZERO
      non-zero `natVal` literals) via `forge/cic0/`.
-  4. Independently verify every closure across ALL SIX verification engines:
+  4. Check every closure in six stages (the proof itself is type-checked by nanoda_lib and stock Lean only):
        - `guards/ndjson_pin.py --tier zero_axiom` (0 axioms, 0 Quot, 0 opaque, thm-only);
        - `guards/kernel_primitives.py` + `assert_zero_nat_shortcuts` (0 native Nat shortcuts);
        - Unmodified Rust `nanoda_lib 0.4.33` `kernel.wasm` (< 1 MiB raw, < 500 ms 1T);
-       - Unmodified Rust `noetheron.wasm` via `forge/bdag_exporter.py` (pure-CIC_0, < 500 ms 1T);
+       - Unmodified Rust `noetheron.wasm` via `forge/bdag_exporter.py` (structure,
+         hashes and pure-CIC_0 flags, < 500 ms 1T; it does not type-check, so it is no evidence
+         that the disproof is right);
        - Co-anchored with zero-Sorry binary Peano `.mm0`/`.mmb` + CakeML CNF/LPR via
          `forge/mm0_edag_coanchor.py`;
-       - Third independent kernel: stock `Lean v4.37.0` C++ kernel (`CheckClosure.lean` empty-env
+       - Second independent type checker: stock `Lean v4.37.0` C++ kernel (`CheckClosure.lean` empty-env
          0-axiom check + zero-Mathlib `RatFalsifier.lean` concrete Q instantiation).
   5. Exercise constructive tamper mutants fail-closed and stream live
      `[DISPATCH|breakthrough] COUNTEREXAMPLE KERNEL-VERIFIED` cards to
@@ -107,6 +109,7 @@ from forge.mm0_edag_coanchor import (
     build_mm0_and_mmb,
 )
 from forge.nanoda_fastpath import (
+    KernelRefusal,
     NanodaFastPathError,
     resolve_default_kernel_wasm,
     verify_cic0_closure_with_nanoda,
@@ -761,12 +764,12 @@ def validate_yoshida4_witness(w: Yoshida4Witness) -> dict[str, Any]:
         "scale_s9": S9,
         "certified_poly_gap": gap_cert,
         "mm0_claim": MulLtClaim(
-            name="falsifier_yoshida4_trace_gt_two",
-            a=2,
-            b=12,
-            c=29,
-            d=1,
-            description="Yoshida-4 exact algebraic Z[2^(1/3)] instability Tr(M4(h)) >= 29/12 > 2 inside h in (0, 2]",
+            name="falsifier_yoshida4_step_criterion",
+            a=15,
+            b=q2,
+            c=4,
+            d=p2,
+            description=f"Yoshida-4 step h={p}/{q} meets the instability criterion 15*q^2 < 4*p^2 (that it forces Tr(M4(h)) > 2 is proved in the CIC_0 closure, not here)",
         ),
     }
 
@@ -961,7 +964,7 @@ def compile_yoshida4_disproof(w: Yoshida4Witness) -> tuple[str, str, dict[str, A
 
 
 # ---------------------------------------------------------------------------
-# Section 4: Independent Multi-Kernel Verification (ndjson_pin + kernel_primitives
+# Section 4: Six-Stage Verification (ndjson_pin + kernel_primitives
 #            + nanoda_lib kernel.wasm + noetheron.wasm + mm0_edag_coanchor)
 # ---------------------------------------------------------------------------
 _NODE_NOETHERON_RUNNER = r"""
@@ -1021,7 +1024,11 @@ def verify_bdag_with_noetheron_wasm(
     noetheron_wasm_path: Path | None = None,
     timeout_s: int = 30,
 ) -> dict[str, Any]:
-    """Run unmodified Rust `noetheron.wasm` (`noetheron_verify_bdag(len, 0)`) on a `.bdag` blob."""
+    """Run unmodified Rust `noetheron.wasm` (`noetheron_verify_bdag(len, 0)`) on a `.bdag` blob.
+
+    It checks the structure, the hashes and the pure-CIC_0 flags. It never type-checks, so it also
+    accepts a well-formed closure whose proof is wrong.
+    """
     wasm_p = noetheron_wasm_path or resolve_default_noetheron_wasm()
     if wasm_p is None or not wasm_p.is_file():
         raise FalsifierError("Unable to locate unmodified noetheron.wasm.")
@@ -1118,7 +1125,7 @@ def verify_falsification_certificate(
                 f"{conjecture_id}: kernel.wasm 1T elapsed {nanoda_rec['wasm_elapsed_ms']} ms >= {FALSIFIER_MAX_WASM_MS} ms"
             )
 
-        # Stage 4: Export to .bdag v0.1 + verify in unmodified Rust noetheron.wasm
+        # Stage 4: Export to .bdag v0.1 + structure, hash and flag check in unmodified Rust noetheron.wasm (no type check)
         bdag_bytes, bdag_stats = export_ndjson_to_bdag(ndjson_gz_path, mode="full")
         if bdag_bytes[:4] != BDAG_MAGIC:
             raise FalsifierError(f"{conjecture_id}: invalid BDAG magic")
@@ -1153,7 +1160,7 @@ def verify_falsification_certificate(
         if tmp_ctx is not None:
             tmp_ctx.cleanup()
 
-    # Stage 6: Third independent kernel — stock Lean v4.37.0 C++ kernel (+ zero-Mathlib Rat bridge)
+    # Stage 6: Second independent type checker — stock Lean v4.37.0 C++ kernel (+ zero-Mathlib Rat bridge)
     lean_rec: dict[str, Any] | None = None
     if check_lean:
         lean_exe = lean_bin
@@ -1251,15 +1258,17 @@ def assert_class_a_promotion_eligible(cert_receipt: dict[str, Any]) -> None:
 
 
 def tamper_loewner_witness_a_to_b_ndjson(valid_loewner_ndjson: str) -> str:
-    """Replace `witnessA`'s definition body with `witnessB`'s in a valid Loewner NDJSON closure.
+    """Give `witnessA` the definition body of `witnessB` in a valid Loewner NDJSON closure.
 
     Because zero-shortcut closures contain zero non-zero `natVal` literals, swapping `witnessA := witnessB`
     directly forges a well-typed but mathematically false `B^2 - A^2 = 0` claim whose `Eq.refl` proof
-    every independent kernel (`kernel.wasm`, `noetheron.wasm`, stock `Lean v4.37.0`) MUST reject.
+    every type checker (`kernel.wasm`, stock `Lean v4.37.0`) MUST reject. `noetheron.wasm` accepts it,
+    because it checks only structure and hashes.
     """
     lines = valid_loewner_ndjson.splitlines()
     names: dict[int, str] = {0: ""}
     a_line_idx: int | None = None
+    b_line_idx: int | None = None
     b_val_id: int | None = None
     for idx, ln in enumerate(lines):
         if not ln.strip():
@@ -1274,12 +1283,16 @@ def tamper_loewner_witness_a_to_b_ndjson(valid_loewner_ndjson: str) -> str:
             if nm == "ForgeFalsifier.LoewnerSquare.witnessA":
                 a_line_idx = idx
             elif nm == "ForgeFalsifier.LoewnerSquare.witnessB":
+                b_line_idx = idx
                 b_val_id = int(rec["def"]["value"])
-    if a_line_idx is None or b_val_id is None:
+    if a_line_idx is None or b_line_idx is None or b_val_id is None:
         raise FalsifierError("Could not locate witnessA/witnessB definitions in Loewner NDJSON")
     rec_a = json.loads(lines[a_line_idx])
     rec_a["def"]["value"] = b_val_id
-    lines[a_line_idx] = json.dumps(rec_a, sort_keys=True, separators=(",", ":"))
+    # witnessB's body is recorded after witnessA. Without the move, witnessA would refer to a later
+    # record and the file would be rejected as malformed before any kernel sees it.
+    lines.insert(max(a_line_idx, b_line_idx) + 1, json.dumps(rec_a, sort_keys=True, separators=(",", ":")))
+    del lines[a_line_idx]
     return "\n".join(lines) + "\n"
 
 
@@ -1398,8 +1411,9 @@ def run_tamper_mutant_battery(
                 check_lean=False,
             )
         except (FalsifierError, NanodaFastPathError) as exc:
-            nanoda_rejected = True
-            m5_reason = f"nanoda_rejected={str(exc)[:100]}"
+            # Only a refusal by the kernel itself counts, not one by the checks that run before it.
+            nanoda_rejected = isinstance(exc, KernelRefusal) or isinstance(exc.__cause__, KernelRefusal)
+            m5_reason = f"{'nanoda_rejected' if nanoda_rejected else 'rejected_before_kernel'}={str(exc)[:100]}"
 
         # 5b: Inject a spoofed single-component dotted axiom (`Quot.sound`) into NDJSON -> bdag -> noetheron.wasm must reject!
         spoof_lines = [
@@ -2124,8 +2138,9 @@ def emit_counterexample_breakthrough_dispatch(
         delta=delta,
         lab="quest",
         breakthrough=(
-            f"0-axiom zero-shortcut CIC_0 disproof verified by nanoda_lib 0.4.33 + noetheron.wasm"
-            f"{' + stock Lean v4.37.0' if cert_receipt.get('lean_v437_checked') else ''} "
+            f"0-axiom zero-shortcut CIC_0 disproof verified by nanoda_lib 0.4.33"
+            f"{' + stock Lean v4.37.0' if cert_receipt.get('lean_v437_checked') else ''}; "
+            f"structure and hashes checked by noetheron.wasm "
             f"(H_sig={cert_receipt['noetheron_h_sig_blake3'][:16]})"
         ),
         physics=physics_note,

@@ -15,8 +15,9 @@ How it works (never mutates the repository working tree):
        - applies the single weakening replacement inside a fresh temp copy;
        - compiles the mutated file with `py_compile` (preventing syntax errors
          from masquerading as mutant kills);
-       - runs `positive_test` and asserts it **STILL PASSES** (proving valid
-         inputs are not broken by an accidental crash/import failure);
+       - runs `positive_test`, which has to call the mutated function, and asserts
+         it **STILL PASSES** (proving valid inputs are not broken by an
+         accidental crash/import failure);
        - runs `negative_test` and asserts it **FAILS** (proving the negative
          control genuinely kills the weakened guard).
   3. Exits `0` only on a **100% kill rate** with zero broken positive controls.
@@ -32,6 +33,7 @@ import json
 import os
 from pathlib import Path
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -94,7 +96,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/rsi_guard.py",
         anchor="    return bool(THEORY_CERT_ALLOWLIST_RE.match(norm))",
         replacement="    return True",
-        positive_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_mutable_target_paths_allowed",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_theory_cert_path",
         negative_test="tests.test_rsi_guard.TestImmutablePathsAndAllowlist.test_positive_theory_certs_write_allowlist",
         description="Weakens positive TheoryCerts/<TheoryId>/ write-allowlist",
     ),
@@ -349,7 +351,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/spdx_audit.py",
         anchor="    elif has_copyleft_files:",
         replacement="    elif False and has_copyleft_files:",
-        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_pyproject_passes",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_spdx_dist",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_classify_dist_rejects_blank_or_lying_gpl_dist_info",
         description="Disables .dist-info LICENSE copyleft/lying-metadata detection",
     ),
@@ -358,7 +360,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/spdx_audit.py",
         anchor="    if HARD_BLOCKED_DATASET_RE.search(ref_text):\n        tiers.append(SPDX_TIER_HARD_BLOCKED)",
         replacement="    if False and HARD_BLOCKED_DATASET_RE.search(ref_text):\n        tiers.append(SPDX_TIER_HARD_BLOCKED)",
-        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_spdx_dataset",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_g0_spdx_dataset_firewall_allows_clean_lanes_and_blocks_mutants",
         description="Disables hard-blocked non-permissive dataset classifier",
     ),
@@ -367,7 +369,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/spdx_audit.py",
         anchor="    if known_tier is not None and _SPDX_TIER_STRICTNESS[known_tier] > _SPDX_TIER_STRICTNESS[declared_tier]:\n        return known_tier",
         replacement="    if False and known_tier is not None and _SPDX_TIER_STRICTNESS[known_tier] > _SPDX_TIER_STRICTNESS[declared_tier]:\n        return known_tier",
-        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_spdx_dataset",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_lying_cc0_laundering_of_known_cc_by_4_or_mit_dataset_rejected",
         description="Allows lying CC0 declaration to downgrade known registry dataset tier",
     ),
@@ -376,7 +378,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/spdx_audit.py",
         anchor='            if p.suffix.lower() in RAW_ARCHIVE_EXTENSIONS or lower_name.endswith(".tar.gz"):',
         replacement='            if False and (p.suffix.lower() in RAW_ARCHIVE_EXTENSIONS or lower_name.endswith(".tar.gz")):',
-        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_spdx_surface",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_zero_byte_surface_scanner_kills_planted_license_archive_and_pii_mutants",
         description="Disables raw archive extension block on CC0/R2 surfaces",
     ),
@@ -394,7 +396,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/spdx_audit.py",
         anchor="        m_anc = ARXIV_ANC_CELL_PROBE_RE.search(txt)",
         replacement="        m_anc = None",
-        positive_test="tests.test_spdx_audit.TestSpdxAudit.test_repo_source_tree_passes",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_spdx_surface",
         negative_test="tests.test_spdx_audit.TestSpdxAudit.test_cc_by_4_code_header_and_arxiv_2612_15100_anc_cell_probe_rejected",
         description="Disables arXiv:2612.15100 anc/ cell-probe provenance check in audit_zero_byte_surface",
     ),
@@ -422,7 +424,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/colab_runner.py",
         anchor="    if is_protected_sibling_session(clean):",
         replacement="    if False and is_protected_sibling_session(clean):",
-        positive_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_valid_preflight_passes_cpu_l4_and_fp64_a100_h100",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_own_session_may_be_stopped",
         negative_test="tests.test_colab_runner.TestLaneBCircuitBreakersAndRouting.test_sibling_session_preservation_fail_closed",
         description="Disables fail-closed protected sibling Colab session stop guard",
     ),
@@ -467,7 +469,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/omnibus_extractor.py",
         anchor='        c["achieved_etier"] = target if receipt else None',
         replacement='        c["achieved_etier"] = target',
-        positive_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_numeric_interval_and_containment_classification",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_omnibus_status_of_a_finished_run",
         negative_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_synthetic_omnibus_three_shard_emission_and_budgets",
         description="Renders a campaign's target evidence tier as achieved without a run receipt",
     ),
@@ -476,7 +478,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/omnibus_extractor.py",
         anchor='        b["kernel_checked"] = merged',
         replacement='        b["kernel_checked"] = True',
-        positive_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_numeric_interval_and_containment_classification",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_omnibus_status_of_a_finished_run",
         negative_test="tests.test_omnibus_and_pple.TestOmnibusExtractor.test_synthetic_omnibus_three_shard_emission_and_budgets",
         description="Labels a measure bridge kernel-checked before its Lean module merges",
     ),
@@ -486,7 +488,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c1_nist_bell.py",
         anchor="    if any(b in norm for b in BLOCKED_RUN_IDS):",
         replacement="    if False and any(b in norm for b in BLOCKED_RUN_IDS):",
-        positive_test="tests.test_wave2_campaigns.TestC1NistBell.test_merkle_root_matches_webcrypto_lab_js_spec",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c1_run_role",
         negative_test="tests.test_wave2_campaigns.TestC1NistBell.test_quarantine_blocks_0331_and_forbids_0111_bell_claim",
         description="Disables hard block on NIST 03_31 training run",
     ),
@@ -495,7 +497,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c1_nist_bell.py",
         anchor='    if for_bell_claim and entry["role"] != "holdout_test":',
         replacement='    if False and for_bell_claim and entry["role"] != "holdout_test":',
-        positive_test="tests.test_wave2_campaigns.TestC1NistBell.test_merkle_root_matches_webcrypto_lab_js_spec",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c1_run_role",
         negative_test="tests.test_wave2_campaigns.TestC1NistBell.test_quarantine_blocks_0331_and_forbids_0111_bell_claim",
         description="Allows 01_11 calibration run to be certified as a Bell test claim",
     ),
@@ -504,7 +506,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c1_nist_bell.py",
         anchor="    if not ok:\n        raise ValueError(f\"PEF failed LHV admissibility: max_sum={max_sum} > limit={limit}\")",
         replacement="    if False and not ok:\n        raise ValueError(f\"PEF failed LHV admissibility: max_sum={max_sum} > limit={limit}\")",
-        positive_test="tests.test_wave2_campaigns.TestC1NistBell.test_merkle_root_matches_webcrypto_lab_js_spec",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c1_holdout",
         negative_test="tests.test_wave2_campaigns.TestC1NistBell.test_lhv_pef_optimization_admissibility_and_fair_coin_negative_control",
         description="Disables exact Fin 16 LHV vertex admissibility check on K=1 Ville holdout",
     ),
@@ -513,7 +515,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c1_nist_bell.py",
         anchor="    if len(setting_weights) != 4 or any(w <= 0 for w in setting_weights):\n        raise ValueError(f\"setting_weights must be 4 positive ints, got {setting_weights!r}\")\n\n    if tau_num > 0:\n        corners, q_den = biased_setting_corners(tau_num, tau_den)",
         replacement="    if len(setting_weights) != 4 or any(w <= 0 for w in setting_weights):\n        raise ValueError(f\"setting_weights must be 4 positive ints, got {setting_weights!r}\")\n\n    if False and tau_num > 0:\n        corners, q_den = biased_setting_corners(tau_num, tau_den)",
-        positive_test="tests.test_wave2_campaigns.TestC1NistBell.test_merkle_root_matches_webcrypto_lab_js_spec",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c1_holdout",
         negative_test="tests.test_wave2_campaigns.TestC1NistBell.test_biased_tau_rejects_tau0_only_pef_and_setting_bias_overflow",
         description="Disables tau > 0 160-corner biased-setting LHV admissibility check",
     ),
@@ -522,7 +524,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c1_nist_bell.py",
         anchor='    if enforce_setting_bias_envelope and tau_num > 0 and emp_bias["max_abs_bias_from_quarter"] > max_allowed_bias + 1e-12:',
         replacement='    if False and enforce_setting_bias_envelope and tau_num > 0 and emp_bias["max_abs_bias_from_quarter"] > max_allowed_bias + 1e-12:',
-        positive_test="tests.test_wave2_campaigns.TestC1NistBell.test_merkle_root_matches_webcrypto_lab_js_spec",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c1_holdout",
         negative_test="tests.test_wave2_campaigns.TestC1NistBell.test_biased_tau_rejects_tau0_only_pef_and_setting_bias_overflow",
         description="Disables empirical holdout setting-bias envelope check against tau",
     ),
@@ -531,7 +533,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c5_qpu_shots.py",
         anchor="    if zenodo_id in BLOCKED_NON_SHOT_ZENODO_IDS:",
         replacement="    if False and zenodo_id in BLOCKED_NON_SHOT_ZENODO_IDS:",
-        positive_test="tests.test_wave2_campaigns.TestC5QpuShots.test_finite_shot_slack_and_dual_sdp_witness",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c5_archive",
         negative_test="tests.test_wave2_campaigns.TestC5QpuShots.test_spdx_and_pdf_only_blocking",
         description="Disables fail-closed rejection of PDF-only non-shot Zenodo records",
     ),
@@ -540,7 +542,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c5_qpu_shots.py",
         anchor="    if claimed_arm_shots > parent_job_total_shots:",
         replacement="    if False and claimed_arm_shots > parent_job_total_shots:",
-        positive_test="tests.test_wave2_campaigns.TestC5QpuShots.test_finite_shot_slack_and_dual_sdp_witness",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c5_archive",
         negative_test="tests.test_wave2_campaigns.TestC5QpuShots.test_shot_deduplication_and_zero_sample_vacuity_fail_closed",
         description="Disables fail-closed rejection of inflated duplicate-receipt shot pooling",
     ),
@@ -549,7 +551,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c5_qpu_shots.py",
         anchor='            if metrics.get("choi_psd_within_slack") is not None or metrics.get("min_eig_observed") is not None:',
         replacement='            if False and (metrics.get("choi_psd_within_slack") is not None or metrics.get("min_eig_observed") is not None):',
-        positive_test="tests.test_wave2_campaigns.TestC5QpuShots.test_finite_shot_slack_and_dual_sdp_witness",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c5_archive",
         negative_test="tests.test_wave2_campaigns.TestC5QpuShots.test_shot_deduplication_and_zero_sample_vacuity_fail_closed",
         description="Allows zero-sample choi_psd_within_slack=True vacuity on Zenodo 23683180",
     ),
@@ -576,7 +578,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c3b_hepdata_pyhf.py",
         anchor="    if model_id in C3B_HELD_MODELS:",
         replacement="    if False and model_id in C3B_HELD_MODELS:",
-        positive_test="tests.test_wave2_campaigns.TestC3aAndC3bCollider.test_c3a_gross_vitells_and_poisson_rational_tail",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c3b_limit",
         negative_test="tests.test_wave2_campaigns.TestC3aAndC3bCollider.test_c3b_g1_human_gate_and_cls_exclusion",
         description="Removes HOLD lock on zero-quark-coupling u1_lmu_ltau in C3b CL_s evaluator",
     ),
@@ -586,7 +588,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c4_jax_cosmology.py",
         anchor="    if cname in BANNED_PACKAGES:",
         replacement="    if False and cname in BANNED_PACKAGES:",
-        positive_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_desi_dr3_precommitment_and_c4_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c4_package_and_surface",
         negative_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_spdx_package_and_surface_firewall",
         description="Disables BANNED_PACKAGES check (candl collision / copyleft packages) in C4",
     ),
@@ -595,7 +597,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c4_jax_cosmology.py",
         anchor='    if tier == SPDX_TIER_SPDX_NULL and target_surface != "ephemeral_tmp":',
         replacement='    if False and tier == SPDX_TIER_SPDX_NULL and target_surface != "ephemeral_tmp":',
-        positive_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_desi_dr3_precommitment_and_c4_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c4_package_and_surface",
         negative_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_spdx_package_and_surface_firewall",
         description="Allows spdx=null cosmology catalogs to escape wiped /tmp onto CC0/R2 surfaces",
     ),
@@ -604,7 +606,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c4_jax_cosmology.py",
         anchor="    if lya_dm <= 3.0 * lya_dh:",
         replacement="    if False and lya_dm <= 3.0 * lya_dh:",
-        positive_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_desi_dr3_precommitment_and_c4_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c4_bao_vector_and_ldlt",
         negative_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_typed_desi_dr2_bao_aligns_swapped_lya_and_kills_transpose_mutant",
         description="Disables DESI DR2 Lya z=2.330 (DH_over_rs, DM_over_rs) transpose firewall",
     ),
@@ -613,7 +615,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c4_jax_cosmology.py",
         anchor="        if dj <= 0:",
         replacement="        if False and dj <= 0:",
-        positive_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_desi_dr3_precommitment_and_c4_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c4_bao_vector_and_ldlt",
         negative_test="tests.test_wave3_campaigns.TestC4JaxCosmology.test_rational_ldlt_delta_mzp_ellipsoid_and_prior_reversal",
         description="Disables strict positive-definite pivot check in exact rational LDL^T",
     ),
@@ -622,7 +624,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c2_lvk_kerr_area.py",
         anchor="    if gate.inspiral_end_s + gate.post_transient_gap_s >= gate.ringdown_start_s:",
         replacement="    if False and gate.inspiral_end_s + gate.post_transient_gap_s >= gate.ringdown_start_s:",
-        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c2_gate_and_posterior",
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_disjoint_inspiral_ringdown_gate_rejects_full_imr_tautology",
         description="Allows overlapping full-IMR inspiral/ringdown windows through DisjointInspiralRingdownGate",
     ),
@@ -631,7 +633,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c2_lvk_kerr_area.py",
         anchor="        if not math.isfinite(pd) or pd <= 0.0 or pd > 1.0:",
         replacement="        if False and (not math.isfinite(pd) or pd <= 0.0 or pd > 1.0):",
-        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c2_gate_and_posterior",
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_malmquist_reweighting_and_planted_delta_a_negative_mutant",
         description="Disables fail-closed blind-region P_det <= 0 Malmquist selection guard",
     ),
@@ -640,7 +642,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c2_lvk_kerr_area.py",
         anchor="    if require_area_theorem_pass and area_violated:",
         replacement="    if False and require_area_theorem_pass and area_violated:",
-        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c2_gate_and_posterior",
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_malmquist_reweighting_and_planted_delta_a_negative_mutant",
         description="Disables fail-closed Hawking area-law violation detector on Delta A < 0 mutants",
     ),
@@ -649,7 +651,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c2_lvk_kerr_area.py",
         anchor='    if len(frames) > 1 or any(f == "detector" or f == "" for f in frames):',
         replacement='    if False and (len(frames) > 1 or any(f == "detector" or f == "" for f in frames)):',
-        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c2_source_frame",
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_unconditional_detector_to_source_frame_guard",
         description="Allows mixed detector/source mass frames across LVK ringdown t0 sweeps",
     ),
@@ -658,7 +660,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/c2_lvk_kerr_area.py",
         anchor="    if not math.isfinite(spin_chi) or abs(spin_chi) > 1.0:",
         replacement="    if False and (not math.isfinite(spin_chi) or abs(spin_chi) > 1.0):",
-        positive_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_c2_spdx_surfaces_attribution_and_scripts_compile",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_c2_gate_and_posterior",
         negative_test="tests.test_wave3_campaigns.TestC2LvkKerrArea.test_kerr_area_spin_anti_monotonicity_and_schwarzschild_proxy_counterexample",
         description="Allows super-extremal |chi| > 1 black hole spin past Kerr bound",
     ),
@@ -668,7 +670,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/pple_receipt.py",
         anchor='    if receipt.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:',
         replacement='    if False and receipt.get("trust_tier") != REQUIRED_CLASS_C_TRUST_TIER:',
-        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_null_regime_does_not_require_bsm_promotion_gate",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_class_c_receipt",
         negative_test="tests.test_rsi_guard.TestPpleV1AndClassCReceipt.test_class_c_receipt_requires_immutable_trust_tier_and_zero_pii",
         description="Disables immutable Class-C trust_tier tag check on Wave 2 receipts",
     ),
@@ -695,7 +697,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/pple_receipt.py",
         anchor="    if not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES:",
         replacement="    if False and (not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES):",
-        positive_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_null_regime_does_not_require_bsm_promotion_gate",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_class_c_receipt",
         negative_test="tests.test_epistemic_guards.TestBlindReviewAndReceiptFirewall.test_receipt_rejects_empty_first_unjustified_step_and_unverified_promotion",
         description="Disables non-empty first_unjustified_step enforcement on Class-C receipts",
     ),
@@ -807,7 +809,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/fleet_arbiter.py",
         anchor="    if owner is None or owner != caller_tenant:",
         replacement="    if False and (owner is None or owner != caller_tenant):",
-        positive_test="tests.test_tri_ultra_and_arbiter.TestTriUltraFleetArbiter.test_valid_tri_ultra_allocation_g4_q411_and_http503_failover",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_own_session_may_be_stopped",
         negative_test="tests.test_tri_ultra_and_arbiter.TestTriUltraFleetArbiter.test_mutual_sibling_session_protection_blocks_stopping_pt_protopia",
         description="Allows cross-fleet termination of protected Port Townsend Protopia or sibling sessions",
     ),
@@ -1400,7 +1402,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="forge/sim_ledger.py",
         anchor="    renamed_name = f\"{orig_name}_alpha_{tag}\"",
         replacement="    renamed_name = orig_name",
-        positive_test="tests.test_sim_ledger.TestSimLedger.test_stage_commit_merge_carry_and_untruncated_render",
+        positive_test="tests.test_burst_f16_positive_controls.TestForge.test_alpha_rename",
         negative_test="tests.test_sim_ledger.TestSimLedger.test_alpha_rename_lean_target_preserves_structure_and_rejects_invalid_decl",
         description="Disables theorem declaration alpha-renaming in forge.sim_ledger.alpha_rename_lean_target",
     ),
@@ -1499,7 +1501,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/kernel_primitives.py",
         anchor="bits: int = 16",
         replacement="bits: int = 15",
-        positive_test="tests.test_kernel_primitives.TestKernelPrimitives.test_honest_preludes_pass",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_counting_probe",
         negative_test="tests.test_kernel_primitives.TestKernelPrimitives.test_counting_probe_tells_a_kernel_that_miscounts",
         description="Tests the kernel with fewer variables than it can count, which every build passes",
     ),
@@ -1508,7 +1510,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="guards/kernel_primitives.py",
         anchor="{same if honest else other}",
         replacement="{same}",
-        positive_test="tests.test_kernel_primitives.TestKernelPrimitives.test_honest_preludes_pass",
+        positive_test="tests.test_burst_f16_positive_controls.TestGuards.test_counting_probe",
         negative_test="tests.test_kernel_primitives.TestKernelPrimitives.test_counting_probe_tells_a_kernel_that_miscounts",
         description="Tests the kernel with two honest texts, of which it should refuse one",
     ),
@@ -1788,7 +1790,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="forge/lifted_theory.py",
         anchor="    if receipt[PIN] != claim[PIN]:",
         replacement="    if False and receipt[PIN] != claim[PIN]:",
-        positive_test="tests.test_lifted_theory.TestClaims.test_certificate_states_the_claim",
+        positive_test="tests.test_burst_f16_positive_controls.TestForge.test_loop_file",
         negative_test="tests.test_lifted_theory.TestClaims.test_the_kernel_receipt_must_be_about_the_compared_statement",
         description="Accepts a kernel receipt for a file that changed after its statement was compared",
     ),
@@ -1844,7 +1846,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="forge/lean_check.py",
         anchor="    claim = compare_with_claim(text, system or CERTIFIED_LOOPS[loop](), loop)",
         replacement='    claim = {PIN: ""}',
-        positive_test="tests.test_lean_check.TestDriver.test_lean_does_not_accept",
+        positive_test="tests.test_burst_f16_positive_controls.TestForge.test_lean_check_of_a_file",
         negative_test="tests.test_lean_check.TestDriver.test_a_file_with_another_claim_never_gets_to_lean",
         description="Lets Lean check a file that proves something else than the claim about the loop",
     ),
@@ -2044,7 +2046,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/physproof_bench_arena.py",
         anchor='    if int(stock_lean_verified_count) <= 0:\n        raise BenchProvenanceError(',
         replacement='    if False and int(stock_lean_verified_count) <= 0:\n        raise BenchProvenanceError(',
-        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_bench_arena",
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_and_negative_live_provenance_gate",
         description="Disables live_verified stock-Lean provenance guard in campaigns.physproof_bench_arena",
     ),
@@ -2053,7 +2055,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/physproof_bench_arena.py",
         anchor='    if leaked:\n        raise HeldOutLeakageError(\n            f"ForgeSIM ablation memory BLOCKED: X_heldout leakage detected ({leaked[:5]})."',
         replacement='    if False and leaked:\n        raise HeldOutLeakageError(\n            f"ForgeSIM ablation memory BLOCKED: X_heldout leakage detected ({leaked[:5]})."',
-        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_bench_arena",
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_wave2_cic0_primer_and_forgesim_ablation_zero_heldout_leakage",
         description="Disables Wave-2 ForgeSIM ablation X_heldout leakage firewall in campaigns.physproof_bench_arena",
     ),
@@ -2062,7 +2064,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         rel_path="campaigns/physproof_bench_arena.py",
         anchor="        # Fail-closed PermanentSorryRegistry exclusion (single-condition anchor for guard mutation CI)\n        assert_not_protected_permanent_sorry(mod_name, prot)",
         replacement="        # Fail-closed PermanentSorryRegistry exclusion (single-condition anchor for guard mutation CI)\n        pass",
-        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_valid_cic0_passes_all_3_axes",
+        positive_test="tests.test_burst_f16_positive_controls.TestCampaigns.test_bench_arena",
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_wave2_frontier_tier_split_and_permanent_sorry_firewall",
         description="Disables Wave-2 Frontier PermanentSorryRegistry exclusion guard in campaigns.physproof_bench_arena",
     ),
@@ -2801,6 +2803,16 @@ def _evaluate_single_mutant(
                 "detail": neg_out[-400:],
                 "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
             }
+        # An undefined name means that the replacement itself is broken. Other crashes (a division by zero, an index
+        # out of range) are what a missing guard leads to; the positive test shows that valid inputs still work.
+        if re.search(r"^(?:NameError|UnboundLocalError): ", neg_out, re.MULTILINE):
+            return {
+                "mutant_id": mutant.mutant_id,
+                "status": "error_negative_undefined_name",
+                "killed": False,
+                "detail": neg_out[-400:],
+                "elapsed_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
 
         return {
             "mutant_id": mutant.mutant_id,
@@ -2908,8 +2920,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.only:
         wanted = set(args.only)
         selected = tuple(m for m in GUARD_MUTANTS if m.mutant_id in wanted)
-        if not selected:
-            print(f"ERROR: no cataloged mutants matched --only={args.only!r}", file=sys.stderr)
+        unknown = sorted(wanted - {m.mutant_id for m in selected})
+        if unknown:
+            print(f"ERROR: no cataloged mutant has the id(s) {unknown!r} given with --only", file=sys.stderr)
             return 2
 
     report = run_guard_mutation_suite(Path(args.repo), selected, workers=args.workers)

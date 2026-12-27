@@ -579,13 +579,13 @@ def validate_c4_neff_constraint(
     if not math.isfinite(rhat) or rhat >= max_rhat:
         errs.append(f"c4_rhat_violation: max_split_rhat={rhat} >= {max_rhat}")
     rel_err = c4_summary.get("class_vs_jax_max_rel_err")
-    if rel_err is not None and float(rel_err) > max_class_rel_err:
+    if rel_err is None or not 0.0 <= float(rel_err) <= max_class_rel_err:
         errs.append(f"c4_class_calibration_drift: {rel_err} > {max_class_rel_err}")
     dneff_95 = float(c4_summary.get("delta_neff_95cl_upper_physical_ge0", 99.0))
     if not math.isfinite(dneff_95) or dneff_95 <= 0.0 or dneff_95 > max_delta_neff_95cl:
         errs.append(f"c4_delta_neff_bound_violation: {dneff_95} not in (0, {max_delta_neff_95cl}]")
     delta_rd = float(c4_summary.get("delta_rd_at_0p30_mpc", 0.0))
-    if delta_rd >= 0.0:
+    if not math.isfinite(delta_rd) or delta_rd >= 0.0:
         errs.append(f"c4_sound_horizon_sign_violation: expected delta_rd < 0 for +0.30 Delta N_eff, got {delta_rd}")
     return len(errs) == 0, errs
 
@@ -949,7 +949,7 @@ def build_charm_loop_class_c_receipt() -> dict[str, Any]:
     receipt = build_wave2_class_c_receipt(
         theory_id="u1_lmu_ltau_charm_loop_fp64",
         lean_module="PhysProof.Targets.TheoryCerts.UvZPrimeLeptoquark.Cert",
-        lean_cert_sha256=pin_digest.hex(),
+        lean_cert_sha256="",  # this audit never reads the certificate file, so it has no hash of it
         nanoda_wasm_report={
             "status": "class_c_empirical_audit_only_zero_kernel_authority",
             "kernel_authority": KERNEL_AUTHORITY_FORGE,

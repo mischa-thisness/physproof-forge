@@ -37,7 +37,12 @@ def _clean_pipe(val: str) -> str:
     return " ".join(str(val or "").replace("|", "·").split()).strip()
 
 
-def _resolve_ingest_token() -> str:
+def _resolve_ingest_token(room: str = "main") -> str:
+    if room == "engine":
+        # The worker accepts only ENGINE_INGEST_TOKEN for this room, LIVE_INGEST_TOKEN elsewhere.
+        from campaigns.weakbsd_replay_runner import resolve_engine_ingest_token
+
+        return resolve_engine_ingest_token()
     for key in ("PHYSPROOF_LIVE_INGEST_TOKEN", "LIVE_INGEST_TOKEN"):
         val = (os.environ.get(key) or "").strip()
         if val:
@@ -157,7 +162,7 @@ def emit_autophysis_event(
     assert_zero_pii(serialized, context="autophysis_stream_emit")
     if dry_run:
         return {"ok": True, "dry_run": True, "room": room, "payload": payload}
-    token = _resolve_ingest_token()
+    token = _resolve_ingest_token(room)
     endpoint = f"{url.rstrip('/')}/?log=ingest&room={urllib.parse.quote(room)}"
     req = urllib.request.Request(
         endpoint,

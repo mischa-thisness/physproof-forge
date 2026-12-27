@@ -363,11 +363,12 @@ def evaluate_kerr_area_posterior(
     hi90_da = _weighted_quantile(deltas, weights, 0.95)
     med_frac = _weighted_quantile(frac_deltas, weights, 0.50)
 
-    area_violated = (med_da < 0.0) or (p_pos_weighted < 0.50)
+    area_violated = not (p_pos_weighted >= 0.95 and med_da > 0.0)
     if require_area_theorem_pass and area_violated:
         raise ValueError(
             f"c2_hawking_area_violation: median Delta_A={med_da:.2f} km^2, "
-            f"P(Delta_A > 0)={p_pos_weighted:.4f} violates Hawking area theorem"
+            f"P(Delta_A > 0)={p_pos_weighted:.4f} is not consistent with the Hawking area theorem "
+            "(needs a median above 0 and P >= 0.95)"
         )
 
     return {
@@ -752,18 +753,21 @@ try:
 
     # Check redshift median & inspiral component posteriors from official LVK gw250114_imrct + gw250114_bilby
     # Strictly label full-IMR (bilby-NRSur7dq4) as quarantined — NEVER use full-IMR remnant (Mf, chif)!
-    z_event_med = 0.088
+    z_event_med = None
     imrct_area_info = {{}}
     for bp in sorted(ex_dir.rglob('*posterior_samples.h5')):
         if 'bilby' in str(bp).lower():
             bcols = inspect_and_extract_table(bp)
             kz, az = pick_col(bcols, [r'redshift'])
-            if az is not None:
-                z_event_med = float(np.median(az))
+            if az is None:
+                continue
+            z_event_med = float(np.median(az))
             # Check if posterior_samples.h5 has inspiral-only vs full-IMR labels
             h5_groups = sorted({{k.split('/')[0] for k in bcols.keys()}})
-            full_imr_candidates.append({{'file': str(bp.relative_to(ex_dir)).replace('\\\\', '/'), 'n': int(len(az)) if az is not None else 0, 'z_median': round(z_event_med, 5), 'groups': h5_groups[:12]}})
+            full_imr_candidates.append({{'file': str(bp.relative_to(ex_dir)).replace('\\\\', '/'), 'n': int(len(az)), 'z_median': round(z_event_med, 5), 'groups': h5_groups[:12]}})
             break
+    if z_event_med is None:
+        raise RuntimeError('c2_missing_event_redshift: no redshift posterior in gw250114_bilby, masses cannot be converted')
 
     # Load official LVK GW250114 Hawking area .npy files & imrct summary JSON from gw250114_imrct/
     for np_f in sorted(ex_dir.rglob('gw250114_imrct/*.npy')):
@@ -813,15 +817,22 @@ try:
             k_c2, a_c2 = pick_col(use_cols, [r'a_2', r'chi_2', r'spin_2', r'chi2'])
             k_z, a_z = pick_col(use_cols, [r'redshift'])
             if not is_post and a_m1 is not None and a_m2 is not None:
+                if a_c1 is None or a_c2 is None:
+                    # No Kerr area without measured spins, so the file is listed but not used.
+                    imrct_scanned.append({{'file': rel, 'skipped': 'no_spin_columns', 'keys': [k_m1, k_m2, k_c1, k_c2]}})
+                    continue
                 m1_use, m2_use = a_m1.copy(), a_m2.copy()
-                frame = 'source' if 'source' in (k_m1 or '').lower() else 'detector'
-                if frame != 'source' and float(np.median(m1_use)) > 35.5:
-                    z_fac = (1.0 + a_z) if (a_z is not None and len(a_z) == len(m1_use)) else (1.0 + z_event_med)
+                # A mass without 'source' in its name is a detector-frame mass: convert it, whatever its size.
+                z_fac = (1.0 + a_z) if (a_z is not None and len(a_z) == len(m1_use)) else (1.0 + z_event_med)
+                frame = 'source'
+                if 'source' not in k_m1.lower():
                     m1_use = m1_use / z_fac
+                    frame = 'detector_converted_to_source'
+                if 'source' not in k_m2.lower():
                     m2_use = m2_use / z_fac
-                    frame = 'converted_to_source'
-                c1_use = np.clip(np.abs(a_c1), 0.0, 0.9999) if a_c1 is not None else np.full_like(m1_use, 0.05)
-                c2_use = np.clip(np.abs(a_c2), 0.0, 0.9999) if a_c2 is not None else np.full_like(m2_use, 0.05)
+                    frame = 'detector_converted_to_source'
+                c1_use = np.clip(np.abs(a_c1), 0.0, 0.9999)
+                c2_use = np.clip(np.abs(a_c2), 0.0, 0.9999)
                 inspiral_candidates.append({{
                     'file': rel, 'frame': frame, 'n': int(len(m1_use)),
                     'keys': [k_m1, k_m2, k_c1, k_c2],
@@ -1109,7 +1120,8 @@ imrct_area_summary = stage_meta.get('zenodo_17018009_inventory', {{}}).get('imrc
 
 # Build disjoint pre-peak initial horizon area posterior A_init:
 # Priority 1: explicit pre-peak inspiral component draws (m1, m2, c1, c2)
-# Priority 2: official LVK gw250114_imrct_area.npy / gw250114_nrsur_area.npy disjoint pre-merger area draws!
+# Priority 2: official LVK gw250114_imrct_area.npy disjoint pre-merger area draws
+# (never gw250114_nrsur_area.npy: it comes from the full-IMR NRSur7dq4 model, so the test would be circular)
 a_init_full = None
 mtot_init_full = None
 insp_source_label = None
@@ -1122,7 +1134,7 @@ if insp_list and 'insp_0_m1' in arrs:
     mtot_init_full = np.asarray(m1_i + m2_i, dtype=np.float64)
     insp_source_label = insp_list[0]['file']
 else:
-    for lvk_k in ('lvk_gw250114_imrct_area', 'lvk_gw250114_nrsur_area'):
+    for lvk_k in ('lvk_gw250114_imrct_area',):
         if lvk_k in arrs:
             raw_a = np.asarray(arrs[lvk_k], dtype=np.float64)
             # Extract 1D A_init vector (if 2D, check which column has median ~2.0e5..3.0e5 km^2 or ~9e4..1.3e5 M_sun^2)
@@ -1298,10 +1310,17 @@ def assemble_c2_witness(
     except ValueError as exc:
         neg_controls["malmquist_blind_region_rejected"] = "c2_malmquist_blind_region_pdet" in str(exc)
 
+    failed_controls = sorted(name for name, passed in neg_controls.items() if not passed)
+    if failed_controls:
+        raise ValueError(f"c2_negative_control_failed: {', '.join(failed_controls)}, no witness is assembled")
+
     # Enforce uniform detector->source frame conversion across all extracted ringdown sweeps
     rd_inv_files = stage_manifest.get("disjoint_posteriors_extracted", {}).get("ringdown_files", [])
     if rd_inv_files:
         assert_consistent_source_frame(rd_inv_files)
+    # Inspiral files may be labelled source-frame or converted, but none may be left in the detector frame
+    for insp_file in stage_manifest.get("disjoint_posteriors_extracted", {}).get("inspiral_files", []):
+        assert_consistent_source_frame([insp_file])
 
     # Published GW250114 pre-merger benchmark (M1=33.6, chi1=0.05; M2=32.2, chi2=0.05) + Schwarzschild upper bound
     a_init_bench_km2 = round(kerr_area_physical_km2(33.6, 0.05) + kerr_area_physical_km2(32.2, 0.05), 2)
@@ -1309,6 +1328,10 @@ def assemble_c2_witness(
 
     # Exact rational brackets for primary sweep (if extracted)
     sweeps = gpu_results.get("t0_sweeps", [])
+    a_init_sources = {str(sw.get("inspiral_file") or "") for sw in sweeps}
+    if any("nrsur" in src.lower() for src in a_init_sources):
+        raise ValueError(f"c2_full_imr_mode_banned: initial area taken from full-IMR data {sorted(a_init_sources)}")
+    area_npy_used = any(src.startswith("lvk_") for src in a_init_sources)
     rational_brackets: list[dict[str, Any]] = []
     for sw in sweeps[:16]:
         cf_f = Fraction(round(float(sw["chif_median"]) * 10_000), 10_000)
@@ -1377,13 +1400,18 @@ def assemble_c2_witness(
             "benchmark_a_init_km2": a_init_bench_km2,
             "benchmark_a_init_schwarzschild_upper_km2": a_init_schw_upper_km2,
             "full_imr_bilby_quarantined": True,
-            "pickled_imrct_area_npy_quarantined": True,
+            "pickled_imrct_area_npy_quarantined": not area_npy_used,
             "note": (
                 "All 16 post-peak ringdown t0 sweeps (0M..20M, +15.5..+22.2 ms after GWOSC H1 peak) are "
                 "extracted directly from ArviZ NetCDF4 result.nc in Zenodo 17018009 and unconditionally "
                 "converted from detector frame to source frame via z_med=0.08558. Full-IMR bilby-NRSur7dq4 "
-                "is strictly quarantined (DisjointInspiralRingdownGate), and pickled object arrays "
-                "(gw250114_imrct_area.npy, gw250114_nrsur_area.npy) are fail-closed blocked (allow_pickle=False)."
+                "is strictly quarantined (DisjointInspiralRingdownGate), and "
+                + (
+                    "the initial area comes from gw250114_imrct_area.npy (loaded with allow_pickle=False)."
+                    if area_npy_used
+                    else "pickled object arrays (gw250114_imrct_area.npy, gw250114_nrsur_area.npy) "
+                    "are fail-closed blocked (allow_pickle=False)."
+                )
             ),
         },
         "zenodo_16740117_malmquist_o4a": stage_manifest.get("zenodo_16740117_malmquist", {}),
@@ -1493,7 +1521,7 @@ def run_c2_colab(
                 "sku": "cpu-highram",
                 "wall_s": w2,
                 "cu_spent": round((w2 / 3600.0) * 0.26, 6),
-                "gpu_fallback_reason": gpu_fallback_reason or "colab_a100_h100_http_503_service_unavailable",
+                "gpu_fallback_reason": gpu_fallback_reason,
             }
         else:
             # Stage 1: CPU High-RAM WAN download (0 GPUs during WAN!)
@@ -1580,12 +1608,16 @@ def run_c2_colab(
     finally:
         shutil.rmtree(stage_dir_local, ignore_errors=True)
 
-    witness = assemble_c2_witness(
-        stage_manifest=stage_manifest,
-        gpu_results=gpu_results,
-        stage_run_meta=stage_meta,
-        gpu_run_meta=gpu_meta,
-    )
+    try:
+        witness = assemble_c2_witness(
+            stage_manifest=stage_manifest,
+            gpu_results=gpu_results,
+            stage_run_meta=stage_meta,
+            gpu_run_meta=gpu_meta,
+        )
+    except ValueError:
+        runner.raise_if_machine_may_be_running()
+        raise
     out_witness_path.parent.mkdir(parents=True, exist_ok=True)
     out_witness_path.write_text(json.dumps(witness, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 

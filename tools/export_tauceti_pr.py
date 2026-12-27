@@ -51,6 +51,7 @@ DEFAULT_MAX_LOC = 750
 DEFAULT_MAX_PR_LOC = 2500
 DEFAULT_MAX_LINE_LEN = 100
 DEFAULT_MAX_DECL_LOC = 200
+DEFAULT_MAX_PROOF_LOC = 50
 DEFAULT_TARGET_FORK = "mischa-thisness/TauCeti"
 
 EXACT_META_EXEMPT_MODULES: frozenset[str] = frozenset({
@@ -99,8 +100,19 @@ ESCAPE_HATCH_RE = re.compile(
     r"trustedArith|ofReduceBool|sorryAx|admit)\b"
     r"|debug\.skipKernelTC\b"
     r"|@\[[^\]]*\b(?:extern|implemented_by|csimp)\b"
-    r"|^\s*(?:private\s+|protected\s+|public\s+|noncomputable\s+)*partial\s+def\b",
+    r"|(?<![\w.«'])partial\s+def\b",
     re.MULTILINE,
+)
+
+# `axiom` and `opaque` are reserved words of Lean: outside comments and strings they always declare something,
+# also behind an attribute, a modifier or `open X in`.
+AXIOM_DECL_RE = re.compile(r"(?<![\w.«`'])(?:axiom|opaque)\s")
+
+# What decides where a Lean comment starts: strings (raw ones too), a quote as a character, quoted names, comment marks.
+LEAN_COMMENT_TOKEN_RE = re.compile(
+    r"""(?P<string>(?<![\w'])r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*")"""
+    r"""|(?<![\w'])'\\?"'|«[^»\n]*»|--[^\n]*|/-""",
+    re.DOTALL,
 )
 
 EXTERN_STRING_RE = re.compile(r'\bextern\s+"[^"]*"')
@@ -192,9 +204,29 @@ def extract_imports(src: str) -> list[str]:
     return re.findall(r"^\s*(?:public\s+|private\s+|meta\s+)*import\s+(?:all\s+)?([A-Za-z0-9_.]+)", src, re.MULTILINE)
 
 
-def _strip_comments(txt: str) -> str:
-    no_block = re.sub(r"/-.*?-\/", " ", txt, flags=re.DOTALL)
-    return re.sub(r"--[^\n]*", "", no_block)
+def _strip_comments(txt: str, *, keep_strings: bool = True) -> str:
+    """Remove line comments and nested block comments the way Lean reads them; optionally empty the strings too."""
+    out: list[str] = []
+    pos = 0
+    while m := LEAN_COMMENT_TOKEN_RE.search(txt, pos):
+        out.append(txt[pos : m.start()])
+        pos = m.end()
+        tok = m.group(0)
+        if tok == "/-":
+            depth = 1
+            while depth and (mark := re.compile(r"/-|-/").search(txt, pos)):
+                depth += 1 if mark.group(0) == "/-" else -1
+                pos = mark.end()
+            if depth:  # never closed: keep the text, so that nothing can hide in it
+                out.append(txt[m.end() :])
+                return "".join(out)
+            out.append(" ")
+        elif m.group("string"):
+            out.append(tok if keep_strings else '""')
+        elif not tok.startswith("--"):
+            out.append(tok)
+    out.append(txt[pos:])
+    return "".join(out)
 
 
 def check_zero_pii_text(label: str, text: str) -> list[str]:
@@ -230,10 +262,10 @@ def check_source_purity(mod: str, txt: str) -> list[str]:
     """Reject sorry, custom axioms, opaque declarations, and all Lean kernel escape hatches."""
     errs: list[str] = []
     no_comm = _strip_comments(txt)
-    no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', no_comm)
+    no_str = _strip_comments(txt, keep_strings=False)
     if re.search(r"(?<!`)\bsorry\b", no_str):
         errs.append(f"[PURITY-FIREWALL] `{mod}` contains `sorry`")
-    if re.search(r"^\s*(?:private\s+|protected\s+|public\s+|noncomputable\s+)*(?:axiom|opaque)\s+", no_str, flags=re.MULTILINE):
+    if AXIOM_DECL_RE.search(no_str):
         errs.append(f"[PURITY-FIREWALL] `{mod}` declares custom `axiom` or `opaque`")
     if ESCAPE_HATCH_RE.search(no_str) or EXTERN_STRING_RE.search(no_comm):
         errs.append(f"[PURITY-FIREWALL] `{mod}` uses forbidden escape hatch (`native_decide`/`bv_decide`/`implemented_by`/`csimp`/`extern`/`unsafe`/`admit`/`partial`)")
@@ -318,7 +350,7 @@ def check_tauceti_source_guard(label: str, src: str) -> list[str]:
     """Fail-closed mirror of TauCeti/AGENTS.md source & import-header guards."""
     errs: list[str] = []
     no_comm = _strip_comments(src)
-    no_str = re.sub(r'"(?:\\.|[^"\\])*"', '""', no_comm)
+    no_str = _strip_comments(src, keep_strings=False)
     if TAUCETI_FORBIDDEN_IMPORT_RE.search(no_comm):
         errs.append(f"[TAUCETI-SOURCE-GUARD] `{label}` imports forbidden Lean/Lake/Mathlib.Lean implementation module")
     if TAUCETI_FORBIDDEN_META_RE.search(no_str):
@@ -342,13 +374,19 @@ def audit_tauceti_style_metrics(
     long_lines = [idx for idx, ln in enumerate(lines, 1) if len(ln) > max_line_len]
     max_len = max((len(ln) for ln in lines), default=0)
     long_decls: list[dict[str, Any]] = []
+    over_50 = 0
     for is_decl, blk in _partition_top_level_blocks(lines):
+        if is_decl:
+            # Without the docstring in front and the blank lines behind; a proof is never longer than its declaration
+            first = next((i for i, ln in enumerate(blk) if DECL_HEAD_RE.match(ln)), 0)
+            over_50 += len("\n".join(blk[first:]).rstrip().splitlines()) > DEFAULT_MAX_PROOF_LOC
         if is_decl and len(blk) > max_decl_loc:
             head = next((ln.strip() for ln in blk if DECL_HEAD_RE.match(ln)), blk[0].strip())
             long_decls.append({"decl": head[:80], "lines": len(blk)})
     return {
         "max_line_len": max_len,
         "long_lines_gt_100": len(long_lines),
+        "declarations_gt_50": over_50,
         "long_declarations_gt_200": long_decls,
     }
 
@@ -597,40 +635,14 @@ def _build_header_lines(
     return header_lines
 
 
-def transpile_slice(
-    *,
-    slice_id: str,
-    target_repo: str,
-    roadmap: str,
-    target_prefix: str,
+def _stage_modules(
     seed_mods: list[str],
-    physproof_dir: Path,
-    out_dir: Path,
-    dossiers_by_mod: dict[str, dict[str, Any]] | None = None,
-    drop_imports: set[str] | None = None,
-    part_ranges: dict[str, tuple[int, int | None]] | None = None,
-    max_loc: int = DEFAULT_MAX_LOC,
-    max_pr_loc: int | None = None,
-    target_fork: str = DEFAULT_TARGET_FORK,
-) -> dict[str, Any]:
-    dossiers_by_mod = dossiers_by_mod or {}
-    drop_imps = drop_imports or set()
-    p_ranges = part_ranges or {}
-    file_max_loc = min(DEFAULT_MAX_LOC, max_loc)
-    pr_max_loc = (
-        max_pr_loc
-        if max_pr_loc is not None
-        else (max_loc if max_loc >= 1000 else DEFAULT_MAX_PR_LOC)
-    )
-
-    ok, errors, sources = verify_transitive_spdx_and_purity(
-        seed_mods,
-        physproof_dir,
-        allow_external_physproof=drop_imps,
-    )
-    if not ok:
-        return {"ok": False, "slice_id": slice_id, "errors": errors}
-
+    sources: dict[str, str],
+    target_prefix: str,
+    dossiers_by_mod: dict[str, dict[str, Any]],
+    file_max_loc: int,
+) -> tuple[dict[str, list[str]], dict[str, tuple[str, list[str], list[str], str, str, str, str]]]:
+    """Clean and split the modules of a slice, and give every part its new module name."""
     # Build deterministic module rename map: PhysProof.<CommonPrefix>.<Rest> -> <target_prefix>.<Rest>
     split_parts = [m.split(".") for m in seed_mods]
     common_len = 1
@@ -701,11 +713,73 @@ def transpile_slice(
             target_names = [f"{base_target}Part{idx}" for idx in range(1, len(parts_chunks) + 1)]
         mod_map[mod] = target_names
         staged_bodies[mod] = (orig_hdr, imps, parts_chunks, cleaned, title_clean, thesis, trap)
+    return mod_map, staged_bodies
+
+
+def _module_names_in_other_slices(
+    wanted: set[str],
+    slice_id: str,
+    physproof_dir: Path,
+    dossiers_by_mod: dict[str, dict[str, Any]],
+    file_max_loc: int,
+) -> dict[str, list[str]]:
+    """The new names that the other preset slices give to `wanted` modules, for the imports of a slice stacked on them."""
+    names: dict[str, list[str]] = {}
+    for pid, cfg in PRESET_SLICES.items():
+        if pid == slice_id or not (wanted - names.keys()).intersection(cfg["seed_mods"]):
+            continue
+        paths = {m: physproof_dir / mod_to_relpath(m) for m in cfg["seed_mods"]}
+        # The common prefix comes from the whole slice, so stage all of it that exists; a missing file fails its own slice
+        sources = {m: p.read_text(encoding="utf-8") if p.is_file() else "" for m, p in paths.items()}
+        staged, _ = _stage_modules(cfg["seed_mods"], sources, cfg["target_prefix"], dossiers_by_mod, file_max_loc)
+        names.update({m: staged[m] for m in wanted & staged.keys() if m not in names})
+    return names
+
+
+def transpile_slice(
+    *,
+    slice_id: str,
+    target_repo: str,
+    roadmap: str,
+    target_prefix: str,
+    seed_mods: list[str],
+    physproof_dir: Path,
+    out_dir: Path,
+    dossiers_by_mod: dict[str, dict[str, Any]] | None = None,
+    drop_imports: set[str] | None = None,
+    part_ranges: dict[str, tuple[int, int | None]] | None = None,
+    max_loc: int = DEFAULT_MAX_LOC,
+    max_pr_loc: int | None = None,
+    target_fork: str = DEFAULT_TARGET_FORK,
+) -> dict[str, Any]:
+    dossiers_by_mod = dossiers_by_mod or {}
+    drop_imps = drop_imports or set()
+    p_ranges = part_ranges or {}
+    file_max_loc = min(DEFAULT_MAX_LOC, max_loc)
+    pr_max_loc = (
+        max_pr_loc
+        if max_pr_loc is not None
+        else (max_loc if max_loc >= 1000 else DEFAULT_MAX_PR_LOC)
+    )
+
+    ok, errors, sources = verify_transitive_spdx_and_purity(
+        seed_mods,
+        physproof_dir,
+        allow_external_physproof=drop_imps,
+    )
+    if not ok:
+        return {"ok": False, "slice_id": slice_id, "errors": errors}
+
+    mod_map, staged_bodies = _stage_modules(seed_mods, sources, target_prefix, dossiers_by_mod, file_max_loc)
+    stacked = {imp for _, imps, *_ in staged_bodies.values() for imp in imps if imp in drop_imps} - mod_map.keys()
+    earlier_map = _module_names_in_other_slices(stacked, slice_id, physproof_dir, dossiers_by_mod, file_max_loc)
 
     # Pass 2: emit transpiled files with Apache-2.0 header, `module`, `public import`, `public section`, and docstrings
     slice_out = out_dir / slice_id
     emitted_buffers: list[tuple[dict[str, Any], Path, str]] = []
     total_loc = 0
+
+    unmapped: list[str] = []
 
     for mod in seed_mods:
         _orig_hdr, imps, parts_chunks, mod_cleaned, title_clean, thesis, trap = staged_bodies[mod]
@@ -713,14 +787,15 @@ def transpile_slice(
 
         mapped_imps: list[str] = []
         for imp in imps:
-            if (
-                imp in drop_imps
-                or imp in EXACT_META_EXEMPT_MODULES
-                or imp in STRIPPED_COMPILE_TIME_UTIL_MODULES
-            ):
+            if imp in EXACT_META_EXEMPT_MODULES or imp in STRIPPED_COMPILE_TIME_UTIL_MODULES:
                 continue
             if imp in mod_map:
                 mapped_imps.append(mod_map[imp][-1])
+            elif imp in earlier_map:
+                mapped_imps.append(earlier_map[imp][-1])
+            elif imp in drop_imps:
+                if imp.startswith("PhysProof."):
+                    unmapped.append(f"[UNMAPPED-IMPORT] `{mod}` imports `{imp}`, which no slice exports")
             else:
                 mapped_imps.append(imp)
         if (
@@ -821,6 +896,7 @@ def transpile_slice(
                         "loc": loc,
                         "max_line_len": style_metrics["max_line_len"],
                         "long_lines_gt_100": style_metrics["long_lines_gt_100"],
+                        "declarations_gt_50": style_metrics["declarations_gt_50"],
                         "long_declarations_gt_200": style_metrics["long_declarations_gt_200"],
                         "sha256": hashlib.sha256(final_src.encode("utf-8")).hexdigest(),
                     },
@@ -829,6 +905,8 @@ def transpile_slice(
                 )
             )
 
+    if unmapped:
+        return {"ok": False, "slice_id": slice_id, "errors": unmapped}
     if total_loc > pr_max_loc:
         return {
             "ok": False,
@@ -848,6 +926,7 @@ def transpile_slice(
     max_file_loc = max((f["loc"] for f in emitted_files), default=0)
     long_lines_total = sum(int(f.get("long_lines_gt_100", 0)) for f in emitted_files)
     long_decls_total = sum(len(f.get("long_declarations_gt_200", [])) for f in emitted_files)
+    over_50_total = sum(int(f["declarations_gt_50"]) for f in emitted_files)
     suggested_branch = f"cc0-export/{slice_id}"
     pr_md = "\n".join([
         f"# [{target_repo}] {slice_id}: Clean-Room Export from `PhysProof` (`CC0-1.0` -> `Apache-2.0`)",
@@ -855,11 +934,11 @@ def transpile_slice(
         f"Roadmap: {roadmap}",
         "",
         "Quality pass:",
-        "- Q1 Mathlib duplicates: checked — verified clean-room slice avoids duplicating Mathlib4 lemmas",
-        "- Q2 Tau Ceti duplicates, on main and in open PRs: checked — disjoint module prefix with zero path/declaration collisions",
+        "- Q1 Mathlib duplicates: declined — not checked by this export; search Mathlib before opening the PR",
+        "- Q2 Tau Ceti duplicates, on main and in open PRs: declined — not checked by this export; search both before opening the PR",
         f"- Q3 Hypotheses: checked — explicit binders preserved across {len(emitted_files)} files (`0` `sorry`, `0` escape hatches)",
         f"- Q4 Section variables: checked — `0` `set_option`, `0` TauCeti source-guard hits, `<= {file_max_loc}` LOC/file, `<= {pr_max_loc}` LOC/PR",
-        f"- Q5 Proofs of at most 50 lines: {'checked — no declarations > 200 lines' if long_decls_total == 0 else f'declined — {long_decls_total} declaration(s) exceed 200 lines (extract helpers before upstream push)'}",
+        f"- Q5 Proofs of at most 50 lines: {'checked — no declaration is longer than 50 lines' if over_50_total == 0 else f'declined — {over_50_total} declaration(s) are longer than 50 lines, {long_decls_total} of them longer than 200 (extract helpers before upstream push)'}",
         "",
         "## Summary",
         f"- **Target Ecosystem:** `{target_repo}` (`{target_prefix}.*`) via staging fork `{target_fork}` (`{suggested_branch}`)",
@@ -898,6 +977,7 @@ def transpile_slice(
         "zero_pii_verified": True,
         "tauceti_source_guard_verified": True,
         "long_lines_gt_100_total": long_lines_total,
+        "declarations_gt_50_total": over_50_total,
         "long_declarations_gt_200_total": long_decls_total,
         "files": emitted_files,
     }

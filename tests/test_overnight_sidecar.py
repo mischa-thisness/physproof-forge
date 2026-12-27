@@ -263,7 +263,7 @@ class TestOvernightSidecar(unittest.TestCase):
         self.assertTrue(armed["ready_to_execute"])
         self.assertEqual(len(armed["tri_ultra_pools"]), 3)
         serialized = json.dumps(armed)
-        self.assertNotIn("C:\\Users", serialized)
+        self.assertNotIn("C:\\\\Users", serialized)  # JSON doubles every backslash
 
     def test_sim_ledger_cross_session_persistence_island_reset_and_receipt_sha(self) -> None:
         from pathlib import Path

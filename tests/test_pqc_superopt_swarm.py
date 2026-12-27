@@ -454,7 +454,7 @@ class TestPqcSuperoptSwarm(unittest.TestCase):
                 carried_system_sim_path=seed_p,
                 kernels=receipt["kernels"],
                 mutant_suite=receipt["mutant_suite"],
-                rtl_killed=11,
+                rtl_killed=15,
                 cmos_killed=6,
                 forged_lrat_killed=6,
             )

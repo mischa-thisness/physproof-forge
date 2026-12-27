@@ -209,6 +209,9 @@ def validate_magic_cert_receipt(
         cid = str(cert.get("id") or "<unnamed>")
         if cert.get("tier") != "zero_axiom":
             raise MagicFarkasGuardError(f"{cid}: tier must be 'zero_axiom'")
+        for key in ("axioms", "quots_used", "opaques_used", "kernel_changed_builtins"):
+            if not isinstance(cert.get(key), list):
+                raise MagicFarkasGuardError(f"{cid}: {key} must be present as a list")
         if cert.get("axioms") or cert.get("quots_used") or cert.get("opaques_used"):
             raise MagicFarkasGuardError(f"{cid}: non-empty axioms/quots/opaques in pure-CIC_0 cert")
         if cert.get("kernel_wasm_ok") is not True:

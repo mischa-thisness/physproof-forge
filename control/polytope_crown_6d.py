@@ -1489,6 +1489,8 @@ def emit_lean4_system_cert(
     """Emit standalone zero-Mathlib (`import Init` only, 0 axioms, 0 sorry, 0 native_decide)
     Lean v4.37.0 certificate module for `quadrotor6d`, `symplectic4d`, or `lindblad2q4d`.
 
+    The Lean theorems cover the spec, the ball trap, the tightest leaf and the leaf count, not every
+    leaf: the whole tree is replayed only by `verify_tree_exact_nd` here.
     Fails closed if exact integer verification or mandatory negative controls fail before emission.
     """
     if not check_spec_valid_nd(spec):
@@ -1540,7 +1542,9 @@ def emit_lean4_system_cert(
 
 /-! Track 2 Lane 1 Phase 2 — {spec.name} ({spec.dim}D -> {c.hidden_dim} -> {c.out_dim}) Q4.11 Polytope CROWN Certificate.
 Zero Mathlib dependencies (`import Init` only), 0 axioms, 0 sorry, 0 native_decide.
-Exact `Q20 = 2^20` outward-rounded `AffN` replay over oblique Cholesky parallelotopes `s = (T / 2^20) z`. -/
+Exact `Q20 = 2^20` outward-rounded `AffN` arithmetic over oblique Cholesky parallelotopes `s = (T / 2^20) z`.
+Lean checks the spec, the ball trap, the tightest leaf and the leaf count. No theorem below checks the
+other leaves: the whole tree was replayed only in Python (`control/polytope_crown_6d.py`). -/
 
 namespace PhysProof.NeuralControl.{ns_suffix}
 
@@ -2054,6 +2058,8 @@ PCBM_MAGIC: bytes = b"PCBM"
 PCBM_VERSION_1: int = 1
 PCBM_HEADER_SIZE: int = 72
 PCBM_HEADER_CRC_LEN: int = 64
+PCBM_MAX_TEXT_SIZE: int = 262_144
+PCBM_MAX_WCET_CYCLES: int = 1_000_000
 ISA_AARCH64: int = 2
 ISA_RV64GC: int = 3
 CAP_WX_STRICT: int = 1 << 4
@@ -2155,8 +2161,18 @@ def _verify_pcbm_envelope_and_vmp1(
         return {"ok": False, "error": "header_crc_mismatch"}, None
     if len(pcbm_bytes) != PCBM_HEADER_SIZE + text_sz + proof_sz:
         return {"ok": False, "error": "payload_length_mismatch"}, None
-    if text_sz == 0 or (text_sz & 3) != 0 or entry_off != 0 or cap_flags != CAP_WX_STRICT:
+    if (
+        text_sz == 0
+        or text_sz > PCBM_MAX_TEXT_SIZE
+        or (text_sz & 3) != 0
+        or entry_off != 0
+        or cap_flags != CAP_WX_STRICT
+    ):
         return {"ok": False, "error": "invalid_text_geometry"}, None
+    if not (0 < wcet <= PCBM_MAX_WCET_CYCLES):
+        return {"ok": False, "error": "invalid_wcet"}, None
+    if a_sz == 0 or a_base + a_sz >= 1 << 64:
+        return {"ok": False, "error": "invalid_arena_window"}, None
     if m_base != 0 or m_sz != 0:
         return {"ok": False, "error": "unexpected_mmio_window"}, None
 
@@ -2260,7 +2276,10 @@ def _emit_rv_const_i32(words: List[int], rd: int, val: int) -> None:
     lo = ((val + 2048) & 0xFFF) - 2048
     hi = val - lo
     words.append(_rv_lui(rd, hi))
-    if lo != 0:
+    if hi == 1 << 31:
+        # RV64 LUI sign-extends 0x8000_0000 to -2^31; XORI with lo < 0 also flips the upper bits back.
+        words.append(_rv_xori(rd, rd, lo))
+    elif lo != 0:
         words.append(_rv_addi(rd, rd, lo))
 
 
@@ -2443,6 +2462,8 @@ def verify_pcbm_v1_rv64im_stage0_vcg(pcbm_bytes: bytes) -> Dict[str, Any]:
                 return {"ok": False, "error": f"store_oob_at_{idx}"}
             if addr < RV64_STAGE0_MONITOR_BASE + RV64_STAGE0_MONITOR_SIZE and RV64_STAGE0_MONITOR_BASE < addr + 8:
                 return {"ok": False, "error": f"store_monitor_overlap_at_{idx}"}
+            if addr < RV64_UMODE_CODE_BASE + len(text) and RV64_UMODE_CODE_BASE < addr + 8:
+                return {"ok": False, "error": f"store_code_overlap_at_{idx}"}
             mem_ops += 1
         elif op == _RV_OP_SYSTEM and w == 0x0000_0073:
             if exact_reg[_RV_A7] != PCBM_EXIT_SYSCALL:
@@ -2854,6 +2875,12 @@ def verify_pcbm_v1_aarch64_stage0_vcg(pcbm_bytes: bytes) -> Dict[str, Any]:
                 return {"ok": False, "error": f"mem_oob_at_{idx}"}
             if addr < A64_STAGE0_EL2_MONITOR_BASE + A64_STAGE0_EL2_MONITOR_SIZE and A64_STAGE0_EL2_MONITOR_BASE < addr + 8:
                 return {"ok": False, "error": f"mem_monitor_overlap_at_{idx}"}
+            if (
+                ldst_top == 0xF900_0000
+                and addr < A64_EL0_CODE_BASE + len(text)
+                and A64_EL0_CODE_BASE < addr + 8
+            ):
+                return {"ok": False, "error": f"store_code_overlap_at_{idx}"}
             if ldst_top == 0xF940_0000 and rd != _A64_XZR:
                 exact_reg[rd] = None
             mem_ops += 1

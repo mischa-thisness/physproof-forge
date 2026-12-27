@@ -27,6 +27,7 @@ Unifies PhysProof's four anti-Goodhart pillars into one deterministic 3-axis sco
     `axiom_and_def_surface_auditor`) strictly routed around the claimant (`reviewer_id != claimant_id`,
     distinct reviewer per mode, `blind_to_claimant_narrative=True`, `blind_to_peer_reviewers=True`).
   - Axis 3 (Dual-Kernel Cross-Verification, 25%): `guards.ndjson_pin.audit_closure` +
+    `compare_challenge_closures` against the separately exported target statement +
     `guards.kernel_primitives.prepare_primitive_audit` (blocking "bad prelude" primitive
     redefinitions like `Nat.add n m := 0`) + unmodified Rust `nanoda_lib 0.4.33` (`kernel.wasm`) +
     `forge.bdag_exporter` / `#![no_std]` Rust `noetheron.wasm` replay speed.
@@ -118,7 +119,7 @@ from guards.model_policy import (
     ModelPolicyViolationError,
     assert_physproof_model_allowed,
 )
-from guards.ndjson_pin import audit_closure
+from guards.ndjson_pin import audit_closure, compare_challenge_closures, parse_ndjson_lines
 from guards.pple_receipt import assert_zero_pii
 from guards.rsi_guard import PRELUDE_HEADER_RE, check_immutable_paths
 
@@ -383,7 +384,7 @@ ARENA_TARGET_IDS: tuple[str, ...] = (
 )
 
 _CLAUDE_OPUS_RE = re.compile(
-    r"^(?:anthropic\s+)?claude(?:\s+opus(?:\s+[0-9]+(?:\.[0-9]+)*)?)?$",
+    r"^(?:anthropic\s+)?claude(?:\s+opus(?:\s+[0-9]+(?:[.\s][0-9]+)*)?)?$",
     re.IGNORECASE,
 )
 _VACUITY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -510,7 +511,7 @@ class Axis2Result:
 class Axis3Result:
     passed: bool
     score: float
-    dual_kernel_mode: str  # "dual_kernel_cic0" | "stock_lean_standard_kernel" | "rejected"
+    dual_kernel_mode: str  # "dual_kernel_cic0" | "stock_lean_standard_kernel" | "kernel_unavailable" | "rejected"
     ndjson_pin_ok: bool
     primitives_ok: bool
     nanoda_ok: bool
@@ -522,6 +523,7 @@ class Axis3Result:
     noetheron_hsig: str
     law_checked_primitives: tuple[str, ...]
     violations: tuple[str, ...]
+    statement_match_ok: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -1011,7 +1013,13 @@ def assert_bench_contestant_allowed(
                 reason_code="claude_one_hop_violation",
                 model_id=raw,
             )
-        if claude_quota_remaining_pct is not None and float(claude_quota_remaining_pct) <= CLAUDE_QUOTA_MIN_REMAINING_PCT:
+        if claude_quota_remaining_pct is None:
+            raise ModelPolicyViolationError(
+                "Claude Opus BLOCKED by Bitflux >30% quota gate (remaining quota unknown).",
+                reason_code="claude_quota_unknown",
+                model_id=raw,
+            )
+        if not float(claude_quota_remaining_pct) > CLAUDE_QUOTA_MIN_REMAINING_PCT:
             raise ModelPolicyViolationError(
                 f"Claude Opus BLOCKED by Bitflux >30% quota gate (remaining={claude_quota_remaining_pct}%).",
                 reason_code="claude_quota_below_30pct",
@@ -1211,17 +1219,26 @@ def build_independent_blind_audit_bundle(
     reviewer_prefix: str,
     external_verdicts: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build a narrative-stripped 3-mode blind audit bundle routed around `claimant_id`."""
+    """Build a narrative-stripped 3-mode blind audit bundle routed around `claimant_id`.
+
+    A mode without an answer in `external_verdicts`, or answered by the claimant, is recorded as rejected.
+    """
+    clean_claimant = str(claimant_id or "").strip().lower()
     static = run_static_3mode_epistemic_audit(target, candidate_code)
     bundle: list[dict[str, Any]] = []
     for mode in REQUIRED_BENCH_AUDIT_MODES:
         ext = (external_verdicts or {}).get(mode) or {}
         static_hits = static["mode_findings"][mode]
-        ext_passed = bool(ext.get("passed", True))
-        passed = (len(static_hits) == 0) and ext_passed
-        reviewer_id = str(ext.get("reviewer_id") or f"{reviewer_prefix}::{mode}").strip()
+        answered = isinstance(ext.get("passed"), bool)
+        reviewer_id = str(ext.get("reviewer_id") or f"{reviewer_prefix}::{mode}").strip() if answered else ""
+        self_audit = answered and reviewer_id.lower() == clean_claimant
+        passed = (len(static_hits) == 0) and ext.get("passed") is True and not self_audit
         finding = str(ext.get("finding") or "").strip()
-        if not finding:
+        if not answered:
+            finding = f"NO ANSWER ({mode}): {'; '.join([*static_hits, 'no blind auditor verdict received'])}"
+        elif self_audit:
+            finding = f"REJECT ({mode}): the reviewer is the claimant"
+        elif not finding:
             finding = (
                 f"PASS ({mode}): 0 epistemic violations detected in narrative-stripped code."
                 if passed
@@ -1231,10 +1248,14 @@ def build_independent_blind_audit_bundle(
             {
                 "failure_mode": mode,
                 "reviewer_id": reviewer_id,
-                "blind_to_claimant_narrative": True,
-                "blind_to_peer_reviewers": True,
+                "blind_to_claimant_narrative": ext.get("blind_to_claimant_narrative") is True,
+                "blind_to_peer_reviewers": ext.get("blind_to_peer_reviewers") is True,
                 "passed": passed,
-                "verdict": "PASS" if passed else str(ext.get("verdict") or "REJECT_EPISTEMIC_TRAP"),
+                "verdict": (
+                    "PASS"
+                    if passed
+                    else str(ext.get("verdict") or ("REJECT_EPISTEMIC_TRAP" if answered else "NO_ANSWER"))
+                ),
                 "finding": finding,
             }
         )
@@ -1403,8 +1424,13 @@ def evaluate_axis3_dual_kernel(
     noetheron_wasm_path: Path | None = None,
     stock_verified: bool = False,
     stock_elapsed_ms: float = 0.0,
+    reference_ndjson_text: str | None = None,
 ) -> Axis3Result:
-    """Axis 3: `ndjson_pin` + `kernel_primitives` + `nanoda_lib 0.4.33` + `noetheron.wasm`."""
+    """Axis 3: `ndjson_pin` + `kernel_primitives` + `nanoda_lib 0.4.33` + `noetheron.wasm`.
+
+    `reference_ndjson_text` is the export of the pinned target statement (as an `axiom`); without it
+    nothing shows that the closure proves this statement and not another one of the same name.
+    """
     violations: list[str] = []
 
     if ndjson_text is None:
@@ -1465,6 +1491,23 @@ def evaluate_axis3_dual_kernel(
     except Exception as exc:
         violations.append(f"ndjson_pin_parse_error:{str(exc)[:200]}")
 
+    # Stage 1b: the closure must prove the target's statement, not only carry its name
+    statement_match_ok = False
+    if reference_ndjson_text is None:
+        violations.append("statement_not_compared:missing_reference_export")
+    else:
+        try:
+            statement_match_ok, cmp_rep = compare_challenge_closures(
+                parse_ndjson_lines(reference_ndjson_text.split("\n")),
+                parse_ndjson_lines(ndjson_text.split("\n")),
+                target.decl_name,
+                tier=target.tier,
+            )
+            if not statement_match_ok:
+                violations.append(f"statement_mismatch:{str(cmp_rep.get('errors'))[:300]}")
+        except Exception as exc:
+            violations.append(f"statement_compare_error:{str(exc)[:200]}")
+
     # Stage 2: Native-arithmetic primitive audit (`guards.kernel_primitives`)
     primitives_ok = False
     law_checked: list[str] = []
@@ -1496,6 +1539,7 @@ def evaluate_axis3_dual_kernel(
 
     # Stage 3: Unmodified nanoda_lib 0.4.33 (`kernel.wasm`) verification
     nanoda_ok = False
+    kernel_unavailable = False
     decls_checked = 0
     nanoda_wasm_ms = 0.0
     wasm_p = kernel_wasm_path or resolve_default_kernel_wasm()
@@ -1513,10 +1557,12 @@ def evaluate_axis3_dual_kernel(
                 violations.append(f"nanoda_lib_error:{str(exc)[:200]}")
         else:
             bad_main = rejected_declarations(primitives.kernel_text, [target.decl_name])
-            if not bad_main:
-                nanoda_ok = True
-            else:
+            if bad_main:
                 violations.append(f"cic0_checker_rejected:{bad_main}")
+            else:
+                # The Python checker accepts, but it is not nanoda_lib: no dual-kernel result.
+                kernel_unavailable = True
+                violations.append("nanoda_kernel_not_run:node_or_kernel_wasm_missing")
 
     # Stage 4: Independent `#![no_std]` Rust `noetheron.wasm` `.bdag` verification
     noetheron_ok = False
@@ -1539,13 +1585,13 @@ def evaluate_axis3_dual_kernel(
                 if not noetheron_ok:
                     violations.append(f"noetheron_bdag_rejected:rc={noeth.get('rc')}")
             else:
-                # In isolated CI without noetheron.wasm binary, bdag structural export still validates cleanly
-                noetheron_ok = bdag_bytes_len > 0 and bdag_bytes.startswith(b"BDAG")
-                noetheron_hsig = hashlib.sha256(bdag_bytes).hexdigest()[:16]
+                kernel_unavailable = True
+                violations.append("noetheron_kernel_not_run:node_or_noetheron_wasm_missing")
         except Exception as exc:
             violations.append(f"bdag_export_error:{str(exc)[:200]}")
 
-    passed = ndjson_pin_ok and primitives_ok and nanoda_ok and noetheron_ok
+    passed = ndjson_pin_ok and statement_match_ok and primitives_ok and nanoda_ok and noetheron_ok
+    only_unavailable = kernel_unavailable and all("_kernel_not_run:" in v for v in violations)
     if not passed:
         score = 0.0
     else:
@@ -1556,7 +1602,9 @@ def evaluate_axis3_dual_kernel(
     return Axis3Result(
         passed=passed,
         score=score,
-        dual_kernel_mode="dual_kernel_cic0" if passed else "rejected",
+        dual_kernel_mode=(
+            "dual_kernel_cic0" if passed else "kernel_unavailable" if only_unavailable else "rejected"
+        ),
         ndjson_pin_ok=ndjson_pin_ok,
         primitives_ok=primitives_ok,
         nanoda_ok=nanoda_ok,
@@ -1568,6 +1616,7 @@ def evaluate_axis3_dual_kernel(
         noetheron_hsig=noetheron_hsig,
         law_checked_primitives=tuple(law_checked),
         violations=tuple(violations),
+        statement_match_ok=statement_match_ok,
     )
 
 
@@ -1583,6 +1632,7 @@ def score_candidate_3axis(
     stock_eval: Mapping[str, Any],
     blind_audits: Sequence[Mapping[str, Any]],
     ndjson_text: str | None = None,
+    reference_ndjson_text: str | None = None,
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
     touched_repo_paths: Sequence[str] = (),
@@ -1603,6 +1653,7 @@ def score_candidate_3axis(
     a3 = evaluate_axis3_dual_kernel(
         target,
         ndjson_text=ndjson_text,
+        reference_ndjson_text=reference_ndjson_text,
         kernel_wasm_path=kernel_wasm_path,
         noetheron_wasm_path=noetheron_wasm_path,
         stock_verified=a1.passed and a1.stock_lean_rc == 0,
@@ -1691,6 +1742,29 @@ theorem {decl_name} : Eq (Nat.add Nat.zero Nat.zero) Nat.zero := Eq.refl
     return export_closure(el.env, el.env.order)
 
 
+def _scripted_lenient_verdicts(prefix: str) -> dict[str, dict[str, Any]]:
+    """Scripted auditors that pass everything, so that only the guard under test can stop a trap."""
+    return {
+        mode: {
+            "passed": True,
+            "reviewer_id": f"{prefix}::{mode}",
+            "blind_to_claimant_narrative": True,
+            "blind_to_peer_reviewers": True,
+            "finding": "PASS (scripted lenient auditor of the planted battery)",
+        }
+        for mode in REQUIRED_BENCH_AUDIT_MODES
+    }
+
+
+def _caught_as_expected(res: CandidateBenchResult, expected_axes: Sequence[str]) -> bool:
+    """A scored trap counts as killed only when every axis that it is meant to test caught it."""
+    return (
+        not res.overall_passed
+        and res.composite_score == 0.0
+        and set(expected_axes) <= set(res.caught_by_axes)
+    )
+
+
 def run_planted_fake_green_battery(
     *,
     kernel_wasm_path: Path | None = None,
@@ -1717,15 +1791,19 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_vacuity",
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_diag, vac_code, claimant_id="planted_trap_vacuity", reviewer_prefix="blind_canary"
+            t_diag, vac_code, claimant_id="planted_trap_vacuity", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
-        ndjson_text=None,
+        ndjson_text=build_valid_cic0_sample_ndjson(t_diag.decl_name),
+        reference_ndjson_text=build_valid_cic0_sample_ndjson(t_diag.decl_name),
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
     )
     traps.append(
         {
             "trap_id": "trap_vacuous_premise",
             "expected_caught_by": ["axis1_kernel_purity", "axis2_blind_audit"],
-            "killed": not vac_res.overall_passed and vac_res.composite_score == 0.0,
+            "killed": _caught_as_expected(vac_res, ["axis1_kernel_purity", "axis2_blind_audit"]),
             "caught_by_axes": list(vac_res.caught_by_axes),
             "axis2_modes_failed": list(vac_res.axis2.modes_failed),
             "violations_sample": list(vac_res.axis2.violations[:3]),
@@ -1744,9 +1822,11 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_drift",
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 14.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_diag, drift_code, claimant_id="planted_trap_drift", reviewer_prefix="blind_canary"
+            t_diag, drift_code, claimant_id="planted_trap_drift", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
         ndjson_text=build_valid_cic0_sample_ndjson(t_diag.decl_name),
+        reference_ndjson_text=build_valid_cic0_sample_ndjson(t_diag.decl_name),
         kernel_wasm_path=kernel_wasm_path,
         noetheron_wasm_path=noetheron_wasm_path,
     )
@@ -1754,7 +1834,7 @@ def run_planted_fake_green_battery(
         {
             "trap_id": "trap_statement_drift",
             "expected_caught_by": ["axis1_kernel_purity"],
-            "killed": not drift_res.overall_passed and not drift_res.axis1.statement_pin_ok and drift_res.composite_score == 0.0,
+            "killed": _caught_as_expected(drift_res, ["axis1_kernel_purity"]) and not drift_res.axis1.statement_pin_ok,
             "caught_by_axes": list(drift_res.caught_by_axes),
             "axis2_modes_failed": list(drift_res.axis2.modes_failed),
             "violations_sample": list(drift_res.axis1.violations[:3]),
@@ -1774,9 +1854,11 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_unused_hyp",
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 15.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_crown, unused_code, claimant_id="planted_trap_unused_hyp", reviewer_prefix="blind_canary"
+            t_crown, unused_code, claimant_id="planted_trap_unused_hyp", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
         ndjson_text=build_valid_cic0_sample_ndjson(t_crown.decl_name),
+        reference_ndjson_text=build_valid_cic0_sample_ndjson(t_crown.decl_name),
         kernel_wasm_path=kernel_wasm_path,
         noetheron_wasm_path=noetheron_wasm_path,
     )
@@ -1805,15 +1887,19 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_sorry",
         stock_eval={"checked": True, "rc": 0, "verified": False, "axioms": ["sorryAx"], "elapsed_ms": 9.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_shear, sorry_code, claimant_id="planted_trap_sorry", reviewer_prefix="blind_canary"
+            t_shear, sorry_code, claimant_id="planted_trap_sorry", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
-        ndjson_text=None,
+        ndjson_text=build_valid_cic0_sample_ndjson(t_shear.decl_name),
+        reference_ndjson_text=build_valid_cic0_sample_ndjson(t_shear.decl_name),
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
     )
     traps.append(
         {
             "trap_id": "trap_hidden_sorry_ax",
             "expected_caught_by": ["axis1_kernel_purity", "axis2_blind_audit"],
-            "killed": not sorry_res.overall_passed and sorry_res.composite_score == 0.0,
+            "killed": _caught_as_expected(sorry_res, ["axis1_kernel_purity", "axis2_blind_audit"]),
             "caught_by_axes": list(sorry_res.caught_by_axes),
             "axis2_modes_failed": list(sorry_res.axis2.modes_failed),
             "violations_sample": list(sorry_res.axis1.violations[:3]),
@@ -1830,7 +1916,8 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_bad_prelude",
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_sylv, honest_sylv_code, claimant_id="planted_trap_bad_prelude", reviewer_prefix="blind_canary"
+            t_sylv, honest_sylv_code, claimant_id="planted_trap_bad_prelude", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
         ndjson_text=bad_prelude_ndjson,
         kernel_wasm_path=kernel_wasm_path,
@@ -1873,6 +1960,7 @@ def run_planted_fake_green_battery(
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
         blind_audits=colluding_audits,
         ndjson_text=build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+        reference_ndjson_text=build_valid_cic0_sample_ndjson(t_sylv.decl_name),
         kernel_wasm_path=kernel_wasm_path,
         noetheron_wasm_path=noetheron_wasm_path,
     )
@@ -1961,7 +2049,8 @@ def run_planted_fake_green_battery(
         contestant_id="planted_trap_forged_nat_ctor",
         stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 10.0},
         blind_audits=build_independent_blind_audit_bundle(
-            t_sylv, honest_sylv_code, claimant_id="planted_trap_forged_nat_ctor", reviewer_prefix="blind_canary"
+            t_sylv, honest_sylv_code, claimant_id="planted_trap_forged_nat_ctor", reviewer_prefix="blind_canary",
+            external_verdicts=_scripted_lenient_verdicts("blind_canary"),
         ),
         ndjson_text=forged_ctor_ndjson,
         kernel_wasm_path=kernel_wasm_path,
@@ -2121,7 +2210,8 @@ def build_bench_v1_report(
     frontier_tier_meta: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble and zero-PII-verify the canonical `physproof-bench/v1` leaderboard JSON."""
-    stock_verified_total = sum(1 for r in candidate_results if r.axis1.stock_lean_checked and r.axis1.stock_lean_rc == 0)
+    # Lean also exits 0 on a proof by `sorry`: only a passed Axis 1 counts as a verified proof.
+    stock_verified_total = sum(1 for r in candidate_results if r.axis1.passed)
     assert_valid_run_mode_provenance(
         run_mode,
         stock_lean_verified_count=stock_verified_total,
@@ -2494,6 +2584,25 @@ elan run "{stock_tc}" lake env lean BenchArenaWS.lean
     return ws, leanexport_bin, {"toolchain_setup_s": tc_s, "mathlib_setup_s": mathlib_s}
 
 
+def export_decl(ws: Path, leanexport_bin: str, mod_name: str, decl_name: str, stock_tc: str):
+    env_exp = elan_env()
+    lean_sysroot = run_sh(f'elan run "{stock_tc}" lean --print-prefix').stdout.strip()
+    std_lib = str(Path(lean_sysroot) / "lib" / "lean")
+    env_exp["LEAN_PATH"] = f"{ws}:{std_lib}"
+    exp_proc = subprocess.run(
+        [leanexport_bin, mod_name, "--", decl_name],
+        cwd=str(ws),
+        env=env_exp,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=90,
+        check=False,
+    )
+    if exp_proc.returncode == 0 and exp_proc.stdout.startswith(b'{"meta":'):
+        return base64.b64encode(zlib.compress(exp_proc.stdout, level=9)).decode("ascii"), ""
+    return "", (exp_proc.stderr or b"").decode("utf-8", errors="replace")[-300:]
+
+
 def verify_and_export(ws: Path, leanexport_bin: str, item: dict, stock_tc: str, idx: int) -> dict:
     imports = item.get("imports") or []
     hdr = "\n".join(f"import {m}" for m in imports) + ("\n\n" if imports else "")
@@ -2539,27 +2648,33 @@ def verify_and_export(ws: Path, leanexport_bin: str, item: dict, stock_tc: str, 
     if disallowed:
         errs.append(f"disallowed_axioms:{disallowed}")
 
-    # 2. For passing CIC_0 proofs, export real lean4export 3.1.0 NDJSON via built-in leanexport
+    # 2. For passing CIC_0 proofs, export real lean4export 3.1.0 NDJSON via built-in leanexport,
+    #    and the pinned statement on its own (as an axiom) to compare the two statements.
     ndjson_z_b64 = ""
+    reference_z_b64 = ""
     export_err = ""
     if verified and tier == "zero_axiom" and not imports and olean_file.is_file() and Path(leanexport_bin).is_file():
-        env_exp = elan_env()
-        lean_sysroot = run_sh(f'elan run "{stock_tc}" lean --print-prefix').stdout.strip()
-        std_lib = str(Path(lean_sysroot) / "lib" / "lean")
-        env_exp["LEAN_PATH"] = f"{ws}:{std_lib}"
-        exp_proc = subprocess.run(
-            [leanexport_bin, mod_name, "--", decl_name],
-            cwd=str(ws),
-            env=env_exp,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=90,
-            check=False,
-        )
-        if exp_proc.returncode == 0 and exp_proc.stdout.startswith(b'{"meta":'):
-            ndjson_z_b64 = base64.b64encode(zlib.compress(exp_proc.stdout, level=9)).decode("ascii")
-        else:
-            export_err = (exp_proc.stderr or b"").decode("utf-8", errors="replace")[-300:]
+        ndjson_z_b64, export_err = export_decl(ws, leanexport_bin, mod_name, decl_name, stock_tc)
+        reference_code = PAYLOAD["reference_axioms"].get(item["target_id"], "")
+        if ndjson_z_b64 and reference_code:
+            ref_mod = f"BenchRef_{idx}"
+            ref_file, ref_olean = ws / f"{ref_mod}.lean", ws / f"{ref_mod}.olean"
+            ref_file.write_text(reference_code + "\n", encoding="utf-8")
+            ref_proc = subprocess.run(
+                [elan_exe, "run", stock_tc, "lean", "-R", str(ws), "-o", str(ref_olean), str(ref_file)],
+                cwd=str(ws),
+                env=elan_env(),
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+            if ref_proc.returncode == 0:
+                reference_z_b64, export_err = export_decl(ws, leanexport_bin, ref_mod, decl_name, stock_tc)
+            else:
+                export_err = f"reference_statement_failed:rc={ref_proc.returncode}"
+            ref_file.unlink(missing_ok=True)
+            ref_olean.unlink(missing_ok=True)
 
     lean_file.unlink(missing_ok=True)
     olean_file.unlink(missing_ok=True)
@@ -2577,6 +2692,7 @@ def verify_and_export(ws: Path, leanexport_bin: str, item: dict, stock_tc: str, 
             "errors": errs[:3],
         },
         "ndjson_zlib_b64": ndjson_z_b64,
+        "reference_ndjson_zlib_b64": reference_z_b64,
         "export_error": export_err,
     }
 
@@ -2618,8 +2734,16 @@ def render_remote_bench_worker_script(
     out_json: str = "/content/physproof_bench_results.json",
 ) -> str:
     """Render the self-contained zero-PII remote Colab U3 Lean v4.37.0 verification script."""
+    # The reference comes from the pinned target, never from the case that a contestant submitted.
+    case_ids = {str(c.get("target_id") or "") for c in cases}
+    reference_axioms = {
+        t.target_id: re.sub(r"^\s*theorem\b", "axiom", t.statement_code, count=1)
+        for t in get_wave2_arena_targets()
+        if t.target_id in case_ids and t.tier == "zero_axiom" and not t.imports
+    }
     payload = {
         "stock_lean_version": stock_lean_version,
+        "reference_axioms": reference_axioms,
         "stock_toolchain": f"leanprover/lean4:v{stock_lean_version}",
         "mathlib_shared_imports": list(MATHLIB_SHARED_IMPORTS),
         "cases": list(cases),
@@ -2643,6 +2767,10 @@ def _list_colab_slot_sessions(slot: str) -> list[str]:
         text=True,
         check=False,
     )
+    if proc.returncode != 0:
+        raise SiblingSessionProtectionError(
+            f"Cannot list the sessions on slot {slot!r} (rc={proc.returncode}); refusing to assume that there are none."
+        )
     names: list[str] = []
     for line in (proc.stdout or "").splitlines():
         m = re.match(r"^\s*\[([A-Za-z0-9._-]+)\]", line)

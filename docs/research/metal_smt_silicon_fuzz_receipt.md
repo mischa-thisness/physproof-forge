@@ -74,11 +74,11 @@ All `6` tamper attacks were applied to a live multi-step `UNSAT` `LratCertificat
 - **Fault-Injection Aggregate (`32` parallel workers, `54.935 s` total wall time, `861.43 ms` mean / `2,206.36 ms` p95 per mutant including Yosys formal miter):**
   - **Mutants Tested:** `81` (`0` compile/build errors)
   - **`tb_physproof_soc.v` Simulation Kill Rate:** **`73 / 81` (`90.12%`)** (`8` genuine surviving mutants!)
-  - **Yosys `equiv_simple -undef; equiv_status -assert` Non-Equivalence Check:** **`81 / 81` (`100.00%`)** flagged unproven/non-equivalent (`0` timeouts; max `35.63 s` on `mac61_drop_k2_pad`) — confirming **zero trivial equivalent mutants**; every surviving TB mutant represents a genuine RTL coverage gap.
+  - **Yosys `equiv_simple -undef; equiv_status -assert` Equivalence Check:** **`81 / 81` (`100.00%`)** not proven equivalent (`0` timeouts; max `35.63 s` on `mac61_drop_k2_pad`) — Yosys found no mutant equivalent. This is not a proof that they differ: Yosys can also fail on equivalent logic that it cannot solve.
 
 ### 3.1 RTL Fault-Injection Kill Matrix by Subsystem
 
-| Subsystem | Verilog Module(s) | Tested | `tb_physproof_soc.v` Killed | Survived | TB Kill Rate | Yosys Formal Non-Equiv |
+| Subsystem | Verilog Module(s) | Tested | `tb_physproof_soc.v` Killed | Survived | TB Kill Rate | Not Proven Equivalent by Yosys |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: |
 | **`pmp_lock`** | `pp_pmp_lock_byte` | `6` | `6` | `0` | **`100.00%`** | `6 / 6` |
 | **`ct_mul_ctrl`** | `pp_ct_mul_ctrl` | `16` | `15` | `1` | **`93.75%`** | `16 / 16` |
@@ -108,7 +108,7 @@ All `6` tamper attacks were applied to a live multi-step `UNSAT` `LratCertificat
 
 ### 3.3 Real Discoveries — All `8` Surviving `tb_physproof_soc.v` Mutants (Actionable `physproof-system#5` Coverage Gaps)
 
-Every survivor below was formally proved semantically non-equivalent to golden `physproof_soc.v` by `Yosys` (`equiv_status -assert`), exposing **concrete, fixable blind spots** in `tb_physproof_soc.v` (while the Lean 4 `PhysProofSoC.RtlIr` theorems still protect the emitted RTL at proof time):
+`Yosys` (`equiv_status -assert`) could not prove any survivor below equivalent to golden `physproof_soc.v`, which is no proof of a difference. They point to **concrete, fixable blind spots** in `tb_physproof_soc.v` (while the Lean 4 `PhysProofSoC.RtlIr` theorems still protect the emitted RTL at proof time):
 
 | # | Mutant ID | Module & Line | Security Class | Exact Coverage Gap in `tb_physproof_soc.v` | Recommended Regression Vector for `physproof-system#5` |
 | :---: | :--- | :--- | :--- | :--- | :--- |

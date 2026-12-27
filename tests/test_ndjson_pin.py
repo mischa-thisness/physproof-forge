@@ -27,13 +27,17 @@ def _canonical_propext_records(
     prop_expr_id: int,
     level_one_id: int,
     include_eq: bool = True,
+    shared_names: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Build genuine Lean 4 canonical `Eq` + `Iff` + `propext` NDJSON records."""
-    n_eq = name_base + 0
-    n_eq_refl = name_base + 1
+    """Build genuine Lean 4 canonical `Eq` + `Iff` + `propext` NDJSON records.
+
+    `shared_names` gives the ids of names that the caller's stream already holds."""
+    shared = shared_names or {}
+    n_eq = shared.get("Eq", name_base + 0)
+    n_eq_refl = shared.get("Eq.refl", name_base + 1)
     n_iff = name_base + 2
     n_iff_intro = name_base + 3
-    n_u = name_base + 4
+    n_u = shared.get("u", name_base + 4)
     n_a = name_base + 5
     l_u = level_base + 0
     e_sort_u = expr_base + 0
@@ -191,7 +195,7 @@ def _canonical_propext_records(
     out.append(
         {"axiom": {"name": propext_name_id, "levelParams": [], "type": e_px_0, "isUnsafe": False}}
     )
-    return out
+    return [r for r in out if r.get("in") not in shared.values()]
 
 
 def _build_synthetic_ndjson(

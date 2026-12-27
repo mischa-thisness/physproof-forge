@@ -140,13 +140,13 @@ class TestUnitsHnf(unittest.TestCase):
         self.assertEqual(rep["vacuous_passes"], 0)
         self.assertTrue(rep["g2_chart_mutant_pass"])
 
-    def test_50_physproof_physics_files_benchmark(self) -> None:
+    def test_textbook_identities_of_50_physics_files(self) -> None:
+        # Our own textbook identities, chosen by the words in each file. The equations in the files are NOT checked.
         pp_root = Path(__file__).resolve().parent.parent.parent / "PhysProof"
         if not (pp_root / "PhysProof" / "Physics").is_dir():
             self.skipTest("Sibling PhysProof checkout not present")
         rep = run_50_physics_files_benchmark(pp_root, limit=50)
         self.assertEqual(rep["files_scanned"], 50)
-        self.assertEqual(rep["ast_rewrites"], 0)
         self.assertGreaterEqual(rep["textbook_identities_consistent_pct"], 75.0)
         self.assertTrue(rep["textbook_identities_pass"])
 

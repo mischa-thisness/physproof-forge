@@ -12,7 +12,8 @@ Native Extreme (`0xE0` `175W`) workstation while enforcing:
      `PRESENT`, DeskPresence is paused, or the daemon is unreachable, local GPU
      execution is blocked or preempted within `< 2.0 s` (`poll_interval_s <= 1.0`).
   2. Hardware thermal & foreign-VRAM protection: blocks/preempts local GPU work
-     if `gpu_temp_c >= 86.0 C` or any non-sidecar compute PID uses `> 512 MiB`.
+     if `gpu_temp_c >= 86.0 C`, any non-sidecar compute PID uses `> 512 MiB`,
+     or `nvidia-smi` cannot tell.
   3. Isolated worktree confinement: refuses `..` traversal or direct execution
      inside live user checkouts (requiring an isolated scratch root such as
      `V:/forge-nightly/worktrees`).
@@ -217,7 +218,10 @@ def probe_desk_presence(
 
 
 def probe_local_gpu(*, ignore_pids: Iterable[int] = ()) -> LocalGpuSnapshot:
-    """Probe local NVIDIA GPU telemetry via `nvidia-smi` without external Python packages."""
+    """Probe local NVIDIA GPU telemetry via `nvidia-smi` without external Python packages.
+
+    `available=False` means that nobody knows how hot or how busy the GPU is, so no job may use it.
+    """
     ignored = {int(p) for p in ignore_pids}
     smi = shutil.which("nvidia-smi")
     if not smi:
@@ -247,10 +251,12 @@ def probe_local_gpu(*, ignore_pids: Iterable[int] = ()) -> LocalGpuSnapshot:
         first = proc.stdout.strip().splitlines()[0]
         parts = [p.strip() for p in first.split(",")]
         name = parts[0] if len(parts) > 0 else "gpu"
-        used_mib = _safe_float(parts[1]) if len(parts) > 1 else 0.0
-        total_mib = _safe_float(parts[2]) if len(parts) > 2 else 0.0
-        temp_c = _safe_float(parts[3]) if len(parts) > 3 else 0.0
-        power_w = _safe_float(parts[4]) if len(parts) > 4 else 0.0
+        used_mib = _safe_float(parts[1]) if len(parts) > 1 else None
+        total_mib = _safe_float(parts[2]) if len(parts) > 2 else None
+        temp_c = _safe_float(parts[3]) if len(parts) > 3 else None
+        power_w = _safe_float(parts[4]) if len(parts) > 4 else None
+        if used_mib is None or temp_c is None:
+            return LocalGpuSnapshot(False, "error", 0.0, 0.0, 0.0, 0.0, 0.0)
 
         foreign_mib = 0.0
         apps = subprocess.run(
@@ -260,7 +266,9 @@ def probe_local_gpu(*, ignore_pids: Iterable[int] = ()) -> LocalGpuSnapshot:
             timeout=5,
             check=False,
         )
-        if apps.returncode == 0 and apps.stdout.strip():
+        if apps.returncode != 0:
+            return LocalGpuSnapshot(False, "error", 0.0, 0.0, 0.0, 0.0, 0.0)
+        if apps.stdout.strip():
             for line in apps.stdout.strip().splitlines():
                 cols = [c.strip() for c in line.split(",")]
                 if len(cols) >= 2:
@@ -271,6 +279,10 @@ def probe_local_gpu(*, ignore_pids: Iterable[int] = ()) -> LocalGpuSnapshot:
                     if pid in ignored or pid == os.getpid():
                         continue
                     mem = _safe_float(cols[1])
+                    if mem is None:
+                        # Not reported for this process: it may hold all the memory in use.
+                        foreign_mib = used_mib
+                        break
                     if mem > 0.0:
                         foreign_mib += mem
 
@@ -278,21 +290,22 @@ def probe_local_gpu(*, ignore_pids: Iterable[int] = ()) -> LocalGpuSnapshot:
             available=True,
             gpu_name=name,
             used_vram_mib=round(used_mib, 1),
-            total_vram_mib=round(total_mib, 1),
+            total_vram_mib=round(total_mib or 0.0, 1),
             temp_c=round(temp_c, 1),
-            power_w=round(power_w, 1),
+            power_w=round(power_w or 0.0, 1),
             foreign_compute_vram_mib=round(foreign_mib, 1),
         )
     except (subprocess.SubprocessError, OSError, ValueError):
         return LocalGpuSnapshot(False, "error", 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
-def _safe_float(raw: str) -> float:
+def _safe_float(raw: str) -> float | None:
+    """Return the number, or None if nvidia-smi gave none (for example `[N/A]`)."""
     try:
         v = float(raw.strip())
-        return v if math.isfinite(v) else 0.0
+        return v if math.isfinite(v) else None
     except ValueError:
-        return 0.0
+        return None
 
 
 def is_within_overnight_window(
@@ -348,6 +361,10 @@ def evaluate_sidecar_gate(
     if desk.normalized_state != "AWAY":
         preempt = True
         reasons.append(f"desk_presence_not_away:{desk.raw_proximity_state}")
+
+    if not gpu.available:
+        preempt = True
+        reasons.append("gpu_telemetry_unavailable")
 
     if gpu.available and gpu.temp_c >= MAX_SAFE_GPU_TEMP_C:
         preempt = True
@@ -409,10 +426,13 @@ def watch_child_with_preemption(
         if desk.normalized_state != "AWAY":
             preempted = True
             preempt_reason = f"desk_presence_preempt:{desk.raw_proximity_state}"
-        elif gpu.available and gpu.temp_c >= MAX_SAFE_GPU_TEMP_C:
+        elif not gpu.available:
+            preempted = True
+            preempt_reason = "gpu_telemetry_unavailable"
+        elif gpu.temp_c >= MAX_SAFE_GPU_TEMP_C:
             preempted = True
             preempt_reason = f"gpu_thermal_preempt:{gpu.temp_c:.1f}C"
-        elif gpu.available and gpu.foreign_compute_vram_mib > FOREIGN_PID_VRAM_PREEMPT_MIB:
+        elif gpu.foreign_compute_vram_mib > FOREIGN_PID_VRAM_PREEMPT_MIB:
             preempted = True
             preempt_reason = f"foreign_vram_preempt:{gpu.foreign_compute_vram_mib:.1f}MiB"
         elif (time.monotonic() - started) >= max_runtime_s:
@@ -794,8 +814,9 @@ def execute_bounded_night_shift(
         if preflight["gate"]["local_gpu_allowed"]:
             budget_left -= 1
             local_gpu_used = True
-            poll_cb = desk_poll_fn or (lambda: (probe_desk_presence(), probe_local_gpu()))
             proc = subprocess.Popen(list(local_gpu_cmd))
+            # The job's own memory is not foreign.
+            poll_cb = desk_poll_fn or (lambda: (probe_desk_presence(), probe_local_gpu(ignore_pids=(proc.pid,))))
             local_gpu_preempt = watch_child_with_preemption(
                 proc,
                 poll_fn=poll_cb,

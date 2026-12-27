@@ -4,11 +4,13 @@
 Executes the full native Windows 11 pure-MIT MVW2 pipeline (`OMP/OPENBLAS/MKL_NUM_THREADS=1`,
 `float64`, zero JAX host callbacks, zero iterative `smelli` loops):
   1. Stage 1 Grammar (`BasisGen v1.0.4` SMEFT dim<=6 + exact SM & U(1)' anomaly checks
-     + EFThedron positivity cones across 4 real UV templates + negative controls).
+     + EFThedron positivity cones across 4 real UV templates + negative controls). The cone
+     result is fixed per template and tests no (g, M) point.
   2. Exact 2nd-order quadratic `flavio` 8-observable response surface (calibrated once at
      startup around SM so branching-ratio quadratic terms like BR(Bs->mumu) match exact
-     `flavio` and post-hoc `smelli` to << 2.0 dChi2) + Apache-2.0 `pyhf` LHC high-pT
-     channel + live PDG 2026 `S007NE` (`N_nu`) + active 2025 WP25 Muon g-2 residual.
+     `flavio` and post-hoc `smelli` to << 2.0 dChi2) + Apache-2.0 `pyhf` high-pT
+     channel with placeholder yields (not LHC data) + live PDG 2026 `S007NE` (`N_nu`)
+     + active 2025 WP25 Muon g-2 residual.
   3. 4-Diagnostic Anti-Epicycle Occam Panel across ALL 4 UV templates + Planted SM-Null:
        - `nautilus-sampler v1.0.6` vs independent `dynesty v3.2.0` (`<= 1.5 nats` drift)
        - `+/- 1`-decade coupling prior-width sweep (`0.1x`, `1x`, `10x`) + reversal flag
@@ -21,8 +23,8 @@ Executes the full native Windows 11 pure-MIT MVW2 pipeline (`OMP/OPENBLAS/MKL_NU
   6. Local `lean.exe` -> `leanexport.exe` -> gzipped `.ndjson.gz` Wasm closure staging
      for BOTH `Mvw2Pilot` and `UvZPrimeLeptoquark`, verified with `nanoda_lib 0.4.33`
      `kernel.wasm`, plus split `PPLE v1` (`engine.bin` kind=0 + `engine-nodes-1.bin`
-     kind=1) verified with `edge.wasm::validate_pple` and an exact `engine-attest.yml`
-     Node dry-run (`DRY_RUN=true`, zero signing keys).
+     kind=1) verified with `edge.wasm::validate_pple` and a dry run of the script
+     that `engine-attest.yml` runs (`DRY_RUN=true`, zero signing keys).
 """
 from __future__ import annotations
 
@@ -91,6 +93,7 @@ from wave2.uv_models import (
     get_uv_template,
     render_uv_theory_cert_lean,
     validate_pple_v1_shard_bytes,
+    vector_zprime_uv_params,
 )
 
 
@@ -156,7 +159,7 @@ def uv_joint_loglike_batch(
 
     Combines:
       - 8 correlated `flavio` b->sll observables (exact 2nd-order quadratic response)
-      - 2 `pyhf` LHC high-pT dilepton contact-interaction bins (exact Poisson log-ratio)
+      - 2 placeholder `pyhf` high-pT dilepton contact-interaction bins (exact Poisson log-ratio)
       - 1 active 2025 WP25 + Fermilab Run 1-6 Muon g-2 constraint
       - 1 live PDG 2026 S007NE N_nu constraint
     """
@@ -180,7 +183,7 @@ def uv_joint_loglike_batch(
     diffs = preds - ctx.exp_central[None, :]
     ll_flavio = -0.5 * np.einsum("ij,jk,ik->i", diffs, ctx.inv_cov, diffs)
 
-    # 2. 2-bin Apache-2.0 pyhf LHC high-pT channel (exact Poisson log-ratio vs SM mu=0)
+    # 2. 2-bin Apache-2.0 pyhf high-pT channel with placeholder yields (exact Poisson log-ratio vs SM mu=0)
     mu_lhc = np.maximum(
         0.0,
         template.lhc_eta_linear * ratio_sq + template.lhc_eta_quadratic * (ratio_sq * ratio_sq),
@@ -792,104 +795,39 @@ def run_engine_attest_dry_run(
     closure_specs: list[tuple[Path, str]],
     pple_paths: list[Path],
 ) -> dict[str, Any]:
-    """Run the EXACT Node verification logic from `engine-attest.yml` (`DRY_RUN=true`, zero keys)."""
+    """Run the script that `engine-attest.yml` runs, physproof-live's `scripts/engine_attest.mjs` (dry run, zero keys)."""
     node_bin = shutil.which("node") or "node"
 
-    # Mirrors lines 102-170 of physproof-live/.github/workflows/engine-attest.yml verbatim
-    attest_script = r"""
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import zlib from 'node:zlib';
-
-const kernelWasmPath = path.resolve(process.env.LIVE_REPO, 'public/kernel.wasm');
-const edgeWasmPath = path.resolve(process.env.LIVE_REPO, 'src/edge.wasm');
-const kernelBytes = fs.readFileSync(kernelWasmPath);
-const kernelSha = crypto.createHash('sha256').update(kernelBytes).digest('hex');
-
-const closureResults = [];
-if (process.env.CLOSURE_SPECS_JSON) {
-  const { instance } = await WebAssembly.instantiate(kernelBytes, {
-    env: { on_progress: () => {} },
-  });
-  const { memory, alloc, dealloc, verify_ndjson } = instance.exports;
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  const specs = JSON.parse(process.env.CLOSURE_SPECS_JSON);
-  for (const [fpath, decl] of specs) {
-    const raw = zlib.gunzipSync(fs.readFileSync(fpath));
-    const tBytes = enc.encode(decl);
-    const inPtr = alloc(raw.length);
-    const tPtr = alloc(Math.max(1, tBytes.length));
-    new Uint8Array(memory.buffer, inPtr, raw.length).set(raw);
-    new Uint8Array(memory.buffer, tPtr, tBytes.length).set(tBytes);
-    const packed = verify_ndjson(inPtr, raw.length, tPtr, tBytes.length);
-    const outPtr = Number(packed >> 32n);
-    const outLen = Number(packed & 0xffffffffn);
-    const report = JSON.parse(dec.decode(new Uint8Array(memory.buffer, outPtr, outLen).slice()));
-    dealloc(inPtr, raw.length);
-    dealloc(tPtr, Math.max(1, tBytes.length));
-    dealloc(outPtr, outLen);
-    if (!report.ok || !report.target_found || !report.target_is_proof || !report.standard_axioms_only) {
-      throw new Error(`nanoda_lib rejected ${decl}: ${JSON.stringify(report)}`);
-    }
-    closureResults.push({
-      file: path.basename(fpath),
-      decl,
-      ok: report.ok,
-      target_found: report.target_found,
-      target_is_proof: report.target_is_proof,
-      standard_axioms_only: report.standard_axioms_only,
-      decls_checked: report.decls_checked,
-      axioms: report.axioms,
-    });
-  }
-}
-
-const edgeWasm = fs.readFileSync(edgeWasmPath);
-const { instance: edgeInst } = await WebAssembly.instantiate(edgeWasm);
-const { memory: eMem, scratch_ptr, validate_pple } = edgeInst.exports;
-const pplePaths = JSON.parse(process.env.PPLE_PATHS_JSON);
-const ppleResults = [];
-for (const ppath of pplePaths) {
-  const payload = fs.readFileSync(ppath);
-  const ptr = scratch_ptr(payload.length);
-  if (!ptr) throw new Error('edge.wasm scratch_ptr OOM');
-  new Uint8Array(eMem.buffer, ptr, payload.length).set(payload);
-  const errCode = validate_pple(payload.length);
-  if (errCode !== 0) {
-    throw new Error(`edge.wasm validate_pple rejected ${path.basename(ppath)} with code=${errCode}`);
-  }
-  ppleResults.push({
-    file: path.basename(ppath),
-    bytes: payload.length,
-    validate_pple_rc: errCode,
-    sha256: crypto.createHash('sha256').update(payload).digest('hex'),
-  });
-}
-
-if (process.env.DRY_RUN !== 'true') {
-  throw new Error('Only DRY_RUN=true is permitted locally without signing keys');
-}
-console.log(JSON.stringify({
-  ok: true,
-  dry_run: true,
-  signing_keys_used: false,
-  kernel_wasm_sha256: kernelSha,
-  kernel_wasm_bytes: kernelBytes.length,
-  closures: closureResults,
-  pple_files: ppleResults,
-}));
+    # The attestation takes paths relative to one workspace folder
+    paths = [p.resolve() for p in pple_paths]
+    closures = [(p.resolve(), d) for p, d in closure_specs]
+    workspace = Path(os.path.commonpath([p.parent for p in [*paths, *(p for p, _ in closures)]]))
+    kernel_wasm = physproof_live_repo / "public" / "kernel.wasm"
+    # Not --input-type=module: the thread that checks a closure inherits the option and refuses to start
+    attest_script = """
+const [workspaceRoot, module, kernelWasmPath, edgeWasmPath, PPLE_PATH, CLOSURE_GLOB] = process.argv.slice(1);
+(async () => {
+  const { runEngineAttest } = await import(require('node:url').pathToFileURL(module));
+  const env = { DRY_RUN: 'true', PPLE_PATH, CLOSURE_GLOB };
+  const result = await runEngineAttest({ env, workspaceRoot, kernelWasmPath, edgeWasmPath, log: () => {} });
+  console.log(JSON.stringify(result));
+})();
 """
     env = os.environ.copy()
-    env["LIVE_REPO"] = str(physproof_live_repo)
-    env["CLOSURE_SPECS_JSON"] = json.dumps([[str(p), d] for p, d in closure_specs])
-    env["PPLE_PATHS_JSON"] = json.dumps([str(p) for p in pple_paths])
-    env["DRY_RUN"] = "true"
     env.pop("ENGINE_ATTEST_ED25519_PRIVKEY", None)
 
     res = subprocess.run(
-        [node_bin, "--input-type=module", "-e", attest_script],
+        [
+            node_bin,
+            "-e",
+            attest_script,
+            str(workspace),  # first, because the script runs by itself if argv[1] is its own path
+            str(physproof_live_repo.resolve() / "scripts" / "engine_attest.mjs"),
+            str(kernel_wasm.resolve()),
+            str((physproof_live_repo / "src" / "edge.wasm").resolve()),
+            ",".join(p.relative_to(workspace).as_posix() for p in paths),
+            ",".join(f"{p.relative_to(workspace).as_posix()}:{d}" for p, d in closures),
+        ],
         env=env,
         capture_output=True,
         text=True,
@@ -897,7 +835,69 @@ console.log(JSON.stringify({
     )
     if res.returncode != 0:
         raise RuntimeError(f"engine-attest dry-run failed (rc={res.returncode}):\n{res.stderr}\n{res.stdout}")
-    return json.loads(res.stdout.strip().splitlines()[-1])
+    result = json.loads(res.stdout.strip().splitlines()[-1])
+    if result["status"] != "dry_run_unsigned" or result["validatedCount"] != len(paths):
+        raise RuntimeError(f"engine-attest dry-run did not check every file: {result}")
+    kernel_bytes = kernel_wasm.read_bytes()
+    return {
+        "ok": True,
+        "dry_run": True,
+        "signing_keys_used": False,
+        "kernel_wasm_sha256": hashlib.sha256(kernel_bytes).hexdigest(),
+        "kernel_wasm_bytes": len(kernel_bytes),
+        "closures": [
+            {"file": p.name, **report}
+            for (p, _), report in zip(closures, result["verifiedClosures"], strict=True)
+        ],
+        # The attestation throws unless validate_pple returned 0 for every file
+        "pple_files": [
+            {
+                "file": p.name,
+                "bytes": p.stat().st_size,
+                "validate_pple_rc": 0,
+                "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+            }
+            for p in paths
+        ],
+    }
+
+
+def cert_episode_flags(closures_manifest: dict[str, Any], key: str) -> int:
+    """PPLE flags of a certificate episode: verified (0x0067) only if its closure passed the kernel gate."""
+    entry = next(c for c in closures_manifest["closures"] if c["key"] == key)
+    return 0x0067 if entry["gate_g1_wasm_pass"] else 0x0060
+
+
+def _null_control_verdict(null_log_b10: float) -> str:
+    if null_log_b10 < 2.0:
+        return "below the `+2.0 nats` threshold: **0 false BSM hits (`PASS`)**"
+    return "NOT below the `+2.0 nats` threshold: **1 false BSM hit (`FAIL`)**"
+
+
+def _model_verdict(
+    uv_results: list[dict[str, Any]],
+    best_model_id: str,
+    penalty_nats: float,
+    blind_review_gate: dict[str, Any],
+) -> str:
+    """Say in words what the numbers of this run show, and nothing that depends on an earlier run."""
+    adjusted = {r["model_id"]: float(r["nautilus_1x"]["log_b10"]) - penalty_nats for r in uv_results}
+    beaten = ", ".join(f"`{m}`" for m, v in adjusted.items() if v < 0.0) or "none of the models"
+    not_beaten = ", ".join(f"`{m}`" for m, v in adjusted.items() if not v < 0.0) or "none"
+    best = adjusted[best_model_id]
+    best_dg = next(r for r in uv_results if r["model_id"] == best_model_id)["nautilus_1x"]["d_g_anesthetic"]
+    if not blind_review_gate["claims_non_null_discovery"]:
+        review = "No non-null claim is made, so no blind review is needed"
+    elif blind_review_gate["promotion_allowed"]:
+        review = "The non-null claim passed the blind review"
+    else:
+        review = "The non-null claim needs a blind review first: `HOLD`"
+    return (
+        f"Under global trial adjustment, `SM_NULL` beats {beaten}; not beaten: {not_beaten}. "
+        f"The model with the highest evidence, `{best_model_id}`, stands at `{best:+.4f} nats` "
+        f"(`{'<' if best < 2.0 else '>='} +2.0 nats` Bayes threshold) with `d_G = {best_dg:.3f}`. "
+        f"{review} (`promotion_allowed = {blind_review_gate['promotion_allowed']}`)."
+    )
 
 
 def render_uv_sweep_verdict_card(
@@ -947,8 +947,6 @@ def render_uv_sweep_verdict_card(
         verdict = "PASS — ALL WAVE 2 UV SWEEP & KERNEL GATES CLEARED"
 
     global_le_penalty = float(trial_info["look_elsewhere_penalty_nats"])
-    best_entry = next(r for r in uv_results if r["model_id"] == best_model_id)
-    best_global_adj = float(best_entry["nautilus_1x"]["log_b10"]) - global_le_penalty
     model_rows: list[str] = []
     for r in uv_results:
         n1 = r["nautilus_1x"]
@@ -990,8 +988,8 @@ def render_uv_sweep_verdict_card(
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 {chr(10).join(model_rows)}
 
-- **Planted SM-Null Control (`{null_control_occam['model_id']}` on SM-exact synthetic data):** `log B_10 = {null_control_occam['nautilus_1x']['log_b10']:+.4f}` (`dynesty = {null_control_occam['dynesty_1x']['log_b10']:+.4f}`, drift `{null_control_occam['two_sampler_drift_nats']:.4f} nats`), `dMDL = {null_control_occam['clean_room_mdl']['delta_mdl_bsm_minus_sm']:+.3f}` (`{null_control_occam['clean_room_mdl']['mdl_prefers']}`) — **0 false BSM hits (`PASS`)**.
-- **Honest Empirical Verdict:** All 4 templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the uniform global 4-model look-elsewhere penalty (`-{global_le_penalty:.4f} nats`) to every model. Under global trial adjustment, `SM_NULL` beats `u1_b_minus_l` (held down by the two-bin high-`pT` channel, whose yields are placeholders without a source, so this is no LHC limit), `scalar_lq_s3`, and `vector_lq_u1` (restricted by `BR(Bs->mumu)`), while `{best_model_id}` drops to `{best_global_adj:+.4f} nats` (`< +2.0 nats` Bayes threshold) with `d_G > 2` non-Gaussian boundary curvature and omitted hadronic `c cbar` charm-loop form-factor uncertainties — triggering a mandatory Blind Review `HOLD` (`promotion_allowed = False`).
+- **Planted SM-Null Control (`{null_control_occam['model_id']}` on SM-exact synthetic data):** `log B_10 = {null_control_occam['nautilus_1x']['log_b10']:+.4f}` (`dynesty = {null_control_occam['dynesty_1x']['log_b10']:+.4f}`, drift `{null_control_occam['two_sampler_drift_nats']:.4f} nats`), `dMDL = {null_control_occam['clean_room_mdl']['delta_mdl_bsm_minus_sm']:+.3f}` (`{null_control_occam['clean_room_mdl']['mdl_prefers']}`) — {_null_control_verdict(float(null_control_occam['nautilus_1x']['log_b10']))}.
+- **Honest Empirical Verdict:** All {len(uv_results)} templates use strictly symmetric priors around SM null (`g_eff = 0`, zero sign-selection bias) and apply the same look-elsewhere penalty (`-{global_le_penalty:.4f} nats`, `{trial_info['cumulative_trials']}` cumulative trials) to every model. {_model_verdict(uv_results, best_model_id, global_le_penalty, blind_review_gate)} The yields of the two-bin high-`pT` channel are placeholders without a source, so nothing here is an LHC limit; hadronic `c cbar` charm-loop form-factor uncertainties are omitted.
 
 ## 2. Post-Hoc Exact Shimmed `smelli v2.4.3` Single-Point Audit (`fork -> spawn`, `BLAS=1`)
 
@@ -1085,9 +1083,9 @@ def run_uv_sweep(
         f"MDL={null_control_occam['clean_room_mdl']['mdl_prefers']})"
     )
 
+    # Kept between sweeps, so that searching again is charged too. Each sweep is a batch of its own.
     ledger_path = out_dir / "uv_trials_ledger.json"
-    if ledger_path.exists():
-        ledger_path.unlink()
+    batch_id = f"uv_sweep_4template_bank_{time.time_ns()}"
 
     uv_results: list[dict[str, Any]] = []
     for idx, tmpl in enumerate(ALL_UV_TEMPLATES):
@@ -1115,7 +1113,7 @@ def run_uv_sweep(
             d_g_anesthetic=res["nautilus_1x"]["d_g_anesthetic"],
             prior_sign_flip=res["prior_decade_sweep"]["sign_flip_detected"],
             first_unjustified_step=fus_model,
-            batch_id="uv_sweep_4template_bank",
+            batch_id=batch_id,
         )
         res["trial_ledger"] = t_info
         uv_results.append(res)
@@ -1150,11 +1148,12 @@ def run_uv_sweep(
 
     # 5. Emit Cert #2 (UvZPrimeLeptoquark/Cert.lean) + v2 transitive pin
     print("[5/7] Emitting pure-Init Class A Cert #2 & computing v2 transitive pin...")
+    uv_params = vector_zprime_uv_params(best_template, best_g, best_m_tev)
     candidate, mutants, neg_diag = build_uv_cert_controls(
         theory_id=theory_id,
         candidate_template=best_template,
-        candidate_g_eff=best_g,
-        candidate_m_tev=best_m_tev,
+        candidate_g_eff=uv_params.g_1e4 / 10000.0,
+        candidate_m_tev=uv_params.m_gev / 1000.0,
     )
     neg_diag["all_controls_pass"] = bool(
         neg_diag["candidate_contract_pass"]
@@ -1167,7 +1166,7 @@ def run_uv_sweep(
     cert2_rel = f"PhysProof/Targets/TheoryCerts/{theory_id}/Cert.lean"
     if not is_allowed_theory_cert_path(cert2_rel):
         raise ValueError(f"Gate G0-Sec allowlist blocked write to {cert2_rel}")
-    cert2_src = render_uv_theory_cert_lean(theory_id, candidate, mutants)
+    cert2_src = render_uv_theory_cert_lean(theory_id, candidate, mutants, uv_params=uv_params)
     cert2_path = physproof_repo / cert2_rel
     cert2_path.parent.mkdir(parents=True, exist_ok=True)
     cert2_path.write_text(cert2_src, encoding="utf-8", newline="\n")
@@ -1241,7 +1240,7 @@ def run_uv_sweep(
             timestamp_ms=now_ms - 5000,
             epoch_id=1,
             target="PhysProof.TheoryCerts.Mvw2Pilot.Cert",
-            flags=0x0067,
+            flags=cert_episode_flags(closures_manifest, "theory_cert_mvw2_pilot"),
             cu_consumed=0.0,
             commit_or_pin_sha256=bytes.fromhex(cert1_sha),
         )

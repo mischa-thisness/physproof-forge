@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Concurrent 3-Pool Tri-Ultra Colab GPU Swarm Orchestrator & 4-Channel Live Telemetry.
+"""Concurrent 3-Pool Tri-Ultra Colab GPU Swarm Orchestrator & Live Telemetry.
 
 Pure Python >= 3.10 standard library (zero third-party dependencies, `kernel_authority == 0`,
 zero PII / emails / surnames / local workstation paths / hostnames / raw tokens).
@@ -17,12 +17,11 @@ enforcing every ratified governance ratchet from `campaigns/fleet_arbiter.py` an
     launch and refuses to stop any foreign or pre-existing session;
   - Dual-layer orphan teardown: detached boot-time `<= 90 min` POSIX TTL dead-man self-kill
     watchdog inside every VM + caller `finally:` stop & post-stop verification;
-  - 4-channel live dashboard sync:
+  - With `--live-telemetry`, live updates on the dashboard:
       1. 500 ms live compute cards via `bitflux-colab` auto-wrapped `compute_telem.py`
          (`PHYSPROOF_LIVE_ROOM=control|lab`, `--target <label>`);
       2. Real-time room dispatches (`forge/autophysis_stream.py` `[DISPATCH|...]`);
-      3. Append-only `#lab/quest` updates (`campaigns/quest_publisher.py`);
-      4. Append-only `SharedFleetLedger` + zero-PII Bitflux telemetry events.
+  - Spend per job in the local append-only `SharedFleetLedger` (`--ledger`).
 """
 from __future__ import annotations
 
@@ -77,6 +76,7 @@ from campaigns.paid_session import (
     NotSafeToStartError,
     PaidSession,
     exit_on_sigterm,
+    parse_sessions_listing,
 )
 from guards.pple_receipt import assert_zero_pii
 
@@ -470,29 +470,11 @@ def list_slot_sessions(
     )
     if proc.returncode != 0:
         raise NotSafeToStartError(f"Cannot list the machines on {slot.upper()} (rc={proc.returncode})")
-    blob = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    if "no active sessions" in blob.lower():
-        return ()
-    found: list[str] = []
-    for line in blob.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("─", "╭", "╰", "│", "Name", "Session", "[colab]")):
-            continue
-        # Parse `[alias] endpoint | Hardware: ...`
-        m_alias = re.match(r"^\[([^\]]+)\]\s+([A-Za-z0-9_-]+)", stripped)
-        if m_alias:
-            al = m_alias.group(1).strip().lower()
-            ep = m_alias.group(2).strip().lower()
-            for tok in (al, ep):
-                if tok and tok != "?" and SESSION_NAME_RE.match(tok) and tok not in found:
-                    found.append(tok)
-            continue
-        parts = stripped.split()
-        if parts:
-            cand = parts[0].strip("│[] ").lower()
-            if SESSION_NAME_RE.match(cand) and cand not in found:
-                found.append(cand)
-    return tuple(found)
+    listing = parse_sessions_listing((proc.stdout or "") + "\n" + (proc.stderr or ""))
+    if listing is None:
+        raise NotSafeToStartError(f"Cannot read the list of machines on {slot.upper()}")
+    names = (*(tok for pair in listing.endpoints.items() for tok in pair), *sorted(listing.unnamed))
+    return tuple(dict.fromkeys(tok for tok in names if SESSION_NAME_RE.match(tok)))
 
 
 def emit_live_dashboard_dispatch(
@@ -1138,6 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
 
     plan = plan_swarm_wave(
         slots=slots,
+        ledger=SharedFleetLedger(path=Path(args.ledger)) if args.ledger else None,
         max_swarm_cu=args.confirm_swarm_cap or SWARM_HARD_CAP_CU,
         pre_existing_sessions_by_slot=pre_existing,
     )

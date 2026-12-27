@@ -181,6 +181,7 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
             prior_sign_flip=False,
             blind_audits=_passing_audits("proposer-alpha"),
             clean_room_reproduction=_passing_repro("proposer-alpha"),
+            candidate_spec_sha256="d" * 64,
         )
         self.assertTrue(approved["promotion_allowed"], approved["validation_errors"])
         self.assertEqual(approved["gate_status"], "approved_blind_review_and_clean_room_repro")
@@ -319,6 +320,7 @@ class TestBlindReviewAndReceiptFirewall(unittest.TestCase):
             prior_sign_flip=False,
             blind_audits=_passing_audits("proposer-alpha"),
             clean_room_reproduction=_passing_repro("proposer-alpha"),
+            candidate_spec_sha256="d" * 64,
         )
         receipt = build_wave2_class_c_receipt(
             theory_id="DemoBsm",

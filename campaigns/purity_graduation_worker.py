@@ -10,7 +10,8 @@ an isolated clone/worktree outside the user's live `PhysProof` checkout:
   1. Isolated Worktree & Rolling Review Branch (`nightly/purity-graduation`):
        - Strictly refuses to run if `--worktree-dir` equals or overlaps
          `--source-repo`.
-       - NEVER mutates `--source-repo` and NEVER runs `git push`.
+       - NEVER mutates `--source-repo` and NEVER pushes `main`. Only with `--push-branch-remote`
+         it pushes the `nightly/*` branch to that remote (`--force-with-lease`).
        - Syncs against `origin/main` (rebasing unmerged nightly commits or
          archiving on conflict) so consecutive nights make monotonic progress
          down the live frontier instead of repeating work.
@@ -140,6 +141,11 @@ _ASSERT_PURE_KERNEL_LINE_RE = re.compile(
 _ASSERT_NO_SORRY_TOKEN_RE = re.compile(r"\bassert_no_sorry\b")
 _NAMESPACE_OPEN_RE = re.compile(r"^\s*namespace\s+([A-Za-z0-9_.']+)\s*$")
 _NAMESPACE_END_RE = re.compile(r"^\s*end\s+([A-Za-z0-9_.']+)\s*$")
+_SCOPE_OPEN_RE = re.compile(
+    r"^\s*(?:namespace\s+(?P<ns>\S+)|(?:@\[[^\]]*\]\s*)?(?:(?:public|noncomputable|meta)\s+)*section(?:\s+\S+)?|mutual)"
+    r"\s*(?:--.*)?$"
+)
+_SCOPE_END_RE = re.compile(r"^\s*end(?:\s+(?P<name>(?!--)\S+))?\s*(?:--.*)?$")
 _MODULE_HEADER_RE = re.compile(r"^\s*module\s*$")
 # A positioned Lean error, as printed by `lean` (`X.lean:3:0: error: ...`) or `lake` (`error: X.lean:3:0: ...`).
 _LEAN_ERROR_RE = re.compile(
@@ -703,6 +709,22 @@ def select_graduation_batch(
     return safe_selected, meta
 
 
+def _enclosing_namespaces(lines: Sequence[str]) -> list[str]:
+    """The namespace each line is in, so that `main` in `A` and `main` in `B` stay two theorems."""
+    scopes: list[str | None] = []  # None is a section or a mutual block.
+    out: list[str] = []
+    for ln in lines:
+        out.append(".".join(s for s in scopes if s is not None))
+        m_open, m_end = _SCOPE_OPEN_RE.match(ln), _SCOPE_END_RE.match(ln)
+        if m_open:
+            scopes.extend(m_open.group("ns").split(".") if m_open.group("ns") else [None])
+        elif m_end and scopes:
+            in_section = scopes[-1] is None
+            if in_section or m_end.group("name"):
+                del scopes[-(1 if in_section else len(m_end.group("name").split("."))) :]
+    return out
+
+
 def transform_lean_assert_no_sorry(
     text: str,
     *,
@@ -724,10 +746,11 @@ def transform_lean_assert_no_sorry(
     # Pass 1: discover existing imports and existing assert_pure_kernel identifiers.
     has_ans_import = False
     has_apk_import = False
-    existing_apk_idents: set[str] = set()
+    existing_apk_idents: set[tuple[str, str]] = set()
     ans_import_prefix = "import "
+    namespaces = _enclosing_namespaces(lines)
 
-    for ln in lines:
+    for ln, ns in zip(lines, namespaces):
         m_imp = _IMPORT_LINE_RE.match(ln.strip())
         if m_imp:
             prefix, mod = m_imp.group(1), m_imp.group(2)
@@ -738,7 +761,7 @@ def transform_lean_assert_no_sorry(
                 has_apk_import = True
         m_apk = _ASSERT_PURE_KERNEL_LINE_RE.match(ln)
         if m_apk:
-            existing_apk_idents.add(m_apk.group(2))
+            existing_apk_idents.add((ns, m_apk.group(2)))
 
     if not has_ans_import and not allow_transitive_caller:
         return TransformResult(
@@ -755,15 +778,15 @@ def transform_lean_assert_no_sorry(
     deduped: list[str] = []
     body_lines: list[str] = []
     dedup_removed_after: set[int] = set()
-    for ln in lines:
+    for ln, ns in zip(lines, namespaces):
         m_ans = _ASSERT_NO_SORRY_LINE_RE.match(ln)
         if m_ans:
             indent, ident = m_ans.group(1), m_ans.group(2)
-            if ident in existing_apk_idents:
+            if (ns, ident) in existing_apk_idents:
                 deduped.append(ident)
                 dedup_removed_after.add(len(body_lines) - 1)
                 continue
-            existing_apk_idents.add(ident)
+            existing_apk_idents.add((ns, ident))
             upgraded.append(ident)
             body_lines.append(f"{indent}assert_pure_kernel {ident}")
             continue
@@ -1094,6 +1117,34 @@ def check_module_sealing_preflight(
     }
 
 
+def run_static_preflight(
+    *,
+    worktree_dir: Path,
+    modules: dict[str, ModuleInfo],
+    applied: Sequence[GraduationCandidate],
+    build_targets: Sequence[str],
+) -> dict[str, Any]:
+    """Run both preflight gates on one batch before anything is built.
+
+    Lean loads one import cone per compiled module, so each target is checked on its own. Modules
+    behind an external import are not in this graph, so the estimate is a lower bound.
+    """
+    targets = list(dict.fromkeys([*(c.module_name for c in applied), *build_targets]))
+    cones = {t: check_vma_preflight_ceiling(modules, [t]) for t in targets}
+    too_big = sorted(t for t, cone in cones.items() if not cone["ok"])
+    sealing = check_module_sealing_preflight(
+        worktree_dir,
+        [c.rel_path for c in applied if c.module_name not in modules or not modules[c.module_name].is_module_syntax],
+    )
+    return {
+        "ok": not too_big and sealing["ok"],
+        "vma_ceiling": LINUX_VMA_PREFLIGHT_CEILING,
+        "max_estimated_vmas": max((cone["estimated_vmas"] for cone in cones.values()), default=0),
+        "modules_over_vma_ceiling": too_big,
+        "module_sealing": sealing,
+    }
+
+
 def run_hygiene_gate(
     *,
     worktree_dir: Path,
@@ -1272,7 +1323,10 @@ def has_lean_verdict(output: str, rel_path: str | None = None) -> bool:
 
 
 def check_cu_floor(slots: Sequence[Any]) -> dict[str, Any]:
-    """Verify combined Tri-Ultra CU balance and per-slot floors before Colab launch."""
+    """Verify the combined Tri-Ultra CU balance and the U1 floor before Colab launch.
+
+    The floor of the slot that a run really uses is checked by `reserve_floor_violations`.
+    """
     pool_rows: list[dict[str, Any]] = []
     total_cu = 0.0
     u1_cu = 0.0
@@ -1354,6 +1408,7 @@ def run_colab_kernel_verification(
     unverified: list[dict[str, str]] = []  # Reverted without a Lean verdict; never cached as rejected.
     build_stdout_tail = ""
     bisected = False
+    lean_error_elsewhere = False  # The final build failed, but in none of the edited files.
     timed_out = False
     timeout_detail: str | None = None
     colab_stopped = False
@@ -1413,7 +1468,9 @@ def run_colab_kernel_verification(
                 elif len(edited_candidates) == 1:
                     c = edited_candidates[0]
                     _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                    (rejected if has_lean_verdict(combined) else unverified).append(
+                    own_verdict = has_lean_verdict(combined, c.rel_path)
+                    lean_error_elsewhere = has_lean_verdict(combined) and not own_verdict
+                    (rejected if own_verdict else unverified).append(
                         {
                             "module": c.module_name,
                             "rel_path": c.rel_path,
@@ -1456,6 +1513,14 @@ def run_colab_kernel_verification(
                             timeout_detail = f"bisect_check_timeout_{c.module_name}"
                             build_stdout_tail = _exc_tail(exc) or timeout_detail
                             _run_git(worktree_dir, ["checkout", "--", c.rel_path], check=False, runner_fn=runner_fn)
+                            unverified.append(
+                                {
+                                    "module": c.module_name,
+                                    "rel_path": c.rel_path,
+                                    "sha256": c.sha256,
+                                    "reason": "not_checked:check_timeout",
+                                }
+                            )
                             continue
                         if p_chk.returncode == 0:
                             passing.append(c)
@@ -1531,10 +1596,12 @@ def run_colab_kernel_verification(
                                 verified = passing
                             else:
                                 # Fail closed: revert all remaining files if subset build still fails.
-                                sub_verdict = has_lean_verdict(sub_out)
+                                # Each file passed its own check, so only an error in the file itself rejects it.
+                                sub_rejected = {c.rel_path for c in passing if has_lean_verdict(sub_out, c.rel_path)}
+                                lean_error_elsewhere = has_lean_verdict(sub_out) and not sub_rejected
                                 for c in passing:
                                     _run_git(worktree_dir, ["checkout", "--", c.rel_path], runner_fn=runner_fn)
-                                    (rejected if sub_verdict else unverified).append(
+                                    (rejected if c.rel_path in sub_rejected else unverified).append(
                                         {
                                             "module": c.module_name,
                                             "rel_path": c.rel_path,
@@ -1584,6 +1651,7 @@ def run_colab_kernel_verification(
         "rejected_modules": rejected,
         "unverified_modules": unverified,
         "bisected": bisected,
+        "lean_error_elsewhere": lean_error_elsewhere,
         "timed_out": timed_out,
         "timeout_detail": timeout_detail,
         "elapsed_s": elapsed_s,
@@ -1810,14 +1878,8 @@ def push_nightly_branch(
             }
         _run_git(worktree_dir, ["remote", "add", clean_remote, rem_url], check=False, runner_fn=runner_fn)
 
-    # Refresh remote-tracking ref so --force-with-lease reflects current remote state.
-    _run_git(
-        worktree_dir,
-        ["fetch", clean_remote, f"+refs/heads/{branch}:refs/remotes/{clean_remote}/{branch}"],
-        check=False,
-        timeout=30,
-        runner_fn=runner_fn,
-    )
+    # No fetch here: the tracking ref is what our last push left there, and --force-with-lease compares
+    # the remote with it. A fetch would accept commits of somebody else, and the push would drop them.
     p = _run_git(
         worktree_dir,
         ["push", "--force-with-lease", clean_remote, f"HEAD:refs/heads/{branch}"],
@@ -2077,6 +2139,25 @@ def run_purity_graduation(
         _assert_clean_public_json(json.dumps(report, sort_keys=True), context="purity_grad_no_apply")
         return report
 
+    build_targets = _collect_build_targets(
+        applied,
+        newly_unlocked=select_meta.get("projected_newly_zero_external") or (),
+        modules=modules_before,
+        max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD,
+    )
+    preflight = run_static_preflight(
+        worktree_dir=worktree_dir,
+        modules=modules_before,
+        applied=applied,
+        build_targets=build_targets,
+    )
+    report["preflight_gate"] = preflight
+    if not preflight["ok"]:
+        _run_git(worktree_dir, ["reset", "--hard", "HEAD"], runner_fn=runner_fn)
+        report["status"] = "BLOCKED_BY_PREFLIGHT_GATE"
+        _assert_clean_public_json(json.dumps(report, sort_keys=True), context="purity_grad_preflight_fail")
+        return report
+
     # Run local hygiene gate BEFORE Colab or dry-run exit.
     hyg = run_hygiene_gate(
         worktree_dir=worktree_dir,
@@ -2129,12 +2210,6 @@ def run_purity_graduation(
         return report
 
     # Real Lean v4.37.0 kernel verification on Google Colab High-RAM CPU.
-    build_targets = _collect_build_targets(
-        applied,
-        newly_unlocked=select_meta.get("projected_newly_zero_external") or (),
-        modules=modules_before,
-        max_rdeps=DEFAULT_MAX_REVERSE_DEPS_TO_BUILD,
-    )
     colab_res = run_colab_kernel_verification(
         worktree_dir=worktree_dir,
         colab_script=colab_script,
@@ -2303,8 +2378,16 @@ def exit_code(report: dict[str, Any], *, execute: bool) -> int:
     colab = report.get("colab_verification")
     if colab and not colab["colab_stopped"]:
         return EXIT_DO_NOT_RETRY
+    # The same build would fail again on the same error, which is in a file this run did not edit.
+    if colab and colab.get("lean_error_elsewhere"):
+        return EXIT_DO_NOT_RETRY
     # After a timeout, a retry on another new machine would only hit the same limit.
-    if report["status"] in ("BLOCKED_BY_HYGIENE_GATE", "BLOCKED_BY_POST_HYGIENE_GATE", "COLAB_BUILD_TIMEOUT"):
+    if report["status"] in (
+        "BLOCKED_BY_PREFLIGHT_GATE",
+        "BLOCKED_BY_HYGIENE_GATE",
+        "BLOCKED_BY_POST_HYGIENE_GATE",
+        "COLAB_BUILD_TIMEOUT",
+    ):
         return EXIT_DO_NOT_RETRY
     return 0 if report["status"] in ("VERIFIED_AND_COMMITTED" if execute else "DRY_RUN_READY", "NO_CANDIDATES") else 1
 

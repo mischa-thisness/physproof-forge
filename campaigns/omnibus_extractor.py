@@ -8,12 +8,14 @@ JSON shards matching `physproof-live`'s exact wire schemas and gzip byte ceiling
 
   1. `lab-v2.json`        (`schema="ppl-lab-v2"`,          <= 36 KiB gz / <= 256 KiB raw)
   2. `lab-omnibus.json`   (`schema="ppl-lab-omnibus-v1"`,  <= 65 KiB gz / <= 1 MiB raw)
-       — All `validationRegistry` predictions (`262`), `refutationRegistry` refutations
-         (`95`), `bandRegistry` enclosures (`62`), and `rawValidationRegistry` E4
-         discharges (`1+`), tagging each prediction & band with:
-           * `containment_mode`: `"strict_subset" | "interval_overlap"`
+       — All `validationRegistry` predictions, `refutationRegistry` refutations,
+         `bandRegistry` enclosures, and `rawValidationRegistry` E4 discharges (each
+         count must equal the `*_length` theorem in `Omnibus.lean`), tagging each
+         prediction & band with:
+           * `containment_mode`: `"strict_subset" | "interval_overlap" | "disjoint"`
            * `padding_ratio`: finite theoretical-band-width / experimental-2sigma-width
-           * `prior_regime`: `"DirectPriorFree" | "ConditionalBranch" | ...`
+           * `prior_regime`: `"DirectPriorFree" | "ConditionalBranch" | "UnauditedLegacy" | ...`
+           * `prior_regime_audit`: `"ExplicitlyAudited" | "UnauditedLegacy"` as in Lean
   3. `lab-campaigns.json` (`schema="ppl-lab-campaigns-v1"`, <= 25 KiB gz / <= 512 KiB raw)
        — Structured `C1-C5` Colab-GPU campaign & `B1-B4` Measure Bridge cards carrying
          explicit 4-tuple `(etier, causal_status, kernel_scope, off_kernel_scope)`
@@ -60,6 +62,7 @@ _PRIOR_REGIME_VALID: frozenset[str] = frozenset(
         "HistoricalBenchQuarantined",
     }
 )
+_PRIOR_REGIME_AUDIT_VALID: frozenset[str] = frozenset({"ExplicitlyAudited", "UnauditedLegacy"})
 
 
 # ---------------------------------------------------------------------------
@@ -265,12 +268,13 @@ def classify_containment_and_padding(
     """Compute `(containment_mode, padding_ratio)` for a `Measurement.consistentWith` claim.
 
     `Consistency.lean` proves `m.interval ⊆ bound`, so verified entries default to
-    `"strict_subset"`. When both measurement interval `[v - u, v + u]` (`u > 0`) and
-    finite theoretical bound `[lo, hi]` are parsed:
-      - `padding_ratio = (hi - lo) / (2 * u)` (rounded to 4 decimals);
+    `"strict_subset"` when an endpoint cannot be parsed. When the measurement interval
+    `[v - u, v + u]` and at least one endpoint of the bound are parsed:
+      - `padding_ratio = (hi - lo) / (2 * u)` (rounded to 4 decimals; both endpoints, `u > 0`);
       - If `[v - u, v + u] ⊆ [lo, hi]` (within 1e-12 float tolerance), returns
         `"strict_subset"`; if the intervals overlap without full subset inclusion,
-        returns `"interval_overlap"`.
+        returns `"interval_overlap"`; if they do not meet at all, returns `"disjoint"`.
+    A missing endpoint of a one-sided bound counts as infinite.
     """
     lo = bound.get("lo")
     hi = bound.get("hi")
@@ -279,12 +283,14 @@ def classify_containment_and_padding(
 
     m_lo = value - uncertainty
     m_hi = value + uncertainty
-    if lo is not None and hi is not None:
-        tol = 1e-12 * max(1.0, abs(lo), abs(hi), abs(m_lo), abs(m_hi))
-        is_subset = (lo - tol <= m_lo) and (m_hi <= hi + tol)
-        overlaps = (m_lo <= hi + tol) and (lo - tol <= m_hi)
-        mode = "strict_subset" if is_subset else ("interval_overlap" if overlaps else "strict_subset")
-        if uncertainty > 0.0 and hi > lo:
+    if lo is not None or hi is not None:
+        tol = 1e-12 * max(1.0, abs(lo or 0.0), abs(hi or 0.0), abs(m_lo), abs(m_hi))
+        b_lo = -math.inf if lo is None else lo
+        b_hi = math.inf if hi is None else hi
+        is_subset = (b_lo - tol <= m_lo) and (m_hi <= b_hi + tol)
+        overlaps = (m_lo <= b_hi + tol) and (b_lo - tol <= m_hi)
+        mode = "strict_subset" if is_subset else ("interval_overlap" if overlaps else "disjoint")
+        if lo is not None and hi is not None and uncertainty > 0.0 and hi > lo:
             ratio = (hi - lo) / (2.0 * uncertainty)
             if math.isfinite(ratio) and ratio >= 0.0:
                 return mode, round(ratio, 4)
@@ -331,6 +337,56 @@ def _unquote_lean_str(raw: str) -> str:
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
         return s[1:-1].replace('\\"', '"').replace("\\\\", "\\")
     return s
+
+
+def _parse_lean_ctor(raw: str, valid: frozenset[str], *, context: str) -> str:
+    """Read an enum constructor such as `.ConditionalBranch`; an unknown value is an error."""
+    name = raw.strip().rsplit(".", 1)[-1]
+    if name not in valid:
+        raise ValueError(f"{context}: unknown value {raw.strip()!r}, expected one of {sorted(valid)}")
+    return name
+
+
+def _resolve_prior_regime(
+    kv: dict[str, str],
+    target: str,
+    prior_regimes: dict[str, dict[str, str]],
+) -> tuple[str, str]:
+    """Return `(prior_regime, prior_regime_audit)` for one registry entry.
+
+    In Lean both fields have defaults (`.DirectPriorFree`, `.UnauditedLegacy`). A
+    `DirectPriorFree` that nobody audited and no `PriorRegimeOf` instance declares is
+    only that default, so it is published as `"UnauditedLegacy"`.
+    """
+    audit = _parse_lean_ctor(
+        kv.get("priorRegimeAudit", ".UnauditedLegacy"),
+        _PRIOR_REGIME_AUDIT_VALID,
+        context=f"{target} priorRegimeAudit",
+    )
+    declared = prior_regimes.get(target) or prior_regimes.get(target.split(".")[-1])
+    if "priorRegime" in kv:
+        regime = _parse_lean_ctor(kv["priorRegime"], _PRIOR_REGIME_VALID, context=f"{target} priorRegime")
+    elif declared:
+        regime = declared["prior_regime"]
+    else:
+        regime = "DirectPriorFree"
+    if regime == "DirectPriorFree" and audit == "UnauditedLegacy" and not declared:
+        regime = "UnauditedLegacy"
+    return regime, audit
+
+
+def _check_registry_length(omn_src: str, registry: str, found: int) -> None:
+    """Compare the number of extracted entries with the `<registry>_length` theorem."""
+    m = re.search(
+        rf"\btheorem\s+{registry}_length\s*:\s*{registry}\.length\s*=\s*(\d+)",
+        omn_src,
+    )
+    if not m:
+        raise ValueError(f"Omnibus.lean: theorem {registry}_length not found, cannot check the entry count")
+    if found != int(m.group(1)):
+        raise ValueError(
+            f"Omnibus.lean: extracted {found} entries from {registry}, but {registry}_length says {m.group(1)}"
+        )
 
 
 def _module_domain(rel_path: str) -> str:
@@ -446,11 +502,12 @@ def _index_validation_corpus(val_dir: Path) -> dict[str, Any]:
                 t_name = m_pr.group(1)
                 body = head[m_pr.end() :]
                 fields = _extract_block_fields(body)
-                raw_pr = fields.get("priorRegime", "").strip().lstrip(".")
-                if "." in raw_pr:
-                    raw_pr = raw_pr.split(".")[-1]
                 prior_regimes[t_name] = {
-                    "prior_regime": raw_pr if raw_pr in _PRIOR_REGIME_VALID else "DirectPriorFree",
+                    "prior_regime": _parse_lean_ctor(
+                        fields.get("priorRegime", ""),
+                        _PRIOR_REGIME_VALID,
+                        context=f"PriorRegimeOf {t_name} priorRegime",
+                    ),
                     "prior_note": _unquote_lean_str(fields.get("priorNote", "")),
                 }
                 continue
@@ -502,7 +559,7 @@ def _index_validation_corpus(val_dir: Path) -> dict[str, Any]:
                     "etier": 4,
                     "n_trials": n_trials,
                     "k_wins": int(fields["kWins"]) if fields.get("kWins", "").isdigit() else None,
-                    "zero_bundled_raw_data": bool(prov.get("zero_bundled_raw_data", True)),
+                    "zero_bundled_raw_data": prov.get("zero_bundled_raw_data"),
                     "data_release_timestamp_utc": prov.get("data_release_timestamp_utc"),
                     "fixed_horizon_p_bound": eval_lean_numeric_expr(
                         fields.get("fixedHorizonPBound", ""), numeric_consts
@@ -572,7 +629,7 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
     idx = _index_validation_corpus(val_dir)
     omn_src = strip_lean_comments_preserve_strings(omn_path.read_text(encoding="utf-8"))
 
-    # 1. All validationChunk* entries (262 baseline)
+    # 1. All validationChunk* entries
     pred_rows: list[dict[str, Any]] = []
     chunk_re = re.compile(
         r"noncomputable def validationChunk\d+\s*:\s*List ValidatedPrediction\s*:=\s*\[(.*?)\n\s*\]",
@@ -594,18 +651,7 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
                 uncertainty=meas.get("uncertainty"),
                 bound=bound,
             )
-            # Resolve priorRegime from struct literal OR PriorRegimeOf instance OR DirectPriorFree
-            pr_lit = kv.get("priorRegime", "").strip().lstrip(".")
-            if "." in pr_lit:
-                pr_lit = pr_lit.split(".")[-1]
-            if pr_lit in _PRIOR_REGIME_VALID:
-                prior_regime = pr_lit
-            elif exp_id in idx["prior_regimes"]:
-                prior_regime = idx["prior_regimes"][exp_id]["prior_regime"]
-            elif exp_id.split(".")[-1] in idx["prior_regimes"]:
-                prior_regime = idx["prior_regimes"][exp_id.split(".")[-1]]["prior_regime"]
-            else:
-                prior_regime = "DirectPriorFree"
+            prior_regime, prior_audit = _resolve_prior_regime(kv, exp_id, idx["prior_regimes"])
 
             row: dict[str, Any] = {
                 "id": exp_id,
@@ -624,10 +670,12 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
                 "containment_mode": c_mode,
                 "padding_ratio": pad_ratio,
                 "prior_regime": prior_regime,
+                "prior_regime_audit": prior_audit,
             }
             pred_rows.append(row)
+    _check_registry_length(omn_src, "validationRegistry", len(pred_rows))
 
-    # 2. All refutationRegistry entries (95 baseline)
+    # 2. All refutationRegistry entries
     ref_rows: list[dict[str, Any]] = []
     ref_m = re.search(
         r"noncomputable def refutationRegistry\s*:\s*List RefutedBound\s*:=\s*\[(.*?)\n\s*\]",
@@ -657,7 +705,9 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
                 }
             )
 
-    # 3. All bandRegistry entries (62 baseline)
+    _check_registry_length(omn_src, "refutationRegistry", len(ref_rows))
+
+    # 3. All bandRegistry entries
     band_rows: list[dict[str, Any]] = []
     band_m = re.search(
         r"noncomputable def bandRegistry\s*:\s*List BandClaim\s*:=\s*\[(.*?)\n\s*\]",
@@ -679,6 +729,7 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
                 uncertainty=meas.get("uncertainty"),
                 bound=bd,
             )
+            prior_regime, prior_audit = _resolve_prior_regime(kv, datum, idx["prior_regimes"])
             band_rows.append(
                 {
                     "datum": datum,
@@ -691,10 +742,13 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
                     "bhi": round(bd["hi"], 12) if bd["hi"] is not None else None,
                     "containment_mode": c_mode,
                     "padding_ratio": pad_ratio,
+                    "prior_regime": prior_regime,
+                    "prior_regime_audit": prior_audit,
                 }
             )
+    _check_registry_length(omn_src, "bandRegistry", len(band_rows))
 
-    # 4. All rawValidationRegistry E4 discharges (1 baseline: hensen2015RawDataDischarge)
+    # 4. All rawValidationRegistry E4 discharges
     raw_rows: list[dict[str, Any]] = []
     raw_m = re.search(
         r"def rawValidationRegistry\s*:\s*List [^\n]+:=\s*\[(.*?)\]",
@@ -706,27 +760,28 @@ def extract_omnibus_data(physproof_repo: Path) -> dict[str, Any]:
             sym = item.strip()
             if not sym:
                 continue
-            info = idx["raw_discharges"].get(sym) or idx["raw_discharges"].get(sym.split(".")[-1]) or {}
+            info = idx["raw_discharges"].get(sym) or idx["raw_discharges"].get(sym.split(".")[-1])
+            if not info:
+                raise ValueError(f"rawValidationRegistry entry {sym}: definition not found")
+            if info["zero_bundled_raw_data"] is not True:
+                raise ValueError(
+                    f"rawValidationRegistry entry {sym}: no provenance with zeroBundledRawData := true found"
+                )
             raw_rows.append(
                 {
                     "id": sym,
-                    "module": info.get("module", "PhysProof.Validation.RawData.BellBridge"),
+                    "module": info["module"],
                     "etier": 4,
-                    "causal_status": info.get("causal_status", "RetrospectiveCanonical"),
+                    "causal_status": info["causal_status"],
                     "n_trials": info.get("n_trials"),
                     "k_wins": info.get("k_wins"),
                     "fixed_horizon_p_bound": info.get("fixed_horizon_p_bound"),
                     "anytime_ville_p_bound": info.get("anytime_ville_p_bound"),
-                    "kernel_scope": info.get(
-                        "kernel_scope",
-                        "Init-only DyadicLBInt anytime-valid Ville e-process & exact binomial tail",
-                    ),
-                    "off_kernel_scope": info.get(
-                        "off_kernel_scope",
-                        "None (100% raw trial count reduction; zeroBundledRawData=true)",
-                    ),
+                    "kernel_scope": info["kernel_scope"],
+                    "off_kernel_scope": info["off_kernel_scope"],
                 }
             )
+    _check_registry_length(omn_src, "rawValidationRegistry", len(raw_rows))
 
     return {
         "predictions": pred_rows,
@@ -1016,6 +1071,11 @@ def _mark_planned_status(
     manual_landed = landed_bridges or {}
     auto_landed = detected_bridges or {}
     meta_by_id = campaign_metadata or {}
+    for bid, mods in manual_landed.items():
+        found = (auto_landed.get(bid) or {}).get("lean_modules", [])
+        missing = [m for m in mods if m not in found]
+        if missing:
+            raise ValueError(f"bridge {bid}: {missing} not found as a merged bridge module in the PhysProof repository")
     for c in campaigns:
         target = int(c["etier"])
         receipt = receipts.get(c["id"])
@@ -1055,12 +1115,7 @@ def _mark_planned_status(
             c["kernel_scope"] = "PLANNED: " + c["kernel_scope"]
     for b in bridges:
         auto = auto_landed.get(b["id"])
-        manual_mods = manual_landed.get(b["id"])
-        if manual_mods:
-            modules = list(manual_mods)
-            theorems = list((auto or {}).get("theorems") or [f"{m}.verdict" for m in modules])
-            thm_count = int((auto or {}).get("theorem_count") or len(theorems))
-        elif auto:
+        if auto:
             modules = list(auto["lean_modules"])
             theorems = list(auto["theorems"])
             thm_count = int(auto["theorem_count"])
@@ -1314,12 +1369,13 @@ def emit_three_lab_v2_shards(
         campaign_metadata=campaign_metadata,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
+    # No trailing newline: the sha256 and sizes in lab-v2.json are those of exactly these bytes.
     for fname, key in (
         ("lab-v2.json", "lab_v2"),
         ("lab-omnibus.json", "lab_omnibus"),
         ("lab-campaigns.json", "lab_campaigns"),
     ):
-        text = json.dumps(bundle[key], ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n"
+        text = json.dumps(bundle[key], ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         assert_zero_pii(text, context=fname)
         (out_dir / fname).write_text(text, encoding="utf-8", newline="\n")
     return bundle["metrics"]
@@ -1345,7 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="BRIDGE=LEAN_MODULE",
-        help="Mark a bridge kernel-checked only with a merged Lean module (repeatable)",
+        help="Stop with an error unless this bridge's Lean module is merged in the PhysProof repository (repeatable)",
     )
     parser.add_argument(
         "--campaign-meta-json",

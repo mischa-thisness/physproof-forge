@@ -186,6 +186,7 @@ def _build_cic0_ndjson(
                 prop_expr_id=0,
                 level_one_id=1,
                 include_eq=False,
+                shared_names={"Eq": 5, "Eq.refl": 6, "u": 16},
             )
         )
         val_ie = 15

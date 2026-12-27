@@ -67,7 +67,7 @@ KERNEL_AUTHORITY: int = 0
 SCHEMA_PQC_SUPEROPT_RECEIPT: str = "physproof-pqc-superopt-receipt/v1"
 SCHEMA_SYSTEM_SIM: str = "physproof-system-sim/v1"
 MAX_CROSS_ISA_REPAIR_CHURN_RATIO: float = 0.40
-REQUIRED_RTL_MUTANTS: int = 11
+REQUIRED_RTL_MUTANTS: int = 15
 REQUIRED_CMOS_MUTANTS: int = 6
 REQUIRED_FORGED_LRAT_CONTROLS: int = 6
 
@@ -1639,7 +1639,8 @@ def build_x25519_carry_fold_program(
 
     # AArch64 and x86_64: r0..r4=h0..h4, r5=carry, r6=g0, r7=mask, r8=MASK51, r9=fold_const
     insns.append(PqcInsn("MOVI", 8, -1, -1, -1, MASK51, asm="movi mask51, #0x7ffffffffffff"))
-    insns.append(PqcInsn("MOVI", 9, -1, -1, -1, fold_const, asm=f"movi c19, #{fold_const}"))
+    if not (superoptimized and isa == "x86_64"):  # That path multiplies by an immediate instead.
+        insns.append(PqcInsn("MOVI", 9, -1, -1, -1, fold_const, asm=f"movi c19, #{fold_const}"))
 
     def emit_gen_pass() -> None:
         for src_r, dst_r, mult_wrap in ((0, 1, False), (1, 2, False), (2, 3, False), (3, 4, False), (4, 0, True)):
@@ -2529,18 +2530,26 @@ def apply_cross_isa_system_sim_transfer(
         counts = [int(c) for c in (given, prior_gate.get(key)) if c is not None]
         return min(counts) if counts else None
 
+    def highest_total(key: str, required: int) -> int:
+        return max(required, int(prior_gate.get(key) or 0))
+
+    # The transfer attempts below are nearly all clean, so they must not hide the churn of the seed.
+    seed_gate = evaluate_cross_isa_repair_churn_gate(total_attempts=prior_attempts, repair_attempts=prior_repairs)
+    if not seed_gate["ok"]:
+        raise ValueError(f"Carried SystemSIM seed repair-churn gate FAILED: {seed_gate['violations']}")
+
     gate = evaluate_cross_isa_repair_churn_gate(
         total_attempts=prior_attempts + transfer_attempts,
         repair_attempts=prior_repairs + transfer_repairs,
         rtl_killed=lowest_count("rtl_killed", rtl_killed),
-        rtl_total=REQUIRED_RTL_MUTANTS,
+        rtl_total=highest_total("rtl_total", REQUIRED_RTL_MUTANTS),
         cmos_killed=lowest_count("cmos_killed", cmos_killed),
-        cmos_total=REQUIRED_CMOS_MUTANTS,
+        cmos_total=highest_total("cmos_total", REQUIRED_CMOS_MUTANTS),
         forged_lrat_killed=lowest_count("forged_lrat_killed", forged_lrat_killed),
-        forged_lrat_total=REQUIRED_FORGED_LRAT_CONTROLS,
+        forged_lrat_total=highest_total("forged_lrat_total", REQUIRED_FORGED_LRAT_CONTROLS),
     )
     if not gate["ok"]:
-        raise ValueError(f"Cross-ISA SystemSIM repair-churn / 23-mutant gate FAILED: {gate['violations']}")
+        raise ValueError(f"Cross-ISA SystemSIM repair-churn / 27-mutant gate FAILED: {gate['violations']}")
     if not bool(mutant_suite.get("all_killed", False)):
         raise ValueError(f"Cross-ISA PQC mutant suite FAILED: {mutant_suite}")
 

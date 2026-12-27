@@ -8,13 +8,15 @@ Stdlib-only (`dependencies = []`, `KERNEL_AUTHORITY == 0`, zero PII):
      `PhysProof.YM.ym_gribov_copy_cic0`) via `forge/cic0/` (`base.cic0` + `algebra.cic0` +
      `ym_lattice.cic0`) into `lean4export 3.1.0` `.ndjson.gz` closures with strictly 0 axioms,
      0 Quot, and 0 opaque constants.
-  2. Fail-closed on all empirical inputs (zero silent clamping).
+  2. Refuses measured Wilson loops that are missing or fail the checks (zero silent clamping). Without
+     any results it builds a self-test from built-in values. Built-in links also replace measured ones
+     that can't be used. The receipt says in `links_source` and `wilson_loops_source` which were used.
   3. Verifies every closure through:
        - `guards.ndjson_pin.audit_closure(..., tier="zero_axiom")`
        - `guards.kernel_primitives` (arithmetic primitive soundness)
        - Unmodified Rust `nanoda_lib 0.4.33` (`physproof-live/public/kernel.wasm`)
        - Binary `.bdag` v0.1 (`forge/bdag_exporter.py`) verified by `physproof-live/public/noetheron.wasm`
-       - Independent binary Peano arithmetic `.mm0` / `.mmb` v1 co-anchor (`forge/mm0_edag_coanchor.py`)
+     and writes `.mm0` / `.mmb` v1 files (`forge/mm0_edag_coanchor.py`) that no checker reads here.
 """
 from __future__ import annotations
 
@@ -39,6 +41,7 @@ from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
 from forge.mm0_edag_coanchor import MulLtClaim, build_mm0_and_mmb
 from forge.nanoda_fastpath import (
+    KernelRefusal,
     NanodaFastPathError,
     resolve_default_kernel_wasm,
     verify_cic0_closure_with_nanoda,
@@ -533,7 +536,9 @@ def verify_bdag_with_noetheron(
         raise NanodaFastPathError(f"noetheron.wasm failed (rc={proc.returncode}): {proc.stderr[:300]}")
     out = json.loads(proc.stdout)
     if not out.get("ok") or int(out.get("rc", -1)) != 0:
-        raise NanodaFastPathError(f"noetheron.wasm REJECTED BDAG payload: {out}")
+        refusal = KernelRefusal(f"noetheron.wasm REJECTED BDAG payload: {out}")
+        refusal.rc = int(out.get("rc", -1))
+        raise refusal
     return out
 
 
@@ -660,8 +665,9 @@ def build_from_wave2_results(
 ) -> dict[str, Any]:
     """Build and dual-kernel verify both `ym_area_law_cic0` & `ym_gribov_copy_cic0` from Wave 2A JSON.
 
-    Strictly fail-closed: raises `ValueError` if empirical Wilson loops fail monotonicity or
-    Creutz positivity (`W(1,1)*W(2,2) < W(1,2)*W(2,1)`) — zero silent clamping.
+    Raises `ValueError` if the results have no Wilson loops, or if these fail monotonicity or
+    Creutz positivity (`W(1,1)*W(2,2) < W(1,2)*W(2,1)`) — zero silent clamping. Only an empty
+    `gpu_results` gives a self-test from built-in values.
     """
     t0 = time.perf_counter()
     su2 = gpu_results.get("su2_4d") or {}
@@ -690,6 +696,8 @@ def build_from_wave2_results(
         w33 = int(round(float(wl["3x3"]["mean"]) * w_den))
     elif beta_rows:
         raise ValueError("Wave 2A SU(2) beta_scan has no row satisfying W(3,3)<W(2,2)<W(1,1) and chi(2,2)>0")
+    elif gpu_results:
+        raise ValueError("Wave 2A results have no su2_4d.couplings or su2_4d.beta_scan rows")
     else:
         # Exact analytical SU(2) strong-coupling values at beta = 1/30: u = I_2(beta)/I_1(beta) ~ beta/4 = 1/120
         # Scaled deterministic self-test fixture (W(R,T) ~ (1/4)^(R*T))
@@ -784,6 +792,9 @@ def build_from_wave2_results(
 
     area_receipt["links_source"] = area_links
     area_receipt["wilson_loops_source"] = "measured" if chosen_row is not None else built_in
+    # The proof doesn't connect the two: its beta is a fixed number, not the coupling of the measured loops
+    area_receipt["beta_in_proof"] = f"{beta_num}/{beta_den}"
+    area_receipt["beta_of_wilson_loops"] = chosen_row[0].get("beta") if chosen_row is not None else None
 
     # Compact 2^3 exact non-Abelian stereographic Pythagorean Gribov witness
     gribov_links = built_in
@@ -864,6 +875,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--out-dir", type=Path, required=True, help="Output directory for .ndjson.gz/.bdag/.mm0/.mmb")
     args = ap.parse_args(argv)
     results = json.loads(args.results_json.read_text(encoding="utf-8")) if args.results_json else {}
+    if args.results_json and not results:
+        ap.error("--results-json is empty; leave it out to build the self-test from built-in values")
     summary = build_from_wave2_results(results, args.out_dir)
     print(json.dumps(summary, indent=2))
     return 0

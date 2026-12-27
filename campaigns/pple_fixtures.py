@@ -10,7 +10,8 @@ Implements Step 3 of `docs/research/engine_observatory_activation_plan.md`:
          IEEE CRC32 trailer);
       2. `engine-nodes-1.bin` (`kind = 1`, `epoch_id = 1`, 10-node search-tree DAG
          covering the 4 anomaly-free UV templates, 4 planted negative controls, and
-         Cert #2 `nanoda_lib 0.4.33` Wasm verification);
+         Cert #2). A certificate is marked as kernel-verified only if the caller names its
+         SHA-256 as one that `nanoda_lib` accepted; this script runs no kernel itself;
   - Self-validates both binaries with pure-Python `validate_pple_v1_index_bytes` /
     `validate_pple_v1_shard_bytes` AND (when `--edge-wasm` is supplied) directly
     against `physproof-live/src/edge.wasm::validate_pple == 0`.
@@ -22,6 +23,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from collections.abc import Collection
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,9 @@ CERT1_REL_PATH = "PhysProof/Targets/TheoryCerts/Mvw2Pilot/Cert.lean"
 CERT2_REL_PATH = "PhysProof/Targets/TheoryCerts/UvZPrimeLeptoquark/Cert.lean"
 CONTRACT_REL_PATH = "PhysProof/Targets/TheoryCerts/Contract.lean"
 
+CERT_FLAGS_KERNEL_VERIFIED = 0x0067  # verified_pass + nanoda_ok + hygiene_ok + layer 6
+CERT_FLAGS_NOT_CHECKED = 0x0060  # layer 6 only
+
 
 def _sha256_file_bytes(path: Path) -> str:
     if not path.is_file():
@@ -123,10 +128,15 @@ def generate_split_pple_v1_fixtures(
     physproof_sha: str = "",
     anchor_timestamp_ms: int = DEFAULT_ANCHOR_TIMESTAMP_MS,
     epoch_id: int = 1,
-    cert2_decls_checked: int = 1922,
-    cert2_verify_ms: int = 248,
+    nanoda_verified_sha256: Collection[str] = (),
+    cert2_decls_checked: int | None = None,
+    cert2_verify_ms: int = 0,
 ) -> dict[str, Any]:
-    """Deterministically build validated `engine.bin` (kind=0) and `engine-nodes-1.bin` (kind=1)."""
+    """Deterministically build validated `engine.bin` (kind=0) and `engine-nodes-1.bin` (kind=1).
+
+    `nanoda_verified_sha256` holds the digests of the certificate files that a real `nanoda_lib` run
+    accepted. A certificate with any other digest is written as not checked.
+    """
     for label, hex_val in (("cert1_sha256", cert1_sha256), ("cert2_sha256", cert2_sha256)):
         if len(hex_val) != 64 or not all(c in "0123456789abcdef" for c in hex_val.lower()):
             raise ValueError(f"{label} must be a 64-char hex SHA-256 digest")
@@ -134,6 +144,9 @@ def generate_split_pple_v1_fixtures(
     c1_bytes = bytes.fromhex(cert1_sha256)
     c2_bytes = bytes.fromhex(cert2_sha256)
     sha_tag = physproof_sha.lower()[:40]
+    verified_digests = {d.strip().lower() for d in nanoda_verified_sha256}
+    cert1_ok = cert1_sha256.lower() in verified_digests
+    cert2_ok = cert2_sha256.lower() in verified_digests
 
     # 1. Rolling index (`engine.bin`, kind=0: 6 episodes, 6 MAP-Elites cells)
     episodes: list[PpleEpisode] = [
@@ -142,7 +155,7 @@ def generate_split_pple_v1_fixtures(
             timestamp_ms=anchor_timestamp_ms - 5000,
             epoch_id=epoch_id,
             target="PhysProof.TheoryCerts.Mvw2Pilot.Cert",
-            flags=0x0067,  # verified_pass + nanoda_ok + hygiene_ok + layer 6
+            flags=CERT_FLAGS_KERNEL_VERIFIED if cert1_ok else CERT_FLAGS_NOT_CHECKED,
             cu_consumed=0.0,
             commit_or_pin_sha256=c1_bytes,
         )
@@ -196,7 +209,7 @@ def generate_split_pple_v1_fixtures(
             timestamp_ms=anchor_timestamp_ms,
             epoch_id=epoch_id,
             target="PhysProof.TheoryCerts.UvZPrimeLeptoquark.Cert",
-            flags=0x0067,
+            flags=CERT_FLAGS_KERNEL_VERIFIED if cert2_ok else CERT_FLAGS_NOT_CHECKED,
             cu_consumed=0.0,
             commit_or_pin_sha256=c2_bytes,
         )
@@ -271,15 +284,18 @@ def generate_split_pple_v1_fixtures(
         )
         next_nid += 1
 
+    cert2_summary = f"cert2:UvZPrimeLeptoquark nanoda_ok={cert2_ok}"
+    if cert2_ok and cert2_decls_checked is not None:
+        cert2_summary += f" decls={cert2_decls_checked}"
     shard_nodes.append(
         PpleShardNode(
             episode_id=cert2_ep_idx + 1,
             node_id=next_nid,
             parent_node_id=1,
-            summary=f"cert2:UvZPrimeLeptoquark nanoda_ok=True decls={cert2_decls_checked}",
-            status_flags=0x0003,
+            summary=cert2_summary,
+            status_flags=0x0003 if cert2_ok else 0x0000,
             score=float(WAVE2_UV_BENCHMARK_ROWS[0]["log_b10"]),
-            elapsed_ms=int(cert2_verify_ms),
+            elapsed_ms=int(cert2_verify_ms) if cert2_ok else 0,
             digest_prefix=c2_bytes[:16],
         )
     )
@@ -299,6 +315,8 @@ def generate_split_pple_v1_fixtures(
             "contract_sha256": contract_sha256,
             "cert1_sha256": cert1_sha256,
             "cert2_sha256": cert2_sha256,
+            "cert1_nanoda_ok": cert1_ok,
+            "cert2_nanoda_ok": cert2_ok,
             "anchor_timestamp_ms": anchor_timestamp_ms,
             "engine_bin": {
                 "filename": "engine.bin",
@@ -331,6 +349,9 @@ def emit_pple_fixtures_from_repo(
     edge_wasm_path: Path | None = None,
     physproof_sha: str | None = None,
     anchor_timestamp_ms: int = DEFAULT_ANCHOR_TIMESTAMP_MS,
+    nanoda_verified_sha256: Collection[str] = (),
+    cert2_decls_checked: int | None = None,
+    cert2_verify_ms: int = 0,
 ) -> dict[str, Any]:
     """Generate split `PPLE v1` fixtures from a `PhysProof` checkout & verify with `edge.wasm`."""
     c1_sha = _sha256_file_bytes(physproof_repo / CERT1_REL_PATH)
@@ -345,6 +366,9 @@ def emit_pple_fixtures_from_repo(
         contract_sha256=contract_sha,
         physproof_sha=head_sha,
         anchor_timestamp_ms=anchor_timestamp_ms,
+        nanoda_verified_sha256=nanoda_verified_sha256,
+        cert2_decls_checked=cert2_decls_checked,
+        cert2_verify_ms=cert2_verify_ms,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     idx_path = out_dir / "engine.bin"
@@ -388,6 +412,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--physproof-sha", default=None, help="Explicit 40-char PhysProof main SHA")
     parser.add_argument("--timestamp-ms", type=int, default=DEFAULT_ANCHOR_TIMESTAMP_MS)
+    parser.add_argument(
+        "--nanoda-verified-sha256",
+        action="append",
+        default=[],
+        help="SHA-256 of a Cert.lean that a nanoda_lib run accepted (repeatable); others are written as not checked",
+    )
+    parser.add_argument("--cert2-decls", type=int, default=None, help="Declarations checked in that run of Cert #2")
+    parser.add_argument("--cert2-verify-ms", type=int, default=0, help="Duration of that run of Cert #2")
     args = parser.parse_args(argv)
 
     manifest = emit_pple_fixtures_from_repo(
@@ -396,6 +428,9 @@ def main(argv: list[str] | None = None) -> int:
         edge_wasm_path=Path(args.edge_wasm).resolve() if args.edge_wasm else None,
         physproof_sha=args.physproof_sha,
         anchor_timestamp_ms=args.timestamp_ms,
+        nanoda_verified_sha256=args.nanoda_verified_sha256,
+        cert2_decls_checked=args.cert2_decls,
+        cert2_verify_ms=args.cert2_verify_ms,
     )
     print(json.dumps(manifest, indent=2, sort_keys=True))
     return 0

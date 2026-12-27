@@ -88,20 +88,20 @@ def _sha256_obj(obj: Any) -> str:
     return hashlib.sha256(_canonical_json_bytes(obj)).hexdigest()
 
 
-def _iter_nested_keys_and_strings(obj: Any, prefix: str = "") -> list[tuple[str, str]]:
-    """Collect (path, value_str) for all string leaves and detect nested keys."""
-    out: list[tuple[str, str]] = []
+def _iter_nested_keys_and_strings(obj: Any, prefix: str = "") -> list[tuple[str, str, bool]]:
+    """Collect (path, text, is_key) for all nested keys and string leaves."""
+    out: list[tuple[str, str, bool]] = []
     if isinstance(obj, Mapping):
         for k, v in obj.items():
             ks = str(k)
             child = f"{prefix}.{ks}" if prefix else ks
-            out.append((child, f"__KEY__:{ks}"))
+            out.append((child, ks, True))
             out.extend(_iter_nested_keys_and_strings(v, child))
     elif isinstance(obj, (list, tuple)):
         for i, item in enumerate(obj):
             out.extend(_iter_nested_keys_and_strings(item, f"{prefix}[{i}]"))
     elif isinstance(obj, str):
-        out.append((prefix, obj))
+        out.append((prefix, obj, False))
     return out
 
 
@@ -140,16 +140,15 @@ def validate_spec_amendment(
         violations.append("missing_target_decl")
 
     # 1. Proof-blindness firewall (no leaked proof attempts / prover transcripts / PII)
-    for path, val in _iter_nested_keys_and_strings(proposal):
-        if val.startswith("__KEY__:"):
-            raw_key = val[len("__KEY__:") :].strip().lower()
+    for path, val, is_key in _iter_nested_keys_and_strings(proposal):
+        if is_key:
+            raw_key = val.strip().lower()
             if raw_key in FORBIDDEN_PROOF_LEAK_KEYS:
                 violations.append(f"proof_blindness_violation_key: {path}")
-        else:
-            if _PROOF_LEAK_MARKERS_RE.search(val):
-                violations.append(f"proof_blindness_violation_text: {path}")
-            if find_pii_or_local_paths(val):
-                violations.append(f"pii_or_local_path_leak: {path}")
+        if _PROOF_LEAK_MARKERS_RE.search(val):
+            violations.append(f"proof_blindness_violation_text: {path}")
+        if find_pii_or_local_paths(val):
+            violations.append(f"pii_or_local_path_leak: {path}")
 
     # 2. Anti-collusion: distinct non-empty proposer and proof-blind critic
     proposer_id = str(proposal.get("proposer_id") or "").strip()
@@ -250,6 +249,11 @@ def validate_spec_amendment(
     }
 
 
+def _log_lines(log_path: Path) -> list[str]:
+    # Only "\n" ends an entry: str.splitlines() would also split at U+2028, U+2029 and U+0085 inside a text
+    return [ln for ln in log_path.read_text(encoding="utf-8").split("\n") if ln.strip()]
+
+
 def append_amendment_log(
     log_path: Path,
     proposal: Mapping[str, Any],
@@ -262,7 +266,7 @@ def append_amendment_log(
     prev_hash = GENESIS_CHAIN_HASH
     seq = 1
     if log_path.is_file():
-        lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        lines = _log_lines(log_path)
         if lines:
             last = json.loads(lines[-1])
             prev_hash = str(last.get("entry_sha256") or "")
@@ -283,13 +287,20 @@ def append_amendment_log(
     return entry
 
 
-def verify_amendment_log(log_path: Path) -> dict[str, Any]:
-    """Verify hash-chain continuity and schema of an `amendments.jsonl` audit log."""
+def verify_amendment_log(log_path: Path, *, known_tip: str | None = None) -> dict[str, Any]:
+    """Verify hash-chain continuity and schema of an `amendments.jsonl` audit log.
+
+    A log whose last entries were cut off is still a valid chain. To notice that, pass `known_tip`: the
+    `chain_tip` of an earlier verification, kept outside the log. `known_tip_checked` says whether that was done.
+    """
     if not log_path.is_file():
         return {"ok": False, "entries": 0, "violations": [f"missing_log: {log_path}"]}
-    lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    lines = _log_lines(log_path)
     violations: list[str] = []
+    if not lines:
+        violations.append("empty_log")
     expected_prev = GENESIS_CHAIN_HASH
+    tip_found = False
     for idx, raw in enumerate(lines, start=1):
         try:
             entry = json.loads(raw)
@@ -307,10 +318,14 @@ def verify_amendment_log(log_path: Path) -> dict[str, Any]:
         if entry.get("entry_sha256") != recomputed:
             violations.append(f"line_{idx}_entry_hash_tampered")
         expected_prev = str(entry.get("entry_sha256") or "")
+        tip_found = tip_found or expected_prev == known_tip
+    if known_tip is not None and not tip_found:
+        violations.append(f"known_tip_missing: {known_tip!r} is not in the log, so entries were removed or replaced")
     return {
         "ok": len(violations) == 0,
         "entries": len(lines),
         "chain_tip": expected_prev,
+        "known_tip_checked": known_tip is not None,
         "violations": violations,
     }
 
@@ -334,6 +349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_ver = sub.add_parser("verify-log", help="Verify hash-chain integrity of an amendments.jsonl log")
     p_ver.add_argument("--log", type=Path, required=True)
+    p_ver.add_argument("--known-tip", help="chain_tip of an earlier verify-log run; must still be in the log")
 
     args = ap.parse_args(argv)
     if args.cmd == "validate":
@@ -349,7 +365,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(entry, indent=2, ensure_ascii=False))
         return 0 if entry["result"]["ok"] else 1
     if args.cmd == "verify-log":
-        rep = verify_amendment_log(args.log)
+        rep = verify_amendment_log(args.log, known_tip=args.known_tip)
         print(json.dumps(rep, indent=2, ensure_ascii=False))
         return 0 if rep["ok"] else 1
     return 2

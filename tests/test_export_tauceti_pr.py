@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tools import export_tauceti_pr as etp
 
@@ -233,10 +235,12 @@ class TestExportTauCetiPr(unittest.TestCase):
         pii_samples = [
             ("HomePath", "/-! Note — loaded from /home/alice/project/foo.lean. -/\ntheorem t : 1 = 1 := rfl\n"),
             ("Email", "/-! Contact — alice.test@gmail.com. -/\ntheorem t : 1 = 1 := rfl\n"),
-            ("TailscaleIp", "/-! Server — 100.79.76.125. -/\ntheorem t : 1 = 1 := rfl\n"),
-            ("Host", "/-! Built on m-legion-om. -/\ntheorem t : 1 = 1 := rfl\n"),
+            ("TailscaleIp", "/-! Server — 100.64.0.1. -/\ntheorem t : 1 = 1 := rfl\n"),
+            ("Host", "/-! Built on example-workstation. -/\ntheorem t : 1 = 1 := rfl\n"),
         ]
-        with tempfile.TemporaryDirectory() as td:
+        # Invented address and host name: real ones do not belong in a published test
+        blocked_host = mock.patch.object(etp, "WORKSTATION_HOST_RE", re.compile(r"\bexample-workstation\b"))
+        with tempfile.TemporaryDirectory() as td, blocked_host:
             root = Path(td)
             _make_fake_repo(root)
             for name, body in pii_samples:

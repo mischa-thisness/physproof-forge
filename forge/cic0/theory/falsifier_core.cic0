@@ -3,7 +3,8 @@
 --   1. Loewner Square Non-Monotonicity on Sym_2(R)
 --   2. Kirkwood-Dirac Quasiprobability Positivity Breach on 2x2 POVMs
 --   3. Arbitrary-Dimension I_{3322} <= 1/4 Breach (d = 15 Pal-Vertesi Strategy)
---   4. Exact Z[2^(1/3)] 4th-Order Yoshida Symplectic Linear Stability Breach
+--   4. Exact Z[2^(1/3)] 4th-Order Yoshida Symplectic Linear Stability Breach. This one also
+--      assumes an element c with c*c*c = 2, so it holds over R but says nothing over Q.
 --
 -- Strictly 0 axioms, 0 Quot, 0 opaque, ZERO native Nat arithmetic shortcuts
 -- (`Nat.add`, `Nat.mul`, `Nat.ble`, `Nat.beq`, and non-zero `natVal` literals never

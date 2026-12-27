@@ -83,6 +83,20 @@ def evaluate_suite_gates(suite_metrics: dict[str, Any]) -> SuiteGateVerdict:
     )
 
 
+def _rtx5090_environment_errors(env: Any) -> list[str]:
+    """Return why `env` does not describe a CUDA run on an RTX 5090 (empty list means it does)."""
+    if not isinstance(env, dict):
+        return ["environment must be an object"]
+    errs: list[str] = []
+    if env.get("cuda_available") is not True:
+        errs.append(f"environment.cuda_available must be True, got {env.get('cuda_available')!r}")
+    if not str(env.get("device")).startswith("cuda"):
+        errs.append(f"environment.device must be cuda, got {env.get('device')!r}")
+    if "RTX 5090" not in str(env.get("gpu_name")):
+        errs.append(f"environment.gpu_name must be an RTX 5090, got {env.get('gpu_name')!r}")
+    return errs
+
+
 def validate_sbi_calibration_report(report: dict[str, Any]) -> tuple[bool, list[str]]:
     """Fail-closed validator for RTX 5090 `sbi v0.28.0` G2-Phase2 telemetry JSON."""
     errs: list[str] = []
@@ -92,6 +106,7 @@ def validate_sbi_calibration_report(report: dict[str, Any]) -> tuple[bool, list[
         errs.append(f"trust_tier must be {REQUIRED_CLASS_C_TRUST_TIER!r}")
     if report.get("cu_consumed") != 0.0:
         errs.append(f"cu_consumed must be 0.0 for local RTX 5090 run, got {report.get('cu_consumed')!r}")
+    errs.extend(_rtx5090_environment_errors(report.get("environment")))
 
     suites = report.get("suites")
     if not isinstance(suites, list) or len(suites) == 0:
@@ -376,7 +391,7 @@ def _run_single_suite(
     mahal_norms = np.sqrt(np.einsum("ij,jk,ik->i", raw_shifts, spec["inv_cov"], raw_shifts))
     sys_shift_np = raw_shifts * (6.5 / np.maximum(mahal_norms, 1e-12))[:, None]
     sys_shift_t = torch.tensor(sys_shift_np, dtype=torch.float32, device=device)
-    eps_ood = (torch.randn_like(x_ood_clean) @ chol_t.T) * 1.5
+    eps_ood = torch.randn_like(x_ood_clean) @ chol_t.T
     x_ood = x_ood_clean + eps_ood + sys_shift_t
 
     samples_ood = posterior.sample_batched((k_screen,), x=x_ood, show_progress_bars=False)
@@ -386,7 +401,8 @@ def _run_single_suite(
     # Exact chi2 goodness-of-fit threshold on residual degrees of freedom (dof = obs_dim - ndim + 2
     # finite-K safety margin at alpha = 0.005 ensures <= 1% ID false-rejection rate)
     dof_resid = max(1, obs_dim - ndim)
-    chi2_gof_thresh = float(chi2.ppf(0.995, df=dof_resid + 2))
+    gof_alpha, gof_dof = 0.005, dof_resid + 2
+    chi2_gof_thresh = float(chi2.ppf(1.0 - gof_alpha, df=gof_dof))
     id_min_chi2_np = chi2_best.cpu().numpy()
     ood_min_chi2_np = chi2_ood_best.cpu().numpy()
     id_false_rej = float(np.mean(id_min_chi2_np > chi2_gof_thresh))
@@ -443,7 +459,9 @@ def _run_single_suite(
         "misspecification_gate": {
             "n_ood": n_ood,
             "dof_residual": dof_resid,
-            "chi2_gof_threshold_p0p01": round(chi2_gof_thresh, 4),
+            "chi2_gof_threshold": round(chi2_gof_thresh, 4),
+            "chi2_gof_alpha": gof_alpha,
+            "chi2_gof_dof": gof_dof,
             "id_median_min_chi2": round(float(np.median(id_min_chi2_np)), 4),
             "ood_median_min_chi2": round(float(np.median(ood_min_chi2_np)), 4),
             "id_false_rejection_rate": round(id_false_rej, 4),
@@ -475,6 +493,11 @@ def run_rtx5090_calibration(
         else 0.0
     )
     cc = torch.cuda.get_device_capability(0) if use_cuda else (0, 0)
+    env_errs = _rtx5090_environment_errors(
+        {"cuda_available": use_cuda, "device": device, "gpu_name": gpu_name}
+    )
+    if env_errs:
+        raise RuntimeError(f"RTX 5090 calibration needs a CUDA RTX 5090: {env_errs}")
 
     suites_cfg = [
         {

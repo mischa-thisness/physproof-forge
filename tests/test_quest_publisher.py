@@ -235,7 +235,9 @@ class TestQuestPublisher(unittest.TestCase):
         url, hdrs, body = captured[0]
         self.assertIn("room=lab", url)
         self.assertEqual(hdrs["X-physproof-op"], "ingest")
-        self.assertEqual(body["events"][0]["kind"], "gate")
+        # The room knows no kind "gate", so the category travels in the text.
+        self.assertEqual(body["events"][0]["kind"], "status")
+        self.assertEqual(body["events"][0]["text"], "[gate] GW0 check")
 
         # Also supports header op_mode="header" (X-PhysProof-Op: ingest&room=lab)
         res_hdr = emit_lab_room_events(

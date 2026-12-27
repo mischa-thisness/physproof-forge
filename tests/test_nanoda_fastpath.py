@@ -273,12 +273,15 @@ class TestNanodaFastPath(unittest.TestCase):
         with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions of .*'Nat.add'.*refuted"):
             self._verify(text, "two", kernel)
         self.assertEqual(seen, ["_forge_audit.Nat.mod.law2"])
-        if not missing_kernel():
-            receipt = self._verify(text, "two")
-            self.assertEqual(receipt["primitives"]["law_checked"], list(LAWS))
-            self.assertRegex(receipt["kernel_wasm_sha256"], "^[0-9a-f]{64}$")
-            with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions"):
-                self._verify(closure(LOGIC, NAT, definition("Nat.add", 1), "theorem zero : Nat.add 0 0 = 0 := rfl"), "zero")
+
+    @needs_kernel
+    def test_real_kernel_checks_the_arithmetic(self) -> None:
+        text = closure(LOGIC, NAT, *HONEST.values(), "theorem two : Nat.add 1 1 = 2 := rfl")
+        receipt = self._verify(text, "two")
+        self.assertEqual(receipt["primitives"]["law_checked"], list(LAWS))
+        self.assertRegex(receipt["kernel_wasm_sha256"], "^[0-9a-f]{64}$")
+        with self.assertRaisesRegex(NanodaFastPathError, "not confirm the definitions"):
+            self._verify(closure(LOGIC, NAT, definition("Nat.add", 1), "theorem zero : Nat.add 0 0 = 0 := rfl"), "zero")
 
     def test_kernel_has_to_accept_string_literals_too(self) -> None:
         text = closure(LOGIC, NAT, *BASIC.values(), STRINGS, "inductive String : Type | ofList (l : List Char) : String", SAME)

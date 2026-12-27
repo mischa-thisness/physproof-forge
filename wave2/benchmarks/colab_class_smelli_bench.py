@@ -34,11 +34,14 @@ except ImportError:
     REQUIRED_CLASS_C_TRUST_TIER = "class_c_empirical_unverified_by_kernel"
 
     def find_pii_or_local_paths(text: str) -> list[str]:
-        return []
+        # Without the guard nothing can be called clean, so every text counts as a finding.
+        return ["[pii_guard_unavailable] guards.pple_receipt could not be imported"]
 
 SCHEMA_VERSION = "physproof-g2-colab-bench/v1"
 COLAB_CPU_HIGH_RAM_CU_PER_HR = 0.26
 GATE_G2_MAX_CU_PER_EPISODE = 1.5
+ACT_DR6_REFERENCE_CHISQ = 695.5870410399649  # Official ACT DR6 test spectrum, A_act=1.01, P_act=0.95
+ACT_DR6_REFERENCE_CHISQ_TOL = 1e-5  # Just above the 6 decimals stored in the report
 WIN11_SPAWN_SMELLI_QUARKS_MS_BASELINE = 4200.0  # Measured MVW2 Win11 spawn/post-hoc baseline per eval
 
 
@@ -134,6 +137,13 @@ def validate_colab_bench_report(report: dict[str, Any]) -> tuple[bool, list[str]
     candl_sec = report.get("candl_bench", {})
     if isinstance(candl_sec, dict) and candl_sec.get("package_name") != "candl-like":
         errs.append(f"candl_bench.package_name must be 'candl-like', got {candl_sec.get('package_name')!r}")
+    ref_chisq = candl_sec.get("reference_chisq") if isinstance(candl_sec, dict) else None
+    if not isinstance(ref_chisq, (int, float)) or not (
+        abs(ref_chisq - ACT_DR6_REFERENCE_CHISQ) <= ACT_DR6_REFERENCE_CHISQ_TOL
+    ):
+        errs.append(
+            f"candl_bench.reference_chisq must match the official ACT DR6 value {ACT_DR6_REFERENCE_CHISQ}, got {ref_chisq!r}"
+        )
 
     proj = report.get("cost_projection", {})
     if isinstance(proj, dict):
@@ -480,7 +490,7 @@ def benchmark_candl_like_act_dr6(*, n_evals: int = 100, vmap_batch: int = 256) -
     vg_fn = jax.jit(jax.value_and_grad(eval_logl, argnums=(0, 1)))
     vmap_fn = jax.jit(jax.vmap(eval_logl, in_axes=(0, 0)))
 
-    # Compile warm-up & verify exact official ACT DR6 reference chi^2 = 695.5870410399649
+    # Compile warm-up & evaluate the official ACT DR6 reference chi^2 (checked by validate_colab_bench_report)
     t_jit0 = time.perf_counter()
     ref_chisq = float(eval_chisq(jnp.array(1.01), jnp.array(0.95)).block_until_ready())
     val0 = float(eval_logl(jnp.array(1.01), jnp.array(0.95)).block_until_ready())
@@ -533,7 +543,7 @@ def benchmark_candl_like_act_dr6(*, n_evals: int = 100, vmap_batch: int = 256) -
         "jit_compile_s": round(jit_compile_s, 3),
         "reference_chisq": round(ref_chisq, 6),
         "official_test_chisq": 695.587041,
-        "reference_chisq_abs_err": round(abs(ref_chisq - 695.5870410399649), 8),
+        "reference_chisq_abs_err": round(abs(ref_chisq - ACT_DR6_REFERENCE_CHISQ), 8),
         "reference_logl": round(val0, 6),
         "reference_grad": [round(float(g0), 6), round(float(g1), 6)],
         "single_jit": _summarize_ms(single_ms),
@@ -554,6 +564,11 @@ def run_linux_benchmark(
     out_json: Path | None = None,
 ) -> dict[str, Any]:
     """Run all three Gate G2-Phase2 Linux CPU High-RAM benchmarks and emit telemetry."""
+    if find_pii_or_local_paths(""):
+        raise RuntimeError(
+            "PII guard unavailable: copy the guards/ package along with this file and run from the "
+            "repository root with `python -m wave2.benchmarks.colab_class_smelli_bench`"
+        )
     _set_single_thread_blas()
     t_all0 = time.perf_counter()
     cpu_cnt = os.cpu_count() or 2

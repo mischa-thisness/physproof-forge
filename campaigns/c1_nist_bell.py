@@ -534,6 +534,13 @@ def dyadic_lb_from_rat(num: int, den: int, *, prec_bits: int = 128) -> DyadicLB1
     return DyadicLB128(mant, -prec_bits).normalize128()
 
 
+def ville_p_upper_from_log10(log10_wealth: float) -> float:
+    """Ville bound `p <= 1/W` as a float that stays an upper bound: never below 1e-300, never 0."""
+    if not math.isfinite(log10_wealth) or log10_wealth <= 0.0:
+        return 1.0
+    return 10.0 ** -min(log10_wealth, 300.0)
+
+
 def evaluate_k1_ville_holdout(
     counts: Sequence[int],
     numerators: Sequence[int],
@@ -578,12 +585,6 @@ def evaluate_k1_ville_holdout(
     log10_w = wealth.log10_lower_bound()
     log2_w = wealth.log2_lower_bound()
     p_upper_exp10 = -log10_w if math.isfinite(log10_w) else 0.0
-    if p_upper_exp10 >= 0.0:
-        p_upper = 1.0
-    elif p_upper_exp10 <= -300.0:
-        p_upper = 0.0
-    else:
-        p_upper = 10.0 ** p_upper_exp10
     return {
         "n_trials": sum(counts),
         "counts_16": [int(c) for c in counts],
@@ -597,7 +598,7 @@ def evaluate_k1_ville_holdout(
         "log2_wealth_float_ref": round(exact_log2_float, 6),
         "log10_wealth_lb": round(log10_w, 6),
         "ville_p_upper_log10": round(p_upper_exp10, 6),
-        "ville_p_upper": p_upper,
+        "ville_p_upper": ville_p_upper_from_log10(log10_w),
         "violates_lhv_1e3": log10_w >= 3.0,
         "violates_lhv_1e6": log10_w >= 6.0,
     }
@@ -947,6 +948,8 @@ for spec in SPECS:
     dl_s = round(time.time() - t0, 2)
     t1 = time.time()
     merkle = hash_and_merkle(local_p)
+    if merkle['total_bytes'] != spec['expected_bytes']:
+        raise SystemExit(f"c1_file_size_mismatch: {{rid}} has {{merkle['total_bytes']}} bytes, the registry pins {{spec['expected_bytes']}}")
     hash_s = round(time.time() - t1, 2)
     t2 = time.time()
     red = reduce_hdf5(local_p, rid)
@@ -979,6 +982,16 @@ def verify_embedded_script_syntax(shell_script: str) -> None:
         raise ValueError("Missing embedded Python heredoc")
     py_body = shell_script.split(marker, 1)[1].rsplit("\nPY", 1)[0]
     compile(py_body, "<c1_colab_remote>", "exec")
+
+
+def _pinned_merkle(run_id: str, run: dict[str, Any]) -> dict[str, Any]:
+    """The hashes of a run's file, once its size is the one pinned in `NIST_C1_RUNS`."""
+    merkle, expected = run["merkle"], NIST_C1_RUNS[run_id]["expected_bytes"]
+    if merkle["total_bytes"] != expected:
+        raise ValueError(
+            f"c1_file_size_mismatch: {run_id!r} has {merkle['total_bytes']} bytes, the registry pins {expected}"
+        )
+    return {**merkle, "expected_bytes": expected}
 
 
 def synthesize_c1_certificate_bundle(
@@ -1025,7 +1038,7 @@ def synthesize_c1_certificate_bundle(
         holdouts[rid] = {
             "run_id": rid,
             "role": "holdout_test",
-            "merkle": r["merkle"],
+            "merkle": _pinned_merkle(rid, r),
             "raw_lengths": red["raw_lengths"],
             "valid_trials": red["valid_trials"],
             "double_fire_a_mapped_to_0": red["double_fire_a_mapped_to_0"],
@@ -1108,10 +1121,10 @@ def synthesize_c1_certificate_bundle(
             "pef_full16_numerators": pef_f_1e3["numerators"],
             "holdouts_full16": sens_runs,
             "combined_log10_wealth_lb": round(sens_comb_l10, 6),
-            "combined_ville_p_upper": 10.0 ** (-sens_comb_l10) if sens_comb_l10 > 0 else 1.0,
+            "combined_ville_p_upper": ville_p_upper_from_log10(sens_comb_l10),
         }
 
-    return {
+    cert = {
         "schema": "physproof-c1-nist-bell-v2",
         "campaign_id": "C1",
         "etier": 4,
@@ -1129,7 +1142,7 @@ def synthesize_c1_certificate_bundle(
             "run_id": CALIBRATION_RUN_ID,
             "role": "calibration_only",
             "w0_excluded": True,
-            "merkle": runs[CALIBRATION_RUN_ID]["merkle"],
+            "merkle": _pinned_merkle(CALIBRATION_RUN_ID, runs[CALIBRATION_RUN_ID]),
             "valid_trials": cal_red["valid_trials"],
             "win5_start_bit": cal_red.get("win5_start_bit"),
             "win5_mask_hex": cal_red.get("win5_mask_hex"),
@@ -1146,13 +1159,13 @@ def synthesize_c1_certificate_bundle(
                 "dyadic_mant": str(comb_full_w.mant),
                 "dyadic_exp": int(comb_full_w.exp),
                 "log10_wealth_lb": round(comb_full_l10, 6),
-                "ville_p_upper": 10.0 ** (-comb_full_l10) if comb_full_l10 > 0 else 1.0,
+                "ville_p_upper": ville_p_upper_from_log10(comb_full_l10),
             },
             "win5": {
                 "dyadic_mant": str(comb_win5_w.mant),
                 "dyadic_exp": int(comb_win5_w.exp),
                 "log10_wealth_lb": round(comb_win5_l10, 6),
-                "ville_p_upper": 10.0 ** (-comb_win5_l10) if comb_win5_l10 > 0 else 1.0,
+                "ville_p_upper": ville_p_upper_from_log10(comb_win5_l10),
             },
         },
         "tau_sensitivity_1e3": sens_1e3,
@@ -1179,6 +1192,14 @@ def synthesize_c1_certificate_bundle(
             ),
         },
     }
+    failed = [
+        name
+        for name in ("negative_control_lhv_uniform", "negative_control_lhv_biased_worst_corner")
+        if not cert[name]["pass_no_false_violation"]
+    ]
+    if failed:
+        raise ValueError(f"c1_negative_control_failed: {', '.join(failed)}, no certificate is issued")
+    return cert
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1213,7 +1234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cert = synthesize_c1_certificate_bundle(raw)
         Path(args.out_cert).parent.mkdir(parents=True, exist_ok=True)
         Path(args.out_cert).write_text(json.dumps(cert, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps({k: cert[k] for k in ("schema", "etier", "negative_control_lhv_uniform")}, indent=2))
+        print(json.dumps({k: cert[k] for k in ("schema", "etier", "negative_control_lhv_uniform", "negative_control_lhv_biased_worst_corner")}, indent=2))
         return 0
 
     script = build_c1_reduction_shell_script()
@@ -1254,7 +1275,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("C1_RUNNER_RES=", json.dumps({k: v for k, v in res.items() if k != "payload"}, sort_keys=True))
     if "raw" not in captured:
         return 1
-    cert = synthesize_c1_certificate_bundle(captured["raw"])
+    try:
+        cert = synthesize_c1_certificate_bundle(captured["raw"])
+    except ValueError:
+        runner.raise_if_machine_may_be_running()
+        raise
     Path(args.out_cert).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out_cert).write_text(json.dumps(cert, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     for rid, h in cert["holdouts"].items():
@@ -1263,7 +1288,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"log10W_full={h['k1_full16']['log10_wealth_lb']} log10W_win5={h['k1_win5']['log10_wealth_lb']} "
             f"merkle={h['merkle']['merkle_root'][:16]}..."
         )
-    print("NEG_CTRL_PASS=", cert["negative_control_lhv_uniform"]["pass_no_false_violation"])
+    controls = {k: v["pass_no_false_violation"] for k, v in cert.items() if k.startswith("negative_control_lhv_")}
+    print("NEG_CTRL_PASS=", json.dumps(controls, sort_keys=True))
     runner.raise_if_machine_may_be_running()
     return 0
 

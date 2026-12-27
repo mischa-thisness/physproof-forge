@@ -586,6 +586,11 @@ def publish_canary_to_live_sweep(
                 put_resp_json = json.loads(r.read().decode("utf-8"))
                 break
         except urllib.error.HTTPError as exc:
+            if "only_a_site_release_changes_this_file" in exc.read().decode("utf-8", "replace"):
+                raise RuntimeError(
+                    "The site takes no upload of lab-sweep.json: only a site release changes it. "
+                    "Commit the file to physproof-live as public/data/lab-sweep.json."
+                ) from None
             if exc.code == 409 and attempt < 3:
                 time.sleep(0.5 * (attempt + 1))
                 continue

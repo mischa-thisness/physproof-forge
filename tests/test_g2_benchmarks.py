@@ -37,7 +37,7 @@ def _sample_colab_report() -> dict:
         "environment": {"os": "Linux", "cpu_count": 8, "workers_used": 8},
         "class_bench": {"ok": True, "version": "3.4.5"},
         "smelli_bench": {"ok": True, "version": "2.4.3"},
-        "candl_bench": {"ok": True, "package_name": "candl-like", "version": "2.2.0"},
+        "candl_bench": {"ok": True, "package_name": "candl-like", "version": "2.2.0", "reference_chisq": 695.587041},
         "cost_projection": asdict(proj),
     }
 
@@ -77,7 +77,9 @@ def _sample_sbi_suite(name: str = "smeft_4d_wet_lhc") -> dict:
         "misspecification_gate": {
             "n_ood": 100,
             "dof_residual": 6,
-            "chi2_gof_threshold_p0p01": 23.2093,
+            "chi2_gof_threshold": 21.955,
+            "chi2_gof_alpha": 0.005,
+            "chi2_gof_dof": 8,
             "id_median_min_chi2": 5.8,
             "ood_median_min_chi2": 82.4,
             "id_false_rejection_rate": 0.01,
@@ -95,7 +97,13 @@ def _sample_sbi_report() -> dict:
         "generated_utc": "2026-12-09T00:00:00Z",
         "trust_tier": REQUIRED_CLASS_C_TRUST_TIER,
         "cu_consumed": 0.0,
-        "environment": {"os": "Windows", "cuda_available": True, "sbi_version": "0.28.0"},
+        "environment": {
+            "os": "Windows",
+            "cuda_available": True,
+            "device": "cuda",
+            "gpu_name": "NVIDIA GeForce RTX 5090 Laptop GPU",
+            "sbi_version": "0.28.0",
+        },
         "suites": [_sample_sbi_suite("smeft_4d_wet_lhc"), _sample_sbi_suite("coupled_12d_smeft_cosmo")],
         "gate_g2_sbi_pass": True,
         "total_wall_s": 55.2,

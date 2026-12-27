@@ -107,29 +107,39 @@ PRELUDE_HEADER_RE = re.compile(
     r"\A\ufeff?\s*(?:module\s+)?(?P<kw>prelude)(?![A-Za-z0-9_'₀-₉ₐ-ₓ])"
 )
 
+# A command prefix on the declaration's own line: `open Nat in def ...`, `set_option ... in theorem ...`
+_IN_PREFIX = r"(?:(?:open|set_option|omit|include)\b[^\n]*?[ \t]in[ \t]+)?"
+
 DECL_HEAD_RE = re.compile(
-    r"^[ \t]*(?P<attrs>(?:@\[[^\]]*\]\s*)*)"
-    r"(?P<mods>(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local|meta)\s+)*)"
+    r"^[ \t]*" + _IN_PREFIX + r"(?P<attrs>(?:@\[[^\]]*\]\s*)*)"
+    r"(?P<mods>(?:(?:public|private|protected|noncomputable|nonrec|partial|unsafe|scoped|local|meta)\s+)*)"
     r"(?P<kind>theorem|lemma|def|abbrev|structure|class|inductive|opaque|axiom|instance)\b"
     r"(?:\s+(?P<name>[A-Za-z_«][A-Za-z0-9_.'₀-₉ₐ-ₓ»]*))?",
     re.MULTILINE,
 )
 
 SYNTAX_HEAD_RE = re.compile(
-    r"^[ \t]*(?P<attrs>(?:@\[[^\]]*\]\s*)*)"
-    r"(?P<mods>(?:(?:private|protected|scoped|local|meta)\s+)*)"
+    r"^[ \t]*" + _IN_PREFIX + r"(?P<attrs>(?:@\[[^\]]*\]\s*)*)"
+    r"(?P<mods>(?:(?:public|private|protected|scoped|local|meta)\s+)*)"
     r"(?P<kind>macro_rules|macro|elab_rules|elab|notation|infixl|infixr|infix|prefix|postfix|"
     r"syntax|declare_syntax_cat|variable|attribute)\b",
     re.MULTILINE,
 )
 
 TOP_BOUNDARY_RE = re.compile(
-    r"^(?:open\b|[ \t]*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|noncomputable|partial|unsafe|scoped|local|meta)\s+)*"
+    r"^(?:open\b|[ \t]*" + _IN_PREFIX + r"(?:@\[[^\]]*\]\s*)*"
+    r"(?:(?:public|private|protected|noncomputable|nonrec|partial|unsafe|scoped|local|meta)\s+)*"
     r"(?:theorem|lemma|def|abbrev|structure|class|inductive|opaque|axiom|instance|example|"
     r"namespace|section|end|variable|universe|set_option|attribute|mutual|infixl|infixr|infix|prefix|postfix|"
     r"notation|macro_rules|macro|elab_rules|elab|syntax|declare_syntax_cat|initialize|run_elab|run_cmd|#))\b",
     re.MULTILINE,
 )
+
+SECTION_HEAD_RE = re.compile(
+    r"^(?:@\[[^\]]*\]\s*)*(?:(?:public|private|noncomputable|meta)\s+)*section\b(?:\s+([^\s]+))?"
+)
+MUTUAL_HEAD_RE = re.compile(r"^" + _IN_PREFIX + r"mutual\b")
+_LET_IN_STATEMENT_RE = re.compile(r"(?:let_fun|letI|let|haveI|have)(?![A-Za-z0-9_'])")
 
 IDENT_RE = re.compile(r"\b([A-Za-z_][A-Za-z0-9_.'₀-₉ₐ-ₓ]*)\b")
 LEAN_KEYWORDS: frozenset[str] = frozenset(
@@ -380,7 +390,9 @@ def _skip_literal_at(block: str, i: int) -> int | None:
 def _extract_header_before_body(block: str, *, stop_at_where: bool = True) -> str:
     """Extract normalized header up to top-level `:=` or `where` (excluding proof/field body).
 
-    A theorem header may contain `where`, so theorems pass `stop_at_where=False`."""
+    A theorem header may contain `where`, so theorems pass `stop_at_where=False`.
+    The `:=` of a `let`/`have` inside the statement does not end the header."""
+    open_lets = 0
     depth_paren = 0
     depth_brack = 0
     depth_brace = 0
@@ -406,7 +418,15 @@ def _extract_header_before_body(block: str, *, stop_at_where: bool = True) -> st
             depth_brace -= 1
         elif depth_paren == 0 and depth_brack == 0 and depth_brace == 0:
             if ch == ":" and i + 1 < n and block[i + 1] == "=":
-                return normalize_ws(block[:i])
+                if open_lets == 0:
+                    return normalize_ws(block[:i])
+                open_lets -= 1
+            elif ch in "lh" and (i == 0 or not _is_lean_ident_char(block[i - 1])):
+                m_let = _LET_IN_STATEMENT_RE.match(block, i)
+                if m_let:
+                    open_lets += 1
+                    i = m_let.end()
+                    continue
             if (
                 stop_at_where
                 and block[i : i + 5] == "where"
@@ -465,7 +485,8 @@ def parse_lean_file(repo: Path, path: Path) -> tuple[list[str], list[ParsedDecl]
     boundaries = sorted({m.start() for m in TOP_BOUNDARY_RE.finditer(clean)})
     boundaries.append(len(clean))
 
-    # Stack of ("namespace", part) | ("section", name) frames so `section ... end` never pops `namespace`
+    # Stack of ("namespace", part) | ("section", name) | ("mutual", "") frames so `section ... end`
+    # and `mutual ... end` never pop `namespace`
     scope_stack: list[tuple[str, str]] = []
     decls: list[ParsedDecl] = []
     anon_inst_idx = 0
@@ -485,10 +506,13 @@ def parse_lean_file(repo: Path, path: Path) -> tuple[list[str], list[ParsedDecl]
                 if part:
                     scope_stack.append(("namespace", part))
             continue
-        m_sec = re.match(r"^section(?:\s+([^\s]+))?", first_line)
+        m_sec = SECTION_HEAD_RE.match(first_line)
         if m_sec:
             sec_name = (m_sec.group(1) or "").replace("«", "").replace("»", "")
             scope_stack.append(("section", sec_name))
+            continue
+        if MUTUAL_HEAD_RE.match(first_line):
+            scope_stack.append(("mutual", ""))
             continue
         m_end = re.match(r"^end(?:\s+([^\s]+))?", first_line)
         if m_end:
@@ -797,10 +821,10 @@ def verify_pin(
 
 def _git_changed_files(repo: Path, base_ref: str) -> list[str]:
     out = subprocess.check_output(
-        ["git", "-C", str(repo), "diff", "--no-renames", "--name-only", base_ref],
-        text=True,
+        ["git", "-C", str(repo), "diff", "--no-renames", "--name-only", "-z", base_ref],
     )
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    # NUL-separated, because git otherwise puts names with quotes or non-ASCII letters in quotes
+    return [part.decode("utf-8") for part in out.split(b"\x00") if part]
 
 
 def _read_stdin0_paths() -> list[str]:

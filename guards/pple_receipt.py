@@ -45,8 +45,8 @@ _INVALID_FIRST_UNJUSTIFIED_VALUES: frozenset[str] = frozenset(
 PII_AND_PATH_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("windows_home_path", re.compile(r"[A-Za-z]:\\+Users\\+[^\\\s\"']+", re.IGNORECASE)),
     ("windows_posix_home_path", re.compile(r"[A-Za-z]:/+Users/+[^/\s\"']+", re.IGNORECASE)),
-    ("macos_home_path", re.compile(r"/Users/[A-Za-z0-9._-]+/")),
-    ("linux_home_path", re.compile(r"/home/[A-Za-z0-9._-]+/")),
+    ("macos_home_path", re.compile(r"/Users/[A-Za-z0-9._-]+")),
+    ("linux_home_path", re.compile(r"/home/[A-Za-z0-9._-]+")),
     ("local_file_uri", re.compile(r"file:///(?:[A-Za-z]:/|Users/|home/)", re.IGNORECASE)),
     (
         "personal_email",
@@ -275,6 +275,15 @@ def validate_pple_v1_index_bytes(raw: bytes) -> tuple[bool, list[str]]:
     return len(errs) == 0, errs
 
 
+def _kernel_check_passed(nanoda_wasm_report: Any) -> bool:
+    """True only if the report records a passed kernel check (and no failed G1 Wasm gate)."""
+    return (
+        isinstance(nanoda_wasm_report, dict)
+        and nanoda_wasm_report.get("ok") is True
+        and nanoda_wasm_report.get("gate_g1_wasm_pass", True) is True
+    )
+
+
 def build_wave2_class_c_receipt(
     *,
     theory_id: str,
@@ -329,9 +338,14 @@ def build_wave2_class_c_receipt(
         "blind_review_gate": review_gate,
         "epistemic_notice": (
             "Empirical likelihood & nested sampling statistics are off-kernel Class C "
-            "computations signed for execution provenance only; only the paired "
-            "pure-Init Class A algebraic/disjointness certificate is machine-verified "
-            "by Lean v4.37.0 and nanoda_lib 0.4.33 Wasm."
+            "computations signed for execution provenance only; "
+            + (
+                "only the paired "
+                "pure-Init Class A algebraic/disjointness certificate is machine-verified "
+                "by Lean v4.37.0 and nanoda_lib 0.4.33 Wasm."
+                if _kernel_check_passed(nanoda_wasm_report)
+                else "this receipt records no passed kernel check for the paired certificate."
+            )
         ),
         "theory_id": theory_id,
         "lean_class_a_certificate": {
@@ -393,6 +407,13 @@ def validate_wave2_class_c_receipt(receipt: dict[str, Any]) -> tuple[bool, list[
     outcome = receipt.get("episode_outcome")
     if outcome not in ALLOWED_EPISODE_OUTCOMES:
         errs.append(f"invalid episode_outcome: {outcome!r}")
+
+    cert = receipt.get("lean_class_a_certificate")
+    kernel_report = cert.get("nanoda_wasm") if isinstance(cert, dict) else None
+    if isinstance(kernel_report, dict) and kernel_report.get("ok", True) is not True:
+        errs.append(f"nanoda_wasm kernel check did not pass: ok={kernel_report.get('ok')!r}")
+    if "is machine-verified" in str(receipt.get("epistemic_notice")) and not _kernel_check_passed(kernel_report):
+        errs.append("epistemic_notice says machine-verified, but nanoda_wasm records no passed kernel check")
 
     fus = receipt.get("first_unjustified_step")
     if not isinstance(fus, str) or fus.strip().lower() in _INVALID_FIRST_UNJUSTIFIED_VALUES:

@@ -10,7 +10,9 @@ Implements the exact wire contract coordinated with `physproof-live`:
          `Authorization: Bearer <LIVE_INGEST_TOKEN>`, `Content-Type: application/json`.
        - Automatically splits oversized batches to stay strictly under Worker limits
          (`<= 256 KiB` bytes, `<= 100` rows per POST) WITHOUT ever truncating events.
-  2. Append-only manifest & shard publisher (`PUT /`, `X-PhysProof-File: <key>`):
+  2. Append-only manifest & shard checker and uploader (`PUT /`, `X-PhysProof-File: <key>`).
+     The current Worker refuses all four files with HTTP 409 `only_a_site_release_changes_this_file`:
+     check a file with `put-shard --dry-run`, then commit it to `physproof-live/public/data/`:
        - `head/lab-quest.json`     (`schema="ppl-lab-quest-v1"`, `<= 512 KiB` raw,
          strictly append-only on `entries`, `solved`, `blockers`, `discoveries`);
        - `head/lab-v2.json`        (`schema="ppl-lab-v2"`, `<= 256 KiB` raw / `<= 36 KiB` gz);
@@ -48,6 +50,10 @@ ALLOWED_LAB_EVENT_KINDS: frozenset[str] = frozenset(
     {"info", "lean", "colab", "gate", "solved", "blocker", "discovery"}
 )
 
+# The only kinds that the live room stores (`physproof-live/src/live_trace_room.ts`). It turns any
+# other kind into "status", so the category is then sent at the start of the text.
+LIVE_ROOM_KINDS: frozenset[str] = frozenset({"thinking", "tool", "lean", "status"})
+
 APPEND_ONLY_QUEST_ARRAYS: tuple[str, ...] = (
     "entries",
     "solved",
@@ -60,6 +66,9 @@ MAX_INGEST_BYTES = 256 * 1024
 MAX_INGEST_ROWS = 100
 SAFE_BATCH_BYTES = 200 * 1024
 SAFE_BATCH_ROWS = 90
+
+# Error code of the Worker for files that come only from a release of the site (HTTP 409).
+SITE_RELEASE_ONLY_ERROR = "only_a_site_release_changes_this_file"
 
 # R2 target file contracts: (expected_schema, max_raw_bytes, max_gz_bytes_or_None)
 R2_LAB_TARGETS: dict[str, tuple[str, int, int | None]] = {
@@ -207,6 +216,16 @@ def verify_append_only_transition(
                     f"append_only_violation on {arr_name}[{idx}]: prior seq {prev_item.get('seq')!r} "
                     f"was mutated to {cand_item.get('seq')!r}"
                 )
+            changed = sorted(
+                k
+                for k in (prev_item.keys() | cand_item.keys()) - {"id", "seq"}
+                if k not in prev_item or k not in cand_item or cand_item[k] != prev_item[k]
+            )
+            if changed:
+                errs.append(
+                    f"append_only_violation on {arr_name}[{idx}]: prior entry "
+                    f"{prev_item.get('id')!r} was rewritten in {changed}"
+                )
 
     return len(errs) == 0, errs
 
@@ -302,6 +321,8 @@ def build_room_lab_batches(
         if not text:
             raise QuestPublisherError(f"event[{idx}].text must be non-empty")
         mod = str(ev.get("module") or active_module).strip()
+        if kind not in LIVE_ROOM_KINDS:
+            kind, text = "status", f"[{kind}] {text}"
         rec: dict[str, Any] = {
             "kind": kind,
             "module": mod,
@@ -545,6 +566,11 @@ def publish_r2_lab_json(
             }
     except urllib.error.HTTPError as exc:
         err_body = exc.read().decode("utf-8", errors="replace")[:240]
+        if SITE_RELEASE_ONLY_ERROR in err_body:
+            raise QuestPublisherError(
+                f"The site takes no upload of {target_file} (HTTP {exc.code}): only a site release changes it. "
+                f"Commit the file to physproof-live as public/data/{target_file.removeprefix('head/')}."
+            ) from None
         if exc.code == 409:
             raise AppendOnlyViolationError(
                 f"Server rejected {target_file} with HTTP 409 append-only conflict: {_redact_secrets(err_body)}"
@@ -575,7 +601,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ev.add_argument("--op-mode", default="query", choices=("query", "header"))
     p_ev.add_argument("--dry-run", action="store_true")
 
-    p_put = sub.add_parser("put-shard", help="Upload head/lab-*.json via Bearer-authenticated PUT /")
+    p_put = sub.add_parser("put-shard", help="Check head/lab-*.json (--dry-run) or upload it via PUT / (the current site refuses: only its release changes these files)")
     p_put.add_argument("--endpoint", default=DEFAULT_ENDPOINT)
     p_put.add_argument("--token-env", default="PHYSPROOF_SYNC_TOKEN")
     p_put.add_argument("--target", required=True, choices=sorted(R2_LAB_TARGETS))

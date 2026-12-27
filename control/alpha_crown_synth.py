@@ -185,6 +185,31 @@ def check_alpha_relu_witness(
     return min_lo <= out.lower(rx, rv) and out.upper(rx, rv) <= max_hi
 
 
+def relu_bounds_are_sound(
+    rx: int, rv: int, pre: Aff2Bounds, alpha: int, out: Aff2Bounds, out_lower: int, out_upper: int
+) -> bool:
+    """Check `out` against ReLU itself, without the code that computed it.
+
+    With exact integers at the four corners of the box, where these inequalities hold everywhere if
+    they hold there: `out.lo <= slope * pre.lo` for one slope of alpha, 0 or 1 (each such line is
+    below ReLU), `out.hi >= ReLU(pre.hi)`, and `[out_lower, out_upper]` contains both.
+    """
+    if not is_valid_alpha_slope(alpha):
+        return False
+    corners = [(dx, dv) for dx in (-rx, rx) for dv in (-rv, rv)]
+
+    def values(a: Aff2, sign: int) -> List[int]:
+        return [(a.c0 + sign * a.err) * Q_SCALE + a.cx * dx + a.cv * dv for dx, dv in corners]
+
+    pre_lo, pre_hi = values(pre.lo, -1), values(pre.hi, 1)
+    out_lo, out_hi = values(out.lo, -1), values(out.hi, 1)
+    lower_ok = any(
+        all(o * Q_SCALE <= slope * p for o, p in zip(out_lo, pre_lo)) for slope in (alpha, 0, Q_SCALE)
+    )
+    upper_ok = all(o >= max(0, p) for o, p in zip(out_hi, pre_hi))
+    return lower_ok and upper_ok and out_lower * Q_SCALE <= min(out_lo) and max(out_hi) <= out_upper * Q_SCALE
+
+
 # Exact fixtures from `AlphaCrown.lean`
 SAMPLE_CROSSING_UNIT = Aff2Bounds.of_aff2(Aff2(0, Q_SCALE, 0, 0))
 SAMPLE_WIDE_CROSSING = Aff2Bounds.of_aff2(Aff2(4718592, 5767168, 0, 0))
@@ -380,7 +405,7 @@ def eval_mlp_alpha_bounds(
                 return None
             out_lo = out.lower(rx, rv)
             out_hi = out.upper(rx, rv)
-            verified = check_alpha_relu_witness(rx, rv, pre, alpha, out_lo, out_hi)
+            verified = relu_bounds_are_sound(rx, rv, pre, alpha, out, out_lo, out_hi)
             witnesses.append(
                 AlphaNeuronWitness(
                     layer_index=l_idx,

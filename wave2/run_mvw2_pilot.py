@@ -383,7 +383,7 @@ def run_pilot(
         and null_occam["two_sampler_gate_pass"]
         and real_occam["two_sampler_gate_pass"]
         and smelli_audit["gate_k2_pass"]
-        and pple_edge.get("validate_pple_rc", 0) == 0
+        and pple_edge.get("validate_pple_rc") == 0
     )
     return {"ok": all_gates_ok, "receipt": receipt}
 

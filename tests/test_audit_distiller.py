@@ -33,6 +33,7 @@ class TestAuditDistiller(unittest.TestCase):
                     "bucket": "vacuous",
                     "first_unjustified_step": "Real.logb 2 0 vacuous assumption",
                     "findings": ["Real.logb 2 0 allows vacuous Nernst eps = 0 model"],
+                    "rejected_code": "theorem nernst (h : Real.logb 2 0 = 0) : True := by exact True.intro",
                 },
                 {
                     "failure_mode": "warrant_fidelity_auditor",
@@ -99,6 +100,7 @@ class TestAuditDistiller(unittest.TestCase):
                 "severity": "critical",
                 "title": "Unused _-prefixed physical hypothesis",
                 "rejected_shortcut": "Silenced (_h : 0 < beta) hypothesis",
+                "rejected_code": "theorem gap (_h : 0 < beta) : 0 <= beta ^ 2 := by positivity",
             },
         ]
         ledger = SimLedger()

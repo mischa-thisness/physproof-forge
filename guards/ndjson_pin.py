@@ -317,6 +317,7 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
       - missing or unsupported `meta.format.version`;
       - multi-kind or extra-key JSON records (`nanoda_lib#96`);
       - duplicate `in`, `il`, or `ie` IDs or duplicate declaration names across kinds;
+      - a second `in` ID for a name that already has one;
       - forward/dangling `in` parent references;
       - universe-polymorphic `Bool`/`Bool.true` (`lean4#17202`), constructor return
         non-parameter levels (`nanoda_lib#95`), inductive-inductive blocks (`#100`),
@@ -330,6 +331,7 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
     exprs: dict[int, dict[str, Any]] = {}
     decls: dict[str, tuple[str, dict[str, Any]]] = {}
     inductive_blocks: dict[str, dict[str, Any]] = {}
+    seen_name_paths: set[tuple[tuple[str, Any], ...]] = {()}
     seen_decl_paths: set[tuple[tuple[str, Any], ...]] = set()
     ind_proj_meta: dict[int, tuple[int, int, bool, int]] = {}
     proj_sites: list[tuple[int, int, int]] = []
@@ -414,6 +416,10 @@ def parse_ndjson_lines(lines: Iterable[str]) -> NdjsonClosure:
                 name_tokens[nid] = _len_prefixed(
                     b"NN", [name_tokens[pre], str(num).encode("ascii")]
                 )
+            # The inductive guards below compare name ids, so one name must have one id
+            if name_segments[nid] in seen_name_paths:
+                raise ValueError(f"Second name id {nid} for {names[nid]!r} at line {lineno}")
+            seen_name_paths.add(name_segments[nid])
             continue
 
         if rec_kind == "il":
