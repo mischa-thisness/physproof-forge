@@ -14,9 +14,9 @@
       "name": "unit_tests",
       "command": "git grep -hE '^[[:space:]]+def test_' -- 'tests/*.py' | wc -l",
       "patterns": [
-        "`(\\d{3})`\\*{0,2} (?:zero-dep )?stdlib (?:unit )?tests",
-        "\\b(\\d{3}) (?:zero-dep stdlib unit tests|unit tests across|tests PASS across|tests across)",
-        "tests \\(`(\\d{3})` across"
+        "`(\\d[\\d,]{2,})`\\*{0,2} (?:zero-dep )?stdlib (?:unit )?tests",
+        "\\b(\\d[\\d,]{2,}) (?:zero-dep stdlib unit tests|unit tests across|tests PASS across|tests across)",
+        "tests \\(`(\\d[\\d,]{2,})` across"
       ]
     },
     {
