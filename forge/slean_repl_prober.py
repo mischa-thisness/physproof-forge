@@ -82,7 +82,10 @@ class SeedProbeVerdict:
     requires_stock_lean_verification: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        d = dataclasses.asdict(self)
+        for field_name in ("axioms", "disallowed_axioms", "errors", "warnings"):
+            d[field_name] = list(d[field_name])
+        return d
 
 
 def resolve_stock_lean_version(repo_dir: str | pathlib.Path | None = None) -> str:
