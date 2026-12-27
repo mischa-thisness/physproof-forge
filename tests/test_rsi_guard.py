@@ -150,22 +150,21 @@ class TestTransitiveStatementAndDefsPin(unittest.TestCase):
             self.assertTrue(ok, f"Unexpected pin failure on proof-only edit: {errs}")
 
     def test_upstream_helper_def_mutation_fails_closed(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            self._make_mini_repo(root)
-            pin = compute_statement_and_defs_pin(root, "PhysProof/Core/Thm.lean", "main_bound")
+        # energyBound leads to energyFloor, so a head that the guard passes over hides both
+        for head in ("", "public ", "nonrec ", "@[reducible] public ", "open Nat in "):
+            with self.subTest(head=head), tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                self._make_mini_repo(root)
+                defs = root / "PhysProof" / "Core" / "Defs.lean"
+                original = defs.read_text(encoding="utf-8").replace("def energyBound", f"{head}def energyBound")
+                defs.write_text(original, encoding="utf-8")
+                pin = compute_statement_and_defs_pin(root, "PhysProof/Core/Thm.lean", "main_bound")
+                self.assertEqual(pin["cone_size"], 2)
 
-            (root / "PhysProof" / "Core" / "Defs.lean").write_text(
-                "/-! Helper definitions. -/\n"
-                "namespace PhysProof.Core\n"
-                "def energyFloor (_n : Nat) : Nat := 1\n"
-                "def energyBound (n : Nat) : Prop := 0 < energyFloor n\n"
-                "end PhysProof.Core\n",
-                encoding="utf-8",
-            )
-            ok, errs = verify_pin(root, pin)
-            self.assertFalse(ok, "Expected upstream helper def mutation to fail closed!")
-            self.assertTrue(any("energyFloor" in e for e in errs), errs)
+                defs.write_text(original.replace("(n : Nat) : Nat := n + 1", "(_n : Nat) : Nat := 1"), encoding="utf-8")
+                ok, errs = verify_pin(root, pin)
+                self.assertFalse(ok, "Expected upstream helper def mutation to fail closed!")
+                self.assertTrue(any("energyFloor" in e for e in errs), errs)
 
     def test_statement_mutation_fails_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
