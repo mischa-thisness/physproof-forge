@@ -2696,6 +2696,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_sbi_flow_boed_18d.TestSbiFlowBoed18D.test_physics_cross_check_that_did_not_run_is_refused",
         description="Accepts an 18-parameter report whose smelli or CLASS check did not run",
     ),
+    GuardMutant(
+        mutant_id="qca_liv_eqg2_stale_baseline_check_disabled",
+        rel_path="guards/qca_liv_calibration.py",
+        anchor="    elif float(eqg2) < LHAASO_EQG2_SUBLUMINAL_GEV:",
+        replacement="    elif False and float(eqg2) < LHAASO_EQG2_SUBLUMINAL_GEV:",
+        positive_test="tests.test_qca_liv_calibration.TestQcaLivCalibration.test_valid_lhaaso_2024_and_bcc_grid_convergence",
+        negative_test="tests.test_qca_liv_calibration.TestQcaLivCalibration.test_rejects_stale_fermi_quadratic_baseline_and_existential_overclaim",
+        description="Disables LHAASO 2024 E_QG,2 >= 6.9e11 GeV guard allowing stale 1.3e11 GeV Fermi-LAT substitution",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
