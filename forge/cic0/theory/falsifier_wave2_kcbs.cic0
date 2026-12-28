@@ -1,0 +1,420 @@
+-- Zero-axiom, zero-shortcut binary Pos/BNat/Z pure-CIC_0 falsification of the
+-- KCBS 5-Cycle Noncontextuality Inequality (Klyachko-Can-Binicioglu-Shumovsky,
+-- Phys. Rev. Lett. 101, 020403, 2008) over arbitrary finite dimension n and
+-- every nontrivial ordered Q-algebra `Lifted.OrdRing` (including Q and R):
+--   False conjecture: forall n, unit vector v in R^n, and 5 cyclically orthogonal
+--   symmetric projectors P0..P4 (P_k^2 = P_k, P_k^T = P_k, P_k P_{k+1 mod 5} = 0),
+--       sum_{k=0}^4 v^T P_k v <= 2.
+--
+-- Strictly 0 axioms, 0 Quot, 0 opaque, ZERO native Nat arithmetic shortcuts
+-- (`Nat.add`, `Nat.mul`, `Nat.ble`, `Nat.beq`, and non-zero `natVal` literals never
+-- appear in any exported closure).
+
+namespace ForgeFalsifier.Wave2KCBS
+
+-- ---------------------------------------------------------------------------
+-- 1. Universal Arbitrary-Dimension KCBS Statement (zero rank-1 or d=3 assumptions)
+-- ---------------------------------------------------------------------------
+def isUnitVecFin (R : Lifted.OrdRing) (n : Nat) (v : Nat → R.car) : Prop :=
+  sumFin R n (fun i => v i * v i) = 1
+
+def isOrthFin (R : Lifted.OrdRing) (n : Nat) (P Q : Nat → Nat → R.car) : Prop :=
+  ∀ (i j : Nat), idxLe (Nat.succ i) n = Bool.true → idxLe (Nat.succ j) n = Bool.true →
+    matMulFin R n P Q i j = 0
+
+def quadVecFin (R : Lifted.OrdRing) (n : Nat) (P : Nat → Nat → R.car) (v : Nat → R.car) : R.car :=
+  sumFin R n (fun i => sumFin R n (fun j => v i * P i j * v j))
+
+def kcbsSumFin (R : Lifted.OrdRing) (n : Nat) (v : Nat → R.car)
+    (P0 P1 P2 P3 P4 : Nat → Nat → R.car) : R.car :=
+  quadVecFin R n P0 v + quadVecFin R n P1 v + quadVecFin R n P2 v
+    + quadVecFin R n P3 v + quadVecFin R n P4 v
+
+def KCBSNoncontextualityConjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (n : Nat) (v : Nat → R.car) (P0 P1 P2 P3 P4 : Nat → Nat → R.car),
+    isUnitVecFin R n v →
+    isProjectorFin R n P0 → isProjectorFin R n P1 → isProjectorFin R n P2 →
+    isProjectorFin R n P3 → isProjectorFin R n P4 →
+    isOrthFin R n P0 P1 → isOrthFin R n P1 P2 → isOrthFin R n P2 P3 →
+    isOrthFin R n P3 P4 → isOrthFin R n P4 P0 →
+    kcbsSumFin R n v P0 P1 P2 P3 P4 ≤ R.ofNat (Nat.succ (Nat.succ Nat.zero))
+
+def KCBSRefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    KCBSNoncontextualityConjecture R → False
+
+-- ---------------------------------------------------------------------------
+-- 2. Exact Integer 3-Vectors & Rank-1 Projectors (pure structural Pos/BNat/Z)
+-- ---------------------------------------------------------------------------
+structure ZVec3 : Type where
+  x : Z
+  y : Z
+  z : Z
+
+def zVec3At (u : ZVec3) (i : Nat) : Z :=
+  induction i with
+  | zero => u.x
+  | succ i1 _ =>
+      (induction i1 with
+       | zero => u.y
+       | succ i2 _ =>
+           (induction i2 with
+            | zero => u.z
+            | succ _ _ => z0))
+
+def zDot3 (u w : ZVec3) : Z :=
+  zAdd (zAdd (zMul u.x w.x) (zMul u.y w.y)) (zMul u.z w.z)
+
+def zNormSq3 (u : ZVec3) : Z := zDot3 u u
+
+def n3 : Nat := Nat.succ (Nat.succ (Nat.succ Nat.zero))
+
+def rVec3 (R : Lifted.OrdRing) (u : ZVec3) (i : Nat) : R.car := zVal R (zVec3At u i)
+
+def rUnitVec3 (R : Lifted.OrdRing) (v : ZVec3) (invDv : R.car) (i : Nat) : R.car :=
+  invDv * rVec3 R v i
+
+def rRank1Proj3 (R : Lifted.OrdRing) (u : ZVec3) (invD : R.car) (i j : Nat) : R.car :=
+  invD * (rVec3 R u i * rVec3 R u j)
+
+theorem sumFin3_eq (R : Lifted.OrdRing) (f : Nat → R.car) :
+    sumFin R n3 f = f Nat.zero + f (Nat.succ Nat.zero) + f (Nat.succ (Nat.succ Nat.zero)) :=
+  show ((0 + f Nat.zero) + f (Nat.succ Nat.zero)) + f (Nat.succ (Nat.succ Nat.zero)) = _;
+  rw [R.zero_add (f Nat.zero)]; rfl
+
+theorem zDot3_val (R : Lifted.OrdRing) (u w : ZVec3) :
+    zVal R (zDot3 u w)
+    = rVec3 R u Nat.zero * rVec3 R w Nat.zero
+      + rVec3 R u (Nat.succ Nat.zero) * rVec3 R w (Nat.succ Nat.zero)
+      + rVec3 R u (Nat.succ (Nat.succ Nat.zero)) * rVec3 R w (Nat.succ (Nat.succ Nat.zero)) :=
+  show zVal R (zAdd (zAdd (zMul u.x w.x) (zMul u.y w.y)) (zMul u.z w.z))
+     = zVal R u.x * zVal R w.x + zVal R u.y * zVal R w.y + zVal R u.z * zVal R w.z;
+  rw [zVal_add R, zVal_add R, zVal_mul R, zVal_mul R, zVal_mul R]; rfl
+
+theorem sumFin3_dot (R : Lifted.OrdRing) (u w : ZVec3) :
+    sumFin R n3 (fun k => rVec3 R u k * rVec3 R w k) = zVal R (zDot3 u w) :=
+  Eq.trans (sumFin3_eq R (fun k => rVec3 R u k * rVec3 R w k)) (Eq.symm (zDot3_val R u w))
+
+theorem sumFin3_scale_l (R : Lifted.OrdRing) (c : R.car) (f : Nat → R.car) :
+    sumFin R n3 (fun k => c * f k) = c * sumFin R n3 f :=
+  rw [sumFin3_eq R (fun k => c * f k), sumFin3_eq R f,
+      R.mul_add c (f Nat.zero + f (Nat.succ Nat.zero)) (f (Nat.succ (Nat.succ Nat.zero))),
+      R.mul_add c (f Nat.zero) (f (Nat.succ Nat.zero))]; rfl
+
+theorem sumFin3_scale_r (R : Lifted.OrdRing) (f : Nat → R.car) (c : R.car) :
+    sumFin R n3 (fun k => f k * c) = sumFin R n3 f * c :=
+  rw [sumFin3_eq R (fun k => f k * c), sumFin3_eq R f,
+      add_mul_r R (f Nat.zero + f (Nat.succ Nat.zero)) (f (Nat.succ (Nat.succ Nat.zero))) c,
+      add_mul_r R (f Nat.zero) (f (Nat.succ Nat.zero)) c]; rfl
+
+theorem rank1_mul_term (R : Lifted.OrdRing) (s1 s2 a b c d : R.car) :
+    (s1 * (a * b)) * (s2 * (c * d)) = ((s1 * s2) * (a * d)) * (b * c) := ring
+
+theorem matMulFin_rank1 (R : Lifted.OrdRing) (u w : ZVec3) (su sw : R.car) (i j : Nat) :
+    matMulFin R n3 (rRank1Proj3 R u su) (rRank1Proj3 R w sw) i j
+    = ((su * sw) * (rVec3 R u i * rVec3 R w j)) * zVal R (zDot3 u w) :=
+  have h1 : sumFin R n3 (fun k => rRank1Proj3 R u su i k * rRank1Proj3 R w sw k j)
+      = sumFin R n3 (fun k => ((su * sw) * (rVec3 R u i * rVec3 R w j)) * (rVec3 R u k * rVec3 R w k)) :=
+    sumFin_congr R _ _ n3 (fun k _ =>
+      rank1_mul_term R su sw (rVec3 R u i) (rVec3 R u k) (rVec3 R w k) (rVec3 R w j));
+  Eq.trans h1 (Eq.trans (sumFin3_scale_l R ((su * sw) * (rVec3 R u i * rVec3 R w j))
+    (fun k => rVec3 R u k * rVec3 R w k))
+    (congrArg (fun (x : R.car) => ((su * sw) * (rVec3 R u i * rVec3 R w j)) * x) (sumFin3_dot R u w)))
+
+theorem isProjectorFin_rank1 (R : Lifted.OrdRing) (u : ZVec3) (du : Pos) (invD : R.car)
+    (hinvD : posVal R du * invD = 1)
+    (hnorm : zEqb (zNormSq3 u) ⟨BNat.pos du, BNat.zero⟩ = Bool.true) :
+    isProjectorFin R n3 (rRank1Proj3 R u invD) :=
+  have hdot : zVal R (zDot3 u u) = posVal R du :=
+    Eq.trans (zVal_eq_of_eqb R (zNormSq3 u) ⟨BNat.pos du, BNat.zero⟩ hnorm) (sub_zero R (posVal R du));
+  ⟨fun i j _ _ =>
+    rw [matMulFin_rank1 R u u invD invD i j, hdot];
+    have halg : ((invD * invD) * (rVec3 R u i * rVec3 R u j)) * posVal R du
+        = (posVal R du * invD) * (invD * (rVec3 R u i * rVec3 R u j)) := ring;
+    rw [halg, hinvD, R.one_mul]; rfl,
+   fun i j _ _ =>
+    show invD * (rVec3 R u j * rVec3 R u i) = invD * (rVec3 R u i * rVec3 R u j);
+    rw [R.mul_comm (rVec3 R u j) (rVec3 R u i)]; rfl⟩
+
+theorem isOrthFin_rank1 (R : Lifted.OrdRing) (u w : ZVec3) (su sw : R.car)
+    (horth : zEqb (zDot3 u w) z0 = Bool.true) :
+    isOrthFin R n3 (rRank1Proj3 R u su) (rRank1Proj3 R w sw) :=
+  have hdot : zVal R (zDot3 u w) = 0 :=
+    Eq.trans (zVal_eq_of_eqb R (zDot3 u w) z0 horth) (zZero_val R);
+  fun i j _ _ =>
+    rw [matMulFin_rank1 R u w su sw i j, hdot];
+    mul_zero_r R ((su * sw) * (rVec3 R u i * rVec3 R w j))
+
+theorem isUnitVecFin_zVec3 (R : Lifted.OrdRing) (v : ZVec3) (dv : Pos) (invDv : R.car)
+    (hinvDv : posVal R dv * invDv = 1)
+    (hnorm : zEqb (zNormSq3 v) ⟨BNat.pos (posMul dv dv), BNat.zero⟩ = Bool.true) :
+    isUnitVecFin R n3 (rUnitVec3 R v invDv) :=
+  have hdot : zVal R (zDot3 v v) = posVal R dv * posVal R dv :=
+    Eq.trans (zVal_eq_of_eqb R (zNormSq3 v) ⟨BNat.pos (posMul dv dv), BNat.zero⟩ hnorm)
+      (Eq.trans (sub_zero R (posVal R (posMul dv dv))) (posVal_mul R dv dv));
+  have h1 : sumFin R n3 (fun i => (invDv * rVec3 R v i) * (invDv * rVec3 R v i))
+      = sumFin R n3 (fun i => (invDv * invDv) * (rVec3 R v i * rVec3 R v i)) :=
+    sumFin_congr R _ _ n3 (fun i _ => mul_swap23 R invDv (rVec3 R v i) invDv (rVec3 R v i));
+  show sumFin R n3 (fun i => (invDv * rVec3 R v i) * (invDv * rVec3 R v i)) = 1;
+  rw [h1, sumFin3_scale_l R (invDv * invDv), sumFin3_dot R v v, hdot,
+      mul_swap23 R invDv invDv (posVal R dv) (posVal R dv),
+      R.mul_comm invDv (posVal R dv), hinvDv, R.one_mul 1]; rfl
+
+theorem quad_term_alg (R : Lifted.OrdRing) (invDv invD vi ui vj uj : R.car) :
+    (invDv * vi) * (invD * (ui * uj)) * (invDv * vj)
+    = ((invDv * invDv * invD) * (vi * ui)) * (vj * uj) := ring
+
+theorem quadVecFin_rank1 (R : Lifted.OrdRing) (u v : ZVec3) (invD invDv : R.car) :
+    quadVecFin R n3 (rRank1Proj3 R u invD) (rUnitVec3 R v invDv)
+    = (invDv * invDv * invD) * (zVal R (zDot3 v u) * zVal R (zDot3 v u)) :=
+  have hinner : ∀ (i : Nat), idxLe (Nat.succ i) n3 = Bool.true →
+      sumFin R n3 (fun j => rUnitVec3 R v invDv i * rRank1Proj3 R u invD i j * rUnitVec3 R v invDv j)
+      = ((invDv * invDv * invD) * (rVec3 R v i * rVec3 R u i)) * zVal R (zDot3 v u) :=
+    fun i _ =>
+      have ha : sumFin R n3 (fun j => rUnitVec3 R v invDv i * rRank1Proj3 R u invD i j * rUnitVec3 R v invDv j)
+          = sumFin R n3 (fun j => ((invDv * invDv * invD) * (rVec3 R v i * rVec3 R u i)) * (rVec3 R v j * rVec3 R u j)) :=
+        sumFin_congr R _ _ n3 (fun j _ =>
+          quad_term_alg R invDv invD (rVec3 R v i) (rVec3 R u i) (rVec3 R v j) (rVec3 R u j));
+      Eq.trans ha (Eq.trans (sumFin3_scale_l R ((invDv * invDv * invD) * (rVec3 R v i * rVec3 R u i))
+        (fun j => rVec3 R v j * rVec3 R u j))
+        (congrArg (fun (x : R.car) => ((invDv * invDv * invD) * (rVec3 R v i * rVec3 R u i)) * x) (sumFin3_dot R v u)));
+  have houter : sumFin R n3 (fun i => ((invDv * invDv * invD) * (rVec3 R v i * rVec3 R u i)) * zVal R (zDot3 v u))
+      = sumFin R n3 (fun i => ((invDv * invDv * invD) * zVal R (zDot3 v u)) * (rVec3 R v i * rVec3 R u i)) :=
+    sumFin_congr R _ _ n3 (fun i _ =>
+      rw [R.mul_assoc (invDv * invDv * invD) (rVec3 R v i * rVec3 R u i) (zVal R (zDot3 v u)),
+          R.mul_comm (rVec3 R v i * rVec3 R u i) (zVal R (zDot3 v u)),
+          ← R.mul_assoc (invDv * invDv * invD) (zVal R (zDot3 v u)) (rVec3 R v i * rVec3 R u i)]; rfl);
+  Eq.trans (sumFin_congr R _ _ n3 hinner)
+    (Eq.trans houter
+      (Eq.trans (sumFin3_scale_l R ((invDv * invDv * invD) * zVal R (zDot3 v u))
+        (fun i => rVec3 R v i * rVec3 R u i))
+        (rw [sumFin3_dot R v u, R.mul_assoc (invDv * invDv * invD) (zVal R (zDot3 v u)) (zVal R (zDot3 v u))]; rfl)))
+
+-- ---------------------------------------------------------------------------
+-- 3. Common-Denominator Breach Algebra & Single-Boolean Checker
+-- ---------------------------------------------------------------------------
+def zKcbsGap (dv d0 d1 d2 d3 d4 : Pos) (v u0 u1 u2 u3 u4 : ZVec3) : Z :=
+  let s0 := zMul (zDot3 v u0) (zDot3 v u0);
+  let s1 := zMul (zDot3 v u1) (zDot3 v u1);
+  let s2 := zMul (zDot3 v u2) (zDot3 v u2);
+  let s3 := zMul (zDot3 v u3) (zDot3 v u3);
+  let s4 := zMul (zDot3 v u4) (zDot3 v u4);
+  let p1234 := posMul (posMul d1 d2) (posMul d3 d4);
+  let p0234 := posMul (posMul d0 d2) (posMul d3 d4);
+  let p0134 := posMul (posMul d0 d1) (posMul d3 d4);
+  let p0124 := posMul (posMul d0 d1) (posMul d2 d4);
+  let p0123 := posMul (posMul d0 d1) (posMul d2 d3);
+  let dAll := posMul d0 p1234;
+  let rhs := Z.mk (BNat.pos (posMul p2 (posMul (posMul dv dv) dAll))) BNat.zero;
+  let lhs := zAdd (zAdd (zAdd (zAdd
+    (zScale (BNat.pos p1234) s0)
+    (zScale (BNat.pos p0234) s1))
+    (zScale (BNat.pos p0134) s2))
+    (zScale (BNat.pos p0124) s3))
+    (zScale (BNat.pos p0123) s4);
+  zSub rhs lhs
+
+theorem kcbs_term_cancel (R : Lifted.OrdRing) (dv2 dX rest invDv2 invX qX : R.car)
+    (hdv : dv2 * invDv2 = 1) (hdX : dX * invX = 1) :
+    (dv2 * (dX * rest)) * ((invDv2 * invX) * qX) = rest * qX :=
+  have hf : (dv2 * (dX * rest)) * ((invDv2 * invX) * qX)
+      = (dv2 * invDv2) * ((dX * invX) * (rest * qX)) := ring;
+  rw [hf, hdv, hdX, R.one_mul, R.one_mul]; rfl
+
+theorem kcbs_mul_dist5 (R : Lifted.OrdRing) (M two a0 a1 a2 a3 a4 : R.car) :
+    M * (two - (a0 + a1 + a2 + a3 + a4))
+    = M * two - (M * a0 + M * a1 + M * a2 + M * a3 + M * a4) := ring
+
+theorem kcbs_gap_identity (R : Lifted.OrdRing)
+    (dv2 d0 d1 d2 d3 d4 invDv2 i0 i1 i2 i3 i4 q0 q1 q2 q3 q4 : R.car)
+    (hdv : dv2 * invDv2 = 1)
+    (h0 : d0 * i0 = 1) (h1 : d1 * i1 = 1) (h2 : d2 * i2 = 1)
+    (h3 : d3 * i3 = 1) (h4 : d4 * i4 = 1) :
+    (dv2 * (d0 * ((d1 * d2) * (d3 * d4))))
+      * (posVal R p2 - ((invDv2 * i0) * q0 + (invDv2 * i1) * q1 + (invDv2 * i2) * q2
+                        + (invDv2 * i3) * q3 + (invDv2 * i4) * q4))
+    = posVal R p2 * (dv2 * (d0 * ((d1 * d2) * (d3 * d4))))
+      - (((d1 * d2) * (d3 * d4)) * q0
+         + ((d0 * d2) * (d3 * d4)) * q1
+         + ((d0 * d1) * (d3 * d4)) * q2
+         + ((d0 * d1) * (d2 * d4)) * q3
+         + ((d0 * d1) * (d2 * d3)) * q4) :=
+  let D := d0 * ((d1 * d2) * (d3 * d4));
+  let M := dv2 * D;
+  have hr0 : D = d0 * ((d1 * d2) * (d3 * d4)) := rfl;
+  have hr1 : D = d1 * ((d0 * d2) * (d3 * d4)) := ring;
+  have hr2 : D = d2 * ((d0 * d1) * (d3 * d4)) := ring;
+  have hr3 : D = d3 * ((d0 * d1) * (d2 * d4)) := ring;
+  have hr4 : D = d4 * ((d0 * d1) * (d2 * d3)) := ring;
+  have ht0 : M * ((invDv2 * i0) * q0) = ((d1 * d2) * (d3 * d4)) * q0 :=
+    rw [hr0]; kcbs_term_cancel R dv2 d0 ((d1 * d2) * (d3 * d4)) invDv2 i0 q0 hdv h0;
+  have ht1 : M * ((invDv2 * i1) * q1) = ((d0 * d2) * (d3 * d4)) * q1 :=
+    show (dv2 * D) * ((invDv2 * i1) * q1) = _;
+    rw [hr1]; kcbs_term_cancel R dv2 d1 ((d0 * d2) * (d3 * d4)) invDv2 i1 q1 hdv h1;
+  have ht2 : M * ((invDv2 * i2) * q2) = ((d0 * d1) * (d3 * d4)) * q2 :=
+    show (dv2 * D) * ((invDv2 * i2) * q2) = _;
+    rw [hr2]; kcbs_term_cancel R dv2 d2 ((d0 * d1) * (d3 * d4)) invDv2 i2 q2 hdv h2;
+  have ht3 : M * ((invDv2 * i3) * q3) = ((d0 * d1) * (d2 * d4)) * q3 :=
+    show (dv2 * D) * ((invDv2 * i3) * q3) = _;
+    rw [hr3]; kcbs_term_cancel R dv2 d3 ((d0 * d1) * (d2 * d4)) invDv2 i3 q3 hdv h3;
+  have ht4 : M * ((invDv2 * i4) * q4) = ((d0 * d1) * (d2 * d3)) * q4 :=
+    show (dv2 * D) * ((invDv2 * i4) * q4) = _;
+    rw [hr4]; kcbs_term_cancel R dv2 d4 ((d0 * d1) * (d2 * d3)) invDv2 i4 q4 hdv h4;
+  rw [kcbs_mul_dist5 R M (posVal R p2), R.mul_comm M (posVal R p2), ht0, ht1, ht2, ht3, ht4]; rfl
+
+theorem zVal_pos (R : Lifted.OrdRing) (p : Pos) : zVal R ⟨BNat.pos p, BNat.zero⟩ = posVal R p :=
+  sub_zero R (posVal R p)
+
+theorem bVal_pos (R : Lifted.OrdRing) (p : Pos) : bVal R (BNat.pos p) = posVal R p := rfl
+
+theorem disprove_kcbs_of_witness (R : Lifted.OrdRing)
+    (h01 : (1 : R.car) ≤ 0 → False)
+    (hdiv : ∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1))
+    (dv d0 d1 d2 d3 d4 : Pos) (v u0 u1 u2 u3 u4 : ZVec3)
+    (hv : zEqb (zNormSq3 v) ⟨BNat.pos (posMul dv dv), BNat.zero⟩ = Bool.true)
+    (hn0 : zEqb (zNormSq3 u0) ⟨BNat.pos d0, BNat.zero⟩ = Bool.true)
+    (hn1 : zEqb (zNormSq3 u1) ⟨BNat.pos d1, BNat.zero⟩ = Bool.true)
+    (hn2 : zEqb (zNormSq3 u2) ⟨BNat.pos d2, BNat.zero⟩ = Bool.true)
+    (hn3 : zEqb (zNormSq3 u3) ⟨BNat.pos d3, BNat.zero⟩ = Bool.true)
+    (hn4 : zEqb (zNormSq3 u4) ⟨BNat.pos d4, BNat.zero⟩ = Bool.true)
+    (ho01 : zEqb (zDot3 u0 u1) z0 = Bool.true)
+    (ho12 : zEqb (zDot3 u1 u2) z0 = Bool.true)
+    (ho23 : zEqb (zDot3 u2 u3) z0 = Bool.true)
+    (ho34 : zEqb (zDot3 u3 u4) z0 = Bool.true)
+    (ho40 : zEqb (zDot3 u4 u0) z0 = Bool.true)
+    (hbreach : zNegb (zKcbsGap dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4) = Bool.true)
+    (hconj : KCBSNoncontextualityConjecture R) : False :=
+  induction pos_inv R hdiv dv with
+  | intro invDv hinvDv =>
+    induction pos_inv R hdiv d0 with
+    | intro i0 hi0 =>
+      induction pos_inv R hdiv d1 with
+      | intro i1 hi1 =>
+        induction pos_inv R hdiv d2 with
+        | intro i2 hi2 =>
+          induction pos_inv R hdiv d3 with
+          | intro i3 hi3 =>
+            induction pos_inv R hdiv d4 with
+            | intro i4 hi4 =>
+              let rv := rUnitVec3 R v invDv;
+              let P0 := rRank1Proj3 R u0 i0;
+              let P1 := rRank1Proj3 R u1 i1;
+              let P2 := rRank1Proj3 R u2 i2;
+              let P3 := rRank1Proj3 R u3 i3;
+              let P4 := rRank1Proj3 R u4 i4;
+              have hle0 := hconj n3 rv P0 P1 P2 P3 P4
+                (isUnitVecFin_zVec3 R v dv invDv hinvDv hv)
+                (isProjectorFin_rank1 R u0 d0 i0 hi0 hn0)
+                (isProjectorFin_rank1 R u1 d1 i1 hi1 hn1)
+                (isProjectorFin_rank1 R u2 d2 i2 hi2 hn2)
+                (isProjectorFin_rank1 R u3 d3 i3 hi3 hn3)
+                (isProjectorFin_rank1 R u4 d4 i4 hi4 hn4)
+                (isOrthFin_rank1 R u0 u1 i0 i1 ho01)
+                (isOrthFin_rank1 R u1 u2 i1 i2 ho12)
+                (isOrthFin_rank1 R u2 u3 i2 i3 ho23)
+                (isOrthFin_rank1 R u3 u4 i3 i4 ho34)
+                (isOrthFin_rank1 R u4 u0 i4 i0 ho40);
+              have hle : kcbsSumFin R n3 rv P0 P1 P2 P3 P4 ≤ posVal R p2 :=
+                rwr (Eq.symm (ofNat_two_eq R)) (fun (x : R.car) => kcbsSumFin R n3 rv P0 P1 P2 P3 P4 ≤ x) hle0;
+              let dv2 := posVal R dv * posVal R dv;
+              let dAll := posVal R d0 * ((posVal R d1 * posVal R d2) * (posVal R d3 * posVal R d4));
+              let M := dv2 * dAll;
+              have hdv2_inv : dv2 * (invDv * invDv) = 1 :=
+                rw [mul_swap23 R (posVal R dv) (posVal R dv) invDv invDv, hinvDv, R.one_mul 1]; rfl;
+              have hM_nn : 0 ≤ M :=
+                nn_mul R (nn_mul R (posVal_nonneg R dv) (posVal_nonneg R dv))
+                  (nn_mul R (posVal_nonneg R d0)
+                    (nn_mul R (nn_mul R (posVal_nonneg R d1) (posVal_nonneg R d2))
+                              (nn_mul R (posVal_nonneg R d3) (posVal_nonneg R d4))));
+              have hM_gap : 0 ≤ M * (posVal R p2 - kcbsSumFin R n3 rv P0 P1 P2 P3 P4) :=
+                nn_mul R hM_nn (sub_nonneg R hle);
+              have hkcbs_eq : kcbsSumFin R n3 rv P0 P1 P2 P3 P4
+                  = ((invDv * invDv * i0) * (zVal R (zDot3 v u0) * zVal R (zDot3 v u0))
+                    + (invDv * invDv * i1) * (zVal R (zDot3 v u1) * zVal R (zDot3 v u1))
+                    + (invDv * invDv * i2) * (zVal R (zDot3 v u2) * zVal R (zDot3 v u2))
+                    + (invDv * invDv * i3) * (zVal R (zDot3 v u3) * zVal R (zDot3 v u3))
+                    + (invDv * invDv * i4) * (zVal R (zDot3 v u4) * zVal R (zDot3 v u4))) :=
+                show quadVecFin R n3 P0 rv + quadVecFin R n3 P1 rv + quadVecFin R n3 P2 rv
+                     + quadVecFin R n3 P3 rv + quadVecFin R n3 P4 rv = _;
+                rw [quadVecFin_rank1 R u0 v i0 invDv, quadVecFin_rank1 R u1 v i1 invDv,
+                    quadVecFin_rank1 R u2 v i2 invDv, quadVecFin_rank1 R u3 v i3 invDv,
+                    quadVecFin_rank1 R u4 v i4 invDv]; rfl;
+              have hp1234 : posVal R (posMul (posMul d1 d2) (posMul d3 d4))
+                  = (posVal R d1 * posVal R d2) * (posVal R d3 * posVal R d4) :=
+                rw [posVal_mul R, posVal_mul R, posVal_mul R]; rfl;
+              have hp0234 : posVal R (posMul (posMul d0 d2) (posMul d3 d4))
+                  = (posVal R d0 * posVal R d2) * (posVal R d3 * posVal R d4) :=
+                rw [posVal_mul R, posVal_mul R, posVal_mul R]; rfl;
+              have hp0134 : posVal R (posMul (posMul d0 d1) (posMul d3 d4))
+                  = (posVal R d0 * posVal R d1) * (posVal R d3 * posVal R d4) :=
+                rw [posVal_mul R, posVal_mul R, posVal_mul R]; rfl;
+              have hp0124 : posVal R (posMul (posMul d0 d1) (posMul d2 d4))
+                  = (posVal R d0 * posVal R d1) * (posVal R d2 * posVal R d4) :=
+                rw [posVal_mul R, posVal_mul R, posVal_mul R]; rfl;
+              have hp0123 : posVal R (posMul (posMul d0 d1) (posMul d2 d3))
+                  = (posVal R d0 * posVal R d1) * (posVal R d2 * posVal R d3) :=
+                rw [posVal_mul R, posVal_mul R, posVal_mul R]; rfl;
+              have hz_eq : zVal R (zKcbsGap dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4)
+                  = M * (posVal R p2 - kcbsSumFin R n3 rv P0 P1 P2 P3 P4) :=
+                show zVal R (zSub
+                    ⟨BNat.pos (posMul p2 (posMul (posMul dv dv) (posMul d0 (posMul (posMul d1 d2) (posMul d3 d4))))), BNat.zero⟩
+                    (zAdd (zAdd (zAdd (zAdd
+                      (zScale (BNat.pos (posMul (posMul d1 d2) (posMul d3 d4))) (zMul (zDot3 v u0) (zDot3 v u0)))
+                      (zScale (BNat.pos (posMul (posMul d0 d2) (posMul d3 d4))) (zMul (zDot3 v u1) (zDot3 v u1))))
+                      (zScale (BNat.pos (posMul (posMul d0 d1) (posMul d3 d4))) (zMul (zDot3 v u2) (zDot3 v u2))))
+                      (zScale (BNat.pos (posMul (posMul d0 d1) (posMul d2 d4))) (zMul (zDot3 v u3) (zDot3 v u3))))
+                      (zScale (BNat.pos (posMul (posMul d0 d1) (posMul d2 d3))) (zMul (zDot3 v u4) (zDot3 v u4)))))
+                  = _;
+                rw [zVal_sub R, zVal_pos R, zVal_add R, zVal_add R, zVal_add R, zVal_add R,
+                    zVal_scale R, zVal_scale R, zVal_scale R, zVal_scale R, zVal_scale R,
+                    bVal_pos R, bVal_pos R, bVal_pos R, bVal_pos R, bVal_pos R,
+                    zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R,
+                    posVal_mul R p2, posVal_mul R (posMul dv dv), posVal_mul R dv dv,
+                    posVal_mul R d0, hp1234, hp0234, hp0134, hp0124, hp0123,
+                    hkcbs_eq];
+                Eq.symm (kcbs_gap_identity R dv2 (posVal R d0) (posVal R d1) (posVal R d2) (posVal R d3) (posVal R d4)
+                  (invDv * invDv) i0 i1 i2 i3 i4
+                  (zVal R (zDot3 v u0) * zVal R (zDot3 v u0))
+                  (zVal R (zDot3 v u1) * zVal R (zDot3 v u1))
+                  (zVal R (zDot3 v u2) * zVal R (zDot3 v u2))
+                  (zVal R (zDot3 v u3) * zVal R (zDot3 v u3))
+                  (zVal R (zDot3 v u4) * zVal R (zDot3 v u4))
+                  hdv2_inv hi0 hi1 hi2 hi3 hi4);
+              zVal_neg_contradiction R h01 (zKcbsGap dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4)
+                hbreach (nn_eq R hz_eq hM_gap)
+
+def checkKCBS (dv d0 d1 d2 d3 d4 : Pos) (v u0 u1 u2 u3 u4 : ZVec3) : Bool :=
+  Lifted.band (zEqb (zNormSq3 v) ⟨BNat.pos (posMul dv dv), BNat.zero⟩)
+  (Lifted.band (zEqb (zNormSq3 u0) ⟨BNat.pos d0, BNat.zero⟩)
+  (Lifted.band (zEqb (zNormSq3 u1) ⟨BNat.pos d1, BNat.zero⟩)
+  (Lifted.band (zEqb (zNormSq3 u2) ⟨BNat.pos d2, BNat.zero⟩)
+  (Lifted.band (zEqb (zNormSq3 u3) ⟨BNat.pos d3, BNat.zero⟩)
+  (Lifted.band (zEqb (zNormSq3 u4) ⟨BNat.pos d4, BNat.zero⟩)
+  (Lifted.band (zEqb (zDot3 u0 u1) z0)
+  (Lifted.band (zEqb (zDot3 u1 u2) z0)
+  (Lifted.band (zEqb (zDot3 u2 u3) z0)
+  (Lifted.band (zEqb (zDot3 u3 u4) z0)
+  (Lifted.band (zEqb (zDot3 u4 u0) z0)
+               (zNegb (zKcbsGap dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4))))))))))))
+
+theorem kcbs_of_check (dv d0 d1 d2 d3 d4 : Pos) (v u0 u1 u2 u3 u4 : ZVec3)
+    (hok : checkKCBS dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4 = Bool.true) :
+    KCBSRefutationClaim :=
+  have g0 := Lifted.band_elim hok;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  have g3 := Lifted.band_elim g2.2;
+  have g4 := Lifted.band_elim g3.2;
+  have g5 := Lifted.band_elim g4.2;
+  have g6 := Lifted.band_elim g5.2;
+  have g7 := Lifted.band_elim g6.2;
+  have g8 := Lifted.band_elim g7.2;
+  have g9 := Lifted.band_elim g8.2;
+  have g10 := Lifted.band_elim g9.2;
+  fun R h01 hdiv hconj =>
+    disprove_kcbs_of_witness R h01 hdiv dv d0 d1 d2 d3 d4 v u0 u1 u2 u3 u4
+      g0.1 g1.1 g2.1 g3.1 g4.1 g5.1 g6.1 g7.1 g8.1 g9.1 g10.1 g10.2 hconj
+
+end ForgeFalsifier.Wave2KCBS
