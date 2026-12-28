@@ -98,6 +98,12 @@ TRUST_TIER_CLASS_C: str = "class_c_empirical_unverified_by_kernel"
 SCHEMA_BAKEOFF_RECEIPT: str = "physproof-crsi-sim-bakeoff-receipt/v1"
 
 BAKEOFF_SESSION_PREFIX: str = "exp-crsi-sim-"
+ALLOWED_BAKEOFF_SESSION_PREFIXES: tuple[str, ...] = (
+    "exp-crsi-sim-",
+    "exp-eng-bench-",
+    "exp-eng-prover-",
+)
+EXTRA_PROTECTED_BAKEOFF_PREFIXES: tuple[str, ...] = ("pp-swarm-", "exp-sys-")
 DEFAULT_BAKEOFF_SESSION: str = "exp-crsi-sim-bakeoff-u1"
 DEFAULT_BAKEOFF_SLOT: str = "u1"
 DEFAULT_BAKEOFF_SKU: str = "cpu-highram"
@@ -131,12 +137,14 @@ def validate_bakeoff_session_name(session_name: str) -> tuple[bool, str | None]:
         return False, f"session_name must be lowercase without whitespace: {session_name!r}"
     if not SESSION_NAME_RE.match(clean):
         return False, f"session_name invalid format: {session_name!r}"
-    if clean in PROTECTED_SIBLING_SESSIONS or any(
-        clean.startswith(pref) for pref in PROTECTED_SIBLING_PREFIXES
+    if (
+        clean in PROTECTED_SIBLING_SESSIONS
+        or any(clean.startswith(pref) for pref in PROTECTED_SIBLING_PREFIXES)
+        or any(clean.startswith(pref) for pref in EXTRA_PROTECTED_BAKEOFF_PREFIXES)
     ):
         return False, f"session_name collides with protected sibling: {session_name!r}"
-    if not clean.startswith(BAKEOFF_SESSION_PREFIX):
-        return False, f"session_name must start with {BAKEOFF_SESSION_PREFIX!r}: {session_name!r}"
+    if not any(clean.startswith(pref) for pref in ALLOWED_BAKEOFF_SESSION_PREFIXES):
+        return False, f"session_name must start with one of {ALLOWED_BAKEOFF_SESSION_PREFIXES!r}: {session_name!r}"
     return True, None
 
 
@@ -1698,6 +1706,7 @@ def execute_live_colab_bakeoff(
     receipt_out: Path,
     round1_3_model: str = DEFAULT_ROUND1_3_MODEL,
     round4_model: str = DEFAULT_ROUND4_MODEL,
+    strict_evolve_only: bool = False,
 ) -> dict[str, Any]:
     """Execute the live Colab U1 slean + stock Lean v4.37.0 bake-off with guaranteed teardown."""
     ok_name, err_name = validate_bakeoff_session_name(session_name)
@@ -1715,7 +1724,7 @@ def execute_live_colab_bakeoff(
     session = PaidSession(slot=slot, name=session_name)
     pre_existing = sorted(session.check_before_start().endpoints)
 
-    payload = build_remote_bakeoff_payload()
+    payload = build_remote_bakeoff_payload(strict_evolve_only=strict_evolve_only)
     worker_src = render_remote_bakeoff_worker_script(payload, out_json="/content/crsi_bakeoff_results.json")
     # The watchdog leaves time to fetch the results of a run that uses its whole time limit.
     first_line = "from __future__ import annotations\n"
@@ -1791,6 +1800,7 @@ def execute_live_colab_bakeoff(
         session_name=session_name,
         teardown_confirmed=stopped.confirmed,
         pre_existing_sessions_preserved=pre_existing,
+        strict_evolve_only=strict_evolve_only,
     )
     receipt_out.parent.mkdir(parents=True, exist_ok=True)
     receipt_out.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -1915,6 +1925,7 @@ def main(argv: list[str] | None = None) -> int:
         receipt_out=Path(args.receipt_out),
         round1_3_model=args.round1_3_model,
         round4_model=args.round4_model,
+        strict_evolve_only=bool(args.strict_evolve_only),
     )
     print(json.dumps(receipt, indent=2, sort_keys=True))
     return 0 if receipt["teardown_confirmed"] else 1

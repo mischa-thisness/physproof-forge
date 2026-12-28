@@ -9,8 +9,10 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stdout
 
+from campaigns import crsi_sim_bakeoff as bakeoff_mod
 from campaigns.colab_runner import CircuitBreakerTrippedError, SiblingSessionProtectionError
 from campaigns.crsi_sim_bakeoff import (
     DEFAULT_BAKEOFF_SESSION,
@@ -30,6 +32,7 @@ from campaigns.crsi_sim_bakeoff import (
     run_alpha_blindness_canary,
     synthesize_evolve_distilled_candidates,
     synthesize_target_agnostic_candidates,
+    validate_bakeoff_session_name,
 )
 from forge.prover_swarm import BENCHMARK_TARGETS, partition_benchmark_targets
 from forge.sim_ledger import HeldOutLeakageError, SimLedger
@@ -290,6 +293,37 @@ class TestCrsiSimBakeoff(unittest.TestCase):
                 allowed_evolve_rules=allowed_r4,
                 strict_enforce=True,
             )
+
+    def test_execute_forwards_strict_evolve_only_and_registered_engine_sessions(self) -> None:
+        for good in ("exp-crsi-sim-bakeoff-u1", "exp-eng-bench-u1", "exp-eng-prover-u3"):
+            ok, err = validate_bakeoff_session_name(good)
+            self.assertTrue(ok, f"Expected {good!r} allowed, got {err}")
+        for bad in ("pp-swarm-bw", "pp-swarm-born", "exp-sys-irq", "exp-sys-other"):
+            ok, _ = validate_bakeoff_session_name(bad)
+            self.assertFalse(ok, f"Expected protected sibling {bad!r} rejected")
+
+        captured: dict[str, object] = {}
+
+        def fake_exec(**kwargs):
+            captured.update(kwargs)
+            return {"teardown_confirmed": True}
+
+        with mock.patch.object(bakeoff_mod, "execute_live_colab_bakeoff", side_effect=fake_exec):
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = bakeoff_main(
+                    [
+                        "--execute",
+                        "--strict-evolve-only",
+                        "--session",
+                        "exp-eng-bench-u1",
+                        "--treasury-cu",
+                        "4900.0",
+                    ]
+                )
+        self.assertEqual(rc, 0)
+        self.assertIs(captured.get("strict_evolve_only"), True)
+        self.assertEqual(captured.get("session_name"), "exp-eng-bench-u1")
 
 
 if __name__ == "__main__":
