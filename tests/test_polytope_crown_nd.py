@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import itertools
 import random
 import unittest
 
@@ -11,6 +12,7 @@ from control.polytope_crown_nd import (
     ISA_RV64GC,
     MLP4Q411,
     PCBM_HEADER_SIZE,
+    Q4,
     Q_SCALE,
     Q_WEIGHT_STEP,
     QBox1,
@@ -266,6 +268,25 @@ class TestPolytopeCrownND(unittest.TestCase):
         vcg_bad = verify_pcbm_v1_and_stage0_vcg(bad_pcbm)
         self.assertFalse(vcg_bad["ok"])
         self.assertIn("forbidden_or_unknown_insn", vcg_bad["error"])
+
+    def test_gray_code_quad_lyap_upper_matches_exact_16_vertex_sum(self) -> None:
+        spec, _, _, _ = load_certified_cartpole4d()
+        pz = spec.pz_q3()
+        rng = random.Random(20261227)
+        box = QBoxN(
+            (
+                QBox1(-131072, 262144),
+                QBox1(-65536, 196608),
+                QBox1(32768, 98304),
+                QBox1(-196608, -32768),
+            )
+        )
+        flat = QBoxN((QBox1(box.axes[0].lo, box.axes[0].lo), *box.axes[1:]))
+        skew = [[rng.randint(-(2**30), 2**30) for _ in range(4)] for _ in range(4)]
+        for bx, mat in ((box, pz), (box, skew), (flat, skew)):
+            corners = itertools.product(*((a.lo, a.hi) for a in bx.axes))
+            exact = max(sum(c[i] * mat[i][j] * c[j] for i in range(4) for j in range(4)) for c in corners)
+            self.assertEqual(quad_lyap_zbox_upper_q20(bx, mat), ediv_ceil(exact, Q4))
 
 
 if __name__ == "__main__":
