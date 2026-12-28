@@ -1,0 +1,451 @@
+-- Zero-axiom, zero-shortcut binary Pos/BNat/Z pure-CIC_0 Wave 2 Tightened I_{3322}
+-- High-Dimensional Ceiling Breach (`I_{3322} > 1001/4000 = 0.25025 = 1/4 + 1/4000`,
+-- requiring Hilbert dimension d >= 16 and strictly ruling out Wave 1's d = 15 rational
+-- witness 0.25005479), universally quantified over arbitrary finite Hilbert dimension n
+-- and every nontrivial ordered Q-algebra `Lifted.OrdRing` (including Q and R).
+--
+-- Exploits exact 2x2 block-diagonal sparsity of `zBlkEven`/`zBlkOdd` (`O(n)` evaluation)
+-- and also proves `i3322_tightened_implies_quarter : I3322TightenedRefutationClaim → I3322RefutationClaim`.
+
+namespace ForgeFalsifier.Wave2I3322
+
+-- Binary Pos literals: p1001 = 1001 = 0b1111101001, p4000 = 4000 = 0b111110100000
+def p1000 : Pos := Pos.xO (Pos.xO (Pos.xO (Pos.xI (Pos.xO (Pos.xI (Pos.xI (Pos.xI (Pos.xI Pos.xH))))))))
+def p1001 : Pos := Pos.xI (Pos.xO (Pos.xO (Pos.xI (Pos.xO (Pos.xI (Pos.xI (Pos.xI (Pos.xI Pos.xH))))))))
+def p4000 : Pos := Pos.xO (Pos.xO p1000)
+
+def I3322TightenedCeilingConjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (n : Nat) (Psi A1 A2 A3 B1 B2 B3 : Nat → Nat → R.car),
+    isUnitStateFin R n Psi →
+    isProjectorFin R n A1 → isProjectorFin R n A2 → isProjectorFin R n A3 →
+    isProjectorFin R n B1 → isProjectorFin R n B2 → isProjectorFin R n B3 →
+    posVal R p4000 * i3322ValFin R n Psi A1 A2 A3 B1 B2 B3 ≤ posVal R p1001
+
+def I3322TightenedRefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    I3322TightenedCeilingConjecture R → False
+
+theorem i3322_tightened_implies_quarter (h : I3322TightenedRefutationClaim) :
+    I3322RefutationClaim :=
+  fun R h01 hdiv hq =>
+    have ht : I3322TightenedCeilingConjecture R :=
+      fun n Psi A1 A2 A3 B1 B2 B3 hPsi hA1 hA2 hA3 hB1 hB2 hB3 =>
+        have hle := hq n Psi A1 A2 A3 B1 B2 B3 hPsi hA1 hA2 hA3 hB1 hB2 hB3;
+        have hsc := mul_le_of_le R (posVal_nonneg R p4000) hle;
+        have h4000_eq : posVal R p4000 = posVal R p1000 * posVal R p4 :=
+          Eq.trans (rfl : posVal R p4000 = posVal R (posMul p1000 p4)) (posVal_mul R p1000 p4);
+        have h1000 : posVal R p4000 * (R.half * R.half) = posVal R p1000 :=
+          rw [h4000_eq, R.mul_assoc (posVal R p1000) (posVal R p4) (R.half * R.half),
+              four_mul_quarter R, Lifted.ring_mul_one R.toCSemi (posVal R p1000)]; rfl;
+        have h1001 : posVal R p1001 = posVal R p1000 + 1 := posVal_succ R p1000;
+        R.le_trans _ (posVal R p1000) (posVal R p1001)
+          (rwr (Eq.symm h1000) (fun (z : R.car) => posVal R p4000 * i3322ValFin R n Psi A1 A2 A3 B1 B2 B3 ≤ z) hsc)
+          (rwr h1001 (fun (z : R.car) => posVal R p1000 ≤ z) (le_add_nn R (nn_one R)));
+    h R h01 hdiv ht
+
+def zTerm1 (a b li lj : Z) : Z :=
+  zMulFast (zMulFast a b) (zMulFast li lj)
+
+def zBlkDim (ht : Bool) (bs : ZBlkList) : Nat :=
+  induction bs with
+  | nil => Lifted.cond ht (Nat.succ Nat.zero) Nat.zero
+  | cons _ _ ih => Nat.succ (Nat.succ ih)
+
+theorem zBlkDim_true (bs : ZBlkList) : zBlkDim Bool.true bs = Nat.succ (zBlkLen2 bs) :=
+  induction bs with | nil => rfl | cons _ _ ih => congrArg (fun (k : Nat) => Nat.succ (Nat.succ k)) ih
+
+theorem zBlkDim_false (bs : ZBlkList) : zBlkDim Bool.false bs = zBlkLen2 bs :=
+  induction bs with | nil => rfl | cons _ _ ih => congrArg (fun (k : Nat) => Nat.succ (Nat.succ k)) ih
+
+def zBlkSum (ht : Bool) (t : Z) (bs : ZBlkList) : (Nat → Z) → (Nat → Nat → Z) → Z :=
+  induction bs with
+  | nil => fun l B =>
+    Lifted.cond ht (zTerm1 t (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero)) z0
+  | cons b _ ih => fun l B =>
+    zAddFast
+      (zAddFast
+        (zAddFast (zTerm1 b.a (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero))
+                  (zTerm1 b.b (B Nat.zero (Nat.succ Nat.zero)) (l Nat.zero) (l (Nat.succ Nat.zero))))
+        (zAddFast (zTerm1 b.b (B (Nat.succ Nat.zero) Nat.zero) (l (Nat.succ Nat.zero)) (l Nat.zero))
+                  (zTerm1 b.d (B (Nat.succ Nat.zero) (Nat.succ Nat.zero)) (l (Nat.succ Nat.zero)) (l (Nat.succ Nat.zero)))))
+      (ih (fun k => l (Nat.succ (Nat.succ k)))
+          (fun i j => B (Nat.succ (Nat.succ i)) (Nat.succ (Nat.succ j))))
+
+def zBlkEvenSum (h : Z) (bs : ZBlkList) (l : Nat → Z) (B : Nat → Nat → Z) : Z :=
+  zAddFast (zTerm1 h (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero))
+           (zBlkSum Bool.false z0 bs (fun k => l (Nat.succ k)) (fun i j => B (Nat.succ i) (Nat.succ j)))
+
+theorem sumFin_shift2 (R : Lifted.OrdRing) (m : Nat) (f : Nat → R.car) :
+    sumFin R (Nat.succ (Nat.succ m)) f
+    = f Nat.zero + (f (Nat.succ Nat.zero) + sumFin R m (fun k => f (Nat.succ (Nat.succ k)))) :=
+  Eq.trans (sumFin_shift R f (Nat.succ m))
+    (congrArg (fun (x : R.car) => f Nat.zero + x) (sumFin_shift R (fun k => f (Nat.succ k)) m))
+
+theorem sumFin_zero_tail (R : Lifted.OrdRing) (m : Nat) (f : Nat → R.car)
+    (h : ∀ (k : Nat), f (Nat.succ (Nat.succ k)) = 0) :
+    sumFin R (Nat.succ (Nat.succ m)) f = f Nat.zero + f (Nat.succ Nat.zero) :=
+  rw [sumFin_shift2 R m f,
+      sumFin_zero R (fun k => f (Nat.succ (Nat.succ k))) m (fun k _ => h k),
+      Lifted.ring_add_zero R.toCSemi (f (Nat.succ Nat.zero))]; rfl
+
+theorem sumFin_zero_head2 (R : Lifted.OrdRing) (m : Nat) (f : Nat → R.car)
+    (h0 : f Nat.zero = 0) (h1 : f (Nat.succ Nat.zero) = 0) :
+    sumFin R (Nat.succ (Nat.succ m)) f = sumFin R m (fun k => f (Nat.succ (Nat.succ k))) :=
+  rw [sumFin_shift2 R m f, h0, h1, R.zero_add, R.zero_add]; rfl
+
+theorem sc_zTerm1_zero (R : Lifted.OrdRing) (sc : R.car) (b li lj : Z) :
+    sc * zVal R (zTerm1 z0 b li lj) = 0 :=
+  show sc * zVal R (zMulFast (zMulFast z0 b) (zMulFast li lj)) = 0;
+  rw [zVal_mulFast R, zVal_mulFast R, zZero_val R,
+      Lifted.ring_zero_mul R.toCSemi, Lifted.ring_zero_mul R.toCSemi, mul_zero_r R sc]; rfl
+
+theorem sc_add5 (R : Lifted.OrdRing) (sc : R.car) (z00 z01 z10 z11 zr : Z) :
+    (sc * zVal R z00 + sc * zVal R z01) + ((sc * zVal R z10 + sc * zVal R z11) + sc * zVal R zr)
+    = sc * zVal R (zAddFast (zAddFast (zAddFast z00 z01) (zAddFast z10 z11)) zr) :=
+  rw [← R.add_assoc (sc * zVal R z00 + sc * zVal R z01),
+      ← R.mul_add sc, ← R.mul_add sc, ← R.mul_add sc, ← R.mul_add sc,
+      zVal_addFast R, zVal_addFast R, zVal_addFast R, zVal_addFast R]; rfl
+
+theorem add2_eq (R : Lifted.OrdRing) (a1 a2 b1 b2 : R.car) (ha : a1 = a2) (hb : b1 = b2) :
+    a1 + b1 = a2 + b2 :=
+  rw [ha, hb]; rfl
+
+theorem sub2_eq (R : Lifted.OrdRing) (a1 a2 b1 b2 : R.car) (ha : a1 = a2) (hb : b1 = b2) :
+    a1 - b1 = a2 - b2 :=
+  rw [ha, hb]; rfl
+
+theorem doubleSum_zBlk (R : Lifted.OrdRing) (sc : R.car) (ht : Bool) (t : Z) (bs : ZBlkList) :
+    ∀ (l : Nat → Z) (B : Nat → Nat → Z),
+    sumFin R (zBlkDim ht bs) (fun i =>
+      sumFin R (zBlkDim ht bs) (fun j =>
+        sc * zVal R (zTerm1 (zBlkOdd bs t i j) (B i j) (l i) (l j))))
+    = sc * zVal R (zBlkSum ht t bs l B) :=
+  induction bs with
+  | nil => fun l B =>
+    (induction ht with
+     | true =>
+       show (0 : R.car) + ((0 : R.car) + sc * zVal R (zTerm1 t (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero)))
+          = sc * zVal R (zTerm1 t (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero));
+       rw [R.zero_add, R.zero_add]; rfl
+     | false =>
+       show (0 : R.car) = sc * zVal R z0;
+       rw [zZero_val R, mul_zero_r R sc]; rfl)
+  | cons b rest ih => fun l B =>
+    let m := zBlkDim ht rest;
+    let g : Nat → Nat → R.car := fun i j => sc * zVal R (zTerm1 (zBlkOdd (ZBlkList.cons b rest) t i j) (B i j) (l i) (l j));
+    have hr0 : sumFin R (Nat.succ (Nat.succ m)) (g Nat.zero)
+        = g Nat.zero Nat.zero + g Nat.zero (Nat.succ Nat.zero) :=
+      sumFin_zero_tail R m (g Nat.zero) (fun k => sc_zTerm1_zero R sc _ _ _);
+    have hr1 : sumFin R (Nat.succ (Nat.succ m)) (g (Nat.succ Nat.zero))
+        = g (Nat.succ Nat.zero) Nat.zero + g (Nat.succ Nat.zero) (Nat.succ Nat.zero) :=
+      sumFin_zero_tail R m (g (Nat.succ Nat.zero)) (fun k => sc_zTerm1_zero R sc _ _ _);
+    have hrt : sumFin R m (fun i2 => sumFin R (Nat.succ (Nat.succ m)) (g (Nat.succ (Nat.succ i2))))
+        = sc * zVal R (zBlkSum ht t rest (fun k => l (Nat.succ (Nat.succ k))) (fun i j => B (Nat.succ (Nat.succ i)) (Nat.succ (Nat.succ j)))) :=
+      Eq.trans
+        (sumFin_congr R _ _ m (fun i2 _ =>
+          sumFin_zero_head2 R m (g (Nat.succ (Nat.succ i2)))
+            (sc_zTerm1_zero R sc _ _ _) (sc_zTerm1_zero R sc _ _ _)))
+        (ih (fun k => l (Nat.succ (Nat.succ k))) (fun i j => B (Nat.succ (Nat.succ i)) (Nat.succ (Nat.succ j))));
+    Eq.trans
+      (Eq.trans (sumFin_shift2 R m (fun i => sumFin R (Nat.succ (Nat.succ m)) (g i)))
+        (add2_eq R _ _ _ _ hr0 (add2_eq R _ _ _ _ hr1 hrt)))
+      (sc_add5 R sc
+        (zTerm1 b.a (B Nat.zero Nat.zero) (l Nat.zero) (l Nat.zero))
+        (zTerm1 b.b (B Nat.zero (Nat.succ Nat.zero)) (l Nat.zero) (l (Nat.succ Nat.zero)))
+        (zTerm1 b.b (B (Nat.succ Nat.zero) Nat.zero) (l (Nat.succ Nat.zero)) (l Nat.zero))
+        (zTerm1 b.d (B (Nat.succ Nat.zero) (Nat.succ Nat.zero)) (l (Nat.succ Nat.zero)) (l (Nat.succ Nat.zero)))
+        (zBlkSum ht t rest (fun k => l (Nat.succ (Nat.succ k))) (fun i j => B (Nat.succ (Nat.succ i)) (Nat.succ (Nat.succ j)))))
+
+theorem doubleSum_zBlkEven (R : Lifted.OrdRing) (sc : R.car) (h : Z) (bs : ZBlkList) (l : Nat → Z) (B : Nat → Nat → Z) :
+    sumFin R (Nat.succ (zBlkLen2 bs)) (fun i =>
+      sumFin R (Nat.succ (zBlkLen2 bs)) (fun j =>
+        sc * zVal R (zTerm1 (zBlkEven h bs i j) (B i j) (l i) (l j))))
+    = sc * zVal R (zBlkEvenSum h bs l B) :=
+  let m := zBlkLen2 bs;
+  let g : Nat → Nat → R.car := fun i j => sc * zVal R (zTerm1 (zBlkEven h bs i j) (B i j) (l i) (l j));
+  have hr0 : sumFin R (Nat.succ m) (g Nat.zero) = g Nat.zero Nat.zero :=
+    Eq.trans (sumFin_shift R (g Nat.zero) m)
+      (Eq.trans
+        (congrArg (fun (x : R.car) => g Nat.zero Nat.zero + x)
+          (sumFin_zero R (fun j1 => g Nat.zero (Nat.succ j1)) m (fun j1 _ => sc_zTerm1_zero R sc _ _ _)))
+        (Lifted.ring_add_zero R.toCSemi (g Nat.zero Nat.zero)));
+  have hrt : sumFin R m (fun i1 => sumFin R (Nat.succ m) (g (Nat.succ i1)))
+      = sc * zVal R (zBlkSum Bool.false z0 bs (fun k => l (Nat.succ k)) (fun i j => B (Nat.succ i) (Nat.succ j))) :=
+    Eq.trans
+      (sumFin_congr R _ _ m (fun i1 _ =>
+        Eq.trans (sumFin_shift R (g (Nat.succ i1)) m)
+          (Eq.trans
+            (congrArg (fun (x : R.car) => x + sumFin R m (fun j1 => g (Nat.succ i1) (Nat.succ j1)))
+              (sc_zTerm1_zero R sc (B (Nat.succ i1) Nat.zero) (l (Nat.succ i1)) (l Nat.zero)))
+            (R.zero_add _))))
+      (rwr (zBlkDim_false bs)
+        (fun (k : Nat) =>
+          sumFin R k (fun i1 => sumFin R k (fun j1 =>
+            sc * zVal R (zTerm1 (zBlkOdd bs z0 i1 j1) (B (Nat.succ i1) (Nat.succ j1)) (l (Nat.succ i1)) (l (Nat.succ j1)))))
+          = sc * zVal R (zBlkSum Bool.false z0 bs (fun p => l (Nat.succ p)) (fun i j => B (Nat.succ i) (Nat.succ j))))
+        (doubleSum_zBlk R sc Bool.false z0 bs (fun k => l (Nat.succ k)) (fun i j => B (Nat.succ i) (Nat.succ j))));
+  Eq.trans
+    (Eq.trans (sumFin_shift R (fun i => sumFin R (Nat.succ m) (g i)) m) (add2_eq R _ _ _ _ hr0 hrt))
+    (rw [← R.mul_add sc, zVal_addFast R]; rfl)
+
+theorem bornJointFin_eq_doubleSum (R : Lifted.OrdRing) (n : Nat) (lam : ZList) (A B : Nat → Nat → Z) (sp sa sb : R.car)
+    (hBsym : ∀ (i j : Nat), B j i = B i j) :
+    bornJointFin R n (zMatFin R (zDiagFin lam) sp) (zMatFin R A sa) (zMatFin R B sb)
+      = sumFin R n (fun i => sumFin R n (fun j =>
+          (sp * sp * sa * sb) * zVal R (zTerm1 (A i j) (B i j) (zListGet lam i) (zListGet lam j)))) :=
+  sumFin_congr R _ _ n (fun i hi =>
+    sumFin_congr R _ _ n (fun j hj =>
+      rw [matMulFin_diag_left R n lam sp _ j i hj];
+      have hc : matMulFin R n (zMatFin R B sb) (fun x y => zMatFin R (zDiagFin lam) sp y x) j i
+          = matMulFin R n (zMatFin R B sb) (zMatFin R (zDiagFin lam) sp) j i :=
+        sumFin_congr R _ _ n (fun k _ => congrArg (fun (x : R.car) => zMatFin R B sb j k * x) (zDiagFin_sym R lam sp k i));
+      rw [hc, matMulFin_diag_right R n (zMatFin R B sb) lam sp j i hi,
+          zVal_mulFast R (zMulFast (A i j) (B i j)) (zMulFast (zListGet lam i) (zListGet lam j)),
+          zVal_mulFast R (A i j) (B i j), zVal_mulFast R (zListGet lam i) (zListGet lam j),
+          ← hBsym i j];
+      diag_joint_alg R sp sa sb (zVal R (A i j)) (zVal R (B j i)) (zVal R (zListGet lam i)) (zVal R (zListGet lam j))))
+
+theorem bornJointFin_zBlkEven (R : Lifted.OrdRing) (n0 : Nat) (lam : ZList)
+    (h : Z) (bs : ZBlkList) (B : Nat → Nat → Z) (sp sa sb : R.car)
+    (hlen : zBlkLen2 bs = n0) (hBsym : ∀ (i j : Nat), B j i = B i j) :
+    bornJointFin R (Nat.succ n0) (zMatFin R (zDiagFin lam) sp) (zMatFin R (zBlkEven h bs) sa) (zMatFin R B sb)
+      = (sp * sp * sa * sb) * zVal R (zBlkEvenSum h bs (zListGet lam) B) :=
+  Eq.trans (bornJointFin_eq_doubleSum R (Nat.succ n0) lam (zBlkEven h bs) B sp sa sb hBsym)
+    (rwr (congrArg Nat.succ (Eq.symm hlen))
+      (fun (m : Nat) =>
+        sumFin R m (fun i => sumFin R m (fun j =>
+          (sp * sp * sa * sb) * zVal R (zTerm1 (zBlkEven h bs i j) (B i j) (zListGet lam i) (zListGet lam j))))
+        = (sp * sp * sa * sb) * zVal R (zBlkEvenSum h bs (zListGet lam) B))
+      (doubleSum_zBlkEven R (sp * sp * sa * sb) h bs (zListGet lam) B))
+
+theorem bornJointFin_zBlkOdd (R : Lifted.OrdRing) (n0 : Nat) (lam : ZList)
+    (bs : ZBlkList) (t : Z) (B : Nat → Nat → Z) (sp sa sb : R.car)
+    (hlen : zBlkLen2 bs = n0) (hBsym : ∀ (i j : Nat), B j i = B i j) :
+    bornJointFin R (Nat.succ n0) (zMatFin R (zDiagFin lam) sp) (zMatFin R (zBlkOdd bs t) sa) (zMatFin R B sb)
+      = (sp * sp * sa * sb) * zVal R (zBlkSum Bool.true t bs (zListGet lam) B) :=
+  Eq.trans (bornJointFin_eq_doubleSum R (Nat.succ n0) lam (zBlkOdd bs t) B sp sa sb hBsym)
+    (rwr (Eq.symm (Eq.trans (zBlkDim_true bs) (congrArg Nat.succ hlen)))
+      (fun (m : Nat) =>
+        sumFin R m (fun i => sumFin R m (fun j =>
+          (sp * sp * sa * sb) * zVal R (zTerm1 (zBlkOdd bs t i j) (B i j) (zListGet lam i) (zListGet lam j))))
+        = (sp * sp * sa * sb) * zVal R (zBlkSum Bool.true t bs (zListGet lam) B))
+      (doubleSum_zBlk R (sp * sp * sa * sb) Bool.true t bs (zListGet lam) B))
+
+structure I3322Spec : Type where
+  dp : Pos
+  da : Pos
+  db : Pos
+  lam : ZList
+  a1h : Z
+  a1b : ZBlkList
+  a2h : Z
+  a2b : ZBlkList
+  a3b : ZBlkList
+  a3t : Z
+  b1b : ZBlkList
+  b1t : Z
+  b2b : ZBlkList
+  b2t : Z
+  b3h : Z
+  b3b : ZBlkList
+
+def zI3322JointSumBlk (w : I3322Spec) : Z :=
+  let l := zListGet w.lam;
+  let B1 := zBlkOdd w.b1b w.b1t;
+  let B2 := zBlkOdd w.b2b w.b2t;
+  let B3 := zBlkEven w.b3h w.b3b;
+  zSub
+    (zAdd
+      (zSub
+        (zAdd
+          (zAdd
+            (zAdd
+              (zAdd (zBlkEvenSum w.a1h w.a1b l B1) (zBlkEvenSum w.a1h w.a1b l B2))
+              (zBlkEvenSum w.a1h w.a1b l B3))
+            (zBlkEvenSum w.a2h w.a2b l B1))
+          (zBlkEvenSum w.a2h w.a2b l B2))
+        (zBlkEvenSum w.a2h w.a2b l B3))
+      (zBlkSum Bool.true w.a3t w.a3b l B1))
+    (zBlkSum Bool.true w.a3t w.a3b l B2)
+
+def zI3322TightGapOf (dp da db : Pos) (jsum ma1 mb1 mb2 : Z) : Z :=
+  zSub (Z.mk (BNat.pos (posMul p1001 (posMul (posMul dp dp) (posMul da db)))) BNat.zero)
+    (zScale (BNat.pos p4000)
+      (zSub (zSub jsum (zScale (BNat.pos db) ma1))
+            (zScale (BNat.pos da) (zAdd (zAdd mb1 mb1) mb2))))
+
+theorem i3322_rhs_combine (R : Lifted.OrdRing) (sJ sA sB : R.car)
+    (z1 z2 z3 z4 z5 z6 z7 z8 zmA zmB1 zmB2 : Z) :
+    sJ * zVal R z1 + sJ * zVal R z2 + sJ * zVal R z3 + sJ * zVal R z4 + sJ * zVal R z5
+    - sJ * zVal R z6 + sJ * zVal R z7 - sJ * zVal R z8
+    - sA * zVal R zmA - (sB * zVal R zmB1 + sB * zVal R zmB1) - sB * zVal R zmB2
+    = sJ * zVal R (zSub (zAdd (zSub (zAdd (zAdd (zAdd (zAdd z1 z2) z3) z4) z5) z6) z7) z8)
+      - sA * zVal R zmA - sB * (zVal R zmB1 + zVal R zmB1 + zVal R zmB2) :=
+  rw [i3322_factor_j R sJ, i3322_sub_assoc R, i3322_factor_b R sB,
+      ← zI3322JointSum_val R z1 z2 z3 z4 z5 z6 z7 z8]; rfl
+
+theorem i3322_tight_finish (R : Lifted.OrdRing)
+    (h01 : (1 : R.car) ≤ 0 → False)
+    (dp da db : Pos) (sp sa sb val : R.car)
+    (hsp : posVal R dp * sp = 1) (hsa : posVal R da * sa = 1) (hsb : posVal R db * sb = 1)
+    (jsum ma1 mb1 mb2 : Z)
+    (hle : posVal R p4000 * val ≤ posVal R p1001)
+    (hval : val = (sp * sp * sa * sb) * zVal R jsum - (sp * sp * sa) * zVal R ma1
+                  - (sp * sp * sb) * (zVal R mb1 + zVal R mb1 + zVal R mb2))
+    (hbreach : zNegb (zI3322TightGapOf dp da db jsum ma1 mb1 mb2) = Bool.true) : False :=
+  let P := posVal R dp * posVal R dp;
+  let D := P * (posVal R da * posVal R db);
+  have hP : P * (sp * sp) = 1 :=
+    rw [mul_swap23 R (posVal R dp) (posVal R dp) sp sp, hsp, R.one_mul 1]; rfl;
+  have hD_nn : 0 ≤ D :=
+    nn_mul R (nn_mul R (posVal_nonneg R dp) (posVal_nonneg R dp))
+      (nn_mul R (posVal_nonneg R da) (posVal_nonneg R db));
+  have hD_gap : 0 ≤ D * (posVal R p1001 - posVal R p4000 * val) := nn_mul R hD_nn (sub_nonneg R hle);
+  have h1 : D * (sp * sp * sa * sb) = 1 :=
+    rw [R.mul_assoc (sp * sp) sa sb, mul_swap23 R P (posVal R da * posVal R db) (sp * sp) (sa * sb),
+        mul_swap23 R (posVal R da) (posVal R db) sa sb, hP, hsa, hsb, R.one_mul 1, R.one_mul 1]; rfl;
+  have h2 : D * (sp * sp * sa) = posVal R db :=
+    rw [mul_swap23 R P (posVal R da * posVal R db) (sp * sp) sa, hP, R.one_mul,
+        R.mul_comm (posVal R da) (posVal R db), R.mul_assoc (posVal R db) (posVal R da) sa,
+        hsa, Lifted.ring_mul_one R.toCSemi (posVal R db)]; rfl;
+  have h3 : D * (sp * sp * sb) = posVal R da :=
+    rw [mul_swap23 R P (posVal R da * posVal R db) (sp * sp) sb, hP, R.one_mul,
+        R.mul_assoc (posVal R da) (posVal R db) sb, hsb, Lifted.ring_mul_one R.toCSemi (posVal R da)]; rfl;
+  have hrhs : zVal R ⟨BNat.pos (posMul p1001 (posMul (posMul dp dp) (posMul da db))), BNat.zero⟩
+      = posVal R p1001 * D :=
+    Eq.trans (sub_zero R _)
+      (show posVal R (posMul p1001 (posMul (posMul dp dp) (posMul da db))) = posVal R p1001 * D;
+       rw [posVal_mul R p1001, posVal_mul R (posMul dp dp) (posMul da db), posVal_mul R dp dp, posVal_mul R da db]; rfl);
+  have heq : zVal R (zI3322TightGapOf dp da db jsum ma1 mb1 mb2)
+      = D * (posVal R p1001 - posVal R p4000 * val) :=
+    rw [zVal_sub R, hrhs, zVal_scale R (BNat.pos p4000), zVal_sub R, zVal_sub R,
+        zVal_scale R (BNat.pos db), zVal_scale R (BNat.pos da), zVal_add R, zVal_add R,
+        hval, mul_sub R D (posVal R p1001), R.mul_comm D (posVal R p1001),
+        ← R.mul_assoc D (posVal R p4000), R.mul_comm D (posVal R p4000), R.mul_assoc (posVal R p4000) D,
+        mul_sub R D, mul_sub R D,
+        ← R.mul_assoc D (sp * sp * sa * sb) (zVal R jsum),
+        ← R.mul_assoc D (sp * sp * sa) (zVal R ma1),
+        ← R.mul_assoc D (sp * sp * sb) (zVal R mb1 + zVal R mb1 + zVal R mb2),
+        h1, h2, h3, R.one_mul (zVal R jsum)]; rfl;
+  zVal_neg_contradiction R h01 (zI3322TightGapOf dp da db jsum ma1 mb1 mb2) hbreach (nn_eq R heq hD_gap)
+
+def checkI3322Side (d : Pos) (h1 : Z) (b1 : ZBlkList) (h2 : Z) (b2 : ZBlkList) (b3 : ZBlkList) (h3 : Z) : Bool :=
+  Lifted.band (Lifted.band (zEqb (zMul h1 h1) (zScale (BNat.pos d) h1)) (zBlkListIdem (BNat.pos d) b1))
+              (Lifted.band (Lifted.band (zEqb (zMul h2 h2) (zScale (BNat.pos d) h2)) (zBlkListIdem (BNat.pos d) b2))
+                           (Lifted.band (zEqb (zMul h3 h3) (zScale (BNat.pos d) h3)) (zBlkListIdem (BNat.pos d) b3)))
+
+def checkI3322Tight (w : I3322Spec) : Bool :=
+  let n0 := zBlkLen2 w.a1b;
+  let n := Nat.succ n0;
+  Lifted.band
+    (Lifted.band
+      (Lifted.band (Lifted.band (idxEq (zBlkLen2 w.a2b) n0) (idxEq (zBlkLen2 w.a3b) n0))
+                   (Lifted.band (idxEq (zBlkLen2 w.b1b) n0)
+                                (Lifted.band (idxEq (zBlkLen2 w.b2b) n0) (idxEq (zBlkLen2 w.b3b) n0))))
+      (zEqb (zDiagSumSq n w.lam) ⟨BNat.pos (posMul w.dp w.dp), BNat.zero⟩))
+    (Lifted.band
+      (Lifted.band (checkI3322Side w.da w.a1h w.a1b w.a2h w.a2b w.a3b w.a3t)
+                   (checkI3322Side w.db w.b1t w.b1b w.b2t w.b2b w.b3b w.b3h))
+      (zNegb (zI3322TightGapOf w.dp w.da w.db (zI3322JointSumBlk w)
+        (zDiagBornMarg n w.lam (zBlkEven w.a1h w.a1b))
+        (zDiagBornMarg n w.lam (zBlkOdd w.b1b w.b1t))
+        (zDiagBornMarg n w.lam (zBlkOdd w.b2b w.b2t)))))
+
+theorem proj_even_of_len (R : Lifted.OrdRing) (d : Pos) (s : R.car) (hs : posVal R d * s = 1)
+    (n0 : Nat) (h : Z) (bs : ZBlkList) (hlen : zBlkLen2 bs = n0)
+    (hc : Lifted.band (zEqb (zMul h h) (zScale (BNat.pos d) h)) (zBlkListIdem (BNat.pos d) bs) = Bool.true) :
+    isProjectorFin R (Nat.succ n0) (zMatFin R (zBlkEven h bs) s) :=
+  have g := Lifted.band_elim hc;
+  rwr (congrArg Nat.succ (Eq.symm hlen)) (fun (m : Nat) => isProjectorFin R m (zMatFin R (zBlkEven h bs) s))
+    (isProjectorFin_of_zBlkEven R d s hs h bs g.1 g.2)
+
+theorem proj_odd_of_len (R : Lifted.OrdRing) (d : Pos) (s : R.car) (hs : posVal R d * s = 1)
+    (n0 : Nat) (bs : ZBlkList) (t : Z) (hlen : zBlkLen2 bs = n0)
+    (hc : Lifted.band (zEqb (zMul t t) (zScale (BNat.pos d) t)) (zBlkListIdem (BNat.pos d) bs) = Bool.true) :
+    isProjectorFin R (Nat.succ n0) (zMatFin R (zBlkOdd bs t) s) :=
+  have g := Lifted.band_elim hc;
+  rwr (congrArg Nat.succ (Eq.symm hlen)) (fun (m : Nat) => isProjectorFin R m (zMatFin R (zBlkOdd bs t) s))
+    (isProjectorFin_of_zBlkOdd R d s hs bs t g.1 g.2)
+
+theorem i3322_tight_of_check (w : I3322Spec) (hok : checkI3322Tight w = Bool.true) :
+    I3322TightenedRefutationClaim :=
+  have top := Lifted.band_elim hok;
+  have lp := Lifted.band_elim top.1;
+  have l1 := Lifted.band_elim lp.1;
+  have l1a := Lifted.band_elim l1.1;
+  have l1b := Lifted.band_elim l1.2;
+  have l1b2 := Lifted.band_elim l1b.2;
+  have rb := Lifted.band_elim top.2;
+  have sides := Lifted.band_elim rb.1;
+  have sa := Lifted.band_elim sides.1;
+  have sa23 := Lifted.band_elim sa.2;
+  have sb := Lifted.band_elim sides.2;
+  have sb23 := Lifted.band_elim sb.2;
+  let n0 := zBlkLen2 w.a1b;
+  let n := Nat.succ n0;
+  let A1 := zBlkEven w.a1h w.a1b;
+  let A2 := zBlkEven w.a2h w.a2b;
+  let A3 := zBlkOdd w.a3b w.a3t;
+  let B1 := zBlkOdd w.b1b w.b1t;
+  let B2 := zBlkOdd w.b2b w.b2t;
+  let B3 := zBlkEven w.b3h w.b3b;
+  have hlen_a2 := idxEq_eq _ _ l1a.1;
+  have hlen_a3 := idxEq_eq _ _ l1a.2;
+  have hB1s := zBlkOdd_sym w.b1b w.b1t;
+  have hB2s := zBlkOdd_sym w.b2b w.b2t;
+  have hB3s := zBlkEven_sym w.b3h w.b3b;
+  fun R h01 hdiv hconj =>
+    induction pos_inv R hdiv w.dp with
+    | intro sp hsp =>
+      induction pos_inv R hdiv w.da with
+      | intro sa_inv hsa =>
+        induction pos_inv R hdiv w.db with
+        | intro sb_inv hsb =>
+          have hb1 := bornBobFin_zDiag R n w.lam B1 sp sb_inv;
+          have hval : i3322ValFin R n (zMatFin R (zDiagFin w.lam) sp)
+              (zMatFin R A1 sa_inv) (zMatFin R A2 sa_inv) (zMatFin R A3 sa_inv)
+              (zMatFin R B1 sb_inv) (zMatFin R B2 sb_inv) (zMatFin R B3 sb_inv)
+            = ((sp * sp * sa_inv * sb_inv) * zVal R (zI3322JointSumBlk w)
+               - (sp * sp * sa_inv) * zVal R (zDiagBornMarg n w.lam A1)
+               - (sp * sp * sb_inv) * (zVal R (zDiagBornMarg n w.lam B1) + zVal R (zDiagBornMarg n w.lam B1) + zVal R (zDiagBornMarg n w.lam B2))) :=
+            Eq.trans
+              (sub2_eq R _ _ _ _
+                (sub2_eq R _ _ _ _
+                  (sub2_eq R _ _ _ _
+                    (sub2_eq R _ _ _ _
+                      (add2_eq R _ _ _ _
+                        (sub2_eq R _ _ _ _
+                          (add2_eq R _ _ _ _
+                            (add2_eq R _ _ _ _
+                              (add2_eq R _ _ _ _
+                                (add2_eq R _ _ _ _
+                                  (bornJointFin_zBlkEven R n0 w.lam w.a1h w.a1b B1 sp sa_inv sb_inv rfl hB1s)
+                                  (bornJointFin_zBlkEven R n0 w.lam w.a1h w.a1b B2 sp sa_inv sb_inv rfl hB2s))
+                                (bornJointFin_zBlkEven R n0 w.lam w.a1h w.a1b B3 sp sa_inv sb_inv rfl hB3s))
+                              (bornJointFin_zBlkEven R n0 w.lam w.a2h w.a2b B1 sp sa_inv sb_inv hlen_a2 hB1s))
+                            (bornJointFin_zBlkEven R n0 w.lam w.a2h w.a2b B2 sp sa_inv sb_inv hlen_a2 hB2s))
+                          (bornJointFin_zBlkEven R n0 w.lam w.a2h w.a2b B3 sp sa_inv sb_inv hlen_a2 hB3s))
+                        (bornJointFin_zBlkOdd R n0 w.lam w.a3b w.a3t B1 sp sa_inv sb_inv hlen_a3 hB1s))
+                      (bornJointFin_zBlkOdd R n0 w.lam w.a3b w.a3t B2 sp sa_inv sb_inv hlen_a3 hB2s))
+                    (bornAliceFin_zDiag R n w.lam A1 sp sa_inv))
+                  (add2_eq R _ _ _ _ hb1 hb1))
+                (bornBobFin_zDiag R n w.lam B2 sp sb_inv))
+              (i3322_rhs_combine R (sp * sp * sa_inv * sb_inv) (sp * sp * sa_inv) (sp * sp * sb_inv) _ _ _ _ _ _ _ _ _ _ _);
+          i3322_tight_finish R h01 w.dp w.da w.db sp sa_inv sb_inv _ hsp hsa hsb
+            (zI3322JointSumBlk w)
+            (zDiagBornMarg n w.lam A1) (zDiagBornMarg n w.lam B1) (zDiagBornMarg n w.lam B2)
+            (hconj n (zMatFin R (zDiagFin w.lam) sp)
+              (zMatFin R A1 sa_inv) (zMatFin R A2 sa_inv) (zMatFin R A3 sa_inv)
+              (zMatFin R B1 sb_inv) (zMatFin R B2 sb_inv) (zMatFin R B3 sb_inv)
+              (isUnitStateFin_of_zDiag R n w.dp sp hsp w.lam lp.2)
+              (proj_even_of_len R w.da sa_inv hsa n0 w.a1h w.a1b rfl sa.1)
+              (proj_even_of_len R w.da sa_inv hsa n0 w.a2h w.a2b hlen_a2 sa23.1)
+              (proj_odd_of_len R w.da sa_inv hsa n0 w.a3b w.a3t hlen_a3 sa23.2)
+              (proj_odd_of_len R w.db sb_inv hsb n0 w.b1b w.b1t (idxEq_eq _ _ l1b.1) sb.1)
+              (proj_odd_of_len R w.db sb_inv hsb n0 w.b2b w.b2t (idxEq_eq _ _ l1b2.1) sb23.1)
+              (proj_even_of_len R w.db sb_inv hsb n0 w.b3h w.b3b (idxEq_eq _ _ l1b2.2) sb23.2))
+            hval rb.2
+
+end ForgeFalsifier.Wave2I3322

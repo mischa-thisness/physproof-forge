@@ -1,0 +1,722 @@
+-- Zero-axiom, zero-shortcut binary Pos/BNat/Z pure-CIC_0 falsification of
+-- Robustness of Magic Multiplicativity (Howard & Campbell, Phys. Rev. Lett. 118,
+-- 090501, 2017) over every nontrivial ordered Q-algebra `Lifted.OrdRing` (including Q and R):
+--   False conjecture: forall 1-qubit real density matrix rho (rho >= 0, Tr(rho) = 1),
+--   and every finite 2-qubit real pure stabilizer decomposition rho (x) rho = sum_j c_j S_j
+--   (where each S_j = (1/4)*(I + g1 + g2 + g1*g2) for commuting distinct non-identity
+--   signed real 2-qubit Paulis g1, g2 in {+/-I, +/-X, +/-Z}^{x2} U {+/-YY}),
+--   there exists a 1-qubit stabilizer decomposition rho = sum_i a_i T_i (over all 5 real
+--   projections {|0>, |1>, |+>, |->, Re(|+/-i>) = I/2} of the 6 complex 1-qubit stabilizer
+--   states) satisfying (sum_i |a_i|)^2 <= sum_j |c_j|.
+--
+-- Note: Including Re(|+/-i><+/-i|) = I/2 in `isStab1RealProj` makes the single-qubit
+-- lower bound exact even against complex 1-qubit decompositions (taking real parts can
+-- only decrease the L1 norm), while the 2-qubit upper bound uses genuine rank-1 pure
+-- 2-qubit stabilizer projectors S_j in STAB_2.
+--
+-- Strictly 0 axioms, 0 Quot, 0 opaque, ZERO native Nat arithmetic shortcuts.
+
+namespace ForgeFalsifier.Wave2Magic
+
+-- ---------------------------------------------------------------------------
+-- 1. Exact Absolute Value over `Lifted.OrdRing` (no `le_antisymm` required!)
+-- ---------------------------------------------------------------------------
+def absR (R : Lifted.OrdRing) (x : R.car) : R.car :=
+  R.relu x + R.relu (R.neg x)
+
+theorem absR_nonneg (R : Lifted.OrdRing) (x : R.car) : 0 ≤ absR R x :=
+  nn_add R (R.relu_nonneg x) (R.relu_nonneg (R.neg x))
+
+theorem le_absR (R : Lifted.OrdRing) (x : R.car) : x ≤ absR R x :=
+  R.le_trans x (R.relu x) (absR R x) (R.le_relu x) (le_add_nn R (R.relu_nonneg (R.neg x)))
+
+theorem neg_le_absR (R : Lifted.OrdRing) (x : R.car) : R.neg x ≤ absR R x :=
+  R.le_trans (R.neg x) (R.relu (R.neg x)) (absR R x) (R.le_relu (R.neg x))
+    (rwr (R.add_comm (R.relu x) (R.relu (R.neg x))) (fun (z : R.car) => R.relu (R.neg x) ≤ z)
+      (le_add_nn R (R.relu_nonneg x)))
+
+theorem absR_le (R : Lifted.OrdRing) {x b : R.car}
+    (hb : 0 ≤ b) (hx : x ≤ b) (hnx : R.neg x ≤ b) : absR R x ≤ b :=
+  induction R.relu_or x with
+  | inl h0 =>
+    (induction R.relu_or (R.neg x) with
+    | inl hn0 =>
+      show R.relu x + R.relu (R.neg x) ≤ b;
+      rw [h0, hn0, R.zero_add 0]; hb
+    | inr hna =>
+      show R.relu x + R.relu (R.neg x) ≤ b;
+      rw [h0, hna, R.zero_add (R.neg x)]; hnx)
+  | inr ha =>
+    (induction R.relu_or (R.neg x) with
+    | inl hn0 =>
+      show R.relu x + R.relu (R.neg x) ≤ b;
+      rw [ha, hn0, Lifted.ring_add_zero R.toCSemi x]; hx
+    | inr hna =>
+      show R.relu x + R.relu (R.neg x) ≤ b;
+      rw [ha, hna, R.add_neg x]; hb)
+
+theorem mul_bounded_le_absR (R : Lifted.OrdRing) (a w : R.car)
+    (hlo : R.neg 1 ≤ w) (hhi : w ≤ 1) : a * w ≤ absR R a :=
+  induction ord_le_zero_or_zero_le R a with
+  | inl hale =>
+    have hna : 0 ≤ R.neg a := nn_eq R (Eq.symm (R.zero_add (R.neg a))) (sub_nonneg R hale);
+    have hw1 : 0 ≤ 1 + w :=
+      nn_eq R (show 1 + w = w - R.neg 1; rw [Lifted.ring_neg_neg R 1, R.add_comm 1 w]; rfl) (sub_nonneg R hlo);
+    have hdiff : R.neg a - a * w = R.neg a * (1 + w) :=
+      rw [R.mul_add (R.neg a) 1 w, Lifted.ring_mul_one R.toCSemi (R.neg a),
+          Lifted.ring_neg_mul R a w (a * w) rfl]; rfl;
+    R.le_trans (a * w) (R.neg a) (absR R a) (le_of_sub R (nn_eq R hdiff (nn_mul R hna hw1))) (neg_le_absR R a)
+  | inr hage =>
+    R.le_trans (a * w) a (absR R a)
+      (rwr (Eq.symm (Lifted.ring_mul_one R.toCSemi a)) (fun (z : R.car) => a * w ≤ z) (mul_le_of_le R hage hhi))
+      (le_absR R a)
+
+-- ---------------------------------------------------------------------------
+-- 2. 1-Qubit Real-Projected Stabilizer States & 2-Qubit Real Pauli Stabilizers
+-- ---------------------------------------------------------------------------
+def stab1Zero (R : Lifted.OrdRing) : Sym2 R := ⟨1, 0, 0⟩
+def stab1One (R : Lifted.OrdRing) : Sym2 R := ⟨0, 0, 1⟩
+def stab1Plus (R : Lifted.OrdRing) : Sym2 R := ⟨R.half, R.half, R.half⟩
+def stab1Minus (R : Lifted.OrdRing) : Sym2 R := ⟨R.half, R.neg R.half, R.half⟩
+def stab1YReal (R : Lifted.OrdRing) : Sym2 R := ⟨R.half, 0, R.half⟩
+
+def isStab1RealProj (R : Lifted.OrdRing) (T : Sym2 R) : Prop :=
+  T = stab1Zero R ∨ T = stab1One R ∨ T = stab1Plus R ∨ T = stab1Minus R ∨ T = stab1YReal R
+
+inductive Idx4 : Type
+  | c0 : Idx4
+  | c1 : Idx4
+  | c2 : Idx4
+  | c3 : Idx4
+
+def sum4 (R : Lifted.OrdRing) (f : Idx4 → R.car) : R.car :=
+  ((f Idx4.c0 + f Idx4.c1) + f Idx4.c2) + f Idx4.c3
+
+def Mat4 (R : Lifted.OrdRing) : Type := Idx4 → Idx4 → R.car
+
+def mat4Mul (R : Lifted.OrdRing) (A B : Mat4 R) (i j : Idx4) : R.car :=
+  sum4 R (fun k => A i k * B k j)
+
+def sym2At (R : Lifted.OrdRing) (M : Sym2 R) (b0 b1 : Bool) : R.car :=
+  Lifted.cond b0 (Lifted.cond b1 M.d M.b) (Lifted.cond b1 M.b M.a)
+
+def idx4Hi (i : Idx4) : Bool :=
+  induction i with | c0 => Bool.false | c1 => Bool.false | c2 => Bool.true | c3 => Bool.true
+
+def idx4Lo (i : Idx4) : Bool :=
+  induction i with | c0 => Bool.false | c1 => Bool.true | c2 => Bool.false | c3 => Bool.true
+
+def mat4Kron2 (R : Lifted.OrdRing) (A B : Sym2 R) (i j : Idx4) : R.car :=
+  sym2At R A (idx4Hi i) (idx4Hi j) * sym2At R B (idx4Lo i) (idx4Lo j)
+
+inductive Pauli2 : Type
+  | pII : Pauli2
+  | pIX : Pauli2
+  | pIZ : Pauli2
+  | pXI : Pauli2
+  | pXX : Pauli2
+  | pXZ : Pauli2
+  | pZI : Pauli2
+  | pZX : Pauli2
+  | pZZ : Pauli2
+  | pYY : Pauli2
+
+def eqPauli2 (a : Pauli2) : Pauli2 → Bool :=
+  induction a with
+  | pII => fun b => (induction b with | pII => Bool.true | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pIX => fun b => (induction b with | pII => Bool.false | pIX => Bool.true | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pIZ => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.true | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pXI => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.true | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pXX => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.true | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pXZ => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.true | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pZI => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.true | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.false)
+  | pZX => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.true | pZZ => Bool.false | pYY => Bool.false)
+  | pZZ => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.true | pYY => Bool.false)
+  | pYY => fun b => (induction b with | pII => Bool.false | pIX => Bool.false | pIZ => Bool.false | pXI => Bool.false | pXX => Bool.false | pXZ => Bool.false | pZI => Bool.false | pZX => Bool.false | pZZ => Bool.false | pYY => Bool.true)
+
+def isNonIdPauli2 (p : Pauli2) : Bool := Lifted.bnot (eqPauli2 p Pauli2.pII)
+
+def z1 : Z := ⟨BNat.pos Pos.xH, BNat.zero⟩
+def zm1 : Z := ⟨BNat.zero, BNat.pos Pos.xH⟩
+
+def zP1I (a b : Bool) : Z := Lifted.cond a (Lifted.cond b z1 z0) (Lifted.cond b z0 z1)
+def zP1X (a b : Bool) : Z := Lifted.cond a (Lifted.cond b z0 z1) (Lifted.cond b z1 z0)
+def zP1Z (a b : Bool) : Z := Lifted.cond a (Lifted.cond b zm1 z0) (Lifted.cond b z0 z1)
+def zP1iY (a b : Bool) : Z := Lifted.cond a (Lifted.cond b z0 zm1) (Lifted.cond b z1 z0)
+
+def zPauli2Entry (p : Pauli2) (i j : Idx4) : Z :=
+  let a := idx4Hi i; let b := idx4Hi j;
+  let c := idx4Lo i; let d := idx4Lo j;
+  induction p with
+  | pII => zMulFast (zP1I a b) (zP1I c d)
+  | pIX => zMulFast (zP1I a b) (zP1X c d)
+  | pIZ => zMulFast (zP1I a b) (zP1Z c d)
+  | pXI => zMulFast (zP1X a b) (zP1I c d)
+  | pXX => zMulFast (zP1X a b) (zP1X c d)
+  | pXZ => zMulFast (zP1X a b) (zP1Z c d)
+  | pZI => zMulFast (zP1Z a b) (zP1I c d)
+  | pZX => zMulFast (zP1Z a b) (zP1X c d)
+  | pZZ => zMulFast (zP1Z a b) (zP1Z c d)
+  | pYY => zNeg (zMulFast (zP1iY a b) (zP1iY c d))
+
+def zSignedPauli2 (s : Bool) (p : Pauli2) (i j : Idx4) : Z :=
+  Lifted.cond s (zPauli2Entry p i j) (zNeg (zPauli2Entry p i j))
+
+def pauli2Mat (R : Lifted.OrdRing) (p : Pauli2) (i j : Idx4) : R.car :=
+  zVal R (zPauli2Entry p i j)
+
+def signedPauli2Mat (R : Lifted.OrdRing) (s : Bool) (p : Pauli2) (i j : Idx4) : R.car :=
+  zVal R (zSignedPauli2 s p i j)
+
+def stab2Projector (R : Lifted.OrdRing) (p1 : Pauli2) (s1 : Bool) (p2 : Pauli2) (s2 : Bool)
+    (i j : Idx4) : R.car :=
+  (R.half * R.half) *
+    (pauli2Mat R Pauli2.pII i j
+     + signedPauli2Mat R s1 p1 i j
+     + signedPauli2Mat R s2 p2 i j
+     + mat4Mul R (signedPauli2Mat R s1 p1) (signedPauli2Mat R s2 p2) i j)
+
+def isRealStab2 (R : Lifted.OrdRing) (S : Mat4 R) : Prop :=
+  Exists (fun (p1 : Pauli2) => Exists (fun (s1 : Bool) =>
+    Exists (fun (p2 : Pauli2) => Exists (fun (s2 : Bool) =>
+      isNonIdPauli2 p1 = Bool.true ∧
+      isNonIdPauli2 p2 = Bool.true ∧
+      eqPauli2 p1 p2 = Bool.false ∧
+      (∀ (i j : Idx4),
+        mat4Mul R (pauli2Mat R p1) (pauli2Mat R p2) i j
+        = mat4Mul R (pauli2Mat R p2) (pauli2Mat R p1) i j) ∧
+      (∀ (i j : Idx4), S i j = stab2Projector R p1 s1 p2 s2 i j)))))
+
+def MagicRobustnessMultiplicativityConjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (rho : Sym2 R), isPSD2 R rho → sym2Tr R rho = 1 →
+    ∀ (m : Nat) (cs : Nat → R.car) (stabs : Nat → Mat4 R),
+      (∀ (j : Nat), idxLe (Nat.succ j) m = Bool.true → isRealStab2 R (stabs j)) →
+      (∀ (i j : Idx4), mat4Kron2 R rho rho i j = sumFin R m (fun t => cs t * stabs t i j)) →
+      Exists (fun (k : Nat) =>
+        Exists (fun (as_ : Nat → R.car) =>
+          Exists (fun (taus : Nat → Sym2 R) =>
+            (∀ (t : Nat), idxLe (Nat.succ t) k = Bool.true → isStab1RealProj R (taus t)) ∧
+            (rho.a = sumFin R k (fun t => as_ t * (taus t).a)) ∧
+            (rho.b = sumFin R k (fun t => as_ t * (taus t).b)) ∧
+            (rho.d = sumFin R k (fun t => as_ t * (taus t).d)) ∧
+            (sumFin R k (fun t => absR R (as_ t))) * (sumFin R k (fun t => absR R (as_ t)))
+              ≤ sumFin R m (fun t => absR R (cs t)))))
+
+def MagicSubMultRefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    MagicRobustnessMultiplicativityConjecture R → False
+
+-- ---------------------------------------------------------------------------
+-- 3. Universal 1-Qubit Magic Dual-Witness Lower Bound: Tr(rho (Z+X)) <= R_1(rho)
+-- ---------------------------------------------------------------------------
+def magicObs1 (R : Lifted.OrdRing) (M : Sym2 R) : R.car :=
+  (M.a - M.d) + (M.b + M.b)
+
+theorem neg_one_le_zero (R : Lifted.OrdRing) : R.neg 1 ≤ (0 : R.car) :=
+  le_of_sub R (nn_eq R (show (0 : R.car) - R.neg 1 = 1; rw [Lifted.ring_neg_neg R 1, R.zero_add 1]; rfl) (nn_one R))
+
+theorem neg_one_le_one (R : Lifted.OrdRing) : R.neg 1 ≤ (1 : R.car) :=
+  R.le_trans (R.neg 1) 0 1 (neg_one_le_zero R) (nn_one R)
+
+theorem magicObs1_stab1_bounds (R : Lifted.OrdRing) (T : Sym2 R) (h : isStab1RealProj R T) :
+    R.neg 1 ≤ magicObs1 R T ∧ magicObs1 R T ≤ 1 :=
+  induction h with
+  | inl h0 =>
+    rw [h0];
+    have heq : magicObs1 R (stab1Zero R) = 1 :=
+      show ((1 : R.car) - 0) + (0 + 0) = 1;
+      rw [sub_zero R 1, R.zero_add 0, Lifted.ring_add_zero R.toCSemi 1]; rfl;
+    rw [heq]; ⟨neg_one_le_one R, R.le_refl 1⟩
+  | inr r1 =>
+    induction r1 with
+    | inl h1 =>
+      rw [h1];
+      have heq : magicObs1 R (stab1One R) = R.neg 1 :=
+        show ((0 : R.car) - 1) + (0 + 0) = R.neg 1;
+        rw [R.zero_add (R.neg 1), R.zero_add 0, Lifted.ring_add_zero R.toCSemi (R.neg 1)]; rfl;
+      rw [heq]; ⟨R.le_refl (R.neg 1), neg_one_le_one R⟩
+    | inr r2 =>
+      induction r2 with
+      | inl hp =>
+        rw [hp];
+        have heq : magicObs1 R (stab1Plus R) = 1 :=
+          show (R.half - R.half) + (R.half + R.half) = 1;
+          rw [R.add_neg R.half, R.half_add, R.zero_add 1]; rfl;
+        rw [heq]; ⟨neg_one_le_one R, R.le_refl 1⟩
+      | inr r3 =>
+        induction r3 with
+        | inl hm =>
+          rw [hm];
+          have heq : magicObs1 R (stab1Minus R) = R.neg 1 :=
+            show (R.half - R.half) + (R.neg R.half + R.neg R.half) = R.neg 1;
+            rw [R.add_neg R.half, R.zero_add,
+                ← Lifted.ring_neg_add R R.half R.half (R.neg R.half) (R.neg R.half) rfl rfl,
+                R.half_add]; rfl;
+          rw [heq]; ⟨R.le_refl (R.neg 1), neg_one_le_one R⟩
+        | inr hy =>
+          rw [hy];
+          have heq : magicObs1 R (stab1YReal R) = 0 :=
+            show (R.half - R.half) + (0 + 0) = 0;
+            rw [R.add_neg R.half, R.zero_add 0, R.zero_add 0]; rfl;
+          rw [heq]; ⟨neg_one_le_zero R, nn_one R⟩
+
+theorem sumFin_add (R : Lifted.OrdRing) (n : Nat) (f g : Nat → R.car) :
+    sumFin R n (fun i => f i + g i) = sumFin R n f + sumFin R n g :=
+  induction n with
+  | zero => Eq.symm (R.zero_add 0)
+  | succ m ih =>
+    show sumFin R m (fun i => f i + g i) + (f m + g m) = (sumFin R m f + f m) + (sumFin R m g + g m);
+    rw [ih, add_swap23 R (sumFin R m f) (sumFin R m g) (f m) (g m)]; rfl
+
+theorem sumFin_sub (R : Lifted.OrdRing) (n : Nat) (f g : Nat → R.car) :
+    sumFin R n (fun i => f i - g i) = sumFin R n f - sumFin R n g :=
+  induction n with
+  | zero => Eq.symm (sub_zero R 0)
+  | succ m ih =>
+    show sumFin R m (fun i => f i - g i) + (f m - g m) = (sumFin R m f + f m) - (sumFin R m g + g m);
+    rw [ih, sub_add_sub R (sumFin R m f) (sumFin R m g) (f m) (g m)]; rfl
+
+theorem sumFin_le_sumFin (R : Lifted.OrdRing) (n : Nat) (f g : Nat → R.car) :
+    (∀ (i : Nat), idxLe (Nat.succ i) n = Bool.true → f i ≤ g i) →
+    sumFin R n f ≤ sumFin R n g :=
+  induction n with
+  | zero => fun _ => R.le_refl 0
+  | succ m ih => fun h =>
+    add_le_add_both R
+      (ih (fun i hi => h i (idxLe_succ (Nat.succ i) m hi)))
+      (h m (idxLe_refl (Nat.succ m)))
+
+theorem magicObs1_le_l1 (R : Lifted.OrdRing) (rho : Sym2 R) (k : Nat)
+    (as_ : Nat → R.car) (taus : Nat → Sym2 R)
+    (ht : ∀ (t : Nat), idxLe (Nat.succ t) k = Bool.true → isStab1RealProj R (taus t))
+    (ha : rho.a = sumFin R k (fun t => as_ t * (taus t).a))
+    (hb : rho.b = sumFin R k (fun t => as_ t * (taus t).b))
+    (hd : rho.d = sumFin R k (fun t => as_ t * (taus t).d)) :
+    magicObs1 R rho ≤ sumFin R k (fun t => absR R (as_ t)) :=
+  have hlin : magicObs1 R rho = sumFin R k (fun t => as_ t * magicObs1 R (taus t)) :=
+    show (rho.a - rho.d) + (rho.b + rho.b) = sumFin R k (fun t => as_ t * (((taus t).a - (taus t).d) + ((taus t).b + (taus t).b)));
+    rw [ha, hb, hd, ← sumFin_sub R k, ← sumFin_add R k, ← sumFin_add R k];
+    sumFin_congr R _ _ k (fun t _ =>
+      rw [R.mul_add (as_ t), mul_sub R (as_ t), R.mul_add (as_ t)]; rfl);
+  rwr hlin (fun (z : R.car) => z ≤ sumFin R k (fun t => absR R (as_ t)))
+    (sumFin_le_sumFin R k (fun t => as_ t * magicObs1 R (taus t)) (fun t => absR R (as_ t))
+      (fun t hlt =>
+        have hbd := magicObs1_stab1_bounds R (taus t) (ht t hlt);
+        mul_bounded_le_absR R (as_ t) (magicObs1 R (taus t)) hbd.1 hbd.2))
+
+-- ---------------------------------------------------------------------------
+-- 4. Pure Binary Z 2-Qubit Stabilizer Decomposition Checker
+-- ---------------------------------------------------------------------------
+def zSum4 (f : Idx4 → Z) : Z :=
+  zAddFast (zAddFast (zAddFast (f Idx4.c0) (f Idx4.c1)) (f Idx4.c2)) (f Idx4.c3)
+
+theorem zSum4_val (R : Lifted.OrdRing) (f : Idx4 → Z) :
+    zVal R (zSum4 f) = sum4 R (fun i => zVal R (f i)) :=
+  show zVal R (zAddFast (zAddFast (zAddFast (f Idx4.c0) (f Idx4.c1)) (f Idx4.c2)) (f Idx4.c3))
+     = ((zVal R (f Idx4.c0) + zVal R (f Idx4.c1)) + zVal R (f Idx4.c2)) + zVal R (f Idx4.c3);
+  rw [zVal_addFast R, zVal_addFast R, zVal_addFast R]; rfl
+
+def zPauli2Mul (p1 p2 : Pauli2) (i j : Idx4) : Z :=
+  zSum4 (fun k => zMulFast (zPauli2Entry p1 i k) (zPauli2Entry p2 k j))
+
+def zSignedPauli2Mul (s1 : Bool) (p1 : Pauli2) (s2 : Bool) (p2 : Pauli2) (i j : Idx4) : Z :=
+  zSum4 (fun k => zMulFast (zSignedPauli2 s1 p1 i k) (zSignedPauli2 s2 p2 k j))
+
+def zStab4Scaled (p1 : Pauli2) (s1 : Bool) (p2 : Pauli2) (s2 : Bool) (i j : Idx4) : Z :=
+  zAddFast (zAddFast (zAddFast (zPauli2Entry Pauli2.pII i j) (zSignedPauli2 s1 p1 i j))
+                     (zSignedPauli2 s2 p2 i j))
+           (zSignedPauli2Mul s1 p1 s2 p2 i j)
+
+def allIdx4 (f : Idx4 → Bool) : Bool :=
+  Lifted.band (f Idx4.c0) (Lifted.band (f Idx4.c1) (Lifted.band (f Idx4.c2) (f Idx4.c3)))
+
+def allIdx4Pair (f : Idx4 → Idx4 → Bool) : Bool :=
+  allIdx4 (fun i => allIdx4 (fun j => f i j))
+
+theorem allIdx4_elim (f : Idx4 → Bool) (h : allIdx4 f = Bool.true) : ∀ (i : Idx4), f i = Bool.true :=
+  have g0 := Lifted.band_elim h;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  fun i => induction i with | c0 => g0.1 | c1 => g1.1 | c2 => g2.1 | c3 => g2.2
+
+theorem allIdx4Pair_elim (f : Idx4 → Idx4 → Bool) (h : allIdx4Pair f = Bool.true) :
+    ∀ (i j : Idx4), f i j = Bool.true :=
+  fun i j => allIdx4_elim (f i) (allIdx4_elim (fun x => allIdx4 (fun y => f x y)) h i) j
+
+def zPauli2Comm (p1 p2 : Pauli2) : Bool :=
+  allIdx4Pair (fun i j => zEqb (zPauli2Mul p1 p2 i j) (zPauli2Mul p2 p1 i j))
+
+theorem zVal_sum4_mulFast (R : Lifted.OrdRing) (a0 b0 a1 b1 a2 b2 a3 b3 : Z) :
+    ((zVal R a0 * zVal R b0 + zVal R a1 * zVal R b1) + zVal R a2 * zVal R b2) + zVal R a3 * zVal R b3
+    = zVal R (zAddFast (zAddFast (zAddFast (zMulFast a0 b0) (zMulFast a1 b1)) (zMulFast a2 b2)) (zMulFast a3 b3)) :=
+  rw [zVal_addFast R, zVal_addFast R, zVal_addFast R,
+      zVal_mulFast R a0 b0, zVal_mulFast R a1 b1, zVal_mulFast R a2 b2, zVal_mulFast R a3 b3]; rfl
+
+theorem zVal_addFast4 (R : Lifted.OrdRing) (a b c d : Z) :
+    ((zVal R a + zVal R b) + zVal R c) + zVal R d
+    = zVal R (zAddFast (zAddFast (zAddFast a b) c) d) :=
+  rw [zVal_addFast R, zVal_addFast R, zVal_addFast R]; rfl
+
+theorem zVal_add_mulFast (R : Lifted.OrdRing) (a b c : Z) :
+    zVal R a * zVal R b + zVal R c = zVal R (zAddFast (zMulFast a b) c) :=
+  rw [zVal_addFast R (zMulFast a b) c, zVal_mulFast R a b]; rfl
+
+theorem mat4Mul_zPauli2 (R : Lifted.OrdRing) (p1 p2 : Pauli2) (i j : Idx4) :
+    mat4Mul R (pauli2Mat R p1) (pauli2Mat R p2) i j = zVal R (zPauli2Mul p1 p2 i j) :=
+  zVal_sum4_mulFast R
+    (zPauli2Entry p1 i Idx4.c0) (zPauli2Entry p2 Idx4.c0 j)
+    (zPauli2Entry p1 i Idx4.c1) (zPauli2Entry p2 Idx4.c1 j)
+    (zPauli2Entry p1 i Idx4.c2) (zPauli2Entry p2 Idx4.c2 j)
+    (zPauli2Entry p1 i Idx4.c3) (zPauli2Entry p2 Idx4.c3 j)
+
+theorem mat4Mul_zSignedPauli2 (R : Lifted.OrdRing) (s1 : Bool) (p1 : Pauli2) (s2 : Bool) (p2 : Pauli2) (i j : Idx4) :
+    mat4Mul R (signedPauli2Mat R s1 p1) (signedPauli2Mat R s2 p2) i j = zVal R (zSignedPauli2Mul s1 p1 s2 p2 i j) :=
+  zVal_sum4_mulFast R
+    (zSignedPauli2 s1 p1 i Idx4.c0) (zSignedPauli2 s2 p2 Idx4.c0 j)
+    (zSignedPauli2 s1 p1 i Idx4.c1) (zSignedPauli2 s2 p2 Idx4.c1 j)
+    (zSignedPauli2 s1 p1 i Idx4.c2) (zSignedPauli2 s2 p2 Idx4.c2 j)
+    (zSignedPauli2 s1 p1 i Idx4.c3) (zSignedPauli2 s2 p2 Idx4.c3 j)
+
+theorem stab2Projector_val (R : Lifted.OrdRing) (p1 : Pauli2) (s1 : Bool) (p2 : Pauli2) (s2 : Bool) (i j : Idx4) :
+    stab2Projector R p1 s1 p2 s2 i j = (R.half * R.half) * zVal R (zStab4Scaled p1 s1 p2 s2 i j) :=
+  have h1 := congrArg (fun (z : R.car) =>
+      (R.half * R.half) * (((pauli2Mat R Pauli2.pII i j + signedPauli2Mat R s1 p1 i j) + signedPauli2Mat R s2 p2 i j) + z))
+    (mat4Mul_zSignedPauli2 R s1 p1 s2 p2 i j);
+  have h2 := congrArg (fun (z : R.car) => (R.half * R.half) * z)
+    (zVal_addFast4 R
+      (zPauli2Entry Pauli2.pII i j)
+      (zSignedPauli2 s1 p1 i j)
+      (zSignedPauli2 s2 p2 i j)
+      (zSignedPauli2Mul s1 p1 s2 p2 i j));
+  Eq.trans h1 h2
+
+structure ZStabTerm : Type where
+  c : Z
+  p1 : Pauli2
+  s1 : Bool
+  p2 : Pauli2
+  s2 : Bool
+
+inductive ZStabList : Type
+  | nil : ZStabList
+  | cons (h : ZStabTerm) (t : ZStabList) : ZStabList
+
+def zStabLen (xs : ZStabList) : Nat :=
+  induction xs with | nil => Nat.zero | cons _ _ ih => Nat.succ ih
+
+def zStabDefault : ZStabTerm := ⟨z0, Pauli2.pIX, Bool.true, Pauli2.pXI, Bool.true⟩
+
+def zStabGet (xs : ZStabList) : Nat → ZStabTerm :=
+  induction xs with
+  | nil => fun _ => zStabDefault
+  | cons h _ ih => fun k => (induction k with | zero => h | succ j _ => ih j)
+
+def zStabTermOk (t : ZStabTerm) : Bool :=
+  Lifted.band (isNonIdPauli2 t.p1)
+  (Lifted.band (isNonIdPauli2 t.p2)
+  (Lifted.band (Lifted.bnot (eqPauli2 t.p1 t.p2))
+               (zPauli2Comm t.p1 t.p2)))
+
+def zStabListOk (xs : ZStabList) : Bool :=
+  induction xs with | nil => Bool.true | cons h _ ih => Lifted.band (zStabTermOk h) ih
+
+def zAbsB (x : Z) : BNat := bAdd x.p x.n
+
+def zStabListL1 (xs : ZStabList) : BNat :=
+  induction xs with | nil => BNat.zero | cons h _ ih => bAdd (zAbsB h.c) ih
+
+def zStabListSumEntry (xs : ZStabList) (i j : Idx4) : Z :=
+  induction xs with
+  | nil => z0
+  | cons h _ ih => zAddFast (zMulFast h.c (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j)) ih
+
+def zSym2At (M : ZSym2) (b0 b1 : Bool) : Z :=
+  Lifted.cond b0 (Lifted.cond b1 M.d M.b) (Lifted.cond b1 M.b M.a)
+
+def zKron2Entry (M : ZSym2) (i j : Idx4) : Z :=
+  zMul (zSym2At M (idx4Hi i) (idx4Hi j)) (zSym2At M (idx4Lo i) (idx4Lo j))
+
+def zMagicObs1 (M : ZSym2) : Z :=
+  zAdd (zSub M.a M.d) (zAdd M.b M.b)
+
+theorem bnot_true_eq_false (b : Bool) : Lifted.bnot b = Bool.true → b = Bool.false :=
+  induction b with | false => fun _ => rfl | true => fun h => Lifted.ff_elim h
+
+theorem isRealStab2_of_termOk (R : Lifted.OrdRing) (t : ZStabTerm) (hok : zStabTermOk t = Bool.true) :
+    isRealStab2 R (stab2Projector R t.p1 t.s1 t.p2 t.s2) :=
+  have g0 := Lifted.band_elim hok;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  have hneq : eqPauli2 t.p1 t.p2 = Bool.false :=
+    bnot_true_eq_false (eqPauli2 t.p1 t.p2) g2.1;
+  have hcomm : ∀ (i j : Idx4), mat4Mul R (pauli2Mat R t.p1) (pauli2Mat R t.p2) i j
+      = mat4Mul R (pauli2Mat R t.p2) (pauli2Mat R t.p1) i j :=
+    fun i j =>
+      Eq.trans (mat4Mul_zPauli2 R t.p1 t.p2 i j)
+        (Eq.trans (zVal_eq_of_eqb R (zPauli2Mul t.p1 t.p2 i j) (zPauli2Mul t.p2 t.p1 i j)
+                    (allIdx4Pair_elim (fun x y => zEqb (zPauli2Mul t.p1 t.p2 x y) (zPauli2Mul t.p2 t.p1 x y)) g2.2 i j))
+                  (Eq.symm (mat4Mul_zPauli2 R t.p2 t.p1 i j)));
+  Exists.intro t.p1 (Exists.intro t.s1 (Exists.intro t.p2 (Exists.intro t.s2
+    ⟨g0.1, g1.1, hneq, hcomm, fun _ _ => rfl⟩)))
+
+theorem zStabListOk_get (R : Lifted.OrdRing) (xs : ZStabList) :
+    zStabListOk xs = Bool.true →
+    ∀ (j : Nat), idxLe (Nat.succ j) (zStabLen xs) = Bool.true →
+      isRealStab2 R (stab2Projector R (zStabGet xs j).p1 (zStabGet xs j).s1 (zStabGet xs j).p2 (zStabGet xs j).s2) :=
+  induction xs with
+  | nil => fun _ _ hj => Lifted.ff_elim hj
+  | cons h rest ih => fun hok j =>
+    have g := Lifted.band_elim hok;
+    (induction j with
+     | zero => fun _ => isRealStab2_of_termOk R h g.1
+     | succ k _ => fun hk => ih g.2 k hk)
+
+theorem sumFin_zStabList_entry (R : Lifted.OrdRing) (sc : R.car) (i j : Idx4) (xs : ZStabList) :
+    sumFin R (zStabLen xs) (fun t =>
+      (sc * zVal R (zStabGet xs t).c)
+      * stab2Projector R (zStabGet xs t).p1 (zStabGet xs t).s1 (zStabGet xs t).p2 (zStabGet xs t).s2 i j)
+    = (sc * (R.half * R.half)) * zVal R (zStabListSumEntry xs i j) :=
+  induction xs with
+  | nil =>
+    show 0 = (sc * (R.half * R.half)) * zVal R z0;
+    rw [zZero_val R, mul_zero_r R]; rfl
+  | cons h rest ih =>
+    rw [sumFin_shift R _ (zStabLen rest)];
+    have hstep : (sc * zVal R h.c) * stab2Projector R h.p1 h.s1 h.p2 h.s2 i j
+        + sumFin R (zStabLen rest) (fun t =>
+            (sc * zVal R (zStabGet rest t).c)
+            * stab2Projector R (zStabGet rest t).p1 (zStabGet rest t).s1 (zStabGet rest t).p2 (zStabGet rest t).s2 i j)
+        = (sc * zVal R h.c) * ((R.half * R.half) * zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j))
+        + (sc * (R.half * R.half)) * zVal R (zStabListSumEntry rest i j) :=
+      Eq.trans
+        (congrArg (fun (z : R.car) => (sc * zVal R h.c) * z + sumFin R (zStabLen rest) (fun t =>
+            (sc * zVal R (zStabGet rest t).c)
+            * stab2Projector R (zStabGet rest t).p1 (zStabGet rest t).s1 (zStabGet rest t).p2 (zStabGet rest t).s2 i j))
+          (stab2Projector_val R h.p1 h.s1 h.p2 h.s2 i j))
+        (congrArg (fun (z : R.car) => (sc * zVal R h.c) * ((R.half * R.half) * zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j)) + z) ih);
+    have halg : (sc * zVal R h.c) * ((R.half * R.half) * zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j))
+        + (sc * (R.half * R.half)) * zVal R (zStabListSumEntry rest i j)
+        = (sc * (R.half * R.half)) * (zVal R h.c * zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j) + zVal R (zStabListSumEntry rest i j)) :=
+      Eq.trans
+        (congrArg (fun (z : R.car) => z + (sc * (R.half * R.half)) * zVal R (zStabListSumEntry rest i j))
+          (mul_swap23 R sc (zVal R h.c) (R.half * R.half) (zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j))))
+        (Eq.symm (R.mul_add (sc * (R.half * R.half))
+          (zVal R h.c * zVal R (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j))
+          (zVal R (zStabListSumEntry rest i j))));
+    Eq.trans hstep
+      (Eq.trans halg
+        (congrArg (fun (z : R.car) => (sc * (R.half * R.half)) * z)
+          (zVal_add_mulFast R h.c (zStab4Scaled h.p1 h.s1 h.p2 h.s2 i j) (zStabListSumEntry rest i j))))
+
+theorem absR_zVal_le_zAbsB (R : Lifted.OrdRing) (sc : R.car) (hsc : 0 ≤ sc) (x : Z) :
+    absR R (sc * zVal R x) ≤ sc * bVal R (zAbsB x) :=
+  have hb : 0 ≤ sc * bVal R (zAbsB x) := nn_mul R hsc (bVal_nonneg R (zAbsB x));
+  have h1 : zVal R x ≤ bVal R (zAbsB x) :=
+    have hd : bVal R (zAbsB x) - zVal R x = bVal R x.n + bVal R x.n :=
+      show (bVal R (bAdd x.p x.n)) - (bVal R x.p - bVal R x.n) = bVal R x.n + bVal R x.n;
+      rw [bVal_add R x.p x.n]; ring;
+    le_of_sub R (nn_eq R hd (nn_add R (bVal_nonneg R x.n) (bVal_nonneg R x.n)));
+  have h2 : R.neg (zVal R x) ≤ bVal R (zAbsB x) :=
+    have hd : bVal R (zAbsB x) - R.neg (zVal R x) = bVal R x.p + bVal R x.p :=
+      show (bVal R (bAdd x.p x.n)) - R.neg (bVal R x.p - bVal R x.n) = bVal R x.p + bVal R x.p;
+      rw [bVal_add R x.p x.n]; ring;
+    le_of_sub R (nn_eq R hd (nn_add R (bVal_nonneg R x.p) (bVal_nonneg R x.p)));
+  absR_le R hb
+    (mul_le_of_le R hsc h1)
+    (rwr (Eq.symm (Lifted.ring_mul_neg R sc (zVal R x) (sc * zVal R x) rfl)) (fun (z : R.car) => z ≤ sc * bVal R (zAbsB x))
+      (mul_le_of_le R hsc h2))
+
+theorem sumFin_zStabList_l1_le (R : Lifted.OrdRing) (sc : R.car) (hsc : 0 ≤ sc) (xs : ZStabList) :
+    sumFin R (zStabLen xs) (fun t => absR R (sc * zVal R (zStabGet xs t).c))
+    ≤ sc * bVal R (zStabListL1 xs) :=
+  induction xs with
+  | nil =>
+    show 0 ≤ sc * 0; rw [mul_zero_r R sc]; R.le_refl 0
+  | cons h rest ih =>
+    rw [sumFin_shift R _ (zStabLen rest)];
+    show absR R (sc * zVal R h.c) + sumFin R (zStabLen rest) (fun t => absR R (sc * zVal R (zStabGet rest t).c))
+       ≤ sc * bVal R (bAdd (zAbsB h.c) (zStabListL1 rest));
+    rw [bVal_add R (zAbsB h.c) (zStabListL1 rest),
+        R.mul_add sc (bVal R (zAbsB h.c)) (bVal R (zStabListL1 rest))];
+    add_le_add_both R (absR_zVal_le_zAbsB R sc hsc h.c) ih
+
+theorem sym2At_zSym2 (R : Lifted.OrdRing) (M : ZSym2) (s : R.car) (b0 b1 : Bool) :
+    sym2At R (zSym2 R M s) b0 b1 = s * zVal R (zSym2At M b0 b1) :=
+  bool_cases (fun (x : Bool) =>
+      Lifted.cond x (Lifted.cond b1 (s * zVal R M.d) (s * zVal R M.b)) (Lifted.cond b1 (s * zVal R M.b) (s * zVal R M.a))
+      = s * zVal R (Lifted.cond x (Lifted.cond b1 M.d M.b) (Lifted.cond b1 M.b M.a))) b0
+    (fun _ => bool_cases (fun (y : Bool) =>
+        Lifted.cond y (s * zVal R M.d) (s * zVal R M.b) = s * zVal R (Lifted.cond y M.d M.b)) b1 (fun _ => rfl) (fun _ => rfl))
+    (fun _ => bool_cases (fun (y : Bool) =>
+        Lifted.cond y (s * zVal R M.b) (s * zVal R M.a) = s * zVal R (Lifted.cond y M.b M.a)) b1 (fun _ => rfl) (fun _ => rfl))
+
+theorem mat4Kron2_zSym2 (R : Lifted.OrdRing) (M : ZSym2) (s : R.car) (i j : Idx4) :
+    mat4Kron2 R (zSym2 R M s) (zSym2 R M s) i j = (s * s) * zVal R (zKron2Entry M i j) :=
+  show sym2At R (zSym2 R M s) (idx4Hi i) (idx4Hi j) * sym2At R (zSym2 R M s) (idx4Lo i) (idx4Lo j)
+     = (s * s) * zVal R (zMul (zSym2At M (idx4Hi i) (idx4Hi j)) (zSym2At M (idx4Lo i) (idx4Lo j)));
+  rw [sym2At_zSym2 R M s, sym2At_zSym2 R M s, zVal_mul R,
+      mul_swap23 R s _ s _]; rfl
+
+theorem magicObs1_zSym2 (R : Lifted.OrdRing) (M : ZSym2) (s : R.car) :
+    magicObs1 R (zSym2 R M s) = s * zVal R (zMagicObs1 M) :=
+  show (s * zVal R M.a - s * zVal R M.d) + (s * zVal R M.b + s * zVal R M.b)
+     = s * zVal R (zAdd (zSub M.a M.d) (zAdd M.b M.b));
+  rw [zVal_add R, zVal_sub R, zVal_add R, ← mul_sub R s, ← R.mul_add s, ← R.mul_add s]; rfl
+
+theorem bVal_pos (R : Lifted.OrdRing) (p : Pos) : bVal R (BNat.pos p) = posVal R p := rfl
+
+theorem zVal_bnat (R : Lifted.OrdRing) (a : BNat) : zVal R ⟨a, BNat.zero⟩ = bVal R a :=
+  sub_zero R (bVal R a)
+
+theorem magic_cancel_l (R : Lifted.OrdRing) (s2 ic q p4 dc x : R.car)
+    (hq : p4 * q = 1) (hc : dc * ic = 1) :
+    (s2 * (ic * q)) * ((p4 * dc) * x) = s2 * x :=
+  have h1 : (ic * q) * (p4 * dc) = 1 :=
+    rw [R.mul_comm p4 dc, mul_swap23 R ic q dc p4, R.mul_comm ic dc, R.mul_comm q p4, hc, hq, R.one_mul 1]; rfl;
+  rw [R.mul_comm s2 (ic * q), mul_swap23 R (ic * q) s2 (p4 * dc) x, h1, R.one_mul (s2 * x)]; rfl
+
+theorem magic_cancel_r (R : Lifted.OrdRing) (ir dr t x : R.car) (hr : dr * ir = 1) :
+    ((ir * ir) * t) * ((dr * dr) * x) = t * x :=
+  have h1 : (ir * ir) * (dr * dr) = 1 :=
+    rw [mul_swap23 R ir ir dr dr, R.mul_comm ir dr, hr, R.one_mul 1]; rfl;
+  rw [mul_swap23 R (ir * ir) t (dr * dr) x, h1, R.one_mul (t * x)]; rfl
+
+theorem magic_gap_l (R : Lifted.OrdRing) (d2 dc ic y : R.car) (hc : dc * ic = 1) :
+    (d2 * dc) * (ic * y) = d2 * y :=
+  rw [R.mul_assoc d2 dc (ic * y), ← R.mul_assoc dc ic y, hc, R.one_mul y]; rfl
+
+theorem magic_gap_r (R : Lifted.OrdRing) (dr dc ir o : R.car) (hr : dr * ir = 1) :
+    ((dr * dr) * dc) * ((ir * o) * (ir * o)) = dc * (o * o) :=
+  have h1 : (dr * dr) * (ir * ir) = 1 :=
+    rw [mul_swap23 R dr dr ir ir, hr, R.one_mul 1]; rfl;
+  rw [mul_swap23 R ir o ir o, mul_swap23 R (dr * dr) dc (ir * ir) (o * o), h1, R.one_mul (dc * (o * o))]; rfl
+
+def zMagicBreachGap (dr dc : Pos) (Rz : ZSym2) (xs : ZStabList) : Z :=
+  let obs := zMagicObs1 Rz;
+  let dr2 := posMul dr dr;
+  zSub (Z.mk (bMul (BNat.pos dr2) (zStabListL1 xs)) BNat.zero)
+       (zScale (BNat.pos dc) (zMul obs obs))
+
+theorem disprove_magic_submult_of_witness (R : Lifted.OrdRing)
+    (h01 : (1 : R.car) ≤ 0 → False)
+    (hdiv : ∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1))
+    (dr dc ra : Pos) (Rz : ZSym2) (xs : ZStabList)
+    (hra : zEqb Rz.a ⟨BNat.pos ra, BNat.zero⟩ = Bool.true)
+    (hdetR : zNonnegb (zSym2Det Rz) = Bool.true)
+    (htrR : zEqb (zAdd Rz.a Rz.d) ⟨BNat.pos dr, BNat.zero⟩ = Bool.true)
+    (hobs_nn : zNonnegb (zMagicObs1 Rz) = Bool.true)
+    (hstabs : zStabListOk xs = Bool.true)
+    (hmatch : allIdx4Pair (fun i j =>
+      zEqb (zScale (BNat.pos (posMul p4 dc)) (zKron2Entry Rz i j))
+           (zScale (BNat.pos (posMul dr dr)) (zStabListSumEntry xs i j))) = Bool.true)
+    (hbreach : zNegb (zMagicBreachGap dr dc Rz xs) = Bool.true)
+    (hconj : MagicRobustnessMultiplicativityConjecture R) : False :=
+  induction pos_inv R hdiv dr with
+  | intro invDr hinvDr =>
+    induction pos_inv R hdiv dc with
+    | intro invDc hinvDc =>
+      have hDr_nn : 0 ≤ invDr := inv_nonneg_of_ge_one R h01 (posVal R dr) invDr (posVal_ge_one R dr) hinvDr;
+      have hDc_nn : 0 ≤ invDc := inv_nonneg_of_ge_one R h01 (posVal R dc) invDc (posVal_ge_one R dc) hinvDc;
+      let rho := zSym2 R Rz invDr;
+      have hR_psd : isPSD2 R rho := isPSD2_of_zSym2_sos R h01 hdiv Rz invDr hDr_nn ra hra hdetR;
+      have hR_tr : sym2Tr R rho = 1 :=
+        have g2 : zVal R Rz.a + zVal R Rz.d = posVal R dr :=
+          Eq.trans (Eq.symm (zVal_add R Rz.a Rz.d))
+            (Eq.trans (zVal_eq_of_eqb R (zAdd Rz.a Rz.d) ⟨BNat.pos dr, BNat.zero⟩ htrR) (sub_zero R (posVal R dr)));
+        show invDr * zVal R Rz.a + invDr * zVal R Rz.d = 1;
+        rw [← R.mul_add invDr (zVal R Rz.a) (zVal R Rz.d), g2, R.mul_comm invDr (posVal R dr), hinvDr]; rfl;
+      let m := zStabLen xs;
+      let cs : Nat → R.car := fun t => invDc * zVal R (zStabGet xs t).c;
+      let stabs : Nat → Mat4 R := fun t =>
+        stab2Projector R (zStabGet xs t).p1 (zStabGet xs t).s1 (zStabGet xs t).p2 (zStabGet xs t).s2;
+      have hdecomp : ∀ (i j : Idx4), mat4Kron2 R rho rho i j = sumFin R m (fun t => cs t * stabs t i j) :=
+        fun i j =>
+          have hmeq := zVal_eq_of_eqb R _ _ (allIdx4Pair_elim _ hmatch i j);
+          have hmeq2 : (posVal R p4 * posVal R dc) * zVal R (zKron2Entry Rz i j)
+              = (posVal R dr * posVal R dr) * zVal R (zStabListSumEntry xs i j) :=
+            rw [← posVal_mul R p4 dc, ← posVal_mul R dr dr, ← bVal_pos R (posMul p4 dc), ← bVal_pos R (posMul dr dr),
+                ← zVal_scale R (BNat.pos (posMul p4 dc)), ← zVal_scale R (BNat.pos (posMul dr dr))]; hmeq;
+          rw [mat4Kron2_zSym2 R Rz invDr i j, sumFin_zStabList_entry R invDc i j xs];
+          have hmul := congrArg (fun (z : R.car) => ((invDr * invDr) * (invDc * (R.half * R.half))) * z) hmeq2;
+          have hL : ((invDr * invDr) * (invDc * (R.half * R.half))) * ((posVal R p4 * posVal R dc) * zVal R (zKron2Entry Rz i j))
+              = (invDr * invDr) * zVal R (zKron2Entry Rz i j) :=
+            magic_cancel_l R (invDr * invDr) invDc (R.half * R.half) (posVal R p4) (posVal R dc)
+              (zVal R (zKron2Entry Rz i j)) (four_mul_quarter R) hinvDc;
+          have hR : ((invDr * invDr) * (invDc * (R.half * R.half))) * ((posVal R dr * posVal R dr) * zVal R (zStabListSumEntry xs i j))
+              = (invDc * (R.half * R.half)) * zVal R (zStabListSumEntry xs i j) :=
+            magic_cancel_r R invDr (posVal R dr) (invDc * (R.half * R.half))
+              (zVal R (zStabListSumEntry xs i j)) hinvDr;
+          rw [← hL, ← hR]; hmul;
+      induction hconj rho hR_psd hR_tr m cs stabs (zStabListOk_get R xs hstabs) hdecomp with
+      | intro k hk =>
+        induction hk with
+        | intro as_ has =>
+          induction has with
+          | intro taus htaus =>
+            have h1 := htaus.1;
+            have ha := htaus.2.1;
+            have hb := htaus.2.2.1;
+            have hd := htaus.2.2.2.1;
+            have hmult := htaus.2.2.2.2;
+            let obsR := magicObs1 R rho;
+            let c1 := sumFin R k (fun t => absR R (as_ t));
+            have hobs_nnR : 0 ≤ obsR :=
+              nn_eq R (magicObs1_zSym2 R Rz invDr)
+                (nn_mul R hDr_nn (zVal_nonneg_of_nonnegb R (zMagicObs1 Rz) hobs_nn));
+            have hobs_le_c1 : obsR ≤ c1 := magicObs1_le_l1 R rho k as_ taus h1 ha hb hd;
+            have hc1_nn : 0 ≤ c1 := R.le_trans 0 obsR c1 hobs_nnR hobs_le_c1;
+            have hobs2_le_c12 : obsR * obsR ≤ c1 * c1 := mul_le_mul_nn R hobs_nnR hc1_nn hobs_le_c1 hobs_le_c1;
+            have hobs2_le_c2 : obsR * obsR ≤ invDc * bVal R (zStabListL1 xs) :=
+              R.le_trans (obsR * obsR) (c1 * c1) (invDc * bVal R (zStabListL1 xs)) hobs2_le_c12
+                (R.le_trans (c1 * c1) (sumFin R m (fun t => absR R (cs t))) (invDc * bVal R (zStabListL1 xs))
+                  hmult (sumFin_zStabList_l1_le R invDc hDc_nn xs));
+            let M := (posVal R dr * posVal R dr) * posVal R dc;
+            have hM_nn : 0 ≤ M := nn_mul R (nn_mul R (posVal_nonneg R dr) (posVal_nonneg R dr)) (posVal_nonneg R dc);
+            have hM_gap : 0 ≤ M * (invDc * bVal R (zStabListL1 xs) - obsR * obsR) :=
+              nn_mul R hM_nn (sub_nonneg R hobs2_le_c2);
+            have hz_eq : zVal R (zMagicBreachGap dr dc Rz xs)
+                = M * (invDc * bVal R (zStabListL1 xs) - obsR * obsR) :=
+              let ob := zMagicObs1 Rz;
+              let lhsZ := Z.mk (bMul (BNat.pos (posMul dr dr)) (zStabListL1 xs)) BNat.zero;
+              let rhsZ := zScale (BNat.pos dc) (zMul ob ob);
+              show zVal R (zSub lhsZ rhsZ) = _;
+              rw [zVal_sub R lhsZ rhsZ,
+                  zVal_bnat R (bMul (BNat.pos (posMul dr dr)) (zStabListL1 xs)),
+                  bVal_mul R (BNat.pos (posMul dr dr)) (zStabListL1 xs), bVal_pos R (posMul dr dr), posVal_mul R dr dr,
+                  zVal_scale R (BNat.pos dc) (zMul ob ob), bVal_pos R dc, zVal_mul R ob ob,
+                  magicObs1_zSym2 R Rz invDr, mul_sub R M];
+              have hL : M * (invDc * bVal R (zStabListL1 xs)) = (posVal R dr * posVal R dr) * bVal R (zStabListL1 xs) :=
+                magic_gap_l R (posVal R dr * posVal R dr) (posVal R dc) invDc (bVal R (zStabListL1 xs)) hinvDc;
+              have hR : M * ((invDr * zVal R (zMagicObs1 Rz)) * (invDr * zVal R (zMagicObs1 Rz)))
+                  = posVal R dc * (zVal R (zMagicObs1 Rz) * zVal R (zMagicObs1 Rz)) :=
+                magic_gap_r R (posVal R dr) (posVal R dc) invDr (zVal R (zMagicObs1 Rz)) hinvDr;
+              rw [hL, hR]; rfl;
+            zVal_neg_contradiction R h01 (zMagicBreachGap dr dc Rz xs) hbreach (nn_eq R hz_eq hM_gap)
+
+def checkMagicSubMult (dr dc ra : Pos) (Rz : ZSym2) (xs : ZStabList) : Bool :=
+  Lifted.band (zEqb Rz.a ⟨BNat.pos ra, BNat.zero⟩)
+  (Lifted.band (zNonnegb (zSym2Det Rz))
+  (Lifted.band (zEqb (zAdd Rz.a Rz.d) ⟨BNat.pos dr, BNat.zero⟩)
+  (Lifted.band (zNonnegb (zMagicObs1 Rz))
+  (Lifted.band (zStabListOk xs)
+  (Lifted.band (allIdx4Pair (fun i j =>
+      zEqb (zScale (BNat.pos (posMul p4 dc)) (zKron2Entry Rz i j))
+           (zScale (BNat.pos (posMul dr dr)) (zStabListSumEntry xs i j))))
+               (zNegb (zMagicBreachGap dr dc Rz xs)))))))
+
+theorem magic_submult_of_check (dr dc ra : Pos) (Rz : ZSym2) (xs : ZStabList)
+    (hok : checkMagicSubMult dr dc ra Rz xs = Bool.true) :
+    MagicSubMultRefutationClaim :=
+  have g0 := Lifted.band_elim hok;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  have g3 := Lifted.band_elim g2.2;
+  have g4 := Lifted.band_elim g3.2;
+  have g5 := Lifted.band_elim g4.2;
+  fun R h01 hdiv hconj =>
+    disprove_magic_submult_of_witness R h01 hdiv dr dc ra Rz xs
+      g0.1 g1.1 g2.1 g3.1 g4.1 g5.1 g5.2 hconj
+
+end ForgeFalsifier.Wave2Magic

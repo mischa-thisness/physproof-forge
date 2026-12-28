@@ -1,0 +1,268 @@
+-- Zero-axiom, zero-shortcut binary Pos/BNat/Z pure-CIC_0 falsification of the
+-- Degree-6 Matrix Word Trace Positivity Conjecture (Hillar & Johnson, Linear Algebra Appl.
+-- 354, 137-156, 2002; Klep & Schweighofer, Adv. Math. 217, 1816-1837, 2008) over
+-- every nontrivial ordered Q-algebra `Lifted.OrdRing` (including Q and R):
+--   False conjecture: forall 3x3 symmetric PSD matrices A, B >= 0,
+--       Tr(A^2 B^2 A B) >= 0.
+-- (Degree 6 in dimension 3 is the sharp minimum threshold: every word of length <= 5
+--  and every word in 2x2 PSD matrices has nonnegative trace.)
+--
+-- Strictly 0 axioms, 0 Quot, 0 opaque, ZERO native Nat arithmetic shortcuts
+-- (`Nat.add`, `Nat.mul`, `Nat.ble`, `Nat.beq`, and non-zero `natVal` literals never
+-- appear in any exported closure).
+
+namespace ForgeFalsifier.Wave2Word6
+
+-- ---------------------------------------------------------------------------
+-- 1. 3x3 Real Symmetric PSD Matrices & Degree-6 Word Trace Conjecture
+-- ---------------------------------------------------------------------------
+inductive Idx3 : Type
+  | c0 : Idx3
+  | c1 : Idx3
+  | c2 : Idx3
+
+def sum3 (R : Lifted.OrdRing) (f : Idx3 → R.car) : R.car :=
+  f Idx3.c0 + f Idx3.c1 + f Idx3.c2
+
+def Mat3 (R : Lifted.OrdRing) : Type := Idx3 → Idx3 → R.car
+
+def mat3Mul (R : Lifted.OrdRing) (A B : Mat3 R) (i j : Idx3) : R.car :=
+  sum3 R (fun k => A i k * B k j)
+
+def mat3Tr (R : Lifted.OrdRing) (A : Mat3 R) : R.car :=
+  sum3 R (fun i => A i i)
+
+def quad3 (R : Lifted.OrdRing) (M : Mat3 R) (v : Idx3 → R.car) : R.car :=
+  sum3 R (fun i => sum3 R (fun j => v i * M i j * v j))
+
+def isSym3 (R : Lifted.OrdRing) (M : Mat3 R) : Prop :=
+  ∀ (i j : Idx3), M j i = M i j
+
+def isPsd3 (R : Lifted.OrdRing) (M : Mat3 R) : Prop :=
+  ∀ (v : Idx3 → R.car), 0 ≤ quad3 R M v
+
+def word6Tr (R : Lifted.OrdRing) (A B : Mat3 R) : R.car :=
+  let A2 := mat3Mul R A A;
+  let B2 := mat3Mul R B B;
+  mat3Tr R (mat3Mul R (mat3Mul R (mat3Mul R A2 B2) A) B)
+
+def MatrixWord6TracePositivityConjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (A B : Mat3 R), isSym3 R A → isPsd3 R A → isSym3 R B → isPsd3 R B →
+    0 ≤ word6Tr R A B
+
+def MatrixWord6RefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    MatrixWord6TracePositivityConjecture R → False
+
+-- ---------------------------------------------------------------------------
+-- 2. Gram-Factorization Sum-of-Squares PSD Proof (zero spectral theorem!)
+-- ---------------------------------------------------------------------------
+def gram3 (R : Lifted.OrdRing) (L : Mat3 R) (i j : Idx3) : R.car :=
+  sum3 R (fun k => L i k * L j k)
+
+theorem sum3_congr (R : Lifted.OrdRing) (f g : Idx3 → R.car) (h : ∀ (i : Idx3), f i = g i) :
+    sum3 R f = sum3 R g :=
+  show f Idx3.c0 + f Idx3.c1 + f Idx3.c2 = g Idx3.c0 + g Idx3.c1 + g Idx3.c2;
+  rw [h Idx3.c0, h Idx3.c1, h Idx3.c2]; rfl
+
+theorem sum3_add (R : Lifted.OrdRing) (f g : Idx3 → R.car) :
+    sum3 R (fun i => f i + g i) = sum3 R f + sum3 R g :=
+  show ((f Idx3.c0 + g Idx3.c0) + (f Idx3.c1 + g Idx3.c1)) + (f Idx3.c2 + g Idx3.c2)
+     = ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) + ((g Idx3.c0 + g Idx3.c1) + g Idx3.c2);
+  rw [add_swap23 R (f Idx3.c0) (g Idx3.c0) (f Idx3.c1) (g Idx3.c1),
+      add_swap23 R (f Idx3.c0 + f Idx3.c1) (g Idx3.c0 + g Idx3.c1) (f Idx3.c2) (g Idx3.c2)]; rfl
+
+theorem sum3_swap (R : Lifted.OrdRing) (f : Idx3 → Idx3 → R.car) :
+    sum3 R (fun i => sum3 R (fun j => f i j)) = sum3 R (fun j => sum3 R (fun i => f i j)) :=
+  show sum3 R (fun j => f Idx3.c0 j) + sum3 R (fun j => f Idx3.c1 j) + sum3 R (fun j => f Idx3.c2 j)
+     = sum3 R (fun j => f Idx3.c0 j + f Idx3.c1 j + f Idx3.c2 j);
+  rw [← sum3_add R (fun j => f Idx3.c0 j) (fun j => f Idx3.c1 j),
+      ← sum3_add R (fun j => f Idx3.c0 j + f Idx3.c1 j) (fun j => f Idx3.c2 j)]; rfl
+
+theorem sum3_mul_left (R : Lifted.OrdRing) (c : R.car) (f : Idx3 → R.car) :
+    c * sum3 R f = sum3 R (fun i => c * f i) :=
+  show c * ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) = (c * f Idx3.c0 + c * f Idx3.c1) + c * f Idx3.c2;
+  rw [R.mul_add c (f Idx3.c0 + f Idx3.c1) (f Idx3.c2), R.mul_add c (f Idx3.c0) (f Idx3.c1)]; rfl
+
+theorem sum3_mul_right (R : Lifted.OrdRing) (f : Idx3 → R.car) (c : R.car) :
+    sum3 R f * c = sum3 R (fun i => f i * c) :=
+  show ((f Idx3.c0 + f Idx3.c1) + f Idx3.c2) * c = (f Idx3.c0 * c + f Idx3.c1 * c) + f Idx3.c2 * c;
+  rw [add_mul_r R (f Idx3.c0 + f Idx3.c1) (f Idx3.c2) c, add_mul_r R (f Idx3.c0) (f Idx3.c1) c]; rfl
+
+theorem gram3_sym (R : Lifted.OrdRing) (L : Mat3 R) : isSym3 R (gram3 R L) :=
+  fun i j => sum3_congr R (fun k => L j k * L i k) (fun k => L i k * L j k)
+    (fun k => R.mul_comm (L j k) (L i k))
+
+theorem gram3_quad_term (R : Lifted.OrdRing) (vi vj lik ljk : R.car) :
+    vi * (lik * ljk) * vj = (vi * lik) * (vj * ljk) := ring
+
+theorem gram3_quad_eq_sos (R : Lifted.OrdRing) (L : Mat3 R) (v : Idx3 → R.car) :
+    quad3 R (gram3 R L) v
+    = sum3 R (fun k => sum3 R (fun i => v i * L i k) * sum3 R (fun j => v j * L j k)) :=
+  have h1 : ∀ (i j : Idx3),
+      v i * gram3 R L i j * v j = sum3 R (fun k => (v i * L i k) * (v j * L j k)) :=
+    fun i j =>
+      Eq.trans (congrArg (fun (x : R.car) => x * v j) (sum3_mul_left R (v i) (fun k => L i k * L j k)))
+        (Eq.trans (sum3_mul_right R (fun k => v i * (L i k * L j k)) (v j))
+          (sum3_congr R _ _ (fun k => gram3_quad_term R (v i) (v j) (L i k) (L j k))));
+  have h2 : quad3 R (gram3 R L) v
+      = sum3 R (fun i => sum3 R (fun k => sum3 R (fun j => (v i * L i k) * (v j * L j k)))) :=
+    sum3_congr R _ _ (fun i =>
+      Eq.trans (sum3_congr R _ _ (fun j => h1 i j))
+        (sum3_swap R (fun j k => (v i * L i k) * (v j * L j k))));
+  have h3 : sum3 R (fun i => sum3 R (fun k => sum3 R (fun j => (v i * L i k) * (v j * L j k))))
+      = sum3 R (fun k => sum3 R (fun i => sum3 R (fun j => (v i * L i k) * (v j * L j k)))) :=
+    sum3_swap R (fun i k => sum3 R (fun j => (v i * L i k) * (v j * L j k)));
+  have h4 : ∀ (k : Idx3),
+      sum3 R (fun i => sum3 R (fun j => (v i * L i k) * (v j * L j k)))
+      = sum3 R (fun i => v i * L i k) * sum3 R (fun j => v j * L j k) :=
+    fun k =>
+      Eq.trans (sum3_congr R _ _ (fun i => Eq.symm (sum3_mul_left R (v i * L i k) (fun j => v j * L j k))))
+        (Eq.symm (sum3_mul_right R (fun i => v i * L i k) (sum3 R (fun j => v j * L j k))));
+  Eq.trans h2 (Eq.trans h3 (sum3_congr R _ _ h4))
+
+theorem gram3_psd (R : Lifted.OrdRing) (L : Mat3 R) : isPsd3 R (gram3 R L) :=
+  fun v =>
+    nn_eq R (gram3_quad_eq_sos R L v)
+      (nn_add R
+        (nn_add R
+          (R.sq_nonneg (sum3 R (fun i => v i * L i Idx3.c0)))
+          (R.sq_nonneg (sum3 R (fun i => v i * L i Idx3.c1))))
+        (R.sq_nonneg (sum3 R (fun i => v i * L i Idx3.c2))))
+
+-- ---------------------------------------------------------------------------
+-- 3. Exact Binary Z 3x3 Matrix Algebra & Word-6 Trace Evaluation
+-- ---------------------------------------------------------------------------
+structure ZRow3 : Type where
+  c0 : Z
+  c1 : Z
+  c2 : Z
+
+structure ZMat3 : Type where
+  r0 : ZRow3
+  r1 : ZRow3
+  r2 : ZRow3
+
+def zRow3At (r : ZRow3) (j : Idx3) : Z :=
+  induction j with | c0 => r.c0 | c1 => r.c1 | c2 => r.c2
+
+def zMat3At (M : ZMat3) (i j : Idx3) : Z :=
+  zRow3At (induction i with | c0 => M.r0 | c1 => M.r1 | c2 => M.r2) j
+
+def zSum3 (f : Idx3 → Z) : Z :=
+  zAddFast (zAddFast (f Idx3.c0) (f Idx3.c1)) (f Idx3.c2)
+
+def zMat3GramEntry (L : ZMat3) (i j : Idx3) : Z :=
+  zSum3 (fun k => zMulFast (zMat3At L i k) (zMat3At L j k))
+
+def zMat3Tab (f : Idx3 → Idx3 → Z) : ZMat3 :=
+  ⟨⟨f Idx3.c0 Idx3.c0, f Idx3.c0 Idx3.c1, f Idx3.c0 Idx3.c2⟩,
+   ⟨f Idx3.c1 Idx3.c0, f Idx3.c1 Idx3.c1, f Idx3.c1 Idx3.c2⟩,
+   ⟨f Idx3.c2 Idx3.c0, f Idx3.c2 Idx3.c1, f Idx3.c2 Idx3.c2⟩⟩
+
+def zMat3Gram (L : ZMat3) : ZMat3 := zMat3Tab (zMat3GramEntry L)
+
+def zMat3Mul (A B : ZMat3) : ZMat3 :=
+  zMat3Tab (fun i j => zSum3 (fun k => zMulFast (zMat3At A i k) (zMat3At B k j)))
+
+def zMat3Tr (M : ZMat3) : Z :=
+  zSum3 (fun i => zMat3At M i i)
+
+def zWord6Tr (LA LB : ZMat3) : Z :=
+  let A := zMat3Gram LA;
+  let B := zMat3Gram LB;
+  let A2 := zMat3Mul A A;
+  let B2 := zMat3Mul B B;
+  zMat3Tr (zMat3Mul (zMat3Mul (zMat3Mul A2 B2) A) B)
+
+def rMat3 (R : Lifted.OrdRing) (M : ZMat3) (i j : Idx3) : R.car :=
+  zVal R (zMat3At M i j)
+
+theorem zSum3_val (R : Lifted.OrdRing) (f : Idx3 → Z) :
+    zVal R (zSum3 f) = sum3 R (fun i => zVal R (f i)) :=
+  show zVal R (zAddFast (zAddFast (f Idx3.c0) (f Idx3.c1)) (f Idx3.c2))
+     = zVal R (f Idx3.c0) + zVal R (f Idx3.c1) + zVal R (f Idx3.c2);
+  rw [zVal_addFast R, zVal_addFast R]; rfl
+
+theorem zMat3Tab_at (f : Idx3 → Idx3 → Z) (i j : Idx3) :
+    zMat3At (zMat3Tab f) i j = f i j :=
+  induction i with
+  | c0 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+  | c1 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+  | c2 => (induction j with | c0 => rfl | c1 => rfl | c2 => rfl)
+
+theorem rMat3_gram (R : Lifted.OrdRing) (L : ZMat3) (i j : Idx3) :
+    gram3 R (rMat3 R L) i j = rMat3 R (zMat3Gram L) i j :=
+  show sum3 R (fun k => zVal R (zMat3At L i k) * zVal R (zMat3At L j k))
+     = zVal R (zMat3At (zMat3Tab (zMat3GramEntry L)) i j);
+  rw [zMat3Tab_at (zMat3GramEntry L) i j];
+  Eq.symm (Eq.trans (zSum3_val R (fun k => zMulFast (zMat3At L i k) (zMat3At L j k)))
+    (sum3_congr R _ _ (fun k => zVal_mulFast R (zMat3At L i k) (zMat3At L j k))))
+
+theorem rMat3_mul (R : Lifted.OrdRing) (A B : ZMat3) (i j : Idx3) :
+    mat3Mul R (rMat3 R A) (rMat3 R B) i j = rMat3 R (zMat3Mul A B) i j :=
+  show sum3 R (fun k => zVal R (zMat3At A i k) * zVal R (zMat3At B k j))
+     = zVal R (zMat3At (zMat3Tab (fun x y => zSum3 (fun k => zMulFast (zMat3At A x k) (zMat3At B k y)))) i j);
+  rw [zMat3Tab_at (fun x y => zSum3 (fun k => zMulFast (zMat3At A x k) (zMat3At B k y))) i j];
+  Eq.symm (Eq.trans (zSum3_val R (fun k => zMulFast (zMat3At A i k) (zMat3At B k j)))
+    (sum3_congr R _ _ (fun k => zVal_mulFast R (zMat3At A i k) (zMat3At B k j))))
+
+theorem rMat3_tr (R : Lifted.OrdRing) (M : ZMat3) :
+    mat3Tr R (rMat3 R M) = zVal R (zMat3Tr M) :=
+  Eq.symm (zSum3_val R (fun i => zMat3At M i i))
+
+theorem mat3Mul_congr (R : Lifted.OrdRing) (A A' B B' : Mat3 R)
+    (hA : ∀ (i j : Idx3), A i j = A' i j) (hB : ∀ (i j : Idx3), B i j = B' i j) (i j : Idx3) :
+    mat3Mul R A B i j = mat3Mul R A' B' i j :=
+  sum3_congr R (fun k => A i k * B k j) (fun k => A' i k * B' k j)
+    (fun k => rw [hA i k, hB k j]; rfl)
+
+theorem mat3Tr_congr (R : Lifted.OrdRing) (A B : Mat3 R) (h : ∀ (i j : Idx3), A i j = B i j) :
+    mat3Tr R A = mat3Tr R B :=
+  sum3_congr R (fun i => A i i) (fun i => B i i) (fun i => h i i)
+
+theorem word6Tr_zGram (R : Lifted.OrdRing) (LA LB : ZMat3) :
+    word6Tr R (gram3 R (rMat3 R LA)) (gram3 R (rMat3 R LB)) = zVal R (zWord6Tr LA LB) :=
+  let Ag := gram3 R (rMat3 R LA);
+  let Bg := gram3 R (rMat3 R LB);
+  let Az := zMat3Gram LA;
+  let Bz := zMat3Gram LB;
+  have hA : ∀ (i j : Idx3), Ag i j = rMat3 R Az i j := rMat3_gram R LA;
+  have hB : ∀ (i j : Idx3), Bg i j = rMat3 R Bz i j := rMat3_gram R LB;
+  have hA2 : ∀ (i j : Idx3), mat3Mul R Ag Ag i j = rMat3 R (zMat3Mul Az Az) i j :=
+    fun i j => Eq.trans (mat3Mul_congr R Ag (rMat3 R Az) Ag (rMat3 R Az) hA hA i j) (rMat3_mul R Az Az i j);
+  have hB2 : ∀ (i j : Idx3), mat3Mul R Bg Bg i j = rMat3 R (zMat3Mul Bz Bz) i j :=
+    fun i j => Eq.trans (mat3Mul_congr R Bg (rMat3 R Bz) Bg (rMat3 R Bz) hB hB i j) (rMat3_mul R Bz Bz i j);
+  have hA2B2 : ∀ (i j : Idx3), mat3Mul R (mat3Mul R Ag Ag) (mat3Mul R Bg Bg) i j
+      = rMat3 R (zMat3Mul (zMat3Mul Az Az) (zMat3Mul Bz Bz)) i j :=
+    fun i j => Eq.trans (mat3Mul_congr R _ _ _ _ hA2 hB2 i j) (rMat3_mul R (zMat3Mul Az Az) (zMat3Mul Bz Bz) i j);
+  have h5 : ∀ (i j : Idx3), mat3Mul R (mat3Mul R (mat3Mul R Ag Ag) (mat3Mul R Bg Bg)) Ag i j
+      = rMat3 R (zMat3Mul (zMat3Mul (zMat3Mul Az Az) (zMat3Mul Bz Bz)) Az) i j :=
+    fun i j => Eq.trans (mat3Mul_congr R _ _ _ _ hA2B2 hA i j) (rMat3_mul R _ Az i j);
+  have h6 : ∀ (i j : Idx3), mat3Mul R (mat3Mul R (mat3Mul R (mat3Mul R Ag Ag) (mat3Mul R Bg Bg)) Ag) Bg i j
+      = rMat3 R (zMat3Mul (zMat3Mul (zMat3Mul (zMat3Mul Az Az) (zMat3Mul Bz Bz)) Az) Bz) i j :=
+    fun i j => Eq.trans (mat3Mul_congr R _ _ _ _ h5 hB i j) (rMat3_mul R _ Bz i j);
+  Eq.trans (mat3Tr_congr R _ _ h6) (rMat3_tr R _)
+
+theorem disprove_word6_of_witness (R : Lifted.OrdRing)
+    (h01 : (1 : R.car) ≤ 0 → False)
+    (LA LB : ZMat3)
+    (hbreach : zNegb (zWord6Tr LA LB) = Bool.true)
+    (hconj : MatrixWord6TracePositivityConjecture R) : False :=
+  have hnn0 : 0 ≤ word6Tr R (gram3 R (rMat3 R LA)) (gram3 R (rMat3 R LB)) :=
+    hconj (gram3 R (rMat3 R LA)) (gram3 R (rMat3 R LB))
+      (gram3_sym R (rMat3 R LA)) (gram3_psd R (rMat3 R LA))
+      (gram3_sym R (rMat3 R LB)) (gram3_psd R (rMat3 R LB));
+  have hnn : 0 ≤ zVal R (zWord6Tr LA LB) :=
+    nn_eq R (Eq.symm (word6Tr_zGram R LA LB)) hnn0;
+  zVal_neg_contradiction R h01 (zWord6Tr LA LB) hbreach hnn
+
+def checkWord6 (LA LB : ZMat3) : Bool := zNegb (zWord6Tr LA LB)
+
+theorem word6_of_check (LA LB : ZMat3) (hok : checkWord6 LA LB = Bool.true) :
+    MatrixWord6RefutationClaim :=
+  fun R h01 _ hconj => disprove_word6_of_witness R h01 LA LB hok hconj
+
+end ForgeFalsifier.Wave2Word6

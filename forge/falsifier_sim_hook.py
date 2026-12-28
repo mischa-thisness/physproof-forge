@@ -41,24 +41,45 @@ import sys
 from typing import Any, Callable, Mapping, Sequence
 
 from campaigns.conjecture_falsifier import (
+    BCCQCALIVWitness,
     BlockProjectorSpec,
     FalsifierError,
     I3322Witness,
+    KCBSWitness,
     KirkwoodDiracWitness,
     LoewnerWitness,
+    MagicStab2Term,
+    MagicSubMultWitness,
+    MatrixWord6Witness,
     Yoshida4Witness,
     assert_class_a_promotion_eligible,
+    assert_wave2_triple_kernel_receipt,
+    compile_bcc_qca_liv_disproof,
     compile_i3322_disproof,
+    compile_i3322_tightened_disproof,
+    compile_kcbs_disproof,
     compile_kirkwood_dirac_disproof,
     compile_loewner_disproof,
+    compile_magic_submult_disproof,
+    compile_matrix_word6_disproof,
     compile_yoshida4_disproof,
+    snap_bcc_qca_liv_from_gpu,
     snap_i3322_from_gpu,
+    snap_i3322_tightened_from_gpu,
+    snap_kcbs_from_gpu,
     snap_kirkwood_dirac_from_gpu,
     snap_loewner_from_gpu,
+    snap_magic_submult_from_gpu,
+    snap_matrix_word6_from_gpu,
     snap_yoshida4_from_gpu,
+    validate_bcc_qca_liv_witness,
+    validate_i3322_tightened_witness,
     validate_i3322_witness,
+    validate_kcbs_witness,
     validate_kirkwood_dirac_witness,
     validate_loewner_witness,
+    validate_magic_submult_witness,
+    validate_matrix_word6_witness,
     validate_yoshida4_witness,
     verify_falsification_certificate,
 )
@@ -76,6 +97,7 @@ from guards.pple_receipt import assert_zero_pii
 
 KERNEL_AUTHORITY = 0
 SCHEMA_FALSIFIER_SIM_HOOK = "physproof-falsifier-sim-hook/v1"
+SCHEMA_IMMUNE_SCREEN = "physproof-falsifier-immune-screen/v1"
 
 STATUS_FALSIFIED_CLASS_A = "FALSIFIED_CLASS_A_BEFORE_PROVE"
 STATUS_NO_COUNTEREXAMPLE = "NO_COUNTEREXAMPLE_FOUND"
@@ -86,6 +108,16 @@ ALLOWED_INVOKE_PROVER_STATUSES: frozenset[str] = frozenset(
     {STATUS_NO_COUNTEREXAMPLE, STATUS_CLASS_C_UNVERIFIED, STATUS_INVALID_INPUT}
 )
 
+WAVE2_FALSIFIER_FAMILIES: frozenset[str] = frozenset(
+    {
+        "kcbs_contextuality",
+        "magic_robustness_submult",
+        "matrix_word6_trace",
+        "bcc_qca_quadratic_liv",
+        "i3322_tightened_ceiling",
+    }
+)
+
 SUPPORTED_FALSIFIER_FAMILIES: frozenset[str] = frozenset(
     {
         "loewner_square",
@@ -93,6 +125,7 @@ SUPPORTED_FALSIFIER_FAMILIES: frozenset[str] = frozenset(
         "kirkwood_dirac",
         "yoshida4_stability",
         "werner_holevo_renyi5",
+        *WAVE2_FALSIFIER_FAMILIES,
     }
 )
 
@@ -102,6 +135,11 @@ _FAMILY_DEFAULT_DOMAIN: dict[str, str] = {
     "kirkwood_dirac": "Quantum Information",
     "yoshida4_stability": "Symplectic Dynamics",
     "werner_holevo_renyi5": "Quantum Information",
+    "kcbs_contextuality": "Quantum Nonlocality / Contextuality",
+    "magic_robustness_submult": "Quantum Channels / Magic Polytopes",
+    "matrix_word6_trace": "Operator / Matrix Inequalities",
+    "bcc_qca_quadratic_liv": "Discrete QCA / Lattice LIV",
+    "i3322_tightened_ceiling": "Quantum Nonlocality / Contextuality",
 }
 
 _LOCAL_HOSTNAME_RE = re.compile(
@@ -286,6 +324,114 @@ def _resolve_yoshida4(params: Mapping[str, Any]) -> tuple[Yoshida4Witness, dict[
         witness = snap_yoshida4_from_gpu({"h_candidate": float(raw_h)})
         return witness, validate_yoshida4_witness(witness)
     raise CandidateInputError("Unsupported candidate_params schema for yoshida4_stability")
+
+
+def _resolve_kcbs(params: Mapping[str, Any]) -> tuple[KCBSWitness, dict[str, Any]]:
+    if all(k in params for k in ("v_den", "v", "us")):
+        if not _is_exact_int(params["v_den"]):
+            raise CandidateInputError("KCBS v_den must be an integer")
+        _require_positive(params, "v_den")
+        v = _as_int_triple(params["v"], field_name="v")
+        us_raw = params["us"]
+        if not isinstance(us_raw, (list, tuple)) or len(us_raw) != 5:
+            raise CandidateInputError("KCBS us must contain exactly 5 3D integer vectors")
+        us = tuple(_as_int_triple(u, field_name=f"us[{i}]") for i, u in enumerate(us_raw))
+        witness = KCBSWitness(v_den=int(params["v_den"]), v=v, us=us)  # type: ignore[arg-type]
+        return witness, validate_kcbs_witness(witness)
+    if all(k in params for k in ("v", "u0", "u2", "u3")):
+        witness = snap_kcbs_from_gpu(dict(params))
+        return witness, validate_kcbs_witness(witness)
+    raise CandidateInputError("Unsupported candidate_params schema for kcbs_contextuality")
+
+
+def _parse_magic_term(raw: Any, *, idx: int) -> MagicStab2Term:
+    if isinstance(raw, MagicStab2Term):
+        return raw
+    if not isinstance(raw, Mapping):
+        raise CandidateInputError(f"Magic term[{idx}] must be MagicStab2Term or mapping")
+    coeff = raw.get("coeff")
+    if not _is_exact_int(coeff):
+        raise CandidateInputError(f"Magic term[{idx}].coeff must be an integer")
+    p1 = str(raw.get("p1", "")).strip()
+    p2 = str(raw.get("p2", "")).strip()
+    s1 = raw.get("s1")
+    s2 = raw.get("s2")
+    if not isinstance(s1, bool) or not isinstance(s2, bool):
+        raise CandidateInputError(f"Magic term[{idx}] signs s1, s2 must be booleans")
+    return MagicStab2Term(coeff=int(coeff), p1=p1, s1=s1, p2=p2, s2=s2)
+
+
+def _resolve_magic_submult(params: Mapping[str, Any]) -> tuple[MagicSubMultWitness, dict[str, Any]]:
+    if all(k in params for k in ("rho_den", "rho", "coeff_den", "terms")):
+        for k in ("rho_den", "coeff_den"):
+            if not _is_exact_int(params[k]):
+                raise CandidateInputError(f"Magic parameter {k!r} must be an integer")
+        _require_positive(params, "rho_den", "coeff_den")
+        rho = _as_int_triple(params["rho"], field_name="rho")
+        terms_raw = params["terms"]
+        if not isinstance(terms_raw, (list, tuple)) or not terms_raw:
+            raise CandidateInputError("Magic terms must be a non-empty sequence")
+        terms = tuple(_parse_magic_term(t, idx=i) for i, t in enumerate(terms_raw))
+        witness = MagicSubMultWitness(
+            rho_den=int(params["rho_den"]),
+            rho=rho,
+            coeff_den=int(params["coeff_den"]),
+            terms=terms,
+        )
+        return witness, validate_magic_submult_witness(witness)
+    if all(k in params for k in ("bloch_x", "bloch_z", "weights_24")):
+        witness = snap_magic_submult_from_gpu(dict(params))
+        return witness, validate_magic_submult_witness(witness)
+    raise CandidateInputError("Unsupported candidate_params schema for magic_robustness_submult")
+
+
+def _as_int_mat3(val: Any, *, field_name: str) -> tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]]:
+    if not isinstance(val, (list, tuple)) or len(val) != 3:
+        raise CandidateInputError(f"{field_name} must be a 3x3 integer matrix")
+    rows = tuple(_as_int_triple(r, field_name=f"{field_name}[{i}]") for i, r in enumerate(val))
+    return (rows[0], rows[1], rows[2])
+
+
+def _resolve_matrix_word6(params: Mapping[str, Any]) -> tuple[MatrixWord6Witness, dict[str, Any]]:
+    if "la" in params and "lb" in params:
+        witness = MatrixWord6Witness(
+            la=_as_int_mat3(params["la"], field_name="la"),
+            lb=_as_int_mat3(params["lb"], field_name="lb"),
+        )
+        return witness, validate_matrix_word6_witness(witness)
+    if "LA" in params and "LB" in params:
+        witness = snap_matrix_word6_from_gpu(dict(params))
+        return witness, validate_matrix_word6_witness(witness)
+    raise CandidateInputError("Unsupported candidate_params schema for matrix_word6_trace")
+
+
+def _resolve_bcc_qca_liv(params: Mapping[str, Any]) -> tuple[BCCQCALIVWitness, dict[str, Any]]:
+    exact_keys = ("den", "cx", "sx", "cy", "sy", "cz", "sz")
+    if all(k in params for k in exact_keys):
+        if not all(_is_exact_int(params[k]) for k in exact_keys):
+            raise CandidateInputError("BCC QCA exact witness parameters must all be integers")
+        _require_positive(params, "den")
+        witness = BCCQCALIVWitness(**{k: int(params[k]) for k in exact_keys})
+        return witness, validate_bcc_qca_liv_witness(witness)
+    if all(k in params for k in ("kx", "ky", "kz")):
+        witness = snap_bcc_qca_liv_from_gpu(dict(params))
+        return witness, validate_bcc_qca_liv_witness(witness)
+    raise CandidateInputError("Unsupported candidate_params schema for bcc_qca_quadratic_liv")
+
+
+def _resolve_i3322_tightened(params: Mapping[str, Any]) -> tuple[I3322Witness, dict[str, Any]]:
+    exact_keys = ("dim", "psi_den", "psi_diag", "a_den", "a_specs", "b_den", "b_specs")
+    if all(k in params for k in exact_keys):
+        witness, _ = _resolve_i3322(params)
+        return witness, validate_i3322_tightened_witness(witness)
+    if "dim" in params and "c_angles" in params:
+        if len(params["c_angles"]) != int(params["dim"]) - 1:
+            raise CandidateInputError(
+                f"I3322 tightened c_angles needs dim - 1 entries for dim={params['dim']}"
+            )
+        witness = snap_i3322_tightened_from_gpu(dict(params))
+        return witness, validate_i3322_tightened_witness(witness)
+    raise CandidateInputError("Unsupported candidate_params schema for i3322_tightened_ceiling")
 
 
 def _resolve_werner_holevo(
@@ -524,6 +670,21 @@ def probe_speculative_obligation(
         elif family == "yoshida4_stability":
             witness, meta = _resolve_yoshida4(obligation.candidate_params)
             compiler = compile_yoshida4_disproof
+        elif family == "kcbs_contextuality":
+            witness, meta = _resolve_kcbs(obligation.candidate_params)
+            compiler = compile_kcbs_disproof
+        elif family == "magic_robustness_submult":
+            witness, meta = _resolve_magic_submult(obligation.candidate_params)
+            compiler = compile_magic_submult_disproof
+        elif family == "matrix_word6_trace":
+            witness, meta = _resolve_matrix_word6(obligation.candidate_params)
+            compiler = compile_matrix_word6_disproof
+        elif family == "bcc_qca_quadratic_liv":
+            witness, meta = _resolve_bcc_qca_liv(obligation.candidate_params)
+            compiler = compile_bcc_qca_liv_disproof
+        elif family == "i3322_tightened_ceiling":
+            witness, meta = _resolve_i3322_tightened(obligation.candidate_params)
+            compiler = compile_i3322_tightened_disproof
         else:
             wh_witness, wh_meta, wh_compiler, unavailable_note = _resolve_werner_holevo(
                 obligation.candidate_params
@@ -837,6 +998,91 @@ def falsify_before_prove(
         context=f"falsify_before_prove:{obligation.obligation_id}",
     )
     return probe_result
+
+
+def screen_physproof_sublemmas(
+    obligations: Sequence[SpeculativeObligation],
+    *,
+    sim_ledger: SimLedger | None = None,
+    policy_model: str = DEFAULT_PHYSPROOF_MODEL,
+    verify_kernels: bool = True,
+    require_wave2_triple_kernel: bool = True,
+    out_dir: Path | None = None,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Batch Pre-Proving Immune Screen across candidate PhysProof sub-lemmas.
+
+    Every obligation passes through `falsify_before_prove` + `assert_falsify_before_prove_gate`.
+    Only obligations with a Class-A verified 0-axiom CIC_0 disproof are removed from `prover_queue`
+    and committed as `P8` records in `sim_ledger`; all others remain in `prover_queue` fail-open.
+    """
+    if not obligations:
+        raise FalsifierHookError("screen_physproof_sublemmas requires at least one SpeculativeObligation")
+    seen_ids: set[str] = set()
+    results: list[dict[str, Any]] = []
+    falsified_hits: list[dict[str, Any]] = []
+    prover_queue: list[str] = []
+
+    for idx, ob in enumerate(obligations, start=1):
+        if not isinstance(ob, SpeculativeObligation):
+            raise FalsifierHookError(f"Obligation #{idx} is not a SpeculativeObligation")
+        oid = str(ob.obligation_id or "").strip()
+        if not oid or oid in seen_ids:
+            raise FalsifierHookError(f"Duplicate or empty obligation_id in immune screen: {oid!r}")
+        seen_ids.add(oid)
+        res = falsify_before_prove(
+            ob,
+            sim_ledger=sim_ledger,
+            policy_model=policy_model,
+            verify_kernels=verify_kernels,
+            out_dir=out_dir,
+            kernel_wasm_path=kernel_wasm_path,
+            noetheron_wasm_path=noetheron_wasm_path,
+        )
+        assert_falsify_before_prove_gate(res)
+        if res["status"] == STATUS_FALSIFIED_CLASS_A:
+            if require_wave2_triple_kernel and ob.family in WAVE2_FALSIFIER_FAMILIES:
+                try:
+                    assert_wave2_triple_kernel_receipt(res["certificate"])
+                except FalsifierError as exc:
+                    raise FalsifierHookError(
+                        f"Wave 2 triple-kernel receipt check failed for {oid}: {exc}"
+                    ) from exc
+            cert = res["certificate"]
+            falsified_hits.append(
+                {
+                    "obligation_id": oid,
+                    "family": ob.family,
+                    "domain": res["domain"],
+                    "decl": res["decl"],
+                    "raw_bytes": int(cert["raw_bytes"]),
+                    "nanoda_ms": float(cert["nanoda_wasm_elapsed_ms"]),
+                    "noetheron_ms": float(cert["noetheron_wasm_elapsed_ms"]),
+                    "lean_ms": cert.get("lean_v437_kernel_ms"),
+                    "rat_bridge_verified": bool(cert.get("lean_rat_bridge_verified")),
+                    "counterexample_digest": res["counterexample_digest"],
+                    "sim_recorded": bool(res.get("sim_recorded")),
+                }
+            )
+        else:
+            prover_queue.append(oid)
+        results.append(res)
+
+    report: dict[str, Any] = {
+        "schema": SCHEMA_IMMUNE_SCREEN,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "total_screened": len(results),
+        "falsified_class_a_count": len(falsified_hits),
+        "passed_to_prover_count": len(prover_queue),
+        "saved_prover_budget_count": sum(1 for r in results if r.get("saved_prover_budget") is True),
+        "invalid_input_count": sum(1 for r in results if r.get("status") == STATUS_INVALID_INPUT),
+        "falsified_obligations": falsified_hits,
+        "prover_queue": prover_queue,
+        "results": results,
+    }
+    _scrub_hook_payload(json.dumps(report, sort_keys=True), context="screen_physproof_sublemmas")
+    return report
 
 
 def _load_params_json(raw: str) -> dict[str, Any]:

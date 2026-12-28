@@ -1,0 +1,336 @@
+-- Zero-axiom, zero-shortcut binary Pos/BNat/Z pure-CIC_0 falsification of the
+-- Naive IR Quadratic-LIV & Continuum Light-Cone Dispersion Conjecture for the
+-- 3D BCC Weyl Quantum Cellular Automaton (D'Ariano & Perinotti, Phys. Rev. A 90,
+-- 062106, 2014; aligned with CNL-20261227-2F80 & PhysProof QuadraticQCALIV.lean)
+-- over every nontrivial ordered Q-algebra `Lifted.OrdRing` (including Q and R):
+--
+--   Exact unitary 3D BCC Weyl QCA Bloch dispersion on (S^1(R))^3:
+--       D_BCC(c, s) = cx*cy*cz - sx*sy*sz,  cj^2 + sj^2 = 1.
+--   Exact squared group velocity (implicit differentiation of cos(omega) = D_BCC):
+--       v_g^2 = ||grad_k D_BCC||^2 / (1 - D_BCC^2),  when D_BCC^2 != 1.
+--   False IR continuum conjecture (within low-momentum ball cj >= 0, K^2 = sum sj^2 <= 1/4):
+--       ||grad_k D_BCC||^2 <= (1 + K^2) * (1 - D_BCC^2)   (i.e. v_g^2 <= 1 + K^2,
+--       which holds identically on all 3 coordinate planes and along (-q,-q,-q),
+--       but is breached by linear O(k) superluminal LIV along (+q,+q,+q) and nearby).
+--   Note: refuting v_g^2 <= 1 + K^2 a fortiori refutes the continuum light-cone bound v_g^2 <= 1.
+--
+-- Strictly 0 axioms, 0 Quot, 0 opaque, ZERO native Nat arithmetic shortcuts.
+
+namespace ForgeFalsifier.Wave2QCALIV
+
+-- ---------------------------------------------------------------------------
+-- 1. Algebraic 3D BCC Weyl QCA Dispersion & IR Quadratic-LIV Conjecture
+-- ---------------------------------------------------------------------------
+def bccDisp (R : Lifted.OrdRing) (cx sx cy sy cz sz : R.car) : R.car :=
+  cx * cy * cz - sx * sy * sz
+
+def bccGradX (R : Lifted.OrdRing) (cx sx cy sy cz sz : R.car) : R.car :=
+  R.neg (sx * cy * cz) - cx * sy * sz
+
+def bccGradY (R : Lifted.OrdRing) (cx sx cy sy cz sz : R.car) : R.car :=
+  R.neg (cx * sy * cz) - sx * cy * sz
+
+def bccGradZ (R : Lifted.OrdRing) (cx sx cy sy cz sz : R.car) : R.car :=
+  R.neg (cx * cy * sz) - sx * sy * cz
+
+def bccGradNormSq (R : Lifted.OrdRing) (cx sx cy sy cz sz : R.car) : R.car :=
+  bccGradX R cx sx cy sy cz sz * bccGradX R cx sx cy sy cz sz
+  + bccGradY R cx sx cy sy cz sz * bccGradY R cx sx cy sy cz sz
+  + bccGradZ R cx sx cy sy cz sz * bccGradZ R cx sx cy sy cz sz
+
+def latMomSq (R : Lifted.OrdRing) (sx sy sz : R.car) : R.car :=
+  sx * sx + sy * sy + sz * sz
+
+def BCCWeylQCAQuadraticLIVConjecture (R : Lifted.OrdRing) : Prop :=
+  ∀ (cx sx cy sy cz sz : R.car),
+    cx * cx + sx * sx = 1 →
+    cy * cy + sy * sy = 1 →
+    cz * cz + sz * sz = 1 →
+    0 ≤ cx → 0 ≤ cy → 0 ≤ cz →
+    latMomSq R sx sy sz ≤ R.half * R.half →
+    (bccDisp R cx sx cy sy cz sz * bccDisp R cx sx cy sy cz sz = 1 → False) →
+    bccGradNormSq R cx sx cy sy cz sz
+      ≤ (1 + latMomSq R sx sy sz)
+        * (1 - bccDisp R cx sx cy sy cz sz * bccDisp R cx sx cy sy cz sz)
+
+def BCCWeylQCALIVRefutationClaim : Prop :=
+  ∀ (R : Lifted.OrdRing),
+    ((1 : R.car) ≤ 0 → False) →
+    (∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1)) →
+    BCCWeylQCAQuadraticLIVConjecture R → False
+
+-- ---------------------------------------------------------------------------
+-- 2. Pure Binary Pos/BNat/Z Integer Witness Polynomials
+-- ---------------------------------------------------------------------------
+def zBccDisp (cx sx cy sy cz sz : Z) : Z :=
+  zSub (zMul (zMul cx cy) cz) (zMul (zMul sx sy) sz)
+
+def zBccGradX (cx sx cy sy cz sz : Z) : Z :=
+  zSub (zNeg (zMul (zMul sx cy) cz)) (zMul (zMul cx sy) sz)
+
+def zBccGradY (cx sx cy sy cz sz : Z) : Z :=
+  zSub (zNeg (zMul (zMul cx sy) cz)) (zMul (zMul sx cy) sz)
+
+def zBccGradZ (cx sx cy sy cz sz : Z) : Z :=
+  zSub (zNeg (zMul (zMul cx cy) sz)) (zMul (zMul sx sy) cz)
+
+def zBccGradNormSq (cx sx cy sy cz sz : Z) : Z :=
+  let gx := zBccGradX cx sx cy sy cz sz;
+  let gy := zBccGradY cx sx cy sy cz sz;
+  let gz := zBccGradZ cx sx cy sy cz sz;
+  zAdd (zAdd (zMul gx gx) (zMul gy gy)) (zMul gz gz)
+
+def zLatMomSq (sx sy sz : Z) : Z :=
+  zAdd (zAdd (zMul sx sx) (zMul sy sy)) (zMul sz sz)
+
+def zPos (p : Pos) : Z := ⟨BNat.pos p, BNat.zero⟩
+
+def zBccNonDegenGap (d : Pos) (cx sx cy sy cz sz : Z) : Z :=
+  let d2 := posMul d d;
+  let d6 := posMul (posMul d2 d2) d2;
+  let zd := zBccDisp cx sx cy sy cz sz;
+  zSub (zMul zd zd) (zPos d6)
+
+def zBccLivGap (d : Pos) (cx sx cy sy cz sz : Z) : Z :=
+  let d2 := posMul d d;
+  let d6 := posMul (posMul d2 d2) d2;
+  let zd := zBccDisp cx sx cy sy cz sz;
+  let zk := zLatMomSq sx sy sz;
+  let zg := zBccGradNormSq cx sx cy sy cz sz;
+  zSub (zMul (zAdd (zPos d2) zk) (zSub (zPos d6) (zMul zd zd)))
+       (zScale (BNat.pos d2) zg)
+
+-- ---------------------------------------------------------------------------
+-- 3. Compact Scaling Lemmas & Universal Refutation Proof
+-- ---------------------------------------------------------------------------
+theorem zVal_zPos (R : Lifted.OrdRing) (p : Pos) : zVal R (zPos p) = posVal R p :=
+  sub_zero R (posVal R p)
+
+theorem bVal_pos (R : Lifted.OrdRing) (p : Pos) : bVal R (BNat.pos p) = posVal R p := rfl
+
+theorem mul3_scale (R : Lifted.OrdRing) (s a b c : R.car) :
+    (s * a) * (s * b) * (s * c) = (s * s * s) * (a * b * c) := ring
+
+theorem sum3_sq_scale (R : Lifted.OrdRing) (s a b c : R.car) :
+    (s * a) * (s * a) + (s * b) * (s * b) + (s * c) * (s * c)
+    = (s * s) * (a * a + b * b + c * c) := ring
+
+theorem unit_circle_of_z (R : Lifted.OrdRing) (d : Pos) (s : R.car) (hs : posVal R d * s = 1)
+    (c sn : Z) (h : zEqb (zAdd (zMul c c) (zMul sn sn)) (zPos (posMul d d)) = Bool.true) :
+    (s * zVal R c) * (s * zVal R c) + (s * zVal R sn) * (s * zVal R sn) = 1 :=
+  have heq : zVal R c * zVal R c + zVal R sn * zVal R sn = posVal R d * posVal R d :=
+    have g := zVal_eq_of_eqb R (zAdd (zMul c c) (zMul sn sn)) (zPos (posMul d d)) h;
+    rw [← zVal_mul R c c, ← zVal_mul R sn sn, ← zVal_add R, ← posVal_mul R d d, ← zVal_zPos R]; g;
+  have hfac : (s * zVal R c) * (s * zVal R c) + (s * zVal R sn) * (s * zVal R sn)
+      = (s * s) * (zVal R c * zVal R c + zVal R sn * zVal R sn) := ring;
+  rw [hfac, heq, mul_swap23 R s s (posVal R d) (posVal R d), R.mul_comm s (posVal R d), hs, R.one_mul 1]; rfl
+
+theorem bccDisp_scale (R : Lifted.OrdRing) (s : R.car) (cx sx cy sy cz sz : Z) :
+    bccDisp R (s * zVal R cx) (s * zVal R sx) (s * zVal R cy) (s * zVal R sy) (s * zVal R cz) (s * zVal R sz)
+    = (s * s * s) * zVal R (zBccDisp cx sx cy sy cz sz) :=
+  show (s * zVal R cx) * (s * zVal R cy) * (s * zVal R cz) - (s * zVal R sx) * (s * zVal R sy) * (s * zVal R sz)
+     = (s * s * s) * zVal R (zSub (zMul (zMul cx cy) cz) (zMul (zMul sx sy) sz));
+  rw [mul3_scale R s, mul3_scale R s, zVal_sub R, zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R,
+      ← mul_sub R (s * s * s)]; rfl
+
+theorem bccGradX_scale (R : Lifted.OrdRing) (s : R.car) (cx sx cy sy cz sz : Z) :
+    bccGradX R (s * zVal R cx) (s * zVal R sx) (s * zVal R cy) (s * zVal R sy) (s * zVal R cz) (s * zVal R sz)
+    = (s * s * s) * zVal R (zBccGradX cx sx cy sy cz sz) :=
+  show R.neg ((s * zVal R sx) * (s * zVal R cy) * (s * zVal R cz))
+       - (s * zVal R cx) * (s * zVal R sy) * (s * zVal R sz)
+     = (s * s * s) * zVal R (zSub (zNeg (zMul (zMul sx cy) cz)) (zMul (zMul cx sy) sz));
+  rw [mul3_scale R s, mul3_scale R s, zVal_sub R, zVal_neg R, zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R,
+      ← Lifted.ring_mul_neg R (s * s * s) (zVal R sx * zVal R cy * zVal R cz) _ rfl,
+      ← mul_sub R (s * s * s)]; rfl
+
+theorem bccGradY_scale (R : Lifted.OrdRing) (s : R.car) (cx sx cy sy cz sz : Z) :
+    bccGradY R (s * zVal R cx) (s * zVal R sx) (s * zVal R cy) (s * zVal R sy) (s * zVal R cz) (s * zVal R sz)
+    = (s * s * s) * zVal R (zBccGradY cx sx cy sy cz sz) :=
+  show R.neg ((s * zVal R cx) * (s * zVal R sy) * (s * zVal R cz))
+       - (s * zVal R sx) * (s * zVal R cy) * (s * zVal R sz)
+     = (s * s * s) * zVal R (zSub (zNeg (zMul (zMul cx sy) cz)) (zMul (zMul sx cy) sz));
+  rw [mul3_scale R s, mul3_scale R s, zVal_sub R, zVal_neg R, zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R,
+      ← Lifted.ring_mul_neg R (s * s * s) (zVal R cx * zVal R sy * zVal R cz) _ rfl,
+      ← mul_sub R (s * s * s)]; rfl
+
+theorem bccGradZ_scale (R : Lifted.OrdRing) (s : R.car) (cx sx cy sy cz sz : Z) :
+    bccGradZ R (s * zVal R cx) (s * zVal R sx) (s * zVal R cy) (s * zVal R sy) (s * zVal R cz) (s * zVal R sz)
+    = (s * s * s) * zVal R (zBccGradZ cx sx cy sy cz sz) :=
+  show R.neg ((s * zVal R cx) * (s * zVal R cy) * (s * zVal R sz))
+       - (s * zVal R sx) * (s * zVal R sy) * (s * zVal R cz)
+     = (s * s * s) * zVal R (zSub (zNeg (zMul (zMul cx cy) sz)) (zMul (zMul sx sy) cz));
+  rw [mul3_scale R s, mul3_scale R s, zVal_sub R, zVal_neg R, zVal_mul R, zVal_mul R, zVal_mul R, zVal_mul R,
+      ← Lifted.ring_mul_neg R (s * s * s) (zVal R cx * zVal R cy * zVal R sz) _ rfl,
+      ← mul_sub R (s * s * s)]; rfl
+
+theorem bccGradNormSq_scale (R : Lifted.OrdRing) (s : R.car) (cx sx cy sy cz sz : Z) :
+    bccGradNormSq R (s * zVal R cx) (s * zVal R sx) (s * zVal R cy) (s * zVal R sy) (s * zVal R cz) (s * zVal R sz)
+    = ((s * s * s) * (s * s * s)) * zVal R (zBccGradNormSq cx sx cy sy cz sz) :=
+  let gx := zBccGradX cx sx cy sy cz sz;
+  let gy := zBccGradY cx sx cy sy cz sz;
+  let gz := zBccGradZ cx sx cy sy cz sz;
+  show bccGradX R _ _ _ _ _ _ * bccGradX R _ _ _ _ _ _
+     + bccGradY R _ _ _ _ _ _ * bccGradY R _ _ _ _ _ _
+     + bccGradZ R _ _ _ _ _ _ * bccGradZ R _ _ _ _ _ _
+     = ((s * s * s) * (s * s * s)) * zVal R (zAdd (zAdd (zMul gx gx) (zMul gy gy)) (zMul gz gz));
+  rw [bccGradX_scale R s, bccGradY_scale R s, bccGradZ_scale R s,
+      sum3_sq_scale R (s * s * s),
+      zVal_add R (zAdd (zMul gx gx) (zMul gy gy)) (zMul gz gz),
+      zVal_add R (zMul gx gx) (zMul gy gy),
+      zVal_mul R gx gx, zVal_mul R gy gy, zVal_mul R gz gz]; rfl
+
+theorem latMomSq_scale (R : Lifted.OrdRing) (s : R.car) (sx sy sz : Z) :
+    latMomSq R (s * zVal R sx) (s * zVal R sy) (s * zVal R sz)
+    = (s * s) * zVal R (zLatMomSq sx sy sz) :=
+  show (s * zVal R sx) * (s * zVal R sx) + (s * zVal R sy) * (s * zVal R sy) + (s * zVal R sz) * (s * zVal R sz)
+     = (s * s) * zVal R (zAdd (zAdd (zMul sx sx) (zMul sy sy)) (zMul sz sz));
+  rw [sum3_sq_scale R s, zVal_add R, zVal_add R, zVal_mul R, zVal_mul R, zVal_mul R]; rfl
+
+theorem liv_gap_alg (R : Lifted.OrdRing) (d2 d6 s2 s6 k2 disp2 g2 : R.car)
+    (h2 : d2 * s2 = 1) (h6 : d6 * s6 = 1) :
+    (d2 * d6) * ((1 + s2 * k2) * (1 - s6 * disp2) - s6 * g2)
+    = (d2 + k2) * (d6 - disp2) - d2 * g2 :=
+  have hA : d2 * (1 + s2 * k2) = d2 + k2 :=
+    rw [R.mul_add d2 1 (s2 * k2), Lifted.ring_mul_one R.toCSemi d2, ← R.mul_assoc d2 s2 k2, h2, R.one_mul k2]; rfl;
+  have hB : d6 * (1 - s6 * disp2) = d6 - disp2 :=
+    rw [mul_sub R d6 1 (s6 * disp2), Lifted.ring_mul_one R.toCSemi d6, ← R.mul_assoc d6 s6 disp2, h6, R.one_mul disp2]; rfl;
+  have hC : (d2 * d6) * (s6 * g2) = d2 * g2 :=
+    rw [R.mul_assoc d2 d6 (s6 * g2), ← R.mul_assoc d6 s6 g2, h6, R.one_mul g2]; rfl;
+  rw [mul_sub R (d2 * d6), mul_swap23 R d2 d6 (1 + s2 * k2) (1 - s6 * disp2), hA, hB, hC]; rfl
+
+theorem disprove_bcc_qca_liv_of_witness (R : Lifted.OrdRing)
+    (h01 : (1 : R.car) ≤ 0 → False)
+    (hdiv : ∀ (k : Nat), Exists (fun (y : R.car) => R.ofNat (Nat.succ k) * y = 1))
+    (d : Pos) (cx sx cy sy cz sz : Z)
+    (hux : zEqb (zAdd (zMul cx cx) (zMul sx sx)) (zPos (posMul d d)) = Bool.true)
+    (huy : zEqb (zAdd (zMul cy cy) (zMul sy sy)) (zPos (posMul d d)) = Bool.true)
+    (huz : zEqb (zAdd (zMul cz cz) (zMul sz sz)) (zPos (posMul d d)) = Bool.true)
+    (hcx : zNonnegb cx = Bool.true)
+    (hcy : zNonnegb cy = Bool.true)
+    (hcz : zNonnegb cz = Bool.true)
+    (hir : zNonnegb (zSub (zPos (posMul d d)) (zScale (BNat.pos p4) (zLatMomSq sx sy sz))) = Bool.true)
+    (hnd : zNegb (zBccNonDegenGap d cx sx cy sy cz sz) = Bool.true)
+    (hbreach : zNegb (zBccLivGap d cx sx cy sy cz sz) = Bool.true)
+    (hconj : BCCWeylQCAQuadraticLIVConjecture R) : False :=
+  induction pos_inv R hdiv d with
+  | intro s hs =>
+    have hs_nn : 0 ≤ s := inv_nonneg_of_ge_one R h01 (posVal R d) s (posVal_ge_one R d) hs;
+    let cxR := s * zVal R cx;
+    let sxR := s * zVal R sx;
+    let cyR := s * zVal R cy;
+    let syR := s * zVal R sy;
+    let czR := s * zVal R cz;
+    let szR := s * zVal R sz;
+    let d2 := posMul d d;
+    let d6 := posMul (posMul d2 d2) d2;
+    let d2R := posVal R d * posVal R d;
+    let s2 := s * s;
+    let s3 := s * s * s;
+    let s6 := s3 * s3;
+    let d6R := (d2R * d2R) * d2R;
+    have hd2_eq : posVal R d2 = d2R := posVal_mul R d d;
+    have hd6_eq : posVal R d6 = d6R :=
+      rw [posVal_mul R (posMul d2 d2) d2, posVal_mul R d2 d2, hd2_eq]; rfl;
+    have h2inv : d2R * s2 = 1 :=
+      rw [mul_swap23 R (posVal R d) (posVal R d) s s, hs, R.one_mul 1]; rfl;
+    have h6inv : d6R * s6 = 1 :=
+      have hs6_eq : s6 = (s2 * s2) * s2 := ring;
+      rw [hs6_eq, mul_swap23 R (d2R * d2R) d2R (s2 * s2) s2,
+          mul_swap23 R d2R d2R s2 s2, h2inv, R.one_mul 1, R.one_mul 1]; rfl;
+    have hd2_nn : 0 ≤ d2R := nn_mul R (posVal_nonneg R d) (posVal_nonneg R d);
+    have hd6_nn : 0 ≤ d6R := nn_mul R (nn_mul R hd2_nn hd2_nn) hd2_nn;
+    have hq_nn : 0 ≤ R.half * R.half := R.sq_nonneg R.half;
+    have hir_le : latMomSq R sxR syR szR ≤ R.half * R.half :=
+      have hnn := zVal_nonneg_of_nonnegb R _ hir;
+      have hval : zVal R (zSub (zPos d2) (zScale (BNat.pos p4) (zLatMomSq sx sy sz)))
+          = d2R - posVal R p4 * zVal R (zLatMomSq sx sy sz) :=
+        rw [zVal_sub R, zVal_zPos R, hd2_eq, zVal_scale R, bVal_pos R]; rfl;
+      have hraw : 0 ≤ d2R - posVal R p4 * zVal R (zLatMomSq sx sy sz) := nn_eq R (Eq.symm hval) hnn;
+      have hsc := nn_mul R (nn_mul R (R.sq_nonneg s) hq_nn) hraw;
+      have hid : (R.half * R.half) - latMomSq R sxR syR szR
+          = (s2 * (R.half * R.half)) * (d2R - posVal R p4 * zVal R (zLatMomSq sx sy sz)) :=
+        rw [latMomSq_scale R s sx sy sz, mul_sub R (s2 * (R.half * R.half))];
+        have hL : (s2 * (R.half * R.half)) * d2R = R.half * R.half :=
+          rw [R.mul_comm s2 (R.half * R.half), R.mul_assoc (R.half * R.half) s2 d2R,
+              R.mul_comm s2 d2R, h2inv, Lifted.ring_mul_one R.toCSemi]; rfl;
+        have hR : (s2 * (R.half * R.half)) * (posVal R p4 * zVal R (zLatMomSq sx sy sz))
+            = s2 * zVal R (zLatMomSq sx sy sz) :=
+          rw [R.mul_assoc s2 (R.half * R.half), ← R.mul_assoc (R.half * R.half) (posVal R p4),
+              R.mul_comm (R.half * R.half) (posVal R p4), four_mul_quarter R, R.one_mul]; rfl;
+        rw [hL, hR]; rfl;
+      le_of_sub R (nn_eq R hid hsc);
+    have hnot1 : bccDisp R cxR sxR cyR syR czR szR * bccDisp R cxR sxR cyR syR czR szR = 1 → False :=
+      fun heq1 =>
+        have hd_sq : bccDisp R cxR sxR cyR syR czR szR * bccDisp R cxR sxR cyR syR czR szR
+            = s6 * (zVal R (zBccDisp cx sx cy sy cz sz) * zVal R (zBccDisp cx sx cy sy cz sz)) :=
+          rw [bccDisp_scale R s, mul_swap23 R s3 _ s3 _]; rfl;
+        have hz0 : zVal R (zBccNonDegenGap d cx sx cy sy cz sz) = 0 :=
+          have hzg : zVal R (zBccNonDegenGap d cx sx cy sy cz sz)
+              = d6R * (s6 * (zVal R (zBccDisp cx sx cy sy cz sz) * zVal R (zBccDisp cx sx cy sy cz sz)) - 1) :=
+            let zd := zBccDisp cx sx cy sy cz sz;
+            show zVal R (zSub (zMul zd zd) (zPos d6)) = _;
+            rw [zVal_sub R (zMul zd zd) (zPos d6), zVal_mul R zd zd, zVal_zPos R d6, hd6_eq, mul_sub R d6R,
+                ← R.mul_assoc d6R s6, h6inv, R.one_mul, Lifted.ring_mul_one R.toCSemi d6R]; rfl;
+          rw [hzg, ← hd_sq, heq1, R.add_neg 1, mul_zero_r R d6R]; rfl;
+        zVal_neg_contradiction R h01 (zBccNonDegenGap d cx sx cy sy cz sz) hnd
+          (nn_eq R hz0 (R.le_refl 0));
+    have hle := hconj cxR sxR cyR syR czR szR
+      (unit_circle_of_z R d s hs cx sx hux)
+      (unit_circle_of_z R d s hs cy sy huy)
+      (unit_circle_of_z R d s hs cz sz huz)
+      (nn_mul R hs_nn (zVal_nonneg_of_nonnegb R cx hcx))
+      (nn_mul R hs_nn (zVal_nonneg_of_nonnegb R cy hcy))
+      (nn_mul R hs_nn (zVal_nonneg_of_nonnegb R cz hcz))
+      hir_le hnot1;
+    have hM_gap : 0 ≤ (d2R * d6R) * ((1 + latMomSq R sxR syR szR)
+        * (1 - bccDisp R cxR sxR cyR syR czR szR * bccDisp R cxR sxR cyR syR czR szR)
+        - bccGradNormSq R cxR sxR cyR syR czR szR) :=
+      nn_mul R (nn_mul R hd2_nn hd6_nn) (sub_nonneg R hle);
+    have hgap_eq : zVal R (zBccLivGap d cx sx cy sy cz sz)
+        = (d2R * d6R) * ((1 + latMomSq R sxR syR szR)
+            * (1 - bccDisp R cxR sxR cyR syR czR szR * bccDisp R cxR sxR cyR syR czR szR)
+            - bccGradNormSq R cxR sxR cyR syR czR szR) :=
+      let zd := zBccDisp cx sx cy sy cz sz;
+      let zk := zLatMomSq sx sy sz;
+      let zg := zBccGradNormSq cx sx cy sy cz sz;
+      show zVal R (zSub (zMul (zAdd (zPos d2) zk) (zSub (zPos d6) (zMul zd zd))) (zScale (BNat.pos d2) zg)) = _;
+      rw [zVal_sub R (zMul (zAdd (zPos d2) zk) (zSub (zPos d6) (zMul zd zd))) (zScale (BNat.pos d2) zg),
+          zVal_mul R (zAdd (zPos d2) zk) (zSub (zPos d6) (zMul zd zd)),
+          zVal_add R (zPos d2) zk,
+          zVal_sub R (zPos d6) (zMul zd zd),
+          zVal_mul R zd zd,
+          zVal_scale R (BNat.pos d2) zg,
+          zVal_zPos R d2, zVal_zPos R d6, bVal_pos R d2, hd2_eq, hd6_eq,
+          latMomSq_scale R s sx sy sz, bccGradNormSq_scale R s, bccDisp_scale R s,
+          mul_swap23 R s3 (zVal R zd) s3 (zVal R zd)];
+      Eq.symm (liv_gap_alg R d2R d6R s2 s6 (zVal R zk) (zVal R zd * zVal R zd) (zVal R zg) h2inv h6inv);
+    zVal_neg_contradiction R h01 (zBccLivGap d cx sx cy sy cz sz) hbreach (nn_eq R hgap_eq hM_gap)
+
+def checkBccQcaLiv (d : Pos) (cx sx cy sy cz sz : Z) : Bool :=
+  let d2 := posMul d d;
+  Lifted.band (zEqb (zAdd (zMul cx cx) (zMul sx sx)) (zPos d2))
+  (Lifted.band (zEqb (zAdd (zMul cy cy) (zMul sy sy)) (zPos d2))
+  (Lifted.band (zEqb (zAdd (zMul cz cz) (zMul sz sz)) (zPos d2))
+  (Lifted.band (zNonnegb cx)
+  (Lifted.band (zNonnegb cy)
+  (Lifted.band (zNonnegb cz)
+  (Lifted.band (zNonnegb (zSub (zPos d2) (zScale (BNat.pos p4) (zLatMomSq sx sy sz))))
+  (Lifted.band (zNegb (zBccNonDegenGap d cx sx cy sy cz sz))
+               (zNegb (zBccLivGap d cx sx cy sy cz sz)))))))))
+
+theorem bcc_qca_liv_of_check (d : Pos) (cx sx cy sy cz sz : Z)
+    (hok : checkBccQcaLiv d cx sx cy sy cz sz = Bool.true) :
+    BCCWeylQCALIVRefutationClaim :=
+  have g0 := Lifted.band_elim hok;
+  have g1 := Lifted.band_elim g0.2;
+  have g2 := Lifted.band_elim g1.2;
+  have g3 := Lifted.band_elim g2.2;
+  have g4 := Lifted.band_elim g3.2;
+  have g5 := Lifted.band_elim g4.2;
+  have g6 := Lifted.band_elim g5.2;
+  have g7 := Lifted.band_elim g6.2;
+  fun R h01 hdiv hconj =>
+    disprove_bcc_qca_liv_of_witness R h01 hdiv d cx sx cy sy cz sz
+      g0.1 g1.1 g2.1 g3.1 g4.1 g5.1 g6.1 g7.1 g7.2 hconj
+
+end ForgeFalsifier.Wave2QCALIV
