@@ -3091,6 +3091,52 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_blocks_violations",
         description="Disables FP64 GPU SKU allowlist (a100/h100 only) in ForgeFalsifier Wave 2 Colab plan validator",
     ),
+    # --- campaigns/metal_smt_silicon_fuzz.py & campaigns/overnight_combo_a_sweep.py (Empirical & Metal re-measurement) ---
+    GuardMutant(
+        mutant_id="metal_fuzz_colab_slot_allowlist_disabled",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor="    if slot_clean not in ALLOWED_COLAB_SLOTS:",
+        replacement="    if False and slot_clean not in ALLOWED_COLAB_SLOTS:",
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_colab_only_accepts_u2_zero_gcp",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_colab_only_rejects_invalid_slot",
+        description="Disables Colab slot allowlist in campaigns.metal_smt_silicon_fuzz",
+    ),
+    GuardMutant(
+        mutant_id="lab_sweep_c3a_57_files_guard_disabled",
+        rel_path="campaigns/overnight_combo_a_sweep.py",
+        anchor="    if isinstance(f_done, bool) or isinstance(f_tot, bool) or int(f_done) != 57 or int(f_tot) != 57:",
+        replacement="    if False and (isinstance(f_done, bool) or isinstance(f_tot, bool) or int(f_done) != 57 or int(f_tot) != 57):",
+        positive_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_accepts_honest_lanes",
+        negative_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_rejects_c3a_incomplete_files",
+        description="Disables 57/57 CERN CMS file completeness check in campaigns.overnight_combo_a_sweep",
+    ),
+    GuardMutant(
+        mutant_id="lab_sweep_c2_circular_savi_guard_disabled",
+        rel_path="campaigns/overnight_combo_a_sweep.py",
+        anchor='    if "savi_log10_wealth" in c2 or "savi_trajectory" in c2:',
+        replacement='    if False and ("savi_log10_wealth" in c2 or "savi_trajectory" in c2):',
+        positive_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_accepts_honest_lanes",
+        negative_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_rejects_circular_c2_savi",
+        description="Disables circular GR remnant SAVI key quarantine in campaigns.overnight_combo_a_sweep",
+    ),
+    GuardMutant(
+        mutant_id="lab_sweep_c4_live_rhat_guard_disabled",
+        rel_path="campaigns/overnight_combo_a_sweep.py",
+        anchor="        if rh is None or isinstance(rh, bool) or not isinstance(rh, (int, float)) or not _m.isfinite(float(rh)) or float(rh) > 1.05:",
+        replacement="        if False and (rh is None or isinstance(rh, bool) or not isinstance(rh, (int, float)) or not _m.isfinite(float(rh)) or float(rh) > 1.05):",
+        positive_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_accepts_honest_lanes",
+        negative_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_rejects_invalid_c4_rhat",
+        description="Disables live 4-chain NUTS split R-hat <= 1.05 check in campaigns.overnight_combo_a_sweep",
+    ),
+    GuardMutant(
+        mutant_id="lab_sweep_c4_desi_transpose_guard_disabled",
+        rel_path="campaigns/overnight_combo_a_sweep.py",
+        anchor='    if neg_c4.get("desi_dr2_z233_transpose_rejected") is not True:',
+        replacement='    if False and neg_c4.get("desi_dr2_z233_transpose_rejected") is not True:',
+        positive_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_accepts_honest_lanes",
+        negative_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_rejects_missing_desi_transpose_control",
+        description="Disables DESI DR2 z=2.330 transpose negative-control check in campaigns.overnight_combo_a_sweep",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

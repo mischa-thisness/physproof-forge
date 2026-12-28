@@ -1,21 +1,21 @@
 {
   "note": "Written by physproof-live/scripts/docs_gate.py. Do not edit.",
-  "measured_on_top_of": "8d04016232ccff4b17a407729288f5e4955300fa",
+  "measured_on_top_of": "9f2221d8b2bedac6de5fb287875330a29154fd2e",
   "facts": {
     "unit_tests": {
-      "value": "1041",
+      "value": "1093",
       "command": "git grep -hE '^[[:space:]]+def test_' -- 'tests/*.py' | wc -l"
     },
     "test_files": {
-      "value": "107",
+      "value": "110",
       "command": "git ls-files 'tests/test_*.py' | wc -l"
     },
     "guard_mutants": {
-      "value": "285",
+      "value": "331",
       "command": "python3 -c \"import guards.guard_mutation as g; print(len(g.GUARD_MUTANTS))\""
     },
     "guarded_modules": {
-      "value": "59",
+      "value": "64",
       "command": "python3 -c \"import guards.guard_mutation as g; print(len({m.rel_path for m in g.GUARD_MUTANTS}))\""
     }
   }
