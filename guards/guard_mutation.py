@@ -2933,6 +2933,164 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_omnibus_and_pple.TestPpleV1Fixtures.test_negative_epoch4_unverified_class_a_and_bad_class_c_and_wrong_base_rejected",
         description="Allows bool False to bypass noetheron_rc/noetheron_flags == 0 check in validate_epoch4_class_a_closure",
     ),
+    # --- campaigns/wave3_kernel_replay_loop.py (100%-leaf forward invariance & pre-registered margins) ---
+    GuardMutant(
+        mutant_id="wave3_preregistered_margin_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor="    if bundle.eta_clf_q20 != PREREGISTERED_ETA_CLF_Q20 or bundle.eta_cbf_q20 != PREREGISTERED_ETA_CBF_Q20:",
+        replacement="    if False and (bundle.eta_clf_q20 != PREREGISTERED_ETA_CLF_Q20 or bundle.eta_cbf_q20 != PREREGISTERED_ETA_CBF_Q20):",
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_preregistered_contract_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_preregistered_contract_rejects_posthoc_tightening_and_schur_violation",
+        description="Disables pre-registered CLF/CBF margin lock in campaigns.wave3_kernel_replay_loop",
+    ),
+    GuardMutant(
+        mutant_id="wave3_transverse_tube_invariance_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor="        if vnext_q3 > limit_q3:\n            all_ok = False",
+        replacement="        if False and vnext_q3 > limit_q3:\n            all_ok = False",
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_transverse_tube_forward_invariance_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_mutant_tube_escape_rejected_fail_closed",
+        description="Disables per-DOF transverse-tube forward invariance guard in campaigns.wave3_kernel_replay_loop",
+    ),
+    GuardMutant(
+        mutant_id="wave3_slice_containment_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor=(
+            "    clfcbf_ok = (dv_total_ub <= -bundle.eta_clf_q20) and (dh_lb >= bundle.eta_cbf_q20)\n"
+            "    ok = clfcbf_ok\n"
+            "    if check_forward_invariance:\n"
+            "        if not slice_in_region:\n"
+            "            ok = False"
+        ),
+        replacement=(
+            "    clfcbf_ok = (dv_total_ub <= -bundle.eta_clf_q20) and (dh_lb >= bundle.eta_cbf_q20)\n"
+            "    ok = clfcbf_ok\n"
+            "    if check_forward_invariance:\n"
+            "        if False and not slice_in_region:\n"
+            "            ok = False"
+        ),
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_transverse_tube_forward_invariance_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_slice_containment_rejects_slice_escape",
+        description="Disables phase-slice containment guard in campaigns.wave3_kernel_replay_loop",
+    ),
+    GuardMutant(
+        mutant_id="wave3_full_leaf_shard_coverage_guard_disabled",
+        rel_path="campaigns/wave3_kernel_replay_loop.py",
+        anchor="        if len(flattened) != len(expected):",
+        replacement="        if False and len(flattened) != len(expected):",
+        positive_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_full_leaf_sharded_coverage_positive",
+        negative_test="tests.test_wave3_kernel_replay_loop.TestWave3KernelReplayLoop.test_full_leaf_sharded_coverage_rejects_dropped_leaf",
+        description="Disables 100% full-leaf shard coverage check in campaigns.wave3_kernel_replay_loop",
+    ),
+    # --- campaigns/conjecture_falsifier.py (ForgeFalsifier Wave 2) ---
+    GuardMutant(
+        mutant_id="cf_w2_nanoda_proves_target_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='    if cert_receipt.get("nanoda_proves_target") is not True:\n        raise FalsifierError("Wave 2 receipt requires nanoda_proves_target == True")',
+        replacement='    if False and cert_receipt.get("nanoda_proves_target") is not True:\n        raise FalsifierError("Wave 2 receipt requires nanoda_proves_target == True")',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_accepts_clean_receipt",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_rejects_missing_proves_target_changed_builtins_or_lean",
+        description="Disables nanoda_proves_target == True gate in ForgeFalsifier Wave 2 triple-kernel receipt validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_nanoda_changed_builtins_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="    if not isinstance(changed_b, list) or changed_b != []:\n        raise FalsifierError(",
+        replacement="    if False and (not isinstance(changed_b, list) or changed_b != []):\n        raise FalsifierError(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_accepts_clean_receipt",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_rejects_missing_proves_target_changed_builtins_or_lean",
+        description="Disables empty changed_builtins check in ForgeFalsifier Wave 2 triple-kernel receipt validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_lean_v437_checked_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='    if cert_receipt.get("lean_v437_checked") is not True:\n        raise FalsifierError("Wave 2 receipt requires stock Lean v4.37.0 empty-env check (lean_v437_checked == True)")',
+        replacement='    if False and cert_receipt.get("lean_v437_checked") is not True:\n        raise FalsifierError("Wave 2 receipt requires stock Lean v4.37.0 empty-env check (lean_v437_checked == True)")',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_accepts_clean_receipt",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_rejects_missing_proves_target_changed_builtins_or_lean",
+        description="Disables stock Lean v4.37.0 empty-env check in ForgeFalsifier Wave 2 triple-kernel receipt validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_lean_rat_bridge_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='    if cert_receipt.get("lean_rat_bridge_verified") is not True:\n        raise FalsifierError("Wave 2 receipt requires concrete RatFalsifier.lean lift (lean_rat_bridge_verified == True)")',
+        replacement='    if False and cert_receipt.get("lean_rat_bridge_verified") is not True:\n        raise FalsifierError("Wave 2 receipt requires concrete RatFalsifier.lean lift (lean_rat_bridge_verified == True)")',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_accepts_clean_receipt",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_triple_kernel_receipt_rejects_missing_proves_target_changed_builtins_or_lean",
+        description="Disables RatFalsifier.lean bridge verification check in ForgeFalsifier Wave 2 triple-kernel receipt validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_kcbs_orthogonality_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='        if dot != 0:\n            raise FalsifierError(\n                f"KCBS 5-cycle orthogonality violated: u_{idx} . u_{nxt} = {dot} != 0"\n            )',
+        replacement='        if False and dot != 0:\n            raise FalsifierError(\n                f"KCBS 5-cycle orthogonality violated: u_{idx} . u_{nxt} = {dot} != 0"\n            )',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_validators_accept_all_five_canonical_witnesses",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_kcbs_validator_rejects_non_orthogonal_and_classical_witnesses",
+        description="Disables exact KCBS 5-cycle orthogonality check in campaigns.conjecture_falsifier",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_magic_pauli_commutation_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="        if _mat4_mul_int(m1, m2) != _mat4_mul_int(m2, m1):\n            raise FalsifierError(",
+        replacement="        if False and _mat4_mul_int(m1, m2) != _mat4_mul_int(m2, m1):\n            raise FalsifierError(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_validators_accept_all_five_canonical_witnesses",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_magic_validator_rejects_non_commuting_mismatch_and_non_breach",
+        description="Disables exact Pauli stabilizer commutation check in ForgeFalsifier Wave 2 magic validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_word6_trace_negativity_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='    if tr_val >= 0:\n        raise FalsifierError(\n            f"Matrix word-6 witness fails Tr(A^2 B^2 A B) < 0: trace={tr_val} >= 0"\n        )',
+        replacement='    if False and tr_val >= 0:\n        raise FalsifierError(\n            f"Matrix word-6 witness fails Tr(A^2 B^2 A B) < 0: trace={tr_val} >= 0"\n        )',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_validators_accept_all_five_canonical_witnesses",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_word6_validator_rejects_commuting_psd_pair",
+        description="Disables exact Tr(A^2 B^2 A B) < 0 check in ForgeFalsifier Wave 2 word-6 matrix trace validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_qca_ir_ball_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="    if 4 * k2_num > d2:\n        raise FalsifierError(",
+        replacement="    if False and 4 * k2_num > d2:\n        raise FalsifierError(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_validators_accept_all_five_canonical_witnesses",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_bcc_qca_validator_rejects_non_circle_out_of_ir_and_coordinate_axis",
+        description="Disables IR ball |k|^2 <= 1/4 bound in ForgeFalsifier Wave 2 BCC QCA LIV validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_i3322_tight_ceiling_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="    if I3322_WAVE2_CEILING_DEN * num <= I3322_WAVE2_CEILING_NUM * den:\n        raise FalsifierError(",
+        replacement="    if False and I3322_WAVE2_CEILING_DEN * num <= I3322_WAVE2_CEILING_NUM * den:\n        raise FalsifierError(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_validators_accept_all_five_canonical_witnesses",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_i3322_tightened_validator_rejects_wave1_d15_and_below_ceiling_d17",
+        description="Disables tightened I_3322 ceiling breach check in ForgeFalsifier Wave 2 validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_colab_slot_u2_lock_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor='    if clean_slot != FALSIFIER_SLOT:\n        violations.append(f"wave2_slot_must_be_u2: got {slot!r}")',
+        replacement='    if False and clean_slot != FALSIFIER_SLOT:\n        violations.append(f"wave2_slot_must_be_u2: got {slot!r}")',
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_accepts_valid_u2_phase2",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_blocks_violations",
+        description="Disables U2 Colab slot lock in ForgeFalsifier Wave 2 plan validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_colab_protected_session_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="    if is_wave2_protected_session(clean):\n        raise SiblingSessionProtectionError(",
+        replacement="    if False and is_wave2_protected_session(clean):\n        raise SiblingSessionProtectionError(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_accepts_valid_u2_phase2",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_blocks_violations",
+        description="Disables protected sibling Colab session firewall in ForgeFalsifier Wave 2 validator",
+    ),
+    GuardMutant(
+        mutant_id="cf_w2_colab_fp64_sku_disabled",
+        rel_path="campaigns/conjecture_falsifier.py",
+        anchor="        if bool(requires_fp64) and sku_spec.is_accelerator and sku_key not in FP64_ALLOWED_GPU_SKUS:\n            violations.append(",
+        replacement="        if False and bool(requires_fp64) and sku_spec.is_accelerator and sku_key not in FP64_ALLOWED_GPU_SKUS:\n            violations.append(",
+        positive_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_accepts_valid_u2_phase2",
+        negative_test="tests.test_conjecture_falsifier_wave2.TestConjectureFalsifierWave2Guards.test_wave2_colab_plan_blocks_violations",
+        description="Disables FP64 GPU SKU allowlist (a100/h100 only) in ForgeFalsifier Wave 2 Colab plan validator",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
