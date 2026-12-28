@@ -90,6 +90,7 @@ DEFAULT_RTL_MIN_KILL_RATE: float = 0.90
 COLAB_FALLBACK_SLOT: str = "u3"
 COLAB_FALLBACK_SESSION_NAME: str = "exp-metal-fuzz-u3"
 COLAB_FALLBACK_TTL_MINUTES: int = 60
+ALLOWED_COLAB_SLOTS: frozenset[str] = frozenset({"u1", "u2", "u3"})
 
 # (machine_type, zone, vcpus, spot_usd_per_hr_conservative_upper_bound)
 SPOT_CANDIDATE_MATRIX: tuple[tuple[str, str, int, float], ...] = (
@@ -3488,25 +3489,38 @@ def run_gcp_spot_campaign(
     }
 
 
-def run_colab_u3_fallback_campaign(
+def run_colab_campaign(
     *,
     tarball_path: Path,
+    slot: str = COLAB_FALLBACK_SLOT,
+    session_name: str | None = None,
     queries: int = MIN_SMT_QUERIES,
     seed_hex: str = "0x5EEDCAFE20261221",
     ttl_minutes: int = COLAB_FALLBACK_TTL_MINUTES,
+    fallback_note: str = "",
 ) -> dict[str, Any]:
-    """Automatic sibling-safe fail-over to `Colab U3` High-RAM CPU (`exp-metal-fuzz-u3`)."""
+    """Run metal-smt + PhysProof-SoC RTL fault campaign on an authorized Colab High-RAM CPU slot ($0 GCP)."""
+    slot_clean = (slot or "").strip().lower()
+    if slot_clean not in ALLOWED_COLAB_SLOTS:
+        raise MetalFuzzGuardError(
+            f"Forbidden or unknown Colab slot {slot!r}; allowed: {sorted(ALLOWED_COLAB_SLOTS)}"
+        )
     if ttl_minutes <= 0 or ttl_minutes > COLAB_FALLBACK_TTL_MINUTES:
         raise MetalFuzzGuardError(f"Colab fallback TTL {ttl_minutes} exceeds {COLAB_FALLBACK_TTL_MINUTES} min cap")
 
-    # 1. Snapshot pre-existing U3 sibling sessions FIRST (never touch them!)
-    session_name = COLAB_FALLBACK_SESSION_NAME
-    session = PaidSession(slot=COLAB_FALLBACK_SLOT, name=session_name)
+    # 1. Snapshot pre-existing sibling sessions FIRST (never touch them!)
+    sess_name = session_name or f"exp-metal-fuzz-{slot_clean}"
+    session = PaidSession(slot=slot_clean, name=sess_name)
     session.check_before_start()
 
     t_start = time.monotonic()
+    watchdog_label = (
+        sess_name
+        if sess_name.startswith("exp-metal-")
+        else f"exp-metal-fuzz-{slot_clean}"
+    )
     watchdog = render_in_vm_ttl_watchdog_script(
-        session_name=session_name,
+        session_name=watchdog_label,
         sku="cpu-highram",
         ttl_minutes=ttl_minutes,
     )
@@ -3516,7 +3530,7 @@ def run_colab_u3_fallback_campaign(
     try:
         new_p = session.new(["--high-mem"])
         if new_p.returncode != 0:
-            raise RuntimeError(f"Colab U3 provision failed: {new_p.stderr[-300:]}")
+            raise RuntimeError(f"Colab {slot_clean.upper()} provision failed: {new_p.stderr[-300:]}")
 
         with tempfile.TemporaryDirectory(prefix="pp-lane3-colab-") as td:
             td_p = Path(td)
@@ -3524,8 +3538,15 @@ def run_colab_u3_fallback_campaign(
             run_sh.write_text(full_script, encoding="utf-8")
             exec_py = td_p / "run_colab.py"
             exec_py.write_text(
-                "import subprocess\n"
-                "subprocess.check_call(['bash', '/content/run_colab.sh'])\n",
+                "import subprocess, sys\n"
+                "p = subprocess.Popen(['bash', '/content/run_colab.sh'], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)\n"
+                "assert p.stdout is not None\n"
+                "for line in p.stdout:\n"
+                "    sys.stdout.write(line)\n"
+                "    sys.stdout.flush()\n"
+                "rc = p.wait()\n"
+                "if rc != 0:\n"
+                "    raise RuntimeError(f'run_colab.sh exited with rc={rc}')\n",
                 encoding="utf-8",
             )
 
@@ -3537,33 +3558,37 @@ def run_colab_u3_fallback_campaign(
                     [
                         "bitflux-colab",
                         "--slot",
-                        COLAB_FALLBACK_SLOT,
+                        slot_clean,
+                        "--no-stream",
                         "upload",
                         "-s",
-                        session_name,
+                        sess_name,
                         str(local_src),
                         remote_dst,
                     ],
                     timeout_s=240,
                 )
                 if up_p.returncode != 0:
-                    raise RuntimeError(f"Colab U3 upload {remote_dst} failed: {up_p.stderr[-300:]}")
+                    raise RuntimeError(f"Colab {slot_clean.upper()} upload {remote_dst} failed: {up_p.stderr[-300:]}")
 
             exec_p = _run_subprocess(
                 [
                     "bitflux-colab",
                     "--slot",
-                    COLAB_FALLBACK_SLOT,
+                    slot_clean,
+                    "--no-stream",
                     "exec",
                     "-s",
-                    session_name,
+                    sess_name,
+                    "--timeout",
+                    str(ttl_minutes * 60),
                     "-f",
                     str(exec_py),
                 ],
-                timeout_s=ttl_minutes * 60,
+                timeout_s=ttl_minutes * 60 + 60,
             )
             if exec_p.returncode != 0 or "LANE3_REMOTE_ALL_DONE" not in exec_p.stdout:
-                raise RuntimeError(f"Colab U3 exec failed: {exec_p.stdout[-500:]} {exec_p.stderr[-300:]}")
+                raise RuntimeError(f"Colab {slot_clean.upper()} exec failed: {exec_p.stdout[-800:]} {exec_p.stderr[-300:]}")
 
             for remote_f, local_f in (
                 ("/tmp/pp_lane3_work/metal_smt_result.json", td_p / "metal_smt_result.json"),
@@ -3574,49 +3599,69 @@ def run_colab_u3_fallback_campaign(
                     [
                         "bitflux-colab",
                         "--slot",
-                        COLAB_FALLBACK_SLOT,
+                        slot_clean,
+                        "--no-stream",
                         "download",
                         "-s",
-                        session_name,
+                        sess_name,
                         remote_f,
                         str(local_f),
                     ],
                     timeout_s=120,
                 )
                 if pull_p.returncode != 0:
-                    raise RuntimeError(f"Colab U3 download {remote_f} failed: {pull_p.stderr[-200:]}")
+                    raise RuntimeError(f"Colab {slot_clean.upper()} download {remote_f} failed: {pull_p.stderr[-200:]}")
 
             smt_res = json.loads((td_p / "metal_smt_result.json").read_text(encoding="utf-8"))
             rtl_res = json.loads((td_p / "rtl_fault_result.json").read_text(encoding="utf-8"))
             host_meta = json.loads((td_p / "host_meta.json").read_text(encoding="utf-8"))
     finally:
-        # Stop ONLY our owned session `exp-metal-fuzz-u3` (preserve all sibling sessions!)
+        # Stop ONLY our owned session (preserve all sibling sessions!)
         session.stop_or_raise()
 
     wall_s = round(time.monotonic() - t_start, 2)
     est_cu = round((wall_s / 3600.0) * 0.26, 4)
 
     return {
-        "platform": "colab_u3_cpu_highram",
-        "compute_pool": "U3",
+        "platform": f"colab_{slot_clean}_cpu_highram",
+        "compute_pool": slot_clean.upper(),
         "sku": "cpu-highram",
-        "zone": "colab-u3",
+        "zone": f"colab-{slot_clean}",
         "vcpus": int(host_meta.get("vcpus", 8)),
         "cpu_model": str(host_meta.get("cpu_model", "")),
         "rustc_version": str(host_meta.get("rustc_version", "")),
         "wall_time_s": wall_s,
         "estimated_credit_usd": 0.0,
         "cu_consumed": est_cu,
-        "spot_fallback_notes": ["failed_over_to_colab_u3_highram"],
+        "spot_fallback_notes": [fallback_note] if fallback_note else [],
         "metal_smt": smt_res,
         "rtl_mutation": rtl_res,
         "teardown": {
-            "session_name": session_name,
+            "session_name": sess_name,
             "delete_command_ok": True,  # otherwise the `finally` above raised
             "running_vms_post_teardown": 0,
             "verified_zero_orphan_vms": True,
         },
     }
+
+
+def run_colab_u3_fallback_campaign(
+    *,
+    tarball_path: Path,
+    queries: int = MIN_SMT_QUERIES,
+    seed_hex: str = "0x5EEDCAFE20261221",
+    ttl_minutes: int = COLAB_FALLBACK_TTL_MINUTES,
+) -> dict[str, Any]:
+    """Automatic sibling-safe fail-over to `Colab U3` High-RAM CPU (`exp-metal-fuzz-u3`)."""
+    return run_colab_campaign(
+        tarball_path=tarball_path,
+        slot=COLAB_FALLBACK_SLOT,
+        session_name=COLAB_FALLBACK_SESSION_NAME,
+        queries=queries,
+        seed_hex=seed_hex,
+        ttl_minutes=ttl_minutes,
+        fallback_note="failed_over_to_colab_u3_highram",
+    )
 
 
 def assemble_verified_receipt(
@@ -3721,6 +3766,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-run-s", type=int, default=MAX_SPOT_RUN_SECONDS)
     ap.add_argument("--out-json", default="")
     ap.add_argument("--allow-colab-fallback", action=argparse.BooleanOptionalAction, default=True)
+    ap.add_argument(
+        "--colab-only",
+        action="store_true",
+        help="Run strictly on Colab High-RAM CPU ($0.00 GCP spend; never invokes gcloud)",
+    )
+    ap.add_argument(
+        "--colab-slot",
+        default="u2",
+        choices=sorted(ALLOWED_COLAB_SLOTS),
+        help="Colab slot for --colab-only mode (default: u2)",
+    )
+    ap.add_argument(
+        "--session-name",
+        default="",
+        help="Override Colab session name in --colab-only mode (e.g. exp-eng-c3a-u2)",
+    )
     ap.add_argument("--no-stream", action="store_true")
     ap.add_argument(
         "--execute",
@@ -3729,14 +3790,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = ap.parse_args(argv)
 
-    # Always validate budget/spot guard even in dry-run!
-    assert_gcp_credit_and_spot_guard(
-        config_name=args.gcp_config,
-        spot=True,
-        max_run_s=args.max_run_s,
-        verified_credits_usd=args.verified_credits_usd,
-        estimated_cost_usd=0.25,
-    )
+    # Always validate budget/spot guard even in dry-run (unless --colab-only guarantees $0.00 GCP)!
+    if not args.colab_only:
+        assert_gcp_credit_and_spot_guard(
+            config_name=args.gcp_config,
+            spot=True,
+            max_run_s=args.max_run_s,
+            verified_credits_usd=args.verified_credits_usd,
+            estimated_cost_usd=0.25,
+        )
+    elif args.colab_slot not in ALLOWED_COLAB_SLOTS:
+        raise MetalFuzzGuardError(f"Invalid --colab-slot: {args.colab_slot!r}")
 
     if not args.execute:
         sys_repo = Path(args.system_repo).resolve()
@@ -3746,8 +3810,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             "mode": "dry_run",
             "kernel_authority": KERNEL_AUTHORITY,
             "autonomous_fuzz_default_enabled": AUTONOMOUS_FUZZ_DEFAULT_ENABLED,
-            "gcp_config": args.gcp_config,
-            "spot_only": True,
+            "colab_only": bool(args.colab_only),
+            "colab_slot": args.colab_slot if args.colab_only else None,
+            "gcp_config": None if args.colab_only else args.gcp_config,
+            "spot_only": not args.colab_only,
             "max_run_s": args.max_run_s,
             "queries_target": args.queries,
             "rtl_mutants_cataloged": len(RTL_MUTATION_SPECS),
@@ -3766,25 +3832,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         tar_path = Path(td) / "lane3_bundle.tar.gz"
         provenance = stage_clean_campaign_tarball(Path(args.system_repo), tar_path)
 
-        try:
-            run_result = run_gcp_spot_campaign(
+        if args.colab_only:
+            run_result = run_colab_campaign(
                 tarball_path=tar_path,
-                config_name=args.gcp_config,
-                verified_credits_usd=args.verified_credits_usd,
+                slot=args.colab_slot,
+                session_name=args.session_name or None,
                 queries=args.queries,
                 seed_hex=args.seed,
-                max_run_s=args.max_run_s,
-                stream_live=not args.no_stream,
             )
-        except RuntimeError as exc:
-            if args.allow_colab_fallback and "GCP_SPOT_UNAVAILABLE" in str(exc):
-                run_result = run_colab_u3_fallback_campaign(
+        else:
+            try:
+                run_result = run_gcp_spot_campaign(
                     tarball_path=tar_path,
+                    config_name=args.gcp_config,
+                    verified_credits_usd=args.verified_credits_usd,
                     queries=args.queries,
                     seed_hex=args.seed,
+                    max_run_s=args.max_run_s,
+                    stream_live=not args.no_stream,
                 )
-            else:
-                raise
+            except RuntimeError as exc:
+                if args.allow_colab_fallback and "GCP_SPOT_UNAVAILABLE" in str(exc):
+                    run_result = run_colab_u3_fallback_campaign(
+                        tarball_path=tar_path,
+                        queries=args.queries,
+                        seed_hex=args.seed,
+                    )
+                else:
+                    raise
 
     try:
         receipt, _pple_raw = assemble_verified_receipt(

@@ -313,6 +313,7 @@ def analyze_dimuon_histogram_for_c3a(
             "window_gev": [2000.0, 3000.0],
             "model_id": "u1_b_minus_l",
             "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=True),
+            "limit_kind": "observed",
             "etier": 4,
             "kernel_replayable": True,
             "assumption": "Zero-background conservative upper bound (b >= 0 => lambda = b + s >= s)",
@@ -324,6 +325,7 @@ def analyze_dimuon_histogram_for_c3a(
             "window_gev": [1800.0, 2000.0],
             "model_id": "u1_b_minus_l",
             "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=True),
+            "limit_kind": "observed",
             "etier": 4,
             "kernel_replayable": True,
             "assumption": "Zero-background conservative upper bound (b >= 0 => lambda = b + s >= s)",
@@ -369,9 +371,15 @@ def analyze_dimuon_histogram_for_c3a(
         # A small CL_b has to stay small: raising it would lower CL_s and exclude signals the data cannot exclude.
         cl_b = _poisson_cdf_float(n_win, b_win)
         cl_s_ub = min(1.0, p_sb_ub / cl_b) if cl_b > 0.0 else 1.0
+        # Honest Asimov expected sensitivity (evaluated strictly at n_exp = round(b_win); NEVER an observed exclusion!)
+        n_exp_asimov = max(0, int(round(b_win)))
+        p_sb_exp = _poisson_cdf_float(n_exp_asimov, lam_lb)
+        cl_b_exp = _poisson_cdf_float(n_exp_asimov, b_win)
+        cl_s_exp = min(1.0, p_sb_exp / cl_b_exp) if cl_b_exp > 0.0 else 1.0
         u1_bl_results.append({
             "model_id": "u1_b_minus_l",
             "scope_status": validate_c3a_uv_model_scope("u1_b_minus_l", background_free=False),
+            "limit_kind": "observed",
             "etier": 5,
             "kernel_replayable": False,
             "scope_note": "Off-kernel float64 Drell-Yan continuum fit (b_est) and acceptance*xsec (xsec_acc_fb); NOT E4 kernel-replayed",
@@ -387,6 +395,13 @@ def analyze_dimuon_histogram_for_c3a(
             "cl_b_est": round(cl_b, 4),
             "cl_s_upper": round(cl_s_ub, 6),
             "excluded_95cl": cl_s_ub < 0.05,
+            "expected_limit_asimov": {
+                "limit_kind": "expected_asimov_b_only",
+                "n_expected_b_only": n_exp_asimov,
+                "cl_b_expected": round(cl_b_exp, 4),
+                "cl_s_expected": round(cl_s_exp, 6),
+                "expected_excluded_95cl": cl_s_exp < 0.05,
+            },
         })
 
     z_peak_counts = sum(
@@ -464,6 +479,8 @@ import uproot
 
 FILES = json.loads({entries_json!r})
 EDGES = np.asarray(json.loads({edges_json!r}), dtype=np.float64)
+SPEC_EDGES = np.geomspace(2.0, 3000.0, 241)
+HIGH_EDGES = np.linspace(200.0, 3000.0, 141)
 WORK = Path('/tmp/c3a_cern')
 WORKERS = {int(workers)}
 MU_MASS_SQ = 0.1056583755 ** 2
@@ -480,8 +497,12 @@ def process_one(idx_item):
     local_root = WORK / f'cms_{{idx:03d}}.root'
     t0 = time.time()
     hist = np.zeros(len(EDGES) - 1, dtype=np.int64)
+    spec_hist = np.zeros(len(SPEC_EDGES) - 1, dtype=np.int64)
+    high_hist = np.zeros(len(HIGH_EDGES) - 1, dtype=np.int64)
     n_events = 0
     n_pairs = 0
+    n_broad_pairs = 0
+    n_high_pairs = 0
     size_bytes = 0
     try:
         # 4-worker native xrdcp with retry & silent progress
@@ -509,15 +530,46 @@ def process_one(idx_item):
             use_branches = [b for b in BRANCHES if b in avail]
             for batch in tree.iterate(use_branches, step_size='200 MB', library='ak'):
                 n_events += int(len(batch))
-                # Select opposite-sign tight isolated muon pairs (pT > 20 GeV, |eta| < 2.4)
                 pt = batch['Muon_pt']
                 eta = batch['Muon_eta']
                 phi = batch['Muon_phi']
                 chg = batch['Muon_charge']
+                has_tight = 'Muon_tightId' in use_branches
+                has_iso = 'Muon_pfRelIso04_all' in use_branches
+                # Broad resonance selection (pT > 3.5 GeV, |eta| < 2.4, tightId) for full [2, 3000] GeV spectrum
+                bmask = (pt > 3.5) & (abs(eta) < 2.4)
+                if has_tight:
+                    bmask = bmask & (batch['Muon_tightId'] == True)
+                pt_b = pt[bmask]
+                ev_b = ak.num(pt_b) >= 2
+                if ak.any(ev_b):
+                    bp0 = ak.to_numpy(pt_b[ev_b, 0]).astype(np.float64)
+                    bp1 = ak.to_numpy(pt_b[ev_b, 1]).astype(np.float64)
+                    be0 = ak.to_numpy(eta[bmask][ev_b, 0]).astype(np.float64)
+                    be1 = ak.to_numpy(eta[bmask][ev_b, 1]).astype(np.float64)
+                    bf0 = ak.to_numpy(phi[bmask][ev_b, 0]).astype(np.float64)
+                    bf1 = ak.to_numpy(phi[bmask][ev_b, 1]).astype(np.float64)
+                    bq0 = ak.to_numpy(chg[bmask][ev_b, 0])
+                    bq1 = ak.to_numpy(chg[bmask][ev_b, 1])
+                    bos = (bq0 * bq1) < 0
+                    if np.any(bos):
+                        bp0, bp1 = bp0[bos], bp1[bos]
+                        be0, be1 = be0[bos], be1[bos]
+                        bf0, bf1 = bf0[bos], bf1[bos]
+                        bpx0, bpy0, bpz0 = bp0 * np.cos(bf0), bp0 * np.sin(bf0), bp0 * np.sinh(be0)
+                        bpx1, bpy1, bpz1 = bp1 * np.cos(bf1), bp1 * np.sin(bf1), bp1 * np.sinh(be1)
+                        ben0 = np.sqrt(bpx0 * bpx0 + bpy0 * bpy0 + bpz0 * bpz0 + MU_MASS_SQ)
+                        ben1 = np.sqrt(bpx1 * bpx1 + bpy1 * bpy1 + bpz1 * bpz1 + MU_MASS_SQ)
+                        bm = np.sqrt(np.maximum(0.0, (ben0 + ben1) ** 2 - ((bpx0 + bpx1) ** 2 + (bpy0 + bpy1) ** 2 + (bpz0 + bpz1) ** 2)))
+                        n_broad_pairs += int(bm.shape[0])
+                        sh_b, _ = np.histogram(bm, bins=SPEC_EDGES)
+                        spec_hist += sh_b.astype(np.int64)
+
+                # Select opposite-sign tight isolated muon pairs (pT > 20 GeV, |eta| < 2.4)
                 mask = (pt > 20.0) & (abs(eta) < 2.4)
-                if 'Muon_tightId' in use_branches:
+                if has_tight:
                     mask = mask & (batch['Muon_tightId'] == True)
-                if 'Muon_pfRelIso04_all' in use_branches:
+                if has_iso:
                     mask = mask & (batch['Muon_pfRelIso04_all'] < 0.25)
 
                 pt_g = pt[mask]
@@ -553,6 +605,11 @@ def process_one(idx_item):
                 n_pairs += int(m.shape[0])
                 h_b, _ = np.histogram(m, bins=EDGES)
                 hist += h_b.astype(np.int64)
+                hi_mask = (m >= 200.0) & (m <= 3000.0)
+                if np.any(hi_mask):
+                    hh_b, _ = np.histogram(m[hi_mask], bins=HIGH_EDGES)
+                    high_hist += hh_b.astype(np.int64)
+                    n_high_pairs += int(np.sum(hi_mask))
         skim_s = time.time() - t1
         return {{
             'idx': idx,
@@ -560,7 +617,11 @@ def process_one(idx_item):
             'size_bytes': size_bytes,
             'n_events': n_events,
             'n_pairs': n_pairs,
+            'n_broad_pairs': n_broad_pairs,
+            'n_high_pairs': n_high_pairs,
             'hist': hist.tolist(),
+            'spec_hist': spec_hist.tolist(),
+            'high_hist': high_hist.tolist(),
             'dl_s': round(dl_s, 2),
             'skim_s': round(skim_s, 2),
         }}
@@ -570,8 +631,12 @@ def process_one(idx_item):
 
 t_all = time.time()
 total_hist = np.zeros(len(EDGES) - 1, dtype=np.int64)
+total_spec_hist = np.zeros(len(SPEC_EDGES) - 1, dtype=np.int64)
+total_high_hist = np.zeros(len(HIGH_EDGES) - 1, dtype=np.int64)
 total_events = 0
 total_pairs = 0
+total_broad_pairs = 0
+total_high_pairs = 0
 total_bytes = 0
 done_count = 0
 errors = []
@@ -583,15 +648,19 @@ with concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as ex:
             r = fut.result()
             done_count += 1
             total_hist += np.asarray(r['hist'], dtype=np.int64)
+            total_spec_hist += np.asarray(r['spec_hist'], dtype=np.int64)
+            total_high_hist += np.asarray(r['high_hist'], dtype=np.int64)
             total_events += r['n_events']
             total_pairs += r['n_pairs']
+            total_broad_pairs += r['n_broad_pairs']
+            total_high_pairs += r['n_high_pairs']
             total_bytes += r['size_bytes']
             if done_count % 5 == 0 or done_count == len(FILES):
                 elapsed = max(0.1, time.time() - t_all)
                 mbps = (total_bytes / 1e6) / elapsed
                 print(
                     f'PROGRESS {{done_count}}/{{len(FILES)}} bytes={{total_bytes/1e9:.2f}}GB '
-                    f'events={{total_events}} pairs={{total_pairs}} avg_rate={{mbps:.2f}}MB/s elapsed={{elapsed:.1f}}s',
+                    f'events={{total_events}} pairs={{total_pairs}} broad={{total_broad_pairs}} avg_rate={{mbps:.2f}}MB/s elapsed={{elapsed:.1f}}s',
                     flush=True,
                 )
         except Exception as exc:
@@ -606,10 +675,16 @@ out_obj = {{
     'total_bytes_streamed': int(total_bytes),
     'total_events_scanned': int(total_events),
     'total_dimuon_pairs': int(total_pairs),
+    'total_broad_dimuon_pairs': int(total_broad_pairs),
+    'total_high_mass_pairs': int(total_high_pairs),
     'elapsed_s': elapsed_s,
     'avg_mb_per_s': round((total_bytes / 1e6) / max(0.1, elapsed_s), 2),
     'mass_edges_gev': EDGES.tolist(),
     'counts': [int(c) for c in total_hist.tolist()],
+    'spectrum_edges_gev': [round(float(x), 4) for x in SPEC_EDGES.tolist()],
+    'spectrum_counts': [int(c) for c in total_spec_hist.tolist()],
+    'high_edges_gev': [round(float(x), 4) for x in HIGH_EDGES.tolist()],
+    'high_counts': [int(c) for c in total_high_hist.tolist()],
 }}
 Path({out_json_path!r}).write_text(json.dumps(out_obj, indent=2, sort_keys=True) + '\\n', encoding='utf-8')
 print('C3A_CERN_JSON_BEGIN')
@@ -644,11 +719,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_run = sub.add_parser("run-colab", help="Stream CMS 30522+30555 via 4x xrdcp on dedicated exp-c3a-cern")
-    p_run.add_argument("--meta-json", required=True, help="JSON from CERN Open Data API with 57 root:// URIs")
+    p_run.add_argument("--meta-json", default="", help="JSON from CERN Open Data API with 57 root:// URIs (omit to fetch live)")
     p_run.add_argument("--out-raw", required=True)
     p_run.add_argument("--out-cert", required=True)
     p_run.add_argument("--ledger", default=str(DEFAULT_LEDGER_PATH))
     p_run.add_argument("--session-name", default="exp-c3a-cern")
+    p_run.add_argument("--slot", choices=("u1", "u2", "u3"), default=None, help="Tri-Ultra bitflux-colab slot")
     p_run.add_argument("--workers", type=int, default=4)
     p_run.add_argument("--max-files", type=int, default=0, help="Optional cap (0 = all 57 files)")
     p_run.add_argument("--ttl-minutes", type=int, default=120)
@@ -672,17 +748,43 @@ def main(argv: Sequence[str] | None = None) -> int:
         Path(args.out_cert).write_text(json.dumps(cert, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         print(json.dumps({"background_free": cert["background_free_u1_b_minus_l_exclusions"], "dy_bg_fit": cert["u1_b_minus_l_exclusions"]}, indent=2))
         return 0
-    meta = json.loads(Path(args.meta_json).read_text(encoding="utf-8"))
     file_entries: list[dict[str, Any]] = []
-    for recid in C3A_CERN_RECIDS:
-        file_entries.extend(meta[str(recid)]["files"])
+    if args.meta_json:
+        meta = json.loads(Path(args.meta_json).read_text(encoding="utf-8"))
+        for recid in C3A_CERN_RECIDS:
+            file_entries.extend(meta[str(recid)]["files"])
+    else:
+        import urllib.request
+        seen_uris: set[str] = set()
+        for recid in C3A_CERN_RECIDS:
+            req = urllib.request.Request(
+                f"https://opendata.cern.ch/api/records/{recid}",
+                headers={"User-Agent": "PhysProof-Forge/1.0", "Accept": "application/json"},
+            )
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                rec = json.loads(resp.read().decode("utf-8", errors="replace"))
+            md = rec.get("metadata", {})
+            for grp in [*(md.get("_file_indices") or []), {"files": md.get("files") or []}]:
+                for fobj in grp.get("files") or []:
+                    u = str(fobj.get("uri") or "")
+                    if u.startswith("root://eospublic.cern.ch/") and u.endswith(".root") and u not in seen_uris:
+                        seen_uris.add(u)
+                        file_entries.append({"uri": u, "size": int(fobj.get("size") or 0), "recid": recid})
+        if len(file_entries) != C3A_TOTAL_FILES:
+            raise RuntimeError(
+                f"c3a_meta_file_count_mismatch: expected {C3A_TOTAL_FILES} CERN CC0 URIs, got {len(file_entries)}"
+            )
     if args.max_files > 0:
         file_entries = file_entries[: args.max_files]
 
     script = build_c3a_colab_shell_script(file_entries=file_entries, workers=args.workers)
     verify_c3a_embedded_syntax(script)
 
-    backend = CliColabBackend(timeout_s=5400)
+    backend = (
+        CliColabBackend(colab_bin="bitflux-colab", slot=args.slot, timeout_s=5400)
+        if args.slot
+        else CliColabBackend(timeout_s=5400)
+    )
     ledger = open_lane_b_ledger(Path(args.ledger))
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
     spec = CampaignRunSpec(

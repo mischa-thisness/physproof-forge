@@ -1667,7 +1667,7 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
                 break
         else:
             stop_reason = 'max_iterations_without_convergence_test'
-        if n_iters >= 320:
+        if n_iters >= 640:
             break
         rng, k_step = jax.random.split(rng)
         state, dead_info = step_fn(k_step, state)
@@ -1687,6 +1687,7 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
     d_kl_val = float(ns.D_KL())
     w_post = np.asarray(ns.get_weights(), dtype=np.float64)
     w_post = w_post / np.sum(w_post)
+    nss_kish_ess = float(1.0 / np.sum(w_post * w_post))
     means = {{names[i]: round(float(np.sum(w_post * samples_np[:, i])), 6) for i in range(dim)}}
     stds = {{names[i]: round(float(np.sqrt(np.sum(w_post * ((samples_np[:, i] - means[names[i]]) ** 2)))), 6) for i in range(dim)}}
     out_rec = {{
@@ -1696,8 +1697,78 @@ def run_nss_and_map(sn_key, model_kind, prior_name, delta_mzp, n_live, rng_seed)
         'chi2_map': round(chi2_map, 4), 'x_map': x_map,
         'logZ': round(logZ_val, 5), 'logZ_std': round(logZ_std, 5),
         'd_G': round(d_g_val, 4), 'D_KL': round(d_kl_val, 4),
+        'nss_kish_ess': round(nss_kish_ess, 2),
         'posterior_mean': means, 'posterior_std': stds,
     }}
+    if prior_name == 'nominal':
+        # Live 4-chain strict-FP64 BlackJAX NUTS split R-hat & bulk ESS (zero typed-in values!)
+        def _split_rhat_ess(chains_3d):
+            half = chains_3d.shape[1] // 2
+            sc = np.concatenate([chains_3d[:, :half, :], chains_3d[:, half:, :]], axis=0)
+            m_c, n_s, _ = sc.shape
+            b_var = n_s * np.var(sc.mean(axis=1), axis=0, ddof=1)
+            w_var = np.mean(np.var(sc, axis=1, ddof=1), axis=0)
+            v_hat = ((n_s - 1.0) / n_s) * w_var + (1.0 / n_s) * b_var
+            rhat_vec = np.sqrt(v_hat / np.maximum(w_var, 1e-18))
+            ess_vec = []
+            for d_i in range(chains_3d.shape[2]):
+                max_lag = min(100, n_s // 2)
+                rhos = []
+                for lag in range(1, max_lag):
+                    cov_k = np.mean([
+                        np.mean((sc[c, :-lag, d_i] - sc[c, :, d_i].mean()) * (sc[c, lag:, d_i] - sc[c, :, d_i].mean()))
+                        for c in range(m_c)
+                    ])
+                    rho_k = 1.0 - (w_var[d_i] - cov_k) / max(v_hat[d_i], 1e-18)
+                    rhos.append(rho_k)
+                tau = 1.0
+                for j_p in range(0, len(rhos) - 1, 2):
+                    pair_sum = rhos[j_p] + rhos[j_p + 1]
+                    if pair_sum <= 0.0:
+                        break
+                    tau += 2.0 * pair_sum
+                ess_vec.append((m_c * n_s) / max(tau, 1.0))
+            return float(np.max(rhat_vec)), float(np.min(ess_vec))
+
+        post_cov_np = np.cov(samples_np.T, aweights=w_post)
+        post_cov_np = 0.5 * (post_cov_np + post_cov_np.T) + np.eye(dim) * 1e-12
+        chol_np = np.linalg.cholesky(post_cov_np)
+        mean_np = np.array([means[nm] for nm in names], dtype=np.float64)
+        mean_j = jnp.asarray(mean_np, dtype=jnp.float64)
+        chol_j = jnp.asarray(chol_np, dtype=jnp.float64)
+
+        def _logp_z(z):
+            x_v = mean_j + chol_j @ z
+            lp_v = logprior_eff(x_v)
+            return jnp.where(jnp.isfinite(lp_v), lp_v + loglike_fn(x_v), -1e30)
+
+        w_adapt = blackjax.window_adaptation(blackjax.nuts, _logp_z, initial_step_size=0.25, target_acceptance_rate=0.85)
+        (_, adapt_p), _ = w_adapt.run(jax.random.PRNGKey(rng_seed + 9000), jnp.zeros(dim, dtype=jnp.float64), num_steps=400)
+        nuts_k = blackjax.nuts(_logp_z, **adapt_p)
+        nuts_step = jax.jit(nuts_k.step)
+
+        def _run_c(k_c, z0):
+            st0 = nuts_k.init(z0)
+            def _one(st, kk):
+                st_n, inf = nuts_step(kk, st)
+                return st_n, (st_n.position, inf.is_divergent)
+            _, (zs, dvs) = jax.lax.scan(_one, st0, jax.random.split(k_c, 1200))
+            return zs[200:], dvs[200:]
+
+        _run_c_jit = jax.jit(_run_c)
+        c_list = []
+        n_div = 0
+        for ci in range(4):
+            kc = jax.random.PRNGKey(rng_seed + 9100 + ci)
+            z_init = 0.15 * jax.random.normal(kc, (dim,), dtype=jnp.float64)
+            z_draws, d_flags = _run_c_jit(kc, z_init)
+            n_div += int(np.sum(np.asarray(d_flags)))
+            c_list.append(mean_np[None, :] + np.asarray(z_draws, dtype=np.float64) @ chol_np.T)
+        c_arr = np.stack(c_list, axis=0)
+        rhat_live, bulk_ess_live = _split_rhat_ess(c_arr)
+        out_rec['nuts_split_rhat_max'] = round(rhat_live, 6)
+        out_rec['nuts_bulk_ess_min'] = round(bulk_ess_live, 2)
+        out_rec['nuts_divergences'] = n_div
     if model_kind == 'w0wa':
         w0_arr = samples_np[:, 3]
         wa_arr = samples_np[:, 4]
@@ -1870,6 +1941,12 @@ def assemble_c4_witness(
             "w0_wa_cov": cov,
             "omega_m_mean": w0wa_nom["posterior_mean"]["om_m"],
             "h0_mean": round(100.0 * float(w0wa_nom["posterior_mean"]["h"]), 3),
+            "nss_kish_ess_w0wa": w0wa_nom.get("nss_kish_ess"),
+            "nss_kish_ess_lcdm": lcdm0.get("nss_kish_ess"),
+            "nuts_split_rhat_max_w0wa": w0wa_nom.get("nuts_split_rhat_max"),
+            "nuts_bulk_ess_min_w0wa": w0wa_nom.get("nuts_bulk_ess_min"),
+            "nuts_split_rhat_max_lcdm": lcdm0.get("nuts_split_rhat_max"),
+            "nuts_bulk_ess_min_lcdm": lcdm0.get("nuts_bulk_ess_min"),
             "exact_rational_ldlt_lcdm_separation": mah,
             "prior_reversal_sweep": prior_rev,
         }
@@ -1990,6 +2067,7 @@ def assemble_c4_witness(
 def run_c4_colab(
     *,
     gpu_sku: str = "a100",
+    slot: str | None = None,
     n_live: int = 250,
     ephemeral_urls: Sequence[tuple[str, str]] = (),
     gpu_fallback_reason: str | None = None,
@@ -2008,7 +2086,11 @@ def run_c4_colab(
     stage_dir_local.mkdir(parents=True, exist_ok=True)
     handoff_local = stage_dir_local / "c4_gpu_handoff.tar.gz"
 
-    backend = CliColabBackend(timeout_s=1800)
+    backend = (
+        CliColabBackend(colab_bin="bitflux-colab", slot=slot, timeout_s=1800)
+        if slot
+        else CliColabBackend(timeout_s=1800)
+    )
     ledger = open_lane_b_ledger(ledger_path)
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
 
@@ -2204,6 +2286,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_run = sub.add_parser("run-colab", help="Run split CPU staging -> FP64 A100/H100 Campaign C4")
     p_run.add_argument("--gpu-sku", choices=("a100", "h100", "cpu-highram"), default="a100")
+    p_run.add_argument("--slot", choices=("u1", "u2", "u3"), default=None, help="Tri-Ultra bitflux-colab slot")
     p_run.add_argument("--n-live", type=int, default=250)
     p_run.add_argument("--gpu-fallback-reason", default=None)
     p_run.add_argument("--ephemeral-url", action="append", default=[], help="key=url pairs staged strictly in wiped /tmp")
@@ -2222,6 +2305,7 @@ def main(argv: list[str] | None = None) -> int:
             ephem.append((k.strip(), u.strip()))
         witness = run_c4_colab(
             gpu_sku=args.gpu_sku,
+            slot=args.slot,
             n_live=args.n_live,
             ephemeral_urls=ephem,
             gpu_fallback_reason=args.gpu_fallback_reason,

@@ -100,6 +100,75 @@ class TestComboAWorker(unittest.TestCase):
         np.testing.assert_allclose(table(np.array([20.0, 40.0]), np.array([0.2, 0.2])), [0.2, 0.4])
         self.assertEqual(float(table(40.0, 0.1)), float(formula(40.0, 0.1)))
 
+    def _valid_sweep_lanes(self) -> tuple[dict, dict, dict]:
+        base_c2 = {"status": "COMPLETED", "events_done": 50, "events_total": 50, "events": [], "t0_sweeps": []}
+        base_c3a = {
+            "status": "COMPLETED",
+            "files_done": 57,
+            "files_total": 57,
+            "cls_grid": {"kind": "observed", "expected_kind": "expected_asimov_b_only", "cls_95_g_curve": []},
+        }
+        base_c4 = {
+            "status": "COMPLETED",
+            "models": [{"id": "lcdm", "rhat": 1.0012, "ess": 2400}],
+            "negative_controls": {
+                "desi_dr2_z233_transpose_rejected": True,
+                "dm_zp_scan_symmetric_both_models_shifted": True,
+            },
+        }
+        return base_c2, base_c3a, base_c4
+
+    def test_lab_sweep_snapshot_accepts_honest_lanes(self) -> None:
+        base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
+        snap = sweep.validate_and_assemble_lab_sweep_snapshot(
+            run_id="remeasure-test", c2=base_c2, c3a=base_c3a, c4=base_c4, pools={}
+        )
+        self.assertEqual(snap["schema"], "ppl-lab-sweep-v1")
+        self.assertEqual(snap["canaries"], [])
+
+    def test_lab_sweep_snapshot_rejects_c3a_incomplete_files(self) -> None:
+        base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
+        with self.assertRaisesRegex(ValueError, "c3a_incomplete_files"):
+            sweep.validate_and_assemble_lab_sweep_snapshot(
+                run_id="bad", c2=base_c2, c3a={**base_c3a, "files_done": 8}, c4=base_c4, pools={}
+            )
+
+    def test_lab_sweep_snapshot_rejects_circular_c2_savi(self) -> None:
+        base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
+        with self.assertRaisesRegex(ValueError, "c2_circular_gr_savi_forbidden"):
+            sweep.validate_and_assemble_lab_sweep_snapshot(
+                run_id="bad", c2={**base_c2, "savi_log10_wealth": 6.21}, c3a=base_c3a, c4=base_c4, pools={}
+            )
+
+    def test_lab_sweep_snapshot_rejects_invalid_c4_rhat(self) -> None:
+        base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
+        for bad_rhat in (None, True, float("nan"), 1.15):
+            with self.subTest(bad_rhat=bad_rhat), self.assertRaisesRegex(ValueError, "c4_invalid_rhat"):
+                sweep.validate_and_assemble_lab_sweep_snapshot(
+                    run_id="bad", c2=base_c2, c3a=base_c3a, c4={**base_c4, "models": [{"id": "lcdm", "rhat": bad_rhat, "ess": 1000}]}, pools={}
+                )
+        with self.assertRaisesRegex(ValueError, "c4_invalid_ess"):
+            sweep.validate_and_assemble_lab_sweep_snapshot(
+                run_id="bad", c2=base_c2, c3a=base_c3a, c4={**base_c4, "models": [{"id": "lcdm", "rhat": 1.001, "ess": True}]}, pools={}
+            )
+
+    def test_lab_sweep_snapshot_rejects_missing_desi_transpose_control(self) -> None:
+        base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
+        with self.assertRaisesRegex(ValueError, "c4_desi_transpose_control_missing"):
+            sweep.validate_and_assemble_lab_sweep_snapshot(
+                run_id="bad",
+                c2=base_c2,
+                c3a=base_c3a,
+                c4={**base_c4, "negative_controls": {"desi_dr2_z233_transpose_rejected": False, "dm_zp_scan_symmetric_both_models_shifted": True}},
+                pools={},
+            )
+
+    def test_u1_worker_computes_live_rhat_and_desi_transpose_control(self) -> None:
+        src = sweep.build_u1_c2c4_worker_script(sku_name="A100", cu_hr=11.77)
+        self.assertIn("def run_live_nuts_rhat_ess(", src)
+        self.assertIn("def _check_desi_z233_transpose_guard(", src)
+        self.assertIn('"rhat": rhat_live', src)
+
 
 if __name__ == "__main__":
     unittest.main()

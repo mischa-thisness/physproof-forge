@@ -364,6 +364,14 @@ class TestC2LvkKerrArea(unittest.TestCase):
         s1 = build_c2_cpu_staging_script()
         self.assertNotIn("> 65.0", s1)
 
+    def test_c4_gpu_script_emits_live_split_rhat_and_bulk_ess(self) -> None:
+        s2 = build_c4_gpu_fp64_script()
+        verify_c4_embedded_syntax(s2)
+        self.assertIn("def _split_rhat_ess(", s2)
+        self.assertIn("nuts_split_rhat_max", s2)
+        self.assertIn("nuts_bulk_ess_min", s2)
+        self.assertIn("nss_kish_ess", s2)
+
 
 if __name__ == "__main__":
     unittest.main()

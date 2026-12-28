@@ -89,6 +89,19 @@ class TestSbiFlowBoed18D(unittest.TestCase):
                 holdout_release_utc=1814400000,
             )
 
+    def test_u1_boed_script_uses_uncapped_real_smelli_wet_api_and_mutant_diagnostics(self) -> None:
+        import ast
+        from wave2.sbi_flow_boed_18d import build_u1_fp64_two_sampler_boed_script
+
+        src = build_u1_fp64_two_sampler_boed_script(output_path="out.json", session_name="exp-uv-fp64-u1")
+        ast.parse(src)
+        self.assertIn('eft="WET", basis="flavio"', src)
+        self.assertIn("fast_likelihood_quarks.yaml", src)
+        self.assertIn("dchi2_whitened_fp64", src)
+        self.assertIn("mutant_diagnostics", src)
+        self.assertNotIn("* 0.1", src)
+        self.assertNotIn("min(1.5", src)
+
 
 if __name__ == "__main__":
     unittest.main()
