@@ -170,7 +170,7 @@ Default certified parameters (`PP-0034`):
 
 ### 5. Balanced Shard Emission & Mandatory Pre-Emission Negative Controls
 
-[`control/emit_lean_shards.py`](control/emit_lean_shards.py) defaults to min-max partitioning by a rough static upper estimate of Lean heartbeats (`<= 200,000` estimated heartbeats per shard, giving 17 files for the 592-cell `PP-0034` tree; `--balance-by leaves` selects legacy largest-leaf expansion at a fixed shard count, and the published `PP-0034` certificate keeps its 16 files `Shard00.lean` … `Shard15.lean`), emitting:
+[`control/emit_lean_shards.py`](control/emit_lean_shards.py) defaults to min-max partitioning by a rough static upper estimate of Lean heartbeats (`<= 200,000` estimated heartbeats per shard, giving 17 files for the 592-cell `PP-0034` tree; `--balance-by leaves` selects the legacy largest-leaf expansion, still under the same cap, and the published `PP-0034` certificate keeps its 16 files `Shard00.lean` … `Shard15.lean`), emitting:
 - `Spec.lean` — integer parameters, Q4.11 weights, Lyapunov matrix $P$, and deterministic SHA-256 fingerprint;
 - `Shard00.lean` … `ShardNN.lean` — independent parallel zero-Mathlib `Init`-only `CertTree` proofs (`<= 200k` estimated heartbeats each under the default cap; published `Shard00..15` compile under `83k` measured heartbeats against `PhysProof`'s `500k` limit, zero `native_decide`);
 - `Assembly.lean` & `Theorem.lean` — root assembly, representative Two-Plane `checkLeafPath` witness, exact tightest-leaf **1-LSB bias tamper rejection** (`PP-0148`), **passive $u \equiv 0$ failure** (`PP-0149`), and full `RealBridge` lift (`PP-0034`).
@@ -293,7 +293,7 @@ python -m control.emit_lean_shards \
   --cert out/duffing_cert.json \
   --out-lean ../PhysProof/PhysProof/Targets/NeuralControl/DuffingCert \
   --out-web  ../physproof-live/public/control-cert.json \
-  --shards 16
+  --shards 16 --balance-by leaves --max-heartbeats 210000
 ```
 
 ### Build & Check the Closed-Loop Theorems
