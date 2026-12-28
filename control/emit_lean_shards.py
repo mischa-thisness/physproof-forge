@@ -1,11 +1,12 @@
-"""Emit balanced pure-Lean shards and Canvas2D replay JSON from a synthesized duffing_cert.json."""
+"""Emit heartbeat-balanced pure-Lean shards and Canvas2D replay JSON from duffing_cert.json."""
 from __future__ import annotations
 
 import argparse
 import copy
+import heapq
 import json
 import pathlib
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from control.q411_crown import (
     DyadicMLP,
@@ -17,6 +18,23 @@ from control.q411_crown import (
     tree_from_dict,
     verify_tree_exact,
 )
+
+# Conservative deterministic Lean v4.37.0 `decide` heartbeat cost model calibrated against
+# `PhysProof.Targets.NeuralControl.DuffingCert.Shard00..15` (`maxHeartbeats = 200_000`).
+DEFAULT_MAX_HEARTBEATS_PER_SHARD: int = 200_000
+HB_LEAF_INSIDE_BALL: int = 60
+HB_QUAD_LYAP: int = 320
+HB_MLP_LAYER_OVERHEAD: int = 40
+HB_PER_MLP_NEURON: int = 90
+HB_PER_MLP_MAC: int = 18
+HB_CLAMP: int = 140
+HB_DECREASE_BASE: int = 950
+HB_SPLIT_NODE: int = 35
+_DEFAULT_MLP_HB: int = 1192  # width-8 2->8->1 Q4.11 controller baseline when spec is omitted
+
+
+class ShardHeartbeatBudgetError(ValueError):
+    """Fail-closed error raised when Lean shard heartbeat constraints cannot be met."""
 
 
 def fmt_int(n: int) -> str:
@@ -52,6 +70,51 @@ def count_leaves(node: dict) -> int:
     return 1
 
 
+def estimate_mlp_heartbeats(mlp: Optional[dict]) -> int:
+    """Estimate Lean kernel-reduction heartbeats for one `evalMLPAff` evaluation."""
+    if mlp is None:
+        return 0
+    hidden = mlp.get("hidden") or []
+    neurons = 0
+    macs = 0
+    for layer in hidden:
+        bias = layer.get("bias") or []
+        weights = layer.get("weights") or []
+        neurons += len(bias)
+        macs += sum(len(row) for row in weights)
+    macs += len(mlp.get("out_weights") or [])
+    return HB_MLP_LAYER_OVERHEAD * (len(hidden) + 1) + HB_PER_MLP_NEURON * neurons + HB_PER_MLP_MAC * macs
+
+
+def estimate_leaf_heartbeats(kind: str, spec: Optional[dict] = None) -> int:
+    """Estimate Lean `checkCertTree` reduction heartbeats for a single leaf kind."""
+    if kind == "insideBall":
+        return HB_LEAF_INSIDE_BALL
+    nl_hb = estimate_mlp_heartbeats(spec.get("neural_lyap")) if spec is not None else 0
+    if kind == "outsideSublevel":
+        return HB_QUAD_LYAP + nl_hb
+    if kind == "decrease":
+        if spec is None:
+            ctrl_hb = _DEFAULT_MLP_HB
+            clamp_hb = HB_CLAMP
+        else:
+            ctrl_hb = estimate_mlp_heartbeats(spec.get("controller"))
+            u_clamp = int((spec.get("params") or {}).get("u_clamp", 0))
+            clamp_hb = HB_CLAMP if u_clamp > 0 else 0
+        return HB_DECREASE_BASE + ctrl_hb + clamp_hb + 2 * nl_hb
+    raise ValueError(f"Unknown CertTree leaf kind: {kind!r}")
+
+
+def estimate_tree_heartbeats(node: dict, spec: Optional[dict] = None) -> int:
+    """Estimate total Lean `checkCertTree` reduction heartbeats for a `CertTree` subtree."""
+    k = node["kind"]
+    if k in ("splitX", "splitV"):
+        return HB_SPLIT_NODE + estimate_tree_heartbeats(node["left"], spec) + estimate_tree_heartbeats(
+            node["right"], spec
+        )
+    return estimate_leaf_heartbeats(k, spec)
+
+
 def split_box(box: dict, kind: str, mid: int) -> Tuple[dict, dict]:
     if kind == "splitX":
         return (
@@ -64,24 +127,268 @@ def split_box(box: dict, kind: str, mid: int) -> Tuple[dict, dict]:
     )
 
 
-def partition_into_shards(root: dict, domain: dict, target_shards: int = 16):
-    frontier: List[Dict[str, Any]] = [{"node": root, "box": domain, "leaves": count_leaves(root)}]
-    skeleton = {"ref": frontier[0]}
+def audit_shard_heartbeat_balance(
+    shards: Sequence[Dict[str, Any]],
+    *,
+    max_heartbeats_per_shard: int = DEFAULT_MAX_HEARTBEATS_PER_SHARD,
+    expected_total_leaves: Optional[int] = None,
+) -> List[str]:
+    """Fail-closed audit verifying every emitted Lean shard obeys the heartbeat ceiling & leaf conservation."""
+    violations: List[str] = []
+    if not shards:
+        return ["empty_shards: expected at least one Lean shard"]
+    if isinstance(max_heartbeats_per_shard, bool) or max_heartbeats_per_shard <= 0:
+        return [f"invalid_max_heartbeats_per_shard: {max_heartbeats_per_shard!r}"]
 
-    while len(frontier) < target_shards:
-        best_idx, best_leaves = -1, 1
-        for i, item in enumerate(frontier):
-            if item["node"]["kind"] in ("splitX", "splitV") and item["leaves"] > best_leaves:
-                best_leaves, best_idx = item["leaves"], i
-        if best_idx < 0:
-            break
-        item = frontier.pop(best_idx)
-        n = item["node"]
-        lb, rb = split_box(item["box"], n["kind"], n["mid"])
-        left_item = {"node": n["left"], "box": lb, "leaves": count_leaves(n["left"])}
-        right_item = {"node": n["right"], "box": rb, "leaves": count_leaves(n["right"])}
-        item["split"] = {"kind": n["kind"], "mid": n["mid"], "left": left_item, "right": right_item}
-        frontier.extend([left_item, right_item])
+    total_leaves = 0
+    for sh in shards:
+        idx = sh.get("idx")
+        leaves = sh.get("leaves")
+        hb = sh.get("estimated_heartbeats")
+        if isinstance(leaves, bool) or not isinstance(leaves, int) or leaves <= 0:
+            violations.append(f"shard_{idx}_invalid_leaves: {leaves!r}")
+            continue
+        total_leaves += leaves
+        if isinstance(hb, bool) or not isinstance(hb, int) or hb <= 0:
+            violations.append(f"shard_{idx}_invalid_heartbeats: {hb!r}")
+            continue
+        if hb > max_heartbeats_per_shard:
+            violations.append(
+                f"shard_{idx}_exceeds_heartbeat_budget: {hb} > {max_heartbeats_per_shard}"
+            )
+
+    if expected_total_leaves is not None and total_leaves != expected_total_leaves:
+        violations.append(
+            f"leaf_count_mismatch: shards sum to {total_leaves} != expected {expected_total_leaves}"
+        )
+    return violations
+
+
+def _annotate_subtree(node: dict, spec: Optional[dict]) -> Dict[str, Any]:
+    """Single O(|T|) bottom-up pass computing leaves, decrease count, heartbeats, and max leaf cost."""
+    k = node["kind"]
+    if k in ("splitX", "splitV"):
+        l_ann = _annotate_subtree(node["left"], spec)
+        r_ann = _annotate_subtree(node["right"], spec)
+        return {
+            "node": node,
+            "left": l_ann,
+            "right": r_ann,
+            "leaves": l_ann["leaves"] + r_ann["leaves"],
+            "decrease_leaves": l_ann["decrease_leaves"] + r_ann["decrease_leaves"],
+            "estimated_heartbeats": HB_SPLIT_NODE
+            + l_ann["estimated_heartbeats"]
+            + r_ann["estimated_heartbeats"],
+            "max_leaf_hb": max(l_ann["max_leaf_hb"], r_ann["max_leaf_hb"]),
+        }
+    hb = estimate_leaf_heartbeats(k, spec)
+    return {
+        "node": node,
+        "left": None,
+        "right": None,
+        "leaves": 1,
+        "decrease_leaves": 1 if k == "decrease" else 0,
+        "estimated_heartbeats": hb,
+        "max_leaf_hb": hb,
+    }
+
+
+def _min_shards_for_heartbeat_cap(ann: Dict[str, Any], cap: int) -> int:
+    """Exact minimum number of prefix-cut shards so every shard has `estimated_heartbeats <= cap`."""
+    if ann["estimated_heartbeats"] <= cap:
+        return 1
+    if ann["left"] is None or ann["right"] is None:
+        return 10**9
+    return _min_shards_for_heartbeat_cap(ann["left"], cap) + _min_shards_for_heartbeat_cap(
+        ann["right"], cap
+    )
+
+
+def partition_into_shards(
+    root: dict,
+    domain: dict,
+    target_shards: int = 16,
+    *,
+    spec: Optional[dict] = None,
+    max_heartbeats_per_shard: Optional[int] = DEFAULT_MAX_HEARTBEATS_PER_SHARD,
+    balance_by: str = "heartbeats",
+):
+    """Partition `CertTree` into balanced shards with provably minimal max-shard heartbeats.
+
+    When `balance_by == "heartbeats"` (default):
+      1. Computes exact bottom-up heartbeat weights in O(|T|).
+      2. Fails closed (`ShardHeartbeatBudgetError`) if any atomic leaf exceeds
+         `max_heartbeats_per_shard`.
+      3. Computes the exact minimum shard count needed to satisfy `max_heartbeats_per_shard`,
+         sets `effective_target = max(target_shards, min_shards_for_cap)`, and binary-searches
+         the provably minimal achievable max-shard heartbeat ceiling `M*` over root-preserving
+         tree cuts.
+      4. Extracts the optimal cut at `M*` and splits remaining heaviest tie-shards until
+         `effective_target` shards are reached (if splittable), minimizing both peak and tail
+         shard compile times.
+    """
+    if target_shards < 1:
+        raise ValueError(f"target_shards must be >= 1, got {target_shards}")
+    if balance_by not in ("heartbeats", "leaves"):
+        raise ValueError(f"balance_by must be 'heartbeats' or 'leaves', got {balance_by!r}")
+    if max_heartbeats_per_shard is not None and (
+        isinstance(max_heartbeats_per_shard, bool) or max_heartbeats_per_shard <= 0
+    ):
+        raise ShardHeartbeatBudgetError(
+            f"max_heartbeats_per_shard must be positive, got {max_heartbeats_per_shard!r}"
+        )
+
+    ann_root = _annotate_subtree(root, spec)
+    if max_heartbeats_per_shard is not None and ann_root["max_leaf_hb"] > max_heartbeats_per_shard:
+        raise ShardHeartbeatBudgetError(
+            f"Single atomic leaf requires {ann_root['max_leaf_hb']} heartbeats, exceeding "
+            f"max_heartbeats_per_shard={max_heartbeats_per_shard}"
+        )
+
+    if balance_by == "heartbeats":
+        if max_heartbeats_per_shard is not None:
+            min_needed = _min_shards_for_heartbeat_cap(ann_root, max_heartbeats_per_shard)
+            effective_target = max(target_shards, min_needed)
+            hi = min(ann_root["estimated_heartbeats"], max_heartbeats_per_shard)
+        else:
+            effective_target = target_shards
+            hi = ann_root["estimated_heartbeats"]
+
+        lo = ann_root["max_leaf_hb"]
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if _min_shards_for_heartbeat_cap(ann_root, mid) <= effective_target:
+                hi = mid
+            else:
+                lo = mid + 1
+        opt_cap = lo
+
+        # Build prefix tree cut at provably optimal threshold `opt_cap`
+        frontier_entries: List[Dict[str, Any]] = []
+
+        def build_cut(ann: Dict[str, Any], box: dict) -> Dict[str, Any]:
+            if ann["estimated_heartbeats"] <= opt_cap or ann["left"] is None:
+                entry: Dict[str, Any] = {
+                    "ann": ann,
+                    "node": ann["node"],
+                    "box": box,
+                    "leaves": ann["leaves"],
+                    "decrease_leaves": ann["decrease_leaves"],
+                    "estimated_heartbeats": ann["estimated_heartbeats"],
+                }
+                frontier_entries.append(entry)
+                return entry
+            n = ann["node"]
+            lb, rb = split_box(box, n["kind"], n["mid"])
+            return {
+                "ann": ann,
+                "node": n,
+                "box": box,
+                "leaves": ann["leaves"],
+                "decrease_leaves": ann["decrease_leaves"],
+                "estimated_heartbeats": ann["estimated_heartbeats"],
+                "split": {
+                    "kind": n["kind"],
+                    "mid": n["mid"],
+                    "left": build_cut(ann["left"], lb),
+                    "right": build_cut(ann["right"], rb),
+                },
+            }
+
+        skeleton_root = build_cut(ann_root, domain)
+
+        # Refine heaviest splittable frontier shards up to `effective_target` to tighten tail shards too
+        heap: List[Tuple[int, int, int, Dict[str, Any]]] = []
+        seq = 0
+        for item in frontier_entries:
+            if item["ann"]["left"] is not None:
+                seq += 1
+                heapq.heappush(heap, (-item["estimated_heartbeats"], -item["leaves"], seq, item))
+
+        cur_shards = len(frontier_entries)
+        while heap and cur_shards < effective_target:
+            _, _, _, item = heapq.heappop(heap)
+            ann = item["ann"]
+            n = ann["node"]
+            lb, rb = split_box(item["box"], n["kind"], n["mid"])
+            left_ann = ann["left"]
+            right_ann = ann["right"]
+            left_item: Dict[str, Any] = {
+                "ann": left_ann,
+                "node": left_ann["node"],
+                "box": lb,
+                "leaves": left_ann["leaves"],
+                "decrease_leaves": left_ann["decrease_leaves"],
+                "estimated_heartbeats": left_ann["estimated_heartbeats"],
+            }
+            right_item: Dict[str, Any] = {
+                "ann": right_ann,
+                "node": right_ann["node"],
+                "box": rb,
+                "leaves": right_ann["leaves"],
+                "decrease_leaves": right_ann["decrease_leaves"],
+                "estimated_heartbeats": right_ann["estimated_heartbeats"],
+            }
+            item["split"] = {"kind": n["kind"], "mid": n["mid"], "left": left_item, "right": right_item}
+            cur_shards += 1
+            for child in (left_item, right_item):
+                if child["ann"]["left"] is not None:
+                    seq += 1
+                    heapq.heappush(heap, (-child["estimated_heartbeats"], -child["leaves"], seq, child))
+    else:
+        # Legacy leaf-count greedy splitting (still enforcing max_heartbeats_per_shard if set)
+        root_entry: Dict[str, Any] = {
+            "ann": ann_root,
+            "node": ann_root["node"],
+            "box": domain,
+            "leaves": ann_root["leaves"],
+            "decrease_leaves": ann_root["decrease_leaves"],
+            "estimated_heartbeats": ann_root["estimated_heartbeats"],
+        }
+        skeleton_root = root_entry
+        frontier: List[Dict[str, Any]] = [root_entry]
+        while True:
+            over_cap_idx = -1
+            if max_heartbeats_per_shard is not None:
+                worst_hb = max_heartbeats_per_shard
+                for i, item in enumerate(frontier):
+                    if item["ann"]["left"] is not None and item["estimated_heartbeats"] > worst_hb:
+                        worst_hb, over_cap_idx = item["estimated_heartbeats"], i
+            if over_cap_idx >= 0:
+                best_idx = over_cap_idx
+            elif len(frontier) < target_shards:
+                best_idx, best_leaves = -1, 1
+                for i, item in enumerate(frontier):
+                    if item["ann"]["left"] is not None and item["leaves"] > best_leaves:
+                        best_leaves, best_idx = item["leaves"], i
+            else:
+                break
+            if best_idx < 0:
+                break
+            item = frontier.pop(best_idx)
+            ann = item["ann"]
+            n = ann["node"]
+            lb, rb = split_box(item["box"], n["kind"], n["mid"])
+            left_ann = ann["left"]
+            right_ann = ann["right"]
+            left_item = {
+                "ann": left_ann,
+                "node": left_ann["node"],
+                "box": lb,
+                "leaves": left_ann["leaves"],
+                "decrease_leaves": left_ann["decrease_leaves"],
+                "estimated_heartbeats": left_ann["estimated_heartbeats"],
+            }
+            right_item = {
+                "ann": right_ann,
+                "node": right_ann["node"],
+                "box": rb,
+                "leaves": right_ann["leaves"],
+                "decrease_leaves": right_ann["decrease_leaves"],
+                "estimated_heartbeats": right_ann["estimated_heartbeats"],
+            }
+            item["split"] = {"kind": n["kind"], "mid": n["mid"], "left": left_item, "right": right_item}
+            frontier.extend([left_item, right_item])
 
     shards: List[Dict[str, Any]] = []
 
@@ -96,10 +403,19 @@ def partition_into_shards(root: dict, domain: dict, target_shards: int = 16):
                 "right": number_dfs(sp["right"]),
             }
         idx = len(shards)
-        shards.append({"idx": idx, "box": entry["box"], "node": entry["node"], "leaves": entry["leaves"]})
+        shards.append(
+            {
+                "idx": idx,
+                "box": entry["box"],
+                "node": entry["node"],
+                "leaves": entry["leaves"],
+                "decrease_leaves": entry["decrease_leaves"],
+                "estimated_heartbeats": entry["estimated_heartbeats"],
+            }
+        )
         return {"kind": "shard", "idx": idx, "box": entry["box"]}
 
-    return number_dfs(skeleton["ref"]), shards
+    return number_dfs(skeleton_root), shards
 
 
 def flatten_leaves_for_web(node: dict, box: dict, scale: float = 1048576.0) -> List[list]:
@@ -191,7 +507,13 @@ def _fmt_mlp_defs(prefix: str, mlp: dict) -> Tuple[str, str]:
 
 
 def emit_all_lean(
-    data: dict, out_dir: pathlib.Path, target_shards: int = 16, c_trap: int = 16384
+    data: dict,
+    out_dir: pathlib.Path,
+    target_shards: int = 16,
+    c_trap: int = 16384,
+    *,
+    max_heartbeats_per_shard: int = DEFAULT_MAX_HEARTBEATS_PER_SHARD,
+    balance_by: str = "heartbeats",
 ) -> dict:
     spec, tree, summary = data["spec"], data["tree"], data["summary"]
     spec_obj = spec_from_dict(spec)
@@ -222,11 +544,27 @@ def emit_all_lean(
     if check_leaf_path(passive_spec, tightest_path):
         raise ValueError("Refusing to emit Lean shards: passive u=0 was NOT rejected on tightest_path")
 
+    skel, shards = partition_into_shards(
+        tree,
+        spec["domain"],
+        target_shards=target_shards,
+        spec=spec,
+        max_heartbeats_per_shard=max_heartbeats_per_shard,
+        balance_by=balance_by,
+    )
+    hb_violations = audit_shard_heartbeat_balance(
+        shards,
+        max_heartbeats_per_shard=max_heartbeats_per_shard,
+        expected_total_leaves=int(summary["leaves"]),
+    )
+    if hb_violations:
+        raise ShardHeartbeatBudgetError(
+            f"Refusing to emit Lean shards: heartbeat balance audit failed: {hb_violations}"
+        )
+
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("Shard*.lean"):
         old.unlink()
-
-    skel, shards = partition_into_shards(tree, spec["domain"], target_shards=target_shards)
 
     p, c, q = spec["params"], spec["controller"], spec["quad_lyap"]
     ctrl_defs_str, ctrl_name = _fmt_mlp_defs("duffingController", c)
@@ -313,8 +651,9 @@ assert_pure_kernel duffing_passive_u0_rejected
 end PhysProof.NeuralControl.DuffingCert
 """, encoding="utf-8")
 
+    tag_width = max(2, len(str(len(shards) - 1)))
     for sh in shards:
-        tag = f"{sh['idx']:02d}"
+        tag = f"{sh['idx']:0{tag_width}d}"
         (out_dir / f"Shard{tag}.lean").write_text(f"""import PhysProof.Targets.NeuralControl.DuffingCert.Spec
 import PhysProof.Util.AssertPureKernel
 
@@ -341,14 +680,14 @@ end PhysProof.NeuralControl.DuffingCert
     def fmt_skel_tree(s: dict, ind: int = 2) -> str:
         sp = " " * ind
         if s["kind"] == "shard":
-            return f"{sp}shardTree{s['idx']:02d}"
+            return f"{sp}shardTree{s['idx']:0{tag_width}d}"
         nxt = min(ind + 2, 20)
         return f"{sp}.{s['kind']} {fmt_int(s['mid'])}\n{' ' * nxt}({fmt_skel_tree(s['left'], nxt).lstrip()})\n{' ' * nxt}({fmt_skel_tree(s['right'], nxt).lstrip()})"
 
     def fmt_skel_proof(s: dict, ind: int = 2) -> str:
         sp = " " * ind
         if s["kind"] == "shard":
-            return f"{sp}shard{s['idx']:02d}_ok"
+            return f"{sp}shard{s['idx']:0{tag_width}d}_ok"
         lemma = "checkCertTree_splitX_iff" if s["kind"] == "splitX" else "checkCertTree_splitV_iff"
         nxt = min(ind + 2, 20)
         return (
@@ -358,7 +697,9 @@ end PhysProof.NeuralControl.DuffingCert
             f"{' ' * nxt} {fmt_skel_proof(s['right'], nxt).lstrip()}⟩"
         )
 
-    imports = "\n".join(f"import PhysProof.Targets.NeuralControl.DuffingCert.Shard{i:02d}" for i in range(len(shards)))
+    imports = "\n".join(
+        f"import PhysProof.Targets.NeuralControl.DuffingCert.Shard{i:0{tag_width}d}" for i in range(len(shards))
+    )
     (out_dir / "Assembly.lean").write_text(f"""{imports}
 import PhysProof.Util.AssertPureKernel
 
@@ -417,16 +758,50 @@ assert_pure_kernel duffing_neural_zoh_practical_stability
 end PhysProof.NeuralControl.DuffingCert
 """, encoding="utf-8")
 
-    return {"shards": len(shards), "leaves": summary["leaves"], "sample_box": sample_box, "c_trap": c_trap}
+    shard_hbs = [int(sh["estimated_heartbeats"]) for sh in shards]
+    max_hb = max(shard_hbs)
+    min_hb = min(shard_hbs)
+    return {
+        "shards": len(shards),
+        "leaves": summary["leaves"],
+        "sample_box": sample_box,
+        "c_trap": c_trap,
+        "max_heartbeats_per_shard": max_heartbeats_per_shard,
+        "max_shard_heartbeats": max_hb,
+        "min_shard_heartbeats": min_hb,
+        "total_estimated_heartbeats": sum(shard_hbs),
+        "heartbeat_imbalance_ratio": round(max_hb / max(1, min_hb), 3),
+        "shard_summaries": [
+            {
+                "idx": sh["idx"],
+                "leaves": sh["leaves"],
+                "decrease_leaves": sh["decrease_leaves"],
+                "estimated_heartbeats": sh["estimated_heartbeats"],
+            }
+            for sh in shards
+        ],
+    }
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    ap = argparse.ArgumentParser(description="Emit sharded Lean 4 files and optional web replay JSON.")
+    ap = argparse.ArgumentParser(description="Emit heartbeat-balanced sharded Lean 4 files and optional web replay JSON.")
     ap.add_argument("cert_json_pos", nargs="?", type=pathlib.Path, default=None, help="Certificate JSON path")
     ap.add_argument("out_dir_pos", nargs="?", type=pathlib.Path, default=None, help="Output Lean directory")
     ap.add_argument("--cert", dest="cert_flag", type=pathlib.Path, default=None, help="Certificate JSON path")
     ap.add_argument("--out-lean", dest="out_lean_flag", type=pathlib.Path, default=None, help="Output Lean directory")
-    ap.add_argument("--shards", type=int, default=16, help="Target shard count (default: 16)")
+    ap.add_argument("--shards", type=int, default=16, help="Minimum target shard count (default: 16)")
+    ap.add_argument(
+        "--max-heartbeats",
+        type=int,
+        default=DEFAULT_MAX_HEARTBEATS_PER_SHARD,
+        help=f"Hard per-shard Lean heartbeat budget (default: {DEFAULT_MAX_HEARTBEATS_PER_SHARD})",
+    )
+    ap.add_argument(
+        "--balance-by",
+        choices=("heartbeats", "leaves"),
+        default="heartbeats",
+        help="Shard balancing objective (default: heartbeats)",
+    )
     ap.add_argument("--c-trap", type=int, default=16384, help="Origin ball trap sublevel in Q20 (default: 16384 = 1/64)")
     ap.add_argument("--out-web", "--web-json", dest="web_json", type=pathlib.Path, default=None, help="Optional web replay JSON output path")
     args = ap.parse_args(argv)
@@ -437,8 +812,19 @@ def main(argv: Optional[List[str]] = None) -> None:
         ap.error("both certificate JSON (--cert or positional) and output directory (--out-lean or positional) are required")
 
     data = json.loads(cert_json.read_text(encoding="utf-8"))
-    info = emit_all_lean(data, out_dir, target_shards=args.shards, c_trap=args.c_trap)
-    print(f"[emit] Emitted {info['shards']} shards ({info['leaves']} leaves) into {out_dir}")
+    info = emit_all_lean(
+        data,
+        out_dir,
+        target_shards=args.shards,
+        c_trap=args.c_trap,
+        max_heartbeats_per_shard=args.max_heartbeats,
+        balance_by=args.balance_by,
+    )
+    print(
+        f"[emit] Emitted {info['shards']} shards ({info['leaves']} leaves, "
+        f"max_hb={info['max_shard_heartbeats']}/{info['max_heartbeats_per_shard']}, "
+        f"imbalance={info['heartbeat_imbalance_ratio']}x) into {out_dir}"
+    )
     if args.web_json is not None:
         leaves_flat = flatten_leaves_for_web(data["tree"], data["spec"]["domain"])
         web_bundle = {

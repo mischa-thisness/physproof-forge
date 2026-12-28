@@ -517,15 +517,25 @@ def quad_lyap_zbox_lower_q20(
 
 
 def quad_lyap_zbox_upper_q20(box_z: QBoxN, pz_q3: Sequence[Sequence[int]]) -> int:
-    """Exact Q20 upper bound on V(Tz) over box_z via all 16 convex vertices."""
+    """Exact Q20 upper bound on V(Tz) over box_z via Gray-code incremental updates across 16 vertices."""
     ax = box_z.axes
-    max_q5: Optional[int] = None
-    for mask in range(16):
-        z = [ax[k].hi if ((mask >> k) & 1) else ax[k].lo for k in range(4)]
-        val_q5 = sum(z[i] * pz_q3[i][j] * z[j] for i in range(4) for j in range(4))
-        if max_q5 is None or val_q5 > max_q5:
+    both = [[pz_q3[k][j] + pz_q3[j][k] for j in range(4)] for k in range(4)]
+    z = [a.lo for a in ax]
+    grad = [sum(b * v for b, v in zip(row, z)) for row in both]
+    val_q5 = sum(z[i] * sum(p * v for p, v in zip(pz_q3[i], z)) for i in range(4))
+    max_q5 = val_q5
+    for step in range(1, 16):
+        k = (step & -step).bit_length() - 1
+        delta = ax[k].hi - z[k] if z[k] == ax[k].lo else ax[k].lo - z[k]
+        val_q5 += delta * grad[k] + delta * delta * pz_q3[k][k]
+        z[k] += delta
+        bk = both[k]
+        grad[0] += delta * bk[0]
+        grad[1] += delta * bk[1]
+        grad[2] += delta * bk[2]
+        grad[3] += delta * bk[3]
+        if val_q5 > max_q5:
             max_q5 = val_q5
-    assert max_q5 is not None
     return ediv_ceil(max_q5, Q4)
 
 
