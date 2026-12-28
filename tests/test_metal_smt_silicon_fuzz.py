@@ -399,6 +399,44 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
         self.assertEqual([a[:2] for _, a in cloud.started()], [["new", "-s"]])
         self.assertEqual(cloud.running(), ["u3:exp-lane2-crypto-u3"])
 
+    def test_colab_only_accepts_u2_zero_gcp(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from campaigns import metal_smt_silicon_fuzz as m
+        from tests.fake_colab import FakeColab
+
+        # --colab-only dry-run requires zero GCP credits and never invokes gcloud
+        with mock.patch.object(m, "run_gcp_spot_campaign", side_effect=AssertionError("gcp called")):
+            rc = m.main(["--colab-only", "--colab-slot", "u2", "--system-repo", "/nonexistent_for_dry"])
+            self.assertEqual(rc, 2)
+
+        # --colab-only --colab-slot u2 --execute runs strictly on u2 and tears down cleanly
+        cloud = FakeColab()
+        cloud.on_exec = lambda slot, args, stdin: (0, "LANE3_REMOTE_ALL_DONE")
+        cloud.on_transfer = lambda slot, args: (Path(args[-1]).write_text("{}"), None) and (0, "") if args[0] == "download" else (0, "")
+        with tempfile.TemporaryDirectory() as td, cloud.installed():
+            tar_p = Path(td) / "dummy.tar.gz"
+            tar_p.write_bytes(b"tar")
+            res = m.run_colab_campaign(tarball_path=tar_p, slot="u2", session_name="exp-eng-c3a-u2", queries=1_000_000)
+        self.assertEqual(res["compute_pool"], "U2")
+        self.assertEqual(res["teardown"]["session_name"], "exp-eng-c3a-u2")
+        self.assertEqual(res["platform"], "colab_u2_cpu_highram")
+        self.assertEqual(res["estimated_credit_usd"], 0.0)
+        self.assertEqual(cloud.running(), [])
+        self.assertEqual(cloud.started()[0][0], "u2")
+
+    def test_colab_only_rejects_invalid_slot(self) -> None:
+        import tempfile
+        from pathlib import Path
+        from campaigns import metal_smt_silicon_fuzz as m
+
+        with tempfile.TemporaryDirectory() as td:
+            tar_p = Path(td) / "dummy.tar.gz"
+            tar_p.write_bytes(b"tar")
+            with self.assertRaises(MetalFuzzGuardError):
+                m.run_colab_campaign(tarball_path=tar_p, slot="u9", queries=1_000_000)
+
 
 if __name__ == "__main__":
     unittest.main()

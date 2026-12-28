@@ -1429,6 +1429,7 @@ def assemble_c2_witness(
 def run_c2_colab(
     *,
     gpu_sku: str = "a100",
+    slot: str | None = None,
     gpu_fallback_reason: str | None = None,
     out_witness_path: Path = Path("out/c2_lvk_kerr_witness.json"),
     out_attribution_path: Path = Path("docs/attributions/C2_ATTRIBUTION.json"),
@@ -1439,7 +1440,11 @@ def run_c2_colab(
     stage_dir_local.mkdir(parents=True, exist_ok=True)
     handoff_local = stage_dir_local / "c2_gpu_handoff.tar.gz"
 
-    backend = CliColabBackend(timeout_s=3600)
+    backend = (
+        CliColabBackend(colab_bin="bitflux-colab", slot=slot, timeout_s=3600)
+        if slot
+        else CliColabBackend(timeout_s=3600)
+    )
     ledger = open_lane_b_ledger(ledger_path)
     runner = LaneBCampaignRunner(backend=backend, ledger=ledger)
 
@@ -1636,6 +1641,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_run = sub.add_parser("run-colab", help="Run split CPU staging -> FP64 A100/H100 Campaign C2")
     p_run.add_argument("--gpu-sku", choices=("a100", "h100", "cpu-highram"), default="a100")
+    p_run.add_argument("--slot", choices=("u1", "u2", "u3"), default=None, help="Tri-Ultra bitflux-colab slot")
     p_run.add_argument("--gpu-fallback-reason", default=None)
     p_run.add_argument("--out-witness", default="out/c2_lvk_kerr_witness.json")
     p_run.add_argument("--out-attribution", default="docs/attributions/C2_ATTRIBUTION.json")
@@ -1646,6 +1652,7 @@ def main(argv: list[str] | None = None) -> int:
         exit_on_sigterm()
         witness = run_c2_colab(
             gpu_sku=args.gpu_sku,
+            slot=args.slot,
             gpu_fallback_reason=args.gpu_fallback_reason,
             out_witness_path=Path(args.out_witness),
             out_attribution_path=Path(args.out_attribution),

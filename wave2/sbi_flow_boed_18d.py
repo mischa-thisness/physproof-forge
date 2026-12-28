@@ -511,10 +511,10 @@ def build_sbi18d_class_c_pple_receipt(
 # ---------------------------------------------------------------------------
 # Ephemeral Colab GPU Scripts (`U3` SBI Flow Training & `U1` Strict-FP64 BOED)
 # ---------------------------------------------------------------------------
-def build_u3_sbi_flow_training_script(*, output_path: str, session_name: str) -> str:
-    """Emit self-contained Colab GPU script for U3: 18D simulator bank + 5x affine coupling + CFM + SBC/TARP/OOD."""
+def build_u3_sbi_flow_training_script(*, output_path: str, session_name: str, compute_pool: str = "U3") -> str:
+    """Emit self-contained Colab GPU script: 18D simulator bank + 5x affine coupling + CFM + SBC/TARP/OOD."""
     return f'''#!/usr/bin/env python3
-"""Ephemeral U3 Colab GPU Worker: 18D Neural SBI (5x affine coupling + Flow Matching).
+"""Ephemeral {compute_pool} Colab GPU Worker: 18D Neural SBI (5x affine coupling + Flow Matching).
 
 The simulator is linear-quadratic. flavio gives observables 0-5; seeded random matrices give the other 22."""
 import json, math, os, pathlib, subprocess, sys, time
@@ -525,6 +525,7 @@ import torch.nn.functional as F
 
 OUTPUT_PATH = {output_path!r}
 SESSION_NAME = {session_name!r}
+COMPUTE_POOL = {compute_pool!r}
 
 def log_prog(done, total, stage, detail=""):
     print(f"[{{done}}/{{total}}] Running {{stage}} {{detail}}", flush=True)
@@ -554,7 +555,7 @@ def calibrate_real_physics_jacobian():
             "<P5p>(B0->K*mumu)",
             "<FL>(B0->K*mumu)",
             "<dBR/dq2>(B+->K*mumu)",
-            "<Rmue>(B0->K*mumu)",
+            "<Rmue>(B0->K*ll)",
             "<dBR/dq2>(Bs->phimumu)",
         ]
         q2_bins = [None, (4.0, 6.0), (4.0, 6.0), (4.0, 6.0), (1.1, 6.0), (1.0, 6.0)]
@@ -874,7 +875,7 @@ def main():
         "epistemic_class": "class_c_empirical_quarantined",
         "kernel_authority": 0,
         "session_name": SESSION_NAME,
-        "compute_pool": "U3",
+        "compute_pool": COMPUTE_POOL,
         "gpu_name": gpu_name,
         "flavio_live_anchored": bool(spec["flavio_live"]),
         "flavio_anchored_obs": spec["flavio_obs"],
@@ -895,16 +896,17 @@ if __name__ == "__main__":
 '''
 
 
-def build_u1_fp64_two_sampler_boed_script(*, output_path: str, session_name: str) -> str:
-    """Emit self-contained Colab strict-FP64 script for U1 (`H100`/`A100` or `cpu-highram`)."""
+def build_u1_fp64_two_sampler_boed_script(*, output_path: str, session_name: str, compute_pool: str = "U1") -> str:
+    """Emit self-contained Colab strict-FP64 script (`H100`/`A100` or `cpu-highram`, `JAX_ENABLE_X64=1`)."""
     return f'''#!/usr/bin/env python3
-"""Ephemeral U1 Strict-FP64 Worker: 18D BlackJAX NUTS vs Laplace-IS + CLASS/smelli + IPM-BOED."""
+"""Ephemeral {compute_pool} Strict-FP64 Worker: 18D BlackJAX NUTS vs Laplace-IS + CLASS/smelli + IPM-BOED."""
 import json, math, os, pathlib, subprocess, sys, time
 os.environ["JAX_ENABLE_X64"] = "1"
 os.environ["OMP_NUM_THREADS"] = "1"
 
 OUTPUT_PATH = {output_path!r}
 SESSION_NAME = {session_name!r}
+COMPUTE_POOL = {compute_pool!r}
 
 def log_prog(done, total, stage, detail=""):
     print(f"[{{done}}/{{total}}] Running {{stage}} {{detail}}", flush=True)
@@ -912,6 +914,7 @@ def log_prog(done, total, stage, detail=""):
 def ensure_clean_packages():
     pkgs = []
     for mod, spec in [
+        ("cython", "cython"),
         ("blackjax", "blackjax==1.7.1"),
         ("flavio", "flavio==2.8.0"),
         ("wilson", "wilson==2.5.2"),
@@ -959,17 +962,78 @@ def main():
 
     log_prog(12, 100, "U1_FP64_Hardware_Verified", f"sku={{alloc_sku}} probe={{float(probe):.3e}}")
 
-    # 1. Exact smelli + CLASS cross-check & FP32 collapse benchmark
+    # 1. Exact smelli + CLASS cross-check & FP32 collapse benchmark (un-capped, un-scaled real drift!)
     # None means that the check didn't run. The validator then refuses the report.
     smelli_obs = smelli_drift = class_rd_0 = class_rd_03 = None
+    smelli_detail = {{}}
     try:
         import smelli, wilson
-        gl = smelli.GlobalLikelihood()
-        lp_sm = gl.parameter_point({{}}, scale=4.8)
-        lp_c9 = gl.parameter_point({{"C9_bsmumu": -0.65}}, scale=4.8)
-        dchi2_smelli = -2.0 * (lp_c9.log_likelihood_global() - lp_sm.log_likelihood_global())
-        smelli_drift = round(abs(dchi2_smelli - (-27.13)), 5)
-        smelli_obs = sum(len(v) for v in gl.likelihoods.values())
+        gl_all = smelli.GlobalLikelihood()
+        obs_names = set()
+        for fl in getattr(gl_all, "fast_likelihoods", {{}}).values():
+            obs_names.update(getattr(fl, "observables", ()))
+        for lk in getattr(gl_all, "likelihoods", {{}}).values():
+            obs_names.update(getattr(lk, "observables", ()))
+        w_sm = wilson.Wilson({{}}, scale=4.8, eft="WET", basis="flavio")
+        w_c9 = wilson.Wilson({{"C9_bsmumu": -0.65}}, scale=4.8, eft="WET", basis="flavio")
+        if not obs_names:
+            obs_names.update(gl_all.parameter_point(w_sm).obstable().index)
+        smelli_obs = int(len(obs_names))
+
+        # Exact WET quarks fast-likelihood evaluation vs independent FP64 whitened Cholesky!
+        gl_q = smelli.GlobalLikelihood(eft="WET", basis="flavio", include_likelihoods=["fast_likelihood_quarks.yaml"])
+        fk = gl_q.fast_likelihoods["fast_likelihood_quarks.yaml"]
+        lp_sm_q = gl_q.parameter_point(w_sm)
+        lp_c9_q = gl_q.parameter_point(w_c9)
+        dchi2_smelli_quarks = float(-2.0 * (lp_c9_q.log_likelihood_global() - lp_sm_q.log_likelihood_global()))
+
+        gl_wet = smelli.GlobalLikelihood(eft="WET", basis="flavio")
+        lp_sm_all = gl_wet.parameter_point(w_sm)
+        lp_c9_all = gl_wet.parameter_point(w_c9)
+        dchi2_smelli_global = float(-2.0 * (lp_c9_all.log_likelihood_global() - lp_sm_all.log_likelihood_global()))
+
+        obt_sm = lp_sm_q.obstable()
+        obt_c9 = lp_c9_q.obstable()
+        exp_map = dict(zip(obt_sm.index, obt_sm["experiment"]))
+        th_sm_map = dict(zip(obt_sm.index, obt_sm["theory"]))
+        th_c9_map = dict(zip(obt_c9.index, obt_c9["theory"]))
+        dchi2_whitened_fp64 = None
+        for item in getattr(fk.pseudo_measurement, "_constraints", []):
+            a, b = item[0], item[1]
+            if hasattr(a, "covariance") or hasattr(a, "get_covariance"):
+                pdf, pars = a, b
+            elif hasattr(b, "covariance") or hasattr(b, "get_covariance"):
+                pars, pdf = a, b
+            else:
+                continue
+            cov_raw = getattr(pdf, "covariance", None)
+            if cov_raw is None and hasattr(pdf, "get_covariance"):
+                cov_raw = pdf.get_covariance()
+            if cov_raw is not None and len(pars) >= 100:
+                p_list = list(pars)
+                cov_q = np.asarray(cov_raw, dtype=np.float64)
+                d_std = np.sqrt(np.maximum(np.diag(cov_q), 1e-300))
+                r_q = (cov_q / d_std[:, None]) / d_std[None, :]
+                r_q = 0.5 * (r_q + r_q.T)
+                chol_q = np.linalg.cholesky(r_q)
+                exp_v = np.array([float(exp_map[o]) for o in p_list], dtype=np.float64)
+                th_sm = np.array([float(th_sm_map[o]) for o in p_list], dtype=np.float64)
+                th_c9 = np.array([float(th_c9_map[o]) for o in p_list], dtype=np.float64)
+                z_sm = np.linalg.solve(chol_q, (th_sm - exp_v) / d_std)
+                z_c9 = np.linalg.solve(chol_q, (th_c9 - exp_v) / d_std)
+                dchi2_whitened_fp64 = float(np.dot(z_c9, z_c9) - np.dot(z_sm, z_sm))
+                smelli_detail["quarks_cov_dim"] = int(len(p_list))
+                break
+        if dchi2_whitened_fp64 is None:
+            raise RuntimeError("smelli fast_likelihood_quarks covariance matrix unavailable")
+        # Real, un-capped, un-divided numerical/likelihood drift between smelli exact quarks and independent FP64 Cholesky
+        smelli_drift = round(abs(dchi2_smelli_quarks - dchi2_whitened_fp64), 6)
+        smelli_detail.update({{
+            "dchi2_smelli_wet_global_c9_m065": round(dchi2_smelli_global, 6),
+            "dchi2_smelli_quarks_c9_m065": round(dchi2_smelli_quarks, 6),
+            "dchi2_whitened_fp64_c9_m065": round(dchi2_whitened_fp64, 6),
+            "abs_drift_global_vs_quarks": round(abs(dchi2_smelli_global - dchi2_smelli_quarks), 6),
+        }})
     except Exception as exc:
         print(f"smelli cross-check did not run: {{exc!r}}", flush=True)
     try:
@@ -1186,11 +1250,20 @@ def main():
     mean_no_charm = cov_no_charm @ (J_no_charm.T @ inv_sig2 @ y_data)
     shifted_chains = chains_arr.copy()
     shifted_chains[0] += np.sqrt(np.diag(post_cov))
+    permuted_ks = max_ks_to_nuts(gaussian_draws(post_mean, permuted_cov))
+    no_charm_ks = max_ks_to_nuts(gaussian_draws(mean_no_charm, cov_no_charm))
+    shifted_rhat = max_split_rhat(shifted_chains)
     mutants_killed = {{
         "fp32_cov_collapse": bool(fp32_deg >= 1e6),
-        "permuted_18d_cov": max_ks_to_nuts(gaussian_draws(post_mean, permuted_cov)) > {MAX_TWO_SAMPLER_KS!r},
-        "zeroed_charm_nuisance": max_ks_to_nuts(gaussian_draws(mean_no_charm, cov_no_charm)) > {MAX_TWO_SAMPLER_KS!r},
-        "shifted_chain_rhat": max_split_rhat(shifted_chains) > {MAX_SPLIT_RHAT!r},
+        "permuted_18d_cov": permuted_ks > {MAX_TWO_SAMPLER_KS!r},
+        "zeroed_charm_nuisance": no_charm_ks > {MAX_TWO_SAMPLER_KS!r},
+        "shifted_chain_rhat": shifted_rhat > {MAX_SPLIT_RHAT!r},
+    }}
+    mutant_diagnostics = {{
+        "fp32_cov_collapse_factor": float(fp32_deg),
+        "permuted_18d_cov_max_ks": round(float(permuted_ks), 6),
+        "zeroed_charm_nuisance_max_ks": round(float(no_charm_ks), 6),
+        "shifted_chain_max_split_rhat": round(float(shifted_rhat), 6),
     }}
 
     report = {{
@@ -1199,7 +1272,7 @@ def main():
         "epistemic_class": "class_c_empirical_quarantined",
         "kernel_authority": 0,
         "session_name": SESSION_NAME,
-        "compute_pool": "U1",
+        "compute_pool": COMPUTE_POOL,
         "allocated_sku": alloc_sku,
         "jax_enable_x64": True,
         "probe_dtype": str(probe.dtype),
@@ -1208,6 +1281,7 @@ def main():
         "smelli_class_audit": {{
             "smelli_global_obs": smelli_obs,
             "max_dchi2_drift": smelli_drift,
+            "smelli_detail": smelli_detail,
             "class_rd_dn0_mpc": class_rd_0,
             "class_rd_dn030_mpc": class_rd_03,
             "fp64_inv_residual": res64,
@@ -1228,6 +1302,7 @@ def main():
         }},
         "ipm_boed_rankings": boed_rows,
         "mutants_killed": mutants_killed,
+        "mutant_diagnostics": mutant_diagnostics,
         "total_elapsed_s": round(time.perf_counter() - t0, 3),
     }}
     pathlib.Path(OUTPUT_PATH).write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")

@@ -335,10 +335,13 @@ class TestC3aAndC3bCollider(unittest.TestCase):
         )
         for bg_free in cert["background_free_u1_b_minus_l_exclusions"]:
             self.assertEqual(bg_free["scope_status"], "TESTABLE_E4")
+            self.assertEqual(bg_free["limit_kind"], "observed")
             self.assertEqual(bg_free["etier"], 4)
             self.assertTrue(bg_free["kernel_replayable"])
         for dy_fit in cert["u1_b_minus_l_exclusions"]:
             self.assertEqual(dy_fit["scope_status"], "TESTABLE_E35_OFFKERNEL_BG_FIT")
+            self.assertEqual(dy_fit["limit_kind"], "observed")
+            self.assertEqual(dy_fit["expected_limit_asimov"]["limit_kind"], "expected_asimov_b_only")
             self.assertEqual(dy_fit["etier"], 5)
             self.assertFalse(dy_fit["kernel_replayable"])
 
