@@ -80,6 +80,7 @@ from forge.prover_swarm import (
     partition_benchmark_targets,
 )
 from forge.sim_ledger import (
+    HeldOutLeakageError,
     SimLedger,
     StratifiedSplit,
     alpha_rename_lean_target,
@@ -597,11 +598,21 @@ def build_remote_bakeoff_payload(
         "round4_rule9_pruned",
     ),
     split_seed: str = "physproof-prover-swarm-split-v1",
+    strict_evolve_only: bool = False,
 ) -> dict[str, Any]:
-    """Pre-compute target-agnostic candidates and split metadata for remote Colab verification."""
+    """Pre-compute target-agnostic candidates and split metadata for remote Colab verification.
+
+    When `strict_evolve_only=True`, held-out evaluations are strictly restricted to rules
+    distilled from `X_evolve` (`HeldOutLeakageError` firewall) so `X_evolve -> X_heldout`
+    transfer is a genuine out-of-distribution measurement.
+    """
     split = partition_benchmark_targets(seed=split_seed)
-    tmap = {t.target_id: t for t in targets}
     evolve_set = set(split.evolve_ids)
+    evolve_rules_by_scaffold: dict[str, frozenset[str]] = (
+        {sc: distill_evolve_only_rule_ids(split, sc, targets=targets) for sc in scaffolds}
+        if strict_evolve_only
+        else {}
+    )
 
     eval_matrix: list[dict[str, Any]] = []
     # Only evaluate scaffolds on X_evolve during Rounds 0-4; ONLY baseline_r0, round3_sim_full,
@@ -612,7 +623,14 @@ def build_remote_bakeoff_payload(
             is_evolve = t.target_id in evolve_set
             if (not is_evolve) and (sc not in heldout_scaffolds):
                 continue
-            cands = synthesize_target_agnostic_candidates(t, sc)
+            if strict_evolve_only and not is_evolve:
+                cands = synthesize_evolve_distilled_candidates(
+                    t,
+                    sc,
+                    allowed_evolve_rules=evolve_rules_by_scaffold[sc],
+                )
+            else:
+                cands = synthesize_target_agnostic_candidates(t, sc)
             eval_matrix.append(
                 {
                     "scaffold_id": sc,
@@ -623,6 +641,7 @@ def build_remote_bakeoff_payload(
             )
     return {
         "split": split.to_dict(),
+        "strict_evolve_only": bool(strict_evolve_only),
         "stock_lean_version": DEFAULT_STOCK_LEAN_VERSION,
         "stock_toolchain": f"leanprover/lean4:v{DEFAULT_STOCK_LEAN_VERSION}",
         "slean_toolchain": DEFAULT_SLEAN_TOOLCHAIN,
@@ -1193,6 +1212,104 @@ def heldout_only_rule_ids(split: StratifiedSplit, scaffold_id: str) -> set[str]:
     return rules(split.held_out_ids) - rules(split.evolve_ids)
 
 
+def distill_evolve_only_rule_ids(
+    split: StratifiedSplit,
+    scaffold_id: str,
+    *,
+    targets: Sequence[ProverTarget] = BENCHMARK_TARGETS,
+) -> frozenset[str]:
+    """Distill candidate rule IDs strictly from `X_evolve` targets (never inspecting `X_heldout`)."""
+    tmap = {t.target_id: t for t in targets}
+    distilled: set[str] = set()
+    for tid in split.evolve_ids:
+        tgt = tmap.get(tid)
+        if tgt is None:
+            continue
+        for cid, _ in synthesize_target_agnostic_candidates(tgt, scaffold_id):
+            distilled.add(cid)
+    return frozenset(distilled)
+
+
+def assert_strict_evolve_only_rules(
+    candidate_rule_ids: Sequence[str],
+    allowed_evolve_rules: frozenset[str],
+    *,
+    context: str = "forgesim_rule_distillation",
+) -> None:
+    """Fail-closed firewall blocking any `X_heldout`-only rule from leaking into blind evaluation."""
+    leaked_rules = sorted({str(cid) for cid in candidate_rule_ids if str(cid) not in allowed_evolve_rules})
+    if leaked_rules:
+        raise HeldOutLeakageError(
+            f"BLOCKED ({context}): non-X_evolve rule(s) leaked into strict X_evolve-only distillation: {leaked_rules}"
+        )
+
+
+def synthesize_evolve_distilled_candidates(
+    target: ProverTarget,
+    scaffold_id: str,
+    *,
+    allowed_evolve_rules: frozenset[str],
+) -> list[tuple[str, str]]:
+    """Synthesize candidates filtered strictly to rules distilled from `X_evolve` only."""
+    raw = synthesize_target_agnostic_candidates(target, scaffold_id)
+    filtered = [(cid, body) for cid, body in raw if cid in allowed_evolve_rules]
+    assert_strict_evolve_only_rules(
+        [cid for cid, _ in filtered],
+        allowed_evolve_rules,
+        context=f"synthesize_evolve_distilled_candidates:{scaffold_id}",
+    )
+    return filtered
+
+
+def measure_ood_transfer_delta(
+    *,
+    evolve_baseline: Mapping[str, Any],
+    evolve_final: Mapping[str, Any],
+    heldout_baseline: Mapping[str, Any],
+    heldout_final: Mapping[str, Any],
+    allowed_evolve_rules: frozenset[str],
+    strict_enforce: bool = True,
+) -> dict[str, Any]:
+    """Measure honest out-of-distribution `X_evolve -> X_heldout` transfer strictly via `X_evolve`-distilled rules."""
+    witnesses = list(heldout_final.get("stock_witnesses") or [])
+    witness_rule_ids = [str(w.get("cand_id") or "") for w in witnesses]
+    leaked_witness_rules = sorted({cid for cid in witness_rule_ids if cid not in allowed_evolve_rules})
+    if strict_enforce and leaked_witness_rules:
+        assert_strict_evolve_only_rules(
+            witness_rule_ids,
+            allowed_evolve_rules,
+            context="measure_ood_transfer_delta",
+        )
+
+    ev_base = int(evolve_baseline.get("passed_count", 0))
+    ev_fin = int(evolve_final.get("passed_count", 0))
+    ev_total = int(evolve_final.get("total_targets", 0))
+    ho_base = int(heldout_baseline.get("passed_count", 0))
+    ho_total = int(heldout_final.get("total_targets", 0))
+    ho_strict_evolve_passed = sum(1 for cid in witness_rule_ids if cid in allowed_evolve_rules)
+
+    evolve_delta = ev_fin - ev_base
+    ood_transfer_delta = ho_strict_evolve_passed - ho_base
+    retention_ratio = (
+        round(ood_transfer_delta / evolve_delta, 4) if evolve_delta > 0 else 0.0
+    )
+    return {
+        "strict_evolve_only_enforced": bool(strict_enforce),
+        "evolve_distilled_rule_count": len(allowed_evolve_rules),
+        "evolve_baseline_passed": ev_base,
+        "evolve_final_passed": ev_fin,
+        "evolve_total_targets": ev_total,
+        "evolve_gain_delta": evolve_delta,
+        "heldout_baseline_passed": ho_base,
+        "heldout_strict_evolve_rules_passed": ho_strict_evolve_passed,
+        "heldout_total_targets": ho_total,
+        "ood_transfer_delta": ood_transfer_delta,
+        "ood_transfer_retention_ratio": retention_ratio,
+        "leaked_heldout_only_witness_rules": leaked_witness_rules,
+        "genuinely_blind_ood": len(leaked_witness_rules) == 0,
+    }
+
+
 def unpruned_only_rule_ids(split: StratifiedSplit) -> set[str]:
     """Probes that only the unpruned Round-4 arm runs on `X_evolve`: they decide that comparison."""
     tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
@@ -1220,6 +1337,7 @@ def build_bakeoff_sim_and_receipt(
     teardown_confirmed: bool = True,
     pre_existing_sessions_preserved: Sequence[str] = (),
     split_seed: str = "physproof-prover-swarm-split-v1",
+    strict_evolve_only: bool = False,
 ) -> dict[str, Any]:
     """Replay live remote eval through ForgeSIM (X_evolve ONLY) + one-shot blind X_heldout scoring."""
     spec_r13 = assert_physproof_model_allowed(round1_3_model, run_scope="standard", target_module_count=1)
@@ -1444,8 +1562,17 @@ def build_bakeoff_sim_and_receipt(
     ho_r0 = _verify_and_audit_eval_rows(by_sc_split.get(("baseline_r0", "held_out"), []), tmap)
     ho_r3 = _verify_and_audit_eval_rows(by_sc_split.get(("round3_sim_full", "held_out"), []), tmap)
     ho_r4 = _verify_and_audit_eval_rows(by_sc_split.get(("round4_rule9_pruned", "held_out"), []), tmap)
-    heldout_only = heldout_only_rule_ids(split, "round4_rule9_pruned")
-    ho_r4_shared = sum(1 for w in ho_r4["stock_witnesses"] if w["cand_id"] not in heldout_only)
+    allowed_evolve_r4 = distill_evolve_only_rule_ids(split, "round4_rule9_pruned")
+    ood_transfer = measure_ood_transfer_delta(
+        evolve_baseline=ev_r0,
+        evolve_final=ev_r4_pruned,
+        heldout_baseline=ho_r0,
+        heldout_final=ho_r4,
+        allowed_evolve_rules=allowed_evolve_r4,
+        strict_enforce=strict_evolve_only,
+    )
+    heldout_only = set() if strict_evolve_only else heldout_only_rule_ids(split, "round4_rule9_pruned")
+    ho_r4_shared = int(ood_transfer["heldout_strict_evolve_rules_passed"])
 
     probe_reduction_pct = (
         round(100.0 * (ev_r4_unpruned["total_probes"] - ev_r4_pruned["total_probes"]) / ev_r4_unpruned["total_probes"], 2)
@@ -1541,7 +1668,8 @@ def build_bakeoff_sim_and_receipt(
             "delta_r0_to_r4_heldout": ho_r4["passed_count"] - ho_r0["passed_count"],
             "delta_r0_to_r4_heldout_shared_rules": ho_r4_shared - ho_r0["passed_count"],
             "heldout_only_rules": sorted(heldout_only),
-            "is_blind": not heldout_only,
+            "is_blind": not heldout_only and bool(ood_transfer["genuinely_blind_ood"]),
+            "ood_evolve_to_heldout_transfer": ood_transfer,
             "stock_verified_witnesses_r4": ho_r4["stock_witnesses"],
         },
         "evolve_stock_verified_witnesses_r4": ev_r4_pruned["stock_witnesses"],
@@ -1733,6 +1861,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Live 3-Round ForgeSIM Bake-Off + Rule-9 Prune Experiment")
     ap.add_argument("--dry-run", action="store_true", help="Print dry-run split & candidate plan without touching Colab")
     ap.add_argument("--execute", action="store_true", help="Execute live on Google Colab U1 CPU High-RAM")
+    ap.add_argument("--strict-evolve-only", action="store_true", help="Enforce strict X_evolve-only rule distillation (HeldOutLeakageError firewall)")
     ap.add_argument("--alpha-blindness-check", action="store_true", help="Run Proposal #4 alpha-renaming blindness canary on X_heldout")
     ap.add_argument("--slot", default=DEFAULT_BAKEOFF_SLOT, choices=("u1", "u2", "u3"))
     ap.add_argument("--session", default=DEFAULT_BAKEOFF_SESSION)
@@ -1759,10 +1888,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if canary["parity_ok"] else 1
 
     if args.dry_run or not args.execute:
-        payload = build_remote_bakeoff_payload()
+        payload = build_remote_bakeoff_payload(strict_evolve_only=bool(args.strict_evolve_only))
         plan = {
             "schema": "physproof-crsi-sim-bakeoff-plan/v1",
             "kernel_authority": KERNEL_AUTHORITY,
+            "strict_evolve_only": bool(args.strict_evolve_only),
             "slot": args.slot.upper(),
             "session_name": args.session,
             "worst_case_cu": est_cu,

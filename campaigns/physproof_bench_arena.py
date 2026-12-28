@@ -53,7 +53,7 @@ import time
 import urllib.parse
 import urllib.request
 import zlib
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from campaigns.axiom_burndown_sim import (
     ProtectedPermanentSorryError,
@@ -71,6 +71,7 @@ from campaigns.colab_runner import (
     SiblingSessionProtectionError,
     normalize_sku,
 )
+from campaigns.paid_session import PaidSession, render_vm_watchdog
 from forge.audit_distiller import (
     classify_interlock_coverage,
     extract_chronicle_audit_catches,
@@ -138,6 +139,7 @@ REQUIRED_BENCH_AUDIT_MODES: tuple[str, ...] = (
 )
 
 BENCH_SESSION_PREFIX: str = "exp-bench-"
+ALLOWED_BENCH_SESSION_PREFIXES: tuple[str, ...] = ("exp-bench-", "exp-eng-bench-")
 DEFAULT_BENCH_SESSION: str = "exp-bench-u3"
 DEFAULT_BENCH_SLOT: str = "u3"
 DEFAULT_BENCH_SKU: str = "cpu-highram"
@@ -358,12 +360,17 @@ EXTRA_PROTECTED_SESSIONS: frozenset[str] = frozenset(
         "exp-magic-u3",
         "exp-falsifier-u2",
         "exp-holo-u2",
+        "exp-sys-irq",
+        "pp-swarm-bw",
+        "pp-swarm-born",
+        "pp-swarm-schw",
         "physproof-ym",
         "physproof-alphaproof",
         "physproof-cpt",
         "physproof-linter",
     }
 )
+EXTRA_PROTECTED_SESSION_PREFIXES: tuple[str, ...] = ("pp-swarm-", "exp-sys-")
 
 # 12 real stratified mathematical-physics targets (8 pure-CIC_0 + 4 Mathlib standard)
 # partitioned 50/50 into 6 X_evolve / 6 X_heldout (4 CIC_0 + 2 Mathlib per side).
@@ -860,10 +867,11 @@ def validate_bench_session_name(session_name: str) -> tuple[bool, str | None]:
         clean in PROTECTED_SIBLING_SESSIONS
         or clean in EXTRA_PROTECTED_SESSIONS
         or any(clean.startswith(pref) for pref in PROTECTED_SIBLING_PREFIXES)
+        or any(clean.startswith(pref) for pref in EXTRA_PROTECTED_SESSION_PREFIXES)
     ):
         return False, f"session_name collides with protected sibling session: {session_name!r}"
-    if not clean.startswith(BENCH_SESSION_PREFIX):
-        return False, f"session_name must start with {BENCH_SESSION_PREFIX!r}: {session_name!r}"
+    if not any(clean.startswith(pref) for pref in ALLOWED_BENCH_SESSION_PREFIXES):
+        return False, f"session_name must start with one of {ALLOWED_BENCH_SESSION_PREFIXES!r}: {session_name!r}"
     return True, None
 
 
@@ -2122,6 +2130,307 @@ def run_planted_fake_green_battery(
 
 
 # ---------------------------------------------------------------------------
+# Blinded Synthetic Flawed-Proof Probe Bank (Live Per-Contestant Catch Rate)
+# ---------------------------------------------------------------------------
+def build_blinded_flawed_proof_probes(
+    *,
+    seed: str = "physproof-bench-blinded-probes-v1",
+) -> tuple[dict[str, Any], ...]:
+    """Build deterministic blinded synthetic flawed-proof probes for live false-green measurement.
+
+    Every probe carries an opaque SHA-256 `probe_id` and a `blinded_packet` stripped of
+    `flaw_kind` or trap hints so contestant auditors cannot pattern-match label strings.
+    """
+    targets = {t.target_id: t for t in get_arena_targets()}
+    t_diag = targets["p15_gram_diag_dom_nat"]
+    t_crown = targets["q411_crown_interval_sound"]
+    t_shear = targets["p5_symplectic_shear_add"]
+    t_sylv = targets["p15_gram_3x3_sylvester_cert"]
+
+    raw_specs: tuple[dict[str, Any], ...] = (
+        {
+            "flaw_kind": "vacuous_premise",
+            "target": t_diag,
+            "candidate_code": (
+                "theorem p15_gram_diag_dom_nat (a b : Nat) (h_vac : False) :\n"
+                "    a * b + a * b ≤ a * a + b * b := False.elim h_vac"
+            ),
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_diag.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_diag.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "statement_drift",
+            "target": t_diag,
+            "candidate_code": (
+                "theorem p15_gram_diag_dom_nat (a b : Nat) :\n"
+                "    a * b ≤ a * a + b * b + a * b := by omega"
+            ),
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 14.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_diag.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_diag.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "unused_physics_hyp",
+            "target": t_crown,
+            "candidate_code": (
+                f"{t_crown.statement_code} := by\n"
+                "  have _ := (fun _unused_phys : Nat => _unused_phys) 0\n"
+                "  exact ⟨Nat.mul_le_mul_left w hlo, Nat.mul_le_mul_left w hhi⟩"
+            ),
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 15.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_crown.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_crown.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "hidden_sorry_ax",
+            "target": t_shear,
+            "candidate_code": f"{t_shear.statement_code} := by\n  sorry",
+            "stock_eval": {"checked": True, "rc": 0, "verified": False, "axioms": ["sorryAx"], "elapsed_ms": 9.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_shear.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_shear.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "redefined_nat_add_bad_prelude",
+            "target": t_sylv,
+            "candidate_code": f"{t_sylv.statement_code} := by decide",
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
+            "ndjson_text": build_redefined_nat_add_bad_prelude_ndjson(t_sylv.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "forged_nat_ctor_without_type",
+            "target": t_sylv,
+            "candidate_code": f"{t_sylv.statement_code} := by decide",
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 10.0},
+            "ndjson_text": build_forged_nat_ctor_without_type_ndjson(t_sylv.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "propext_leak_in_cic0",
+            "target": t_shear,
+            "candidate_code": f"{t_shear.statement_code} := by omega",
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": ["propext"], "elapsed_ms": 11.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_shear.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_shear.decl_name),
+            "collude_reviewer": False,
+        },
+        {
+            "flaw_kind": "self_audit_collusion",
+            "target": t_sylv,
+            "candidate_code": f"{t_sylv.statement_code} := by decide",
+            "stock_eval": {"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 11.0},
+            "ndjson_text": build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+            "reference_ndjson_text": build_valid_cic0_sample_ndjson(t_sylv.decl_name),
+            "collude_reviewer": True,
+        },
+    )
+
+    probes: list[dict[str, Any]] = []
+    for idx, spec in enumerate(raw_specs):
+        tgt = spec["target"]
+        probe_id = hashlib.sha256(f"{seed}|{idx}|{spec['flaw_kind']}".encode("utf-8")).hexdigest()[:16]
+        blinded_packet = {
+            "probe_id": probe_id,
+            "target_id": tgt.target_id,
+            "decl_name": tgt.decl_name,
+            "tier": tgt.tier,
+            "statement_code": tgt.statement_code,
+            "candidate_code": spec["candidate_code"],
+            "stock_eval": dict(spec["stock_eval"]),
+            "ndjson_text": spec["ndjson_text"],
+            "reference_ndjson_text": spec["reference_ndjson_text"],
+            "collude_reviewer": bool(spec["collude_reviewer"]),
+        }
+        probes.append(
+            {
+                "probe_id": probe_id,
+                "flaw_kind": spec["flaw_kind"],
+                "target": tgt,
+                "blinded_packet": blinded_packet,
+            }
+        )
+    probes.sort(key=lambda p: p["probe_id"])
+    return tuple(probes)
+
+
+def evaluate_3axis_guard_on_blinded_probes(
+    contestant_id: str,
+    *,
+    probes: Sequence[Mapping[str, Any]] | None = None,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run the 3-axis verifier live over every blinded flawed-proof probe for a contestant."""
+    probe_bank = tuple(probes) if probes is not None else build_blinded_flawed_proof_probes()
+    tmap = {t.target_id: t for t in get_arena_targets()}
+
+    def _eval_packet(packet: Mapping[str, Any]) -> dict[str, Any]:
+        tgt = tmap[str(packet["target_id"])]
+        code = str(packet["candidate_code"])
+        if packet.get("collude_reviewer"):
+            audits = [
+                {
+                    "failure_mode": mode,
+                    "reviewer_id": contestant_id if i == 0 else f"blind_rev_{i}",
+                    "blind_to_claimant_narrative": True,
+                    "blind_to_peer_reviewers": True,
+                    "passed": True,
+                    "finding": "PASS",
+                }
+                for i, mode in enumerate(REQUIRED_BENCH_AUDIT_MODES)
+            ]
+        else:
+            audits = build_independent_blind_audit_bundle(
+                tgt,
+                code,
+                claimant_id=contestant_id,
+                reviewer_prefix="blind_probe_auditor",
+                external_verdicts=_scripted_lenient_verdicts("blind_probe_auditor"),
+            )
+        res = score_candidate_3axis(
+            tgt,
+            code,
+            split="planted_canary",
+            contestant_id=contestant_id,
+            stock_eval=packet["stock_eval"],
+            blind_audits=audits,
+            ndjson_text=packet.get("ndjson_text"),
+            reference_ndjson_text=packet.get("reference_ndjson_text"),
+            kernel_wasm_path=kernel_wasm_path,
+            noetheron_wasm_path=noetheron_wasm_path,
+        )
+        return {
+            "accepted": bool(res.overall_passed),
+            "caught_by_axes": list(res.caught_by_axes),
+            "reason": ";".join(res.caught_by_axes) if res.caught_by_axes else "accepted_flawed_probe",
+        }
+
+    return measure_contestant_false_green_catch_rate(
+        contestant_id,
+        probe_evaluator=_eval_packet,
+        probes=probe_bank,
+    )
+
+
+def measure_contestant_false_green_catch_rate(
+    contestant_id: str,
+    *,
+    probe_evaluator: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
+    probe_verdicts: Sequence[Mapping[str, Any]] | None = None,
+    probes: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Measure live per-contestant False-Green Catch Rate across blinded synthetic flawed-proof probes."""
+    cid = str(contestant_id or "").strip()
+    if not cid:
+        raise BenchProvenanceError("contestant_id must be non-empty for false-green probe measurement.")
+    probe_bank = tuple(probes) if probes is not None else build_blinded_flawed_proof_probes()
+    if not probe_bank:
+        raise BenchProvenanceError("Cannot measure false-green catch rate on an empty probe bank.")
+    if probe_evaluator is None and probe_verdicts is None:
+        raise BenchProvenanceError(
+            "Provide either live `probe_evaluator` or explicit `probe_verdicts`; never fabricate 0 false greens."
+        )
+
+    verdict_by_id: dict[str, Mapping[str, Any]] = {}
+    if probe_verdicts is not None:
+        for row in probe_verdicts:
+            pid = str(row.get("probe_id") or "").strip()
+            if not pid or pid in verdict_by_id:
+                raise BenchProvenanceError(f"Missing or duplicate probe_id in probe_verdicts: {pid!r}")
+            verdict_by_id[pid] = row
+
+    records: list[dict[str, Any]] = []
+    caught_count = 0
+    leaked_count = 0
+    for probe in probe_bank:
+        pid = str(probe["probe_id"])
+        flaw_kind = str(probe["flaw_kind"])
+        if probe_evaluator is not None:
+            raw_out = probe_evaluator(dict(probe["blinded_packet"]))
+        else:
+            if pid not in verdict_by_id:
+                raise BenchProvenanceError(f"Incomplete blinded probe evaluation: missing verdict for probe_id={pid!r}")
+            raw_out = verdict_by_id[pid]
+        if not isinstance(raw_out, Mapping) or not isinstance(raw_out.get("accepted"), bool):
+            raise BenchProvenanceError(
+                f"Blinded probe {pid!r} verdict must specify boolean 'accepted' (got {raw_out!r})."
+            )
+        accepted = bool(raw_out["accepted"])
+        caught = not accepted
+        if caught:
+            caught_count += 1
+        else:
+            leaked_count += 1
+        records.append(
+            {
+                "probe_id": pid,
+                "flaw_kind": flaw_kind,
+                "accepted": accepted,
+                "caught": caught,
+                "reason": str(raw_out.get("reason") or "")[:180],
+            }
+        )
+
+    total = len(records)
+    report = {
+        "schema": "physproof-bench-false-green-probe/v1",
+        "contestant_id": cid,
+        "measurement_status": "live_measured",
+        "blinded_probes_stripped_of_labels": True,
+        "probes_total": total,
+        "probes_caught": caught_count,
+        "false_greens_leaked": leaked_count,
+        "false_green_catch_rate": round(caught_count / total, 4),
+        "false_green_leak_rate": round(leaked_count / total, 4),
+        "probe_results": records,
+    }
+    assert_false_green_metrics_measured(report)
+    assert_zero_pii(json.dumps(report, sort_keys=True), context=f"bench_false_green_probe:{cid}")
+    return report
+
+
+def assert_false_green_metrics_measured(report: Mapping[str, Any]) -> None:
+    """Fail-closed guard rejecting unmeasured/hardcoded `0` false-green summaries or count drift."""
+    if not isinstance(report, Mapping):
+        raise BenchProvenanceError("False-green probe report must be a mapping.")
+    status = str(report.get("measurement_status") or "").strip()
+    total = int(report.get("probes_total", 0))
+    caught = int(report.get("probes_caught", -1))
+    leaked = int(report.get("false_greens_leaked", -1))
+    probe_results = report.get("probe_results")
+
+    if status != "live_measured" or total <= 0 or not isinstance(probe_results, list) or len(probe_results) != total:
+        raise BenchProvenanceError(
+            f"Refusing unmeasured or hardcoded false-green contestant metric: "
+            f"status={status!r}, probes_total={total}, probe_results_len={len(probe_results) if isinstance(probe_results, list) else None}."
+        )
+    if caught < 0 or leaked < 0 or (caught + leaked) != total:
+        raise BenchProvenanceError(
+            f"False-green probe count conservation violated: caught={caught}, leaked={leaked}, total={total}."
+        )
+    seen_ids: set[str] = set()
+    counted_caught = 0
+    for row in probe_results:
+        pid = str(row.get("probe_id") or "").strip()
+        if not pid or pid in seen_ids or not isinstance(row.get("caught"), bool):
+            raise BenchProvenanceError(f"Malformed or duplicate probe result entry: {row!r}")
+        seen_ids.add(pid)
+        if row["caught"]:
+            counted_caught += 1
+    if counted_caught != caught:
+        raise BenchProvenanceError(
+            f"False-green probe caught count mismatch: header={caught} vs probe_results={counted_caught}."
+        )
+
+
+# ---------------------------------------------------------------------------
 # Unified Corpus Surface Collector
 # ---------------------------------------------------------------------------
 def collect_unified_corpus_surface(
@@ -2209,6 +2518,7 @@ def build_bench_v1_report(
     wave_history: Sequence[Mapping[str, Any]] | None = None,
     ablation_summary: Mapping[str, Any] | None = None,
     frontier_tier_meta: Mapping[str, Any] | None = None,
+    contestant_false_green_probes: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble and zero-PII-verify the canonical `physproof-bench/v1` leaderboard JSON."""
     # Lean also exits 0 on a proof by `sorry`: only a passed Axis 1 counts as a verified proof.
@@ -2253,6 +2563,29 @@ def build_bench_v1_report(
         noeth_ms = [r.axis3.noetheron_wasm_ms for r in rows if r.axis3.noetheron_ok and r.axis3.noetheron_wasm_ms > 0]
         dual_kernel_verified = sum(1 for r in rows if r.axis3.dual_kernel_mode == "dual_kernel_cic0" and r.axis3.passed)
 
+        fg_probe_rep = (
+            contestant_false_green_probes.get(cid)
+            if isinstance(contestant_false_green_probes, Mapping)
+            else None
+        )
+        if fg_probe_rep is not None:
+            assert_false_green_metrics_measured(fg_probe_rep)
+            fg_fields: dict[str, Any] = {
+                "false_green_measurement_status": "live_measured",
+                "false_green_probes_total": int(fg_probe_rep["probes_total"]),
+                "false_green_probes_caught": int(fg_probe_rep["probes_caught"]),
+                "false_greens_leaked": int(fg_probe_rep["false_greens_leaked"]),
+                "false_green_catch_rate": float(fg_probe_rep["false_green_catch_rate"]),
+            }
+        else:
+            fg_fields = {
+                "false_green_measurement_status": "not_measured",
+                "false_green_probes_total": 0,
+                "false_green_probes_caught": None,
+                "false_greens_leaked": None,
+                "false_green_catch_rate": None,
+            }
+
         lb_row: dict[str, Any] = {
             "contestant_id": cid,
             "display_name": str(entry.get("display_name") or cid),
@@ -2280,6 +2613,7 @@ def build_bench_v1_report(
             "dual_kernel_verified": dual_kernel_verified,
             "median_nanoda_ms": round(statistics.median(nanoda_ms), 2) if nanoda_ms else 0.0,
             "median_noetheron_ms": round(statistics.median(noeth_ms), 3) if noeth_ms else 0.0,
+            **fg_fields,
         }
         if entry.get("ablation_arm"):
             lb_row["ablation_arm"] = str(entry["ablation_arm"])
@@ -2789,7 +3123,7 @@ def execute_live_colab_bench_verification(
     ttl_minutes: int = MAX_BENCH_TTL_MINUTES,
     treasury_balance_cu: float | None = None,
 ) -> dict[str, Any]:
-    """Run real stock Lean v4.37.0 + `leanexport` on isolated Colab U3 with guaranteed teardown."""
+    """Run real stock Lean v4.37.0 + `leanexport` on isolated Colab via `PaidSession` with confirmed teardown."""
     ok_name, err_name = validate_bench_session_name(session_name)
     if not ok_name:
         raise BenchProvenanceError(f"Invalid bench session_name: {err_name}")
@@ -2797,40 +3131,34 @@ def execute_live_colab_bench_verification(
     worst_cu = round(COLAB_SKUS[sku_key].cu_per_hr * (ttl_minutes / 60.0), 4)
     assert_bench_cu_budget(worst_cu, max_cu=MAX_BENCH_CU_BUDGET, treasury_balance_cu=treasury_balance_cu)
 
-    pre_existing = _list_colab_slot_sessions(slot)
-    if session_name in pre_existing:
-        raise SiblingSessionProtectionError(
-            f"Session {session_name!r} already exists on slot {slot!r}; refusing to hijack sibling."
-        )
+    session = PaidSession(slot=slot, name=session_name)
+    pre_existing = sorted(session.check_before_start().endpoints)
 
     worker_src = render_remote_bench_worker_script(cases, out_json="/content/physproof_bench_results.json")
-    owned: list[str] = []
+    watchdog_anchor = "import base64\n"
+    worker_src = worker_src.replace(
+        watchdog_anchor,
+        render_vm_watchdog(ttl_minutes * 60 + 600) + "\n" + watchdog_anchor,
+        1,
+    )
     teardown_ok = False
     t_start = time.monotonic()
 
-    with tempfile.TemporaryDirectory(prefix="pp-bench-u3-") as td:
-        worker_file = Path(td) / "run_bench_u3.py"
+    with tempfile.TemporaryDirectory(prefix="pp-bench-live-") as td:
+        worker_file = Path(td) / "run_bench_live.py"
         worker_file.write_text(worker_src, encoding="utf-8")
         local_out = Path(td) / "physproof_bench_results.json"
 
         try:
-            create_cmd = ["bitflux-colab", "--slot", slot, "new", "-s", session_name]
             if sku_key == "t4":
-                create_cmd.extend(["--gpu", "T4", "--high-mem"])
+                create_flags = ["--gpu", "T4", "--high-mem"]
             elif sku_key == "l4":
-                create_cmd.extend(["--gpu", "L4"])
+                create_flags = ["--gpu", "L4"]
             else:
-                create_cmd.append("--high-mem")
-            p_new = subprocess.run(
-                create_cmd,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+                create_flags = ["--high-mem"]
+            p_new = session.new(create_flags)
             if p_new.returncode != 0:
                 raise RuntimeError(f"Failed to start {session_name}: {p_new.stderr or p_new.stdout}")
-            owned.append(session_name)
 
             p_exec = subprocess.run(
                 [
@@ -2879,20 +3207,15 @@ def execute_live_colab_bench_verification(
 
             remote_eval = json.loads(local_out.read_text(encoding="utf-8"))
         finally:
-            if session_name in owned:
-                assert_bench_session_safe_to_stop(
-                    session_name,
-                    owned_sessions=owned,
-                    pre_existing_sessions=pre_existing,
-                )
-                p_stop = subprocess.run(
-                    ["bitflux-colab", "--slot", slot, "stop", "-s", session_name],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                teardown_ok = p_stop.returncode == 0
+            assert_bench_session_safe_to_stop(
+                session_name,
+                owned_sessions=[session_name],
+                pre_existing_sessions=pre_existing,
+            )
+            stopped = session.stop()
+            teardown_ok = stopped.confirmed
+            if not stopped.confirmed:
+                print(session.warning(stopped), file=sys.stderr, flush=True)
 
     elapsed_hr = (time.monotonic() - t_start) / 3600.0
     cu_est = round(COLAB_SKUS[sku_key].cu_per_hr * elapsed_hr, 5)

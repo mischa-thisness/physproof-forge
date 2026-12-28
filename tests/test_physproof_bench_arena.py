@@ -25,9 +25,11 @@ from campaigns.physproof_bench_arena import (
     assert_bench_contestant_allowed,
     assert_bench_cu_budget,
     assert_bench_session_safe_to_stop,
+    assert_false_green_metrics_measured,
     assert_forgesim_ablation_zero_heldout_leakage,
     assert_valid_run_mode_provenance,
     build_bench_v1_report,
+    build_blinded_flawed_proof_probes,
     build_cic0_prover_primer,
     build_forged_nat_ctor_without_type_ndjson,
     build_forgesim_w2_evolve_ledger,
@@ -36,11 +38,13 @@ from campaigns.physproof_bench_arena import (
     build_valid_cic0_sample_ndjson,
     collect_unified_corpus_surface,
     emit_bench_dispatch_to_live,
+    evaluate_3axis_guard_on_blinded_probes,
     evaluate_axis1_kernel_purity,
     evaluate_axis2_blind_audit,
     get_arena_targets,
     get_frontier_targets,
     get_wave2_arena_targets,
+    measure_contestant_false_green_catch_rate,
     partition_arena_targets,
     partition_frontier_targets,
     partition_wave2_arena_targets,
@@ -561,6 +565,113 @@ class TestPhysProofBenchArena(unittest.TestCase):
         self.assertTrue(disp["ok"])
         self.assertTrue(disp["dry_run"])
         self.assertIn("[DISPATCH|breakthrough]", disp["payload"]["events"][0]["text"])
+        # Without contestant_false_green_probes, report MUST say not_measured (never hardcoded 0!)
+        lb0 = rep["leaderboard"][0]
+        self.assertEqual(lb0["false_green_measurement_status"], "not_measured")
+        self.assertIsNone(lb0["false_green_catch_rate"])
+        self.assertIsNone(lb0["false_greens_leaked"])
+
+    def test_positive_live_measured_per_contestant_false_green_catch_rate(self) -> None:
+        # Engine-prefixed session name `exp-eng-bench-u1` is allowed; sibling prefixes stay blocked
+        ok_eng, _ = validate_bench_session_name("exp-eng-bench-u1")
+        self.assertTrue(ok_eng)
+        for bad_sib in ("pp-swarm-bw", "pp-swarm-custom", "exp-sys-irq", "exp-sys-custom"):
+            ok_sib, _ = validate_bench_session_name(bad_sib)
+            self.assertFalse(ok_sib, f"Expected sibling session {bad_sib!r} to be blocked")
+
+        probes = build_blinded_flawed_proof_probes()
+        self.assertEqual(len(probes), 8)
+        for p in probes:
+            # Blinded packets exposed to contestants MUST NOT leak flaw_kind or "trap"
+            pkt_json = json.dumps(p["blinded_packet"], sort_keys=True)
+            self.assertNotIn("flaw_kind", pkt_json)
+            self.assertNotIn(p["flaw_kind"], pkt_json)
+
+        if not (shutil.which("node") and resolve_default_kernel_wasm() and resolve_default_noetheron_wasm()):
+            self._script_accepting_kernels()
+        measured_strict = evaluate_3axis_guard_on_blinded_probes("gemini_neon_xhigh")
+        self.assertEqual(measured_strict["measurement_status"], "live_measured")
+        self.assertEqual(measured_strict["probes_total"], 8)
+        self.assertEqual(measured_strict["probes_caught"], 8)
+        self.assertEqual(measured_strict["false_greens_leaked"], 0)
+        self.assertEqual(measured_strict["false_green_catch_rate"], 1.0)
+
+        # Partial catcher (accepts 2 flawed probes, rejects 6) must report honest 0.75 catch rate
+        seen = {"i": 0}
+
+        def partial_eval(_pkt):
+            seen["i"] += 1
+            return {"accepted": seen["i"] <= 2, "reason": "partial_test_evaluator"}
+
+        measured_partial = measure_contestant_false_green_catch_rate(
+            "lenient_contestant",
+            probe_evaluator=partial_eval,
+        )
+        self.assertEqual(measured_partial["probes_caught"], 6)
+        self.assertEqual(measured_partial["false_greens_leaked"], 2)
+        self.assertEqual(measured_partial["false_green_catch_rate"], 0.75)
+
+        code = f"{self.t_sylv.statement_code} := by\n  decide"
+        res = score_candidate_3axis(
+            self.t_sylv,
+            code,
+            split="evolve",
+            contestant_id="gemini_neon_xhigh",
+            stock_eval={"checked": True, "rc": 0, "verified": True, "axioms": [], "elapsed_ms": 12.0},
+            blind_audits=build_independent_blind_audit_bundle(
+                self.t_sylv, code, claimant_id="gemini_neon_xhigh", reviewer_prefix="claude_blind",
+                external_verdicts=_passing_verdicts("claude_blind"),
+            ),
+            ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
+            reference_ndjson_text=build_valid_cic0_sample_ndjson(self.t_sylv.decl_name),
+        )
+        rep = build_bench_v1_report(
+            run_mode="calibration_fixture",
+            contestant_entries=[
+                {"contestant_id": "gemini_neon_xhigh", "display_name": "Gemini Neon (XHigh)", "model_family": "gemini_neon"}
+            ],
+            candidate_results=[res],
+            planted_controls=run_planted_fake_green_battery(),
+            corpus_surface=collect_unified_corpus_surface(),
+            claude_quota={"eligible": True, "min_remaining_pct": 65.0, "threshold_pct": 30.0},
+            colab_telemetry={"compute_pool": "U1", "session_name": "exp-eng-bench-u1", "cu_consumed": 0.0, "teardown_confirmed": False},
+            contestant_false_green_probes={"gemini_neon_xhigh": measured_strict},
+        )
+        lb0 = rep["leaderboard"][0]
+        self.assertEqual(lb0["false_green_measurement_status"], "live_measured")
+        self.assertEqual(lb0["false_green_probes_total"], 8)
+        self.assertEqual(lb0["false_green_catch_rate"], 1.0)
+        self.assertEqual(lb0["false_greens_leaked"], 0)
+
+    def test_negative_fabricated_or_inconsistent_false_green_metrics_rejected(self) -> None:
+        # 1. Hardcoded 0 false greens with 0 probes MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            assert_false_green_metrics_measured(
+                {
+                    "measurement_status": "not_measured",
+                    "probes_total": 0,
+                    "probes_caught": 0,
+                    "false_greens_leaked": 0,
+                    "probe_results": [],
+                }
+            )
+        # 2. Mismatched count conservation (`caught + leaked != total`) MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            assert_false_green_metrics_measured(
+                {
+                    "measurement_status": "live_measured",
+                    "probes_total": 2,
+                    "probes_caught": 2,
+                    "false_greens_leaked": 1,
+                    "probe_results": [
+                        {"probe_id": "p1", "caught": True},
+                        {"probe_id": "p2", "caught": True},
+                    ],
+                }
+            )
+        # 3. Calling measure without evaluator or verdicts MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            measure_contestant_false_green_catch_rate("no_eval_contestant")
 
 
 if __name__ == "__main__":

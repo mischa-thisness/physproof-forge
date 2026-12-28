@@ -19,11 +19,16 @@ from campaigns.crsi_sim_bakeoff import (
     TRUST_TIER_CLASS_C,
     assert_bakeoff_cu_preflight,
     assert_bakeoff_session_safe_to_stop,
+    assert_strict_evolve_only_rules,
     build_bakeoff_sim_and_receipt,
     build_remote_bakeoff_payload,
+    distill_evolve_only_rule_ids,
+    heldout_only_rule_ids,
     main as bakeoff_main,
+    measure_ood_transfer_delta,
     render_remote_bakeoff_worker_script,
     run_alpha_blindness_canary,
+    synthesize_evolve_distilled_candidates,
     synthesize_target_agnostic_candidates,
 )
 from forge.prover_swarm import BENCHMARK_TARGETS, partition_benchmark_targets
@@ -223,6 +228,68 @@ class TestCrsiSimBakeoff(unittest.TestCase):
         self.assertEqual(canary["structural_parity_count"], 12)
         self.assertTrue(canary["parity_ok"])
         assert_zero_pii(json.dumps(canary, sort_keys=True), context="test_alpha_blindness_canary")
+
+    def test_strict_evolve_only_distillation_and_honest_ood_transfer(self) -> None:
+        split = partition_benchmark_targets()
+        allowed_r4 = distill_evolve_only_rule_ids(split, "round4_rule9_pruned")
+        ho_only = heldout_only_rule_ids(split, "round4_rule9_pruned")
+        self.assertTrue(len(allowed_r4) > 0)
+        self.assertTrue(len(ho_only) > 0)
+        self.assertEqual(allowed_r4.intersection(ho_only), frozenset())
+
+        tmap = {t.target_id: t for t in BENCHMARK_TARGETS}
+        for ho_tid in split.held_out_ids:
+            cands = synthesize_evolve_distilled_candidates(
+                tmap[ho_tid],
+                "round4_rule9_pruned",
+                allowed_evolve_rules=allowed_r4,
+            )
+            for cid, _ in cands:
+                self.assertIn(cid, allowed_r4)
+                self.assertNotIn(cid, ho_only)
+
+        payload = build_remote_bakeoff_payload(strict_evolve_only=True)
+        self.assertTrue(payload["strict_evolve_only"])
+        remote_eval = _mock_remote_eval(payload)
+        with tempfile.TemporaryDirectory() as td:
+            receipt = build_bakeoff_sim_and_receipt(
+                remote_eval=remote_eval,
+                sim_ledger_out=Path(td) / "sim_strict.json",
+                strict_evolve_only=True,
+            )
+        ho = receipt["blind_heldout_one_shot"]
+        self.assertTrue(ho["is_blind"])
+        self.assertEqual(ho["heldout_only_rules"], [])
+        ood = ho["ood_evolve_to_heldout_transfer"]
+        self.assertTrue(ood["strict_evolve_only_enforced"])
+        self.assertTrue(ood["genuinely_blind_ood"])
+        self.assertEqual(ood["leaked_heldout_only_witness_rules"], [])
+        self.assertEqual(
+            ood["ood_transfer_delta"],
+            ood["heldout_strict_evolve_rules_passed"] - ood["heldout_baseline_passed"],
+        )
+
+    def test_negative_heldout_only_rule_leakage_raises_heldout_leakage_error(self) -> None:
+        split = partition_benchmark_targets()
+        allowed_r4 = distill_evolve_only_rule_ids(split, "round4_rule9_pruned")
+        ho_only_rule = sorted(heldout_only_rule_ids(split, "round4_rule9_pruned"))[0]
+
+        with self.assertRaises(HeldOutLeakageError):
+            assert_strict_evolve_only_rules([ho_only_rule], allowed_r4)
+
+        with self.assertRaises(HeldOutLeakageError):
+            measure_ood_transfer_delta(
+                evolve_baseline={"passed_count": 1, "total_targets": 12},
+                evolve_final={"passed_count": 10, "total_targets": 12},
+                heldout_baseline={"passed_count": 1, "total_targets": 12},
+                heldout_final={
+                    "passed_count": 2,
+                    "total_targets": 12,
+                    "stock_witnesses": [{"cand_id": ho_only_rule}],
+                },
+                allowed_evolve_rules=allowed_r4,
+                strict_enforce=True,
+            )
 
 
 if __name__ == "__main__":

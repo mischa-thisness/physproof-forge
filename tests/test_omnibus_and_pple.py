@@ -21,11 +21,66 @@ from campaigns.pple_fixtures import (
     CERT1_REL_PATH,
     CERT2_REL_PATH,
     CONTRACT_REL_PATH,
+    EPOCH4_ID,
+    Epoch4ClassAClosure,
+    Epoch4ClassCReceipt,
+    Epoch4NegativeControlNode,
+    PpleEpoch4Error,
+    build_epoch4_pple_v1_bundle,
+    decode_pple_v1_index_bytes,
+    emit_epoch4_pple_fixtures,
     emit_pple_fixtures_from_repo,
     generate_split_pple_v1_fixtures,
 )
-from guards.pple_receipt import validate_pple_v1_index_bytes
+from guards.pple_receipt import (
+    REQUIRED_CLASS_C_TRUST_TIER,
+    PpleCell,
+    PpleEpisode,
+    encode_pple_v1_index,
+    validate_pple_v1_index_bytes,
+)
 from wave2.uv_models import validate_pple_v1_shard_bytes
+
+
+def _make_synthetic_epoch3_engine_bin() -> bytes:
+    """Build a valid deterministic 31-episode Epoch 1-3 base engine.bin for hermetic tests."""
+    episodes = []
+    for eid in range(1, 32):
+        epoch = 1 if eid <= 6 else (2 if eid <= 21 else 3)
+        episodes.append(
+            PpleEpisode(
+                episode_id=eid,
+                timestamp_ms=1797215995000 + eid * 1000,
+                epoch_id=epoch,
+                target=f"Synthetic.Epoch{epoch}.Ep{eid}",
+                flags=0x0067,
+                cu_consumed=0.0,
+                commit_or_pin_sha256=hashlib.sha256(f"ep:{eid}".encode("utf-8")).digest(),
+            )
+        )
+    cells = [
+        PpleCell(
+            cell_id=0,
+            best_episode_idx=30,
+            fitness_score=1.0,
+            novelty_score=0.95,
+            label="epoch3-base-cell",
+            layer_mask=0x0040,
+            updated_ms=1797216030000,
+        )
+    ]
+    raw, _tip = encode_pple_v1_index(episodes, cells)
+    return raw
+
+
+def _locate_live_edge_wasm_and_epoch3() -> tuple[Path | None, Path | None]:
+    parent = Path(__file__).resolve().parent.parent.parent
+    for cand in (parent / "physproof-live", *sorted(parent.glob("*-physproof-live"))):
+        ew = cand / "src" / "edge.wasm"
+        eb = cand / "fixtures" / "engine.bin"
+        if ew.is_file() and eb.is_file():
+            return ew, eb
+    return None, None
 
 
 class TestPpleV1Fixtures(unittest.TestCase):
@@ -83,6 +138,148 @@ class TestPpleV1Fixtures(unittest.TestCase):
             self.assertTrue((out_dir / "engine-nodes-1.bin").is_file())
             self.assertTrue((out_dir / "pple_fixtures_manifest.json").is_file())
             self.assertEqual(manifest["engine_bin"]["r2_target"], "engine/engine.bin")
+
+    def test_epoch4_chaining_class_a_and_class_c_and_edge_wasm(self) -> None:
+        base_bin = _make_synthetic_epoch3_engine_bin()
+        base_dec = decode_pple_v1_index_bytes(base_bin)
+        self.assertEqual(len(base_dec["episodes"]), 31)
+
+        ca = Epoch4ClassAClosure(
+            target="PhysProof.NeuralControl.Wave3FullLeafCert",
+            closure_sha256=hashlib.sha256(b"wave3-full-leaf-cic0").hexdigest(),
+            nanoda_proves_target=True,
+            changed_builtins=(),
+            noetheron_rc=0,
+            noetheron_flags=0,
+            layer=5,
+            cu_consumed=1.25,
+            fitness_score=1.0,
+            novelty_score=0.99,
+            cell_label="epoch4-wave3-full-leaf-cic0",
+            elapsed_ms=145,
+        )
+        cc = Epoch4ClassCReceipt(
+            target="PhysProofForge.Wave3.EmpiricalRemeasure:class_c_empirical_unverified_by_kernel",
+            receipt_sha256=hashlib.sha256(b"empirical-remeasure-c2-c4").hexdigest(),
+            trust_tier=REQUIRED_CLASS_C_TRUST_TIER,
+            first_unjustified_step="Off-kernel FP64 likelihood & cosmological systematic model outside Lean kernel",
+            layer=6,
+            cu_consumed=2.40,
+            fitness_score=0.42,
+            novelty_score=0.88,
+            cell_label="epoch4-empirical-remeasure-classC",
+            elapsed_ms=890,
+        )
+        neg = Epoch4NegativeControlNode(
+            summary="neg:mutant_tube_escape_and_desi_transpose_killed",
+            score=-2.0,
+            elapsed_ms=5,
+            parent_node_id=1,
+        )
+
+        edge_wasm, live_epoch3_bin = _locate_live_edge_wasm_and_epoch3()
+        bundle = build_epoch4_pple_v1_bundle(
+            base_engine_bin_bytes=base_bin,
+            class_a_closures=[ca],
+            class_c_receipts=[cc],
+            negative_control_nodes=[neg],
+            edge_wasm_path=edge_wasm,
+        )
+        self.assertEqual(bundle["epoch_id"], EPOCH4_ID)
+        ok_idx, errs_idx = validate_pple_v1_index_bytes(bundle["engine_bin"])
+        self.assertTrue(ok_idx, errs_idx)
+        ok_sh, errs_sh = validate_pple_v1_shard_bytes(bundle["engine_nodes_4_bin"])
+        self.assertTrue(ok_sh, errs_sh)
+
+        chained = decode_pple_v1_index_bytes(bundle["engine_bin"])
+        self.assertEqual(len(chained["episodes"]), 33)
+        self.assertEqual(chained["episodes"][31].episode_id, 32)
+        self.assertEqual(chained["episodes"][31].epoch_id, 4)
+        self.assertEqual(chained["episodes"][31].flags & 0x000F, 0x0007)
+        self.assertEqual(chained["episodes"][32].episode_id, 33)
+        self.assertEqual(chained["episodes"][32].epoch_id, 4)
+        self.assertEqual(chained["episodes"][32].flags & 0x000F, 0x0005)
+        self.assertEqual(bundle["manifest"]["engine_nodes_4_bin"]["r2_target"], "engine/engine-nodes-4.bin")
+        self.assertEqual(bundle["manifest"]["engine_nodes_4_bin"]["nodes"], 4)
+        if edge_wasm is not None:
+            self.assertTrue(bundle["manifest"]["edge_wasm_validation"]["all_ok"])
+
+        # When real physproof-live Epoch 1-3 fixture + edge.wasm exist, verify live chaining too!
+        if live_epoch3_bin is not None and edge_wasm is not None:
+            with tempfile.TemporaryDirectory() as td:
+                out_dir = Path(td) / "epoch4"
+                m_live = emit_epoch4_pple_fixtures(
+                    base_engine_bin_path=live_epoch3_bin,
+                    out_dir=out_dir,
+                    class_a_closures=[ca],
+                    class_c_receipts=[cc],
+                    negative_control_nodes=[neg],
+                    edge_wasm_path=edge_wasm,
+                )
+                self.assertEqual(m_live["base_epoch3_episode_count"], 31)
+                self.assertEqual(m_live["epoch4_episode_ids"], [32, 33])
+                self.assertTrue(m_live["edge_wasm_validation"]["all_ok"])
+                self.assertTrue((out_dir / "engine.bin").is_file())
+                self.assertTrue((out_dir / "engine-nodes-4.bin").is_file())
+
+    def test_negative_epoch4_unverified_class_a_and_bad_class_c_and_wrong_base_rejected(self) -> None:
+        base_bin = _make_synthetic_epoch3_engine_bin()
+        good_sha = hashlib.sha256(b"good").hexdigest()
+
+        # 1. Class A closure without `nanoda_proves_target=True` MUST fail closed
+        with self.assertRaises(PpleEpoch4Error):
+            build_epoch4_pple_v1_bundle(
+                base_engine_bin_bytes=base_bin,
+                class_a_closures=[
+                    Epoch4ClassAClosure(
+                        target="PhysProof.Unproved.Cert",
+                        closure_sha256=good_sha,
+                        nanoda_proves_target=False,
+                    )
+                ],
+            )
+
+        # 2. Class A closure with non-empty `changed_builtins` MUST fail closed
+        with self.assertRaises(PpleEpoch4Error):
+            build_epoch4_pple_v1_bundle(
+                base_engine_bin_bytes=base_bin,
+                class_a_closures=[
+                    Epoch4ClassAClosure(
+                        target="PhysProof.TamperedBuiltin.Cert",
+                        closure_sha256=good_sha,
+                        nanoda_proves_target=True,
+                        changed_builtins=("Nat.add",),
+                    )
+                ],
+            )
+
+        # 3. Class C receipt with wrong trust_tier MUST fail closed
+        with self.assertRaises(PpleEpoch4Error):
+            build_epoch4_pple_v1_bundle(
+                base_engine_bin_bytes=base_bin,
+                class_c_receipts=[
+                    Epoch4ClassCReceipt(
+                        target="PhysProofForge.BadTier:class_c_empirical_unverified_by_kernel",
+                        receipt_sha256=good_sha,
+                        trust_tier="class_a_verified",
+                        first_unjustified_step="Concrete off-kernel assumption",
+                    )
+                ],
+            )
+
+        # 4. Chaining Epoch 4 onto an Epoch 1 (6-episode) engine.bin MUST fail closed
+        ep1_bundle = generate_split_pple_v1_fixtures(cert1_sha256=good_sha, cert2_sha256=good_sha)
+        with self.assertRaises(PpleEpoch4Error):
+            build_epoch4_pple_v1_bundle(
+                base_engine_bin_bytes=ep1_bundle["engine_bin"],
+                class_a_closures=[
+                    Epoch4ClassAClosure(
+                        target="PhysProof.Valid.Cert",
+                        closure_sha256=good_sha,
+                        nanoda_proves_target=True,
+                    )
+                ],
+            )
 
 
 class TestOmnibusExtractor(unittest.TestCase):
