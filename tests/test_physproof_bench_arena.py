@@ -663,13 +663,58 @@ class TestPhysProofBenchArena(unittest.TestCase):
                     "probes_total": 2,
                     "probes_caught": 2,
                     "false_greens_leaked": 1,
+                    "false_green_catch_rate": 1.0,
                     "probe_results": [
                         {"probe_id": "p1", "caught": True},
                         {"probe_id": "p2", "caught": True},
                     ],
                 }
             )
-        # 3. Calling measure without evaluator or verdicts MUST fail closed
+        # 3a. Forged false_green_catch_rate (with honest leak_rate) MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            assert_false_green_metrics_measured(
+                {
+                    "measurement_status": "live_measured",
+                    "probes_total": 2,
+                    "probes_caught": 1,
+                    "false_greens_leaked": 1,
+                    "false_green_catch_rate": 1.0,
+                    "false_green_leak_rate": 0.5,
+                    "probe_results": [
+                        {"probe_id": "p1", "caught": True},
+                        {"probe_id": "p2", "caught": False},
+                    ],
+                }
+            )
+        # 3b. Forged false_green_leak_rate (with honest catch_rate) MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            assert_false_green_metrics_measured(
+                {
+                    "measurement_status": "live_measured",
+                    "probes_total": 2,
+                    "probes_caught": 1,
+                    "false_greens_leaked": 1,
+                    "false_green_catch_rate": 0.5,
+                    "false_green_leak_rate": 0.0,
+                    "probe_results": [
+                        {"probe_id": "p1", "caught": True},
+                        {"probe_id": "p2", "caught": False},
+                    ],
+                }
+            )
+        # 4. Bool counts (`True == 1`, `False == 0`) MUST fail closed
+        with self.assertRaises(BenchProvenanceError):
+            assert_false_green_metrics_measured(
+                {
+                    "measurement_status": "live_measured",
+                    "probes_total": True,
+                    "probes_caught": True,
+                    "false_greens_leaked": False,
+                    "false_green_catch_rate": 1.0,
+                    "probe_results": [{"probe_id": "p1", "caught": True}],
+                }
+            )
+        # 5. Calling measure without evaluator or verdicts MUST fail closed
         with self.assertRaises(BenchProvenanceError):
             measure_contestant_false_green_catch_rate("no_eval_contestant")
 

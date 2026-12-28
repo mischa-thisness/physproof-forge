@@ -578,6 +578,9 @@ def verify_three_kernel_promotion_gate(
 
     # --- Gate 2: Canonical Stock Lean v4.37.0 Verification ---
     g2_ok = True
+    if target.tier not in ("zero_axiom", "standard"):
+        g2_ok = False
+        violations.append(f"unsupported_target_tier:{target.tier!r}")
     se = evidence.stock_eval or {}
     if se.get("checked") is not True or se.get("rc") != 0 or se.get("verified") is not True:
         g2_ok = False
@@ -585,7 +588,13 @@ def verify_three_kernel_promotion_gate(
             f"stock_lean_not_verified:checked={se.get('checked')!r},rc={se.get('rc')!r},verified={se.get('verified')!r}"
         )
     allowed_axioms = ZERO_AXIOMS if target.tier == "zero_axiom" else STANDARD_AXIOMS
-    axioms = tuple(str(a) for a in (se.get("axioms") or ()))
+    raw_axioms = se.get("axioms") if isinstance(se, Mapping) else None
+    if not isinstance(raw_axioms, (list, tuple)) or not all(isinstance(a, str) and a.strip() for a in raw_axioms):
+        g2_ok = False
+        violations.append("stock_lean_axioms_missing_or_malformed")
+        axioms: tuple[str, ...] = ()
+    else:
+        axioms = tuple(raw_axioms) if isinstance(raw_axioms, (list, tuple)) else ()
     bad_axioms = sorted(a for a in axioms if a not in allowed_axioms)
     if "sorryAx" in axioms or bad_axioms:
         g2_ok = False
@@ -598,7 +607,7 @@ def verify_three_kernel_promotion_gate(
 
     # --- Gate 3: Independent Kernel NDJSON + Primitives + nanoda_lib + noetheron.wasm ---
     g3_ok = True
-    require_dual_wasm = target.tier == "zero_axiom" or evidence.ndjson_text is not None
+    require_dual_wasm = (target.tier != "standard") or (evidence.ndjson_text is not None)
     if require_dual_wasm:
         if not evidence.ndjson_text:
             g3_ok = False
@@ -646,33 +655,48 @@ def verify_three_kernel_promotion_gate(
 
         # nanoda_lib 0.4.33 kernel.wasm MUST explicitly prove target with zero changed_builtins
         nanoda = evidence.nanoda_report or {}
+        if nanoda.get("ok") is not True:
+            g3_ok = False
+            violations.append(f"nanoda_ok_not_true:{nanoda.get('ok')!r}")
         if nanoda.get("proves_target") is not True:
             g3_ok = False
             violations.append(f"nanoda_proves_target_not_true:{nanoda.get('proves_target')!r}")
         changed_b = nanoda.get("changed_builtins")
-        if changed_b is None or list(changed_b) != []:
+        if not isinstance(changed_b, (list, tuple)) or len(changed_b) != 0:
             g3_ok = False
             violations.append(f"nanoda_changed_builtins_nonempty:{changed_b!r}")
         raw_b = nanoda.get("raw_bytes")
-        if not isinstance(raw_b, int) or raw_b <= 0 or raw_b > MAX_WASM_RAW_BYTES:
+        if isinstance(raw_b, bool) or not isinstance(raw_b, int) or raw_b <= 0 or raw_b > MAX_WASM_RAW_BYTES:
             g3_ok = False
             violations.append(f"nanoda_raw_bytes_out_of_bounds:{raw_b!r}")
         wasm_ms = nanoda.get("wasm_elapsed_ms")
-        if not isinstance(wasm_ms, (int, float)) or not math.isfinite(float(wasm_ms)) or float(wasm_ms) > MAX_WASM_VERIFY_MS:
+        if (
+            isinstance(wasm_ms, bool)
+            or not isinstance(wasm_ms, (int, float))
+            or not math.isfinite(float(wasm_ms))
+            or float(wasm_ms) < 0.0
+            or float(wasm_ms) > MAX_WASM_VERIFY_MS
+        ):
             g3_ok = False
             violations.append(f"nanoda_elapsed_ms_out_of_bounds:{wasm_ms!r}")
 
         # #![no_std] noetheron.wasm independent BDAG check
         noeth = evidence.noetheron_report or {}
+        noeth_rc = noeth.get("rc")
+        noeth_flags = noeth.get("flags")
         if (
             noeth.get("ok") is not True
-            or noeth.get("rc") != 0
-            or noeth.get("flags") != 0
+            or isinstance(noeth_rc, bool)
+            or not isinstance(noeth_rc, int)
+            or noeth_rc != 0
+            or isinstance(noeth_flags, bool)
+            or not isinstance(noeth_flags, int)
+            or noeth_flags != 0
             or not str(noeth.get("h_sig") or "").strip()
         ):
             g3_ok = False
             violations.append(
-                f"noetheron_wasm_failed:ok={noeth.get('ok')!r},rc={noeth.get('rc')!r},flags={noeth.get('flags')!r}"
+                f"noetheron_wasm_failed:ok={noeth.get('ok')!r},rc={noeth_rc!r},flags={noeth_flags!r}"
             )
 
     if not g3_ok:

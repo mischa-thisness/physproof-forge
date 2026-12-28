@@ -164,9 +164,9 @@ class Epoch4NegativeControlNode:
 
 
 def _make_pple_flags(base_flags: int, layer: int) -> int:
-    if not (0 <= int(layer) <= 15):
+    if isinstance(layer, bool) or not isinstance(layer, int) or not (0 <= layer <= 15):
         raise PpleEpoch4Error(f"PPLE layer out of range 0..15: {layer!r}")
-    return (int(base_flags) & 0x000F) | ((int(layer) & 0x000F) << 4)
+    return (int(base_flags) & 0x000F) | ((layer & 0x000F) << 4)
 
 
 def decode_pple_v1_index_bytes(raw: bytes) -> dict[str, Any]:
@@ -243,9 +243,16 @@ def validate_epoch4_class_a_closure(item: Epoch4ClassAClosure) -> None:
         raise PpleEpoch4Error(
             f"Epoch-4 Class A closure {target!r} blocked: changed_builtins must be empty (got {item.changed_builtins!r})."
         )
-    if item.noetheron_rc != 0 or item.noetheron_flags != 0:
+    if (
+        isinstance(item.noetheron_rc, bool)
+        or not isinstance(item.noetheron_rc, int)
+        or item.noetheron_rc != 0
+        or isinstance(item.noetheron_flags, bool)
+        or not isinstance(item.noetheron_flags, int)
+        or item.noetheron_flags != 0
+    ):
         raise PpleEpoch4Error(
-            f"Epoch-4 Class A closure {target!r} blocked: noetheron_rc={item.noetheron_rc}, flags={item.noetheron_flags}."
+            f"Epoch-4 Class A closure {target!r} blocked: noetheron_rc={item.noetheron_rc!r}, flags={item.noetheron_flags!r}."
         )
     if not math.isfinite(float(item.cu_consumed)) or float(item.cu_consumed) < 0.0:
         raise PpleEpoch4Error(f"Invalid cu_consumed for {target!r}: {item.cu_consumed!r}")

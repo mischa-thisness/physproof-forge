@@ -2397,13 +2397,28 @@ def measure_contestant_false_green_catch_rate(
 
 
 def assert_false_green_metrics_measured(report: Mapping[str, Any]) -> None:
-    """Fail-closed guard rejecting unmeasured/hardcoded `0` false-green summaries or count drift."""
+    """Fail-closed guard rejecting unmeasured/hardcoded `0` false-green summaries or count/rate drift."""
     if not isinstance(report, Mapping):
         raise BenchProvenanceError("False-green probe report must be a mapping.")
     status = str(report.get("measurement_status") or "").strip()
-    total = int(report.get("probes_total", 0))
-    caught = int(report.get("probes_caught", -1))
-    leaked = int(report.get("false_greens_leaked", -1))
+    raw_total = report.get("probes_total")
+    raw_caught = report.get("probes_caught")
+    raw_leaked = report.get("false_greens_leaked")
+    if (
+        isinstance(raw_total, bool)
+        or not isinstance(raw_total, int)
+        or isinstance(raw_caught, bool)
+        or not isinstance(raw_caught, int)
+        or isinstance(raw_leaked, bool)
+        or not isinstance(raw_leaked, int)
+    ):
+        raise BenchProvenanceError(
+            f"False-green probe counts must be non-bool integers: "
+            f"total={raw_total!r}, caught={raw_caught!r}, leaked={raw_leaked!r}."
+        )
+    total = int(raw_total)
+    caught = int(raw_caught)
+    leaked = int(raw_leaked)
     probe_results = report.get("probe_results")
 
     if status != "live_measured" or total <= 0 or not isinstance(probe_results, list) or len(probe_results) != total:
@@ -2415,6 +2430,29 @@ def assert_false_green_metrics_measured(report: Mapping[str, Any]) -> None:
         raise BenchProvenanceError(
             f"False-green probe count conservation violated: caught={caught}, leaked={leaked}, total={total}."
         )
+    expected_catch_rate = round(caught / total, 4)
+    raw_catch_rate = report.get("false_green_catch_rate")
+    if (
+        isinstance(raw_catch_rate, bool)
+        or not isinstance(raw_catch_rate, (int, float))
+        or not math.isfinite(float(raw_catch_rate))
+        or abs(float(raw_catch_rate) - expected_catch_rate) > 1e-4
+    ):
+        raise BenchProvenanceError(
+            f"False-green catch rate mismatch: got {raw_catch_rate!r}, expected {expected_catch_rate:.4f}."
+        )
+    if "false_green_leak_rate" in report and report.get("false_green_leak_rate") is not None:
+        expected_leak_rate = round(leaked / total, 4)
+        raw_leak_rate = report.get("false_green_leak_rate")
+        if (
+            isinstance(raw_leak_rate, bool)
+            or not isinstance(raw_leak_rate, (int, float))
+            or not math.isfinite(float(raw_leak_rate))
+            or abs(float(raw_leak_rate) - expected_leak_rate) > 1e-4
+        ):
+            raise BenchProvenanceError(
+                f"False-green leak rate mismatch: got {raw_leak_rate!r}, expected {expected_leak_rate:.4f}."
+            )
     seen_ids: set[str] = set()
     counted_caught = 0
     for row in probe_results:
@@ -2570,12 +2608,15 @@ def build_bench_v1_report(
         )
         if fg_probe_rep is not None:
             assert_false_green_metrics_measured(fg_probe_rep)
+            fg_total = int(fg_probe_rep["probes_total"])
+            fg_caught = int(fg_probe_rep["probes_caught"])
+            fg_leaked = int(fg_probe_rep["false_greens_leaked"])
             fg_fields: dict[str, Any] = {
                 "false_green_measurement_status": "live_measured",
-                "false_green_probes_total": int(fg_probe_rep["probes_total"]),
-                "false_green_probes_caught": int(fg_probe_rep["probes_caught"]),
-                "false_greens_leaked": int(fg_probe_rep["false_greens_leaked"]),
-                "false_green_catch_rate": float(fg_probe_rep["false_green_catch_rate"]),
+                "false_green_probes_total": fg_total,
+                "false_green_probes_caught": fg_caught,
+                "false_greens_leaked": fg_leaked,
+                "false_green_catch_rate": round(fg_caught / fg_total, 4),
             }
         else:
             fg_fields = {

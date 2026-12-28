@@ -2771,13 +2771,40 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Disables nanoda_lib proves_target == True promotion gate in forge.engine_loop",
     ),
     GuardMutant(
-        mutant_id="engine_loop_nanoda_changed_builtins_disabled",
+        mutant_id="engine_loop_nanoda_ok_check_disabled",
         rel_path="forge/engine_loop.py",
-        anchor='        if changed_b is None or list(changed_b) != []:',
-        replacement='        if False and (changed_b is None or list(changed_b) != []):',
+        anchor='        if nanoda.get("ok") is not True:',
+        replacement='        if False and nanoda.get("ok") is not True:',
         positive_test="tests.test_engine_loop.TestEngineLoop.test_positive_closed_loop_promotion_all_three_kernels",
         negative_test="tests.test_engine_loop.TestEngineLoop.test_negative_three_kernel_gate_rejects_proves_target_false_and_nonempty_builtins",
-        description="Disables empty changed_builtins check in forge.engine_loop 3-kernel promotion gate",
+        description="Disables nanoda_lib ok == True check in forge.engine_loop 3-kernel promotion gate",
+    ),
+    GuardMutant(
+        mutant_id="engine_loop_stock_axioms_missing_disabled",
+        rel_path="forge/engine_loop.py",
+        anchor="    if not isinstance(raw_axioms, (list, tuple)) or not all(isinstance(a, str) and a.strip() for a in raw_axioms):",
+        replacement="    if False and (not isinstance(raw_axioms, (list, tuple)) or not all(isinstance(a, str) and a.strip() for a in raw_axioms)):",
+        positive_test="tests.test_engine_loop.TestEngineLoop.test_positive_closed_loop_promotion_all_three_kernels",
+        negative_test="tests.test_engine_loop.TestEngineLoop.test_negative_three_kernel_gate_rejects_proves_target_false_and_nonempty_builtins",
+        description="Allows missing or malformed stock_eval['axioms'] to masquerade as 0 axioms in forge.engine_loop",
+    ),
+    GuardMutant(
+        mutant_id="engine_loop_unsupported_tier_disabled",
+        rel_path="forge/engine_loop.py",
+        anchor='    if target.tier not in ("zero_axiom", "standard"):',
+        replacement='    if False and target.tier not in ("zero_axiom", "standard"):',
+        positive_test="tests.test_engine_loop.TestEngineLoop.test_positive_closed_loop_promotion_all_three_kernels",
+        negative_test="tests.test_engine_loop.TestEngineLoop.test_negative_three_kernel_gate_rejects_proves_target_false_and_nonempty_builtins",
+        description="Disables explicit target.tier allowlist guard in forge.engine_loop promotion gate",
+    ),
+    GuardMutant(
+        mutant_id="engine_loop_nanoda_changed_builtins_disabled",
+        rel_path="forge/engine_loop.py",
+        anchor="        if not isinstance(changed_b, (list, tuple)) or len(changed_b) != 0:",
+        replacement="        if False and (not isinstance(changed_b, (list, tuple)) or len(changed_b) != 0):",
+        positive_test="tests.test_engine_loop.TestEngineLoop.test_positive_closed_loop_promotion_all_three_kernels",
+        negative_test="tests.test_engine_loop.TestEngineLoop.test_negative_three_kernel_gate_rejects_proves_target_false_and_nonempty_builtins",
+        description="Disables empty list/tuple changed_builtins check in forge.engine_loop 3-kernel promotion gate",
     ),
     GuardMutant(
         mutant_id="engine_loop_blind_audit_self_collusion_disabled",
@@ -2791,7 +2818,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
     GuardMutant(
         mutant_id="engine_loop_noetheron_flags_check_disabled",
         rel_path="forge/engine_loop.py",
-        anchor='            or noeth.get("flags") != 0',
+        anchor="            or noeth_flags != 0",
         replacement="            or False",
         positive_test="tests.test_engine_loop.TestEngineLoop.test_positive_closed_loop_promotion_all_three_kernels",
         negative_test="tests.test_engine_loop.TestEngineLoop.test_negative_three_kernel_gate_rejects_blind_audit_collusion_and_noetheron_flags",
@@ -2825,6 +2852,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_crsi_sim_bakeoff.TestCrsiSimBakeoff.test_negative_heldout_only_rule_leakage_raises_heldout_leakage_error",
         description="Disables strict_enforce OOD witness leakage check in campaigns.crsi_sim_bakeoff.measure_ood_transfer_delta",
     ),
+    GuardMutant(
+        mutant_id="bakeoff_strict_evolve_only_r3_heldout_check_disabled",
+        rel_path="campaigns/crsi_sim_bakeoff.py",
+        anchor='        allowed_evolve_r3 = distill_evolve_only_rule_ids(split, "round3_sim_full")\n        assert_strict_evolve_only_rules(',
+        replacement='        allowed_evolve_r3 = distill_evolve_only_rule_ids(split, "round3_sim_full")\n        if False: assert_strict_evolve_only_rules(',
+        positive_test="tests.test_crsi_sim_bakeoff.TestCrsiSimBakeoff.test_strict_evolve_only_distillation_and_honest_ood_transfer",
+        negative_test="tests.test_crsi_sim_bakeoff.TestCrsiSimBakeoff.test_negative_heldout_only_rule_leakage_raises_heldout_leakage_error",
+        description="Disables strict_evolve_only held-out witness leakage check on round3_sim_full in build_bakeoff_sim_and_receipt",
+    ),
     # --- campaigns/physproof_bench_arena.py (live per-contestant false-green probe guard) ---
     GuardMutant(
         mutant_id="bench_false_green_unmeasured_zero_rejected_disabled",
@@ -2843,6 +2879,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_live_measured_per_contestant_false_green_catch_rate",
         negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_fabricated_or_inconsistent_false_green_metrics_rejected",
         description="Disables caught + leaked == total conservation check for per-contestant false-green probes",
+    ),
+    GuardMutant(
+        mutant_id="bench_false_green_catch_rate_forged_disabled",
+        rel_path="campaigns/physproof_bench_arena.py",
+        anchor="        or abs(float(raw_catch_rate) - expected_catch_rate) > 1e-4",
+        replacement="        or False",
+        positive_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_positive_live_measured_per_contestant_false_green_catch_rate",
+        negative_test="tests.test_physproof_bench_arena.TestPhysProofBenchArena.test_negative_fabricated_or_inconsistent_false_green_metrics_rejected",
+        description="Allows forged false_green_catch_rate mismatching caught/total in assert_false_green_metrics_measured",
     ),
     # --- campaigns/pple_fixtures.py (Epoch-4 chaining & Class A/C provenance guards) ---
     GuardMutant(
@@ -2871,6 +2916,22 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_omnibus_and_pple.TestPpleV1Fixtures.test_epoch4_chaining_class_a_and_class_c_and_edge_wasm",
         negative_test="tests.test_omnibus_and_pple.TestPpleV1Fixtures.test_negative_epoch4_unverified_class_a_and_bad_class_c_and_wrong_base_rejected",
         description="Disables Epoch 1-3 base chain check (epoch_id==3, episode_id>=31) before appending Epoch 4",
+    ),
+    GuardMutant(
+        mutant_id="pple_epoch4_class_a_noetheron_bool_rejected_disabled",
+        rel_path="campaigns/pple_fixtures.py",
+        anchor=(
+            "        isinstance(item.noetheron_rc, bool)\n"
+            "        or not isinstance(item.noetheron_rc, int)\n"
+            "        or item.noetheron_rc != 0\n"
+            "        or isinstance(item.noetheron_flags, bool)\n"
+            "        or not isinstance(item.noetheron_flags, int)\n"
+            "        or item.noetheron_flags != 0"
+        ),
+        replacement="        item.noetheron_rc != 0 or item.noetheron_flags != 0",
+        positive_test="tests.test_omnibus_and_pple.TestPpleV1Fixtures.test_epoch4_chaining_class_a_and_class_c_and_edge_wasm",
+        negative_test="tests.test_omnibus_and_pple.TestPpleV1Fixtures.test_negative_epoch4_unverified_class_a_and_bad_class_c_and_wrong_base_rejected",
+        description="Allows bool False to bypass noetheron_rc/noetheron_flags == 0 check in validate_epoch4_class_a_closure",
     ),
 )
 

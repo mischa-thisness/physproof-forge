@@ -267,7 +267,23 @@ class TestPpleV1Fixtures(unittest.TestCase):
                 ],
             )
 
-        # 4. Chaining Epoch 4 onto an Epoch 1 (6-episode) engine.bin MUST fail closed
+        # 4. Bool `noetheron_rc=False` or `noetheron_flags=False` (`False == 0`) MUST fail closed
+        for bad_kwargs in ({"noetheron_rc": False}, {"noetheron_flags": False}):
+            with self.subTest(bad_noetheron_bool=bad_kwargs):
+                with self.assertRaises(PpleEpoch4Error):
+                    build_epoch4_pple_v1_bundle(
+                        base_engine_bin_bytes=base_bin,
+                        class_a_closures=[
+                            Epoch4ClassAClosure(
+                                target="PhysProof.BoolNoeth.Cert",
+                                closure_sha256=good_sha,
+                                nanoda_proves_target=True,
+                                **bad_kwargs,
+                            )
+                        ],
+                    )
+
+        # 5. Chaining Epoch 4 onto an Epoch 1 (6-episode) engine.bin MUST fail closed
         ep1_bundle = generate_split_pple_v1_fixtures(cert1_sha256=good_sha, cert2_sha256=good_sha)
         with self.assertRaises(PpleEpoch4Error):
             build_epoch4_pple_v1_bundle(

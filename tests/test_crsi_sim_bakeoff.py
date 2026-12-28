@@ -294,6 +294,21 @@ class TestCrsiSimBakeoff(unittest.TestCase):
                 strict_enforce=True,
             )
 
+        # Forged held-out-only witness in round3_sim_full MUST also raise HeldOutLeakageError under strict_evolve_only=True
+        strict_payload = build_remote_bakeoff_payload(strict_evolve_only=True)
+        tampered_eval = _mock_remote_eval(strict_payload)
+        for row in tampered_eval["results"]:
+            if row["scaffold_id"] == "round3_sim_full" and row["split"] == "held_out" and row.get("winning"):
+                row["winning"]["cand_id"] = "FORGED_HELDOUT_ONLY_R3_RULE"
+                break
+        with tempfile.TemporaryDirectory() as td:
+            with self.assertRaises(HeldOutLeakageError):
+                build_bakeoff_sim_and_receipt(
+                    remote_eval=tampered_eval,
+                    sim_ledger_out=Path(td) / "sim_r3_leak.json",
+                    strict_evolve_only=True,
+                )
+
     def test_execute_forwards_strict_evolve_only_and_registered_engine_sessions(self) -> None:
         for good in ("exp-crsi-sim-bakeoff-u1", "exp-eng-bench-u1", "exp-eng-prover-u3"):
             ok, err = validate_bakeoff_session_name(good)

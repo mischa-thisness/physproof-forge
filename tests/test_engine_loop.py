@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 from pathlib import Path
 import sys
@@ -255,6 +256,86 @@ class TestEngineLoop(unittest.TestCase):
         v3 = verify_three_kernel_promotion_gate(target, code, bad_prelude)
         self.assertFalse(v3.promoted)
         self.assertIn("dual_kernel_cic0", v3.failed_gates)
+
+        # 4. nanoda_report `ok=False` with `proves_target=True`, `changed_builtins=""`,
+        #    `raw_bytes=True`, `wasm_elapsed_ms=-5.0` or `False` MUST all fail closed!
+        for label, bad_patch in (
+            ("ok_false", {"ok": False}),
+            ("empty_str_builtins", {"changed_builtins": ""}),
+            ("bool_raw_bytes", {"raw_bytes": True}),
+            ("neg_elapsed", {"wasm_elapsed_ms": -5.0}),
+            ("bool_elapsed", {"wasm_elapsed_ms": False}),
+        ):
+            with self.subTest(nanoda_case=label):
+                ev_bad = ThreeKernelEvidence(
+                    claimant_id=base_ev.claimant_id,
+                    stock_eval=base_ev.stock_eval,
+                    root_gates_passed=True,
+                    ndjson_text=base_ev.ndjson_text,
+                    reference_ndjson_text=base_ev.reference_ndjson_text,
+                    nanoda_report={**dict(base_ev.nanoda_report or {}), **bad_patch},
+                    noetheron_report=base_ev.noetheron_report,
+                    blind_audits=base_ev.blind_audits,
+                )
+                vb = verify_three_kernel_promotion_gate(target, code, ev_bad)
+                self.assertFalse(vb.promoted)
+                self.assertIn("dual_kernel_cic0", vb.failed_gates)
+
+        # 5. Missing/None stock_eval["axioms"] MUST fail closed (never treated as 0 axioms)!
+        for bad_ax in (None, "propext", [123], [""]):
+            with self.subTest(stock_axioms=bad_ax):
+                se_bad = dict(base_ev.stock_eval)
+                if bad_ax is None:
+                    se_bad.pop("axioms", None)
+                else:
+                    se_bad["axioms"] = bad_ax
+                ev_ax = ThreeKernelEvidence(
+                    claimant_id=base_ev.claimant_id,
+                    stock_eval=se_bad,
+                    root_gates_passed=True,
+                    ndjson_text=base_ev.ndjson_text,
+                    reference_ndjson_text=base_ev.reference_ndjson_text,
+                    nanoda_report=base_ev.nanoda_report,
+                    noetheron_report=base_ev.noetheron_report,
+                    blind_audits=base_ev.blind_audits,
+                )
+                vax = verify_three_kernel_promotion_gate(target, code, ev_ax)
+                self.assertFalse(vax.promoted)
+                self.assertIn("stock_lean_v4_37", vax.failed_gates)
+
+        # 6. Unsupported target.tier MUST fail closed even with root_gates_passed=False & ndjson_text=None!
+        bogus_target = dataclasses.replace(target, tier="bogus_tier")
+        ev_bogus = ThreeKernelEvidence(
+            claimant_id=base_ev.claimant_id,
+            stock_eval=base_ev.stock_eval,
+            root_gates_passed=False,
+            ndjson_text=None,
+            reference_ndjson_text=None,
+            nanoda_report=None,
+            noetheron_report=None,
+            blind_audits=base_ev.blind_audits,
+        )
+        vt = verify_three_kernel_promotion_gate(bogus_target, code, ev_bogus)
+        self.assertFalse(vt.promoted)
+        self.assertFalse(vt.gate_checks["stock_lean_v4_37"])
+        self.assertTrue(any("unsupported_target_tier" in x for x in vt.violations))
+
+        # 7. Bool rc/flags in noetheron_report (`False == 0`) MUST fail closed!
+        for bad_noeth in ({"rc": False}, {"flags": False}):
+            with self.subTest(noeth_bool=bad_noeth):
+                ev_nb = ThreeKernelEvidence(
+                    claimant_id=base_ev.claimant_id,
+                    stock_eval=base_ev.stock_eval,
+                    root_gates_passed=True,
+                    ndjson_text=base_ev.ndjson_text,
+                    reference_ndjson_text=base_ev.reference_ndjson_text,
+                    nanoda_report=base_ev.nanoda_report,
+                    noetheron_report={**dict(base_ev.noetheron_report or {}), **bad_noeth},
+                    blind_audits=base_ev.blind_audits,
+                )
+                vnb = verify_three_kernel_promotion_gate(target, code, ev_nb)
+                self.assertFalse(vnb.promoted)
+                self.assertIn("dual_kernel_cic0", vnb.failed_gates)
 
     def test_negative_three_kernel_gate_rejects_blind_audit_collusion_and_noetheron_flags(self) -> None:
         target = _make_sample_target()

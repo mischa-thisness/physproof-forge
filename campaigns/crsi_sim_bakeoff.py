@@ -1570,6 +1570,19 @@ def build_bakeoff_sim_and_receipt(
     ho_r0 = _verify_and_audit_eval_rows(by_sc_split.get(("baseline_r0", "held_out"), []), tmap)
     ho_r3 = _verify_and_audit_eval_rows(by_sc_split.get(("round3_sim_full", "held_out"), []), tmap)
     ho_r4 = _verify_and_audit_eval_rows(by_sc_split.get(("round4_rule9_pruned", "held_out"), []), tmap)
+    if strict_evolve_only:
+        allowed_evolve_r0 = distill_evolve_only_rule_ids(split, "baseline_r0")
+        assert_strict_evolve_only_rules(
+            [str(w.get("cand_id") or "") for w in ho_r0["stock_witnesses"]],
+            allowed_evolve_r0,
+            context="build_bakeoff_sim_and_receipt:heldout_baseline_r0",
+        )
+        allowed_evolve_r3 = distill_evolve_only_rule_ids(split, "round3_sim_full")
+        assert_strict_evolve_only_rules(
+            [str(w.get("cand_id") or "") for w in ho_r3["stock_witnesses"]],
+            allowed_evolve_r3,
+            context="build_bakeoff_sim_and_receipt:heldout_round3_sim",
+        )
     allowed_evolve_r4 = distill_evolve_only_rule_ids(split, "round4_rule9_pruned")
     ood_transfer = measure_ood_transfer_delta(
         evolve_baseline=ev_r0,
