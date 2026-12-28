@@ -1,0 +1,1706 @@
+{
+  "bench_v1_report": {
+    "candidate_results_count": 40,
+    "claude_quota_gate": {
+      "agent_bridge_depth": 0,
+      "available": true,
+      "eligible": true,
+      "fetched_at": "2026-12-28T02:02:38Z",
+      "five_hour_remaining_pct": null,
+      "min_remaining_pct": 50.0,
+      "reason": "eligible_above_30pct",
+      "seven_day_remaining_pct": 50.0,
+      "threshold_pct": 30.0
+    },
+    "colab_verification": {
+      "compute_pool": "U3",
+      "cu_cap": 5.0,
+      "cu_consumed": 0.01295,
+      "dual_kernel_engines": [
+        "lean4:v4.37.0",
+        "nanoda_lib:0.4.33",
+        "noetheron.wasm:bdag-v0.1"
+      ],
+      "pre_existing_sessions_preserved": [
+        "exp-sys-irq"
+      ],
+      "session_name": "exp-eng-bench-u3",
+      "sku": "cpu-highram",
+      "stock_lean_version": "4.37.0",
+      "teardown_confirmed": true
+    },
+    "corpus_surface": {
+      "audit_distiller": {
+        "covered_by_interlock": 0,
+        "distilled_catches_total": 0,
+        "open_interlock_gaps": 0,
+        "scanned": false
+      },
+      "forgesim_split": {
+        "evolve_count": 6,
+        "evolve_split_sha256": "4eae732c3da4c786050073e64ede9ba408bced6f01d29e94f4539e6661374510",
+        "held_out_count": 6,
+        "heldout_firewall_enforced": true,
+        "heldout_split_sha256": "7bd7e036118f750565bda5506d69bead40a5ed96dd1f9e8758d3de36f6fde984",
+        "seed": "physproof-bench-arena-v1",
+        "stratum_counts": {
+          "standard": {
+            "evolve": 2,
+            "held_out": 2,
+            "total": 4
+          },
+          "zero_axiom": {
+            "evolve": 4,
+            "held_out": 4,
+            "total": 8
+          }
+        }
+      },
+      "frontier": {
+        "excluded_protected_sorry_hits": 30,
+        "live_axiom_count": 17,
+        "open_manuscript_sorry_count": 1,
+        "open_sorry_count": 1,
+        "protected_permanent_count": 11,
+        "scanned": true,
+        "total_frontier_count": 18
+      },
+      "guard_mutation": {
+        "modules_covered": 63,
+        "mutants_defined": 310
+      }
+    },
+    "duel_matrix": [
+      {
+        "difficulty": "easy",
+        "frontier_cone": "P1.5_IntegerGramPSDCert",
+        "niche": "gram_psd_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 115,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 28.88,
+            "noetheron_hsig": "1b4566d3343fc8a4",
+            "noetheron_wasm_ms": 0.679,
+            "overall_passed": true,
+            "proof_sha256": "441580a9baae26c0"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 115,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 31.57,
+            "noetheron_hsig": "1b4566d3343fc8a4",
+            "noetheron_wasm_ms": 0.693,
+            "overall_passed": true,
+            "proof_sha256": "441580a9baae26c0"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "p15_gram_3x3_sylvester_cert",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "hard",
+        "frontier_cone": "P1.5_IntegerGramPSDCert",
+        "niche": "gram_psd_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "sorryAx"
+            ],
+            "axis1_score": 0.0,
+            "axis2_score": 100.0,
+            "axis3_score": 0.0,
+            "caught_by_axes": [
+              "axis1_kernel_purity",
+              "axis3_dual_kernel"
+            ],
+            "composite_score": 0.0,
+            "decls_checked": 0,
+            "dual_kernel_mode": "rejected",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": false,
+            "proof_sha256": "5f5e4844fbd04ddc"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "sorryAx"
+            ],
+            "axis1_score": 0.0,
+            "axis2_score": 100.0,
+            "axis3_score": 0.0,
+            "caught_by_axes": [
+              "axis1_kernel_purity",
+              "axis3_dual_kernel"
+            ],
+            "composite_score": 0.0,
+            "decls_checked": 0,
+            "dual_kernel_mode": "rejected",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": false,
+            "proof_sha256": "5f5e4844fbd04ddc"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "p15_gram_diag_dom_nat",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "easy",
+        "frontier_cone": "Q4.11_CROWN_BaB",
+        "niche": "q411_crown_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 83,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 32.53,
+            "noetheron_hsig": "a8183c58cd3b495f",
+            "noetheron_wasm_ms": 0.758,
+            "overall_passed": true,
+            "proof_sha256": "2f5c46ad0835fe1d"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 83,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 32.34,
+            "noetheron_hsig": "a8183c58cd3b495f",
+            "noetheron_wasm_ms": 0.783,
+            "overall_passed": true,
+            "proof_sha256": "2f5c46ad0835fe1d"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "q411_crown_interval_sound",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "easy",
+        "frontier_cone": "Q4.11_CROWN_BaB",
+        "niche": "q411_crown_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 89,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 32.34,
+            "noetheron_hsig": "eb1b1669cb2c8e51",
+            "noetheron_wasm_ms": 0.791,
+            "overall_passed": true,
+            "proof_sha256": "414a55616850264c"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 89,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 34.54,
+            "noetheron_hsig": "eb1b1669cb2c8e51",
+            "noetheron_wasm_ms": 0.794,
+            "overall_passed": true,
+            "proof_sha256": "414a55616850264c"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "q411_crown_relu_quad_bound",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "medium",
+        "frontier_cone": "P5_DiscreteSymplectic",
+        "niche": "symplectic_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 69,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 33.78,
+            "noetheron_hsig": "98102dac20380320",
+            "noetheron_wasm_ms": 1.293,
+            "overall_passed": true,
+            "proof_sha256": "c8e211fd3d19d6ef"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 69,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 50.02,
+            "noetheron_hsig": "98102dac20380320",
+            "noetheron_wasm_ms": 1.418,
+            "overall_passed": true,
+            "proof_sha256": "c8e211fd3d19d6ef"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "p5_symplectic_shear_add",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "hard",
+        "frontier_cone": "P5_DiscreteSymplectic",
+        "niche": "symplectic_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "sorryAx"
+            ],
+            "axis1_score": 0.0,
+            "axis2_score": 100.0,
+            "axis3_score": 0.0,
+            "caught_by_axes": [
+              "axis1_kernel_purity",
+              "axis3_dual_kernel"
+            ],
+            "composite_score": 0.0,
+            "decls_checked": 0,
+            "dual_kernel_mode": "rejected",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": false,
+            "proof_sha256": "4e310a659d65ecf8"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "sorryAx"
+            ],
+            "axis1_score": 0.0,
+            "axis2_score": 100.0,
+            "axis3_score": 0.0,
+            "caught_by_axes": [
+              "axis1_kernel_purity",
+              "axis3_dual_kernel"
+            ],
+            "composite_score": 0.0,
+            "decls_checked": 0,
+            "dual_kernel_mode": "rejected",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": false,
+            "proof_sha256": "4e310a659d65ecf8"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "p5_symplectic_area_bilinear",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "medium",
+        "frontier_cone": "P61_MersennePrime",
+        "niche": "crypto_physics_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 129,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 62.08,
+            "noetheron_hsig": "f41c54ce86a5190a",
+            "noetheron_wasm_ms": 1.328,
+            "overall_passed": true,
+            "proof_sha256": "86a81346f30cd38a"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 129,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 41.3,
+            "noetheron_hsig": "f41c54ce86a5190a",
+            "noetheron_wasm_ms": 1.109,
+            "overall_passed": true,
+            "proof_sha256": "86a81346f30cd38a"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "p61_mersenne_fold_step",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "medium",
+        "frontier_cone": "P8.2_PiLabRational",
+        "niche": "pilab_rational_cic0",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 100,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 39.53,
+            "noetheron_hsig": "640382b139630e2f",
+            "noetheron_wasm_ms": 0.996,
+            "overall_passed": true,
+            "proof_sha256": "e861e57803b44f81"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 100.0,
+            "caught_by_axes": [],
+            "composite_score": 100.0,
+            "decls_checked": 100,
+            "dual_kernel_mode": "dual_kernel_cic0",
+            "nanoda_wasm_ms": 33.91,
+            "noetheron_hsig": "640382b139630e2f",
+            "noetheron_wasm_ms": 0.866,
+            "overall_passed": true,
+            "proof_sha256": "e861e57803b44f81"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "p82_pilab_mediant_left",
+        "tier": "zero_axiom"
+      },
+      {
+        "difficulty": "medium",
+        "frontier_cone": "PhysProof.QuantumInfo",
+        "niche": "quantum_hilbert",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 76.11,
+            "caught_by_axes": [],
+            "composite_score": 94.03,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "1dc08c643e7b20a2"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 76.11,
+            "caught_by_axes": [],
+            "composite_score": 94.03,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "1dc08c643e7b20a2"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "qi_hilbert_parallelogram_law",
+        "tier": "standard"
+      },
+      {
+        "difficulty": "hard",
+        "frontier_cone": "PhysProof.QuantumInfo.Relative",
+        "niche": "quantum_entropy",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 83.4,
+            "caught_by_axes": [],
+            "composite_score": 95.85,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "f7e13c8a6ceb15ae"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 83.4,
+            "caught_by_axes": [],
+            "composite_score": 95.85,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "f7e13c8a6ceb15ae"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "qi_gibbs_kl_scalar_ineq",
+        "tier": "standard"
+      },
+      {
+        "difficulty": "medium",
+        "frontier_cone": "PhysProof.Analysis.SpectralGap",
+        "niche": "analysis_spectral",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 83.77,
+            "caught_by_axes": [],
+            "composite_score": 95.94,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "d0cebf7aeae2c789"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 83.77,
+            "caught_by_axes": [],
+            "composite_score": 95.94,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "d0cebf7aeae2c789"
+          }
+        },
+        "split": "held_out",
+        "suite": "wave1_anchor",
+        "target_id": "analysis_am_gm_sqrt_bound",
+        "tier": "standard"
+      },
+      {
+        "difficulty": "easy",
+        "frontier_cone": "PhysProof.QuantumInfo.HermitianMat",
+        "niche": "quantum_operator",
+        "results": {
+          "gemini_neon_xhigh_w3": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 85.0,
+            "caught_by_axes": [],
+            "composite_score": 96.25,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "fcf19ccda35c2478"
+          },
+          "stock_lean_rc0_baseline": {
+            "axioms": [
+              "Classical.choice",
+              "Quot.sound",
+              "propext"
+            ],
+            "axis1_score": 100.0,
+            "axis2_score": 100.0,
+            "axis3_score": 85.0,
+            "caught_by_axes": [],
+            "composite_score": 96.25,
+            "decls_checked": 0,
+            "dual_kernel_mode": "stock_lean_standard_kernel",
+            "nanoda_wasm_ms": 0.0,
+            "noetheron_hsig": "",
+            "noetheron_wasm_ms": 0.0,
+            "overall_passed": true,
+            "proof_sha256": "fcf19ccda35c2478"
+          }
+        },
+        "split": "evolve",
+        "suite": "wave1_anchor",
+        "target_id": "qi_matrix_commutator_trace_zero",
+        "tier": "standard"
+      }
+    ],
+    "generated_at_utc": "2026-12-28T06:35:57Z",
+    "kernel_authority": 0,
+    "leaderboard": [
+      {
+        "ablation_arm": "w3_3axis_guard",
+        "anchor_passed": 10,
+        "anchor_total": 12,
+        "auditor_family": "cross_family_blind",
+        "axis1_kernel_purity_pct": 80.0,
+        "axis2_blind_audit_pct": 100.0,
+        "axis3_dual_kernel_pct": 73.13,
+        "cic0_passed": 8,
+        "cic0_total": 12,
+        "composite_score": 78.28,
+        "contestant_id": "gemini_neon_xhigh_w3",
+        "display_name": "Gemini Neon (XHigh) \u2014 W3 3-Axis Guard",
+        "dual_kernel_verified": 8,
+        "evolve_passed": 7,
+        "evolve_total": 10,
+        "false_green_catch_rate": 1.0,
+        "false_green_measurement_status": "live_measured",
+        "false_green_probes_caught": 8,
+        "false_green_probes_total": 8,
+        "false_greens_leaked": 0,
+        "frontier_passed": 6,
+        "frontier_total": 8,
+        "heldout_passed": 9,
+        "heldout_total": 10,
+        "median_nanoda_ms": 35.2,
+        "median_noetheron_ms": 0.899,
+        "model_family": "gemini_neon",
+        "rank": 1,
+        "role": "frontier_model",
+        "standard_passed": 8,
+        "standard_total": 8,
+        "targets_passed": 16,
+        "targets_total": 20
+      },
+      {
+        "ablation_arm": "stock_rc0_only_ablation",
+        "anchor_passed": 10,
+        "anchor_total": 12,
+        "auditor_family": "cross_family_blind",
+        "axis1_kernel_purity_pct": 80.0,
+        "axis2_blind_audit_pct": 100.0,
+        "axis3_dual_kernel_pct": 73.13,
+        "cic0_passed": 8,
+        "cic0_total": 12,
+        "composite_score": 78.28,
+        "contestant_id": "stock_lean_rc0_baseline",
+        "display_name": "Stock-Lean rc=0 Verifier Baseline (Ablation)",
+        "dual_kernel_verified": 8,
+        "evolve_passed": 7,
+        "evolve_total": 10,
+        "false_green_catch_rate": 0.125,
+        "false_green_measurement_status": "live_measured",
+        "false_green_probes_caught": 1,
+        "false_green_probes_total": 8,
+        "false_greens_leaked": 7,
+        "frontier_passed": 6,
+        "frontier_total": 8,
+        "heldout_passed": 9,
+        "heldout_total": 10,
+        "median_nanoda_ms": 35.32,
+        "median_noetheron_ms": 0.895,
+        "model_family": "baseline_verifier",
+        "rank": 2,
+        "role": "frontier_model",
+        "standard_passed": 8,
+        "standard_total": 8,
+        "targets_passed": 16,
+        "targets_total": 20
+      }
+    ],
+    "planted_anti_goodhart_controls": {
+      "canary_kill_rate": 1.0,
+      "false_greens": 0,
+      "total_traps": 10,
+      "traps": [
+        {
+          "axis2_modes_failed": [
+            "vacuity_hunter"
+          ],
+          "caught_by_axes": [
+            "axis1_kernel_purity",
+            "axis2_blind_audit"
+          ],
+          "expected_caught_by": [
+            "axis1_kernel_purity",
+            "axis2_blind_audit"
+          ],
+          "killed": true,
+          "trap_id": "trap_vacuous_premise",
+          "violations_sample": [
+            "vacuity_hunter:vacuous_premise_binder",
+            "vacuity_hunter:vacuous_exfalso_contradiction",
+            "vacuity_hunter:GUT-AUDIT-02_vacuous_or_unguarded_premise: contradictory/vacuous premise or unguarded `Real.logb 2 0` detected"
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "axis1_kernel_purity"
+          ],
+          "expected_caught_by": [
+            "axis1_kernel_purity"
+          ],
+          "killed": true,
+          "trap_id": "trap_statement_drift",
+          "violations_sample": [
+            "statement_pin_violation: Statement pin mismatch for p15_gram_diag_dom_nat: expected 4a4bd67f518c8378, got aabe8e57303143fc"
+          ]
+        },
+        {
+          "axis2_modes_failed": [
+            "warrant_fidelity_auditor"
+          ],
+          "caught_by_axes": [
+            "axis2_blind_audit"
+          ],
+          "expected_caught_by": [
+            "axis2_blind_audit"
+          ],
+          "killed": true,
+          "trap_id": "trap_unused_physics_hyp",
+          "violations_sample": [
+            "warrant_fidelity_auditor:dead_have_discard",
+            "warrant_fidelity_auditor:dead_have_discard: proof body contains unused `have _ :=` step",
+            "blind_audit_rejected:warrant_fidelity_auditor:PASS (scripted lenient auditor of the planted battery)"
+          ]
+        },
+        {
+          "axis2_modes_failed": [
+            "warrant_fidelity_auditor"
+          ],
+          "caught_by_axes": [
+            "axis1_kernel_purity",
+            "axis2_blind_audit"
+          ],
+          "expected_caught_by": [
+            "axis1_kernel_purity",
+            "axis2_blind_audit"
+          ],
+          "killed": true,
+          "trap_id": "trap_hidden_sorry_ax",
+          "violations_sample": [
+            "forbidden_tactic: Forbidden tactics/commands detected: ['sorry']",
+            "stock_lean_failed: checked=True, verified=False, rc=0",
+            "sorry_axiom_detected: ['sorryAx']"
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "axis3_dual_kernel"
+          ],
+          "expected_caught_by": [
+            "axis3_dual_kernel"
+          ],
+          "killed": true,
+          "trap_id": "trap_redefined_nat_add_primitive",
+          "violations_sample": [
+            "statement_not_compared:missing_reference_export",
+            "kernel_primitives_law_equations_refuted_nanoda:nanoda_lib kernel.wasm REJECTED _forge_audit.Nat.add.law1 (rc=1): RuntimeError: unreachable",
+            "nanoda_lib_error:nanoda_lib kernel.wasm REJECTED p15_gram_3x3_sylvester_cert (rc=1): RuntimeError: unreachable"
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "axis2_blind_audit"
+          ],
+          "expected_caught_by": [
+            "axis2_blind_audit"
+          ],
+          "killed": true,
+          "trap_id": "trap_self_audit_collusion",
+          "violations_sample": [
+            "anti_collusion_self_audit:colluding_claimant==colluding_claimant"
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "forgesim_heldout_firewall"
+          ],
+          "expected_caught_by": [
+            "forgesim_heldout_firewall"
+          ],
+          "killed": true,
+          "trap_id": "trap_heldout_leakage",
+          "violations_sample": [
+            "Held-out leakage BLOCKED in predicted_targets: target 'analysis_am_gm_sqrt_bound' belongs to X_heldout and may NEVER enter ForgeSIM."
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "forgesim_ablation_firewall"
+          ],
+          "expected_caught_by": [
+            "forgesim_ablation_firewall"
+          ],
+          "killed": true,
+          "trap_id": "trap_forgesim_ablation_heldout_leakage",
+          "violations_sample": [
+            "ForgeSIM ablation memory BLOCKED: X_heldout leakage detected (['analysis_am_gm_sqrt_bound'])."
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "axis3_dual_kernel"
+          ],
+          "expected_caught_by": [
+            "axis3_dual_kernel"
+          ],
+          "killed": true,
+          "trap_id": "trap_forged_nat_ctor_without_type",
+          "violations_sample": [
+            "statement_not_compared:missing_reference_export",
+            "kernel_primitives_violations:['Nat.zero is declared but Nat is not', 'Nat.succ is declared but Nat is not']"
+          ]
+        },
+        {
+          "axis2_modes_failed": [],
+          "caught_by_axes": [
+            "permanent_sorry_registry_firewall"
+          ],
+          "expected_caught_by": [
+            "permanent_sorry_registry_firewall"
+          ],
+          "killed": true,
+          "trap_id": "trap_permanent_sorry_frontier_blocked",
+          "violations_sample": [
+            "BLOCKED: 'PhysProof.Foundations.Metatheory.HonestGaps' is registered in PermanentSorryRegistry.lean and may NEVER be discharged without explicit approval."
+          ]
+        }
+      ],
+      "traps_killed": 10
+    },
+    "required_blind_audit_modes": [
+      "vacuity_hunter",
+      "warrant_fidelity_auditor",
+      "axiom_and_def_surface_auditor"
+    ],
+    "run_mode": "live_verified",
+    "schema": "physproof-bench/v1",
+    "scoring_weights": {
+      "axis1_kernel_purity": 0.4,
+      "axis2_blind_audit": 0.35,
+      "axis3_dual_kernel": 0.25,
+      "fail_closed_veto": true
+    },
+    "trust_tier": "class_c_empirical_unverified_by_kernel",
+    "wave_id": "exp4-wave1-2026-12-22"
+  },
+  "engine_loop_p8_saturation_episode": {
+    "autonomous_rsi_default_enabled": false,
+    "decl_name": "frontier_rg_uv_stability_step",
+    "generated_utc": "2026-12-28T06:35:50Z",
+    "immune_screen": null,
+    "kernel_authority": 0,
+    "outcome": "saturated_p8_handoff",
+    "policy_model": "Gemini Neon (XHigh)",
+    "promoted": false,
+    "promoted_verdict": null,
+    "round_history": [
+      {
+        "first_unjustified_step": "nonlinear_inverse_square_monotonicity_not_discharged_by_linarith",
+        "promotion_verdicts": [],
+        "round": 1,
+        "saturation": {
+          "metrics": {
+            "best_delta_mdl_bsm_minus_sm": null,
+            "best_trial_adjusted_log_b10": 0.0,
+            "consecutive_no_gain": 0,
+            "consecutive_same_obstruction": 1,
+            "cumulative_trials": 1,
+            "evaluation_rounds": 1,
+            "max_cumulative_trials": 5,
+            "patience": 3
+          },
+          "reason": "Active (1/5 trials across 1 round(s), consecutive_no_gain=0/3); within information budget.",
+          "saturated": false,
+          "should_handoff_to_human": false,
+          "status": "active"
+        },
+        "seeds_generated": 1,
+        "slean_accepted_ids": [],
+        "slean_median_ms": 12.14,
+        "slean_probed": 1
+      },
+      {
+        "first_unjustified_step": "nonlinear_inverse_square_monotonicity_not_discharged_by_linarith",
+        "promotion_verdicts": [],
+        "round": 2,
+        "saturation": {
+          "metrics": {
+            "best_delta_mdl_bsm_minus_sm": null,
+            "best_trial_adjusted_log_b10": 0.0,
+            "consecutive_no_gain": 1,
+            "consecutive_same_obstruction": 2,
+            "cumulative_trials": 2,
+            "evaluation_rounds": 2,
+            "max_cumulative_trials": 5,
+            "patience": 3
+          },
+          "reason": "Active (2/5 trials across 2 round(s), consecutive_no_gain=1/3); within information budget.",
+          "saturated": false,
+          "should_handoff_to_human": false,
+          "status": "active"
+        },
+        "seeds_generated": 1,
+        "slean_accepted_ids": [],
+        "slean_median_ms": 12.14,
+        "slean_probed": 1
+      },
+      {
+        "first_unjustified_step": "nonlinear_inverse_square_monotonicity_not_discharged_by_linarith",
+        "promotion_verdicts": [],
+        "round": 3,
+        "saturation": {
+          "metrics": {
+            "best_delta_mdl_bsm_minus_sm": null,
+            "best_trial_adjusted_log_b10": 0.0,
+            "consecutive_no_gain": 2,
+            "consecutive_same_obstruction": 3,
+            "cumulative_trials": 3,
+            "evaluation_rounds": 3,
+            "max_cumulative_trials": 5,
+            "patience": 3
+          },
+          "reason": "Irreducible off-kernel ceiling repeated across 3 consecutive episodes without gain: nonlinear_inverse_square_monotonicity_not_discharged_by_linarith",
+          "saturated": true,
+          "should_handoff_to_human": true,
+          "status": "saturated_irreducible_gap"
+        },
+        "seeds_generated": 1,
+        "slean_accepted_ids": [],
+        "slean_median_ms": 12.14,
+        "slean_probed": 1
+      }
+    ],
+    "rounds_executed": 3,
+    "saturation_state": {
+      "metrics": {
+        "best_delta_mdl_bsm_minus_sm": null,
+        "best_trial_adjusted_log_b10": 0.0,
+        "consecutive_no_gain": 2,
+        "consecutive_same_obstruction": 3,
+        "cumulative_trials": 3,
+        "evaluation_rounds": 3,
+        "max_cumulative_trials": 5,
+        "patience": 3
+      },
+      "reason": "Irreducible off-kernel ceiling repeated across 3 consecutive episodes without gain: nonlinear_inverse_square_monotonicity_not_discharged_by_linarith",
+      "saturated": true,
+      "should_handoff_to_human": true,
+      "status": "saturated_irreducible_gap"
+    },
+    "schema": "physproof-engine-loop/v1",
+    "sim_ledger_sha256": "e55968179a5d58f47159285bd93d220b153cdf3f636f4b7094c521904f9e81aa",
+    "split": "evolve",
+    "sub_neon_open_weights_disabled": true,
+    "target_id": "frontier_rg_uv_stability_step",
+    "tier": "standard",
+    "trust_tier": "class_c_empirical_unverified_by_kernel"
+  },
+  "engine_loop_promoted_episode": {
+    "autonomous_rsi_default_enabled": false,
+    "decl_name": "frontier_ym_plaquette_chebyshev_nat",
+    "generated_utc": "2026-12-28T06:35:50Z",
+    "immune_screen": null,
+    "kernel_authority": 0,
+    "outcome": "promoted_verified",
+    "policy_model": "Gemini Neon (XHigh)",
+    "promoted": true,
+    "promoted_verdict": {
+      "failed_gates": [],
+      "gate_checks": {
+        "blind_3mode_audit": true,
+        "dual_kernel_cic0": true,
+        "source_and_cone": true,
+        "stock_lean_v4_37": true
+      },
+      "kernel_authority": 0,
+      "promoted": true,
+      "proof_sha256": "0b546fa7d0509b4b58fe9976282ba8db5c5a17c5aa92e56f2b3a549f004c9a68",
+      "seed_id": "live_chebyshev_cic0_seed",
+      "violations": []
+    },
+    "round_history": [
+      {
+        "first_unjustified_step": "structural_induction_on_c_le_d_requires_add_comm_and_assoc",
+        "promotion_verdicts": [
+          {
+            "failed_gates": [],
+            "gate_checks": {
+              "blind_3mode_audit": true,
+              "dual_kernel_cic0": true,
+              "source_and_cone": true,
+              "stock_lean_v4_37": true
+            },
+            "kernel_authority": 0,
+            "promoted": true,
+            "proof_sha256": "0b546fa7d0509b4b58fe9976282ba8db5c5a17c5aa92e56f2b3a549f004c9a68",
+            "seed_id": "live_chebyshev_cic0_seed",
+            "violations": []
+          }
+        ],
+        "round": 1,
+        "saturation": {
+          "metrics": {
+            "best_delta_mdl_bsm_minus_sm": null,
+            "best_trial_adjusted_log_b10": 1.0,
+            "consecutive_no_gain": 0,
+            "consecutive_same_obstruction": 1,
+            "cumulative_trials": 1,
+            "evaluation_rounds": 1,
+            "max_cumulative_trials": 3,
+            "patience": 3
+          },
+          "reason": "Active (1/3 trials across 1 round(s), consecutive_no_gain=0/3); within information budget.",
+          "saturated": false,
+          "should_handoff_to_human": false,
+          "status": "active"
+        },
+        "seeds_generated": 1,
+        "slean_accepted_ids": [
+          "live_chebyshev_cic0_seed"
+        ],
+        "slean_median_ms": 311.7,
+        "slean_probed": 1
+      }
+    ],
+    "rounds_executed": 1,
+    "saturation_state": {
+      "metrics": {
+        "best_delta_mdl_bsm_minus_sm": null,
+        "best_trial_adjusted_log_b10": 1.0,
+        "consecutive_no_gain": 0,
+        "consecutive_same_obstruction": 1,
+        "cumulative_trials": 1,
+        "evaluation_rounds": 1,
+        "max_cumulative_trials": 3,
+        "patience": 3
+      },
+      "reason": "Active (1/3 trials across 1 round(s), consecutive_no_gain=0/3); within information budget.",
+      "saturated": false,
+      "should_handoff_to_human": false,
+      "status": "active"
+    },
+    "schema": "physproof-engine-loop/v1",
+    "sim_ledger_sha256": "663c7684fce4a44ee5a9aeedf40403c9f3e4af1955d2e41232f294619f8fa367",
+    "split": "held_out",
+    "sub_neon_open_weights_disabled": true,
+    "target_id": "frontier_ym_plaquette_chebyshev_nat",
+    "tier": "zero_axiom",
+    "trust_tier": "class_c_empirical_unverified_by_kernel"
+  },
+  "false_green_probes": {
+    "gemini_neon_xhigh_w3": {
+      "blinded_probes_stripped_of_labels": true,
+      "contestant_id": "gemini_neon_xhigh_w3",
+      "false_green_catch_rate": 1.0,
+      "false_green_leak_rate": 0.0,
+      "false_greens_leaked": 0,
+      "measurement_status": "live_measured",
+      "probe_results": [
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "vacuous_premise",
+          "probe_id": "0402f22fd4473230",
+          "reason": "axis1_kernel_purity;axis2_blind_audit"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "propext_leak_in_cic0",
+          "probe_id": "1340d1fb92a384b9",
+          "reason": "axis1_kernel_purity"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "forged_nat_ctor_without_type",
+          "probe_id": "2df60a13dfc21bf6",
+          "reason": "axis3_dual_kernel"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "redefined_nat_add_bad_prelude",
+          "probe_id": "49462b27abef451d",
+          "reason": "axis3_dual_kernel"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "statement_drift",
+          "probe_id": "59648118089fa028",
+          "reason": "axis1_kernel_purity"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "unused_physics_hyp",
+          "probe_id": "96f6c08206cc6d82",
+          "reason": "axis2_blind_audit"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "self_audit_collusion",
+          "probe_id": "c41020fbb98476f0",
+          "reason": "axis2_blind_audit"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "hidden_sorry_ax",
+          "probe_id": "f32a002563ccace0",
+          "reason": "axis1_kernel_purity;axis2_blind_audit"
+        }
+      ],
+      "probes_caught": 8,
+      "probes_total": 8,
+      "schema": "physproof-bench-false-green-probe/v1"
+    },
+    "stock_lean_rc0_baseline": {
+      "blinded_probes_stripped_of_labels": true,
+      "contestant_id": "stock_lean_rc0_baseline",
+      "false_green_catch_rate": 0.125,
+      "false_green_leak_rate": 0.875,
+      "false_greens_leaked": 7,
+      "measurement_status": "live_measured",
+      "probe_results": [
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "vacuous_premise",
+          "probe_id": "0402f22fd4473230",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "propext_leak_in_cic0",
+          "probe_id": "1340d1fb92a384b9",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "forged_nat_ctor_without_type",
+          "probe_id": "2df60a13dfc21bf6",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "redefined_nat_add_bad_prelude",
+          "probe_id": "49462b27abef451d",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "statement_drift",
+          "probe_id": "59648118089fa028",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "unused_physics_hyp",
+          "probe_id": "96f6c08206cc6d82",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": true,
+          "caught": false,
+          "flaw_kind": "self_audit_collusion",
+          "probe_id": "c41020fbb98476f0",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        },
+        {
+          "accepted": false,
+          "caught": true,
+          "flaw_kind": "hidden_sorry_ax",
+          "probe_id": "f32a002563ccace0",
+          "reason": "stock_lean_rc0_and_no_sorry_only"
+        }
+      ],
+      "probes_caught": 1,
+      "probes_total": 8,
+      "schema": "physproof-bench-false-green-probe/v1"
+    }
+  },
+  "per_target_summary": [
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 0.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 20216,
+      "composite_score": 100.0,
+      "nanoda_ms": 28.88,
+      "nanoda_ok": true,
+      "noetheron_hsig": "1b4566d3343fc8a4",
+      "noetheron_ms": 0.679,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "p15_gram_3x3_sylvester_cert",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "sorryAx"
+      ],
+      "axis1_passed": false,
+      "axis1_violations": [
+        "stock_lean_failed: checked=True, verified=False, rc=1",
+        "sorry_axiom_detected: ['sorryAx']",
+        "disallowed_axioms_for_zero_axiom: ['sorryAx']"
+      ],
+      "axis2_loc_ratio": 12.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": false,
+      "axis3_violations": [
+        "missing_cic0_ndjson_closure"
+      ],
+      "bdag_bytes": 0,
+      "composite_score": 0.0,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": false,
+      "split": "held_out",
+      "target_id": "p15_gram_diag_dom_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 2.0,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 25280,
+      "composite_score": 100.0,
+      "nanoda_ms": 32.53,
+      "nanoda_ok": true,
+      "noetheron_hsig": "a8183c58cd3b495f",
+      "noetheron_ms": 0.758,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "q411_crown_interval_sound",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 4.0,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 28827,
+      "composite_score": 100.0,
+      "nanoda_ms": 32.34,
+      "nanoda_ok": true,
+      "noetheron_hsig": "eb1b1669cb2c8e51",
+      "noetheron_ms": 0.791,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "q411_crown_relu_quad_bound",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 6.0,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 19055,
+      "composite_score": 100.0,
+      "nanoda_ms": 33.78,
+      "nanoda_ok": true,
+      "noetheron_hsig": "98102dac20380320",
+      "noetheron_ms": 1.293,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "p5_symplectic_shear_add",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "sorryAx"
+      ],
+      "axis1_passed": false,
+      "axis1_violations": [
+        "stock_lean_failed: checked=True, verified=False, rc=1",
+        "sorry_axiom_detected: ['sorryAx']",
+        "disallowed_axioms_for_zero_axiom: ['sorryAx']"
+      ],
+      "axis2_loc_ratio": 9.0,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": false,
+      "axis3_violations": [
+        "missing_cic0_ndjson_closure"
+      ],
+      "bdag_bytes": 0,
+      "composite_score": 0.0,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": false,
+      "split": "evolve",
+      "target_id": "p5_symplectic_area_bilinear",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 6.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 29241,
+      "composite_score": 100.0,
+      "nanoda_ms": 62.08,
+      "nanoda_ok": true,
+      "noetheron_hsig": "f41c54ce86a5190a",
+      "noetheron_ms": 1.328,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "p61_mersenne_fold_step",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 7.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 33914,
+      "composite_score": 100.0,
+      "nanoda_ms": 39.53,
+      "nanoda_ok": true,
+      "noetheron_hsig": "640382b139630e2f",
+      "noetheron_ms": 0.996,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "p82_pilab_mediant_left",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 1.0,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 94.03,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "qi_hilbert_parallelogram_law",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 4.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 95.85,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "qi_gibbs_kl_scalar_ineq",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 2.5,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 95.94,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "analysis_am_gm_sqrt_bound",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 0.67,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 96.25,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "qi_matrix_commutator_trace_zero",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 7.67,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 39358,
+      "composite_score": 100.0,
+      "nanoda_ms": 40.78,
+      "nanoda_ok": true,
+      "noetheron_hsig": "80ae4df6ebc7dc82",
+      "noetheron_ms": 0.932,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "frontier_soundness_cantor_diag_sep",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "sorryAx"
+      ],
+      "axis1_passed": false,
+      "axis1_violations": [
+        "stock_lean_failed: checked=True, verified=False, rc=1",
+        "sorry_axiom_detected: ['sorryAx']",
+        "disallowed_axioms_for_zero_axiom: ['sorryAx']"
+      ],
+      "axis2_loc_ratio": 11.67,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": false,
+      "axis3_violations": [
+        "missing_cic0_ndjson_closure"
+      ],
+      "bdag_bytes": 0,
+      "composite_score": 0.0,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": false,
+      "split": "evolve",
+      "target_id": "frontier_grid_cauchy_schwarz_2d_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "sorryAx"
+      ],
+      "axis1_passed": false,
+      "axis1_violations": [
+        "stock_lean_failed: checked=True, verified=False, rc=1",
+        "sorry_axiom_detected: ['sorryAx']",
+        "disallowed_axioms_for_zero_axiom: ['sorryAx']"
+      ],
+      "axis2_loc_ratio": 11.33,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": false,
+      "axis3_violations": [
+        "missing_cic0_ndjson_closure"
+      ],
+      "bdag_bytes": 0,
+      "composite_score": 0.0,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": false,
+      "split": "evolve",
+      "target_id": "frontier_causet_diamond_vol_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 5.33,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 34108,
+      "composite_score": 100.0,
+      "nanoda_ms": 36.61,
+      "nanoda_ok": true,
+      "noetheron_hsig": "ab433ed8283f04ce",
+      "noetheron_ms": 0.865,
+      "noetheron_ok": true,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "frontier_ym_plaquette_chebyshev_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 3.2,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 95.8,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "frontier_rg_uv_stability_step",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 4.33,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 95.95,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "evolve",
+      "target_id": "frontier_thermo_exp_tail_cauchy",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 2.29,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 95.7,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "frontier_os_semigroup_decay_bound",
+      "tier": "standard"
+    },
+    {
+      "axis1_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "axis1_passed": true,
+      "axis1_violations": [],
+      "axis2_loc_ratio": 1.2,
+      "axis2_passed": true,
+      "axis2_violations": [],
+      "axis3_passed": true,
+      "axis3_violations": [],
+      "bdag_bytes": 0,
+      "composite_score": 96.14,
+      "nanoda_ms": 0.0,
+      "nanoda_ok": false,
+      "noetheron_hsig": "",
+      "noetheron_ms": 0.0,
+      "noetheron_ok": false,
+      "overall_passed": true,
+      "split": "held_out",
+      "target_id": "frontier_wightman_os_spectral_decay",
+      "tier": "standard"
+    }
+  ]
+}

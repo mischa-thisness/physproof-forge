@@ -1,0 +1,427 @@
+{
+  "blind_heldout_one_shot": {
+    "baseline_r0": {
+      "cic0_passed": 1,
+      "mean_proof_loc_ratio": 0.5,
+      "passed_count": 1,
+      "standard_passed": 0,
+      "total_probes": 68,
+      "total_targets": 12
+    },
+    "delta_r0_to_r4_heldout": 0,
+    "delta_r0_to_r4_heldout_shared_rules": 0,
+    "heldout_only_rules": [],
+    "is_blind": true,
+    "ood_evolve_to_heldout_transfer": {
+      "evolve_baseline_passed": 2,
+      "evolve_distilled_rule_count": 12,
+      "evolve_final_passed": 12,
+      "evolve_gain_delta": 10,
+      "evolve_total_targets": 12,
+      "genuinely_blind_ood": true,
+      "heldout_baseline_passed": 1,
+      "heldout_strict_evolve_rules_passed": 1,
+      "heldout_total_targets": 12,
+      "leaked_heldout_only_witness_rules": [],
+      "ood_transfer_delta": 0,
+      "ood_transfer_retention_ratio": 0.0,
+      "strict_evolve_only_enforced": true
+    },
+    "round3_sim": {
+      "cic0_passed": 1,
+      "mean_proof_loc_ratio": 0.5,
+      "passed_count": 1,
+      "standard_passed": 0,
+      "total_probes": 33,
+      "total_targets": 12
+    },
+    "round4_rule9_pruned": {
+      "cic0_passed": 1,
+      "mean_proof_loc_ratio": 0.5,
+      "passed_count": 1,
+      "standard_passed": 0,
+      "total_probes": 6,
+      "total_targets": 12
+    },
+    "stock_verified_witnesses_r4": [
+      {
+        "cand_id": "cic0_decide",
+        "proof_loc_ratio": 0.5,
+        "proof_sha256": "d2f090374436b580b6a095663d463b8f154f19877a29efe7f8d2f230578146f4",
+        "slean_elapsed_ms": 10.31,
+        "stock_lean_axioms": [],
+        "stock_lean_elapsed_ms": 166.41,
+        "target_id": "mlkem_q3329_ntt_root",
+        "tier": "zero_axiom"
+      }
+    ],
+    "zero_sim_write_enforced": true
+  },
+  "committed_attempts": {
+    "round1": "P1-A1",
+    "round2": "P3-A4",
+    "round3": "P1-A5",
+    "round4_rule9": "P2-A6"
+  },
+  "compute_pool": "U3",
+  "cu_consumed_estimated": 0.00954,
+  "evolve_progression": {
+    "baseline_r0": {
+      "cic0_passed": 2,
+      "interlock_rejections": 0,
+      "mean_proof_loc_ratio": 0.5,
+      "median_slean_ms": 15.01,
+      "passed_count": 2,
+      "passed_ids": [
+        "p15_gram_3x3_sylvester_cert",
+        "q411_fixed_point_scale_cert"
+      ],
+      "standard_passed": 0,
+      "total_probes": 64,
+      "total_targets": 12
+    },
+    "delta_r0_to_r4_evolve": 10,
+    "round1_cic0": {
+      "cic0_passed": 7,
+      "interlock_rejections": 0,
+      "mean_proof_loc_ratio": 0.67,
+      "median_slean_ms": 9.13,
+      "passed_count": 7,
+      "passed_ids": [
+        "p15_gram_3x3_sylvester_cert",
+        "p15_gram_bilinear_monotone",
+        "p5_symplectic_shear_add",
+        "q411_crown_affine_compose",
+        "q411_crown_interval_sound",
+        "q411_crown_relu_quad_bound",
+        "q411_fixed_point_scale_cert"
+      ],
+      "standard_passed": 0,
+      "total_probes": 22,
+      "total_targets": 12
+    },
+    "round2_mathlib": {
+      "cic0_passed": 7,
+      "interlock_rejections": 0,
+      "mean_proof_loc_ratio": 1.07,
+      "median_slean_ms": 17.0,
+      "passed_count": 12,
+      "passed_ids": [
+        "analysis_sin_cos_half_bound",
+        "p15_gram_3x3_sylvester_cert",
+        "p15_gram_bilinear_monotone",
+        "p5_symplectic_shear_add",
+        "q411_crown_affine_compose",
+        "q411_crown_interval_sound",
+        "q411_crown_relu_quad_bound",
+        "q411_fixed_point_scale_cert",
+        "qi_binary_entropy_term_nonneg",
+        "qi_gibbs_kl_scalar_ineq",
+        "qi_hilbert_parallelogram_law",
+        "qi_matrix_commutator_trace_zero"
+      ],
+      "standard_passed": 5,
+      "total_probes": 22,
+      "total_targets": 12
+    },
+    "round3_sim": {
+      "cic0_passed": 7,
+      "interlock_rejections": 0,
+      "mean_proof_loc_ratio": 1.07,
+      "median_slean_ms": 17.59,
+      "passed_count": 12,
+      "passed_ids": [
+        "analysis_sin_cos_half_bound",
+        "p15_gram_3x3_sylvester_cert",
+        "p15_gram_bilinear_monotone",
+        "p5_symplectic_shear_add",
+        "q411_crown_affine_compose",
+        "q411_crown_interval_sound",
+        "q411_crown_relu_quad_bound",
+        "q411_fixed_point_scale_cert",
+        "qi_binary_entropy_term_nonneg",
+        "qi_gibbs_kl_scalar_ineq",
+        "qi_hilbert_parallelogram_law",
+        "qi_matrix_commutator_trace_zero"
+      ],
+      "standard_passed": 5,
+      "total_probes": 22,
+      "total_targets": 12
+    },
+    "round4_rule9_pruned": {
+      "cic0_passed": 7,
+      "interlock_rejections": 0,
+      "mean_proof_loc_ratio": 1.07,
+      "median_slean_ms": 19.19,
+      "passed_count": 12,
+      "passed_ids": [
+        "analysis_sin_cos_half_bound",
+        "p15_gram_3x3_sylvester_cert",
+        "p15_gram_bilinear_monotone",
+        "p5_symplectic_shear_add",
+        "q411_crown_affine_compose",
+        "q411_crown_interval_sound",
+        "q411_crown_relu_quad_bound",
+        "q411_fixed_point_scale_cert",
+        "qi_binary_entropy_term_nonneg",
+        "qi_gibbs_kl_scalar_ineq",
+        "qi_hilbert_parallelogram_law",
+        "qi_matrix_commutator_trace_zero"
+      ],
+      "standard_passed": 5,
+      "total_probes": 12,
+      "total_targets": 12
+    },
+    "round4_unpruned": {
+      "cic0_passed": 5,
+      "interlock_rejections": 2,
+      "mean_proof_loc_ratio": 1.24,
+      "median_slean_ms": 16.12,
+      "passed_count": 10,
+      "passed_ids": [
+        "analysis_sin_cos_half_bound",
+        "p15_gram_bilinear_monotone",
+        "p5_symplectic_shear_add",
+        "q411_crown_affine_compose",
+        "q411_crown_interval_sound",
+        "q411_crown_relu_quad_bound",
+        "qi_binary_entropy_term_nonneg",
+        "qi_gibbs_kl_scalar_ineq",
+        "qi_hilbert_parallelogram_law",
+        "qi_matrix_commutator_trace_zero"
+      ],
+      "standard_passed": 5,
+      "total_probes": 63,
+      "total_targets": 12
+    },
+    "rule9_gain_is_built_in": true,
+    "rule9_probe_reduction_pct": 80.95,
+    "rule9_unpruned_only_probes": [
+      "fallback_linarith",
+      "fallback_nlinarith",
+      "fallback_ring",
+      "legacy_bloat_wrap",
+      "legacy_omega_bad",
+      "legacy_rfl",
+      "legacy_simp_bad"
+    ]
+  },
+  "evolve_stock_verified_witnesses_r4": [
+    {
+      "cand_id": "cic0_decide",
+      "proof_loc_ratio": 0.5,
+      "proof_sha256": "f793e56c63a42c582c09fb6b7e4baa68c8b670d873cbccebdf0980d054680770",
+      "slean_elapsed_ms": 20.38,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 189.02,
+      "target_id": "p15_gram_3x3_sylvester_cert",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_bilinear_monotone",
+      "proof_loc_ratio": 0.33,
+      "proof_sha256": "2462de68b457a7dace38476c9672715c9bf165e7c6f0e14a09af240f1f935432",
+      "slean_elapsed_ms": 8.89,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 176.59,
+      "target_id": "p15_gram_bilinear_monotone",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_conj_mul_le_2h",
+      "proof_loc_ratio": 0.33,
+      "proof_sha256": "3c7dd034aa11f9b3fb1c294ab03596a7d30278563c33e720cff20b8dcd302326",
+      "slean_elapsed_ms": 8.12,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 176.43,
+      "target_id": "q411_crown_interval_sound",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_affine_compose",
+      "proof_loc_ratio": 0.5,
+      "proof_sha256": "6acc02772609105235240a39d8935d3d10508f1885ea0285dc189b616d3bec06",
+      "slean_elapsed_ms": 9.84,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 163.42,
+      "target_id": "q411_crown_affine_compose",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_conj_quad_le_1h",
+      "proof_loc_ratio": 0.5,
+      "proof_sha256": "61672190b77b6474f77a2737614e05ef78740404d80d741ff5f1b4d6851f9894",
+      "slean_elapsed_ms": 7.46,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 172.61,
+      "target_id": "q411_crown_relu_quad_bound",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_decide",
+      "proof_loc_ratio": 0.5,
+      "proof_sha256": "b9283bc7a72f16178515ef0a2c6e3517f65d410a2e88e49d0ba5100f74a96597",
+      "slean_elapsed_ms": 12.38,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 177.68,
+      "target_id": "q411_fixed_point_scale_cert",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "cic0_shear_add_mul",
+      "proof_loc_ratio": 2.0,
+      "proof_sha256": "848992a5b2a0a0f6cb041179b1cfefc98f67eb3617fa83fb41443408222938e2",
+      "slean_elapsed_ms": 18.74,
+      "stock_lean_axioms": [],
+      "stock_lean_elapsed_ms": 160.6,
+      "target_id": "p5_symplectic_shear_add",
+      "tier": "zero_axiom"
+    },
+    {
+      "cand_id": "std_hilbert_parallelogram",
+      "proof_loc_ratio": 0.33,
+      "proof_sha256": "ec0c0aec7e7f06158e2a5a7d60287c6eb40cd0a99bf334cc5691704a31675a93",
+      "slean_elapsed_ms": 19.64,
+      "stock_lean_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "stock_lean_elapsed_ms": 1860.36,
+      "target_id": "qi_hilbert_parallelogram_law",
+      "tier": "standard"
+    },
+    {
+      "cand_id": "std_gibbs_kl_log",
+      "proof_loc_ratio": 4.0,
+      "proof_sha256": "4f18bcc166c84118399c699cbfee6a8349dcf3e72b5d09017441a7fc832cd895",
+      "slean_elapsed_ms": 128.5,
+      "stock_lean_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "stock_lean_elapsed_ms": 1949.77,
+      "target_id": "qi_gibbs_kl_scalar_ineq",
+      "tier": "standard"
+    },
+    {
+      "cand_id": "std_log_nonpos_entropy",
+      "proof_loc_ratio": 1.5,
+      "proof_sha256": "e16449a2c2d982ff55ca0bf1c40de7a070d55cb91fd3611f636e7a9cd9f78497",
+      "slean_elapsed_ms": 43.0,
+      "stock_lean_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "stock_lean_elapsed_ms": 1868.16,
+      "target_id": "qi_binary_entropy_term_nonneg",
+      "tier": "standard"
+    },
+    {
+      "cand_id": "std_sin_cos_half",
+      "proof_loc_ratio": 2.0,
+      "proof_sha256": "d1ad3f6b35eda18e2f1f05386bd9f10e3559e787750a7ae5d87944eddba6e435",
+      "slean_elapsed_ms": 166.57,
+      "stock_lean_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "stock_lean_elapsed_ms": 2062.96,
+      "target_id": "analysis_sin_cos_half_bound",
+      "tier": "standard"
+    },
+    {
+      "cand_id": "std_matrix_trace_comm",
+      "proof_loc_ratio": 0.33,
+      "proof_sha256": "5555794b70d753bfef3f5694e0f89a82fc74193fc63f85cd618a0e7b510e93ff",
+      "slean_elapsed_ms": 24.94,
+      "stock_lean_axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "stock_lean_elapsed_ms": 1814.51,
+      "target_id": "qi_matrix_commutator_trace_zero",
+      "tier": "standard"
+    }
+  ],
+  "generated_utc": "2026-12-28T06:15:22Z",
+  "kernel_authority": 0,
+  "policy_models": {
+    "model_calls": 0,
+    "round_4_rule9_prune": "Gemini Neon (XHigh)",
+    "rounds_1_3": "Gemini Neon (High)"
+  },
+  "pre_existing_sessions_preserved": [
+    "exp-sys-irq"
+  ],
+  "schema": "physproof-crsi-sim-bakeoff-receipt/v1",
+  "session_name": "exp-eng-prover-u3",
+  "sim_memory": {
+    "attempt_count": 6,
+    "carried_from": {
+      "capability_upgraded": true,
+      "carried_utc": "2026-12-28T06:15:22Z",
+      "next_policy_model": "Gemini Neon (XHigh)",
+      "prior_attempt_count": 5,
+      "prior_ledger_sha256": "eb1f0d310c533f090f51bcbb85b7010250f1e69d25bd143bc0481ee908232dfe",
+      "prior_policy_model": "Gemini Neon (High)",
+      "prior_problem_count": 3,
+      "session_tag": "crsi-bakeoff-round4-rule9-prune"
+    },
+    "heldout_leakage_firewall_verified": true,
+    "overscaffolding_canary": {
+      "drift_detected": true,
+      "subtractive_lock_active": true,
+      "triggers": [
+        "interlock_spike:0.167>0.100",
+        "post_upgrade_probe_regression:6.30>1.83*1.15"
+      ]
+    },
+    "problem_count": 3,
+    "rule9_prune_triggers": [
+      "capability_tier_upgrade:Gemini Neon (High)->Gemini Neon (XHigh)",
+      "stalled_setting_dependent_adapter:P2(2_zero_fix_attempts)"
+    ],
+    "schema": "physproof-forge-sim/v1",
+    "sim_ledger_sha256": "c9884069486ed824d855823888891ea112151ee5481ecf396bfb011896da8ed8",
+    "subtractive_lock_cleared": true
+  },
+  "sku": "cpu-highram",
+  "slean_telemetry": {
+    "import_cic0_ms": 381.21,
+    "import_mathlib_ms": 3774.82,
+    "median_ms": 12.14,
+    "p95_ms": 46.88,
+    "peak_rss_mib": 1504.77,
+    "total_probes": 336,
+    "total_remote_elapsed_s": 123.04,
+    "unique_stock_lean_checks": 15
+  },
+  "slean_toolchain": "vjeux/slean:v4.37.0-slean.1.7.0",
+  "stock_lean_version": "4.37.0",
+  "stratified_split": {
+    "evolve_count": 12,
+    "evolve_split_sha256": "475834296211dfa84f728c6963bd127dd7710a77f5dbb119705def3c26934055",
+    "held_out_count": 12,
+    "heldout_split_sha256": "41f04ce576b83ace29e663c6fc90cf166f7ced054456e83ba0f5fdc9353eaba1",
+    "seed": "physproof-prover-swarm-split-v1",
+    "stratum_counts": {
+      "standard": {
+        "evolve": 5,
+        "held_out": 5,
+        "total": 10
+      },
+      "zero_axiom": {
+        "evolve": 7,
+        "held_out": 7,
+        "total": 14
+      }
+    }
+  },
+  "teardown_confirmed": true,
+  "trust_tier": "class_c_empirical_unverified_by_kernel"
+}
