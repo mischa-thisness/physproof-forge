@@ -298,6 +298,7 @@ python -m control.emit_lean_shards \
 
 ### Build & Check the Closed-Loop Theorems
 
+<!-- docs-gate:run -->
 ```bash
 # Search, write and check all nine theorems (about a minute; needs Node.js and ../physproof-live/public/kernel.wasm, v0.19.26 or later)
 python -m forge.lifted_theory --out-dir out/lifted

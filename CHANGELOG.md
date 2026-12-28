@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Weekly Run of the Documented Commands:** no command block in this repository was marked for the run, so it reported "0 of 0" and failed. The README's block that builds and checks the nine closed-loop theorems is now marked. The run fails if a command breaks, a proof is refused, or a claim differs from the published one.
+
 ### Added
 - **Closed-Loop Engine Driver, Epoch-4 PPLE Chaining & Anti-Goodhart Upgrades (`forge/engine_loop.py`, `campaigns/{axiom_burndown_sim,crsi_sim_bakeoff,physproof_bench_arena,pple_fixtures}.py`, `guards/{qca_liv_calibration,guard_mutation}.py`, `tests/test_{engine_loop,axiom_burndown_sim,crsi_sim_bakeoff,physproof_bench_arena,omnibus_and_pple,qca_liv_calibration}.py` — 2026-12-27):**
   - Added pure-stdlib `forge/engine_loop.py` (`dependencies = []`, `KERNEL_AUTHORITY == 0`, `AUTONOMOUS_RSI_DEFAULT_ENABLED == False`, `SUB_NEON_OPEN_WEIGHTS_DISABLED == True`) wiring `guards/rsi_guard.py` v2 cone pinning, `campaigns/axiom_burndown_sim.py` frontier discovery, `forge/falsifier_sim_hook.py` pre-proving immune screening, `forge/slean_repl_prober.py` persistent `slean` REPL probing, Constitutional Model Policy (`Gemini Neon` / `Claude` frontier adapters only), `guards/saturation.py` (`patience = 3` `P8` stop), and a promotion gate with two proof kernels (Lean and `nanoda_lib`), a structure check (`noetheron.wasm`) and a blind 3-mode `/lean-audit` (`proves_target == True`, `changed_builtins == []`, `noetheron.wasm` `rc == 0`/`flags == 0`).
