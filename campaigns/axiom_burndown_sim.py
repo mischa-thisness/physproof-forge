@@ -38,6 +38,18 @@ from guards.pple_receipt import assert_zero_pii
 SCHEMA_FRONTIER_BURNDOWN = "physproof-frontier-burndown-sim/v1"
 TRUST_TIER_CLASS_C = "class_c_empirical_unverified_by_kernel"
 
+MIN_PROTECTED_PERMANENT_SORRY_MODULES: int = 11
+CLASSIFICATION_OPEN_FRONTIER: str = "open_frontier"
+CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL: str = "open_manuscript_level"
+
+# Open manuscript-level research targets (outside PermanentSorryRegistry.lean,
+# honestly classified as manuscript-level open targets rather than routine proof debt).
+OPEN_MANUSCRIPT_SORRY_MODULES: frozenset[str] = frozenset(
+    {
+        "PhysProof.Targets.Grid.GridAreaLaw",
+    }
+)
+
 _PERM_MOD_RE = re.compile(r"`(PhysProof(?:\.[A-Za-z0-9_']+)+)")
 _DECL_START_RE = re.compile(
     r"^\s*(?:@\[[^\]]+\]\s*)*(?:private\s+|protected\s+)?(theorem|lemma|axiom)\s+([A-Za-z_][A-Za-z0-9_'.]*)"
@@ -65,9 +77,18 @@ class FrontierObligation:
     domain: str
     line_no: int
     stratum: str
+    classification: str = CLASSIFICATION_OPEN_FRONTIER
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def classify_frontier_obligation(module_name: str, kind: str) -> str:
+    """Classify open frontier obligations honestly without conflating manuscript targets with proof debt."""
+    mod = str(module_name or "").strip()
+    if kind == "open_sorry" and mod in OPEN_MANUSCRIPT_SORRY_MODULES:
+        return CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL
+    return CLASSIFICATION_OPEN_FRONTIER
 
 
 def _strip_lean_comments_and_strings(src: str) -> str:
@@ -134,7 +155,7 @@ def parse_permanent_sorry_registry(physproof_dir: Path) -> frozenset[str]:
     reg_path = physproof_dir / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean"
     if not reg_path.is_file():
         raise ProtectedPermanentSorryError(f"Missing PermanentSorryRegistry.lean under {physproof_dir}")
-    src = reg_path.read_text(encoding="utf-8")
+    src = _strip_lean_comments_and_strings(reg_path.read_text(encoding="utf-8"))
     m = re.search(
         r"(?:meta\s+)?def\s+permanentSorryModules\s*:\s*List\s+(?:Lean\.)?Name\s*:=\s*\[(.*?)\]",
         src,
@@ -142,10 +163,21 @@ def parse_permanent_sorry_registry(physproof_dir: Path) -> frozenset[str]:
     )
     if not m:
         raise ProtectedPermanentSorryError("Could not parse permanentSorryModules list.")
-    mods = frozenset(_PERM_MOD_RE.findall(m.group(1)))
-    if len(mods) < 12:
+    body = m.group(1)
+    raw_mods = _PERM_MOD_RE.findall(body)
+    mods = frozenset(raw_mods)
+    if len(raw_mods) != len(mods):
         raise ProtectedPermanentSorryError(
-            f"Expected >= 12 protected permanent-sorry modules, parsed {len(mods)}."
+            "Tampered PermanentSorryRegistry.lean: duplicate module entries in permanentSorryModules."
+        )
+    if len(mods) < MIN_PROTECTED_PERMANENT_SORRY_MODULES:
+        raise ProtectedPermanentSorryError(
+            f"Expected >= {MIN_PROTECTED_PERMANENT_SORRY_MODULES} protected permanent-sorry modules, parsed {len(mods)}."
+        )
+    residual = re.sub(r"[\s,]+", "", _PERM_MOD_RE.sub("", body))
+    if residual:
+        raise ProtectedPermanentSorryError(
+            f"Tampered PermanentSorryRegistry.lean: unexpected tokens inside permanentSorryModules ({residual[:64]!r})."
         )
     return mods
 
@@ -228,6 +260,7 @@ def scan_real_corpus_frontier(physproof_dir: Path) -> dict[str, Any]:
                             domain=domain,
                             line_no=current_decl_line or lineno,
                             stratum=f"open_sorry:{domain}",
+                            classification=classify_frontier_obligation(mod_name, "open_sorry"),
                         )
                     )
 
@@ -243,12 +276,18 @@ def scan_real_corpus_frontier(physproof_dir: Path) -> dict[str, Any]:
             assert_not_protected_permanent_sorry(ob.module, protected_modules)
 
     open_sorrys = [o for o in ordered if o.kind == "open_sorry"]
+    open_manuscript_sorrys = [
+        o for o in open_sorrys if o.classification == CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL
+    ]
     live_axioms = [o for o in ordered if o.kind == "live_axiom"]
     return {
         "protected_permanent_modules": sorted(protected_modules),
         "protected_permanent_count": len(protected_modules),
         "excluded_protected_sorry_hits": excluded_protected_hits,
         "open_sorry_count": len(open_sorrys),
+        "open_manuscript_sorry_count": len(open_manuscript_sorrys),
+        "open_manuscript_sorry_modules": sorted({o.module for o in open_manuscript_sorrys}),
+        "open_manuscript_obligations": [o.target_id for o in open_manuscript_sorrys],
         "live_axiom_count": len(live_axioms),
         "total_frontier_count": len(ordered),
         "obligations": ordered,
@@ -314,6 +353,8 @@ def build_frontier_burndown_plan(
         "protected_permanent_count": scan["protected_permanent_count"],
         "excluded_protected_sorry_hits": scan["excluded_protected_sorry_hits"],
         "open_sorry_count": scan["open_sorry_count"],
+        "open_manuscript_sorry_count": scan["open_manuscript_sorry_count"],
+        "open_manuscript_sorry_modules": scan["open_manuscript_sorry_modules"],
         "live_axiom_count": scan["live_axiom_count"],
         "total_frontier_count": scan["total_frontier_count"],
         "stratified_split": {

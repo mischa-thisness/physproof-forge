@@ -147,7 +147,7 @@ CLAUDE_QUOTA_MIN_REMAINING_PCT: float = 30.0
 BENCH_SPLIT_SEED: str = "physproof-bench-arena-v1"
 FRONTIER_SPLIT_SEED: str = "physproof-bench-frontier-w2"
 
-# Canonical 12 protected PermanentSorryRegistry.lean modules (always verified live when PhysProof checkout is scanned).
+# Canonical 11 protected PermanentSorryRegistry.lean modules (always verified live when PhysProof checkout is scanned).
 PROTECTED_PERMANENT_SORRY_MODULES: frozenset[str] = frozenset(
     {
         "PhysProof.Foundations.Awareness.Sun",
@@ -159,7 +159,6 @@ PROTECTED_PERMANENT_SORRY_MODULES: frozenset[str] = frozenset(
         "PhysProof.Foundations.Metatheory.HonestGaps",
         "PhysProof.Foundations.Metatheory.LanguageOfThought",
         "PhysProof.Foundations.Metatheory.PvsNPCompiled",
-        "PhysProof.Foundations.Metatheory.SheafOfSorries",
         "PhysProof.Foundations.Metatheory.TaoICM",
         "PhysProof.Foundations.Metatheory.TegmarkIPAM",
     }
@@ -2140,8 +2139,9 @@ def collect_unified_corpus_surface(
         "scanned": False,
         "live_axiom_count": 0,
         "open_sorry_count": 0,
+        "open_manuscript_sorry_count": 0,
         "total_frontier_count": 0,
-        "protected_permanent_count": 12,
+        "protected_permanent_count": 11,
         "excluded_protected_sorry_hits": 0,
     }
     if physproof_dir is not None and (physproof_dir / "PhysProof").is_dir():
@@ -2150,6 +2150,7 @@ def collect_unified_corpus_surface(
             "scanned": True,
             "live_axiom_count": int(scan["live_axiom_count"]),
             "open_sorry_count": int(scan["open_sorry_count"]),
+            "open_manuscript_sorry_count": int(scan.get("open_manuscript_sorry_count", 0)),
             "total_frontier_count": int(scan["total_frontier_count"]),
             "protected_permanent_count": int(scan["protected_permanent_count"]),
             "excluded_protected_sorry_hits": int(scan["excluded_protected_sorry_hits"]),

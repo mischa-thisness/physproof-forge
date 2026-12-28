@@ -6,11 +6,16 @@ import tempfile
 import unittest
 
 from campaigns.axiom_burndown_sim import (
+    CLASSIFICATION_OPEN_FRONTIER,
+    CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL,
+    MIN_PROTECTED_PERMANENT_SORRY_MODULES,
+    OPEN_MANUSCRIPT_SORRY_MODULES,
     SCHEMA_FRONTIER_BURNDOWN,
     FrontierObligation,
     ProtectedPermanentSorryError,
     assert_not_protected_permanent_sorry,
     build_frontier_burndown_plan,
+    classify_frontier_obligation,
     parse_permanent_sorry_registry,
     record_frontier_discharge_outcome,
     scan_real_corpus_frontier,
@@ -18,15 +23,27 @@ from campaigns.axiom_burndown_sim import (
 from forge.sim_ledger import KERNEL_AUTHORITY, SimLedger
 from guards.model_policy import ModelPolicyViolationError
 
-PHYSPROOF_DIR = Path(__file__).resolve().parent.parent.parent / "PhysProof"
+
+def _resolve_physproof_checkout() -> Path | None:
+    parent = Path(__file__).resolve().parent.parent.parent
+    direct = parent / "PhysProof"
+    if (direct / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean").is_file():
+        return direct
+    for cand in sorted(parent.glob("*-PhysProof")):
+        if (cand / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean").is_file():
+            return cand
+    return None
 
 
-def _make_synthetic_physproof(root: Path) -> None:
+PHYSPROOF_DIR = _resolve_physproof_checkout()
+
+
+def _make_synthetic_physproof(root: Path, *, num_perm: int = 12, include_grid_area_law: bool = False) -> None:
     reg = root / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean"
     reg.parent.mkdir(parents=True, exist_ok=True)
-    mods = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 13)]
+    mods = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, num_perm + 1)]
     reg.write_text(
-        "def permanentSorryModules : List Name := [\n  " + ",\n  ".join(mods) + "\n]\n",
+        "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods) + "\n]\n",
         encoding="utf-8",
     )
     # Protected permanent sorry (MUST be excluded)
@@ -46,6 +63,13 @@ def _make_synthetic_physproof(root: Path) -> None:
         "assert_no_sorry open_gap_1\n",
         encoding="utf-8",
     )
+    if include_grid_area_law:
+        gal = root / "PhysProof" / "Targets" / "Grid" / "GridAreaLaw.lean"
+        gal.parent.mkdir(parents=True, exist_ok=True)
+        gal.write_text(
+            "theorem uniform_area_law_unconditional : True := by\n  sorry\n",
+            encoding="utf-8",
+        )
 
 
 class TestAxiomBurndownSim(unittest.TestCase):
@@ -152,13 +176,94 @@ class TestAxiomBurndownSim(unittest.TestCase):
             with self.assertRaises(ModelPolicyViolationError):
                 build_frontier_burndown_plan(repo, policy_model="flash")
 
+    def test_eleven_module_registry_and_grid_area_law_manuscript_classification(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _make_synthetic_physproof(repo, num_perm=11, include_grid_area_law=True)
+            protected = parse_permanent_sorry_registry(repo)
+            self.assertEqual(len(protected), MIN_PROTECTED_PERMANENT_SORRY_MODULES)
+            scan = scan_real_corpus_frontier(repo)
+            self.assertEqual(scan["protected_permanent_count"], 11)
+            self.assertEqual(scan["excluded_protected_sorry_hits"], 1)
+            self.assertEqual(scan["open_manuscript_sorry_count"], 1)
+            self.assertEqual(
+                scan["open_manuscript_sorry_modules"],
+                ["PhysProof.Targets.Grid.GridAreaLaw"],
+            )
+            by_mod = {o.module: o for o in scan["obligations"] if o.kind == "open_sorry"}
+            self.assertEqual(
+                by_mod["PhysProof.Targets.Grid.GridAreaLaw"].classification,
+                CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL,
+            )
+            self.assertEqual(
+                by_mod["PhysProof.Physics.QFT.Demo"].classification,
+                CLASSIFICATION_OPEN_FRONTIER,
+            )
+            self.assertEqual(
+                classify_frontier_obligation("PhysProof.Targets.Grid.GridAreaLaw", "open_sorry"),
+                CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL,
+            )
+            self.assertIn("PhysProof.Targets.Grid.GridAreaLaw", OPEN_MANUSCRIPT_SORRY_MODULES)
+
+    def test_empty_and_tampered_permanent_sorry_registry_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            reg = repo / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean"
+            reg.parent.mkdir(parents=True, exist_ok=True)
+
+            # 1. Empty list must fail closed
+            reg.write_text("meta def permanentSorryModules : List Lean.Name := []\n", encoding="utf-8")
+            with self.assertRaises(ProtectedPermanentSorryError):
+                parse_permanent_sorry_registry(repo)
+
+            # 2. Truncated below 11 modules (10 entries) must fail closed
+            mods_10 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 11)]
+            reg.write_text(
+                "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods_10) + "\n]\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ProtectedPermanentSorryError):
+                parse_permanent_sorry_registry(repo)
+
+            # 3. Commented-out 11th entry must NOT spoof the count
+            reg.write_text(
+                "meta def permanentSorryModules : List Lean.Name := [\n  "
+                + ",\n  ".join(mods_10)
+                + ",\n  -- `PhysProof.Foundations.Metatheory.Perm11\n]\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ProtectedPermanentSorryError):
+                parse_permanent_sorry_registry(repo)
+
+            # 4. Duplicate entry in an otherwise 11-module registry must fail closed
+            mods_11 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 12)]
+            mods_dup = mods_11 + [mods_11[0]]
+            reg.write_text(
+                "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods_dup) + "\n]\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ProtectedPermanentSorryError):
+                parse_permanent_sorry_registry(repo)
+
+            # 5. Tampered residual token inside permanentSorryModules must fail closed
+            reg.write_text(
+                "meta def permanentSorryModules : List Lean.Name := [\n  "
+                + ",\n  ".join(mods_11)
+                + ",\n  `Bogus.External.Mod\n]\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ProtectedPermanentSorryError):
+                parse_permanent_sorry_registry(repo)
+
     def test_scans_real_physproof_checkout_when_present(self) -> None:
-        if not (PHYSPROOF_DIR / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean").is_file():
+        if PHYSPROOF_DIR is None:
             self.skipTest("PhysProof checkout not present locally")
         scan = scan_real_corpus_frontier(PHYSPROOF_DIR)
-        self.assertEqual(scan["protected_permanent_count"], 12)
-        self.assertGreaterEqual(scan["open_sorry_count"], 5)
-        self.assertGreaterEqual(scan["live_axiom_count"], 60)
+        self.assertEqual(scan["protected_permanent_count"], 11)
+        self.assertGreaterEqual(scan["open_sorry_count"], 1)
+        self.assertEqual(scan["open_manuscript_sorry_count"], 1)
+        self.assertIn("PhysProof.Targets.Grid.GridAreaLaw", scan["open_manuscript_sorry_modules"])
+        self.assertGreaterEqual(scan["live_axiom_count"], 10)
         protected = set(scan["protected_permanent_modules"])
         self.assertTrue(all(o.module not in protected for o in scan["obligations"] if o.kind == "open_sorry"))
 

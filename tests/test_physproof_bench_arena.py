@@ -330,7 +330,7 @@ class TestPhysProofBenchArena(unittest.TestCase):
         # Positive: all 8 Frontier targets clear PermanentSorryRegistry guard
         meta = validate_frontier_tier_targets(get_frontier_targets())
         self.assertEqual(meta["frontier_targets_total"], 8)
-        self.assertGreaterEqual(meta["protected_permanent_excluded"], 12)
+        self.assertGreaterEqual(meta["protected_permanent_excluded"], 11)
 
         # Negative: attempting to target any protected PermanentSorryRegistry module raises ProtectedPermanentSorryError
         bad_target = make_prover_target(
