@@ -983,6 +983,8 @@ def eval_boxes_batch(
 
     Preserves 100% bit-exact parity with `eval_box_diagnostics_reference` while eliminating
     per-box spec unpacking and optionally fanning chunks across `workers` stdlib processes.
+    If `compiled` is passed, the caller must ensure it matches `spec` (`CompiledLyapSpec.from_spec(spec)`);
+    it is used directly without re-validating against `spec`.
     """
     n = len(boxes)
     if n == 0:

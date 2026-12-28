@@ -19,8 +19,9 @@ from control.q411_crown import (
     verify_tree_exact,
 )
 
-# Conservative deterministic Lean v4.37.0 `decide` heartbeat cost model calibrated against
-# `PhysProof.Targets.NeuralControl.DuffingCert.Shard00..15` (`maxHeartbeats = 200_000`).
+# Rough upper estimate of Lean v4.37.0 `decide` heartbeats, about 2.3 to 2.5 times above
+# three measured published files (Shard03: 82,777 vs 205,024; Shard07: 52,012 vs 127,243;
+# Shard15: 6,180 vs 14,235; PhysProof lakefile maxHeartbeats = 500_000).
 DEFAULT_MAX_HEARTBEATS_PER_SHARD: int = 200_000
 HB_LEAF_INSIDE_BALL: int = 60
 HB_QUAD_LYAP: int = 320

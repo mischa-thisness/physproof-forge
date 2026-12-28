@@ -335,7 +335,7 @@ class TestQ411Crown(unittest.TestCase):
         tree_d = tree_to_dict(tree)
         dom_d = spec_d["domain"]
 
-        # Heartbeat-balanced sharding keeps every shard <= 200,000 hb and conserves all 592 leaves
+        # Estimator-balanced sharding keeps every shard <= 200,000 estimated hb and conserves all 592 leaves
         _, shards_hb = partition_into_shards(
             tree_d,
             dom_d,
@@ -355,7 +355,7 @@ class TestQ411Crown(unittest.TestCase):
         hb_max = max(sh["estimated_heartbeats"] for sh in shards_hb)
         self.assertLessEqual(hb_max, DEFAULT_MAX_HEARTBEATS_PER_SHARD)
 
-        # Legacy unguarded leaf-count sharding at 16 shards exceeds 200k hb on Shard03
+        # Legacy unguarded leaf-count sharding at 16 shards exceeds 200k estimated hb on Shard03
         _, shards_legacy = partition_into_shards(
             tree_d,
             dom_d,
@@ -368,8 +368,8 @@ class TestQ411Crown(unittest.TestCase):
         self.assertGreater(legacy_max, DEFAULT_MAX_HEARTBEATS_PER_SHARD)
         self.assertLess(hb_max, legacy_max)
 
-        # Asymmetric synthetic tree: 64 outsideSublevel leaves vs 32 decrease leaves (4 shards)
-        # Heartbeat balancing splits the expensive decrease subtree first, beating leaf-count sharding
+        # Asymmetric synthetic tree: 128 outsideSublevel leaves vs 32 decrease leaves (4 shards)
+        # Estimator-balanced sharding splits the expensive decrease subtree first, beating leaf-count sharding
         def mk_balanced(kind: str, depth: int, lo: int = 0, hi: int = 1024) -> dict:
             if depth == 0:
                 return {"kind": kind}
@@ -384,8 +384,8 @@ class TestQ411Crown(unittest.TestCase):
         asym_tree = {
             "kind": "splitV",
             "mid": 0,
-            "left": mk_balanced("outsideSublevel", 7, -1024, 1024),   # 128 cheap leaves (~45k hb)
-            "right": mk_balanced("decrease", 5, -1024, 1024),         # 32 expensive leaves (~75k hb)
+            "left": mk_balanced("outsideSublevel", 7, -1024, 1024),   # 128 cheap leaves (~45k estimated hb)
+            "right": mk_balanced("decrease", 5, -1024, 1024),         # 32 expensive leaves (~75k estimated hb)
         }
         asym_dom = {"x": {"lo": -1024, "hi": 1024}, "v": {"lo": -1024, "hi": 1024}}
         _, sh_asym_hb = partition_into_shards(
