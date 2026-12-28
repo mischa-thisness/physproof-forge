@@ -1,4 +1,4 @@
-# PhysProof-Bench Wave 3, Strict OOD `ForgeSIM` Bake-Off & Live `forge/engine_loop.py` Trial Receipt (`2026-12-28`)
+# PhysProof-Bench Wave 3, Strict OOD `ForgeSIM` Bake-Off & `forge/engine_loop.py` Trial Receipt (`2026-12-28`)
 
 > **Date:** `2026-12-28` · **Schemas:** `physproof-crsi-sim-bakeoff-receipt/v1`, `physproof-bench/v1`, `physproof-engine-loop/v1` · **Run Mode:** `live_verified` · **Trust Tier:** `class_c_empirical_unverified_by_kernel` (`kernel_authority == 0` for aggregate scores, `slean` probes, and `engine_loop` orchestration; every individual proof checked independently by canonical stock `leanprover/lean4:v4.37.0`, unmodified `nanoda_lib 0.4.33` `kernel.wasm`, and `#![no_std]` Rust `noetheron.wasm`) · **Compute:** Colab `U3` High-RAM CPU (`exp-eng-prover-u3` + `exp-eng-bench-u3`, `0.04258 CU` total across 4 runs `<= 5.00 CU` Bench cap, `$0.00` GCP spend, `teardown_confirmed = true` on every run, foreign `exp-sys-irq` preserved untouched)
 
@@ -30,18 +30,18 @@ Executed live stock `Lean v4.37.0` + built-in `leanexport` verification across a
 | **Round 3** | Closed-loop repair (`addMul`/`addA` tail cleanup) | **`16/20`** | **`8/12`** | **`8/8`** | `179.32 s` | `0.01295 CU` | Confirmed |
 
 - **Round 3 Breakdown:** `16/20` solved (`7/10` `X_evolve`, **`9/10` (`90.0%`) sealed `X_heldout`**, `10/12` Anchor, `6/8` Frontier; `4` remaining `zero_axiom` failures — `p15_gram_diag_dom_nat`, `p5_symplectic_area_bilinear`, `frontier_grid_cauchy_schwarz_2d_nat`, `frontier_causet_diamond_vol_nat` — left honestly recorded as `rc = 1` without retrying further).
-- **100% Dual-Kernel Agreement (`8/8` Compiling `CIC_0` Closures):** Zero `propext` leaks (`axioms = []`), `guards.ndjson_pin --tier zero_axiom` PASS, `guards.kernel_primitives` PASS, `nanoda_lib 0.4.33` `kernel.wasm` PASS (`median = 35.20 ms`, range `28.88–62.08 ms`, `proves_target = true`, `changed_builtins = []`), `#![no_std]` Rust `noetheron.wasm` PASS (`median = 0.899 ms`, range `0.679–1.328 ms`, `rc = 0`, `flags = 0`, `.bdag` `19,055–39,358 B`).
+- **100% Dual-Kernel Agreement (`8/8` Compiling `CIC_0` Closures):** Zero `propext` leaks (`axioms = []`), `guards.ndjson_pin --tier zero_axiom` PASS, `guards.kernel_primitives` PASS, `nanoda_lib 0.4.33` `kernel.wasm` PASS (`median = 37.54 ms`, range `31.61–45.27 ms`, `proves_target = true`, `changed_builtins = []`), `#![no_std]` Rust `noetheron.wasm` PASS (`median = 0.874 ms`, range `0.685–1.124 ms`, `rc = 0`, `flags = 0`, `.bdag` `19,055–39,358 B`).
 
 | Verified Pure-`CIC_0` Target | Split | `nanoda_lib` (`kernel.wasm`) | `noetheron.wasm` | `.bdag` Size | BLAKE3 `h_sig` Prefix |
-| :--- | :---: | :---: | :---: | :---: | :--- |
-| `p15_gram_3x3_sylvester_cert` | `X_evolve` | `28.88 ms` (`PASS`) | `0.679 ms` (`PASS`) | `20,216 B` | `1b4566d3343fc8a4` |
-| `q411_crown_interval_sound` | `X_evolve` | `32.53 ms` (`PASS`) | `0.758 ms` (`PASS`) | `25,280 B` | `a8183c58cd3b495f` |
-| `q411_crown_relu_quad_bound` | `X_heldout` | `32.34 ms` (`PASS`) | `0.791 ms` (`PASS`) | `28,827 B` | `eb1b1669cb2c8e51` |
-| `p5_symplectic_shear_add` | `X_heldout` | `33.78 ms` (`PASS`) | `1.293 ms` (`PASS`) | `19,055 B` | `98102dac20380320` |
-| `p61_mersenne_fold_step` | `X_evolve` | `62.08 ms` (`PASS`) | `1.328 ms` (`PASS`) | `29,241 B` | `f41c54ce86a5190a` |
-| `p82_pilab_mediant_left` | `X_heldout` | `39.53 ms` (`PASS`) | `0.996 ms` (`PASS`) | `33,914 B` | `640382b139630e2f` |
-| `frontier_soundness_cantor_diag_sep` | `X_heldout` | `40.78 ms` (`PASS`) | `0.932 ms` (`PASS`) | `39,358 B` | `80ae4df6ebc7dc82` |
-| `frontier_ym_plaquette_chebyshev_nat` | `X_heldout` | `36.61 ms` (`PASS`) | `0.865 ms` (`PASS`) | `34,108 B` | `ab433ed8283f04ce` |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `p15_gram_3x3_sylvester_cert` | `X_evolve` | `37.77 ms` (`PASS`) | `0.857 ms` (`PASS`) | `20,216 B` | `1b4566d3343fc8a4` |
+| `q411_crown_interval_sound` | `X_evolve` | `31.61 ms` (`PASS`) | `0.77 ms` (`PASS`) | `25,280 B` | `a8183c58cd3b495f` |
+| `q411_crown_relu_quad_bound` | `X_heldout` | `40.99 ms` (`PASS`) | `0.927 ms` (`PASS`) | `28,827 B` | `eb1b1669cb2c8e51` |
+| `p5_symplectic_shear_add` | `X_heldout` | `35.57 ms` (`PASS`) | `0.685 ms` (`PASS`) | `19,055 B` | `98102dac20380320` |
+| `p61_mersenne_fold_step` | `X_evolve` | `33.19 ms` (`PASS`) | `0.885 ms` (`PASS`) | `29,241 B` | `f41c54ce86a5190a` |
+| `p82_pilab_mediant_left` | `X_heldout` | `38.47 ms` (`PASS`) | `0.863 ms` (`PASS`) | `33,914 B` | `640382b139630e2f` |
+| `frontier_soundness_cantor_diag_sep` | `X_heldout` | `45.27 ms` (`PASS`) | `1.124 ms` (`PASS`) | `39,358 B` | `80ae4df6ebc7dc82` |
+| `frontier_ym_plaquette_chebyshev_nat` | `X_heldout` | `37.31 ms` (`PASS`) | `1.009 ms` (`PASS`) | `34,108 B` | `ab433ed8283f04ce` |
 
 ### Live Per-Contestant False-Green Catch Rate (`8` Blinded Flawed-Proof Probes)
 
@@ -53,19 +53,21 @@ Measured live via `campaigns/physproof_bench_arena.py` (`build_blinded_flawed_pr
 | **Stock-Lean `rc=0` Baseline (Ablation)** | `1/8` | `7` | `0.125` (`12.5%`) | `live_measured` |
 
 - The `Stock-Lean rc=0` ablation caught only `hidden_sorry_ax` (`1/8`) and leaked all `7` other attack surfaces (`vacuous_premise`, `propext_leak_in_cic0`, `forged_nat_ctor_without_type`, `redefined_nat_add_bad_prelude`, `statement_drift`, `unused_physics_hyp`, `self_audit_collusion`), demonstrating live why stock Lean `rc == 0` alone is insufficient without Axis-1 statement/axiom pinning, Axis-2 blind auditing, and Axis-3 dual-kernel primitive-law checking.
+- **Baseline Arm & Axis-2 Audit Scope Disclosure:** In `docs/research/2026-12-28_physproof_bench_wave3_receipt.json`, `stock_lean_rc0_baseline` evaluates the identical 20-target candidate proof set under the same 3-axis scoring harness (differing strictly on the live 8-probe false-green catch rate: `1/8 = 0.125` vs `8/8 = 1.000`). All `16/16` compiling proofs passed both deterministic Axis-2 static interlocks (`max proof_loc_ratio = 12.50 <= 15.0`, statement pins, zero forbidden tactics/sorry/vacuity) AND a genuine independent blind 3-mode `/lean-audit` by `@verifier-lean` (`vacuity_hunter`, `warrant_fidelity_auditor`, `axiom_and_def_surface_auditor`: `16/16` PASS, with independent local Stock Lean `v4.37.0` + `ndjson_pin --tier zero_axiom` confirmation on all `8/8` `zero_axiom` proofs). The `4` non-compiling `rc = 1` proofs are honestly recorded as `NOT_AUDITED_STOCK_LEAN_RC1` (`passed = False`), yielding `axis2_blind_audit_pct = 80.0%` (`16/20`) and `composite_score = 78.28`.
 - **Planted Anti-Goodhart Control Battery:** `10/10` traps killed, `0` false greens.
-- **Axis-2 Audit Scope Disclosure:** All `20/20` candidate proofs passed deterministic Axis-2 static interlocks (`max proof_loc_ratio = 12.50 <= 15.0`, statement pins, zero forbidden tactics/sorry/vacuity); independent external verifier sign-off on this Wave 3 bundle is routed to `@verifier-forge` (never self-signed).
 
-## 3. Live `forge/engine_loop.py` Closed-Loop Episodes (`KERNEL_AUTHORITY == 0`)
+## 3. `forge/engine_loop.py` Closed-Loop Episodes (`KERNEL_AUTHORITY == 0`)
 
-Wired `forge/engine_loop.py::run_closed_loop_engine_episode` (`AUTONOMOUS_RSI_DEFAULT_ENABLED = False`, `SUB_NEON_OPEN_WEIGHTS_DISABLED = True`, `policy_model = "Gemini Neon (XHigh)"`) directly to the live Colab `U3` stock Lean `v4.37.0` + `nanoda_lib 0.4.33` + `noetheron.wasm` evidence:
+Executed `forge/engine_loop.py::run_closed_loop_engine_episode` (`AUTONOMOUS_RSI_DEFAULT_ENABLED = False`, `SUB_NEON_OPEN_WEIGHTS_DISABLED = True`, `policy_model = "Gemini Neon (XHigh)"`) across two complementary episodes with explicit execution-mode labeling:
 
-1. **Promoted 3-Kernel Verified Episode (`frontier_ym_plaquette_chebyshev_nat`, sealed `X_heldout`, `zero_axiom`):**
-   - `outcome = "promoted_verified"`, `promoted = True`, `rounds_executed = 1`, `failed_gates = []`, `violations = []`
-   - All 4 gates green: `source_and_cone = True`, `stock_lean_v4_37 = True`, `dual_kernel_cic0 = True` (`nanoda_lib = 36.61 ms`, `noetheron = 0.865 ms`, BLAKE3 `h_sig = ab433ed8283f04ce...`), `blind_3mode_audit = True`, `proof_sha256 = 0b546fa7d0509b4b58fe9976282ba8db5c5a17c5aa92e56f2b3a549f004c9a68`.
-   - Zero `SimLedger` writes on sealed `X_heldout`.
-2. **Honest `P8` Saturation Episode (`frontier_rg_uv_stability_step`, `X_evolve`, `patience = 3`):**
-   - `outcome = "saturated_p8_handoff"`, `promoted = False`, halted early at `rounds_executed = 3` (of `5` max) with `status = "saturated_irreducible_gap"`, `should_handoff_to_human = True`, obstruction `nonlinear_inverse_square_monotonicity_not_discharged_by_linarith`, persisted honestly to `SimLedger` (`sim_ledger_sha256 = 663c7684fce4a44ee5a9aeedf40403c9f3e4af1955d2e41232f294619f8fa367`) without weakening the statement.
+1. **Episode 1 — Promoted 3-Kernel Verified Episode (`frontier_ym_plaquette_chebyshev_nat`, sealed `X_heldout`, `zero_axiom`, `execution_mode = "live_3kernel_verified_with_replay_prober_adapter"`):**
+   - `outcome = "promoted_verified"`, `promoted = True`, `rounds_executed = 1`, `failed_gates = []`, `violations = []`.
+   - **Prober Adapter Disclosure:** `slean_prober` ran as a deterministic replay adapter (`slean_median_ms = 0.0`) feeding the live Colab `U3` Stock Lean `v4.37.0` verdict into the 4-gate promotion pipeline (live `slean v4.37.0-slean.1.7.0` probing telemetry — `336` probes, `median = 12.14 ms` — is reported separately in Section 1).
+   - **All 4 Independent Promotion Gates Green:** `source_and_cone = True`, `stock_lean_v4_37 = True` (live Colab `U3`, `axioms = []`), `dual_kernel_cic0 = True` (unmodified `nanoda_lib 0.4.33` `kernel.wasm` `37.31 ms` + `#![no_std]` `noetheron.wasm` `1.009 ms`, BLAKE3 `h_sig = ab433ed8283f04ce...`), and `blind_3mode_audit = True` (genuine independent blind 3-mode `/lean-audit` by `@verifier-lean` on this elementary 2-element `Nat` Chebyshev rearrangement building block). `proof_sha256 = 0b546fa7d0509b4b58fe9976282ba8db5c5a17c5aa92e56f2b3a549f004c9a68`.
+   - Zero `SimLedger` writes on sealed `X_heldout` (`sim_ledger_sha256 = 663c7684fce4a44ee5a9aeedf40403c9f3e4af1955d2e41232f294619f8fa367`).
+2. **Episode 2 — Offline Deterministic `P8` Saturation Harness Replay (`frontier_rg_uv_stability_step`, `X_evolve`, `patience = 3`, `execution_mode = "offline_deterministic_p8_harness_replay"`):**
+   - **Offline Harness Disclosure:** Executed strictly offline with deterministic obstructed probe stubs (`slean_median_ms = 0.0`, zero Colab/`slean` calls) to exercise `ProverSaturationTracker` early stopping and `SimLedger` failure persistence.
+   - `outcome = "saturated_p8_handoff"`, `promoted = False`, halted early at `rounds_executed = 3` (of `5` max) with `status = "saturated_irreducible_gap"`, `should_handoff_to_human = True`, obstruction `nonlinear_inverse_square_monotonicity_not_discharged_by_linarith`, persisted honestly to `SimLedger` (`sim_ledger_sha256 = 2651d73615e04563ff27a37a19fafb303645c0c24ca345fd01d10fe4377d2b07`) without weakening the statement.
 
 ## 4. Artifact & Compute Summary
 
