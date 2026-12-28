@@ -1,0 +1,2435 @@
+{
+  "all_shards_passed_3_kernels": true,
+  "complete_rollup_axioms": {
+    "maglev3d16d": [],
+    "orbital20d": [],
+    "quadrotor3d12d": []
+  },
+  "kernel_authority": 0,
+  "kernel_wasm_sha256": "505a6c82b7a9a22762e86f75ed561824d56ef31b9410b6b58aff463f4c67ea53",
+  "lean_version": "4.37.0",
+  "max_bdag_bytes": 212943,
+  "max_noetheron_ms": 5.8,
+  "max_peak_ram_mb": 158.53,
+  "max_raw_bytes": 1000282,
+  "max_wasm_elapsed_ms": 4137.24,
+  "noetheron_wasm_sha256": "7237c60df41950a192148ef8dad5d5b9764c1d16db4451a2e40ef8ebceae2dec",
+  "plants": {
+    "maglev3d16d": {
+      "audit_decl": "Wave3KernelReplay.maglev16_audit_cert",
+      "audit_module": "Wave3Maglev16Audit",
+      "complete_decl": "Wave3KernelReplay.maglev16_full_partition_forward_invariant_cert",
+      "complete_module": "Wave3Maglev16Complete",
+      "leaves_per_shard": 8,
+      "leaves_total": 114,
+      "module_prefix": "Maglev16",
+      "prefix": "maglev16",
+      "shard_count": 15,
+      "shard_decls": [
+        "Wave3KernelReplay.maglev16_shard_0_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_1_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_2_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_3_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_4_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_5_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_6_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_7_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_8_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_9_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_10_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_11_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_12_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_13_forward_invariant_ok",
+        "Wave3KernelReplay.maglev16_shard_14_forward_invariant_ok"
+      ],
+      "shard_modules": [
+        "Wave3Maglev16Shard0",
+        "Wave3Maglev16Shard1",
+        "Wave3Maglev16Shard2",
+        "Wave3Maglev16Shard3",
+        "Wave3Maglev16Shard4",
+        "Wave3Maglev16Shard5",
+        "Wave3Maglev16Shard6",
+        "Wave3Maglev16Shard7",
+        "Wave3Maglev16Shard8",
+        "Wave3Maglev16Shard9",
+        "Wave3Maglev16Shard10",
+        "Wave3Maglev16Shard11",
+        "Wave3Maglev16Shard12",
+        "Wave3Maglev16Shard13",
+        "Wave3Maglev16Shard14"
+      ],
+      "spec_module": "Wave3Maglev16Spec",
+      "spec_sha256": "6f4be2d6ab2d2e6cc5fe682c9da0b781bbdec031fc942c860330b2501882687e"
+    },
+    "orbital20d": {
+      "audit_decl": "Wave3KernelReplay.orbital20_audit_cert",
+      "audit_module": "Wave3Orbital20Audit",
+      "complete_decl": "Wave3KernelReplay.orbital20_full_partition_forward_invariant_cert",
+      "complete_module": "Wave3Orbital20Complete",
+      "leaves_per_shard": 8,
+      "leaves_total": 114,
+      "module_prefix": "Orbital20",
+      "prefix": "orbital20",
+      "shard_count": 15,
+      "shard_decls": [
+        "Wave3KernelReplay.orbital20_shard_0_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_1_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_2_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_3_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_4_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_5_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_6_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_7_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_8_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_9_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_10_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_11_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_12_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_13_forward_invariant_ok",
+        "Wave3KernelReplay.orbital20_shard_14_forward_invariant_ok"
+      ],
+      "shard_modules": [
+        "Wave3Orbital20Shard0",
+        "Wave3Orbital20Shard1",
+        "Wave3Orbital20Shard2",
+        "Wave3Orbital20Shard3",
+        "Wave3Orbital20Shard4",
+        "Wave3Orbital20Shard5",
+        "Wave3Orbital20Shard6",
+        "Wave3Orbital20Shard7",
+        "Wave3Orbital20Shard8",
+        "Wave3Orbital20Shard9",
+        "Wave3Orbital20Shard10",
+        "Wave3Orbital20Shard11",
+        "Wave3Orbital20Shard12",
+        "Wave3Orbital20Shard13",
+        "Wave3Orbital20Shard14"
+      ],
+      "spec_module": "Wave3Orbital20Spec",
+      "spec_sha256": "7a528fb95854f21bc77f3ff64c14468cc1a5fe6cc0902e6e4d6698f294ec8a5a"
+    },
+    "quadrotor3d12d": {
+      "audit_decl": "Wave3KernelReplay.quad12_audit_cert",
+      "audit_module": "Wave3Quad12Audit",
+      "complete_decl": "Wave3KernelReplay.quad12_full_partition_forward_invariant_cert",
+      "complete_module": "Wave3Quad12Complete",
+      "leaves_per_shard": 12,
+      "leaves_total": 110,
+      "module_prefix": "Quad12",
+      "prefix": "quad12",
+      "shard_count": 10,
+      "shard_decls": [
+        "Wave3KernelReplay.quad12_shard_0_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_1_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_2_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_3_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_4_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_5_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_6_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_7_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_8_forward_invariant_ok",
+        "Wave3KernelReplay.quad12_shard_9_forward_invariant_ok"
+      ],
+      "shard_modules": [
+        "Wave3Quad12Shard0",
+        "Wave3Quad12Shard1",
+        "Wave3Quad12Shard2",
+        "Wave3Quad12Shard3",
+        "Wave3Quad12Shard4",
+        "Wave3Quad12Shard5",
+        "Wave3Quad12Shard6",
+        "Wave3Quad12Shard7",
+        "Wave3Quad12Shard8",
+        "Wave3Quad12Shard9"
+      ],
+      "spec_module": "Wave3Quad12Spec",
+      "spec_sha256": "484a3fb1c9c36078a79f13a12aed3a4fe65413dc7aad916eb3554f3bc4f0e0e5"
+    }
+  },
+  "schema": "physproof-wave3-sharded-cic0-receipt/v1",
+  "shards": [
+    {
+      "bdag_bytes": 188502,
+      "bdag_sha256": "4fcd6750979189dd4c78090cbe538a714270ea0ba25584239afeb4d720cbd66e",
+      "decl": "Wave3KernelReplay.quad12_shard_0_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137584,
+      "gz_sha256": "a9c8e279caf9828d347440b005f6802867c4e7b7f6e61ffda8f136185acf85cc",
+      "kernel_statement_and_type_cone_sha256": "4b5470f02affa35c093b9faa87cf0ef51e5c1810b9b584f11dc777cad6ca7c9d",
+      "key": "wave3_quad12_shard_0",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 1.313,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 189,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard0",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 394.72,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "82bc410f91adfba343a6eb570eebfb37d53149a28b72343c9d9805e988ca27aa",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.59
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 887747,
+      "shard_index": 0
+    },
+    {
+      "bdag_bytes": 188538,
+      "bdag_sha256": "d770c0021ee3b34b713c6ce972382058f6ec08d3823fd2c971b421279fedfb22",
+      "decl": "Wave3KernelReplay.quad12_shard_1_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137627,
+      "gz_sha256": "948de9597d405baeb08889a0dd5d9325ac7f1ef4ab6391a375c1c945c425a5cd",
+      "kernel_statement_and_type_cone_sha256": "7b4e55ecc45ff2b2bd89c3d584b603376bc275fc32a5e5fd091f796935ccd0bf",
+      "key": "wave3_quad12_shard_1",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 6.703,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1564,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard1",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1861.7,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "d06c89a6e31c0c890d9395be646633e9b6b375df7f0a2860491f40e71595fe04",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.07
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 887918,
+      "shard_index": 1
+    },
+    {
+      "bdag_bytes": 188520,
+      "bdag_sha256": "97c723ad7d1c911287f0b5fa7a3601146d4b58bbdf15ccf3f4628ad8cc404f24",
+      "decl": "Wave3KernelReplay.quad12_shard_2_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137625,
+      "gz_sha256": "2caf53c18abea04f5a3ff1d8c38b00c2f6cab9c5e610107e9a87495330f46e80",
+      "kernel_statement_and_type_cone_sha256": "d7764a299bc9c251676ec340daecf7ff9e8554cef98fdcf1e8e8c5ee33e7cfb0",
+      "key": "wave3_quad12_shard_2",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 4.933,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1059,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard2",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1564.76,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "d45f1d9b0b6ac161ae78249ed5ac3a383a9c9330f170e61ae61e3746f285bb25",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.28
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 887832,
+      "shard_index": 2
+    },
+    {
+      "bdag_bytes": 188646,
+      "bdag_sha256": "11dd0526df2a30a380694f75a65aed31f6428926d9c898343d9f6df982110afe",
+      "decl": "Wave3KernelReplay.quad12_shard_3_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137713,
+      "gz_sha256": "8ecdc246bcaa67b78a9233d6bc712eae3e0f6d550f8f3f876d82b90f1651b122",
+      "kernel_statement_and_type_cone_sha256": "ad7b72aff256fec54ef0b2f281e63bba5898471674184b10b372e2f02b810ec7",
+      "key": "wave3_quad12_shard_3",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 1.749,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 243,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard3",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 477.19,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "9404b4a165d20b06118fe1a2fc14975adb372b5af0d08f0f6634dcb2a6f25c50",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 1.99
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 888415,
+      "shard_index": 3
+    },
+    {
+      "bdag_bytes": 188736,
+      "bdag_sha256": "27879cc6d240effebe055164e80daf26ad80c2a106f7402b26e918abbfe5555a",
+      "decl": "Wave3KernelReplay.quad12_shard_4_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137819,
+      "gz_sha256": "ffa7a564b70b7c83ef2785fea9b6af7a5376c5133f955227cab69c9e31d5fadf",
+      "kernel_statement_and_type_cone_sha256": "a3f5551a4632513e7ed60ff17b1190e8dcb16a0b8251261562617a0f1995fa6f",
+      "key": "wave3_quad12_shard_4",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 6.633,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1396,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard4",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2690.52,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "8c07bbb3873902aace0364421f5a827af74b32d7fb2ec72597ff1794c52519cd",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.61
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 888819,
+      "shard_index": 4
+    },
+    {
+      "bdag_bytes": 188745,
+      "bdag_sha256": "868f67c79ef4c7a5a3440f094df9e7225d53498c7be014dc09074b9923b7e7d0",
+      "decl": "Wave3KernelReplay.quad12_shard_5_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137815,
+      "gz_sha256": "306cbf012be2d52a2493573b05289142ea57676675c77a085c69ac3efb5cd6a8",
+      "kernel_statement_and_type_cone_sha256": "52953d7956e9d246e70efaa80b7d29c3bb84e5f24c7501c7cbf61fd516eefda0",
+      "key": "wave3_quad12_shard_5",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 6.415,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1635,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard5",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2289.83,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "a33e659591b46d7a460825d82fe2227ae7069b9616ff93e4066e19f11eb05d5d",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.51
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 888865,
+      "shard_index": 5
+    },
+    {
+      "bdag_bytes": 188619,
+      "bdag_sha256": "663a8e597bb35e68e7c20239dde199a2b3654104055f5783e3b727101d989f4b",
+      "decl": "Wave3KernelReplay.quad12_shard_6_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137683,
+      "gz_sha256": "d3d343fea8d5ad308491522c0e03b62c877057b576567719082e3655d0848a15",
+      "kernel_statement_and_type_cone_sha256": "6f442f7dfe25f0b2ff843de844f85d4433506547a21adc0e5451378cae65968a",
+      "key": "wave3_quad12_shard_6",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 5.81,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 2428,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard6",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2819.96,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "814dddea5ebf63c4e156024d6498917882d6ea48ac806581bc3046c0e4a06026",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.43
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 888277,
+      "shard_index": 6
+    },
+    {
+      "bdag_bytes": 189087,
+      "bdag_sha256": "dca20e5903b8fc7321ead33cb6bb6992dbc1c33b550fb6e4e3bd9af6708ac361",
+      "decl": "Wave3KernelReplay.quad12_shard_7_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138111,
+      "gz_sha256": "f71a9340fbfe5e08386d2dded34ff8a05b6c031676d0a4b1ac0cd541c3038424",
+      "kernel_statement_and_type_cone_sha256": "bc2235e7b01a6d21f913c6c7aefcba66ec90479bf3104cb2806e387b14553ceb",
+      "key": "wave3_quad12_shard_7",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 6.134,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1431,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard7",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1884.65,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "72f6b48ed8a8446061ffd4ce92b6f0e33870154d0ddfe002fc97c2ee4021ffdf",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.08
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890427,
+      "shard_index": 7
+    },
+    {
+      "bdag_bytes": 188898,
+      "bdag_sha256": "6f43c78dffbe5742c222c15a8343f4c823b27068b2df8e64ccedcec6426e4d4c",
+      "decl": "Wave3KernelReplay.quad12_shard_8_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137957,
+      "gz_sha256": "f38fad4d342a9ed56274d1432de25086c08e095e077bbeb3a85ca654d367022d",
+      "kernel_statement_and_type_cone_sha256": "c869756ef961886e2233a8a83bce3f290fa34d7e8dfef5e366dda72143e9baad",
+      "key": "wave3_quad12_shard_8",
+      "kind": "leaf_shard",
+      "leaf_count": 12,
+      "lean_compile_s": 5.944,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 472,
+        "kernel_ms": 1804,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard8",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 472,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2209.98,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "5444834c0308ee2d53f0c118023958ba60db2565f6ac4a00cbc68dfe50c20ba5",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 1.99
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 889551,
+      "shard_index": 8
+    },
+    {
+      "bdag_bytes": 185978,
+      "bdag_sha256": "a47246de3e54baf8631342e35fb9d4766b54c39dbc2673b579230d673725dd2a",
+      "decl": "Wave3KernelReplay.quad12_shard_9_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 136001,
+      "gz_sha256": "2538f6309dd47e1223ce4d6c135b12a19accbfa9ace8355c3403206c6f5671ba",
+      "kernel_statement_and_type_cone_sha256": "9b6f0f90f175c731579aa18d58f82705c3bdac113fd8d94bd4fdee35452aedb7",
+      "key": "wave3_quad12_shard_9",
+      "kind": "leaf_shard",
+      "leaf_count": 2,
+      "lean_compile_s": 1.463,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 452,
+        "kernel_ms": 211,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Shard9",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 452,
+        "peak_ram_mb": 84.28,
+        "proves_target": true,
+        "wasm_elapsed_ms": 397.12,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "d058fe7a9ba63fe580fefc0ce97fc3b41848c47fc7dc5bd06f11233d7e33ac5e",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.31
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 876572,
+      "shard_index": 9
+    },
+    {
+      "bdag_bytes": 208924,
+      "bdag_sha256": "6c68ac208e32807b20de4d28051a454de8549806f77e92b57670207ca379b9c5",
+      "decl": "Wave3KernelReplay.quad12_audit_cert",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 152398,
+      "gz_sha256": "c46680d0b0fe8698617c913185ddac1739cd3e27abf3e5493d296957510c2dbe",
+      "kernel_statement_and_type_cone_sha256": "46cb650de0adb3cd8df01dbf3eebe46d096819611d29350458f64511e9a5649b",
+      "key": "wave3_quad12_audit",
+      "kind": "audit_shard",
+      "leaf_count": 110,
+      "lean_compile_s": 3.75,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 525,
+        "kernel_ms": 705,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Quad12Audit",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 525,
+        "peak_ram_mb": 85.0,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1225.11,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "625f4b14f5ad54e184734710ccd8da6e4b550daf01287ab42bf0fd81e79f1f8d",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.2
+      },
+      "plant": "quadrotor3d12d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 981869,
+      "shard_index": -1
+    },
+    {
+      "bdag_bytes": 189001,
+      "bdag_sha256": "aa2916c7fdbb58272623e45a1e27d892016f51ffef1217e1d72080c787717935",
+      "decl": "Wave3KernelReplay.maglev16_shard_0_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138013,
+      "gz_sha256": "787c2ac1101af4f4115aa831f6feb8997e7ac65730abd3f93a711304b2aa04ab",
+      "kernel_statement_and_type_cone_sha256": "a866b06f8df276ea9ea9c6c9b94a9372faf6718b476bb5897dc16c09936f7c29",
+      "key": "wave3_maglev16_shard_0",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 0.438,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 46,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard0",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 15.2,
+        "proves_target": true,
+        "wasm_elapsed_ms": 140.1,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "47c7ee23fe8543fd7e0e7a8193294ed27f6dcd23df7127cd0168b06c5a05b5d7",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 1.95
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890313,
+      "shard_index": 0
+    },
+    {
+      "bdag_bytes": 189019,
+      "bdag_sha256": "61740dbd4088acb46d8c2f34a743263b4e593a59498e60b5f2948394fc60a943",
+      "decl": "Wave3KernelReplay.maglev16_shard_1_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138062,
+      "gz_sha256": "d8804591b7654e752628664ac214265e32c4bb0291ba3b6e238483f5a6d5bd0f",
+      "kernel_statement_and_type_cone_sha256": "4c521523856cda49d645a2b49a9bb8b02043cb7439ef47f1c44d940f370b3da3",
+      "key": "wave3_maglev16_shard_1",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 3.534,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 883,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard1",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2509.19,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "ff93b4041afbed7e8ea1f91bd766a9a5d4c4bc932842ca5b252e5612085da06e",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.39
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890399,
+      "shard_index": 1
+    },
+    {
+      "bdag_bytes": 189037,
+      "bdag_sha256": "e16e7215d47a0d17fd8026f4836e18837146c2e0a8a855b25f654605ab305fcc",
+      "decl": "Wave3KernelReplay.maglev16_shard_2_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138041,
+      "gz_sha256": "200c37870fb35fae5258842c79c449be6a2b13822f04d733381499334e296a69",
+      "kernel_statement_and_type_cone_sha256": "a8b0393e374756a1b8a38f90b7fba52d1bf3d71fa8c66e459f092a7da2cb1a0d",
+      "key": "wave3_maglev16_shard_2",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 6.717,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1747,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard2",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2937.94,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "73324642c76e531a285ba0a44536838e1316dbe60d1793952f7cb972d3d6d348",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.21
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890484,
+      "shard_index": 2
+    },
+    {
+      "bdag_bytes": 188992,
+      "bdag_sha256": "5076e237fd2955550a695d9b56fb2fdbe146622fec4fc0c4d119fbca3ea1b94e",
+      "decl": "Wave3KernelReplay.maglev16_shard_3_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137985,
+      "gz_sha256": "746f3d6442e014b0a0a8a212241ecce885a05d6672cd1f038ac0d8f68ce8bd62",
+      "kernel_statement_and_type_cone_sha256": "61f4fa3cd4e7a59b5aa6cbc100f12bf7d389ff85097c7df90db0d3ec19de1949",
+      "key": "wave3_maglev16_shard_3",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 6.154,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1401,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard3",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2553.03,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "087b9aa2d0fbf0c1464efaba8561b5c1bde8110a0d1a2943e0d02914a7670804",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.04
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890280,
+      "shard_index": 3
+    },
+    {
+      "bdag_bytes": 189019,
+      "bdag_sha256": "b75cbaa178febc9392bc28cc6d877b0e7ffed672ff9e6edd430f2eac25a941d4",
+      "decl": "Wave3KernelReplay.maglev16_shard_4_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138042,
+      "gz_sha256": "9f27860ee84c20788693427d7a8369f6e650222ef74ad9edcbdcb5617f33a103",
+      "kernel_statement_and_type_cone_sha256": "5f722d8fd98f7afc52e95d3510c5bb3a961482bb93832bb57e3586f80857f32b",
+      "key": "wave3_maglev16_shard_4",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 3.015,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 648,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard4",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 957.34,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "ff93b4041afbed7e8ea1f91bd766a9a5d4c4bc932842ca5b252e5612085da06e",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.09
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890399,
+      "shard_index": 4
+    },
+    {
+      "bdag_bytes": 189082,
+      "bdag_sha256": "0785454c6526b814b5058c1d769b0edd605fdb79c39684a683869b9a381299c0",
+      "decl": "Wave3KernelReplay.maglev16_shard_5_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138073,
+      "gz_sha256": "d8312b3b498fc3192ddc2fe3d4687eae68141b94792d4cae35904295a481be09",
+      "kernel_statement_and_type_cone_sha256": "b45a1899d1ab0de1ffe8706cfcd3cef21fbfc393e16a88bbeb8b80a540bf80f2",
+      "key": "wave3_maglev16_shard_5",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 1.848,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 236,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard5",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 434.45,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "576b6eb26de3119cc3f1163d57b71f3f7f467e68419ab781823b177c20dd4dce",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.09
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890690,
+      "shard_index": 5
+    },
+    {
+      "bdag_bytes": 189154,
+      "bdag_sha256": "aec678af9d4e58ecee28a449b772d45937cd4dc3a687f3af464c53feea69e1cc",
+      "decl": "Wave3KernelReplay.maglev16_shard_6_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138136,
+      "gz_sha256": "8e17c57a3d6e6f0f551439209e6cee0be627afd6f6c6d31e691d8ecbd1d387b1",
+      "kernel_statement_and_type_cone_sha256": "2a93b81f4f0684b1b13d90107b9a0739213ede32887b853837f732327e3a2446",
+      "key": "wave3_maglev16_shard_6",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 6.961,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1437,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard6",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2294.54,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "9d424347c559d527587a8095f7a9487855441fecad72349802e869fd4574b52f",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.11
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 891016,
+      "shard_index": 6
+    },
+    {
+      "bdag_bytes": 189244,
+      "bdag_sha256": "b79bf6f9417c3ee8b2ea4c6db82931b3f88668925ee2ef53afd87b747e35f826",
+      "decl": "Wave3KernelReplay.maglev16_shard_7_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138230,
+      "gz_sha256": "d929ca1358160597b5584487e763dc9c1505c579decd2a8c45cbc5ab05996b7e",
+      "kernel_statement_and_type_cone_sha256": "df8c572ad5415e5788a0b6fd71d8bf633a4f284b1e8697d06942b9abd3e27402",
+      "key": "wave3_maglev16_shard_7",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 6.703,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1623,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard7",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2630.52,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "af88bef491c3a7feb1974d629535f6a73f1e8b1534f88a3c40411423de7c7e7f",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.28
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 891430,
+      "shard_index": 7
+    },
+    {
+      "bdag_bytes": 189226,
+      "bdag_sha256": "f4614b59a5a0bb8c22cf6825556e96ba091616e4b36421be7913cfe626bbe22c",
+      "decl": "Wave3KernelReplay.maglev16_shard_8_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138258,
+      "gz_sha256": "1971b53278c0af43897a5678e01e6f593d2a63b0b4b3def213ddec010fe4b524",
+      "kernel_statement_and_type_cone_sha256": "8e6cd18e1369a1cfc48325cd6b9f5e9298bd5d09c7ebfaebc44ed528ddca7066",
+      "key": "wave3_maglev16_shard_8",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.073,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1715,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard8",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2910.17,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "2890efff2277c0d1cb83c71379448e2265c393de3e1a7d93c76ebb1d0d86ad3a",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.56
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 891335,
+      "shard_index": 8
+    },
+    {
+      "bdag_bytes": 189136,
+      "bdag_sha256": "e8197eaa4576704cd79c1e490dd0420c98438eff4e975bf5dc5a452132bc104e",
+      "decl": "Wave3KernelReplay.maglev16_shard_9_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138153,
+      "gz_sha256": "f8bd50c0f74dc25e4de0c31dfd3cf23d90c408a30e329b0e3d46ca6f01daaa71",
+      "kernel_statement_and_type_cone_sha256": "d809b360123800d1af05439ec3801ac18e6a07a184158987989d1bffbbf6b77d",
+      "key": "wave3_maglev16_shard_9",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.054,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1694,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard9",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2160.24,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "00ab50d2d5d102b16df6fb45e034133afc87d028e73bcc89b2c5313008e164a2",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.0
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890932,
+      "shard_index": 9
+    },
+    {
+      "bdag_bytes": 189136,
+      "bdag_sha256": "8af5d48f3b223ac2d81e753c8d4eeb5101da13d0dc26ce65baf59ba32e3354ae",
+      "decl": "Wave3KernelReplay.maglev16_shard_10_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138144,
+      "gz_sha256": "8b18785968f26c97359b78cf4a10192c68244a31dd27a9b1027be2996ab701ee",
+      "kernel_statement_and_type_cone_sha256": "0e59102c53da0bdafd8c9497ec3c9c65d2e693c5f01ca204349edf6061f4c3b8",
+      "key": "wave3_maglev16_shard_10",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.385,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1652,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard10",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3435.83,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "8384fabd3709cab8b532f969743a982635511602e7f664e7bf80a3f31877f3c1",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 3.24
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 890866,
+      "shard_index": 10
+    },
+    {
+      "bdag_bytes": 189334,
+      "bdag_sha256": "97629c99397413e6969251be8de376771b3b7f70f8b5195f903f17b94ad16655",
+      "decl": "Wave3KernelReplay.maglev16_shard_11_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138328,
+      "gz_sha256": "484532599af38ad04a38b38d0c1cd366a42c930dca0d54d2143b6df78340e131",
+      "kernel_statement_and_type_cone_sha256": "9ba44741bf2c99efde5235ad5fa47c65d44a04988229df423cf426fe74b1953a",
+      "key": "wave3_maglev16_shard_11",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.381,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2113,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard11",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3310.37,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "3953b9ad3e68f1fec50b1277a19c5557a1ff4de1672cde373bb823dba2eaed85",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.79
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 891775,
+      "shard_index": 11
+    },
+    {
+      "bdag_bytes": 189388,
+      "bdag_sha256": "c7d6bfd98cde9990fd835babd360e2b803b7f9e09cee9987b9fcfcb16f62a96d",
+      "decl": "Wave3KernelReplay.maglev16_shard_12_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138346,
+      "gz_sha256": "a7698c0c88382c017e340815b2fbae1bb7de6312f0de21c2ace3887937609685",
+      "kernel_statement_and_type_cone_sha256": "8f849c008d977e2252c7e02299cddfd03237679c1c36bd13da6c099c2636d56a",
+      "key": "wave3_maglev16_shard_12",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.948,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1951,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard12",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2561.02,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "5c414fe8ad24d57545e82cd5a8fcf69d6fef7a8ad48a8c8ae644547f7db858cd",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 1.99
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 892017,
+      "shard_index": 12
+    },
+    {
+      "bdag_bytes": 189325,
+      "bdag_sha256": "1b24dff991a5d8f2b3dd62523a70e382d56314d4073d15aa5b487c47449cf98d",
+      "decl": "Wave3KernelReplay.maglev16_shard_13_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138309,
+      "gz_sha256": "ff281e857bf004774c9d6864f44933e00b62192d08122f069e4f6a3d6314f949",
+      "kernel_statement_and_type_cone_sha256": "e94a285a3ab853e6cd44a0ddbef8eb24dc5fe24144b3a7146bf4a1a146077af4",
+      "key": "wave3_maglev16_shard_13",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 7.951,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1701,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard13",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2560.41,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "adc422aac8ac53af1b99b4bf8a2bccf7b0e68fa70ec69dca5144bf8bd7d4f8d1",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.8
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 891727,
+      "shard_index": 13
+    },
+    {
+      "bdag_bytes": 187453,
+      "bdag_sha256": "d430e08e0b83e8725481c8b6f7da8e691472d88151ccb25c8b2f01d5d2951e84",
+      "decl": "Wave3KernelReplay.maglev16_shard_14_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 137023,
+      "gz_sha256": "4094f4a28c8d183905bee6e1ed6cb27b377ac6c4f42d0048bcd2a1b5dfe4aca2",
+      "kernel_statement_and_type_cone_sha256": "854aef7d6cd3849467da4adfd201d9dfbaa0bd7dda9c2dea367cfcf96324fb76",
+      "key": "wave3_maglev16_shard_14",
+      "kind": "leaf_shard",
+      "leaf_count": 2,
+      "lean_compile_s": 3.399,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 452,
+        "kernel_ms": 869,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Shard14",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 452,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 962.92,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "d051abe0666a5424e3783372436c6a6e68270809eb3aade57533d830473281e1",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.35
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 883513,
+      "shard_index": 14
+    },
+    {
+      "bdag_bytes": 211072,
+      "bdag_sha256": "a9abdd51c1254884c45b9e34de4821f9ff54323765e06aa8ba4e77752b65372d",
+      "decl": "Wave3KernelReplay.maglev16_audit_cert",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 153788,
+      "gz_sha256": "1279c0c55450d93d098f9b3fae35c632a260c2c6e43b65a37ecbe71aef0115a5",
+      "kernel_statement_and_type_cone_sha256": "bbc73a6240b0ecd1452a64ad9c0c705b9cf2cf5680bd600dd139644372acd36c",
+      "key": "wave3_maglev16_audit",
+      "kind": "audit_shard",
+      "leaf_count": 114,
+      "lean_compile_s": 6.242,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 530,
+        "kernel_ms": 1196,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Maglev16Audit",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 530,
+        "peak_ram_mb": 158.53,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1685.71,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "27a53493f91a863315cfa018cfe8a808deccfe3608246c19ea7b9e232dbd80cb",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.21
+      },
+      "plant": "maglev3d16d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 991541,
+      "shard_index": -1
+    },
+    {
+      "bdag_bytes": 190877,
+      "bdag_sha256": "023bf304be217e53ba1f80f9b4bd8aca48defebfacff9d091dd2b79e4237a9cc",
+      "decl": "Wave3KernelReplay.orbital20_shard_0_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139348,
+      "gz_sha256": "ca5894864c2e6b5d1d7cbd0b7d7549a1e3fb2a1fb46ed7b5abb299614813c22f",
+      "kernel_statement_and_type_cone_sha256": "5a090bf8b1db825f9f10d376b70900e16401074d7e185dc3144e170bf6c56205",
+      "key": "wave3_orbital20_shard_0",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 0.487,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 55,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard0",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 19.86,
+        "proves_target": true,
+        "wasm_elapsed_ms": 165.69,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "b8c55a26462589d5df854e5027a0d72003d4138d6968469c34cfd3f3bad3f34c",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.01
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899154,
+      "shard_index": 0
+    },
+    {
+      "bdag_bytes": 190895,
+      "bdag_sha256": "28d0291eff62a69fbec03edfbf97a68b9821c8d8f9a71a05f327b372ccfc77de",
+      "decl": "Wave3KernelReplay.orbital20_shard_1_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139370,
+      "gz_sha256": "f2a1baf236964a9f2e710d1b9ed759dce6f5ffef0b2b536a9b7b47781b549526",
+      "kernel_statement_and_type_cone_sha256": "3ff01cd8cb2e412d635f7d5e276d39af03d8d981bfc2536f5960dcbcc0a7cb16",
+      "key": "wave3_orbital20_shard_1",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 6.157,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1382,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard1",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2351.92,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "64e00cd37d0c9ac73a845e543eae40218d1de64fb6e6b3dc43edea494bdeb9de",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.7
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899240,
+      "shard_index": 1
+    },
+    {
+      "bdag_bytes": 190913,
+      "bdag_sha256": "c810aeb7e60829b44269e9f057bf1cecee2e41da5da279282f9bde9be1d1d3cb",
+      "decl": "Wave3KernelReplay.orbital20_shard_2_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139355,
+      "gz_sha256": "001fdc87a66df830cb74f3c007799acefa45f182c89bd4f96c06cbe9c87ef2a2",
+      "kernel_statement_and_type_cone_sha256": "9e9511077ee441630ccbb8638b5a8ffc0f3eb5af6fc347d0dac6f6c9d70e10d8",
+      "key": "wave3_orbital20_shard_2",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 10.423,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2745,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard2",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3211.87,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "27f833018ca9794194e0aeeb08b3727e18297ff1b40e665803ca6b39b4755a14",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.01
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899326,
+      "shard_index": 2
+    },
+    {
+      "bdag_bytes": 190913,
+      "bdag_sha256": "6b221a96184194891063fe92500653476681b7367fbee7c1661f3d3c6d84ec90",
+      "decl": "Wave3KernelReplay.orbital20_shard_3_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139370,
+      "gz_sha256": "4444f97a062d276988b7043c442c0ff51524a88813fa4ed49b0e56693cd856d7",
+      "kernel_statement_and_type_cone_sha256": "7dece81ceb25163db12c4290dd0ad392075b7b4f802d017d1ae5dd670b5f8b89",
+      "key": "wave3_orbital20_shard_3",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 9.247,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 3009,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard3",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2997.92,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "27f833018ca9794194e0aeeb08b3727e18297ff1b40e665803ca6b39b4755a14",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 5.32
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899326,
+      "shard_index": 3
+    },
+    {
+      "bdag_bytes": 190895,
+      "bdag_sha256": "c34b95fb0a88577ac7275ad331a7fd66d7d9aaca44653d4388312d5330b919f9",
+      "decl": "Wave3KernelReplay.orbital20_shard_4_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139363,
+      "gz_sha256": "e66e81adda7ba62229b89a75a102f70b26933f0337351af469b253c660f4a2ef",
+      "kernel_statement_and_type_cone_sha256": "f9f0d868bf20b92ebce4abdb9d4e48296235ee8bebad1b31de29a92df0ed16fe",
+      "key": "wave3_orbital20_shard_4",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 2.631,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 392,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard4",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 574.28,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "64e00cd37d0c9ac73a845e543eae40218d1de64fb6e6b3dc43edea494bdeb9de",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.29
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899240,
+      "shard_index": 4
+    },
+    {
+      "bdag_bytes": 191039,
+      "bdag_sha256": "09c428482fb730228bf3cba34241300048165872299bfe3fb582987f5038a82d",
+      "decl": "Wave3KernelReplay.orbital20_shard_5_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139474,
+      "gz_sha256": "5b0098aa676e9b42ba361967c5a9f0d28b4d9e2d8d2f8e60e86a9b78abf14650",
+      "kernel_statement_and_type_cone_sha256": "e12ec45d65bc905f36c1d9d6275b9bc551407f7be5b029cd052d2aceb5705d71",
+      "key": "wave3_orbital20_shard_5",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 4.867,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 1162,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard5",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 1659.76,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "9fcdebe936d9e7dbffd275421399eac263b26bb18274ffbdbb30c1dae4039805",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.29
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899907,
+      "shard_index": 5
+    },
+    {
+      "bdag_bytes": 190976,
+      "bdag_sha256": "81d38ef31a883566135d2d46fd2cdf9daa3f0043b67a17ad5fdd7c307bdc7e66",
+      "decl": "Wave3KernelReplay.orbital20_shard_6_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139409,
+      "gz_sha256": "e8e77681851aabb0b52962077b52adf6e7399358df9094dbef433225a8ffa740",
+      "kernel_statement_and_type_cone_sha256": "534b7ea2923420ab43e4d75885ad4a186436e2306787410834c6784c7299e13c",
+      "key": "wave3_orbital20_shard_6",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 10.649,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2378,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard6",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3096.68,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "64054b0ea5570adf9415e3b8746a53b29ab612d8f87baf963f96df8b1749d230",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.2
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899612,
+      "shard_index": 6
+    },
+    {
+      "bdag_bytes": 190958,
+      "bdag_sha256": "c59549c7df607045fd9dfdf78e87bdfc483db24c9af48f72eec4507adb5edd19",
+      "decl": "Wave3KernelReplay.orbital20_shard_7_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139416,
+      "gz_sha256": "70ad16f77f5d8f754d6f788a6888d689defcd266aec930c564ce7431f60bf396",
+      "kernel_statement_and_type_cone_sha256": "cf73b226b7e154120c326622d34d3cacbb6b9352a1e58ea37bb99815c5b00a21",
+      "key": "wave3_orbital20_shard_7",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 10.373,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 3645,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard7",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3599.72,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "973c32bde1d3e9001d24020d1755808cdc14b5be005f7c27a152e186750f43e4",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.8
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899527,
+      "shard_index": 7
+    },
+    {
+      "bdag_bytes": 191102,
+      "bdag_sha256": "337b29648a09a759f75ed0e24d35cf0c8ed0a95e2584fb9456669dd512d705c8",
+      "decl": "Wave3KernelReplay.orbital20_shard_8_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139520,
+      "gz_sha256": "f68d659e3e53ee04afa004ea152a81b426044650536f20b5a89b4958417345b4",
+      "kernel_statement_and_type_cone_sha256": "91268d8b5eef00f23c63467d35132b1822825c7d62042d09155df279829af326",
+      "key": "wave3_orbital20_shard_8",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 9.571,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2461,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard8",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3423.74,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "51e02cf9039e729ff06d0e67794a51aca7fd8e155cc60deff1872dbe331285f4",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.51
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 900187,
+      "shard_index": 8
+    },
+    {
+      "bdag_bytes": 190994,
+      "bdag_sha256": "974f67b719c55ddb53a195d521cf1c27af6dc688db25e6fd2cb1198edd0e8b37",
+      "decl": "Wave3KernelReplay.orbital20_shard_9_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139418,
+      "gz_sha256": "210c1dbe53816562ed3a47738af2e7b6757aa02bcec0e015d9359f7e6057d4ef",
+      "kernel_statement_and_type_cone_sha256": "b60ba6cb01435e14c7b0020700d63a1fd81cca6270aeee2bed6183feba764a50",
+      "key": "wave3_orbital20_shard_9",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 9.873,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2814,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard9",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3549.0,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "b3ca72207edf925cdfd015412dd540af19a4dba5c5fce1b70c31a942b23421b6",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.3
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899689,
+      "shard_index": 9
+    },
+    {
+      "bdag_bytes": 190913,
+      "bdag_sha256": "670e0dd2297ee4970976e18df29824b92936a2bfc32f3aa0cdb2cf4be9501f4b",
+      "decl": "Wave3KernelReplay.orbital20_shard_10_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139369,
+      "gz_sha256": "a24bca71497f1bb559339b5205b5310e6fb744e7bbe4d4b95aecccc63c30d008",
+      "kernel_statement_and_type_cone_sha256": "5330619f3b6e8dacf4079e02131f75168992025c73c171e847a78c354776cac1",
+      "key": "wave3_orbital20_shard_10",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 10.75,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2376,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard10",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3675.18,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "64e00cd37d0c9ac73a845e543eae40218d1de64fb6e6b3dc43edea494bdeb9de",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.0
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 899253,
+      "shard_index": 10
+    },
+    {
+      "bdag_bytes": 191273,
+      "bdag_sha256": "16142f082da1e8fb833f37a3d5807da226c730a2c6ab2ae4553a089155cb3e75",
+      "decl": "Wave3KernelReplay.orbital20_shard_11_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139649,
+      "gz_sha256": "09087d76c585b60a51e5c3cdbd9ab194cc215649bb2b638734420e1107b312e9",
+      "kernel_statement_and_type_cone_sha256": "0f8256f85d57735de2dd01af52a31a85aba08f90cafda3ab37edddcf52e77161",
+      "key": "wave3_orbital20_shard_11",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 12.89,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2966,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard11",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3639.63,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "89181fa28de326c1f1b73fb92aa3d3a48970457d4307b9a590baf1b9e9123962",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.27
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 900908,
+      "shard_index": 11
+    },
+    {
+      "bdag_bytes": 191264,
+      "bdag_sha256": "2f03cb3b41918c131a299b5ec9520254cee95293d8cf4dd00855bebdb11d035d",
+      "decl": "Wave3KernelReplay.orbital20_shard_12_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139632,
+      "gz_sha256": "716c9482b31edfd383cd6c2d197d7f5f9cadb9e8ce17cea853699eeb6fb2b5e1",
+      "kernel_statement_and_type_cone_sha256": "ea560847e47121c7b7ca5c63dd96b0e200994957ffadeecc77c8e72f48408bd5",
+      "key": "wave3_orbital20_shard_12",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 12.623,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2583,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard12",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 3750.15,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "c5ce8009cede2ee8d1bb6286d66a32c211f4456b07fa0728f2bf1f604211f24d",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.05
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 900858,
+      "shard_index": 12
+    },
+    {
+      "bdag_bytes": 191201,
+      "bdag_sha256": "5a0ec6d926833327eb331b341de90b255ccf73495cf9938a1e77b046ce91eb13",
+      "decl": "Wave3KernelReplay.orbital20_shard_13_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 139585,
+      "gz_sha256": "b5d0f12f320c43822ed2a26d81a47fee74b2772edd59ca3c0d44a658f7ed08b7",
+      "kernel_statement_and_type_cone_sha256": "1aea22963f386b0c6fc826d46df757d03149e4e4a25345728f672722940de773",
+      "key": "wave3_orbital20_shard_13",
+      "kind": "leaf_shard",
+      "leaf_count": 8,
+      "lean_compile_s": 11.658,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 464,
+        "kernel_ms": 2900,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard13",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 464,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 4137.24,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "346d4e3c217229995f7b6f7f9544d713985c63224dffda26ab808af0f3bf1a6f",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 3.82
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 900568,
+      "shard_index": 13
+    },
+    {
+      "bdag_bytes": 189317,
+      "bdag_sha256": "36b839dab4789bf7d4cba1ad2f956c52f3a215c74dd3f586625b6f604256966a",
+      "decl": "Wave3KernelReplay.orbital20_shard_14_forward_invariant_ok",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 138395,
+      "gz_sha256": "51f556fb319f20cf08da85a4b8eb343f49b8e86329f451d673b98f48fb26fb87",
+      "kernel_statement_and_type_cone_sha256": "61540ea83a5f8279a3fce753a3ad8c51b14108ae78fb64ab0e5cc7a928a16289",
+      "key": "wave3_orbital20_shard_14",
+      "kind": "leaf_shard",
+      "leaf_count": 2,
+      "lean_compile_s": 5.132,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 452,
+        "kernel_ms": 700,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Shard14",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 452,
+        "peak_ram_mb": 157.75,
+        "proves_target": true,
+        "wasm_elapsed_ms": 885.94,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "6c0ac17c47d3a337b7514192de1e18b2824086092bb13b8c55b7f9ebfc76d7f6",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 1.92
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 892342,
+      "shard_index": 14
+    },
+    {
+      "bdag_bytes": 212943,
+      "bdag_sha256": "48a1aff6bd26be1050fc5a4c7d0e7d5ab882e114174920b15a6d48ff36383e3c",
+      "decl": "Wave3KernelReplay.orbital20_audit_cert",
+      "extra_lean_checkers": {
+        "con_leche": "pass",
+        "con_ron": "pass"
+      },
+      "gz_bytes": 155379,
+      "gz_sha256": "f1b3ffdae36c84394dc9972219fd34eb80cd2dd8debaef813416ed7289ba8e19",
+      "kernel_statement_and_type_cone_sha256": "bb2ca814a8d270f9c8f1bab7518f881cb8c854113be9a054ad5a753851915f39",
+      "key": "wave3_orbital20_audit",
+      "kind": "audit_shard",
+      "leaf_count": 114,
+      "lean_compile_s": 5.302,
+      "lean_empty_env": {
+        "accepted": true,
+        "axioms": [],
+        "bool_universe_parameters": 0,
+        "constants": 530,
+        "kernel_ms": 1814,
+        "lean": "4.37.0"
+      },
+      "module": "Wave3Orbital20Audit",
+      "nanoda_kernel_wasm": {
+        "changed_builtins": [],
+        "decls_checked": 530,
+        "peak_ram_mb": 158.53,
+        "proves_target": true,
+        "wasm_elapsed_ms": 2557.09,
+        "zero_axioms": true
+      },
+      "noetheron_wasm": {
+        "flags": 0,
+        "h_sig_blake3": "c9a16384fb1428443579dab332603d235ec8b4934d79fdc3ba006a29740f482f",
+        "ok": true,
+        "rc": 0,
+        "wasm_elapsed_ms": 2.08
+      },
+      "plant": "orbital20d",
+      "primitives_deaccelerated": [],
+      "primitives_law_checked": [
+        "Nat.add",
+        "Nat.sub",
+        "Nat.mul",
+        "Nat.beq",
+        "Nat.ble",
+        "Nat.div",
+        "Nat.mod"
+      ],
+      "raw_bytes": 1000282,
+      "shard_index": -1
+    }
+  ],
+  "total_audit_shards": 3,
+  "total_leaf_shards": 40,
+  "total_leaves_verified": 338
+}

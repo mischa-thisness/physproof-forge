@@ -1,4 +1,4 @@
-"""The wave 3 report says what the leaf checks do not show."""
+"""The wave 3 report honestly enforces pre-registered margins, forward invariance, and missing measurements."""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import unittest
 
 from campaigns.wave3_kernel_replay_loop import (
     PLANT_ORDER,
+    PREREGISTERED_ETA_CBF_Q20,
+    PREREGISTERED_ETA_CLF_Q20,
     SEARCH_MARGIN_Q20,
     build_lab_sweep_ctrl_payload,
     build_smoke_plant_bundle,
@@ -15,34 +17,39 @@ from campaigns.wave3_kernel_replay_loop import (
 
 
 class TestBurstF10Wave3Claims(unittest.TestCase):
-    def test_report_and_payload_name_the_limits(self) -> None:
+    def test_report_and_payload_enforce_preregistered_margins_and_forward_invariance(self) -> None:
         bundle = build_smoke_plant_bundle("quadrotor3d12d")
         report = verify_plant_bundle_end_to_end(bundle)
-        # The tightened margin leaves the worst leaf no slack, so it kills mutants that the search margin does not.
-        self.assertEqual(bundle.eta_clf_q20, -report["tightest_dv_ub_q20"])
-        self.assertGreater(bundle.eta_clf_q20, SEARCH_MARGIN_Q20)
-        self.assertEqual(report["mutants"]["killed"], 4)
-        self.assertEqual(report["mutants_killed_at_search_margin"], 2)
-        self.assertGreater(report["ibp_safe_pct_at_search_margin"], report["ibp_safe_pct"])
-        # The leaf checks do not show that the next state stays in the region that the leaves cover.
-        self.assertFalse(report["forward_invariance_checked"])
-        self.assertLess(report["leaves_next_state_in_region"], report["leaves_safe"] + report["leaves_ball"])
+        # Pre-registered margins are locked before search (no post-hoc tightening to the worst leaf).
+        self.assertEqual(bundle.eta_clf_q20, PREREGISTERED_ETA_CLF_Q20)
+        self.assertEqual(bundle.eta_cbf_q20, PREREGISTERED_ETA_CBF_Q20)
+        self.assertEqual(bundle.eta_clf_q20, SEARCH_MARGIN_Q20)
+        self.assertTrue(report["preregistered_contract_ok"])
+        self.assertEqual(report["mutants"]["killed"], 5)
+        self.assertEqual(report["mutants_killed_at_preregistered_margin"], 5)
+        self.assertTrue(report["mutants"]["m5_tube_escape_killed"])
+        # Every active (safe/ball) leaf proves both slice containment and transverse-tube forward invariance.
+        self.assertTrue(report["forward_invariance_checked"])
+        self.assertEqual(report["leaves_next_state_in_region"], report["leaves_safe"] + report["leaves_ball"])
 
         payload = build_lab_sweep_ctrl_payload(
             {"plants": {}}, dict.fromkeys(PLANT_ORDER, bundle), dict.fromkeys(PLANT_ORDER, report), lean_verified=False
         )
-        self.assertIn("12/12 mutants killed (6/12 at the search margin)", payload["phase"])
-        self.assertIn("does not prove that later states stay", payload["readout"])
+        self.assertIn("15/15 mutants killed", payload["phase"])
+        self.assertIn("0 of", payload["phase"])
+        self.assertIn("transverse-tube forward invariance at pre-registered margins", payload["readout"])
         # A missing measurement stays missing.
         self.assertIsNone(payload["systems"]["maglev3d16d"]["deadstick_u0_div_pct"])
 
-    def test_exporter_uses_the_same_search_margin(self) -> None:
+    def test_exporter_uses_preregistered_margins_with_no_posthoc_tightening(self) -> None:
         script = build_wave3_u3_gpu_exporter_script(
             sku_name="T4", cu_hr=1.0, cu_cap=1.0, max_hours=1.0, fallback_reason="", run_id="r", cegis_steps=1,
             remote_out_path="/tmp/out.json",
         )
         compile(script, "exporter", "exec")
-        self.assertIn(f"eta_clf_init = {SEARCH_MARGIN_Q20}\n", script)
+        self.assertIn(f"ETA_CLF_PREREG = {PREREGISTERED_ETA_CLF_Q20}\n", script)
+        self.assertIn(f"ETA_CBF_PREREG = {PREREGISTERED_ETA_CBF_Q20}\n", script)
+        self.assertNotIn("eta_clf_tight", script)
 
 
 if __name__ == "__main__":
