@@ -15,7 +15,7 @@ import Wave3Orbital20Shard12
 import Wave3Orbital20Shard13
 import Wave3Orbital20Shard14
 
-/-! Wave 3 Orbital20 Complete — Symbolic pure CIC_0 composition proving 100% of 114 partition leaves forward invariant for 20D L1/L2 Halo-Orbit. -/
+/-! Wave 3 Orbital20 Complete — Symbolic pure CIC_0 composition: the checker accepts all 114 partition leaves for 20D L1/L2 Halo-Orbit. That the checker is right is not proved. -/
 
 namespace Wave3KernelReplay
 

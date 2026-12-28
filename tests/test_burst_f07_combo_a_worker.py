@@ -121,8 +121,9 @@ class TestComboAWorker(unittest.TestCase):
     def test_lab_sweep_snapshot_accepts_honest_lanes(self) -> None:
         base_c2, base_c3a, base_c4 = self._valid_sweep_lanes()
         snap = sweep.validate_and_assemble_lab_sweep_snapshot(
-            run_id="remeasure-test", c2=base_c2, c3a=base_c3a, c4=base_c4, pools={}
+            run_id="remeasure-test", c2=base_c2, c3a={**base_c3a, "p_global_gv": 1.0, "lee_curve": [{"u": 9.0}]}, c4=base_c4, pools={}
         )
+        self.assertEqual(snap["c3a"], base_c3a)  # the look-elsewhere estimate stays out
         self.assertEqual(snap["schema"], "ppl-lab-sweep-v1")
         self.assertEqual(snap["canaries"], [])
 

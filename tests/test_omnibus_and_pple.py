@@ -205,7 +205,14 @@ class TestPpleV1Fixtures(unittest.TestCase):
             self.assertTrue(bundle["manifest"]["edge_wasm_validation"]["all_ok"])
 
         # When real physproof-live Epoch 1-3 fixture + edge.wasm exist, verify live chaining too!
-        if live_epoch3_bin is not None and edge_wasm is not None:
+        # Once physproof-live carries Epoch 4 itself, its file must be valid and must be refused as a base.
+        live_bytes = live_epoch3_bin.read_bytes() if live_epoch3_bin is not None else b""
+        if live_bytes and decode_pple_v1_index_bytes(live_bytes)["episodes"][-1].epoch_id > 3:
+            ok_live, errs_live = validate_pple_v1_index_bytes(live_bytes)
+            self.assertTrue(ok_live, errs_live)
+            with self.assertRaisesRegex(PpleEpoch4Error, "must end at Epoch 3"):
+                build_epoch4_pple_v1_bundle(base_engine_bin_bytes=live_bytes, class_a_closures=[ca])
+        elif live_epoch3_bin is not None and edge_wasm is not None:
             with tempfile.TemporaryDirectory() as td:
                 out_dir = Path(td) / "epoch4"
                 m_live = emit_epoch4_pple_fixtures(

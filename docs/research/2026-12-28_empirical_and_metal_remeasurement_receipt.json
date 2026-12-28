@@ -1321,7 +1321,8 @@
         "uv.lock"
       ],
       "zero_bundled_raw_data": true
-    }
+    },
+    "initial_area_note": "The initial area 237223.1 km^2 is one fixed number without an uncertainty. The lower edges of the area change contain only the uncertainty of the final area."
   },
   "c3a_cern_dimuon_57_57": {
     "cert": {
@@ -1463,21 +1464,6 @@
       ],
       "etier": 4,
       "files_processed": 57,
-      "gross_vitells_lee": {
-        "lee_term": 0.7005754715987349,
-        "n_upcrossings_u0": 3,
-        "no_global_5sigma_excess": true,
-        "p_global_rat_upper": [
-          724591,
-          1000000
-        ],
-        "p_global_upper": 0.724590542234543,
-        "p_local": 0.02401507063580805,
-        "u0": 1.0,
-        "u_max": 3.908931,
-        "u_max_mass_gev": 1449.14,
-        "z_local_sigma": 1.9771
-      },
       "high_mass_bins": [
         {
           "b_est": 9541.112,
@@ -1736,6 +1722,13 @@
           "q_local": 0.0
         }
       ],
+      "largest_local_deviation": {
+        "look_elsewhere": "Left out: the simulation let the background vary by 2% and the formula took it as known, so the two answered different questions and disagreed.",
+        "p_local": 0.02401507063580805,
+        "u_max": 3.908931,
+        "u_max_mass_gev": 1449.14,
+        "z_local_sigma": 1.9771
+      },
       "mass_edges_gev": [
         20.0,
         30.0,
@@ -1928,43 +1921,34 @@
       "dimuon_pairs": 40488557,
       "events_scanned": 94148416,
       "expected_asimov_excluded_count_g020": 19,
-      "expected_asimov_excluded_mass_range_gev": [
-        300.0,
-        1133.3
+      "expected_asimov_excluded_mass_ranges_gev": [
+        [
+          300.0,
+          1133.3
+        ]
       ],
       "expected_cls_kind": "expected_asimov_b_only",
       "files_done": 57,
       "files_total": 57,
-      "lee_curve_checkpoints": [
-        {
-          "p_gv": 1.0,
-          "p_mc": 0.93158,
-          "u": 1.0
-        },
-        {
-          "p_gv": 1.0,
-          "p_mc": 0.87244,
-          "u": 1.5
-        },
-        {
-          "p_gv": 0.048972,
-          "p_mc": 0.107876,
-          "u": 9.0
-        }
-      ],
+      "g_tested_in_fields_020": 0.1959,
+      "look_elsewhere": "Left out: the simulation let the background vary by 2% and the formula took it as known, so the two answered different questions and disagreed.",
       "mc_trials_done": 500000,
       "mc_trials_target": 500000,
       "observed_excluded_count_g020": 17,
-      "observed_excluded_mass_range_gev": [
-        300.0,
-        1272.2
+      "observed_excluded_mass_ranges_gev": [
+        [
+          300.0,
+          901.9
+        ],
+        [
+          1179.6,
+          1272.2
+        ]
       ],
-      "p_global_gv": 1.0,
-      "phase": "COMPLETED: 57/57 CC0 CERN files (40,488,557 dimuons) + 500,000/500,000 CUDA MC LEE trials",
+      "phase": "COMPLETED: 57/57 CC0 CERN files (40,488,557 dimuons)",
       "status": "COMPLETED",
       "total_bytes_streamed": 88254727094,
       "total_tight_dimuon_pairs": 12218734,
-      "u_max_obs": 1.5034,
       "xrdcp_mb_s": 32.01
     }
   },
@@ -2238,15 +2222,16 @@
   "generated_utc": "2026-12-28T08:56:00Z",
   "kernel_authority": 0,
   "lab_sweep_snapshot": {
-    "bytes": 67421,
+    "bytes": 66735,
     "file": "docs/research/lab_sweep_remeasured_20261228.json",
-    "sha256": "cd74a455cdf1dfa0980d7fe4fb1f217b3f09a4ed25db0883b43ee23e602466f9"
+    "sha256": "fd6e4b0ee14210b2cf2de6c07ffae8247ef49eb62710dfb469de8e56d8cc8a88"
   },
   "metal_smt_and_81_mutant_rtl": {
+    "certificate_issued": false,
     "compute_pool": "U2",
     "cpu_model": "AMD EPYC 7B12",
     "cu_consumed": 0.0261,
-    "fail_closed_receipt_status": "REFUSED_HONESTLY_YOSYS_80_OF_81",
+    "fail_closed_receipt_status": "REFUSED_YOSYS_80_OF_81",
     "metal_smt": {
       "disagreement_witnesses": [],
       "elapsed_s": 171.154,
@@ -2615,6 +2600,41 @@
       }
     ]
   },
+  "raw_outputs": {
+    "u1_c2_attribution.json": {
+      "bytes": 2501,
+      "sha256": "97bdfd9f63a38a55041c7c40a03b5b93270488eba60ece06ca02d0cccd629b22"
+    },
+    "u1_c2_gw250114_witness.json": {
+      "bytes": 35213,
+      "sha256": "7fd59e98a8b289e0adbc0f9e8970981c54369ae8b60877c42a0df756757238c0"
+    },
+    "u1_c2c4_sweep_final.json": {
+      "bytes": 20554,
+      "sha256": "3b680aa10774e49b4ce993535b1b1f828b2d1f1d93781bcb41bd525fc2ac52e2"
+    },
+    "u1_fp64_boed_18d.json": {
+      "bytes": 2280,
+      "sha256": "3e6cac64664c7676b3533efb2229c3ed99af38e16f1c431cc81e6f2beeda8057"
+    },
+    "u1_sbi_18d.json": {
+      "bytes": 1943,
+      "sha256": "98ec7a6a27bffcccc9c65cd4dff961d7e972f6e4fc53e55f96ef6cbcee595ff0"
+    },
+    "u2_c3a_cert_57_57.json": {
+      "bytes": 11875,
+      "sha256": "c7bf7ce16e26e524da8403969cf12fd3f435c7f2e29958cfb60d7e1c384d3b12"
+    },
+    "u2_c3a_sweep_final.json": {
+      "bytes": 34524,
+      "sha256": "69787bf554f1bc4de389e6378bb8957251ad4ba5189b5052da88ae51bdfa9411"
+    },
+    "u2_metal_smt_receipt.refused.json": {
+      "bytes": 62669,
+      "file": "docs/research/2026-12-28_metal_smt_rtl_raw_output.json",
+      "sha256": "82b0dce2aa7fe48f5553c7bef3f2cab009b79ae7e6a658a1d69107195b03b43b"
+    }
+  },
   "schema": "physproof-empirical-metal-remeasurement-v1",
   "trust_tier": "class_c_empirical_unverified_by_kernel",
   "w2p2_18d_boed_and_sbi": {
@@ -2858,9 +2878,11 @@
       "total_elapsed_s": 2075.385,
       "trust_tier": "class_c_empirical_unverified_by_kernel"
     },
+    "sbi_18d_report_status": "not passed: cfm_flow_matching passes all four gates, affine_ensemble_5x fails one, and the report needs both",
     "sbi_18d_valid": false,
     "sbi_18d_validation_errors": [
       "affine_ensemble_5x:ood_misspecification_gate_failed"
-    ]
+    ],
+    "smelli_drift_note": "max_dchi2_drift = 0.0 compares two calculations with the same data and covariance. It checks the arithmetic and is no independent evidence."
   }
 }

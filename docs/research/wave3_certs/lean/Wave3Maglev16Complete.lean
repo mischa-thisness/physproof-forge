@@ -15,7 +15,7 @@ import Wave3Maglev16Shard12
 import Wave3Maglev16Shard13
 import Wave3Maglev16Shard14
 
-/-! Wave 3 Maglev16 Complete — Symbolic pure CIC_0 composition proving 100% of 114 partition leaves forward invariant for 16D Earnshaw-Repulsive MagLev. -/
+/-! Wave 3 Maglev16 Complete — Symbolic pure CIC_0 composition: the checker accepts all 114 partition leaves for 16D Earnshaw-Repulsive MagLev. That the checker is right is not proved. -/
 
 namespace Wave3KernelReplay
 

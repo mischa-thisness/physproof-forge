@@ -1698,6 +1698,9 @@ def upload_and_exec_colab(
         tmp_script.unlink(missing_ok=True)
 
 
+C3A_LOOK_ELSEWHERE_KEYS = frozenset({"lee_curve", "p_global_gv", "u_max_obs", "mc_trials_done", "mc_trials_target"})
+
+
 def validate_and_assemble_lab_sweep_snapshot(
     *,
     run_id: str,
@@ -1715,6 +1718,9 @@ def validate_and_assemble_lab_sweep_snapshot(
     - C4 must report live-computed finite split `rhat` and `ess` for every model, symmetric `dm_zp` shifts,
       and a passing planted DESI DR2 z=2.330 transpose negative control.
     - Zero fake/withdrawn canaries (`canaries == []` unless real runtime controls passed).
+
+    The look-elsewhere estimate of C3a is left out: the simulation varies the background scale by 2%,
+    the Gross-Vitells formula takes the background as known, so the two answer different questions.
     """
     import math as _m
 
@@ -1759,7 +1765,7 @@ def validate_and_assemble_lab_sweep_snapshot(
         "pools": pools,
         "canaries": [],
         "c2": c2,
-        "c3a": c3a,
+        "c3a": {k: v for k, v in c3a.items() if k not in C3A_LOOK_ELSEWHERE_KEYS},
         "c4": c4,
     }
 

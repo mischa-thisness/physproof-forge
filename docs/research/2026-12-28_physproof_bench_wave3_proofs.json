@@ -1,0 +1,276 @@
+{
+  "schema": "physproof-bench-wave3-proofs/v1",
+  "lean": "leanprover/lean4:v4.37.0",
+  "kernel_authority": 0,
+  "note": "The 20 submissions of round 3. 16 compile, 4 do not. To check one: write the imports, the proof and \"#print axioms <decl_name>\" to a file and compile it.",
+  "proofs": [
+    {
+      "target_id": "p15_gram_3x3_sylvester_cert",
+      "decl_name": "p15_gram_3x3_sylvester_cert",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p15_gram_3x3_sylvester_cert :\n    (4 : Int) > 0 \u2227 4 * 4 - (-1) * (-1) = 15 \u2227 4 * (4 * 4 - 1) - (-1) * (-1 * 4) = 56 :=\n  \u27e8Int.NonNeg.mk 3, rfl, rfl\u27e9",
+      "compiles": true
+    },
+    {
+      "target_id": "p15_gram_diag_dom_nat",
+      "decl_name": "p15_gram_diag_dom_nat",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p15_gram_diag_dom_nat (a b : Nat) :\n    a * b + a * b \u2264 a * a + b * b := by\n  let rec le0 : (n : Nat) \u2192 0 \u2264 n | 0 => Nat.le.refl | _ + 1 => Nat.le.step (le0 _)\n  let rec leS {x y : Nat} (h : x \u2264 y) : x + 1 \u2264 y + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leAddK {x y : Nat} (k : Nat) (h : x \u2264 y) : x + k \u2264 y + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {x y u v : Nat} (h1 : x \u2264 y) (h2 : u \u2264 v) : x + u \u2264 y + v := match h2 with | Nat.le.refl => leAddK u h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulZ : (n : Nat) \u2192 0 * n = 0 | 0 => rfl | n + 1 => mulZ n\n  let rec mulS (m : Nat) : (n : Nat) \u2192 (m + 1) * n = m * n + n | 0 => rfl | n + 1 => (congrArg (\u00b7 + (m + 1)) (mulS m n)).trans ((addA _ n (m + 1)).trans ((congrArg (m * n + \u00b7) (congrArg Nat.succ (addC n m))).trans (addA _ m (n + 1)).symm))\n  let rec go : (x y : Nat) \u2192 x * y + x * y \u2264 x * x + y * y\n    | 0, y => Eq.ndrec (motive := fun t => t \u2264 0 * 0 + y * y) (le0 _) (congrArg (fun u => u + u) (mulZ y)).symm\n    | _ + 1, 0 => le0 _\n    | x + 1, y + 1 => by\n      have hm : \u2200 u v, (u + 1) * (v + 1) = u * v + (u + v + 1) := fun u v => (congrArg (\u00b7 + (u + 1)) (mulS u v)).trans ((addA _ v (u + 1)).trans (congrArg (u * v + \u00b7) (addC v (u + 1))))\n      have h1 : (x + 1) * (y + 1) + (x + 1) * (y + 1) = (x * y + x * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x y, addA, \u2190 addA (x + y + 1), addC (x + y + 1) (x * y), addA, \u2190 addA (x * y), addA (x * y + x * y)]\n        exact congrArg (x * y + x * y + \u00b7) (by rw [addA (x + y) 1, addC 1 (x + y + 1), \u2190 addA (x + y) (x + y), addA ((x + y) + (x + y)) 1 1])\n      have h2 : (x + 1) * (x + 1) + (y + 1) * (y + 1) = (x * x + y * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x x, hm y y, addA, \u2190 addA (x + x + 1), addC (x + x + 1) (y * y), addA, \u2190 addA (x * x)]\n        refine congrArg (x * x + y * y + \u00b7) ?_; rw [addA (x + x) 1, addC 1 (y + y + 1), \u2190 addA (x + x) (y + y + 1) 1, \u2190 addA (x + x) (y + y) 1]\n        exact congrArg (\u00b7 + 2) (by rw [addA x x, \u2190 addA x y y, addC (x + y) y, \u2190 addA x y (x + y)])\n      exact h1.symm \u25b8 h2.symm \u25b8 leAdd (go x y) Nat.le.refl\n  exact go a b",
+      "compiles": false
+    },
+    {
+      "target_id": "q411_crown_interval_sound",
+      "decl_name": "q411_crown_interval_sound",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem q411_crown_interval_sound (w lo x hi : Nat)\n    (hlo : lo \u2264 x) (hhi : x \u2264 hi) :\n    w * lo \u2264 w * x \u2227 w * x \u2264 w * hi := by\n  let rec leAddR {a b : Nat} (c : Nat) (h : a \u2264 b) : a \u2264 b + c :=\n    match c with | 0 => h | c' + 1 => Nat.le.step (leAddR c' h)\n  let rec leMulL {a b : Nat} (h : a \u2264 b) : w * a \u2264 w * b :=\n    match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => leAddR w (leMulL h')\n  exact \u27e8leMulL hlo, leMulL hhi\u27e9",
+      "compiles": true
+    },
+    {
+      "target_id": "q411_crown_relu_quad_bound",
+      "decl_name": "q411_crown_relu_quad_bound",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem q411_crown_relu_quad_bound (u x : Nat) (h : x \u2264 u) :\n    x * x \u2264 u * x \u2227 u * x \u2264 u * u := by\n  let rec leS {a b : Nat} (h : a \u2264 b) : a + 1 \u2264 b + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leAddR {a b : Nat} (c : Nat) (h : a \u2264 b) : a \u2264 b + c := match c with | 0 => h | c' + 1 => Nat.le.step (leAddR c' h)\n  let rec leAddK {a b : Nat} (k : Nat) (h : a \u2264 b) : a + k \u2264 b + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {a b c d : Nat} (h1 : a \u2264 b) (h2 : c \u2264 d) : a + c \u2264 b + d := match h2 with | Nat.le.refl => leAddK c h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec leMulL {a b : Nat} (h : a \u2264 b) : u * a \u2264 u * b := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => leAddR u (leMulL h')\n  let rec leMulR : (k : Nat) \u2192 x * k \u2264 u * k | 0 => Nat.le.refl | k + 1 => leAdd (leMulR k) h\n  exact \u27e8leMulR x, leMulL h\u27e9",
+      "compiles": true
+    },
+    {
+      "target_id": "p5_symplectic_shear_add",
+      "decl_name": "p5_symplectic_shear_add",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p5_symplectic_shear_add (k1 k2 q p : Nat) :\n    (q + k1 * p) + k2 * p = q + (k1 + k2) * p := by\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec addMul (a b : Nat) : (n : Nat) \u2192 (a + b) * n = a * n + b * n\n    | 0 => rfl\n    | n + 1 => by\n      have ih := addMul a b n\n      change (a + b) * n + (a + b) = (a * n + a) + (b * n + b)\n      rw [ih, addA, \u2190 addA (b * n), addC (b * n) a, addA, \u2190 addA (a * n)]\n  exact (addA q (k1 * p) (k2 * p)).trans (congrArg (q + \u00b7) (addMul k1 k2 p).symm)",
+      "compiles": true
+    },
+    {
+      "target_id": "p5_symplectic_area_bilinear",
+      "decl_name": "p5_symplectic_area_bilinear",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p5_symplectic_area_bilinear (k q1 p1 q2 p2 : Nat) :\n    (q1 + k * p1) * p2 + p1 * q2 = q1 * p2 + p1 * (q2 + k * p2) := by\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulZ : (n : Nat) \u2192 0 * n = 0 | 0 => rfl | n + 1 => mulZ n\n  let rec mulS (m : Nat) : (n : Nat) \u2192 (m + 1) * n = m * n + n | 0 => rfl | n + 1 => (congrArg (\u00b7 + (m + 1)) (mulS m n)).trans ((addA _ n (m + 1)).trans ((congrArg (m * n + \u00b7) (congrArg Nat.succ (addC n m))).trans (addA _ m (n + 1)).symm))\n  let rec mulAdd (x y : Nat) : (z : Nat) \u2192 x * (y + z) = x * y + x * z | 0 => rfl | z + 1 => (congrArg (\u00b7 + x) (mulAdd x y z)).trans (addA _ _ _)\n  let rec addMul (x y : Nat) : (z : Nat) \u2192 (x + y) * z = x * z + y * z\n    | 0 => rfl\n    | z + 1 => by\n      have ih := addMul x y z; change (x + y) * z + (x + y) = (x * z + x) + (y * z + y)\n      rw [ih, addA, \u2190 addA (y * z), addC (y * z) x, addA, \u2190 addA (x * z)]\n  let rec mulC (x : Nat) : (y : Nat) \u2192 x * y = y * x | 0 => (mulZ x).symm | y + 1 => (congrArg (\u00b7 + x) (mulC x y)).trans (mulS y x).symm\n  let rec mulA (x y : Nat) : (z : Nat) \u2192 (x * y) * z = x * (y * z) | 0 => rfl | z + 1 => (congrArg (\u00b7 + x * y) (mulA x y z)).trans (mulAdd x (y * z) y).symm\n  rw [addMul q1 (k * p1) p2, mulAdd p1 q2 (k * p2), addA]\n  refine congrArg (q1 * p2 + \u00b7) ?_\n  rw [addC (k * p1 * p2), mulA k p1 p2, \u2190 mulA p1 k p2, mulC k p1]",
+      "compiles": false
+    },
+    {
+      "target_id": "p61_mersenne_fold_step",
+      "decl_name": "p61_mersenne_fold_step",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p61_mersenne_fold_step (hi lo : Nat) :\n    hi * (2 ^ 61 - 1) + (hi + lo) = hi * 2 ^ 61 + lo := by\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec leAddR {a b : Nat} (c : Nat) (h : a \u2264 b) : a \u2264 b + c := match c with | 0 => h | c' + 1 => Nat.le.step (leAddR c' h)\n  let rec powPos : (k : Nat) \u2192 1 \u2264 2 ^ k\n    | 0 => Nat.le.refl\n    | k + 1 => by\n      have h2 : (2 : Nat) ^ (k + 1) = 2 ^ k + 2 ^ k := congrArg (\u00b7 + 2 ^ k) (addZ (2 ^ k))\n      exact h2.symm \u25b8 leAddR (2 ^ k) (powPos k)\n  let rec step : (n : Nat) \u2192 1 \u2264 n \u2192 hi * (n - 1) + (hi + lo) = hi * n + lo\n    | 0, h => nomatch h\n    | m + 1, _ => (addA (hi * m) hi lo).symm\n  exact step (2 ^ 61) (powPos 61)",
+      "compiles": true
+    },
+    {
+      "target_id": "p82_pilab_mediant_left",
+      "decl_name": "p82_pilab_mediant_left",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem p82_pilab_mediant_left (a b c d : Nat) (h : a * d < c * b) :\n    a * (b + d) < (a + c) * b := by\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulAdd (x y : Nat) : (z : Nat) \u2192 x * (y + z) = x * y + x * z | 0 => rfl | z + 1 => (congrArg (\u00b7 + x) (mulAdd x y z)).trans (addA _ _ _)\n  let rec addMul (x y : Nat) : (z : Nat) \u2192 (x + y) * z = x * z + y * z\n    | 0 => rfl\n    | z + 1 => by\n      have ih := addMul x y z; change (x + y) * z + (x + y) = (x * z + x) + (y * z + y)\n      rw [ih, addA, \u2190 addA (y * z), addC (y * z) x, addA, \u2190 addA (x * z)]\n  let rec leAddL (k : Nat) {x y : Nat} (h : x \u2264 y) : k + x \u2264 k + y :=\n    match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leAddL k h')\n  have hlt : a * b + (a * d + 1) \u2264 a * b + c * b := leAddL (a * b) h\n  exact (mulAdd a b d).symm \u25b8 (addMul a c b).symm \u25b8 hlt",
+      "compiles": true
+    },
+    {
+      "target_id": "qi_hilbert_parallelogram_law",
+      "decl_name": "qi_hilbert_parallelogram_law",
+      "split": "evolve",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem qi_hilbert_parallelogram_law {E : Type*} [NormedAddCommGroup E]\n    [InnerProductSpace \u211d E] (x y : E) :\n    \u2016x + y\u2016 ^ 2 + \u2016x - y\u2016 ^ 2 = 2 * (\u2016x\u2016 ^ 2 + \u2016y\u2016 ^ 2) := by\n  rw [norm_add_sq_real, norm_sub_sq_real]\n  ring",
+      "compiles": true
+    },
+    {
+      "target_id": "qi_gibbs_kl_scalar_ineq",
+      "decl_name": "qi_gibbs_kl_scalar_ineq",
+      "split": "held_out",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem qi_gibbs_kl_scalar_ineq {x y : \u211d} (hx : 0 < x) (hy : 0 < y) :\n    x - y \u2264 x * Real.log (x / y) := by\n  have h1 : 1 - y / x \u2264 Real.log (x / y) := by\n    have hlog := Real.log_le_sub_one_of_pos (div_pos hy hx)\n    rw [Real.log_div hy.ne' hx.ne'] at hlog\n    rw [Real.log_div hx.ne' hy.ne']\n    linarith\n  have h2 := mul_le_mul_of_nonneg_left h1 hx.le\n  have h3 : x * (1 - y / x) = x - y := by field_simp\n  linarith",
+      "compiles": true
+    },
+    {
+      "target_id": "analysis_am_gm_sqrt_bound",
+      "decl_name": "analysis_am_gm_sqrt_bound",
+      "split": "held_out",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem analysis_am_gm_sqrt_bound {a b : \u211d} (ha : 0 \u2264 a) (hb : 0 \u2264 b) :\n    Real.sqrt (a * b) \u2264 (a + b) / 2 := by\n  have hsq : Real.sqrt (a * b) ^ 2 \u2264 ((a + b) / 2) ^ 2 := by\n    rw [Real.sq_sqrt (mul_nonneg ha hb)]\n    nlinarith [sq_nonneg (a - b)]\n  nlinarith [Real.sqrt_nonneg (a * b), sq_nonneg (Real.sqrt (a * b) - (a + b) / 2)]",
+      "compiles": true
+    },
+    {
+      "target_id": "qi_matrix_commutator_trace_zero",
+      "decl_name": "qi_matrix_commutator_trace_zero",
+      "split": "evolve",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem qi_matrix_commutator_trace_zero {n : Type*} [Fintype n] [DecidableEq n]\n    (A B : Matrix n n \u211d) :\n    Matrix.trace (A * B - B * A) = 0 := by\n  rw [Matrix.trace_sub, Matrix.trace_mul_comm, sub_self]",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_soundness_cantor_diag_sep",
+      "decl_name": "frontier_soundness_cantor_diag_sep",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem frontier_soundness_cantor_diag_sep (a b c d : Nat)\n    (h : a + b < c + d) :\n    (a + b) * (a + b + 1) + (b + b) < (c + d) * (c + d + 1) + (d + d) := by\n  let rec leS {x y : Nat} (h : x \u2264 y) : x + 1 \u2264 y + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leTr {x y z : Nat} (h1 : x \u2264 y) (h2 : y \u2264 z) : x \u2264 z := match h2 with | Nat.le.refl => h1 | Nat.le.step h' => Nat.le.step (leTr h1 h')\n  let rec leAddR {x y : Nat} (k : Nat) (h : x \u2264 y) : x \u2264 y + k := match k with | 0 => h | k' + 1 => Nat.le.step (leAddR k' h)\n  let rec leAddK {x y : Nat} (k : Nat) (h : x \u2264 y) : x + k \u2264 y + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {x y u v : Nat} (h1 : x \u2264 y) (h2 : u \u2264 v) : x + u \u2264 y + v := match h2 with | Nat.le.refl => leAddK u h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulS (m : Nat) : (n : Nat) \u2192 (m + 1) * n = m * n + n | 0 => rfl | n + 1 => (congrArg (\u00b7 + (m + 1)) (mulS m n)).trans ((addA _ n (m + 1)).trans ((congrArg (m * n + \u00b7) (congrArg Nat.succ (addC n m))).trans (addA _ m (n + 1)).symm))\n  let rec leMulL (w : Nat) {x y : Nat} (h : x \u2264 y) : w * x \u2264 w * y := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => leAddR w (leMulL w h')\n  let rec leMulR (k : Nat) {x y : Nat} (h : x \u2264 y) : x * k \u2264 y * k := match k with | 0 => Nat.le.refl | k' + 1 => leAdd (leMulR k' h) h\n  have hbs : b \u2264 a + b := (addC b a) \u25b8 leAddR a Nat.le.refl\n  have h1 : (a + b) * (a + b + 1) + (b + b) + 1 \u2264 (a + b + 1) * (a + b + 2) := by\n    have heq : (a + b + 1) * (a + b + 2) = (a + b) * (a + b + 1) + ((a + b) + (a + b) + 2) := by\n      change (a + b + 1) * (a + b + 1) + (a + b + 1) = _\n      rw [mulS (a + b) (a + b + 1), addA, addA]\n      exact congrArg ((a + b) * (a + b + 1) + \u00b7) (by rw [\u2190 addA a b 1, addA (a + b) 1, addC 1 (a + b + 1), \u2190 addA (a + b) (a + b + 1) 1, \u2190 addA (a + b) (a + b) 1])\n    exact heq.symm \u25b8 Nat.le.step (leS (leAdd Nat.le.refl (leAdd hbs hbs)))\n  have h2 : (a + b + 1) * (a + b + 2) \u2264 (c + d) * (c + d + 1) :=\n    leTr (leMulR (a + b + 2) h) (leMulL (c + d) (leS h))\n  exact leAddR (d + d) (leTr h1 h2)",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_grid_cauchy_schwarz_2d_nat",
+      "decl_name": "frontier_grid_cauchy_schwarz_2d_nat",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem frontier_grid_cauchy_schwarz_2d_nat (a b c d : Nat) :\n    (a * c + b * d) * (a * c + b * d) \u2264\n      (a * a + b * b) * (c * c + d * d) := by\n  let rec le0 : (n : Nat) \u2192 0 \u2264 n | 0 => Nat.le.refl | _ + 1 => Nat.le.step (le0 _)\n  let rec leS {x y : Nat} (h : x \u2264 y) : x + 1 \u2264 y + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leAddK {x y : Nat} (k : Nat) (h : x \u2264 y) : x + k \u2264 y + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {x y u v : Nat} (h1 : x \u2264 y) (h2 : u \u2264 v) : x + u \u2264 y + v := match h2 with | Nat.le.refl => leAddK u h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulZ : (n : Nat) \u2192 0 * n = 0 | 0 => rfl | n + 1 => mulZ n\n  let rec mulS (m : Nat) : (n : Nat) \u2192 (m + 1) * n = m * n + n | 0 => rfl | n + 1 => (congrArg (\u00b7 + (m + 1)) (mulS m n)).trans ((addA _ n (m + 1)).trans ((congrArg (m * n + \u00b7) (congrArg Nat.succ (addC n m))).trans (addA _ m (n + 1)).symm))\n  let rec mulAdd (x y : Nat) : (z : Nat) \u2192 x * (y + z) = x * y + x * z | 0 => rfl | z + 1 => (congrArg (\u00b7 + x) (mulAdd x y z)).trans (addA _ _ _)\n  let rec addMul (x y : Nat) : (z : Nat) \u2192 (x + y) * z = x * z + y * z | 0 => rfl | z + 1 => by have ih := addMul x y z; change (x + y) * z + (x + y) = (x * z + x) + (y * z + y); rw [ih, addA, \u2190 addA (y * z), addC (y * z) x, addA, \u2190 addA (x * z)]\n  let rec mulC (x : Nat) : (y : Nat) \u2192 x * y = y * x | 0 => (mulZ x).symm | y + 1 => (congrArg (\u00b7 + x) (mulC x y)).trans (mulS y x).symm\n  let rec mulA (x y : Nat) : (z : Nat) \u2192 (x * y) * z = x * (y * z) | 0 => rfl | z + 1 => (congrArg (\u00b7 + x * y) (mulA x y z)).trans (mulAdd x (y * z) y).symm\n  let rec diag : (x y : Nat) \u2192 x * y + x * y \u2264 x * x + y * y\n    | 0, y => Eq.ndrec (motive := fun t => t \u2264 0 * 0 + y * y) (le0 _) (congrArg (fun u => u + u) (mulZ y)).symm\n    | _ + 1, 0 => le0 _\n    | x + 1, y + 1 => by\n      have hm : \u2200 u v, (u + 1) * (v + 1) = u * v + (u + v + 1) := fun u v => (congrArg (\u00b7 + (u + 1)) (mulS u v)).trans ((addA _ v (u + 1)).trans (congrArg (u * v + \u00b7) (addC v (u + 1))))\n      have h1 : (x + 1) * (y + 1) + (x + 1) * (y + 1) = (x * y + x * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x y, addA, \u2190 addA (x + y + 1), addC (x + y + 1) (x * y), addA, \u2190 addA (x * y), addA (x * y + x * y)]\n        exact congrArg (x * y + x * y + \u00b7) (by rw [addA (x + y) 1, addC 1 (x + y + 1), \u2190 addA (x + y) (x + y), addA ((x + y) + (x + y)) 1 1])\n      have h2 : (x + 1) * (x + 1) + (y + 1) * (y + 1) = (x * x + y * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x x, hm y y, addA, \u2190 addA (x + x + 1), addC (x + x + 1) (y * y), addA, \u2190 addA (x * x)]\n        refine congrArg (x * x + y * y + \u00b7) ?_; rw [addA (x + x) 1, addC 1 (y + y + 1), \u2190 addA (x + x) (y + y + 1) 1, \u2190 addA (x + x) (y + y) 1]\n        exact congrArg (\u00b7 + 2) (by rw [addA x x, \u2190 addA x y y, addC (x + y) y, \u2190 addA x y (x + y)])\n      exact h1.symm \u25b8 h2.symm \u25b8 leAdd (diag x y) Nat.le.refl\n  have sq4 : \u2200 u v, (u * v) * (u * v) = (u * u) * (v * v) := fun u v => by rw [mulA u v (u * v), \u2190 mulA v u v, mulC v u, mulA u v v, \u2190 mulA u u (v * v)]\n  have cr : (a * c) * (b * d) = (a * d) * (b * c) := by rw [mulA a c (b * d), \u2190 mulA c b d, mulC c b, mulA b c d, mulC c d, \u2190 mulA b d c, mulC b d, mulA d b c, \u2190 mulA a d (b * c)]\n  have hL : (a * c + b * d) * (a * c + b * d) = ((a * a) * (c * c) + (b * b) * (d * d)) + ((a * d) * (b * c) + (a * d) * (b * c)) := by\n    rw [addMul, mulAdd, mulAdd, sq4 a c, sq4 b d, cr, mulC (b * d) (a * c), cr, addA, \u2190 addA ((a * d) * (b * c)) ((a * d) * (b * c)), addC ((a * d) * (b * c) + (a * d) * (b * c)), \u2190 addA]\n  have hR : (a * a + b * b) * (c * c + d * d) = ((a * a) * (c * c) + (b * b) * (d * d)) + ((a * d) * (a * d) + (b * c) * (b * c)) := by\n    rw [addMul, mulAdd, mulAdd, \u2190 sq4 a d, \u2190 sq4 b c, addA, \u2190 addA ((a * d) * (a * d)) ((b * c) * (b * c)), addC ((a * d) * (a * d) + (b * c) * (b * c)), \u2190 addA]\n  exact hL.symm \u25b8 hR.symm \u25b8 leAdd Nat.le.refl (diag (a * d) (b * c))",
+      "compiles": false
+    },
+    {
+      "target_id": "frontier_causet_diamond_vol_nat",
+      "decl_name": "frontier_causet_diamond_vol_nat",
+      "split": "evolve",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem frontier_causet_diamond_vol_nat (a b c : Nat) :\n    (a + b + c) * (a + b + c) \u2264\n      (a * a + b * b + c * c) + ((a * a + b * b + c * c) + (a * a + b * b + c * c)) := by\n  let rec le0 : (n : Nat) \u2192 0 \u2264 n | 0 => Nat.le.refl | _ + 1 => Nat.le.step (le0 _)\n  let rec leS {x y : Nat} (h : x \u2264 y) : x + 1 \u2264 y + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leAddK {x y : Nat} (k : Nat) (h : x \u2264 y) : x + k \u2264 y + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {x y u v : Nat} (h1 : x \u2264 y) (h2 : u \u2264 v) : x + u \u2264 y + v := match h2 with | Nat.le.refl => leAddK u h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec mulZ : (n : Nat) \u2192 0 * n = 0 | 0 => rfl | n + 1 => mulZ n\n  let rec mulS (m : Nat) : (n : Nat) \u2192 (m + 1) * n = m * n + n | 0 => rfl | n + 1 => (congrArg (\u00b7 + (m + 1)) (mulS m n)).trans ((addA _ n (m + 1)).trans ((congrArg (m * n + \u00b7) (congrArg Nat.succ (addC n m))).trans (addA _ m (n + 1)).symm))\n  let rec mulAdd (x y : Nat) : (z : Nat) \u2192 x * (y + z) = x * y + x * z | 0 => rfl | z + 1 => (congrArg (\u00b7 + x) (mulAdd x y z)).trans (addA _ _ _)\n  let rec addMul (x y : Nat) : (z : Nat) \u2192 (x + y) * z = x * z + y * z | 0 => rfl | z + 1 => by have ih := addMul x y z; change (x + y) * z + (x + y) = (x * z + x) + (y * z + y); rw [ih, addA, \u2190 addA (y * z), addC (y * z) x, addA, \u2190 addA (x * z)]\n  let rec mulC (x : Nat) : (y : Nat) \u2192 x * y = y * x | 0 => (mulZ x).symm | y + 1 => (congrArg (\u00b7 + x) (mulC x y)).trans (mulS y x).symm\n  let rec diag : (x y : Nat) \u2192 x * y + x * y \u2264 x * x + y * y\n    | 0, y => Eq.ndrec (motive := fun t => t \u2264 0 * 0 + y * y) (le0 _) (congrArg (fun u => u + u) (mulZ y)).symm\n    | _ + 1, 0 => le0 _\n    | x + 1, y + 1 => by\n      have hm : \u2200 u v, (u + 1) * (v + 1) = u * v + (u + v + 1) := fun u v => (congrArg (\u00b7 + (u + 1)) (mulS u v)).trans ((addA _ v (u + 1)).trans (congrArg (u * v + \u00b7) (addC v (u + 1))))\n      have h1 : (x + 1) * (y + 1) + (x + 1) * (y + 1) = (x * y + x * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x y, addA, \u2190 addA (x + y + 1), addC (x + y + 1) (x * y), addA, \u2190 addA (x * y), addA (x * y + x * y)]\n        exact congrArg (x * y + x * y + \u00b7) (by rw [addA (x + y) 1, addC 1 (x + y + 1), \u2190 addA (x + y) (x + y), addA ((x + y) + (x + y)) 1 1])\n      have h2 : (x + 1) * (x + 1) + (y + 1) * (y + 1) = (x * x + y * y) + (((x + y) + (x + y)) + 2) := by\n        rw [hm x x, hm y y, addA, \u2190 addA (x + x + 1), addC (x + x + 1) (y * y), addA, \u2190 addA (x * x)]\n        refine congrArg (x * x + y * y + \u00b7) ?_; rw [addA (x + x) 1, addC 1 (y + y + 1), \u2190 addA (x + x) (y + y + 1) 1, \u2190 addA (x + x) (y + y) 1]\n        exact congrArg (\u00b7 + 2) (by rw [addA x x, \u2190 addA x y y, addC (x + y) y, \u2190 addA x y (x + y)])\n      exact h1.symm \u25b8 h2.symm \u25b8 leAdd (diag x y) Nat.le.refl\n  have sq2 : \u2200 u v, (u + v) * (u + v) = (u * u + v * v) + (u * v + u * v) := fun u v => by rw [addMul, mulAdd, mulAdd, mulC v u, addA, \u2190 addA (u * v) (u * v), addC (u * v + u * v), \u2190 addA]\n  have hL : (a + b + c) * (a + b + c) = (a * a + b * b + c * c) + ((a * b + a * b) + ((a * c + a * c) + (b * c + b * c))) := by\n    rw [sq2 (a + b) c, sq2 a b, addMul a b c, addA (a * c) (b * c), \u2190 addA (b * c) (a * c), addC (b * c) (a * c), addA (a * c) (b * c), \u2190 addA (a * c) (a * c), addA (a * a + b * b) (a * b + a * b) (c * c), addC (a * b + a * b) (c * c), \u2190 addA (a * a + b * b) (c * c), addA]\n  have hR : (a * a + b * b + c * c) + ((a * a + b * b + c * c) + (a * a + b * b + c * c)) = (a * a + b * b + c * c) + ((a * a + b * b) + ((a * a + c * c) + (b * b + c * c))) := by\n    refine congrArg ((a * a + b * b + c * c) + \u00b7) ?_; rw [addA (a * a + b * b) (c * c), addC (c * c) (a * a + b * b + c * c), \u2190 addA (a * a + b * b), addA (a * a + b * b)]\n    refine congrArg ((a * a + b * b) + \u00b7) ?_; rw [addA (a * a) (b * b), addA (a * a) (b * b + c * c), addC (b * b + c * c) (c * c), \u2190 addA (a * a) (c * c)]\n  exact hL.symm \u25b8 hR.symm \u25b8 leAdd Nat.le.refl (leAdd (diag a b) (leAdd (diag a c) (diag b c)))",
+      "compiles": false
+    },
+    {
+      "target_id": "frontier_ym_plaquette_chebyshev_nat",
+      "decl_name": "frontier_ym_plaquette_chebyshev_nat",
+      "split": "held_out",
+      "tier": "zero_axiom",
+      "imports": [],
+      "proof": "theorem frontier_ym_plaquette_chebyshev_nat (a b c d : Nat)\n    (hab : a \u2264 b) (hcd : c \u2264 d) :\n    a * d + b * c \u2264 a * c + b * d := by\n  let rec leS {x y : Nat} (h : x \u2264 y) : x + 1 \u2264 y + 1 := match h with | Nat.le.refl => Nat.le.refl | Nat.le.step h' => Nat.le.step (leS h')\n  let rec leAddK {x y : Nat} (k : Nat) (h : x \u2264 y) : x + k \u2264 y + k := match k with | 0 => h | k' + 1 => leS (leAddK k' h)\n  let rec leAdd {x y u v : Nat} (h1 : x \u2264 y) (h2 : u \u2264 v) : x + u \u2264 y + v := match h2 with | Nat.le.refl => leAddK u h1 | Nat.le.step h' => Nat.le.step (leAdd h1 h')\n  let rec addZ : (n : Nat) \u2192 0 + n = n | 0 => rfl | n + 1 => congrArg Nat.succ (addZ n)\n  let rec addS (m : Nat) : (n : Nat) \u2192 (m + 1) + n = (m + n) + 1 | 0 => rfl | n + 1 => congrArg Nat.succ (addS m n)\n  let rec addA (x y : Nat) : (z : Nat) \u2192 (x + y) + z = x + (y + z) | 0 => rfl | z + 1 => congrArg Nat.succ (addA x y z)\n  let rec addC (x : Nat) : (y : Nat) \u2192 x + y = y + x | 0 => (addZ x).symm | y + 1 => (congrArg Nat.succ (addC x y)).trans (addS y x).symm\n  let rec go {d : Nat} (h : c \u2264 d) : a * d + b * c \u2264 a * c + b * d := match h with\n    | Nat.le.refl => Nat.le.refl\n    | @Nat.le.step _ m h' => by\n      have ih := go h'\n      have hL : a * (m + 1) + b * c = (a * m + b * c) + a := by change (a * m + a) + b * c = _; rw [addA, addC a (b * c), \u2190 addA]\n      have hR : a * c + b * (m + 1) = (a * c + b * m) + b := by change a * c + (b * m + b) = _; rw [\u2190 addA]\n      exact hL.symm \u25b8 hR.symm \u25b8 leAdd ih hab\n  exact go hcd",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_rg_uv_stability_step",
+      "decl_name": "frontier_rg_uv_stability_step",
+      "split": "evolve",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem frontier_rg_uv_stability_step {b\u2080 g\u2080 g\u2081 r : \u211d}\n    (hb\u2080 : 0 < b\u2080) (hg\u2080 : 0 < g\u2080) (hg\u2081 : 0 < g\u2081)\n    (hrec : g\u2081\u207b\u00b9 ^ 2 = g\u2080\u207b\u00b9 ^ 2 + b\u2080 + r)\n    (hrem : |r| \u2264 b\u2080 / 2) :\n    g\u2081 < g\u2080 \u2227 g\u2081 ^ 2 \u2264 1 / (g\u2080\u207b\u00b9 ^ 2 + b\u2080 / 2) := by\n  have hr : -(b\u2080 / 2) \u2264 r := (abs_le.mp hrem).1\n  have hinv_ge : g\u2080\u207b\u00b9 ^ 2 + b\u2080 / 2 \u2264 g\u2081\u207b\u00b9 ^ 2 := by linarith\n  have hpos : 0 < g\u2080\u207b\u00b9 ^ 2 + b\u2080 / 2 := by positivity\n  have hlt_inv : g\u2080\u207b\u00b9 ^ 2 < g\u2081\u207b\u00b9 ^ 2 := by linarith\n  have hlt_g : g\u2081 < g\u2080 := by\n    by_contra hle\n    push_neg at hle\n    have h1 : g\u2081\u207b\u00b9 \u2264 g\u2080\u207b\u00b9 := inv_anti\u2080 hg\u2080 hle\n    have h2 : g\u2081\u207b\u00b9 ^ 2 \u2264 g\u2080\u207b\u00b9 ^ 2 := pow_le_pow_left\u2080 (inv_nonneg.mpr hg\u2081.le) h1 2\n    linarith\n  have hsq : g\u2081 ^ 2 \u2264 1 / (g\u2080\u207b\u00b9 ^ 2 + b\u2080 / 2) := by\n    rw [one_div, \u2190 inv_inv (g\u2081 ^ 2)]\n    refine inv_anti\u2080 hpos ?_\n    simpa [inv_pow] using hinv_ge\n  exact \u27e8hlt_g, hsq\u27e9",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_thermo_exp_tail_cauchy",
+      "decl_name": "frontier_thermo_exp_tail_cauchy",
+      "split": "evolve",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem frontier_thermo_exp_tail_cauchy (S : \u2115 \u2192 \u211d) (m C : \u211d)\n    (hm : 0 < m)\n    (hstep : \u2200 k : \u2115, |S k - S (k + 1)| \u2264 C * Real.exp (-m * (k : \u211d))) :\n    \u2200 (L N : \u2115),\n      |S L - S (L + N)| * (1 - Real.exp (-m)) \u2264\n        C * Real.exp (-m * (L : \u211d)) * (1 - Real.exp (-m * (N : \u211d))) := by\n  have h1m : 0 \u2264 1 - Real.exp (-m) := by\n    have : Real.exp (-m) \u2264 1 := Real.exp_le_one_iff.mpr (by linarith)\n    linarith\n  intro L N\n  induction N with\n  | zero => simp\n  | succ N ih =>\n    have htri : |S L - S (L + (N + 1))| \u2264 |S L - S (L + N)| + |S (L + N) - S (L + N + 1)| := by\n      simpa [Nat.add_assoc] using abs_sub_le (S L) (S (L + N)) (S (L + (N + 1)))\n    have hs := hstep (L + N)\n    have hmul : |S L - S (L + (N + 1))| * (1 - Real.exp (-m)) \u2264\n        |S L - S (L + N)| * (1 - Real.exp (-m)) +\n          C * Real.exp (-m * ((L + N : \u2115) : \u211d)) * (1 - Real.exp (-m)) := by\n      nlinarith\n    have hexp : C * Real.exp (-m * (L : \u211d)) * (1 - Real.exp (-m * ((N + 1 : \u2115) : \u211d))) =\n        C * Real.exp (-m * (L : \u211d)) * (1 - Real.exp (-m * (N : \u211d))) +\n          C * Real.exp (-m * ((L + N : \u2115) : \u211d)) * (1 - Real.exp (-m)) := by\n      push_cast\n      have e1 : Real.exp (-m * ((L : \u211d) + (N : \u211d))) = Real.exp (-m * (L : \u211d)) * Real.exp (-m * (N : \u211d)) := by\n        rw [mul_add, Real.exp_add]\n      have e2 : Real.exp (-m * ((N : \u211d) + 1)) = Real.exp (-m * (N : \u211d)) * Real.exp (-m) := by\n        rw [mul_add, mul_one, Real.exp_add]\n      rw [e1, e2]\n      ring\n    linarith",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_os_semigroup_decay_bound",
+      "decl_name": "frontier_os_semigroup_decay_bound",
+      "split": "held_out",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem frontier_os_semigroup_decay_bound {E : Type*}\n    [NormedAddCommGroup E] [InnerProductSpace \u211d E]\n    (T : E \u2192 E) (\u0394 t : \u211d) (h\u0394 : 0 < \u0394) (ht : 0 < t)\n    (hcontr : \u2200 v : E, \u2016T v\u2016 \u2264 Real.exp (-\u0394 * t) * \u2016v\u2016)\n    (x y : E) :\n    |inner \u211d (T x) (T y)| \u2264 Real.exp (-(2 * \u0394 * t)) * ((\u2016x\u2016 ^ 2 + \u2016y\u2016 ^ 2) / 2) \u2227\n      Real.exp (-(2 * \u0394 * t)) < 1 := by\n  have hcs : |inner \u211d (T x) (T y)| \u2264 \u2016T x\u2016 * \u2016T y\u2016 := abs_real_inner_le_norm (T x) (T y)\n  have hx := hcontr x\n  have hy := hcontr y\n  have hprod : \u2016T x\u2016 * \u2016T y\u2016 \u2264 (Real.exp (-\u0394 * t) * \u2016x\u2016) * (Real.exp (-\u0394 * t) * \u2016y\u2016) :=\n    mul_le_mul hx hy (norm_nonneg _) (mul_nonneg (Real.exp_pos _).le (norm_nonneg _))\n  have hexp2 : Real.exp (-\u0394 * t) * Real.exp (-\u0394 * t) = Real.exp (-(2 * \u0394 * t)) := by\n    rw [\u2190 Real.exp_add]; congr 1; ring\n  have ham : \u2016x\u2016 * \u2016y\u2016 \u2264 (\u2016x\u2016 ^ 2 + \u2016y\u2016 ^ 2) / 2 := by nlinarith [sq_nonneg (\u2016x\u2016 - \u2016y\u2016)]\n  have hlt1 : Real.exp (-(2 * \u0394 * t)) < 1 := Real.exp_lt_one_iff.mpr (by nlinarith)\n  refine \u27e8?_, hlt1\u27e9\n  calc |inner \u211d (T x) (T y)| \u2264 \u2016T x\u2016 * \u2016T y\u2016 := hcs\n    _ \u2264 (Real.exp (-\u0394 * t) * Real.exp (-\u0394 * t)) * (\u2016x\u2016 * \u2016y\u2016) := by linarith\n    _ = Real.exp (-(2 * \u0394 * t)) * (\u2016x\u2016 * \u2016y\u2016) := by rw [hexp2]\n    _ \u2264 Real.exp (-(2 * \u0394 * t)) * ((\u2016x\u2016 ^ 2 + \u2016y\u2016 ^ 2) / 2) :=\n        mul_le_mul_of_nonneg_left ham (Real.exp_pos _).le",
+      "compiles": true
+    },
+    {
+      "target_id": "frontier_wightman_os_spectral_decay",
+      "decl_name": "frontier_wightman_os_spectral_decay",
+      "split": "held_out",
+      "tier": "standard",
+      "imports": [
+        "Mathlib.Analysis.InnerProductSpace.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.Positivity",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.NormNum"
+      ],
+      "proof": "theorem frontier_wightman_os_spectral_decay {n : \u2115}\n    (w E : Fin n \u2192 \u211d) (\u0394 t : \u211d) (ht : 0 \u2264 t)\n    (hw : \u2200 i, 0 \u2264 w i) (hE : \u2200 i, \u0394 \u2264 E i) :\n    Finset.univ.sum (fun i : Fin n => w i * Real.exp (-E i * t)) \u2264\n      Finset.univ.sum w * Real.exp (-\u0394 * t) := by\n  rw [Finset.sum_mul]\n  refine Finset.sum_le_sum fun i _ => ?_\n  have hexp : Real.exp (-E i * t) \u2264 Real.exp (-\u0394 * t) :=\n    Real.exp_le_exp.mpr (by nlinarith [hE i])\n  exact mul_le_mul_of_nonneg_left hexp (hw i)",
+      "compiles": true
+    }
+  ]
+}

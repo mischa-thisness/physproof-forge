@@ -1558,9 +1558,9 @@
   "leaves_total": 338,
   "mutants_killed": 15,
   "mutants_total": 15,
-  "phase": "Pre-registered forward-invariant CROWN: 12D Quad (110 leaves, 100.0%) \u00b7 16D MagLev (114 leaves, 100.0%) \u00b7 20D Orbital (114 leaves, 100.0%) \u00b7 15/15 mutants killed (incl. mutant_tube_escape) \u00b7 3-kernel pure-CIC_0 replay: 338 of 338 leaves",
+  "phase": "CROWN with margins fixed before the run: 12D Quad (110 leaves, 100.0%) \u00b7 16D MagLev (114 leaves, 100.0%) \u00b7 20D Orbital (114 leaves, 100.0%) \u00b7 15/15 mutants killed (incl. mutant_tube_escape) \u00b7 checker accepts in Lean's kernel: 338 of 338 leaves",
   "preregistered_margins_locked": true,
-  "readout": "Exact integer Q4.11 Back-Substituting CROWN passes 338 of 338 leaves across 12D/16D/20D at pre-registered margins. Sharded pure-CIC_0 Lean v4.37.0, nanoda_lib, and noetheron.wasm check 338 of them. Every safe/ball leaf checks discrete-time CLF/CBF contraction, phase-slice containment, and per-DOF transverse-tube forward invariance at pre-registered margins. At the same pre-registered margins, naive IBP passes 0.0%/0.0%/0.0% of safe leaves (0.0%/0.0%/2.86% on CLF/CBF-only).",
+  "readout": "Exact integer Q4.11 Back-Substituting CROWN passes 338 of 338 leaves across 12D/16D/20D at margins fixed before the run, with a smaller safe set than on 2026-12-21. The kernels of Lean v4.37.0 and nanoda_lib confirm that the checker accepts 338 of them; an unsafe leaf only has to lie outside the safe set. On every safe/ball leaf the checker tests discrete-time CLF/CBF contraction, phase-slice containment and the transverse tube at margins fixed before the run. That the checker is right is not proved. At the same margins, naive IBP passes 0.0%/0.0%/0.0% of safe leaves (0.0%/0.0%/2.86% on CLF/CBF-only).",
   "status": "KERNEL_VERIFIED",
   "systems": {
     "maglev3d16d": {

@@ -1,4 +1,6 @@
-# ForgeFalsifier Wave 2 — Multi-Domain GPU Conjecture-Breaker, Triple-Kernel Pure-`CIC_0` Disproofs & Pre-Proving Immune Screen Receipt
+# ForgeFalsifier Wave 2 — Kernel-Checked Proofs of Five Known Counterexamples
+
+> **What is new and what is not.** That these five inequalities fail was known, or follows from a short calculation, before this work: the five-cycle bound is broken by quantum mechanics (Klyachko, Can, Binicioğlu and Shumovsky, 2008), the robustness of magic is strictly submultiplicative (Howard and Campbell, 2017), the trace of `A^2 B^2 A B` can be negative (Hillar and Johnson), the lattice walk is not isotropic at second order, and the value of `I_3322` rises slowly above `1/4` with the dimension. New here are exact rational numbers for each case and proofs that two kernels check: Lean and `nanoda_lib`. `noetheron.wasm` checks only structure, hashes and flags of the files.
 
 - **Expedition:** `ForgeFalsifier` Wave 2 (`physproof-forge`, Colab `U2` Phase 2)
 - **Timestamp (UTC):** `2026-12-28T06:26:41Z`
@@ -10,7 +12,7 @@
 
 ## 1. Wave 2 Multi-Domain Architecture & Hardened Gate-0 Controls
 
-Wave 2 expands `ForgeFalsifier` from 5 Wave 1 disproofs into **5 new frontier mathematical-physics disproofs across 4 domains**, plus a batch **Pre-Proving Immune Screen** (`forge/falsifier_sim_hook.py:screen_physproof_sublemmas`) covering all 10 falsifier families:
+Wave 2 expands `ForgeFalsifier` from 5 Wave 1 disproofs into **5 kernel-checked proofs of known counterexamples across 4 domains**, plus a batch **Pre-Proving Immune Screen** (`forge/falsifier_sim_hook.py:screen_physproof_sublemmas`) covering all 10 falsifier families:
 
 1. **Quantum Nonlocality / Contextuality (`falsifier_wave2_kcbs.cic0`):** Universal 3D Klyachko–Can–Binicioğlu–Shumovsky (KCBS, *Phys. Rev. Lett.* **101**, 020403, 2008) 5-cycle state-dependent contextuality breach `KCBS > 2` over exact rational cyclic-orthogonal rays.
 2. **Quantum Nonlocality / Contextuality (`falsifier_wave2_i3322_tight.cic0`):** High-dimensional (`d >= 16`) tightened projective $I_{3322} > 1001/4000 = 0.25025$ breach (strictly ruling out Wave 1's `d = 15` rational witness `0.25005479`), quantified over arbitrary finite Hilbert dimension `n : Nat` with block-sparse `O(n)` `zBlkSum` proof checking and an internal pure-`CIC_0` implication `i3322_tightened_implies_quarter : I3322TightenedRefutationClaim → I3322RefutationClaim`.
@@ -35,14 +37,14 @@ Wave 2 expands `ForgeFalsifier` from 5 Wave 1 disproofs into **5 new frontier ma
 
 ---
 
-## 3. Live GPU-Hunted & Triple-Kernel Verified Wave 2 Disproofs (`5/5` Across 4 Domains)
+## 3. The Five Counterexamples With Exact Numbers (`5/5` Across 4 Domains)
 
-Every single witness below was discovered live from random seeds on Colab `U2` (`Tesla T4`, `seed=20261227`), snapped to an exact rational/integer witness with zero floating-point trust, and passed all 6 verification stages with `axioms = []`, `quots_used = []`, `opaques_used = []`, `law_checked = []`, `nonzero_nat_literals = []`, `nanoda_proves_target = True`, `nanoda_changed_builtins = []`, `noetheron_bdag_flags = 0x0`, and `< 1 MiB` raw / `< 500 ms` 1T across `kernel.wasm`, `noetheron.wasm` (structure/hash/flag check only), and stock `Lean v4.37.0`:
+Every set of numbers below was found by a numerical search from random starting points on Colab `U2` (`Tesla T4`, `seed=20261227`), rounded to an exact rational/integer witness with zero floating-point trust, and passed all 6 verification stages with `axioms = []`, `quots_used = []`, `opaques_used = []`, `law_checked = []`, `nonzero_nat_literals = []`, `nanoda_proves_target = True`, `nanoda_changed_builtins = []`, `noetheron_bdag_flags = 0x0`, and `< 1 MiB` raw / `< 500 ms` 1T across `kernel.wasm`, `noetheron.wasm` (structure/hash/flag check only), and stock `Lean v4.37.0`:
 
-| # | Conjecture ID & `CIC_0` Theorem | Domain | Live GPU Discovery → Exact Snapped Witness & Breach | Raw NDJSON (`.gz`) | `kernel.wasm` 1T | `noetheron.wasm` 1T | Stock Lean `v4.37.0` | `RatFalsifier` $\mathbb{Q}$ Bridge | MMB |
+| # | Conjecture ID & `CIC_0` Theorem | Domain | Numerical Search → Exact Numbers | Raw NDJSON (`.gz`) | `kernel.wasm` 1T | `noetheron.wasm` 1T | Stock Lean `v4.37.0` | `RatFalsifier` $\mathbb{Q}$ Bridge | MMB |
 | :-: | :--- | :--- | :--- | ---: | ---: | ---: | ---: | :---: | ---: |
 | 1 | `kcbs_5cycle_contextuality_breach`<br>`ForgeFalsifier.Wave2KCBS.disproved` | Quantum Nonlocality / Contextuality | GPU `KCBS=2.236070` → exact `v=(0,-5,12)/13`, `u₀=(1,-4,-7)`, `u₁=(9,-10,7)`, `u₂=(5,1,-5)`, `u₃=(1,0,1)`, `u₄=(1,2,-1)`<br>`KCBS = 24234413 / 10903035 = 2.222722 > 2` (`+0.222722`) | `811,524 B`<br>(`127,912 B`) | `68.31 ms`<br>(`232` decls) | `1.79 ms`<br>(`169,137 B`) | `18.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `8,779 B` |
-| 2 | `magic_robustness_submult_breach`<br>`ForgeFalsifier.Wave2Magic.disproved` | Quantum Channels / Magic Polytopes | GPU `R₂≈1.683, R₁²≥1.912` → exact `rho=(17,7,3)/20`, 8-term 2-qubit stabilizer decomp (`coeff_den=100`, `L1=172`)<br>`R₂(ρ⊗ρ) ≤ 1.72 < 1.96 ≤ R₁(ρ)²` (`gap = 0.24`, beating canonical `1.80`) | `970,408 B`<br>(`153,401 B`) | `114.05 ms`<br>(`360` decls) | `5.34 ms`<br>(`200,247 B`) | `42.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `6,805 B` |
+| 2 | `magic_robustness_submult_breach`<br>`ForgeFalsifier.Wave2Magic.disproved` | Quantum Channels / Magic Polytopes | GPU `R₂≈1.683, R₁²≥1.912` → exact `rho=(17,7,3)/20`, 8-term 2-qubit stabilizer decomp (`coeff_den=100`, `L1=172`)<br>`R₂(ρ⊗ρ) ≤ 1.72 < 1.96 ≤ R₁(ρ)²` (`gap = 0.24`) | `970,408 B`<br>(`153,401 B`) | `114.05 ms`<br>(`360` decls) | `5.34 ms`<br>(`200,247 B`) | `42.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `6,805 B` |
 | 3 | `matrix_word6_trace_negativity_breach`<br>`ForgeFalsifier.Wave2Word6.disproved` | Operator / Matrix Inequalities | GPU `Tr=-0.2524` → exact 3×3 integer Cholesky `LA=[[45,0,0],[64,27,0],[-1,3,0]]`, `LB=[[5,0,0],[-4,0,0],[10,-1,32]]`<br>`Tr(A²B²AB) = -1,734,114,285,990 < 0` | `424,366 B`<br>(`66,647 B`) | `186.56 ms`<br>(`221` decls) | `2.10 ms`<br>(`88,552 B`) | `177.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `3,087 B` |
 | 4 | `bcc_qca_quadratic_liv_breach`<br>`ForgeFalsifier.Wave2QCALIV.disproved` | Discrete QCA / Lattice LIV | GPU `k=(0.1724,0.1724,0.1724)` → exact Pythagorean `(24,7,25)` on all 3 axes (`den=25`, `K²=147/625=0.2352 ≤ 1/4`)<br>`v_g² = 961 / 737 = 1.303935 > 1 + K² = 1.2352` (`+0.068735`) | `674,654 B`<br>(`106,701 B`) | `66.73 ms`<br>(`225` decls) | `5.20 ms`<br>(`141,494 B`) | `15.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `26,493 B` |
 | 5 | `i3322_tightened_ceiling_breach`<br>`ForgeFalsifier.Wave2I3322.disproved` | Quantum Nonlocality / Contextuality | GPU `d=21` `I_{3322}=0.250730` → exact Gaussian-Pythagorean `H=1105, D=2210` staggered blocks + stereographic `D_ψ=97`<br>`I_{3322} = 5750480527 / 22977248450 = 0.25026846 > 1001/4000` | `1,026,621 B`<br>(`162,358 B`) | `235.90 ms`<br>(`310` decls) | `2.38 ms`<br>(`212,353 B`) | `115.0 ms`<br>(`0` axioms) | **PASS**<br>(`Std` 3 axioms) | `53,265 B` |
@@ -100,3 +102,11 @@ Every single witness below was discovered live from random seeds on Colab `U2` (
 - **Role of `noetheron.wasm`:** `noetheron.wasm` verifies `.bdag` v0.1 structural integrity, BLAKE3 `H_sig` digest, and pure-`CIC_0` flag mask (`rc == 0`, `flags == 0`). It does **not** perform type-checking.
 - **Concrete $\mathbb{Q}$ and $\mathbb{R}$ Bridges:** All 5 Wave 2 closures pass zero-Mathlib `RatFalsifier.lean` concrete `Rat` instantiation (`#print axioms` strictly `['Classical.choice', 'Quot.sound', 'propext']`), and their `Lifted.OrdRing` signature is directly compatible with Mathlib `RealFalsifier.lean` (`ℝ`).
 - **Role of Colab `U2` GPU Hunt:** Strictly `CLASS_C_NUMERICAL_CANDIDATE` (`kernel_authority == 0`); no GPU output is trusted until snapped to exact rationals/integers and independently checked by the kernels above.
+
+---
+
+## 7. Data Needed to Repeat the Run
+
+- **Search:** `python3 -m campaigns.conjecture_falsifier --execute-u2-wave2 --sku h100 --max-cu 240 --ttl-minutes 45 --no-live-dispatch --seed 20261227 --artifact-dir <dir>` (2026-12-28; needs a paid Colab account; it ran on a `Tesla T4` with `JAX 0.11.1` in 32-bit numbers, so another graphics card can find other numbers).
+- **Check without an account:** the exact numbers stand in section 3 and in `forge/cic0/theory/falsifier_wave2_*.cic0`. The proofs don't use the search.
+- **Missing:** the unrounded output of the search and the versions of the other Python packages were not saved. The checksums in section 3 are shortened.

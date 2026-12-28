@@ -1755,7 +1755,8 @@
         2707.4,
         2753.7,
         2800.0
-      ]
+      ],
+      "g_tested_in_fields_020": 0.1959
     },
     "dimuon_pairs": 40488557,
     "dy_fit_counts": [
@@ -1943,62 +1944,7 @@
     "events_scanned": 94148416,
     "files_done": 57,
     "files_total": 57,
-    "lee_curve": [
-      {
-        "p_gv": 1.0,
-        "p_mc": 0.93158,
-        "u": 1.0
-      },
-      {
-        "p_gv": 1.0,
-        "p_mc": 0.87244,
-        "u": 1.5
-      },
-      {
-        "p_gv": 1.0,
-        "p_mc": 0.80221,
-        "u": 2.0
-      },
-      {
-        "p_gv": 0.998156,
-        "p_mc": 0.632602,
-        "u": 3.0
-      },
-      {
-        "p_gv": 0.364559,
-        "p_mc": 0.367752,
-        "u": 5.0
-      },
-      {
-        "p_gv": 0.133527,
-        "p_mc": 0.19495,
-        "u": 7.0
-      },
-      {
-        "p_gv": 0.048972,
-        "p_mc": 0.107876,
-        "u": 9.0
-      },
-      {
-        "p_gv": 0.010892,
-        "p_mc": 0.044824,
-        "u": 12.0
-      },
-      {
-        "p_gv": 0.002425,
-        "p_mc": 0.020786,
-        "u": 15.0
-      },
-      {
-        "p_gv": 0.00054,
-        "p_mc": 0.01022,
-        "u": 18.0
-      }
-    ],
-    "mc_trials_done": 500000,
-    "mc_trials_target": 500000,
-    "p_global_gv": 1.0,
-    "phase": "COMPLETED: 57/57 CC0 CERN files (40,488,557 dimuons) + 500,000/500,000 CUDA MC LEE trials",
+    "phase": "COMPLETED: 57/57 CC0 CERN files (40,488,557 dimuons)",
     "spectrum_counts": [
       172716,
       174366,
@@ -2488,8 +2434,8 @@
     "total_bytes_streamed": 88254727094,
     "total_tight_dimuon_pairs": 12218734,
     "u1_lmu_ltau_status": "HOLD (0 valence-quark charges)",
-    "u_max_obs": 1.5034,
-    "xrdcp_mb_s": 32.01
+    "xrdcp_mb_s": 32.01,
+    "look_elsewhere": "Left out: the simulation let the background vary by 2% and the formula took it as known, so the two answered different questions and disagreed."
   },
   "c4": {
     "active_model": "NeffLCDM (CLASS dN_eff)",
@@ -2959,7 +2905,7 @@
     "status": "COMPLETED"
   },
   "canaries": [],
-  "epistemic_notice": "Off-kernel empirical computations (Class C / etier=4..5, kernel_authority = 0). Re-measured after the 2026-12-26 audit: de-circularized C2, symmetric C4 dM_zp with live split R-hat/ESS, 57/57 C3a CMS files with separate observed & expected CL_s limits, and zero deleted-canary artifacts.",
+  "epistemic_notice": "Off-kernel empirical computations (Class C / etier=4..5, kernel_authority = 0). Re-measured after the 2026-12-26 audit: C2 without final areas from general-relativity fits (its initial area is one fixed number without an uncertainty), symmetric C4 dM_zp with live split R-hat/ESS, 57/57 C3a CMS files with separate observed & expected CL_s limits. No chance for a false signal anywhere in the scan is given.",
   "pools": {
     "u2_c3a": {
       "cu_spent_est": 1.577,

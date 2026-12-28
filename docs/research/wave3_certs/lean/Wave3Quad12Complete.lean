@@ -10,7 +10,7 @@ import Wave3Quad12Shard7
 import Wave3Quad12Shard8
 import Wave3Quad12Shard9
 
-/-! Wave 3 Quad12 Complete — Symbolic pure CIC_0 composition proving 100% of 110 partition leaves forward invariant for 12D Inverted-Hover Quadrotor. -/
+/-! Wave 3 Quad12 Complete — Symbolic pure CIC_0 composition: the checker accepts all 110 partition leaves for 12D Inverted-Hover Quadrotor. That the checker is right is not proved. -/
 
 namespace Wave3KernelReplay
 

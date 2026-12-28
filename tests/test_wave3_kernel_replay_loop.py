@@ -221,7 +221,7 @@ class TestWave3KernelReplayLoop(unittest.TestCase):
         payload_fail = build_lab_sweep_ctrl_payload({"plants": {}}, bundles, reports, lean_verified=False)
         self.assertEqual((payload_fail["certified_pct"], payload_fail["leaves_checked_by_lean"]), (0.0, 0))
         self.assertIn("0/15 mutants killed", payload_fail["phase"])
-        self.assertIn("check 0 of them", payload_fail["readout"])
+        self.assertIn("accepts 0 of them", payload_fail["readout"])
         self.assertIn("Forward invariance is NOT established", payload_fail["readout"])
         self.assertIsNone(payload_fail["cegis_steps"])
 

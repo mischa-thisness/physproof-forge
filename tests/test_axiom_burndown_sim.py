@@ -260,10 +260,10 @@ class TestAxiomBurndownSim(unittest.TestCase):
             self.skipTest("PhysProof checkout not present locally")
         scan = scan_real_corpus_frontier(PHYSPROOF_DIR)
         self.assertEqual(scan["protected_permanent_count"], 11)
-        self.assertGreaterEqual(scan["open_sorry_count"], 1)
+        self.assertEqual(scan["open_sorry_count"], 1)
         self.assertEqual(scan["open_manuscript_sorry_count"], 1)
         self.assertIn("PhysProof.Targets.Grid.GridAreaLaw", scan["open_manuscript_sorry_modules"])
-        self.assertGreaterEqual(scan["live_axiom_count"], 10)
+        self.assertEqual(scan["live_axiom_count"], 17)
         protected = set(scan["protected_permanent_modules"])
         self.assertTrue(all(o.module not in protected for o in scan["obligations"] if o.kind == "open_sorry"))
 

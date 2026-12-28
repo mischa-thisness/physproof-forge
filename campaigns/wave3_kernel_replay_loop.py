@@ -1,20 +1,21 @@
 """Wave 3 Neural Control GPU -> Sharded Pure-CIC_0 Lean v4.37.0 KernelReplay Loop.
 
-Pure-stdlib host orchestrator (`dependencies = []`, `KERNEL_AUTHORITY == 0`) that closes
-both the Dec 26 and Dec 27 audit corrections for the three open-loop-unstable plants in
-`#lab/sweep` Instrument 4:
+Pure-stdlib host orchestrator (`dependencies = []`, `KERNEL_AUTHORITY == 0`) of a new, smaller
+experiment that avoids the two faults corrected on Dec 26 and Dec 27, for the three
+open-loop-unstable plants in `#lab/sweep` Instrument 4. Controllers, partition and safe set
+(`r_safe^2 = 0.25`, before `0.6802`) are new, so the result does not extend the old `21/249`:
   - `quadrotor3d12d` (12D Inverted-Hover Quadrotor, 6 actuators)
   - `maglev3d16d`    (16D Earnshaw-Repulsive MagLev, 8 actuators)
   - `orbital20d`     (20D L1/L2 Collinear Halo-Orbit, 10 actuators)
 
-Upgrades closing Dec 26 & Dec 27 corrections:
-  1. Pre-Registered Margins (locked BEFORE synthesis — zero post-hoc tightening):
+What differs from the Dec 21 experiment:
+  1. Margins fixed before the run (constants named `PREREGISTERED_*`; nothing was registered with a third party):
      `PREREGISTERED_RHO_Q20`, `PREREGISTERED_GAMMA_CBF_Q20`, `PREREGISTERED_ETA_CLF_Q20`,
      `PREREGISTERED_ETA_CBF_Q20`, `PREREGISTERED_RHO_TRANS_Q20`, `PREREGISTERED_TAU_TRANS_Q20`,
      and `PREREGISTERED_ETA_TRANS_Q3` are frozen before GPU controller synthesis and enforced
      fail-closed during replay, Naive IBP comparison, and tamper-mutant auditing.
-  2. Genuine Transverse-Tube + Phase-Slice Forward Invariance:
-     Every `"safe"` and `"ball"` leaf box proves:
+  2. Transverse-Tube + Phase-Slice Conditions:
+     The checker accepts a `"safe"` or `"ball"` leaf box only if:
        (a) one-step CLF contraction (`V(x') - rho*V(x) <= -eta_clf`) / trap-ball invariance
            (`V(x) <= v_ball` and `V(x') <= v_ball`),
        (b) one-step CBF safety (`h(x') - (1-gamma)*h(x) >= eta_cbf`, or `h(x), h(x') >= eta_cbf`
@@ -27,9 +28,11 @@ Upgrades closing Dec 26 & Dec 27 corrections:
            combined with exact Schur-complement ellipse-in-box containment
              `det(P_2) * r_q^2 >= p_vv * tau_trans * Q^2` and
              `det(P_2) * r_v^2 >= p_qq * tau_trans * Q^2` with `r_q, r_v <= TRANS_RAD_Q20`.
-     Together with exact zero-gap, zero-overlap slice partition completeness, induction on
-     step count `t` establishes discrete-time forward invariance of the certified region `S`
-     for the discrete-time model equations. Includes `mutant_tube_escape`, which passes the
+     Together with exact zero-gap, zero-overlap slice partition completeness, these conditions
+     are meant to give discrete-time forward invariance of the region `S` by induction on the
+     step count `t`. That argument, and that the checker is right, is not proved in Lean: the
+     theorems say `checkLeaf ... = true`. An `"unsafe"` leaf is only checked to lie outside the
+     safe set. Includes `mutant_tube_escape`, which passes the
      legacy 1-step CLF/CBF-only check while escaping the transverse tube and is rejected
      fail-closed by the upgraded guard.
   3. 100% Full-Leaf Sharded Pure-`CIC_0` Kernel Replay (replacing `21/249` subset sampling):
@@ -38,11 +41,10 @@ Upgrades closing Dec 26 & Dec 27 corrections:
      covering 100% of partition leaves across all 3 plants, plus per-plant audit shards
      proving `flattenShards allShards = allLeaves` and killing 5/5 tamper mutants, and
      complete symbolic rollup modules. Every leaf and audit shard is exported to
-     `lean4export 3.1.0` `.ndjson.gz` and `.bdag` v0.1 and cross-verified across 3
-     independent kernels: stock Lean `v4.37.0` empty-env, hardened `nanoda_lib 0.4.33`
+     `lean4export 3.1.0` `.ndjson.gz` and `.bdag` v0.1. Two kernels type-check them: stock Lean `v4.37.0` empty-env, hardened `nanoda_lib 0.4.33`
      `kernel.wasm` (3-axis limits: `raw <= 25 MiB`, peak 1T RAM `<= 256 MB`, 1T verify
-     `<= 5,000 ms`, `proves_target == True`, `changed_builtins == []`), and `#![no_std]`
-     `noetheron.wasm` (`rc == 0`, `flags == 0`).
+     `<= 5,000 ms`, `proves_target == True`, `changed_builtins == []`). `#![no_std]`
+     `noetheron.wasm` (`rc == 0`, `flags == 0`) checks structure, hashes and flags, not types.
 """
 
 from __future__ import annotations
@@ -104,7 +106,7 @@ SLICE_LO_Q20 = -996147     # -0.95 in Q20
 SLICE_HI_Q20 = 996147      # +0.95 in Q20
 TRANS_RAD_Q20 = 15729      # 0.015 in Q20 (maximum certified transverse coordinate half-width)
 
-# Pre-registered verification contract — locked BEFORE GPU synthesis & BaB search (no post-hoc tightening!).
+# Verification contract, fixed before the GPU run and the BaB search (not tightened afterwards; not registered with a third party).
 PREREGISTERED_P_QQ_Q20 = 1048576         # 1.0 (exact Q4.11: 2048/2048)
 PREREGISTERED_P_QV_Q20 = 262144          # 0.25 (exact Q4.11: 512/2048)
 PREREGISTERED_P_VV_Q20 = 262144          # 0.25 (exact Q4.11: 512/2048; det = 0.1875 > 0)
@@ -2856,7 +2858,7 @@ def emit_wave3_sharded_lean4_certs(
         files[f"{complete_mod}.lean"] = "\n".join([
             *comp_imports,
             "",
-            f"/-! Wave 3 {mpfx} Complete — Symbolic pure CIC_0 composition proving 100% of {len(b.leaves)} partition leaves forward invariant for {b.plant.label}. -/",
+            f"/-! Wave 3 {mpfx} Complete — Symbolic pure CIC_0 composition: the checker accepts all {len(b.leaves)} partition leaves for {b.plant.label}. That the checker is right is not proved. -/",
             "",
             "namespace Wave3KernelReplay",
             "",
@@ -2913,7 +2915,7 @@ def emit_wave3_lean4_kernel_replay_cert(
 ) -> str:
     """Backwards-compatible single-string summary combining core + spec + audit + full leaf shards.
 
-    For 3-kernel verification within Wasm/BDAG limits, use `emit_wave3_sharded_lean4_certs`.
+    For verification within Wasm/BDAG limits, use `emit_wave3_sharded_lean4_certs`.
     """
     files, _ = emit_wave3_sharded_lean4_certs(bundles, reports)
     # Concatenate cleanly with module headers stripped only for inspection convenience
@@ -2926,7 +2928,7 @@ def emit_wave3_lean4_kernel_replay_cert(
 
 
 # ---------------------------------------------------------------------------
-# 3-Kernel Independent Verification Pipeline (Lean v4.37.0 + nanoda_lib + noetheron)
+# Verification pipeline: Lean v4.37.0 and nanoda_lib check types, noetheron checks structure, hashes and flags
 # ---------------------------------------------------------------------------
 
 _NODE_KERNEL_3AXIS_RUNNER = r"""
@@ -3188,7 +3190,7 @@ def compile_and_verify_wave3_shards(
                 )
             complete_axiom_checks[pname] = []
 
-        # Export & 3-kernel cross-verify EVERY leaf shard and audit shard
+        # Export and check EVERY leaf shard and audit shard
         shard_receipts: List[Dict[str, Any]] = []
         for target in manifest["export_targets"]:
             key = target["key"]
@@ -4306,9 +4308,9 @@ def build_lab_sweep_ctrl_payload(
         for name, p in (("12D Quad", q12), ("16D MagLev", m16), ("20D Orbital", o20))
     )
     fwd_phrase = (
-        "Every safe/ball leaf checks discrete-time CLF/CBF contraction, phase-slice containment, and per-DOF transverse-tube forward invariance at pre-registered margins."
+        "On every safe/ball leaf the checker tests discrete-time CLF/CBF contraction, phase-slice containment and the transverse tube at margins fixed before the run. That the checker is right is not proved."
         if all_fwd
-        else "Forward invariance is NOT established for all leaves."
+        else "Forward invariance is NOT established: the transverse tube is not checked on all leaves."
     )
     return {
         "status": "KERNEL_VERIFIED" if (lean_verified and lean_leaves == total_leaves and all_fwd) else "REPLAY_VERIFIED",
@@ -4322,8 +4324,8 @@ def build_lab_sweep_ctrl_payload(
         "forward_invariance_checked": all_fwd,
         "preregistered_margins_locked": all(bool(r["preregistered_contract_ok"]) for r in reports.values()),
         "phase": (
-            f"Pre-registered forward-invariant CROWN: {per_plant} · {killed}/{planted} mutants killed "
-            f"(incl. mutant_tube_escape) · 3-kernel pure-CIC_0 replay: {lean_leaves} of {total_leaves} leaves"
+            f"CROWN with margins fixed before the run: {per_plant} · {killed}/{planted} mutants killed "
+            f"(incl. mutant_tube_escape) · checker accepts in Lean's kernel: {lean_leaves} of {total_leaves} leaves"
         ),
         "leaves_total": total_leaves,
         "leaves_checked_by_lean": lean_leaves,
@@ -4337,9 +4339,9 @@ def build_lab_sweep_ctrl_payload(
         "systems": systems_payload,
         "readout": (
             f"Exact integer Q4.11 Back-Substituting CROWN passes {passed} of {total_leaves} leaves across 12D/16D/20D "
-            f"at pre-registered margins. Sharded pure-CIC_0 Lean v{LEAN_VERSION}, nanoda_lib, and noetheron.wasm check "
-            f"{lean_leaves} of them. {fwd_phrase} "
-            f"At the same pre-registered margins, naive IBP passes {q12['ibp_safe_pct']}%/"
+            f"at margins fixed before the run, with a smaller safe set than on 2026-12-21. The kernels of Lean v{LEAN_VERSION} and "
+            f"nanoda_lib confirm that the checker accepts {lean_leaves} of them; an unsafe leaf only has to lie outside the safe set. {fwd_phrase} "
+            f"At the same margins, naive IBP passes {q12['ibp_safe_pct']}%/"
             f"{m16['ibp_safe_pct']}%/{o20['ibp_safe_pct']}% of safe leaves "
             f"({q12['ibp_clfcbf_only_pct_at_preregistered_margin']}%/"
             f"{m16['ibp_clfcbf_only_pct_at_preregistered_margin']}%/"
