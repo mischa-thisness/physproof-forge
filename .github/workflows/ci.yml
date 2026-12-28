@@ -92,7 +92,8 @@ jobs:
           failed=0
           for name in falsifier_lean_check falsifier_sim_hook kernel_primitives landauer_erasure_cert \
                       lean_check magic_polytope_cert nanoda_fastpath werner_holevo_cic0 \
-                      ym_cic0_campaign.TestYMCic0AndCampaign.test_negative_polarity_mutants_rejected_by_kernels; do
+                      ym_cic0_campaign.TestYMCic0AndCampaign.test_negative_polarity_mutants_rejected_by_kernels \
+                      conjecture_falsifier_wave2.TestConjectureFalsifierWave2Kernels; do
             python -m unittest -v "tests.test_$name" 2>&1 | tee kernel-tests.log || failed=1
             if grep -E "skipped=[0-9]+" kernel-tests.log; then
               echo "::error::test_$name skipped tests although the kernels are installed"

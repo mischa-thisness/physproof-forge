@@ -442,6 +442,10 @@ class TestConjectureFalsifierWave2Guards(unittest.TestCase):
         self.assertTrue(report["results"][1]["should_invoke_prover"])
 
 
+@unittest.skipUnless(
+    cf.resolve_default_kernel_wasm() is not None and cf.resolve_default_noetheron_wasm() is not None,
+    "Requires unmodified nanoda_lib kernel.wasm and noetheron.wasm in sibling physproof-live checkout",
+)
 class TestConjectureFalsifierWave2Kernels(unittest.TestCase):
     """End-to-end 6-stage triple-kernel verification, tamper battery, and immune screen."""
 
