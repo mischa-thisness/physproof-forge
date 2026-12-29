@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (speed of the demo tile, 29 December 2026)
+- **"What Not to Claim" (`README.md`, `llms.txt`):** the shared text no longer says that the SKY130 demo tile misses its 50 MHz target. By the tool's calculation, setup and hold are met at 50 MHz in all nine corners, and the figure for the slowest is 53.63 MHz. Up to 141 signals in the slow corners still change too slowly, and one net exceeds its fanout limit. The tile has not been made, and Lean proves nothing about its layout.
+
 ### Fixed
 - **Weekly Run of the Documented Commands:** no command block in this repository was marked for the run, so it reported "0 of 0" and failed. The README's block that builds and checks the nine closed-loop theorems is now marked. The run fails if a command breaks, a proof is refused, or a claim differs from the published one.
 
