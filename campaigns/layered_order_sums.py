@@ -53,6 +53,12 @@ from campaigns.fleet_arbiter import (
     TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU,
 )
 from campaigns.paid_session import PaidSession, exit_on_sigterm, render_vm_watchdog
+from campaigns.r6_gpu_queue import (
+    PRECISION_FP64,
+    PilotRegistration,
+    R6GpuQueue,
+    R6JobSpec,
+)
 from guards.pple_receipt import assert_zero_pii
 
 # ---------------------------------------------------------------------------
@@ -1395,6 +1401,9 @@ def get_orbits_np(a_fix, b):
         cap,
     )
     assert n <= cap, f"Orbit cap {{cap}} exceeded: {{n}}"
+    assert sum(int(x) for x in out_mult[:n]) == (1 << (a_fix * b)), (
+        f"Orbit multiplicity sum mismatch for a_fix={{a_fix}}, b={{b}}"
+    )
     return out_m[:n].copy(), out_mult[:n].copy()
 
 
@@ -1858,6 +1867,69 @@ void run_dp_ntt(int a, int b, int n_orbs, const uint8_t *orbs_m, const uint64_t 
     return hists
 
 
+def compute_small_b_ntt_cpu(a, b, c_list, ntt_primes=NTT_20):
+    """Exact 64-root NTT for small b <= 3 (2^b <= 8) via unordered a-multisets of rows in 0..2^b-1."""
+    nb = 1 << b
+    pop = [bin(i).count("1") for i in range(nb)]
+    inter = [[min(pop[r & s], 4) for s in range(nb)] for r in range(nb)]
+    fact_a = math.factorial(a)
+    fact = [math.factorial(i) for i in range(a + 1)]
+    # Enumerate unordered multisets of size a from 0..nb-1 (max C(15,7)=6435 for a=8,b=3)
+    multisets = []
+    for tup in itertools.combinations_with_replacement(range(nb), a):
+        denom = 1
+        run = 1
+        for i in range(1, a):
+            if tup[i] == tup[i - 1]:
+                run += 1
+            else:
+                denom *= fact[run]
+                run = 1
+        denom *= fact[run]
+        multisets.append((tup, fact_a // denom))
+
+    w_exps = (-1, 9, -16, 8, 0)
+    evals_by_c = {{c: [[0] * 64 for _ in range(len(ntt_primes))] for c in c_list}}
+    for pi, (p, omega) in enumerate(ntt_primes):
+        for c in c_list:
+            evals_by_c[c][pi][0] = pow(2, b * (a + c), p)
+        q = omega
+        for k in range(1, 64):
+            q_inv = pow(q, -1, p)
+            d_vec = [pow(q_inv, pop[s], p) for s in range(nb)]
+            wq = [pow(q, e % (p - 1), p) for e in w_exps]
+            W = [[wq[inter[r][s]] for s in range(nb)] for r in range(nb)]
+            tot = {{c: 0 for c in c_list}}
+            for tup, mult in multisets:
+                rf = mult % p
+                for r in tup:
+                    rf = (rf * d_vec[r]) % p
+                inner = 0
+                for s in range(nb):
+                    v = d_vec[s]
+                    for r in tup:
+                        v = (v * W[r][s]) % p
+                    inner = (inner + v) % p
+                for c in c_list:
+                    tot[c] = (tot[c] + rf * pow(inner, c, p)) % p
+            for c in c_list:
+                evals_by_c[c][pi][k] = (tot[c] * pow(q, a + b + c, p)) % p
+            q = (q * omega) % p
+
+    hists = {{}}
+    for c in c_list:
+        per_p = [inv_ntt_64(evals_by_c[c][pi], p, w) for pi, (p, w) in enumerate(ntt_primes)]
+        primes_only = [p for p, _ in ntt_primes]
+        bound = 1 << (b * (a + c))
+        counts = [
+            crt_verify([coeffs[r] for coeffs in per_p], primes_only, RECON_20, signed=False, bound=bound)
+            for r in range(64)
+        ]
+        assert sum(counts) == bound, f"Histogram sum mismatch for ({{a}},{{b}},{{c}})"
+        hists[c] = counts
+    return hists
+
+
 def main():
     t_start = time.time()
     mode = CFG["mode"]
@@ -1952,7 +2024,7 @@ def main():
 
     elif mode == "k6_pi":
         orbs_m, orbs_mult = get_orbits_np(4, 12)
-        ckpt_p = Path(CFG["checkpoint_path"])
+        ckpt_p = Path(os.environ.get("R6_CHECKPOINT_PATH", CFG["checkpoint_path"]))
         orbit_start = 0
         init_acc = None
         if ckpt_p.is_file():
@@ -1986,12 +2058,12 @@ def main():
             "ratio_to_24_factorial": float(abs(val) / math.factorial(24)),
             "elapsed_compute_s": round(dt, 2),
         }}
-        out["verdict"] = "COMPLETE"
+        out["verdict"] = "COMPLETED"
         print(f"EXACT Z(6,12,6; pi) = {{val}} | log_share={{log_share:.8f}} | dt={{dt:.1f}}s", flush=True)
 
     elif mode == "sweep_n20":
         # Compute exact mod-64 histograms for ALL (a, b, c) with 1 <= a <= c, b >= 1, a + b + c <= 20
-        ckpt_p = Path(CFG["checkpoint_path"])
+        ckpt_p = Path(os.environ.get("R6_CHECKPOINT_PATH", CFG["checkpoint_path"]))
         done_hists = {{}}
         if ckpt_p.is_file():
             done_hists = json.loads(ckpt_p.read_text(encoding="utf-8")).get("histograms", {{}})
@@ -2006,6 +2078,8 @@ def main():
             t_ab = time.time()
             if a <= 3:
                 hmap = compute_small_a_ntt_cpu(a, b, c_list)
+            elif b <= 3:
+                hmap = compute_small_b_ntt_cpu(a, b, c_list)
             else:
                 hmap = compute_ab_ntt_gpu(a, b, c_list, batch_rows=CFG["batch_rows"])
             for c, h in hmap.items():
@@ -2023,16 +2097,90 @@ def main():
             assert z_pi == CALIB_PI[k], f"sweep_n20 calibration mismatch k={{k}}"
         out["histograms"] = done_hists
         out["total_triples_computed"] = len(done_hists)
-        out["verdict"] = "COMPLETE"
+        out["verdict"] = "COMPLETED"
 
     out["total_elapsed_s"] = round(time.time() - t_start, 3)
-    Path(CFG["output_path"]).write_text(json.dumps(out, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
-    print(f"WROTE {{CFG['output_path']}} in {{out['total_elapsed_s']}}s", flush=True)
+    if mode == "pilot":
+        out["pilot_go"] = (out.get("verdict") == "GO")
+    res_p = Path(os.environ.get("R6_RESULT_PATH", CFG["output_path"]))
+    res_p.parent.mkdir(parents=True, exist_ok=True)
+    res_p.write_text(json.dumps(out, indent=2, sort_keys=True) + "\\n", encoding="utf-8")
+    if mode in ("pilot", "k6_pi"):
+        print("__R6_RESULT_JSON__:" + json.dumps(out, sort_keys=True), flush=True)
+    print(f"WROTE {{res_p}} in {{out['total_elapsed_s']}}s", flush=True)
 
 
 if __name__ == "__main__":
     main()
 '''
+
+
+GPU4_PILOT_REGISTRATION = PilotRegistration(
+    lane="GPU-4",
+    question=(
+        "Does exact multi-prime CRT matrix-product evaluation on A100/H100 reproduce all k=1..5 "
+        "fixed-layer (k,2k,k) 4D BD sums at angle pi (including (5,10,5)=-170411638975967135232) "
+        "and project (6,12,6) to finish within <=2h (<=30 CU)?"
+    ),
+    go_criterion=(
+        "0-bit discrepancy on k=1..5 calibration, 2/2 check-prime parity, int8-vs-float64 exact "
+        "match on (5,10,5) and 100-orbit (6,12,6) slice, exact mod-64 NTT sum/nonneg checks, and "
+        "projected (6,12,6) runtime <= 7200s on H100/A100 within <= 10.0 CU pilot cost."
+    ),
+    stop_criterion=(
+        "Any calibration mismatch, check-prime failure, int8-vs-float64 discrepancy, invalid "
+        "mod-64 histogram, or projected full (6,12,6) cost > 450 CU."
+    ),
+    max_pilot_cu=GPU4_PILOT_MAX_CU,
+)
+
+
+def run_gpu4_via_r6_queue(
+    *,
+    mode: str,
+    state_dir: Path,
+    job_id: str | None = None,
+    commit: str = "",
+    estimated_cu: float = 5.0,
+    ttl_minutes: int = 60,
+    max_sessions: int = 1,
+    batch_rows: int = 4096,
+    live_telemetry: bool = True,
+    output_copy_path: Path | None = None,
+) -> dict[str, Any]:
+    """Submit and run a GPU-4 job strictly through `R6GpuQueue` (`U1->U2->U3`, `H100->A100` FP64)."""
+    if mode not in ("pilot", "k6_pi", "sweep_n20"):
+        raise LayeredOrderGuardError(f"Unsupported GPU-4 mode: {mode!r}")
+    is_pilot = mode == "pilot"
+    jid = job_id or f"gpu4-{mode}"
+    worker_src = render_gpu4_colab_worker_script(mode=mode, batch_rows=batch_rows)
+    queue = R6GpuQueue(state_dir=state_dir, live_telemetry=live_telemetry)
+    with tempfile.TemporaryDirectory(prefix="gpu4-r6-script-") as td:
+        script_path = Path(td) / f"gpu4_{mode}.py"
+        script_path.write_text(worker_src, encoding="utf-8", newline="\n")
+        job = R6JobSpec(
+            job_id=jid,
+            lane="GPU-4",
+            title=f"GPU-4 exact 4D BD layered-order sums ({mode})",
+            precision=PRECISION_FP64,
+            estimated_cu_per_session=float(estimated_cu),
+            ttl_minutes=int(ttl_minutes),
+            max_sessions=int(max_sessions),
+            is_pilot=is_pilot,
+            seed=42,
+            commit=commit,
+            script_path=str(script_path),
+            preferred_skus=("h100", "a100"),
+            live_room="lab",
+            epistemic_label=EPISTEMIC_LABEL,
+            pilot_registration=GPU4_PILOT_REGISTRATION if is_pilot else None,
+        )
+        receipt = queue.run_job(job, commit=commit)
+    doc = receipt.to_dict()
+    if output_copy_path is not None:
+        output_copy_path.parent.mkdir(parents=True, exist_ok=True)
+        output_copy_path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return doc
 
 
 # ---------------------------------------------------------------------------
@@ -2118,19 +2266,16 @@ def run_gpu4_colab_session(
 
         # Upload checkpoint if resuming
         if local_checkpoint_path is not None and local_checkpoint_path.is_file():
-            up = session._run(["cp", str(local_checkpoint_path), f"{clean_session}:/content/gpu4_checkpoint.json"], 120)
+            up = session._run(["upload", "-s", clean_session, str(local_checkpoint_path), "/content/gpu4_checkpoint.json"], 120)
             if up.returncode != 0:
                 raise RuntimeError(f"Failed to upload checkpoint: {up.stderr}")
 
         with tempfile.TemporaryDirectory(prefix="gpu4-worker-") as td:
             script_path = Path(td) / "gpu4_worker.py"
             script_path.write_text(full_script, encoding="utf-8")
-            cp_proc = session._run(["cp", str(script_path), f"{clean_session}:/content/gpu4_worker.py"], 120)
-            if cp_proc.returncode != 0:
-                raise RuntimeError(f"Failed to upload worker script: {cp_proc.stderr}")
 
             exec_proc = session._run(
-                ["exec", "-s", clean_session, "python3 -u /content/gpu4_worker.py"],
+                ["exec", "-s", clean_session, "-f", str(script_path), "--timeout", str(ttl_minutes * 60)],
                 timeout_s=ttl_minutes * 60 + 120,
             )
             if exec_proc.returncode != 0:
@@ -2140,11 +2285,11 @@ def run_gpu4_colab_session(
 
             out_local = local_output_path or (Path(td) / "gpu4_output.json")
             out_local.parent.mkdir(parents=True, exist_ok=True)
-            dl_proc = session._run(["cp", f"{clean_session}:/content/gpu4_output.json", str(out_local)], 180)
+            dl_proc = session._run(["download", "-s", clean_session, "/content/gpu4_output.json", str(out_local)], 180)
             if dl_proc.returncode != 0:
                 raise RuntimeError(f"Failed to download output JSON: {dl_proc.stderr}")
             if local_checkpoint_path is not None:
-                session._run(["cp", f"{clean_session}:/content/gpu4_checkpoint.json", str(local_checkpoint_path)], 180)
+                session._run(["download", "-s", clean_session, "/content/gpu4_checkpoint.json", str(local_checkpoint_path)], 180)
             result = json.loads(out_local.read_text(encoding="utf-8"))
     finally:
         session.stop_or_raise()
@@ -2193,6 +2338,18 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--checkpoint", default=None)
     p_run.add_argument("--no-stream", action="store_true")
 
+    p_r6 = sub.add_parser("run-r6", help="Run GPU-4 job through R6GpuQueue (U1 first, H100->A100 FP64).")
+    p_r6.add_argument("--mode", choices=("pilot", "k6_pi", "sweep_n20"), required=True)
+    p_r6.add_argument("--state-dir", required=True)
+    p_r6.add_argument("--job-id", default=None)
+    p_r6.add_argument("--commit", default="")
+    p_r6.add_argument("--estimated-cu", type=float, default=5.0)
+    p_r6.add_argument("--ttl-minutes", type=int, default=60)
+    p_r6.add_argument("--max-sessions", type=int, default=1)
+    p_r6.add_argument("--batch-rows", type=int, default=4096)
+    p_r6.add_argument("--out", default=None)
+    p_r6.add_argument("--no-stream", action="store_true")
+
     args = parser.parse_args(argv)
     if args.cmd == "calibrate-stdlib":
         for k in range(1, args.max_k + 1):
@@ -2225,6 +2382,35 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps({"verdict": res.get("verdict"), "telemetry": res.get("session_telemetry")}, indent=2))
         return 0
+
+    if args.cmd == "run-r6":
+        doc = run_gpu4_via_r6_queue(
+            mode=args.mode,
+            state_dir=Path(args.state_dir),
+            job_id=args.job_id,
+            commit=args.commit,
+            estimated_cu=args.estimated_cu,
+            ttl_minutes=args.ttl_minutes,
+            max_sessions=args.max_sessions,
+            batch_rows=args.batch_rows,
+            live_telemetry=not args.no_stream,
+            output_copy_path=Path(args.out) if args.out else None,
+        )
+        print(
+            json.dumps(
+                {
+                    "job_id": doc.get("job_id"),
+                    "verdict": doc.get("verdict"),
+                    "compute_pool": doc.get("compute_pool"),
+                    "machine_type": doc.get("machine_type"),
+                    "minutes": doc.get("minutes"),
+                    "units": doc.get("units"),
+                    "teardown_confirmed": doc.get("teardown_confirmed"),
+                },
+                indent=2,
+            )
+        )
+        return 0 if doc.get("verdict") in ("GO", "COMPLETED", "CHECKPOINTED") else 1
 
     return 1
 
