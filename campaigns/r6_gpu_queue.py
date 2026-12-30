@@ -1,0 +1,2131 @@
+#!/usr/bin/env python3
+"""Round-6 Colab GPU Queue, 6,200 CU Cap, Checkpoint/Resume & Pilot-First Gate.
+
+Pure Python >= 3.10 standard library (zero third-party dependencies, `KERNEL_AUTHORITY == 0`,
+zero PII / emails / surnames / local paths / hostnames / live account balances).
+
+Implements the dedicated Round-6 GPU budget governance & multi-session queue without altering
+any legacy `campaigns/colab_runner.py` caps (`15/run`, `25/day`, `40/program`) or
+`campaigns/fleet_arbiter.py` reserves (`3,500 U1 + 1,000 U2 + 1,000 U3 = 5,500 total`):
+
+  1. Dedicated Round-6 Caps (Fail-Closed):
+       - `<= 6,200.0 CU` total Round-6 GPU cap across all lanes + reserve;
+       - `<= 25.0 CU` per single session;
+       - `<= 90` minutes per single session (armed in-VM watchdog via `render_vm_watchdog`);
+       - `<= 900.0 CU` per UTC day;
+       - Per-lane ceilings summing to `6,200.0 CU` (`GPU-1: 1800`, `GPU-2: 1200`, `GPU-3: 800`,
+         `GPU-4: 600`, `GPU-5: 500`, `GPU-6: 500`, `GPU-7: 200`, `GPU-8: 50`, `reserve: 550`);
+       - Strict preservation of `5,500.0 CU` reserves (`U1 >= 3,500`, `U2 >= 1,000`, `U3 >= 1,000`);
+         unknown/unauthenticated balances fail closed.
+  2. Pilot-First Gate:
+       - Every pilot (`is_pilot=True`) MUST pre-register `question`, `go_criterion`, and
+         `stop_criterion` and stay `<= 10.0 CU` cumulative for that lane;
+       - Any long run (`not is_pilot` or `> 10.0 CU`) is blocked unless a validated pilot
+         receipt (`<= 10.0 CU`, `verdict == "GO"`) exists for that lane.
+  3. Account Priority, Concurrency & Hardware Precision Locks:
+       - Account selection strictly prefers `U1 -> U2 -> U3`;
+       - Up to `3` concurrent GPU machines (`<= 1` per account);
+       - Retry/fallback GPU selection: `H100 -> A100` for `fp64` (`64-bit` strictly `A100`/`H100`
+         only), and `H100 -> A100 -> G4 -> L4` for `fp32` (`G4`/`L4` allowed for `fp32` only).
+  4. `PaidSession`-Only Rental, Checkpoint/Resume, Idle Stop & Foreign Machine Safety:
+       - Rents strictly through `campaigns.paid_session.PaidSession`;
+       - Stops ONLY owned `exp-r6-*` machines; stops idle owned machines waiting for workers;
+       - Reports foreign/unnamed (`[?]`) machines without ever stopping them;
+       - Persists SHA-256-verified checkpoints so multi-session jobs cleanly resume next session.
+  5. Single Telemetry Stream & Structured Receipts:
+       - Strictly at most ONE telemetry stream per run, labelled only `U1`, `U2`, or `U3`;
+       - Structured per-job receipt (`commit`, `seed`, `input_hash`, `machine_type`, `minutes`,
+         `units`, `result`, `verdict`, `compute_pool`, `lane`) with `kernel_authority == 0`
+         and zero PII / zero balances.
+"""
+from __future__ import annotations
+
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import dataclasses
+from dataclasses import dataclass, field
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from typing import Any, Callable, Iterable, Sequence
+
+from campaigns.colab_runner import (
+    COLAB_SKUS,
+    PROTECTED_SIBLING_PREFIXES,
+    PROTECTED_SIBLING_SESSIONS,
+    SESSION_NAME_RE,
+    CircuitBreakerTrippedError,
+    SiblingSessionProtectionError,
+    normalize_sku,
+)
+from campaigns.fleet_arbiter import (
+    PER_SLOT_RESERVE_FLOOR_CU,
+    SLOT_BADGE,
+    TRI_ULTRA_SLOTS,
+    TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU,
+    SlotPoolState,
+)
+from campaigns.paid_session import (
+    MachineMayBeRunningError,
+    NotSafeToStartError,
+    PaidSession,
+    SlotListing,
+    StopOutcome,
+    exit_on_sigterm,
+    merge_ledger_rows,
+    render_vm_watchdog,
+)
+from campaigns.tri_ultra_swarm_runner import load_live_slot_states_from_bitflux
+from forge.autophysis_stream import ALLOWED_ROOMS
+from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths
+
+# ---------------------------------------------------------------------------
+# Dedicated Round-6 GPU Governance Constants (Fail-Closed)
+# ---------------------------------------------------------------------------
+SCHEMA_R6_QUEUE_LEDGER = "physproof-r6-gpu-queue-ledger/v1"
+SCHEMA_R6_JOB_RECEIPT = "physproof-r6-gpu-job-receipt/v1"
+SCHEMA_R6_CHECKPOINT = "physproof-r6-gpu-checkpoint/v1"
+SCHEMA_R6_PILOT_REG = "physproof-r6-gpu-pilot-registration/v1"
+
+KERNEL_AUTHORITY: int = 0
+
+R6_TOTAL_CU_CAP: float = 6200.0
+R6_MAX_CU_PER_SESSION: float = 25.0
+R6_MAX_MINUTES_PER_SESSION: int = 90
+R6_MAX_CU_PER_DAY: float = 900.0
+R6_PILOT_MAX_CU: float = 10.0
+
+R6_MAX_CONCURRENT_GPUS: int = 3
+R6_MAX_GPUS_PER_ACCOUNT: int = 1
+# Burn U1 first (earliest expiry), then U2, then U3.
+R6_ACCOUNT_PRIORITY: tuple[str, ...] = ("u1", "u2", "u3")
+
+R6_RESERVE_LANE: str = "reserve"
+R6_WORK_LANES: tuple[str, ...] = (
+    "GPU-1",
+    "GPU-2",
+    "GPU-3",
+    "GPU-4",
+    "GPU-5",
+    "GPU-6",
+    "GPU-7",
+    "GPU-8",
+)
+R6_LANE_CEILINGS_CU: dict[str, float] = {
+    "GPU-1": 1800.0,
+    "GPU-2": 1200.0,
+    "GPU-3": 800.0,
+    "GPU-4": 600.0,
+    "GPU-5": 500.0,
+    "GPU-6": 500.0,
+    "GPU-7": 200.0,
+    "GPU-8": 50.0,
+    "reserve": 550.0,
+}
+# If units get short, cut from the bottom of this order (GPU-8 first, GPU-4 last).
+R6_LANE_PRIORITY_ORDER: tuple[str, ...] = (
+    "GPU-4",
+    "GPU-2",
+    "GPU-1",
+    "GPU-3",
+    "GPU-5",
+    "GPU-6",
+    "GPU-7",
+    "GPU-8",
+)
+
+PRECISION_FP64: str = "fp64"
+PRECISION_FP32: str = "fp32"
+VALID_PRECISIONS: frozenset[str] = frozenset({PRECISION_FP64, PRECISION_FP32})
+
+# 64-bit work runs strictly on H100 and A100; 32-bit work may also fall back to G4 and L4.
+R6_FP64_GPU_CHAIN: tuple[str, ...] = ("h100", "a100")
+R6_FP32_GPU_CHAIN: tuple[str, ...] = ("h100", "a100", "g4", "l4")
+R6_FP64_ALLOWED_SKUS: frozenset[str] = frozenset(R6_FP64_GPU_CHAIN)
+R6_FP32_ALLOWED_SKUS: frozenset[str] = frozenset(R6_FP32_GPU_CHAIN)
+
+R6_SKU_TO_COLAB_FLAGS: dict[str, tuple[str, ...]] = {
+    "h100": ("--gpu", "H100"),
+    "a100": ("--gpu", "A100", "--high-mem"),
+    "g4": ("--gpu", "G4"),
+    "l4": ("--gpu", "L4"),
+}
+
+R6_SESSION_PREFIX: str = "exp-r6-"
+VALID_COMPUTE_POOL_LABELS: frozenset[str] = frozenset({"U1", "U2", "U3"})
+VALID_RECEIPT_VERDICTS: frozenset[str] = frozenset(
+    {"GO", "STOP", "COMPLETED", "CHECKPOINTED", "FAILED", "ABORTED"}
+)
+VALID_EPISTEMIC_LABELS: frozenset[str] = frozenset(
+    {
+        "computed_not_proved",
+        "candidate_certificate_unverified",
+        "candidate_counterexample_unverified",
+    }
+)
+FORBIDDEN_RECEIPT_KEYS: frozenset[str] = frozenset(
+    {
+        "balance_cu",
+        "balances",
+        "slot_balances",
+        "account_email",
+        "email",
+        "token",
+        "bearer",
+        "access_token",
+        "refresh_token",
+        "private_key",
+        "signing_key",
+    }
+)
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
+_TRANSIENT_UNAVAILABLE_RE = re.compile(
+    r"503|service\s+unavailable|capacity|no\s+backend|quota|cannot\s+assign|unavailable|exhausted",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------
+# Fail-Closed Exceptions
+# ---------------------------------------------------------------------------
+class R6QueueError(RuntimeError):
+    """Base error for the Round-6 GPU queue."""
+
+
+class R6BudgetExceededError(CircuitBreakerTrippedError):
+    """Raised when a Round-6 total, daily, per-session, lane, or reserve budget cap trips."""
+
+
+class R6PilotRequiredError(CircuitBreakerTrippedError):
+    """Raised when a long run (> 10 CU or non-pilot) lacks a passing GO pilot receipt."""
+
+
+class R6PrecisionLockError(CircuitBreakerTrippedError):
+    """Raised when a GPU SKU violates the FP64 (A100/H100 only) or FP32 allowlist."""
+
+
+class R6ForeignSessionError(SiblingSessionProtectionError):
+    """Raised when code attempts to stop a foreign, pre-existing, or unnamed machine."""
+
+
+class R6TelemetryViolationError(R6QueueError):
+    """Raised when telemetry attempts > 1 stream per run, non-U1/U2/U3 label, or PII."""
+
+
+class R6CheckpointError(R6QueueError):
+    """Raised when a checkpoint file fails schema or SHA-256 integrity verification."""
+
+
+class R6ReceiptValidationError(ValueError):
+    """Raised when a per-job receipt is incomplete, contains PII/balances, or claims proof."""
+
+
+# ---------------------------------------------------------------------------
+# Pure Helpers & Guard Validators
+# ---------------------------------------------------------------------------
+def compute_canonical_sha256(obj: Any) -> str:
+    """Return canonical lowercase SHA-256 hex digest of any JSON-serializable object."""
+    blob = json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def compute_file_sha256(path: Path) -> str:
+    """Return lowercase SHA-256 hex digest of a file's raw bytes."""
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def normalize_lane(lane: str) -> str:
+    """Normalize a Round-6 lane id (e.g. `gpu-4` -> `GPU-4`, `reserve` -> `reserve`)."""
+    raw = str(lane or "").strip()
+    if raw.lower() == R6_RESERVE_LANE:
+        return R6_RESERVE_LANE
+    return raw.upper()
+
+
+def resolve_candidate_skus(
+    precision: str,
+    preferred_skus: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Validate precision mode and return the ordered GPU retry/fallback chain.
+
+    - `fp64`: strictly `H100 -> A100` (`A100` and `H100` only; `G4`, `L4`, `T4`, `TPU` rejected).
+    - `fp32`: `H100 -> A100 -> G4 -> L4` (`G4` and `L4` permitted for `fp32` only).
+    """
+    prec = str(precision or "").strip().lower()
+    if prec not in VALID_PRECISIONS:
+        raise R6PrecisionLockError(
+            f"Unsupported precision {precision!r}; expected one of {sorted(VALID_PRECISIONS)}",
+            [f"invalid_precision:{precision!r}"],
+        )
+
+    if not preferred_skus:
+        return R6_FP64_GPU_CHAIN if prec == PRECISION_FP64 else R6_FP32_GPU_CHAIN
+
+    seen: list[str] = []
+    violations: list[str] = []
+    for raw in preferred_skus:
+        sk = normalize_sku(str(raw or ""))
+        if sk not in COLAB_SKUS or sk not in R6_FP32_ALLOWED_SKUS:
+            violations.append(f"unsupported_r6_gpu_sku:{raw!r}")
+            continue
+        if prec == PRECISION_FP64 and sk not in R6_FP64_ALLOWED_SKUS:
+            violations.append(
+                f"fp64_gpu_sku_forbidden:{sk} (64-bit jobs strictly require h100 or a100)"
+            )
+            continue
+        if sk not in seen:
+            seen.append(sk)
+
+    if violations:
+        raise R6PrecisionLockError(
+            f"GPU precision/SKU lock violated: {'; '.join(violations)}",
+            violations,
+        )
+    if not seen:
+        raise R6PrecisionLockError("No valid GPU SKU candidates remain", ["empty_gpu_candidates"])
+    return tuple(seen)
+
+
+def make_r6_session_name(
+    lane: str,
+    slot: str,
+    job_id: str,
+    session_index: int = 0,
+) -> str:
+    """Construct a valid isolated `exp-r6-*` session name for one queue session."""
+    lane_slug = _SAFE_SLUG_RE.sub("-", normalize_lane(lane).lower()).strip("-") or "gpu"
+    slot_slug = _SAFE_SLUG_RE.sub("-", str(slot).strip().lower()).strip("-") or "u1"
+    job_slug = _SAFE_SLUG_RE.sub("-", str(job_id).strip().lower()).strip("-") or "job"
+    suffix = f"-s{max(0, int(session_index))}"
+    prefix = f"{R6_SESSION_PREFIX}{lane_slug}-{slot_slug}-"
+    max_job_len = max(4, 62 - len(prefix) - len(suffix))
+    candidate = f"{prefix}{job_slug[:max_job_len].rstrip('-')}{suffix}"
+    ok, err = validate_r6_session_name(candidate)
+    if not ok:
+        raise R6ForeignSessionError(f"Generated invalid Round-6 session name {candidate!r}: {err}")
+    return candidate
+
+
+def validate_r6_session_name(session_name: str) -> tuple[bool, str | None]:
+    """Validate that a session name is strictly isolated under `exp-r6-*`."""
+    if not isinstance(session_name, str) or not session_name.strip():
+        return False, "session_name must be a non-empty string"
+    clean = session_name.strip()
+    if clean != session_name or clean != clean.lower():
+        return False, f"session_name must be lowercase with no whitespace: {session_name!r}"
+    if not SESSION_NAME_RE.match(clean):
+        return False, f"session_name fails regex: {session_name!r}"
+    if clean in PROTECTED_SIBLING_SESSIONS or any(
+        clean.startswith(pref) for pref in PROTECTED_SIBLING_PREFIXES
+    ):
+        return False, f"session_name collides with protected sibling session: {session_name!r}"
+    if not clean.startswith(R6_SESSION_PREFIX):
+        return False, f"session_name must start with {R6_SESSION_PREFIX!r}: {session_name!r}"
+    return True, None
+
+
+def assert_safe_to_stop_r6_session(
+    session_name: str,
+    *,
+    owned_sessions: Iterable[str],
+    pre_existing_sessions: Iterable[str] = (),
+) -> None:
+    """Fail-closed guard ensuring the queue stops ONLY its own `exp-r6-*` machines."""
+    clean = (session_name or "").strip().lower()
+    ok_name, err = validate_r6_session_name(clean)
+    if not ok_name:
+        raise R6ForeignSessionError(
+            f"Refusing to stop non-queue or foreign session {session_name!r}: {err}"
+        )
+    pre_set = {s.strip().lower() for s in pre_existing_sessions if isinstance(s, str) and s.strip()}
+    if clean in pre_set:
+        raise R6ForeignSessionError(
+            f"Refusing to stop pre-existing session {session_name!r}"
+        )
+    owned_set = {s.strip().lower() for s in owned_sessions if isinstance(s, str) and s.strip()}
+    if clean not in owned_set:
+        raise R6ForeignSessionError(
+            f"Refusing to stop foreign session {session_name!r} not owned by this R6 queue"
+        )
+
+
+def _walk_forbidden_keys(obj: Any, path: str = "") -> list[str]:
+    found: list[str] = []
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            kl = str(k).strip().lower()
+            here = f"{path}.{k}" if path else str(k)
+            if kl in FORBIDDEN_RECEIPT_KEYS:
+                found.append(f"forbidden_key:{here}")
+            found.extend(_walk_forbidden_keys(v, here))
+    elif isinstance(obj, (list, tuple)):
+        for i, item in enumerate(obj):
+            found.extend(_walk_forbidden_keys(item, f"{path}[{i}]"))
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Dataclasses: Pilot Registration, Job Spec, Receipt, Telemetry & Checkpoint
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class PilotRegistration:
+    """Pre-registered pilot criteria written down before a lane's first GPU run."""
+
+    lane: str
+    question: str
+    go_criterion: str
+    stop_criterion: str
+    max_pilot_cu: float = R6_PILOT_MAX_CU
+    schema: str = SCHEMA_R6_PILOT_REG
+
+    def validate(self) -> list[str]:
+        errs: list[str] = []
+        ln = normalize_lane(self.lane)
+        if ln not in R6_WORK_LANES:
+            errs.append(f"invalid_pilot_lane:{self.lane!r}")
+        if not isinstance(self.question, str) or not self.question.strip():
+            errs.append("pilot_question_required")
+        if not isinstance(self.go_criterion, str) or not self.go_criterion.strip():
+            errs.append("pilot_go_criterion_required")
+        if not isinstance(self.stop_criterion, str) or not self.stop_criterion.strip():
+            errs.append("pilot_stop_criterion_required")
+        if not _is_finite_number(self.max_pilot_cu) or self.max_pilot_cu <= 0.0:
+            errs.append(f"invalid_pilot_max_cu:{self.max_pilot_cu!r}")
+        elif float(self.max_pilot_cu) > R6_PILOT_MAX_CU:
+            errs.append(f"pilot_max_cu_exceeds_cap:{float(self.max_pilot_cu):.2f}>{R6_PILOT_MAX_CU:.1f}")
+        serialized = json.dumps(dataclasses.asdict(self), sort_keys=True)
+        pii = find_pii_or_local_paths(serialized)
+        if pii:
+            errs.append(f"pilot_pii_detected:{pii[0]}")
+        return errs
+
+
+@dataclass(frozen=True)
+class R6JobSpec:
+    """Declarative specification for one single- or multi-session Round-6 GPU job."""
+
+    job_id: str
+    lane: str
+    title: str
+    precision: str = PRECISION_FP64
+    estimated_cu_per_session: float = 10.0
+    ttl_minutes: int = 60
+    max_sessions: int = 1
+    is_pilot: bool = False
+    seed: int = 0
+    commit: str = ""
+    input_hash: str = ""
+    script_path: str = ""
+    preferred_skus: tuple[str, ...] = ()
+    live_room: str = "lab"
+    epistemic_label: str = "computed_not_proved"
+    remote_checkpoint_path: str = "/content/r6_checkpoint.json"
+    remote_result_path: str = "/content/r6_result.json"
+    pilot_registration: PilotRegistration | None = None
+    allow_reserve_draw: bool = False
+
+
+@dataclass(frozen=True)
+class R6JobReceipt:
+    """Structured zero-PII per-session receipt written for every Round-6 GPU job."""
+
+    job_id: str
+    session_index: int
+    utc_date: str
+    timestamp_utc: str
+    lane: str
+    compute_pool: str  # "U1" | "U2" | "U3"
+    is_pilot: bool
+    commit: str
+    seed: int
+    input_hash: str
+    machine_type: str
+    precision: str
+    minutes: float
+    units: float
+    result: dict[str, Any]
+    verdict: str
+    session_name: str
+    teardown_confirmed: bool
+    telemetry_streams_opened: int = 1
+    epistemic_label: str = "computed_not_proved"
+    kernel_authority: int = KERNEL_AUTHORITY
+    pilot_question: str = ""
+    pilot_go_criterion: str = ""
+    pilot_stop_criterion: str = ""
+    schema: str = SCHEMA_R6_JOB_RECEIPT
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> R6JobReceipt:
+        return cls(
+            job_id=str(raw["job_id"]),
+            session_index=int(raw["session_index"]),
+            utc_date=str(raw["utc_date"]),
+            timestamp_utc=str(raw["timestamp_utc"]),
+            lane=normalize_lane(str(raw["lane"])),
+            compute_pool=str(raw["compute_pool"]),
+            is_pilot=bool(raw["is_pilot"]),
+            commit=str(raw["commit"]),
+            seed=int(raw["seed"]),
+            input_hash=str(raw["input_hash"]),
+            machine_type=normalize_sku(str(raw["machine_type"])),
+            precision=str(raw["precision"]).strip().lower(),
+            minutes=float(raw["minutes"]),
+            units=float(raw["units"]),
+            result=dict(raw["result"]) if isinstance(raw["result"], dict) else raw["result"],
+            verdict=str(raw["verdict"]),
+            session_name=str(raw["session_name"]),
+            teardown_confirmed=bool(raw["teardown_confirmed"]),
+            telemetry_streams_opened=int(raw.get("telemetry_streams_opened", 1)),
+            epistemic_label=str(raw.get("epistemic_label", "computed_not_proved")),
+            kernel_authority=int(raw.get("kernel_authority", KERNEL_AUTHORITY)),
+            pilot_question=str(raw.get("pilot_question", "")),
+            pilot_go_criterion=str(raw.get("pilot_go_criterion", "")),
+            pilot_stop_criterion=str(raw.get("pilot_stop_criterion", "")),
+            schema=str(raw.get("schema", SCHEMA_R6_JOB_RECEIPT)),
+        )
+
+
+REQUIRED_RECEIPT_FIELDS: tuple[str, ...] = (
+    "commit",
+    "seed",
+    "input_hash",
+    "machine_type",
+    "minutes",
+    "units",
+    "result",
+    "verdict",
+    "compute_pool",
+    "lane",
+)
+
+
+def validate_r6_receipt(receipt: R6JobReceipt | dict[str, Any]) -> list[str]:
+    """Fail-closed validation of a Round-6 per-job receipt."""
+    doc = receipt.to_dict() if isinstance(receipt, R6JobReceipt) else dict(receipt)
+    errs: list[str] = []
+
+    for req in REQUIRED_RECEIPT_FIELDS:
+        if req not in doc:
+            errs.append(f"missing_receipt_field:{req}")
+
+    if doc.get("schema") != SCHEMA_R6_JOB_RECEIPT:
+        errs.append(f"invalid_receipt_schema:{doc.get('schema')!r}")
+    if doc.get("kernel_authority") != 0:
+        errs.append(f"nonzero_kernel_authority:{doc.get('kernel_authority')!r}")
+    if doc.get("epistemic_label") not in VALID_EPISTEMIC_LABELS:
+        errs.append(f"invalid_epistemic_label:{doc.get('epistemic_label')!r}")
+
+    pool = str(doc.get("compute_pool", ""))
+    if pool not in VALID_COMPUTE_POOL_LABELS:
+        errs.append(f"invalid_compute_pool:{pool!r} (must be U1, U2, or U3)")
+
+    lane = normalize_lane(str(doc.get("lane", "")))
+    if lane not in R6_WORK_LANES and lane != R6_RESERVE_LANE:
+        errs.append(f"invalid_receipt_lane:{doc.get('lane')!r}")
+
+    commit = doc.get("commit")
+    if not isinstance(commit, str) or not commit.strip():
+        errs.append("empty_commit")
+
+    seed = doc.get("seed")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        errs.append(f"invalid_seed:{seed!r}")
+
+    ihash = str(doc.get("input_hash", ""))
+    if not _SHA256_HEX_RE.match(ihash):
+        errs.append(f"invalid_input_hash:{ihash!r}")
+
+    mtype = normalize_sku(str(doc.get("machine_type", "")))
+    if mtype not in R6_FP32_ALLOWED_SKUS:
+        errs.append(f"invalid_machine_type:{doc.get('machine_type')!r}")
+
+    prec = str(doc.get("precision", "")).strip().lower()
+    if prec not in VALID_PRECISIONS:
+        errs.append(f"invalid_receipt_precision:{doc.get('precision')!r}")
+    elif prec == PRECISION_FP64 and mtype not in R6_FP64_ALLOWED_SKUS:
+        errs.append(f"fp64_receipt_sku_violation:{mtype}")
+
+    minutes = doc.get("minutes")
+    if not _is_finite_number(minutes) or float(minutes) < 0.0:
+        errs.append(f"invalid_minutes:{minutes!r}")
+
+    units = doc.get("units")
+    if not _is_finite_number(units) or float(units) < 0.0:
+        errs.append(f"invalid_units:{units!r}")
+
+    if not isinstance(doc.get("result"), dict):
+        errs.append("result_must_be_dict")
+
+    verdict = str(doc.get("verdict", ""))
+    if verdict not in VALID_RECEIPT_VERDICTS:
+        errs.append(f"invalid_verdict:{verdict!r}")
+
+    streams = doc.get("telemetry_streams_opened", 1)
+    if isinstance(streams, bool) or not isinstance(streams, int) or streams < 0 or streams > 1:
+        errs.append(f"invalid_telemetry_stream_count:{streams!r}")
+
+    errs.extend(_walk_forbidden_keys(doc))
+    serialized = json.dumps(doc, sort_keys=True, ensure_ascii=True)
+    pii = find_pii_or_local_paths(serialized)
+    if pii:
+        errs.append(f"receipt_pii_detected:{pii[0]}")
+    return errs
+
+
+def assert_valid_r6_receipt(receipt: R6JobReceipt | dict[str, Any]) -> None:
+    errs = validate_r6_receipt(receipt)
+    if errs:
+        raise R6ReceiptValidationError(f"Invalid Round-6 GPU receipt: {'; '.join(errs)}")
+
+
+# ---------------------------------------------------------------------------
+# Telemetry Stream Contract (Exactly ONE stream per run, U1|U2|U3 only, Zero PII)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class TelemetryStreamSpec:
+    compute_pool: str  # strictly "U1" | "U2" | "U3"
+    room: str
+    target_label: str
+    stream_enabled: bool
+    stream_count: int
+
+
+def build_telemetry_spec(
+    *,
+    slot: str,
+    lane: str,
+    job_id: str,
+    sku: str,
+    room: str = "lab",
+    stream_enabled: bool = True,
+) -> TelemetryStreamSpec:
+    """Build and zero-PII verify a single telemetry stream spec labelled ONLY U1, U2, or U3."""
+    slot_key = str(slot or "").strip().lower()
+    pool_label = SLOT_BADGE.get(slot_key, str(slot or "").strip())
+    if pool_label not in VALID_COMPUTE_POOL_LABELS:
+        raise R6TelemetryViolationError(
+            f"Telemetry pool label MUST be U1, U2, or U3; got {slot!r}"
+        )
+    if room not in ALLOWED_ROOMS:
+        raise R6TelemetryViolationError(
+            f"Invalid telemetry room {room!r}; allowed: {ALLOWED_ROOMS}"
+        )
+    ln = normalize_lane(lane)
+    sk = normalize_sku(sku)
+    safe_job = _SAFE_SLUG_RE.sub("-", str(job_id or "job").strip().lower()).strip("-")[:32] or "job"
+    target_label = f"{pool_label} {ln} {sk.upper()} {safe_job}"
+
+    spec = TelemetryStreamSpec(
+        compute_pool=pool_label,
+        room=room,
+        target_label=target_label,
+        stream_enabled=bool(stream_enabled),
+        stream_count=1 if stream_enabled else 0,
+    )
+    serialized = json.dumps(dataclasses.asdict(spec), sort_keys=True)
+    pii = find_pii_or_local_paths(serialized)
+    if pii:
+        raise R6TelemetryViolationError(f"Telemetry spec contains PII/local path: {pii[:3]}")
+    return spec
+
+
+class SingleTelemetryStreamGuard:
+    """Enforces strictly <= 1 telemetry stream per `(job_id, session_index)` run."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._opened_runs: dict[tuple[str, int], TelemetryStreamSpec] = {}
+
+    def acquire(self, run_key: tuple[str, int], spec: TelemetryStreamSpec) -> None:
+        if spec.compute_pool not in VALID_COMPUTE_POOL_LABELS:
+            raise R6TelemetryViolationError(
+                f"Invalid telemetry compute_pool {spec.compute_pool!r}; expected U1|U2|U3"
+            )
+        if spec.stream_count < 0 or spec.stream_count > 1:
+            raise R6TelemetryViolationError(
+                f"Expected at most 1 telemetry stream per run, got {spec.stream_count}"
+            )
+        if not spec.stream_enabled:
+            return
+        with self._lock:
+            if run_key in self._opened_runs:
+                raise R6TelemetryViolationError(
+                    f"Duplicate telemetry stream forbidden for run {run_key!r}"
+                )
+            self._opened_runs[run_key] = spec
+
+    def opened_count(self, run_key: tuple[str, int]) -> int:
+        with self._lock:
+            return 1 if run_key in self._opened_runs else 0
+
+
+# ---------------------------------------------------------------------------
+# Checkpoint Persistence (SHA-256 Verified Multi-Session Continuation)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class R6CheckpointState:
+    job_id: str
+    lane: str
+    status: str  # PENDING | RUNNING | CHECKPOINTED | COMPLETED | GO | STOP | FAILED | BLOCKED
+    sessions_completed: int = 0
+    max_sessions: int = 1
+    cumulative_units: float = 0.0
+    cumulative_minutes: float = 0.0
+    last_slot: str | None = None
+    last_machine_type: str | None = None
+    checkpoint_payload: dict[str, Any] = field(default_factory=dict)
+    checkpoint_sha256: str = ""
+    updated_utc: str = ""
+    schema: str = SCHEMA_R6_CHECKPOINT
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+
+def save_checkpoint_state(path: Path, state: R6CheckpointState) -> R6CheckpointState:
+    """Persist a SHA-256 verified, zero-PII job checkpoint atomically."""
+    if not isinstance(state.checkpoint_payload, dict):
+        raise R6CheckpointError("checkpoint_payload must be a JSON object")
+    digest = compute_canonical_sha256(state.checkpoint_payload)
+    stamped = dataclasses.replace(
+        state,
+        lane=normalize_lane(state.lane),
+        checkpoint_sha256=digest,
+        updated_utc=state.updated_utc or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        schema=SCHEMA_R6_CHECKPOINT,
+    )
+    payload_text = json.dumps(stamped.to_dict(), indent=2, sort_keys=True) + "\n"
+    assert_zero_pii(payload_text, context="r6_checkpoint_state")
+    bad_keys = _walk_forbidden_keys(stamped.to_dict())
+    if bad_keys:
+        raise R6CheckpointError(f"Forbidden key in checkpoint state: {bad_keys[:3]}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
+    tmp_path.write_text(payload_text, encoding="utf-8", newline="\n")
+    os.replace(tmp_path, path)
+    return stamped
+
+
+def load_checkpoint_state(path: Path) -> R6CheckpointState:
+    """Load and verify a persisted Round-6 job checkpoint (fail-closed on hash mismatch)."""
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    if doc.get("schema") != SCHEMA_R6_CHECKPOINT:
+        raise R6CheckpointError(f"Unexpected checkpoint schema: {doc.get('schema')!r}")
+    payload = doc.get("checkpoint_payload", {})
+    if not isinstance(payload, dict):
+        raise R6CheckpointError("checkpoint_payload must be a dict")
+    recorded_sha = str(doc.get("checkpoint_sha256", ""))
+    expected_sha = compute_canonical_sha256(payload)
+    if expected_sha != recorded_sha:
+        raise R6CheckpointError(
+            f"Checkpoint integrity SHA-256 mismatch for {doc.get('job_id')!r}: "
+            f"expected {expected_sha}, recorded {recorded_sha}"
+        )
+    return R6CheckpointState(
+        job_id=str(doc["job_id"]),
+        lane=normalize_lane(str(doc["lane"])),
+        status=str(doc["status"]),
+        sessions_completed=int(doc.get("sessions_completed", 0)),
+        max_sessions=int(doc.get("max_sessions", 1)),
+        cumulative_units=float(doc.get("cumulative_units", 0.0)),
+        cumulative_minutes=float(doc.get("cumulative_minutes", 0.0)),
+        last_slot=doc.get("last_slot"),
+        last_machine_type=doc.get("last_machine_type"),
+        checkpoint_payload=payload,
+        checkpoint_sha256=recorded_sha,
+        updated_utc=str(doc.get("updated_utc", "")),
+        schema=SCHEMA_R6_CHECKPOINT,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Append-Only Round-6 Spend Ledger
+# ---------------------------------------------------------------------------
+class R6SpendLedger:
+    """Append-only Round-6 GPU CU spend & pilot-receipt ledger (zero balances, zero PII)."""
+
+    def __init__(
+        self,
+        path: Path | None = None,
+        receipts: Iterable[R6JobReceipt] = (),
+    ) -> None:
+        self.path = path
+        self._receipts: list[R6JobReceipt] = []
+        for r in receipts:
+            assert_valid_r6_receipt(r)
+            self._receipts.append(r)
+        if path is not None and path.is_file():
+            self._receipts = self._read_receipts(path)
+
+    @staticmethod
+    def _read_receipts(path: Path) -> list[R6JobReceipt]:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if doc.get("schema") != SCHEMA_R6_QUEUE_LEDGER:
+            raise ValueError(f"Unexpected R6 spend ledger schema: {doc.get('schema')!r}")
+        raw_rows = doc.get("receipts", [])
+        if not isinstance(raw_rows, list):
+            raise ValueError("R6 spend ledger 'receipts' must be a list")
+        out: list[R6JobReceipt] = []
+        for row in raw_rows:
+            rec = R6JobReceipt.from_dict(row)
+            assert_valid_r6_receipt(rec)
+            out.append(rec)
+        return out
+
+    @property
+    def receipts(self) -> tuple[R6JobReceipt, ...]:
+        return tuple(self._receipts)
+
+    def total_cu_spent(self) -> float:
+        return round(sum(r.units for r in self._receipts), 6)
+
+    def day_cu_spent(self, utc_date: str | None = None) -> float:
+        target = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        return round(sum(r.units for r in self._receipts if r.utc_date == target), 6)
+
+    def lane_cu_spent(self, lane: str) -> float:
+        ln = normalize_lane(lane)
+        return round(sum(r.units for r in self._receipts if r.lane == ln), 6)
+
+    def lane_pilot_cu_spent(self, lane: str) -> float:
+        ln = normalize_lane(lane)
+        return round(sum(r.units for r in self._receipts if r.lane == ln and r.is_pilot), 6)
+
+    def reserve_cu_drawn(self) -> float:
+        """Compute cumulative CU drawn from the `reserve` row across direct + overflow spend."""
+        direct = self.lane_cu_spent(R6_RESERVE_LANE)
+        overflow = sum(
+            max(0.0, self.lane_cu_spent(ln) - R6_LANE_CEILINGS_CU[ln])
+            for ln in R6_WORK_LANES
+        )
+        return round(direct + overflow, 6)
+
+    def has_passing_pilot(self, lane: str) -> bool:
+        """Return True strictly when a validated pilot receipt (`<= 10 CU`, `verdict == 'GO'`) exists."""
+        ln = normalize_lane(lane)
+        if ln not in R6_WORK_LANES:
+            return False
+        if self.lane_pilot_cu_spent(ln) > R6_PILOT_MAX_CU:
+            return False
+        for r in self._receipts:
+            if (
+                r.lane == ln
+                and r.is_pilot
+                and r.verdict == "GO"
+                and r.units <= R6_PILOT_MAX_CU
+                and bool(r.pilot_question.strip())
+                and bool(r.pilot_go_criterion.strip())
+                and bool(r.pilot_stop_criterion.strip())
+            ):
+                return True
+        return False
+
+    def append(self, receipt: R6JobReceipt) -> None:
+        assert_valid_r6_receipt(receipt)
+        if self.path is not None and self.path.is_file():
+            on_disk = self._read_receipts(self.path)
+            known_json = [json.dumps(r.to_dict(), sort_keys=True) for r in self._receipts]
+            disk_json = [json.dumps(r.to_dict(), sort_keys=True) for r in on_disk]
+            merged = merge_ledger_rows(known_json, disk_json)
+            self._receipts = [R6JobReceipt.from_dict(json.loads(s)) for s in merged]
+        self._receipts.append(receipt)
+        if self.path is not None:
+            self.save()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": SCHEMA_R6_QUEUE_LEDGER,
+            "append_only": True,
+            "kernel_authority": KERNEL_AUTHORITY,
+            "total_cu_cap": R6_TOTAL_CU_CAP,
+            "max_cu_per_session": R6_MAX_CU_PER_SESSION,
+            "max_minutes_per_session": R6_MAX_MINUTES_PER_SESSION,
+            "max_cu_per_day": R6_MAX_CU_PER_DAY,
+            "pilot_max_cu": R6_PILOT_MAX_CU,
+            "lane_ceilings_cu": dict(R6_LANE_CEILINGS_CU),
+            "total_cu_spent": self.total_cu_spent(),
+            "receipt_count": len(self._receipts),
+            "receipts": [r.to_dict() for r in self._receipts],
+        }
+
+    def save(self) -> None:
+        if self.path is None:
+            return
+        payload = json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+        assert_zero_pii(payload, context="r6_spend_ledger")
+        if self.path.is_file():
+            prev = json.loads(self.path.read_text(encoding="utf-8"))
+            prev_n = len(prev.get("receipts", [])) if isinstance(prev.get("receipts"), list) else 0
+            if len(self._receipts) < prev_n:
+                raise R6QueueError(
+                    f"Append-only R6 ledger shrink forbidden ({prev_n} -> {len(self._receipts)})"
+                )
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self.path.with_suffix(self.path.suffix + f".tmp.{os.getpid()}.{threading.get_ident()}")
+        tmp_path.write_text(payload, encoding="utf-8", newline="\n")
+        os.replace(tmp_path, self.path)
+
+    def lane_summary(self) -> dict[str, dict[str, Any]]:
+        return {
+            ln: {
+                "spent_cu": self.lane_cu_spent(ln),
+                "ceiling_cu": R6_LANE_CEILINGS_CU[ln],
+                "pilot_cu": self.lane_pilot_cu_spent(ln),
+                "pilot_go": self.has_passing_pilot(ln),
+            }
+            for ln in R6_WORK_LANES
+        }
+
+
+# ---------------------------------------------------------------------------
+# Account Selection (U1 -> U2 -> U3) & Reserve Floor Enforcement
+# ---------------------------------------------------------------------------
+def select_r6_account_slot(
+    *,
+    slots: Iterable[SlotPoolState],
+    planned_cu: float,
+    busy_slots: Iterable[str] = (),
+    excluded_slots: Iterable[str] = (),
+) -> tuple[str | None, list[str]]:
+    """Select the highest-priority viable account slot (`U1 -> U2 -> U3`) preserving 5,500 CU reserves.
+
+    Enforces:
+      - Up to 3 concurrent GPU machines (`<= 1` per account);
+      - Total readable balance after `planned_cu` >= `5,500.0 CU` (`TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU`);
+      - Per-slot reserve floors: `U1 >= 3,500.0`, `U2 >= 1,000.0`, `U3 >= 1,000.0`;
+      - Strict priority order `U1` first, then `U2`, then `U3` (never random or highest-balance).
+    """
+    violations: list[str] = []
+    if not _is_finite_number(planned_cu) or float(planned_cu) < 0.0:
+        return None, [f"invalid_planned_cu:{planned_cu!r}"]
+    need_cu = float(planned_cu)
+
+    busy = {s.strip().lower() for s in busy_slots if isinstance(s, str) and s.strip()}
+    excluded = {s.strip().lower() for s in excluded_slots if isinstance(s, str) and s.strip()}
+    if len(busy) >= R6_MAX_CONCURRENT_GPUS:
+        violations.append(
+            f"max_concurrent_gpus_reached:{len(busy)}>={R6_MAX_CONCURRENT_GPUS}"
+        )
+
+    slot_map: dict[str, SlotPoolState] = {}
+    for st in slots:
+        key = st.slot.strip().lower()
+        if key in PER_SLOT_RESERVE_FLOOR_CU:
+            slot_map[key] = st
+
+    readable_balances: dict[str, float] = {
+        k: float(st.balance_cu)
+        for k, st in slot_map.items()
+        if st.authenticated and _is_finite_number(st.balance_cu) and float(st.balance_cu) >= 0.0
+    }
+    if not readable_balances:
+        violations.append("no_authenticated_slot_balances")
+        return None, violations
+
+    total_after = round(sum(readable_balances.values()) - need_cu, 6)
+    if total_after < TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU:
+        violations.append(
+            f"total_reserve_floor_breached:projected_total_below_{TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU:.1f}"
+        )
+
+    chosen: str | None = None
+    slot_reasons: list[str] = []
+    for slot_key in R6_ACCOUNT_PRIORITY:
+        if slot_key in busy:
+            slot_reasons.append(f"{slot_key}:busy_max_1_gpu_per_account")
+            continue
+        if slot_key in excluded:
+            slot_reasons.append(f"{slot_key}:excluded")
+            continue
+        bal = readable_balances.get(slot_key)
+        if bal is None:
+            slot_reasons.append(f"{slot_key}:balance_unknown_or_unauthenticated")
+            continue
+        floor_cu = PER_SLOT_RESERVE_FLOOR_CU[slot_key]
+        if round(bal - need_cu, 6) < floor_cu:
+            slot_reasons.append(f"{slot_key}:slot_reserve_floor_breached(<{floor_cu:.1f})")
+            continue
+        chosen = slot_key
+        break
+
+    if chosen is None:
+        violations.append(
+            f"no_viable_account_slot:({'; '.join(slot_reasons) or 'none'})"
+        )
+    if violations:
+        return None, violations
+    return chosen, []
+
+
+# ---------------------------------------------------------------------------
+# Fail-Closed Pre-Flight Gate
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class R6PreflightVerdict:
+    ok: bool
+    violations: tuple[str, ...]
+    lane: str
+    chosen_slot: str | None
+    compute_pool: str | None
+    candidate_skus: tuple[str, ...]
+    precision: str
+    planned_session_cu: float
+    effective_ttl_minutes: int
+    effective_ttl_seconds: int
+    effective_lane_ceiling_cu: float
+    projected_lane_cu: float
+    projected_day_cu: float
+    projected_total_cu: float
+    reserves_preserved: bool
+    pilot_verified: bool
+
+
+def evaluate_r6_preflight(
+    *,
+    job: R6JobSpec,
+    slots: Iterable[SlotPoolState],
+    ledger: R6SpendLedger,
+    utc_date: str | None = None,
+    busy_slots: Iterable[str] = (),
+    excluded_slots: Iterable[str] = (),
+    stopped_lanes: Iterable[str] = (),
+    inflight_total_cu: float = 0.0,
+    inflight_day_cu: float = 0.0,
+    inflight_lane_cu: float = 0.0,
+    inflight_pilot_cu: float = 0.0,
+    inflight_slot_cu: dict[str, float] | None = None,
+) -> R6PreflightVerdict:
+    """Evaluate every Round-6 cap, pilot gate, FP64 lock, reserve floor & U1-first slot selection."""
+    violations: list[str] = []
+    lane = normalize_lane(job.lane)
+    if lane not in R6_WORK_LANES:
+        violations.append(f"invalid_lane:{job.lane!r} (expected one of {R6_WORK_LANES})")
+
+    if job.live_room not in ALLOWED_ROOMS:
+        violations.append(f"invalid_live_room:{job.live_room!r}")
+    if job.epistemic_label not in VALID_EPISTEMIC_LABELS:
+        violations.append(f"invalid_epistemic_label:{job.epistemic_label!r}")
+
+    # 1. Precision & SKU allowlist check (FP64 strictly A100/H100 only)
+    candidate_skus: tuple[str, ...] = ()
+    prec = str(job.precision or "").strip().lower()
+    try:
+        candidate_skus = resolve_candidate_skus(prec, job.preferred_skus)
+    except R6PrecisionLockError as exc:
+        violations.extend(exc.violations or [str(exc)])
+
+    # 2. Per-session CU ceiling (`<= 25.0 CU`)
+    est_cu = 0.0
+    if not _is_finite_number(job.estimated_cu_per_session) or float(job.estimated_cu_per_session) <= 0.0:
+        violations.append(f"invalid_estimated_cu:{job.estimated_cu_per_session!r}")
+    else:
+        est_cu = float(job.estimated_cu_per_session)
+        if est_cu > R6_MAX_CU_PER_SESSION:
+            violations.append(
+                f"session_cu_cap_exceeded:{est_cu:.3f}>{R6_MAX_CU_PER_SESSION:.1f}"
+            )
+
+    # 3. Per-session duration ceiling (`<= 90 minutes`)
+    ttl_min = 1
+    if isinstance(job.ttl_minutes, bool) or not isinstance(job.ttl_minutes, int) or job.ttl_minutes < 1:
+        violations.append(f"invalid_ttl_minutes:{job.ttl_minutes!r}")
+    else:
+        ttl_min = job.ttl_minutes
+        if ttl_min > R6_MAX_MINUTES_PER_SESSION:
+            violations.append(
+                f"session_minutes_cap_exceeded:{ttl_min}>{R6_MAX_MINUTES_PER_SESSION}"
+            )
+
+    if isinstance(job.max_sessions, bool) or not isinstance(job.max_sessions, int) or job.max_sessions < 1:
+        violations.append(f"invalid_max_sessions:{job.max_sessions!r}")
+
+    # 4. Pilot-first gate (<= 10 CU pre-registered pilot; no long run without verdict == "GO")
+    lane_before = round((ledger.lane_cu_spent(lane) if lane in R6_WORK_LANES else 0.0) + max(0.0, float(inflight_lane_cu)), 6)
+    pilot_before = round((ledger.lane_pilot_cu_spent(lane) if lane in R6_WORK_LANES else 0.0) + max(0.0, float(inflight_pilot_cu)), 6)
+    pilot_verified = ledger.has_passing_pilot(lane) if lane in R6_WORK_LANES else False
+
+    if job.is_pilot:
+        if job.pilot_registration is None:
+            violations.append(f"pilot_registration_missing:{lane}")
+        else:
+            reg_errs = job.pilot_registration.validate()
+            if normalize_lane(job.pilot_registration.lane) != lane:
+                reg_errs.append(f"pilot_registration_lane_mismatch:{job.pilot_registration.lane}!={lane}")
+            violations.extend(reg_errs)
+        projected_pilot_cu = round(pilot_before + est_cu, 6)
+        if projected_pilot_cu > R6_PILOT_MAX_CU:
+            violations.append(
+                f"pilot_cu_cap_exceeded:{projected_pilot_cu:.3f}>{R6_PILOT_MAX_CU:.1f}"
+            )
+
+    requires_passing_pilot = (
+        (not job.is_pilot)
+        or (est_cu > R6_PILOT_MAX_CU)
+        or (round(lane_before + est_cu, 6) > R6_PILOT_MAX_CU)
+    )
+    if requires_passing_pilot and not pilot_verified:
+        violations.append(
+            f"pilot_go_receipt_required:{lane} (long run blocked without <= {R6_PILOT_MAX_CU:.1f} CU GO pilot)"
+        )
+
+    # 5. Total (6,200 CU), Daily (900 CU/day), and Per-Lane ceilings
+    target_day = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+    total_before = round(ledger.total_cu_spent() + max(0.0, float(inflight_total_cu)), 6)
+    day_before = round(ledger.day_cu_spent(target_day) + max(0.0, float(inflight_day_cu)), 6)
+    projected_total_cu = round(total_before + est_cu, 6)
+    projected_day_cu = round(day_before + est_cu, 6)
+    projected_lane_cu = round(lane_before + est_cu, 6)
+
+    if projected_total_cu > R6_TOTAL_CU_CAP:
+        violations.append(
+            f"r6_total_cu_cap_exceeded:{projected_total_cu:.3f}>{R6_TOTAL_CU_CAP:.1f}"
+        )
+    if projected_day_cu > R6_MAX_CU_PER_DAY:
+        violations.append(
+            f"r6_daily_cu_cap_exceeded:{projected_day_cu:.3f}>{R6_MAX_CU_PER_DAY:.1f}"
+        )
+
+    base_ceiling = R6_LANE_CEILINGS_CU.get(lane, 0.0)
+    effective_lane_ceiling = base_ceiling
+    if job.allow_reserve_draw and lane in R6_WORK_LANES:
+        reserve_rem = max(0.0, R6_LANE_CEILINGS_CU[R6_RESERVE_LANE] - ledger.reserve_cu_drawn())
+        stopped_norm = {normalize_lane(s) for s in stopped_lanes} - {lane, R6_RESERVE_LANE}
+        stopped_reclaim = sum(
+            max(0.0, R6_LANE_CEILINGS_CU[sl] - ledger.lane_cu_spent(sl))
+            for sl in stopped_norm
+            if sl in R6_WORK_LANES
+        )
+        effective_lane_ceiling = round(base_ceiling + reserve_rem + stopped_reclaim, 6)
+
+    if lane in R6_WORK_LANES and projected_lane_cu > effective_lane_ceiling:
+        violations.append(
+            f"r6_lane_ceiling_exceeded:{lane}:{projected_lane_cu:.3f}>{effective_lane_ceiling:.1f}"
+        )
+
+    # 6. Account priority selection (U1 -> U2 -> U3) & 5,500 CU / per-slot reserve floors
+    inflight_by_slot = inflight_slot_cu or {}
+    adjusted_slots = [
+        dataclasses.replace(
+            st,
+            balance_cu=round(st.balance_cu - max(0.0, float(inflight_by_slot.get(st.slot.strip().lower(), 0.0))), 6),
+        )
+        if st.authenticated and _is_finite_number(st.balance_cu)
+        else st
+        for st in slots
+    ]
+    chosen_slot, slot_violations = select_r6_account_slot(
+        slots=adjusted_slots,
+        planned_cu=est_cu,
+        busy_slots=busy_slots,
+        excluded_slots=excluded_slots,
+    )
+    violations.extend(slot_violations)
+    reserves_preserved = not any(
+        "reserve_floor_breached" in v or "no_authenticated_slot_balances" in v
+        for v in slot_violations
+    )
+
+    # 7. Clamp in-VM watchdog TTL so hardware burn never exceeds session CU budget
+    if candidate_skus:
+        max_sku_rate = max(COLAB_SKUS[sk].cu_per_hr for sk in candidate_skus)
+    else:
+        max_sku_rate = COLAB_SKUS["h100"].cu_per_hr
+    remaining_cu = max(
+        0.0,
+        min(
+            est_cu,
+            R6_MAX_CU_PER_SESSION,
+            R6_MAX_CU_PER_DAY - day_before,
+            R6_TOTAL_CU_CAP - total_before,
+            effective_lane_ceiling - lane_before if lane in R6_WORK_LANES else 0.0,
+        ),
+    )
+    max_cu_seconds = int(math.floor((remaining_cu / max_sku_rate) * 3600.0)) if max_sku_rate > 0 else 60
+    clamped_seconds = min(ttl_min * 60, max(10, max_cu_seconds))
+    clamped_minutes = max(1, min(ttl_min, int(math.ceil(clamped_seconds / 60.0))))
+
+    ok = len(violations) == 0 and chosen_slot is not None
+    return R6PreflightVerdict(
+        ok=ok,
+        violations=tuple(violations),
+        lane=lane,
+        chosen_slot=chosen_slot if ok else None,
+        compute_pool=SLOT_BADGE[chosen_slot] if (ok and chosen_slot) else None,
+        candidate_skus=candidate_skus,
+        precision=prec,
+        planned_session_cu=round(est_cu, 6),
+        effective_ttl_minutes=clamped_minutes,
+        effective_ttl_seconds=clamped_seconds,
+        effective_lane_ceiling_cu=round(effective_lane_ceiling, 6),
+        projected_lane_cu=projected_lane_cu,
+        projected_day_cu=projected_day_cu,
+        projected_total_cu=projected_total_cu,
+        reserves_preserved=reserves_preserved,
+        pilot_verified=pilot_verified,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Machine Inspection & Idle Owned Teardown (Never Stops Foreign/Unnamed)
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class SlotMachineReport:
+    slot: str
+    compute_pool: str
+    listing_ok: bool
+    owned_running: tuple[str, ...] = ()
+    idle_owned: tuple[str, ...] = ()
+    foreign_named: tuple[str, ...] = ()
+    unnamed_endpoints: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+def inspect_slot_machines(
+    *,
+    slot: str,
+    owned_sessions: Iterable[str] = (),
+    active_worker_sessions: Iterable[str] = (),
+    runner: Callable[..., Any] | None = None,
+) -> SlotMachineReport:
+    """List machines on `slot` via `PaidSession`, reporting foreign/unnamed without stopping them."""
+    slot_key = slot.strip().lower()
+    badge = SLOT_BADGE.get(slot_key, slot_key.upper())
+    probe = PaidSession(slot=slot_key, name=f"{R6_SESSION_PREFIX}probe-{slot_key}", runner=runner)
+    found: SlotListing | None = probe.listing()
+    if found is None:
+        return SlotMachineReport(
+            slot=slot_key,
+            compute_pool=badge,
+            listing_ok=False,
+            warnings=(f"Cannot list machines on {badge}; refusing to stop anything.",),
+        )
+
+    owned_set = {s.strip().lower() for s in owned_sessions if isinstance(s, str) and s.strip()}
+    active_set = {s.strip().lower() for s in active_worker_sessions if isinstance(s, str) and s.strip()}
+
+    owned_running = tuple(sorted(name for name in found.endpoints if name in owned_set))
+    idle_owned = tuple(sorted(name for name in owned_running if name not in active_set))
+    foreign_named = tuple(sorted(name for name in found.endpoints if name not in owned_set))
+    unnamed = tuple(sorted(found.unnamed))
+
+    warnings: list[str] = []
+    if foreign_named:
+        warnings.append(
+            f"{badge} has foreign named session(s) left untouched: {', '.join(foreign_named)}"
+        )
+    if unnamed:
+        warnings.append(
+            f"{badge} has unnamed machine(s) [?] left untouched (report only, never stopped): "
+            f"{', '.join(unnamed)}"
+        )
+    return SlotMachineReport(
+        slot=slot_key,
+        compute_pool=badge,
+        listing_ok=True,
+        owned_running=owned_running,
+        idle_owned=idle_owned,
+        foreign_named=foreign_named,
+        unnamed_endpoints=unnamed,
+        warnings=tuple(warnings),
+    )
+
+
+def stop_idle_owned_machines(
+    *,
+    owned_sessions_by_slot: dict[str, dict[str, PaidSession]],
+    active_worker_sessions: Iterable[str] = (),
+    pre_existing_by_slot: dict[str, Iterable[str]] | None = None,
+    runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Stop ONLY owned idle machines waiting for workers; report foreign/unnamed untouched."""
+    reports: dict[str, dict[str, Any]] = {}
+    stopped: list[str] = []
+    unconfirmed: list[str] = []
+    foreign_reported: dict[str, list[str]] = {}
+    unnamed_reported: dict[str, list[str]] = {}
+    pre_map = pre_existing_by_slot or {}
+
+    for slot_key in R6_ACCOUNT_PRIORITY:
+        owned_map = owned_sessions_by_slot.get(slot_key, {})
+        rep = inspect_slot_machines(
+            slot=slot_key,
+            owned_sessions=owned_map.keys(),
+            active_worker_sessions=active_worker_sessions,
+            runner=runner,
+        )
+        reports[slot_key] = dataclasses.asdict(rep)
+        if rep.foreign_named:
+            foreign_reported[slot_key] = list(rep.foreign_named)
+        if rep.unnamed_endpoints:
+            unnamed_reported[slot_key] = list(rep.unnamed_endpoints)
+        if not rep.listing_ok:
+            continue
+
+        for sname in rep.idle_owned:
+            ps = owned_map.get(sname)
+            if ps is None:
+                continue
+            assert_safe_to_stop_r6_session(
+                sname,
+                owned_sessions=owned_map.keys(),
+                pre_existing_sessions=pre_map.get(slot_key, ()),
+            )
+            outcome: StopOutcome = ps.stop()
+            if outcome.confirmed:
+                stopped.append(f"{slot_key}:{sname}")
+                owned_map.pop(sname, None)
+            else:
+                unconfirmed.append(ps.warning(outcome))
+
+    return {
+        "stopped_idle_owned": stopped,
+        "unconfirmed_stops": unconfirmed,
+        "foreign_named_reported": foreign_reported,
+        "unnamed_reported": unnamed_reported,
+        "reports": reports,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Remote Worker Wrapper Builder (Watchdog + Precision Env + Checkpoint IO)
+# ---------------------------------------------------------------------------
+def build_r6_remote_wrapper_script(
+    *,
+    job: R6JobSpec,
+    worker_source: str,
+    allocated_sku: str,
+    session_index: int,
+    ttl_seconds: int,
+    compute_pool: str,
+) -> str:
+    """Wrap a user GPU worker script with detached in-VM watchdog, precision lock & checkpoint IO.
+
+    Never embeds local workstation paths or live account balances.
+    """
+    if compute_pool not in VALID_COMPUTE_POOL_LABELS:
+        raise R6TelemetryViolationError(f"Invalid compute_pool for wrapper: {compute_pool!r}")
+    prec = str(job.precision).strip().lower()
+    sku_key = normalize_sku(allocated_sku)
+    if prec == PRECISION_FP64 and sku_key not in R6_FP64_ALLOWED_SKUS:
+        raise R6PrecisionLockError(
+            f"Refusing to emit FP64 remote wrapper for non-FP64 SKU {sku_key!r}",
+            [f"fp64_wrapper_sku_forbidden:{sku_key}"],
+        )
+    x64_val = "1" if prec == PRECISION_FP64 else "0"
+    watchdog_src = render_vm_watchdog(max(10, int(ttl_seconds)))
+    worker_b64 = base64.b64encode(worker_source.encode("utf-8")).decode("ascii")
+    return (
+        "#!/usr/bin/env python3\n"
+        '"""Ephemeral Round-6 GPU Queue Worker Wrapper (kernel_authority == 0)."""\n'
+        "import base64\n"
+        "import os\n"
+        "from pathlib import Path\n"
+        "import subprocess\n"
+        "import sys\n\n"
+        "# Arm detached in-VM TTL watchdog immediately on boot\n"
+        f"{watchdog_src}\n"
+        "env = dict(os.environ)\n"
+        f"env['JAX_ENABLE_X64'] = {x64_val!r}\n"
+        f"env['R6_PRECISION'] = {prec!r}\n"
+        f"env['R6_LANE'] = {normalize_lane(job.lane)!r}\n"
+        f"env['R6_JOB_ID'] = {job.job_id!r}\n"
+        f"env['R6_COMPUTE_POOL'] = {compute_pool!r}\n"
+        f"env['R6_MACHINE_TYPE'] = {sku_key!r}\n"
+        f"env['R6_SEED'] = {str(int(job.seed))!r}\n"
+        f"env['R6_SESSION_INDEX'] = {str(int(session_index))!r}\n"
+        f"env['R6_CHECKPOINT_PATH'] = {job.remote_checkpoint_path!r}\n"
+        f"env['R6_RESULT_PATH'] = {job.remote_result_path!r}\n"
+        "worker_path = Path('/content/r6_worker.py')\n"
+        f"worker_path.write_bytes(base64.b64decode({worker_b64!r}))\n"
+        "proc = subprocess.run([sys.executable, str(worker_path)], env=env, check=False)\n"
+        "if proc.returncode != 0:\n"
+        "    raise SystemExit(proc.returncode)\n"
+    )
+
+
+def _extract_marked_json(stdout: str, prefix: str) -> dict[str, Any] | None:
+    for line in (stdout or "").splitlines():
+        if line.startswith(prefix):
+            raw = line.split(":", 1)[1].strip()
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                return parsed
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Round-6 Multi-Session Checkpoint/Resume GPU Queue Orchestrator
+# ---------------------------------------------------------------------------
+class R6GpuQueue:
+    """Multi-session Round-6 GPU queue with PaidSession rental, checkpoint/resume & telemetry lock."""
+
+    def __init__(
+        self,
+        *,
+        state_dir: Path,
+        ledger: R6SpendLedger | None = None,
+        runner: Callable[..., Any] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        live_telemetry: bool = True,
+        stopped_lanes: Iterable[str] = (),
+    ) -> None:
+        self.state_dir = Path(state_dir)
+        self.checkpoints_dir = self.state_dir / "checkpoints"
+        self.receipts_dir = self.state_dir / "receipts"
+        self.ledger = ledger or R6SpendLedger(self.state_dir / "r6_spend_ledger.json")
+        self.runner = runner or subprocess.run
+        self._clock = clock
+        self.live_telemetry = bool(live_telemetry)
+        self.stopped_lanes: set[str] = {normalize_lane(s) for s in stopped_lanes}
+        self.stream_guard = SingleTelemetryStreamGuard()
+        self._lock = threading.Lock()
+        self._busy_slots: set[str] = set()
+        self._inflight_total_cu: float = 0.0
+        self._inflight_day_cu: dict[str, float] = {}
+        self._inflight_lane_cu: dict[str, float] = {}
+        self._inflight_pilot_cu: dict[str, float] = {}
+        self._inflight_slot_cu: dict[str, float] = {}
+        self._owned_sessions: dict[str, dict[str, PaidSession]] = {s: {} for s in R6_ACCOUNT_PRIORITY}
+        self._pre_existing_sessions: dict[str, set[str]] = {s: set() for s in R6_ACCOUNT_PRIORITY}
+        self._active_worker_sessions: set[str] = set()
+        self._last_machine_reports: dict[str, SlotMachineReport] = {}
+
+    def _reserve_inflight_locked(self, *, slot_key: str, lane: str, utc_date: str, cu: float, is_pilot: bool) -> None:
+        self._busy_slots.add(slot_key)
+        self._inflight_total_cu = round(self._inflight_total_cu + cu, 6)
+        self._inflight_day_cu[utc_date] = round(self._inflight_day_cu.get(utc_date, 0.0) + cu, 6)
+        self._inflight_lane_cu[lane] = round(self._inflight_lane_cu.get(lane, 0.0) + cu, 6)
+        self._inflight_slot_cu[slot_key] = round(self._inflight_slot_cu.get(slot_key, 0.0) + cu, 6)
+        if is_pilot:
+            self._inflight_pilot_cu[lane] = round(self._inflight_pilot_cu.get(lane, 0.0) + cu, 6)
+
+    def _release_inflight_locked(self, *, slot_key: str, lane: str, utc_date: str, cu: float, is_pilot: bool) -> None:
+        self._busy_slots.discard(slot_key)
+        self._inflight_total_cu = round(max(0.0, self._inflight_total_cu - cu), 6)
+        self._inflight_day_cu[utc_date] = round(max(0.0, self._inflight_day_cu.get(utc_date, 0.0) - cu), 6)
+        self._inflight_lane_cu[lane] = round(max(0.0, self._inflight_lane_cu.get(lane, 0.0) - cu), 6)
+        self._inflight_slot_cu[slot_key] = round(max(0.0, self._inflight_slot_cu.get(slot_key, 0.0) - cu), 6)
+        if is_pilot:
+            self._inflight_pilot_cu[lane] = round(max(0.0, self._inflight_pilot_cu.get(lane, 0.0) - cu), 6)
+
+    def checkpoint_path(self, job_id: str) -> Path:
+        safe = _SAFE_SLUG_RE.sub("-", job_id.strip().lower()).strip("-") or "job"
+        return self.checkpoints_dir / f"{safe}.json"
+
+    def receipt_path(self, job_id: str, session_index: int) -> Path:
+        safe = _SAFE_SLUG_RE.sub("-", job_id.strip().lower()).strip("-") or "job"
+        return self.receipts_dir / f"{safe}_s{int(session_index):03d}.json"
+
+    def enqueue(self, job: R6JobSpec) -> R6CheckpointState:
+        """Register or load a job's durable checkpoint state before running."""
+        cp_path = self.checkpoint_path(job.job_id)
+        if cp_path.is_file():
+            return load_checkpoint_state(cp_path)
+        initial = R6CheckpointState(
+            job_id=job.job_id,
+            lane=normalize_lane(job.lane),
+            status="PENDING",
+            sessions_completed=0,
+            max_sessions=job.max_sessions,
+            cumulative_units=0.0,
+            cumulative_minutes=0.0,
+            checkpoint_payload={},
+        )
+        return save_checkpoint_state(cp_path, initial)
+
+    def inspect_all_slots(self) -> dict[str, SlotMachineReport]:
+        """Inspect U1/U2/U3 via PaidSession; report foreign/unnamed machines without stopping them."""
+        out: dict[str, SlotMachineReport] = {}
+        with self._lock:
+            owned_snap = {s: tuple(m.keys()) for s, m in self._owned_sessions.items()}
+            active_snap = tuple(self._active_worker_sessions)
+        for slot_key in R6_ACCOUNT_PRIORITY:
+            rep = inspect_slot_machines(
+                slot=slot_key,
+                owned_sessions=owned_snap.get(slot_key, ()),
+                active_worker_sessions=active_snap,
+                runner=self.runner,
+            )
+            out[slot_key] = rep
+        with self._lock:
+            self._last_machine_reports = dict(out)
+        return out
+
+    def reap_idle_machines(self) -> dict[str, Any]:
+        """Stop ONLY idle owned machines waiting for workers; never stop foreign/unnamed machines."""
+        with self._lock:
+            return stop_idle_owned_machines(
+                owned_sessions_by_slot=self._owned_sessions,
+                active_worker_sessions=tuple(self._active_worker_sessions),
+                pre_existing_by_slot={k: tuple(v) for k, v in self._pre_existing_sessions.items()},
+                runner=self.runner,
+            )
+
+    def _resolve_worker_source_and_hash(self, job: R6JobSpec) -> tuple[str, str]:
+        if job.script_path:
+            p = Path(job.script_path)
+            if not p.is_file():
+                raise R6QueueError(f"Worker script not found for job {job.job_id!r}")
+            src = p.read_text(encoding="utf-8")
+            ihash = job.input_hash or compute_file_sha256(p)
+            return src, ihash
+        default_src = "import json, os\nopen(os.environ['R6_RESULT_PATH'], 'w').write(json.dumps({'ok': True}))\n"
+        ihash = job.input_hash or compute_canonical_sha256(
+            {"job_id": job.job_id, "lane": normalize_lane(job.lane), "seed": job.seed}
+        )
+        return default_src, ihash
+
+    def _provision_with_retry_and_fallback(
+        self,
+        *,
+        job: R6JobSpec,
+        session_index: int,
+        verdict: R6PreflightVerdict,
+        slots: Sequence[SlotPoolState],
+        utc_date: str,
+    ) -> tuple[str, str, PaidSession, str, float]:
+        """Rent strictly through `PaidSession` with SKU fallback (`H100->A100` / `+G4->L4` for fp32)
+        and account failover (`U1 -> U2 -> U3`)."""
+        excluded_slots: set[str] = set()
+        attempts: list[str] = []
+        lane = normalize_lane(job.lane)
+
+        while True:
+            with self._lock:
+                step_verdict = evaluate_r6_preflight(
+                    job=job,
+                    slots=slots,
+                    ledger=self.ledger,
+                    utc_date=utc_date,
+                    busy_slots=self._busy_slots,
+                    excluded_slots=excluded_slots,
+                    stopped_lanes=self.stopped_lanes,
+                    inflight_total_cu=self._inflight_total_cu,
+                    inflight_day_cu=self._inflight_day_cu.get(utc_date, 0.0),
+                    inflight_lane_cu=self._inflight_lane_cu.get(lane, 0.0),
+                    inflight_pilot_cu=self._inflight_pilot_cu.get(lane, 0.0),
+                    inflight_slot_cu=dict(self._inflight_slot_cu),
+                )
+                if not step_verdict.ok or step_verdict.chosen_slot is None:
+                    break
+                slot_key = step_verdict.chosen_slot
+                reserved_cu = step_verdict.planned_session_cu
+                self._reserve_inflight_locked(
+                    slot_key=slot_key,
+                    lane=lane,
+                    utc_date=utc_date,
+                    cu=reserved_cu,
+                    is_pilot=job.is_pilot,
+                )
+
+            session_name = make_r6_session_name(job.lane, slot_key, job.job_id, session_index)
+            session = PaidSession(slot=slot_key, name=session_name, runner=self.runner)
+            try:
+                baseline = session.check_before_start()
+            except NotSafeToStartError as exc:
+                with self._lock:
+                    self._release_inflight_locked(
+                        slot_key=slot_key,
+                        lane=lane,
+                        utc_date=utc_date,
+                        cu=reserved_cu,
+                        is_pilot=job.is_pilot,
+                    )
+                attempts.append(f"{slot_key}:check_failed:{type(exc).__name__}")
+                excluded_slots.add(slot_key)
+                continue
+
+            with self._lock:
+                self._pre_existing_sessions[slot_key].update(baseline.endpoints.keys())
+                self._owned_sessions[slot_key][session_name] = session
+
+            allocated_sku = ""
+            try:
+                for cand_sku in step_verdict.candidate_skus:
+                    flags = R6_SKU_TO_COLAB_FLAGS[cand_sku]
+                    try:
+                        proc = session.new(flags)
+                    except subprocess.TimeoutExpired:
+                        # Stop and check whether an unnamed machine was left behind; never ignore.
+                        session.stop_or_raise()
+                        attempts.append(f"{slot_key}:{cand_sku}:timeout")
+                        continue
+                    if proc.returncode == 0:
+                        allocated_sku = cand_sku
+                        break
+                    session.stop_or_raise()
+                    blob = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
+                    if _TRANSIENT_UNAVAILABLE_RE.search(blob):
+                        attempts.append(f"{slot_key}:{cand_sku}:unavailable")
+                        continue
+                    raise R6QueueError(
+                        f"PaidSession.new failed on {slot_key.upper()} ({cand_sku}, rc={proc.returncode})"
+                    )
+            except BaseException:
+                try:
+                    if session.attempted:
+                        session.stop_or_raise()
+                finally:
+                    with self._lock:
+                        self._owned_sessions[slot_key].pop(session_name, None)
+                        self._release_inflight_locked(
+                            slot_key=slot_key,
+                            lane=lane,
+                            utc_date=utc_date,
+                            cu=reserved_cu,
+                            is_pilot=job.is_pilot,
+                        )
+                raise
+
+            if allocated_sku:
+                return slot_key, allocated_sku, session, session_name, reserved_cu
+
+            with self._lock:
+                self._owned_sessions[slot_key].pop(session_name, None)
+                self._release_inflight_locked(
+                    slot_key=slot_key,
+                    lane=lane,
+                    utc_date=utc_date,
+                    cu=reserved_cu,
+                    is_pilot=job.is_pilot,
+                )
+            excluded_slots.add(slot_key)
+
+        raise R6QueueError(
+            f"Unable to provision GPU for {job.job_id} ({job.precision}): {attempts or list(verdict.violations)}"
+        )
+
+    def run_job_session(
+        self,
+        job: R6JobSpec,
+        *,
+        slots: Sequence[SlotPoolState] | None = None,
+        utc_date: str | None = None,
+        commit: str | None = None,
+    ) -> R6JobReceipt:
+        """Execute one bounded session of `job` with checkpoint resume, PaidSession teardown & receipt."""
+        target_day = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        lane = normalize_lane(job.lane)
+        live_slots = list(slots) if slots is not None else load_live_slot_states_from_bitflux(runner=self.runner)
+        cp_state = self.enqueue(job)
+        if cp_state.status in ("COMPLETED", "GO", "STOP"):
+            raise R6QueueError(f"Job {job.job_id!r} already finished with status={cp_state.status!r}")
+        if cp_state.sessions_completed >= job.max_sessions:
+            raise R6QueueError(
+                f"Job {job.job_id!r} reached max_sessions={job.max_sessions}"
+            )
+        session_index = cp_state.sessions_completed
+
+        with self._lock:
+            verdict = evaluate_r6_preflight(
+                job=job,
+                slots=live_slots,
+                ledger=self.ledger,
+                utc_date=target_day,
+                busy_slots=self._busy_slots,
+                stopped_lanes=self.stopped_lanes,
+                inflight_total_cu=self._inflight_total_cu,
+                inflight_day_cu=self._inflight_day_cu.get(target_day, 0.0),
+                inflight_lane_cu=self._inflight_lane_cu.get(lane, 0.0),
+                inflight_pilot_cu=self._inflight_pilot_cu.get(lane, 0.0),
+                inflight_slot_cu=dict(self._inflight_slot_cu),
+            )
+
+        if not verdict.ok:
+            msg = f"R6 preflight blocked {job.job_id}: {'; '.join(verdict.violations)}"
+            if any("pilot_go_receipt_required" in v or "pilot_cu_cap_exceeded" in v or "pilot_registration" in v for v in verdict.violations):
+                raise R6PilotRequiredError(msg, list(verdict.violations))
+            if any("fp64_gpu_sku_forbidden" in v or "invalid_precision" in v or "unsupported_r6_gpu_sku" in v for v in verdict.violations):
+                raise R6PrecisionLockError(msg, list(verdict.violations))
+            raise R6BudgetExceededError(msg, list(verdict.violations))
+
+        worker_source, input_hash = self._resolve_worker_source_and_hash(job)
+        resolved_commit = (commit or job.commit or "").strip() or "uncommitted"
+
+        slot_key, allocated_sku, session, session_name, reserved_cu = self._provision_with_retry_and_fallback(
+            job=job,
+            session_index=session_index,
+            verdict=verdict,
+            slots=live_slots,
+            utc_date=target_day,
+        )
+        pool_label = SLOT_BADGE[slot_key]
+
+        t0 = self._clock()
+        result_payload: dict[str, Any] = {}
+        next_checkpoint_payload: dict[str, Any] | None = None
+        run_verdict = "FAILED"
+        teardown_confirmed = False
+        stop_warning = ""
+
+        try:
+            telem_spec = build_telemetry_spec(
+                slot=slot_key,
+                lane=job.lane,
+                job_id=job.job_id,
+                sku=allocated_sku,
+                room=job.live_room,
+                stream_enabled=self.live_telemetry,
+            )
+            self.stream_guard.acquire((job.job_id, session_index), telem_spec)
+
+            with self._lock:
+                self._active_worker_sessions.add(session_name)
+
+            with tempfile.TemporaryDirectory(prefix="r6-gpu-work-") as td:
+                work_dir = Path(td)
+                # Resume: upload verified checkpoint payload before worker starts
+                if cp_state.status == "CHECKPOINTED" and cp_state.checkpoint_payload:
+                    local_cp_in = work_dir / "checkpoint_in.json"
+                    local_cp_in.write_text(
+                        json.dumps(cp_state.checkpoint_payload, sort_keys=True),
+                        encoding="utf-8",
+                    )
+                    up_proc = self.runner(
+                        [
+                            "bitflux-colab",
+                            "--slot",
+                            slot_key,
+                            "--no-stream",
+                            "upload",
+                            "-s",
+                            session_name,
+                            str(local_cp_in),
+                            job.remote_checkpoint_path,
+                        ],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        check=False,
+                        timeout=120,
+                    )
+                    if up_proc.returncode != 0:
+                        raise R6CheckpointError(
+                            f"Failed to upload resume checkpoint to {pool_label}/{session_name} (rc={up_proc.returncode})"
+                        )
+
+                wrapper_src = build_r6_remote_wrapper_script(
+                    job=job,
+                    worker_source=worker_source,
+                    allocated_sku=allocated_sku,
+                    session_index=session_index,
+                    ttl_seconds=verdict.effective_ttl_seconds,
+                    compute_pool=pool_label,
+                )
+                wrapper_file = work_dir / "r6_wrapper.py"
+                wrapper_file.write_text(wrapper_src, encoding="utf-8", newline="\n")
+
+                env = dict(os.environ)
+                env["PHYSPROOF_LIVE_ROOM"] = telem_spec.room
+                env["PHYSPROOF_COMPUTE_POOL"] = telem_spec.compute_pool
+                exec_cmd = ["bitflux-colab", "--slot", slot_key]
+                if not telem_spec.stream_enabled:
+                    exec_cmd.append("--no-stream")
+                    env["BITFLUX_NO_AUTOSTREAM"] = "1"
+                exec_cmd.extend(
+                    [
+                        "exec",
+                        "-s",
+                        session_name,
+                        "-f",
+                        str(wrapper_file),
+                        "--target",
+                        telem_spec.target_label,
+                        "--timeout",
+                        str(verdict.effective_ttl_seconds),
+                    ]
+                )
+                exec_proc = self.runner(
+                    exec_cmd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                    timeout=verdict.effective_ttl_seconds + 120,
+                )
+
+                # Download result JSON (--no-stream so no second telemetry stream opens)
+                local_res = work_dir / "result_out.json"
+                dl_res = self.runner(
+                    [
+                        "bitflux-colab",
+                        "--slot",
+                        slot_key,
+                        "--no-stream",
+                        "download",
+                        "-s",
+                        session_name,
+                        job.remote_result_path,
+                        str(local_res),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                    timeout=120,
+                )
+                if dl_res.returncode == 0 and local_res.is_file():
+                    loaded = json.loads(local_res.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        result_payload = loaded
+                else:
+                    marked = _extract_marked_json(exec_proc.stdout or "", "__R6_RESULT_JSON__:")
+                    if marked is not None:
+                        result_payload = marked
+
+                # Download updated checkpoint payload if worker wrote one
+                local_cp_out = work_dir / "checkpoint_out.json"
+                dl_cp = self.runner(
+                    [
+                        "bitflux-colab",
+                        "--slot",
+                        slot_key,
+                        "--no-stream",
+                        "download",
+                        "-s",
+                        session_name,
+                        job.remote_checkpoint_path,
+                        str(local_cp_out),
+                    ],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    check=False,
+                    timeout=120,
+                )
+                if dl_cp.returncode == 0 and local_cp_out.is_file():
+                    cp_loaded = json.loads(local_cp_out.read_text(encoding="utf-8"))
+                    if isinstance(cp_loaded, dict):
+                        next_checkpoint_payload = cp_loaded
+                else:
+                    marked_cp = _extract_marked_json(exec_proc.stdout or "", "__R6_CHECKPOINT_JSON__:")
+                    if marked_cp is not None:
+                        next_checkpoint_payload = marked_cp
+
+                if exec_proc.returncode != 0:
+                    run_verdict = "FAILED"
+                    result_payload = {
+                        **result_payload,
+                        "exit_code": exec_proc.returncode,
+                    }
+                else:
+                    raw_v = str(result_payload.get("verdict", "")).strip().upper()
+                    if raw_v in VALID_RECEIPT_VERDICTS:
+                        run_verdict = raw_v
+                    elif result_payload.get("checkpoint_needed") is True:
+                        run_verdict = "CHECKPOINTED"
+                    elif job.is_pilot:
+                        run_verdict = "GO" if result_payload.get("pilot_go") is True else "STOP"
+                    else:
+                        run_verdict = "COMPLETED"
+        finally:
+            elapsed_s = max(0.0, self._clock() - t0)
+            minutes = round(elapsed_s / 60.0, 4)
+            sku_rate = COLAB_SKUS[allocated_sku].cu_per_hr
+            wall_units = round((elapsed_s / 3600.0) * sku_rate, 6)
+            rep_units = result_payload.get("units_override")
+            units = (
+                round(max(wall_units, float(rep_units)), 6)
+                if _is_finite_number(rep_units) and float(rep_units) >= 0.0
+                else wall_units
+            )
+
+            with self._lock:
+                self._active_worker_sessions.discard(session_name)
+                owned_keys = tuple(self._owned_sessions[slot_key].keys())
+                pre_keys = tuple(self._pre_existing_sessions[slot_key])
+
+            try:
+                assert_safe_to_stop_r6_session(
+                    session_name,
+                    owned_sessions=owned_keys,
+                    pre_existing_sessions=pre_keys,
+                )
+                stop_outcome = session.stop()
+                teardown_confirmed = stop_outcome.confirmed
+                if not teardown_confirmed:
+                    stop_warning = session.warning(stop_outcome)
+                    print(stop_warning, file=sys.stderr, flush=True)
+                    if run_verdict in ("COMPLETED", "GO", "CHECKPOINTED"):
+                        run_verdict = "ABORTED"
+
+                reg = job.pilot_registration
+                # Remove any forbidden or transient keys from worker result before receipt validation
+                clean_result = {
+                    k: v
+                    for k, v in result_payload.items()
+                    if str(k).strip().lower() not in FORBIDDEN_RECEIPT_KEYS and k != "units_override"
+                }
+                receipt = R6JobReceipt(
+                    job_id=job.job_id,
+                    session_index=session_index,
+                    utc_date=target_day,
+                    timestamp_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    lane=normalize_lane(job.lane),
+                    compute_pool=pool_label,
+                    is_pilot=job.is_pilot,
+                    commit=resolved_commit,
+                    seed=int(job.seed),
+                    input_hash=input_hash,
+                    machine_type=allocated_sku,
+                    precision=verdict.precision,
+                    minutes=minutes,
+                    units=units,
+                    result=clean_result,
+                    verdict=run_verdict,
+                    session_name=session_name,
+                    teardown_confirmed=teardown_confirmed,
+                    telemetry_streams_opened=self.stream_guard.opened_count((job.job_id, session_index)),
+                    epistemic_label=job.epistemic_label,
+                    kernel_authority=KERNEL_AUTHORITY,
+                    pilot_question=reg.question if reg else "",
+                    pilot_go_criterion=reg.go_criterion if reg else "",
+                    pilot_stop_criterion=reg.stop_criterion if reg else "",
+                )
+                assert_valid_r6_receipt(receipt)
+
+                with self._lock:
+                    self.ledger.append(receipt)
+                    rp = self.receipt_path(job.job_id, session_index)
+                    rp.parent.mkdir(parents=True, exist_ok=True)
+                    rp.write_text(
+                        json.dumps(receipt.to_dict(), indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                        newline="\n",
+                    )
+
+                    new_sessions_completed = session_index + 1
+                    if run_verdict == "CHECKPOINTED" and new_sessions_completed < job.max_sessions:
+                        next_status = "CHECKPOINTED"
+                    elif run_verdict == "CHECKPOINTED":
+                        next_status = "STOPPED"
+                    else:
+                        next_status = run_verdict
+
+                    updated_cp = R6CheckpointState(
+                        job_id=job.job_id,
+                        lane=normalize_lane(job.lane),
+                        status=next_status,
+                        sessions_completed=new_sessions_completed,
+                        max_sessions=job.max_sessions,
+                        cumulative_units=round(cp_state.cumulative_units + units, 6),
+                        cumulative_minutes=round(cp_state.cumulative_minutes + minutes, 4),
+                        last_slot=slot_key,
+                        last_machine_type=allocated_sku,
+                        checkpoint_payload=(
+                            next_checkpoint_payload
+                            if next_checkpoint_payload is not None
+                            else cp_state.checkpoint_payload
+                        ),
+                    )
+                    save_checkpoint_state(self.checkpoint_path(job.job_id), updated_cp)
+            finally:
+                with self._lock:
+                    if teardown_confirmed:
+                        self._owned_sessions[slot_key].pop(session_name, None)
+                    self._release_inflight_locked(
+                        slot_key=slot_key,
+                        lane=lane,
+                        utc_date=target_day,
+                        cu=reserved_cu,
+                        is_pilot=job.is_pilot,
+                    )
+
+        if not teardown_confirmed:
+            raise MachineMayBeRunningError(stop_warning)
+        return receipt
+
+    def drain(
+        self,
+        jobs: Sequence[R6JobSpec],
+        *,
+        slots: Sequence[SlotPoolState] | None = None,
+        utc_date: str | None = None,
+        max_workers: int = R6_MAX_CONCURRENT_GPUS,
+    ) -> list[R6JobReceipt]:
+        """Run queued jobs across up to 3 GPU accounts concurrently, continuing checkpointed jobs."""
+        workers = max(1, min(int(max_workers), R6_MAX_CONCURRENT_GPUS))
+        pending: list[R6JobSpec] = list(jobs)
+        for j in pending:
+            self.enqueue(j)
+
+        receipts: list[R6JobReceipt] = []
+        try:
+            while pending:
+                batch: list[R6JobSpec] = []
+                deferred: list[R6JobSpec] = []
+                for job in pending:
+                    cp = load_checkpoint_state(self.checkpoint_path(job.job_id))
+                    if cp.status in ("COMPLETED", "GO", "STOP", "FAILED", "ABORTED"):
+                        continue
+                    if len(batch) < workers:
+                        batch.append(job)
+                    else:
+                        deferred.append(job)
+                if not batch:
+                    break
+
+                next_round: list[R6JobSpec] = list(deferred)
+                if len(batch) == 1:
+                    rec = self.run_job_session(batch[0], slots=slots, utc_date=utc_date)
+                    receipts.append(rec)
+                    cp_after = load_checkpoint_state(self.checkpoint_path(batch[0].job_id))
+                    if cp_after.status == "CHECKPOINTED":
+                        next_round.insert(0, batch[0])
+                else:
+                    with ThreadPoolExecutor(max_workers=len(batch)) as pool:
+                        futs = {
+                            pool.submit(
+                                self.run_job_session,
+                                job,
+                                slots=slots,
+                                utc_date=utc_date,
+                            ): job
+                            for job in batch
+                        }
+                        for fut in as_completed(futs):
+                            job = futs[fut]
+                            rec = fut.result()
+                            receipts.append(rec)
+                            cp_after = load_checkpoint_state(self.checkpoint_path(job.job_id))
+                            if cp_after.status == "CHECKPOINTED":
+                                next_round.append(job)
+
+                pending = next_round
+                # Stop any owned idle machines between batches; report foreign/unnamed untouched.
+                self.reap_idle_machines()
+        finally:
+            self.reap_idle_machines()
+        return receipts
+
+
+# ---------------------------------------------------------------------------
+# CLI Entrypoint
+# ---------------------------------------------------------------------------
+def main(argv: list[str] | None = None) -> int:
+    exit_on_sigterm()
+    parser = argparse.ArgumentParser(
+        description="Round-6 GPU Queue, 6,200 CU Cap, Checkpoint/Resume & Pilot-First Gate CLI"
+    )
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_pre = sub.add_parser("preflight", help="Check a Round-6 GPU job against all caps & reserves")
+    p_pre.add_argument("--job-id", required=True)
+    p_pre.add_argument("--lane", required=True, choices=R6_WORK_LANES)
+    p_pre.add_argument("--title", default="Round-6 GPU Job")
+    p_pre.add_argument("--precision", choices=sorted(VALID_PRECISIONS), default=PRECISION_FP64)
+    p_pre.add_argument("--estimated-cu", type=float, required=True)
+    p_pre.add_argument("--ttl-minutes", type=int, default=60)
+    p_pre.add_argument("--sku", action="append", default=[])
+    p_pre.add_argument("--is-pilot", action="store_true")
+    p_pre.add_argument("--pilot-question", default="")
+    p_pre.add_argument("--pilot-go", default="")
+    p_pre.add_argument("--pilot-stop", default="")
+    p_pre.add_argument("--allow-reserve-draw", action="store_true")
+    p_pre.add_argument("--ledger", default=None)
+    p_pre.add_argument("--u1-cu", type=float, default=None)
+    p_pre.add_argument("--u2-cu", type=float, default=None)
+    p_pre.add_argument("--u3-cu", type=float, default=None)
+
+    p_insp = sub.add_parser("inspect-machines", help="Report running, foreign & unnamed machines")
+    p_insp.add_argument("--state-dir", default="out/r6_gpu_queue")
+
+    p_sum = sub.add_parser("summary", help="Print zero-PII Round-6 lane spend & pilot summary")
+    p_sum.add_argument("--ledger", required=True)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "preflight":
+        ledger = R6SpendLedger(Path(args.ledger)) if args.ledger else R6SpendLedger()
+        if args.u1_cu is not None and args.u2_cu is not None and args.u3_cu is not None:
+            slots = [
+                SlotPoolState(slot="u1", authenticated=True, balance_cu=args.u1_cu),
+                SlotPoolState(slot="u2", authenticated=True, balance_cu=args.u2_cu),
+                SlotPoolState(slot="u3", authenticated=True, balance_cu=args.u3_cu),
+            ]
+        else:
+            slots = load_live_slot_states_from_bitflux()
+        reg = (
+            PilotRegistration(
+                lane=args.lane,
+                question=args.pilot_question,
+                go_criterion=args.pilot_go,
+                stop_criterion=args.pilot_stop,
+            )
+            if args.is_pilot
+            else None
+        )
+        job = R6JobSpec(
+            job_id=args.job_id,
+            lane=args.lane,
+            title=args.title,
+            precision=args.precision,
+            estimated_cu_per_session=args.estimated_cu,
+            ttl_minutes=args.ttl_minutes,
+            is_pilot=args.is_pilot,
+            preferred_skus=tuple(args.sku),
+            pilot_registration=reg,
+            allow_reserve_draw=args.allow_reserve_draw,
+        )
+        verdict = evaluate_r6_preflight(job=job, slots=slots, ledger=ledger)
+        out = dataclasses.asdict(verdict)
+        assert_zero_pii(json.dumps(out, sort_keys=True), context="r6_preflight_cli")
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0 if verdict.ok else 1
+
+    if args.cmd == "inspect-machines":
+        queue = R6GpuQueue(state_dir=Path(args.state_dir))
+        reports = {k: dataclasses.asdict(v) for k, v in queue.inspect_all_slots().items()}
+        assert_zero_pii(json.dumps(reports, sort_keys=True), context="r6_inspect_cli")
+        print(json.dumps(reports, indent=2, sort_keys=True))
+        return 0
+
+    if args.cmd == "summary":
+        ledger = R6SpendLedger(Path(args.ledger))
+        doc = {
+            "total_cu_spent": ledger.total_cu_spent(),
+            "total_cu_cap": R6_TOTAL_CU_CAP,
+            "reserve_cu_drawn": ledger.reserve_cu_drawn(),
+            "lanes": ledger.lane_summary(),
+        }
+        assert_zero_pii(json.dumps(doc, sort_keys=True), context="r6_summary_cli")
+        print(json.dumps(doc, indent=2, sort_keys=True))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
