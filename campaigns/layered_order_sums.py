@@ -2175,7 +2175,7 @@ def run_gpu4_via_r6_queue(
             epistemic_label=EPISTEMIC_LABEL,
             pilot_registration=GPU4_PILOT_REGISTRATION if is_pilot else None,
         )
-        receipt = queue.run_job(job, commit=commit)
+        receipt = queue.run_job_session(job, commit=commit)
     doc = receipt.to_dict()
     if output_copy_path is not None:
         output_copy_path.parent.mkdir(parents=True, exist_ok=True)
