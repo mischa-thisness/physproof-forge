@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Weekly Run of the Documented Commands:** no command block in this repository was marked for the run, so it reported "0 of 0" and failed. The README's block that builds and checks the nine closed-loop theorems is now marked. The run fails if a command breaks, a proof is refused, or a claim differs from the published one.
+- **13 Tests That GitHub Always Skipped (`.github/workflows/ci.yml`):** they are in 8 test files and need a proof kernel, NumPy or the sources of PhysProof, and no job had these at hand for them. Now the job with the real kernels runs these files, and it fails if a test in them is skipped.
 
 ### Added
 - **Closed-Loop Engine Driver, Epoch-4 PPLE Chaining & Anti-Goodhart Upgrades (`forge/engine_loop.py`, `campaigns/{axiom_burndown_sim,crsi_sim_bakeoff,physproof_bench_arena,pple_fixtures}.py`, `guards/{qca_liv_calibration,guard_mutation}.py`, `tests/test_{engine_loop,axiom_burndown_sim,crsi_sim_bakeoff,physproof_bench_arena,omnibus_and_pple,qca_liv_calibration}.py` — 2026-12-27):**

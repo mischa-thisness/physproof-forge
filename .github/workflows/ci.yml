@@ -57,10 +57,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Checkout the sources of the PhysProof library next to it
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: mischa-thisness/PhysProof
+          path: PhysProof
+          sparse-checkout: PhysProof
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Setup Python 3.12
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
+      - name: Install NumPy
+        run: python -m pip install --quiet numpy==2.5.3
 
       - name: Setup Node.js 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -80,10 +92,10 @@ jobs:
           lake exe cache get Mathlib/Basic/Real/Basic.lean Mathlib/Analysis/SpecialFunctions/Pow/Real.lean
 
       # One file at a time, because some tests limit how many milliseconds a kernel may need. A skipped test fails the
-      # job: here everything is installed, so a skip means that a kernel was not found.
+      # job: here everything is installed, so a skip means that something was not found.
       # Not in the list, because GitHub's machines are too slow for the limit of 500 ms per proof: test_conjecture_falsifier
       # (517 ms) and the end-to-end test in test_ym_cic0_campaign (563 ms). Run both on a faster machine before a release.
-      - name: Run the tests that need a kernel, none may be skipped
+      - name: Run the tests that need a kernel, NumPy or the PhysProof sources, none may be skipped
         shell: bash
         working-directory: physproof-forge
         env:
@@ -93,10 +105,12 @@ jobs:
           for name in falsifier_lean_check falsifier_sim_hook kernel_primitives landauer_erasure_cert \
                       lean_check magic_polytope_cert nanoda_fastpath werner_holevo_cic0 \
                       ym_cic0_campaign.TestYMCic0AndCampaign.test_negative_polarity_mutants_rejected_by_kernels \
-                      conjecture_falsifier_wave2.TestConjectureFalsifierWave2Kernels; do
+                      conjecture_falsifier_wave2.TestConjectureFalsifierWave2Kernels \
+                      axiom_burndown_sim burst_f03_c5_archives burst_f03_runner_and_falsifier burst_f04_cert_honesty \
+                      burst_f07_combo_a_worker burst_f20_uv_sweep lifted_theory units_hnf; do
             python -m unittest -v "tests.test_$name" 2>&1 | tee kernel-tests.log || failed=1
             if grep -E "skipped=[0-9]+" kernel-tests.log; then
-              echo "::error::test_$name skipped tests although the kernels are installed"
+              echo "::error::test_$name skipped tests although everything they need is installed"
               failed=1
             fi
           done
