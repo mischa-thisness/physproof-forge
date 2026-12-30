@@ -294,7 +294,8 @@ def InSafeBox (R : OrdRing) (s : State4 R) : Prop :=
 
 /-- Exact rounding error of the shipped integer network before clamping is within `+-1/1024`
 (worst-case bound `65095823 / 2^41 < 1/33781`), and clamping matches the two-ReLU idiom identically. -/
-theorem cartpoleNet_rounding_and_clamp (R : OrdRing) (s : State4 R) (x : In4)
+theorem cartpoleNet_rounding_and_clamp (R : OrdRing) (hNontriv : ¬ R.le R.toCSemi.one R.toCSemi.zero)
+    (s : State4 R) (x : In4)
     (hS : SensorQuantized R s x) :
     let d := subR R (toPhys R (rawNet x)) (idealNet R s)
     let epsU := rpow R R.half 10
