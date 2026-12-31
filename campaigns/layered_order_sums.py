@@ -1439,12 +1439,16 @@ def run_pi_orbits_gpu(
     init_acc=None,
 ):
     nb = 1 << b
+    half = nb // 2
     W_i8, WT_i8, W_f64, WT_f64, sign_i8, sign_i64 = build_W_pi_gpu(b)
+    even_mask = sign_i64 == 1
+    odd_mask = sign_i64 == -1
+    WT_split_i8 = torch.cat([WT_i8[:, even_mask], WT_i8[:, odd_mask]], dim=1).contiguous()
     n_orbs = len(orbs_m) if orbit_end is None else min(len(orbs_m), orbit_end)
     a_fix = a - 2
     n_primes = len(primes)
 
-    # Precompute LUT[pi, v + nb] = pow(v, c, primes[pi]) on GPU!
+    # Independent per-prime LUT (used by float64 reference path & fallback when |u|^c >= 2^66)
     lut_list = []
     for p in primes:
         arr = np.empty(2 * nb + 1, dtype=np.int64)
@@ -1452,7 +1456,26 @@ def run_pi_orbits_gpu(
             arr[v + nb] = pow(v % p, c, p)
         lut_list.append(torch.from_numpy(arr).to(DEVICE))
 
+    # Fast exact 2-limb int64 LUT (hi * 2^33 + lo = (v/2)^c) for int8 path when (nb/2)^c < 2^66:
+    # cuts HBM traffic 3.5x vs 7-prime LUTs, independent of number of primes, with 18-bit int64 headroom!
+    BASE_LIMB = 1 << 33
+    use_two_limb = (engine == "int8") and (b >= 1) and ((half ** c) < (1 << 66))
+    if use_two_limb:
+        hi_arr = np.empty(nb + 1, dtype=np.int64)
+        lo_arr = np.empty(nb + 1, dtype=np.int64)
+        for u in range(-half, half + 1):
+            val_exact = u ** c
+            hi = val_exact // BASE_LIMB
+            lo = val_exact - hi * BASE_LIMB
+            hi_arr[u + half] = hi
+            lo_arr[u + half] = lo
+        lut_hi = torch.from_numpy(hi_arr).to(DEVICE)
+        lut_lo = torch.from_numpy(lo_arr).to(DEVICE)
+        base_mod_p = [BASE_LIMB % p for p in primes]
+        pow2c_mod_p = [pow(2, c, p) for p in primes]
+
     acc = [0] * n_primes if init_acc is None else list(init_acc)
+    acc_gpu = torch.tensor(acc, dtype=torch.int64, device=DEVICE)
     t0 = time.time()
     processed_orbits = orbit_start
     total_rows_done = 0
@@ -1515,13 +1538,30 @@ def run_pi_orbits_gpu(
             A_i8 = W_i8[rm_b] * D_sl[ro_b]  # (m_len, nb) int8 in {{-1, +1}}
             if engine == "int8":
                 # torch._int_mm requires M > 16 and M,K,N multiples of 8 (K=N=nb is power of 2 >= 64)
+                wt_use = WT_split_i8 if use_two_limb else WT_i8
                 pad_m = max(32, ((m_len + 7) // 8) * 8)
                 if pad_m != m_len:
                     A_pad = torch.zeros((pad_m, nb), dtype=torch.int8, device=DEVICE)
                     A_pad[:m_len] = A_i8
-                    V_i32 = torch._int_mm(A_pad, WT_i8)[:m_len]
+                    V_i32 = torch._int_mm(A_pad, wt_use)[:m_len]
                 else:
-                    V_i32 = torch._int_mm(A_i8.contiguous(), WT_i8)
+                    V_i32 = torch._int_mm(A_i8.contiguous(), wt_use)
+                if use_two_limb:
+                    u_idx = ((V_i32 + nb) >> 1).to(torch.long)
+                    hi_t = lut_hi[u_idx]
+                    lo_t = lut_lo[u_idx]
+                    S_hi = hi_t[:, :half].sum(dim=1) - hi_t[:, half:].sum(dim=1)
+                    S_lo = lo_t[:, :half].sum(dim=1) - lo_t[:, half:].sum(dim=1)
+                    for pi, p in enumerate(primes):
+                        inner = torch.remainder(
+                            torch.remainder(S_hi, p) * base_mod_p[pi] + torch.remainder(S_lo, p), p
+                        )
+                        row_sums = torch.remainder(inner * pow2c_mod_p[pi], p)
+                        b_sum = torch.remainder(
+                            torch.remainder(row_sums * row_wt_mod_gpu[pi][rs:re], p).sum(), p
+                        )
+                        acc_gpu[pi] = torch.remainder(acc_gpu[pi] + b_sum, p)
+                    continue
                 V_idx = (V_i32 + nb).to(torch.long)
             elif engine == "float64":
                 V_f64 = torch.matmul(A_i8.to(torch.float64), WT_f64)
@@ -1534,14 +1574,17 @@ def run_pi_orbits_gpu(
                 # sum_{{r6}} sign[r6] * vc[i, r6]: max |val| <= nb * p < 2^42 << 2^63
                 row_sums = torch.remainder((vc * sign_i64.unsqueeze(0)).sum(dim=1), p)
                 # row_sums * row_wt_mod: product < p^2 < 2^60 << 2^63
-                b_sum = int(torch.remainder(row_sums * row_wt_mod_gpu[pi][rs:re], p).sum().item()) % p
-                acc[pi] = (acc[pi] + b_sum) % p
+                b_sum = torch.remainder(
+                    torch.remainder(row_sums * row_wt_mod_gpu[pi][rs:re], p).sum(), p
+                )
+                acc_gpu[pi] = torch.remainder(acc_gpu[pi] + b_sum, p)
 
         total_rows_done += nreps
         oi = oj
         processed_orbits = oi
         if checkpoint_path and (oi - last_ckpt >= checkpoint_every or oi == n_orbs):
             torch.cuda.synchronize()
+            acc = [int(x) for x in acc_gpu.tolist()]
             ckpt = {{
                 "a": a, "b": b, "c": c, "engine": engine,
                 "orbit_next": oi, "total_orbits": len(orbs_m),
@@ -1556,6 +1599,7 @@ def run_pi_orbits_gpu(
             print(f"[k={{a}}] orbits {{oi}}/{{len(orbs_m)}} ({{100.0*oi/len(orbs_m):.1f}}%) rows={{total_rows_done:,}} elapsed={{time.time()-t0:.1f}}s", flush=True)
 
     torch.cuda.synchronize()
+    acc = [int(x) for x in acc_gpu.tolist()]
     return acc, time.time() - t0, total_rows_done
 
 
