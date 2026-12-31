@@ -1,0 +1,470 @@
+{
+  "autonomous_rsi_default_enabled": false,
+  "cold_round1_solved_delta": 3,
+  "engine_loop": {
+    "arm": "engine_loop",
+    "attempt_summary": {
+      "attempts_sha256": "cab88ee09b87b7250fe0f6d49cc10a5c24efec10f3e9910a38c2017f92061ed7",
+      "completion_tokens": 6061,
+      "failed_attempts": 10,
+      "failure_reason_counts": {
+        "promotion_gate_failed:blind_3mode_audit:missing_blind_audits": 8,
+        "stock_lean_failed: this file\nwarning: <local_home>/.cache/physproof-r6/tmp/pp-eng-std-9t88tghc/EngineStdCand.lean: impor": 1,
+        "stock_lean_failed: this file\nwarning: <local_home>/.cache/physproof-r6/tmp/pp-eng-std-xt6ghjoh/EngineStdCand.lean: impor": 1
+      },
+      "gate_counts": {
+        "blind_3mode_audit": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 0,
+          "skipped": 0
+        },
+        "dual_kernel_cic0": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "model_policy": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "prefilter_epistemic_interlock": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "prefilter_forbidden_tactics": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "prefilter_statement_pin": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "prober": {
+          "fail": 2,
+          "not_applicable": 0,
+          "pass": 8,
+          "skipped": 0
+        },
+        "source_and_cone": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 10,
+          "skipped": 0
+        },
+        "stock_lean_v4_37": {
+          "fail": 2,
+          "not_applicable": 0,
+          "pass": 8,
+          "skipped": 0
+        }
+      },
+      "promoted_attempts": 0,
+      "prompt_tokens": 7243,
+      "total_attempts": 10,
+      "total_tokens": 13304,
+      "total_wall_time_ms": 219244.593
+    },
+    "cold_round1_solve_rate": 0.875,
+    "cold_round1_solved_count": 7,
+    "model_canonical_id": "Gemini Neon (XHigh)",
+    "per_target": {
+      "unseen_cic0_chebyshev_3term_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1920,
+        "wall_time_ms": 6379.037
+      },
+      "unseen_cic0_cube_sum_bound_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1601,
+        "wall_time_ms": 6672.219
+      },
+      "unseen_cic0_lagrange_3d_cross_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2062,
+        "wall_time_ms": 8387.788
+      },
+      "unseen_cic0_weighted_am_gm_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1419,
+        "wall_time_ms": 5462.178
+      },
+      "unseen_std_hilbert_bergstrom_norm_sq": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 956,
+        "wall_time_ms": 13993.639
+      },
+      "unseen_std_kl_pinsker_log_sum_two": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1274,
+        "wall_time_ms": 13960.214
+      },
+      "unseen_std_matrix_frobenius_cauchy_sq": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2945,
+        "wall_time_ms": 147336.686
+      },
+      "unseen_std_spectral_exp_conv_bound": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1127,
+        "wall_time_ms": 17052.832
+      }
+    },
+    "solve_rate": 1.0,
+    "solved_count": 8,
+    "token_budget_utilization": 0.3326,
+    "total_attempts": 10,
+    "total_targets": 8,
+    "total_tokens": 13304,
+    "total_wall_time_ms": 219244.593
+  },
+  "generated_utc": "2026-12-31T00:12:55Z",
+  "kernel_authority": 0,
+  "max_attempts_per_target": 3,
+  "model_canonical_id": "Gemini Neon (XHigh)",
+  "paired_contingency": {
+    "both_solved": [
+      "unseen_cic0_lagrange_3d_cross_nat",
+      "unseen_cic0_chebyshev_3term_nat",
+      "unseen_std_spectral_exp_conv_bound",
+      "unseen_std_kl_pinsker_log_sum_two",
+      "unseen_std_hilbert_bergstrom_norm_sq",
+      "unseen_std_matrix_frobenius_cauchy_sq"
+    ],
+    "engine_loop_only": [
+      "unseen_cic0_weighted_am_gm_nat",
+      "unseen_cic0_cube_sum_bound_nat"
+    ],
+    "neither_solved": [],
+    "single_worker_only": []
+  },
+  "per_target": [
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1419,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "stock_lean_failed:EngineCand.lean:18:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEngineCand.lean:18:90: error: Alternative `inr` has not been provided\n'unseen_cic0_weighted_am_gm_nat' depends on axioms: [sorryAx]",
+      "single_worker_solved": false,
+      "single_worker_tokens": 1925,
+      "target_id": "unseen_cic0_weighted_am_gm_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1601,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "stock_lean_failed:EngineCand.lean:20:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEngineCand.lean:20:90: error: Alternative `inr` has not been provided\n'unseen_cic0_cube_sum_bound_nat' depends on axioms: [sorryAx]",
+      "single_worker_solved": false,
+      "single_worker_tokens": 2833,
+      "target_id": "unseen_cic0_cube_sum_bound_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 2062,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 3820,
+      "target_id": "unseen_cic0_lagrange_3d_cross_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1920,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 2886,
+      "target_id": "unseen_cic0_chebyshev_3term_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1127,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 419,
+      "target_id": "unseen_std_spectral_exp_conv_bound",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1274,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 657,
+      "target_id": "unseen_std_kl_pinsker_log_sum_two",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 956,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 225,
+      "target_id": "unseen_std_hilbert_bergstrom_norm_sq",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 3,
+      "engine_loop_cold_r1": false,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 2945,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 589,
+      "target_id": "unseen_std_matrix_frobenius_cauchy_sq",
+      "tier": "standard"
+    }
+  ],
+  "protocol_id": "r6-forge1-h2h-unseen-v1",
+  "protocol_sha256": "198d3a274a67ea8b2d3b18d8deb31f47cf508f59cad4ee649169e7c8ced8deda",
+  "schema": "physproof-engine-h2h-report/v1",
+  "single_worker": {
+    "arm": "single_worker",
+    "attempt_summary": {
+      "attempts_sha256": "1834e7d8b2d4f664862856eb0fa8d1e99676fbd80251f058d4f44d2d26e7704a",
+      "completion_tokens": 12064,
+      "failed_attempts": 16,
+      "failure_reason_counts": {
+        "promotion_gate_failed:blind_3mode_audit:missing_blind_audits": 6,
+        "stock_lean_failed:\na b : Nat\nhle : \u2200 (x k : Nat), x \u2264 x + k\nhdiff : \u2200 (x y : Nat), (\u2203 d, x + d = y) \u2228 \u2203 d, y + d = x\nh4 ": 1,
+        "stock_lean_failed: c\ne1 : Nat\nhe1 : x + e1 = y\ne2 : Nat\nhe2 : y + e2 = z\nh1 : a * y + b * x + d1 * e1 = a * x + b * y\nh2": 1,
+        "stock_lean_failed:?m.2181 \u2264 ?m.2181 + ?m.2182\nbut is expected to have type\n  a * a * (d * d) + b * b * (e * e) + c * c *": 1,
+        "stock_lean_failed:EngineCand.lean:11:6: error: Type mismatch\n  Nat.le_add_right ?m.236 ?m.237\nhas type\n  ?m.236 \u2264 ?m.236": 1,
+        "stock_lean_failed:EngineCand.lean:18:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEng": 1,
+        "stock_lean_failed:EngineCand.lean:20:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEng": 1,
+        "stock_lean_failed:disallowed_axioms:['propext']": 3,
+        "stock_lean_failed:m : (x + (x + d)) * (x * (x + d) + x * (x + d) + d * d) = (x + (x + d)) * (x * x + (x + d) * (x + d))\n": 1
+      },
+      "gate_counts": {
+        "blind_3mode_audit": {
+          "fail": 16,
+          "not_applicable": 0,
+          "pass": 0,
+          "skipped": 0
+        },
+        "dual_kernel_cic0": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 6,
+          "skipped": 0
+        },
+        "model_policy": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 16,
+          "skipped": 0
+        },
+        "prefilter_epistemic_interlock": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 16,
+          "skipped": 0
+        },
+        "prefilter_forbidden_tactics": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 16,
+          "skipped": 0
+        },
+        "prefilter_statement_pin": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 16,
+          "skipped": 0
+        },
+        "prober": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 6,
+          "skipped": 0
+        },
+        "source_and_cone": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 16,
+          "skipped": 0
+        },
+        "stock_lean_v4_37": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 6,
+          "skipped": 0
+        }
+      },
+      "promoted_attempts": 0,
+      "prompt_tokens": 1290,
+      "total_attempts": 16,
+      "total_tokens": 13354,
+      "total_wall_time_ms": 35606.494
+    },
+    "cold_round1_solve_rate": 0.5,
+    "cold_round1_solved_count": 4,
+    "model_canonical_id": "Gemini Neon (XHigh)",
+    "per_target": {
+      "unseen_cic0_chebyshev_3term_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2886,
+        "wall_time_ms": 5518.845
+      },
+      "unseen_cic0_cube_sum_bound_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": null,
+        "last_failure_reason": "stock_lean_failed:EngineCand.lean:20:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEngineCand.lean:20:90: error: Alternative `inr` has not been provided\n'unseen_cic0_cube_sum_bound_nat' depends on axioms: [sorryAx]",
+        "solved": false,
+        "total_tokens": 2833,
+        "wall_time_ms": 2053.258
+      },
+      "unseen_cic0_lagrange_3d_cross_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 3820,
+        "wall_time_ms": 6133.262
+      },
+      "unseen_cic0_weighted_am_gm_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": null,
+        "last_failure_reason": "stock_lean_failed:EngineCand.lean:18:179: error: Invalid alternative name `inr`: There are no unhandled alternatives\nEngineCand.lean:18:90: error: Alternative `inr` has not been provided\n'unseen_cic0_weighted_am_gm_nat' depends on axioms: [sorryAx]",
+        "solved": false,
+        "total_tokens": 1925,
+        "wall_time_ms": 1907.963
+      },
+      "unseen_std_hilbert_bergstrom_norm_sq": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 225,
+        "wall_time_ms": 4443.266
+      },
+      "unseen_std_kl_pinsker_log_sum_two": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 657,
+        "wall_time_ms": 5606.846
+      },
+      "unseen_std_matrix_frobenius_cauchy_sq": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 589,
+        "wall_time_ms": 5126.981
+      },
+      "unseen_std_spectral_exp_conv_bound": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 419,
+        "wall_time_ms": 4816.073
+      }
+    },
+    "solve_rate": 0.75,
+    "solved_count": 6,
+    "token_budget_utilization": 0.3338,
+    "total_attempts": 16,
+    "total_targets": 8,
+    "total_tokens": 13354,
+    "total_wall_time_ms": 35606.494
+  },
+  "solved_delta": 2,
+  "sub_neon_open_weights_disabled": true,
+  "success_rule": "kernel_verified_strict",
+  "total_targets": 8,
+  "total_token_budget": 40000,
+  "trust_tier": "class_c_empirical_unverified_by_kernel",
+  "verdict": "engine_loop_ahead"
+}
