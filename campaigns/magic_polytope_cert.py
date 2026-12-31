@@ -45,16 +45,17 @@ from forge.nanoda_fastpath import (
 )
 from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.magic_farkas_guard import (
-    CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
+    CCZ_ATTAINED_EXACT_CONE_SHA256,
+    CCZ_LOWER_EXACT_CONE_SHA256,
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    assert_unconditional_cic0_theorem,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
     validate_named_magic_state,
     validate_primal_rom_decomposition,
-    validate_split_implication_closures,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -878,42 +879,21 @@ def _ccz_dual_params(ccz: Mapping[str, Any]) -> tuple[int, int, int, int, int, t
     return target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack
 
 
-def render_ccz_lower_orbits_cic0_source(
-    theorem_short_name: str,
-    ccz: Mapping[str, Any],
-    *,
-    shared_sfx: str = "cert_magic_3q_ccz_rom_lower",
-) -> str:
-    """Lemma 1 of the |CCZ> lower bound: 1,080 vertices and dual lower slack on every expanded orbit vertex."""
-    _, _, _, subspaces, _, half_y, _, lo_slack = _ccz_dual_params(ccz)
-    return (
-        "\nnamespace MagicFarkas\n\n"
-        f"def orbits_{shared_sfx} : OrbitList := {_fmt_orbit_list(ccz['orbits'])}\n"
-        + _fmt_dual_trit_fn(shared_sfx, half_y)
-        + f"\ntheorem {theorem_short_name} :\n"
-        f"    (countVerts7 (expandOrbits orbits_{shared_sfx}) = 8 * {subspaces}) ∧\n"
-        f"    AllLoT7 dualH_{shared_sfx} {lo_slack} (expandOrbits orbits_{shared_sfx}) :=\n"
-        f"  rom7_lower_orbits_sound orbits_{shared_sfx} dualH_{shared_sfx} {lo_slack} {subspaces} rfl rfl rfl\n\n"
-        "end MagicFarkas\n"
-    )
-
-
 def render_ccz_lower_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]) -> str:
-    """Lemma 2 of the |CCZ> lower bound: given the orbit lemma, no signed decomposition has L1 norm below rom_num/bound."""
+    """No signed decomposition of the target over the 1,080 listed vertices has an L1 norm below rom_num/bound."""
     sfx = theorem_short_name
     target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack = _ccz_dual_params(ccz)
     return (
         _render_ccz_orbits_and_target(sfx, ccz)
         + _fmt_dual_trit_fn(sfx, half_y)
         + f"\ntheorem {sfx} :\n"
-        f"    ((countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
-        f"     AllLoT7 dualH_{sfx} {lo_slack} (expandOrbits orbits_{sfx})) →\n"
-        f"    ((countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
-        f"     (∀ (ws : SignedWeights) (Dw : Nat),\n"
-        f"       IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw →\n"
-        f"       {rom_num} * Dw ≤ {bound} * l1SignedW ws)) :=\n"
-        f"  rom7_lower_from_orbits_sound orbits_{sfx} target_{sfx} dualH_{sfx} "
-        f"{target_den} {scale} {_fmt_z(y0)} {bound} {lo_slack} {rom_num} {subspaces} rfl rfl rfl rfl\n\n"
+        f"    (countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
+        f"    (∀ (ws : SignedWeights) (Dw : Nat),\n"
+        f"      IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw →\n"
+        f"      {rom_num} * Dw ≤ {bound} * l1SignedW ws) :=\n"
+        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dualH_{sfx} "
+        f"{target_den} {scale} {_fmt_z(y0)} {bound} {lo_slack} {rom_num} {subspaces} "
+        f"rfl rfl rfl rfl rfl rfl rfl\n\n"
         "end MagicFarkas\n"
     )
 
@@ -1199,9 +1179,9 @@ def compile_and_verify_ccz_rom_cic0(
     out_dir: Path,
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """RoM(|CCZ>) = 23/9 as three closures: orbit lemma, dual lower bound from it, and primal attainment."""
-    lower_orbits, lower, attained = (
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """RoM(|CCZ>) = 23/9 as two unconditional closures: universal dual lower bound and primal attainment."""
+    lower, attained = (
         _export_and_dual_verify_cic0(
             cert_id=cert_id,
             target_decl=f"MagicFarkas.cert_{cert_id}",
@@ -1213,22 +1193,17 @@ def compile_and_verify_ccz_rom_cic0(
             kind=kind,
         )
         for cert_id, render, kind in (
-            ("magic_3q_ccz_rom_lower_orbits", render_ccz_lower_orbits_cic0_source, "rom_lower_bound_orbits"),
             ("magic_3q_ccz_rom_lower", render_ccz_lower_cic0_source, "rom_lower_bound"),
             ("magic_3q_ccz_rom_attained", render_ccz_attained_cic0_source, "rom_attained"),
         )
     )
-    orbits_text = gzip.decompress((out_dir / lower_orbits["ndjson_gz_filename"]).read_bytes()).decode("utf-8")
-    lower_text = gzip.decompress((out_dir / lower["ndjson_gz_filename"]).read_bytes()).decode("utf-8")
-    linkage = validate_split_implication_closures(
-        orbits_text,
-        lower_orbits["decl"],
-        lower_text,
-        lower["decl"],
-        expected_conclusion_cone_sha256=CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
-    )
-    lower["split_linkage"] = linkage
-    return lower_orbits, lower, attained
+    for cert, pinned_cone in (
+        (lower, CCZ_LOWER_EXACT_CONE_SHA256),
+        (attained, CCZ_ATTAINED_EXACT_CONE_SHA256),
+    ):
+        nd_text = gzip.decompress((out_dir / cert["ndjson_gz_filename"]).read_bytes()).decode("utf-8")
+        assert_unconditional_cic0_theorem(nd_text, cert["decl"], expected_cone_sha256=pinned_cone)
+    return lower, attained
 
 
 def corrupted_closure_mutants(
@@ -1528,39 +1503,20 @@ def exact_rom_certificates(
     })
     rows = [_exact_rom_fields(strange_cert, strange, label="3", value=3.0, proved=True)]
 
-    lower_orbits, lower, attained = compile_and_verify_ccz_rom_cic0(ccz, **run)
-    for cert, label, symbol, text in (
-        (
-            lower_orbits,
-            "3-Qubit |CCZ>, orbit dual lemma (all 1,080 vertices)",
-            "|CCZ> orbits>= -2",
-            (
-                "Orbit lemma for |CCZ>: expanding the 45 qubit-permutation orbits times 8 sign choices yields 1,080 "
-                "vertices, and the S_3-symmetric dual witness stays >= -2 on every one of them."
-            ),
-        ),
-        (
-            lower,
-            "3-Qubit |CCZ>, RoM >= 23/9 (all 1,080 vertices)",
-            "|CCZ> RoM>=23/9",
-            (
-                "Given the orbit lemma magic_3q_ccz_rom_lower_orbits, every signed decomposition of the |CCZ> vector "
-                "over those 1,080 listed vertices (63 numbers each) has an L1 norm of at least 23/9."
-            ),
-        ),
-        (
-            attained,
-            "3-Qubit |CCZ>, RoM <= 23/9 (all 1,080 vertices)",
-            "|CCZ> RoM<=23/9",
-            (
-                "One signed decomposition of the |CCZ> vector over the same 1,080 vertices has an L1 norm of at most "
-                "23/9: 8 weights of +8/36 and 28 of -1/36. With the lower bound, the value is exactly 23/9."
-            ),
-        ),
+    lower, attained = compile_and_verify_ccz_rom_cic0(ccz, **run)
+    for cert, relation, text in (
+        (lower, ">=", (
+            "Every signed decomposition of the |CCZ> vector over the 1,080 listed vertices (63 numbers each) has an L1 "
+            "norm of at least 23/9. The list is built from 45 orbits of the qubit permutations, times 8 sign choices."
+        )),
+        (attained, "<=", (
+            "One signed decomposition of the |CCZ> vector over the same 1,080 vertices has an L1 norm of at most 23/9: "
+            "8 weights of +8/36 and 28 of -1/36. With the lower bound, the value is exactly 23/9."
+        )),
     ):
         cert.update({
-            "label": label,
-            "state_symbol": symbol,
+            "label": f"3-Qubit |CCZ>, RoM {relation} 23/9 (all 1,080 vertices)",
+            "state_symbol": f"|CCZ> RoM{relation}23/9",
             "n_qubits": 3,
             "support_paulis": [pauli_index_to_label(i, 3) for i in range(63)],
             "primal_support_vertices": len(ccz["sparse_weights"]),
@@ -1772,7 +1728,6 @@ def generate_magic_polytope_receipt(
         ccz, out_dir=out_dir, kernel_wasm_path=kernel_wasm_path, noetheron_wasm_path=noetheron_wasm_path
     )
 
-    ccz_lower_row = next(c for c in cert_rows if c["id"] == "magic_3q_ccz_rom_lower")
     receipt: dict[str, Any] = {
         "schema": SCHEMA_MAGIC_FARKAS_RECEIPT,
         "kernel_authority": KERNEL_AUTHORITY,
@@ -1821,10 +1776,8 @@ def generate_magic_polytope_receipt(
         },
         "primal_dual_ccz_3q": {
             "projected_cert_id": "magic_3q_ccz",
-            "lower_orbits_cert_id": "magic_3q_ccz_rom_lower_orbits",
             "lower_bound_cert_id": "magic_3q_ccz_rom_lower",
             "attained_cert_id": "magic_3q_ccz_rom_attained",
-            "split_linkage": ccz_lower_row["split_linkage"],
             "rom_exact_label": "23/9",
             "full_vertices": len(ccz["vertices"]),
             "s3_orbits": len(ccz["orbits"]),

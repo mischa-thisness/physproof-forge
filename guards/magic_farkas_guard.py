@@ -22,9 +22,19 @@ KERNEL_AUTHORITY = 0
 SCHEMA_MAGIC_FARKAS_RECEIPT = "physproof-magic-farkas-cert/v1"
 MAX_WASM_VERIFY_MS = 200.0
 MIN_TAMPER_MUTANTS = 3
-CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256 = (
+CCZ_LOWER_EXACT_CONE_SHA256 = (
     "468cf9f774e6becc316d8a172b929c4f8eeb1faa4d4ee7ebc3274e039a81240b"
 )
+CCZ_ATTAINED_EXACT_CONE_SHA256 = (
+    "5f3a8a3fcb2029fc54bf7d8267f86bc230c17dbff6e9f86c5ec611b252d33e0a"
+)
+UNCONDITIONAL_BOUND_KINDS = frozenset({
+    "farkas_separation",
+    "strong_duality_exact_rom",
+    "quad_strong_duality_exact_rom",
+    "rom_lower_bound",
+    "rom_attained",
+})
 
 
 class MagicFarkasGuardError(ValueError):
@@ -314,134 +324,58 @@ def _expr_is_closed(exprs: Mapping[int, Mapping[str, Any]], root_eid: int) -> bo
     return True
 
 
-def _synthetic_thm_view(
-    closure: NdjsonClosure,
-    *,
-    decl_name: str,
-    name_str: str,
-    name_segments: tuple[tuple[str, Any], ...],
-    name_tokens: bytes,
-    type_eid: int,
-    level_params: Sequence[Any],
-) -> NdjsonClosure:
-    """Create a view of `closure` where `decl_name` has type `type_eid` for exact cone hashing."""
-    names = dict(closure.names)
-    segs = dict(closure.name_segments)
-    toks = dict(closure.name_tokens)
-    nid = max(names.keys(), default=0) + 1
-    names[nid] = name_str
-    segs[nid] = name_segments
-    toks[nid] = name_tokens
-    decls = dict(closure.decls)
-    decls[decl_name] = (
-        "thm",
-        {"name": nid, "levelParams": list(level_params), "type": type_eid, "value": type_eid},
-    )
-    return NdjsonClosure(
-        meta=closure.meta,
-        names=names,
-        name_segments=segs,
-        name_tokens=toks,
-        levels=closure.levels,
-        exprs=closure.exprs,
-        decls=decls,
-        inductive_blocks=closure.inductive_blocks,
-    )
+def _strip_mdata(exprs: Mapping[int, Mapping[str, Any]], eid: int) -> int:
+    while "mdata" in exprs.get(eid, {}):
+        eid = int(exprs[eid]["mdata"]["expr"])
+    return eid
 
 
-def validate_split_implication_closures(
-    lemma_ndjson_text: str,
-    lemma_decl: str,
-    main_ndjson_text: str,
-    main_decl: str,
+def _is_false_const(closure: NdjsonClosure, eid: int) -> bool:
+    rec = closure.exprs.get(_strip_mdata(closure.exprs, eid), {})
+    if "const" not in rec:
+        return False
+    return closure.names.get(int(rec["const"]["name"])) == "False"
+
+
+def assert_unconditional_cic0_theorem(
+    ndjson_text: str,
+    decl: str,
     *,
-    expected_conclusion_cone_sha256: str | None = None,
+    expected_cone_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Fail-closed modus-ponens check linking two pure-CIC_0 closures (`P` and `P -> Q`).
-
-    Verifies strictly from the two NDJSON closures that:
-      1. Both closures pass `ndjson_pin --tier zero_axiom` (0 axioms, 0 quots, 0 opaques, `thm`).
-      2. `main_decl` has a non-dependent implication type `P -> Q` (`Q` contains no free `bvar`).
-      3. `lemma_decl`'s statement & full transitive definitional type cone SHA-256 equals `P`'s
-         statement & full transitive definitional type cone SHA-256 in `main_decl`'s closure.
-      4. If `expected_conclusion_cone_sha256` is given, `Q`'s statement & full transitive type
-         cone SHA-256 matches it bit-for-bit.
-    """
+    """Fail-closed check that `decl` is a zero-axiom unconditional theorem (not `P -> Q`) matching its cone pin."""
     try:
-        lemma_cl = parse_ndjson_lines(lemma_ndjson_text.splitlines())
-        main_cl = parse_ndjson_lines(main_ndjson_text.splitlines())
+        cl = parse_ndjson_lines(ndjson_text.splitlines())
     except Exception as exc:
-        raise MagicFarkasGuardError(f"split closure parse failed: {exc}") from exc
+        raise MagicFarkasGuardError(f"closure parse failed for {decl}: {exc}") from exc
 
-    lemma_pin = compute_ndjson_kernel_pin(lemma_cl, lemma_decl, tier="zero_axiom")
-    main_pin = compute_ndjson_kernel_pin(main_cl, main_decl, tier="zero_axiom")
-    if not lemma_pin.get("policy_ok") or not main_pin.get("policy_ok"):
+    pin = compute_ndjson_kernel_pin(cl, decl, tier="zero_axiom")
+    if not pin.get("policy_ok"):
         raise MagicFarkasGuardError(
-            f"split closure zero_axiom policy failed: lemma={lemma_pin.get('policy_violations')} "
-            f"main={main_pin.get('policy_violations')}"
+            f"{decl}: zero_axiom policy failed: {pin.get('policy_violations')}"
         )
 
-    _, lemma_payload = lemma_cl.decls[lemma_decl]
-    _, main_payload = main_cl.decls[main_decl]
-    main_ty_eid = int(main_payload["type"])
-    while "mdata" in main_cl.exprs.get(main_ty_eid, {}):
-        main_ty_eid = int(main_cl.exprs[main_ty_eid]["mdata"]["expr"])
-    main_ty_rec = main_cl.exprs.get(main_ty_eid, {})
-    if "forallE" not in main_ty_rec:
-        raise MagicFarkasGuardError(f"{main_decl} type is not an implication P -> Q")
-    premise_eid = int(main_ty_rec["forallE"]["type"])
-    conclusion_eid = int(main_ty_rec["forallE"]["body"])
-    if not _expr_is_closed(main_cl.exprs, conclusion_eid):
-        raise MagicFarkasGuardError(f"{main_decl} conclusion depends on its premise binder (not P -> Q)")
+    _, payload = cl.decls[decl]
+    ty_eid = _strip_mdata(cl.exprs, int(payload["type"]))
+    ty_rec = cl.exprs.get(ty_eid, {})
+    if "forallE" in ty_rec:
+        body_eid = int(ty_rec["forallE"]["body"])
+        if _expr_is_closed(cl.exprs, body_eid) and not _is_false_const(cl, body_eid):
+            raise MagicFarkasGuardError(
+                f"{decl} is a conditional implication (P -> Q), not an unconditional bound"
+            )
 
-    lnid = int(lemma_payload["name"])
-    mnid = int(main_payload["name"])
-    premise_view = _synthetic_thm_view(
-        main_cl,
-        decl_name=lemma_decl,
-        name_str=lemma_cl.names[lnid],
-        name_segments=lemma_cl.name_segments[lnid],
-        name_tokens=lemma_cl.name_tokens[lnid],
-        type_eid=premise_eid,
-        level_params=lemma_payload.get("levelParams") or [],
-    )
-    conclusion_view = _synthetic_thm_view(
-        main_cl,
-        decl_name=main_decl,
-        name_str=main_cl.names[mnid],
-        name_segments=main_cl.name_segments[mnid],
-        name_tokens=main_cl.name_tokens[mnid],
-        type_eid=conclusion_eid,
-        level_params=main_payload.get("levelParams") or [],
-    )
-    premise_pin = compute_ndjson_kernel_pin(premise_view, lemma_decl, tier="zero_axiom")
-    conclusion_pin = compute_ndjson_kernel_pin(conclusion_view, main_decl, tier="zero_axiom")
-    if (
-        lemma_pin["kernel_statement_sha256"] != premise_pin["kernel_statement_sha256"]
-        or lemma_pin["kernel_statement_and_type_cone_sha256"]
-        != premise_pin["kernel_statement_and_type_cone_sha256"]
-    ):
+    if expected_cone_sha256 is not None and pin["kernel_statement_and_type_cone_sha256"] != expected_cone_sha256:
         raise MagicFarkasGuardError(
-            f"split lemma {lemma_decl} does not match premise of {main_decl}: "
-            f"lemma={lemma_pin['kernel_statement_and_type_cone_sha256']} != "
-            f"premise={premise_pin['kernel_statement_and_type_cone_sha256']}"
+            f"{decl} statement cone drifted from pinned exact bound: "
+            f"{pin['kernel_statement_and_type_cone_sha256']} != {expected_cone_sha256}"
         )
-    if (
-        expected_conclusion_cone_sha256 is not None
-        and conclusion_pin["kernel_statement_and_type_cone_sha256"] != expected_conclusion_cone_sha256
-    ):
-        raise MagicFarkasGuardError(
-            f"split conclusion of {main_decl} drifted from pinned cone: "
-            f"{conclusion_pin['kernel_statement_and_type_cone_sha256']} != {expected_conclusion_cone_sha256}"
-        )
+
     return {
-        "lemma_decl": lemma_decl,
-        "main_decl": main_decl,
-        "modus_ponens_valid": True,
-        "premise_statement_sha256": premise_pin["kernel_statement_sha256"],
-        "premise_cone_sha256": premise_pin["kernel_statement_and_type_cone_sha256"],
-        "conclusion_statement_sha256": conclusion_pin["kernel_statement_sha256"],
-        "conclusion_cone_sha256": conclusion_pin["kernel_statement_and_type_cone_sha256"],
+        "decl": decl,
+        "unconditional": True,
+        "kernel_statement_sha256": pin["kernel_statement_sha256"],
+        "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
     }
 
 
@@ -495,23 +429,22 @@ def validate_magic_cert_receipt(
             raise MagicFarkasGuardError(
                 f"{cid}: noetheron_wasm_ms={n_ms} exceeds < {max_wasm_ms} ms budget"
             )
-
-    ccz_meta = receipt.get("primal_dual_ccz_3q")
-    if isinstance(ccz_meta, Mapping) and "split_linkage" in ccz_meta:
-        link = ccz_meta.get("split_linkage")
-        if not isinstance(link, Mapping) or link.get("modus_ponens_valid") is not True:
-            raise MagicFarkasGuardError("primal_dual_ccz_3q.split_linkage.modus_ponens_valid must be True")
-        by_id = {str(c.get("id")): c for c in certs}
-        orb_id = str(ccz_meta.get("lower_orbits_cert_id") or "")
-        low_id = str(ccz_meta.get("lower_bound_cert_id") or "")
-        if orb_id not in by_id or low_id not in by_id:
+        is_conditional = bool(cert.get("conditional")) or bool(cert.get("requires_lemma"))
+        if is_conditional and (
+            cert.get("kind") in UNCONDITIONAL_BOUND_KINDS or cert.get("full_rom_exact_proved") is True
+        ):
             raise MagicFarkasGuardError(
-                f"primal_dual_ccz_3q split certificates missing from receipt: {orb_id!r}, {low_id!r}"
+                f"{cid}: conditional implication cannot be labelled as an unconditional bound ({cert.get('kind')!r})"
             )
-        if link.get("premise_cone_sha256") != by_id[orb_id].get("kernel_statement_and_type_cone_sha256"):
-            raise MagicFarkasGuardError("primal_dual_ccz_3q split premise cone hash mismatch")
-        if link.get("conclusion_cone_sha256") != CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256:
-            raise MagicFarkasGuardError("primal_dual_ccz_3q split conclusion cone hash mismatch")
+        pinned_cone = {
+            "magic_3q_ccz_rom_lower": CCZ_LOWER_EXACT_CONE_SHA256,
+            "magic_3q_ccz_rom_attained": CCZ_ATTAINED_EXACT_CONE_SHA256,
+        }.get(cid)
+        if pinned_cone is not None and cert.get("kernel_statement_and_type_cone_sha256") != pinned_cone:
+            raise MagicFarkasGuardError(
+                f"{cid}: statement cone hash drifted from pinned exact bound "
+                f"({cert.get('kernel_statement_and_type_cone_sha256')!r} != {pinned_cone!r})"
+            )
 
     mutants = receipt.get("tamper_mutants")
     if not isinstance(mutants, list) or len(mutants) < MIN_TAMPER_MUTANTS:
