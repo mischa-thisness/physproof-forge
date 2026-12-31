@@ -2960,6 +2960,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_engine_runner.TestEngineRunner.test_negative_head_to_head_fairness_guards_fail_closed",
         description="Disables identical shared Round-1 task-block check between arms in forge.engine_runner.evaluate_head_to_head_comparison",
     ),
+    GuardMutant(
+        mutant_id="engine_runner_h2h_compiler_only_exact_match_disabled",
+        rel_path="forge/engine_runner.py",
+        anchor='                if str(curr_rec["prompt_text"]) != expected_repair_prompt:',
+        replacement='                if False and str(curr_rec["prompt_text"]) != expected_repair_prompt:',
+        positive_test="tests.test_engine_runner.TestEngineRunner.test_positive_head_to_head_protocol_and_honest_comparison",
+        negative_test="tests.test_engine_runner.TestEngineRunner.test_negative_head_to_head_fairness_guards_fail_closed",
+        description="Disables exact full-string verbatim compiler-only repair prompt equality check in forge.engine_runner._validate_arm_attempts",
+    ),
+    GuardMutant(
+        mutant_id="engine_runner_h2h_contiguous_round_idx_disabled",
+        rel_path="forge/engine_runner.py",
+        anchor='            if int(rec["round_idx"]) != expected_r:',
+        replacement='            if False and int(rec["round_idx"]) != expected_r:',
+        positive_test="tests.test_engine_runner.TestEngineRunner.test_positive_head_to_head_protocol_and_honest_comparison",
+        negative_test="tests.test_engine_runner.TestEngineRunner.test_negative_head_to_head_fairness_guards_fail_closed",
+        description="Disables contiguous 1..k round_idx enforcement per target in forge.engine_runner._validate_arm_attempts",
+    ),
     # --- campaigns/crsi_sim_bakeoff.py (strict X_evolve-only distillation firewall) ---
     GuardMutant(
         mutant_id="bakeoff_strict_evolve_only_rule_firewall_disabled",

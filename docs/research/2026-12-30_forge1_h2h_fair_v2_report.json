@@ -1,0 +1,737 @@
+{
+  "autonomous_rsi_default_enabled": false,
+  "cold_round1_solved_delta": 3,
+  "engine_loop": {
+    "arm": "engine_loop",
+    "attempt_summary": {
+      "attempts_sha256": "b6c69ec5c2dcd4f50483406ec630ac7456d7a45da3607fdb07e81865616aef5b",
+      "completion_tokens": 5414,
+      "failed_attempts": 14,
+      "failure_reason_counts": {
+        "promotion_gate_failed:blind_3mode_audit:missing_blind_audits": 12,
+        "stock_lean_failed:<local_home>/.cache/physproof-r6/scratch/f1v2_tmp_exact/pp-eng-std-hsw3_xhw/EngineStdCand.lean:25:35: ": 1,
+        "stock_lean_failed:<local_home>/.cache/physproof-r6/scratch/f1v2_tmp_exact/pp-eng-std-lsc0x1br/EngineStdCand.lean:20:32: ": 1
+      },
+      "gate_counts": {
+        "blind_3mode_audit": {
+          "fail": 14,
+          "not_applicable": 0,
+          "pass": 0,
+          "skipped": 0
+        },
+        "dual_kernel_cic0": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "model_policy": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "prefilter_epistemic_interlock": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "prefilter_forbidden_tactics": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "prefilter_statement_pin": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "prober": {
+          "fail": 2,
+          "not_applicable": 0,
+          "pass": 12,
+          "skipped": 0
+        },
+        "source_and_cone": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 14,
+          "skipped": 0
+        },
+        "stock_lean_v4_37": {
+          "fail": 2,
+          "not_applicable": 0,
+          "pass": 12,
+          "skipped": 0
+        }
+      },
+      "promoted_attempts": 0,
+      "prompt_tokens": 7250,
+      "total_attempts": 14,
+      "total_tokens": 12664,
+      "total_wall_time_ms": 104066.969
+    },
+    "cold_round1_solve_rate": 0.8333,
+    "cold_round1_solved_count": 10,
+    "model_canonical_id": "Gemini Neon (XHigh)",
+    "outcome_breakdown": {
+      "compiled_kernel_verified_attempts": 12,
+      "compiled_lacking_audit_attempts": 12,
+      "compiler_or_gate_refused_attempts": 2,
+      "fully_promoted_attempts": 0
+    },
+    "per_target": {
+      "unseen_v2_cic0_bernoulli_nat_pow": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1036,
+        "wall_time_ms": 5110.983
+      },
+      "unseen_v2_cic0_fermat_cube_mod3_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1023,
+        "wall_time_ms": 3119.732
+      },
+      "unseen_v2_cic0_list_foldl_add_shift": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 593,
+        "wall_time_ms": 2943.628
+      },
+      "unseen_v2_cic0_nicomachus_step_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1213,
+        "wall_time_ms": 3253.475
+      },
+      "unseen_v2_cic0_quad_le_pow4_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1108,
+        "wall_time_ms": 4518.975
+      },
+      "unseen_v2_cic0_sum_sq_div6_nat": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1179,
+        "wall_time_ms": 3647.294
+      },
+      "unseen_v2_std_exp_jensen_fin": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 861,
+        "wall_time_ms": 10418.856
+      },
+      "unseen_v2_std_harmonic_arith_three": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 798,
+        "wall_time_ms": 8100.515
+      },
+      "unseen_v2_std_hilbert_apollonius_median": {
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "first_solved_round": 2,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1796,
+        "wall_time_ms": 16618.78
+      },
+      "unseen_v2_std_log_three_am_gm": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 705,
+        "wall_time_ms": 11651.223
+      },
+      "unseen_v2_std_matrix_sym_skew_orthog": {
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "first_solved_round": 2,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1701,
+        "wall_time_ms": 16240.092
+      },
+      "unseen_v2_std_trig_chord_sq": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 651,
+        "wall_time_ms": 18443.416
+      }
+    },
+    "solve_rate": 1.0,
+    "solved_count": 12,
+    "token_budget_utilization": 0.2111,
+    "total_attempts": 14,
+    "total_targets": 12,
+    "total_tokens": 12664,
+    "total_wall_time_ms": 104066.969
+  },
+  "generated_utc": "2026-12-31T05:14:28Z",
+  "kernel_authority": 0,
+  "max_attempts_per_target": 3,
+  "model_canonical_id": "Gemini Neon (XHigh)",
+  "paired_contingency": {
+    "both_solved": [
+      "unseen_v2_cic0_bernoulli_nat_pow",
+      "unseen_v2_cic0_quad_le_pow4_nat",
+      "unseen_v2_cic0_sum_sq_div6_nat",
+      "unseen_v2_cic0_fermat_cube_mod3_nat",
+      "unseen_v2_cic0_nicomachus_step_nat",
+      "unseen_v2_cic0_list_foldl_add_shift",
+      "unseen_v2_std_trig_chord_sq",
+      "unseen_v2_std_exp_jensen_fin",
+      "unseen_v2_std_log_three_am_gm",
+      "unseen_v2_std_hilbert_apollonius_median",
+      "unseen_v2_std_matrix_sym_skew_orthog",
+      "unseen_v2_std_harmonic_arith_three"
+    ],
+    "engine_loop_only": [],
+    "neither_solved": [],
+    "single_worker_only": []
+  },
+  "per_target": [
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1036,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 1966,
+      "target_id": "unseen_v2_cic0_bernoulli_nat_pow",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1108,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 2173,
+      "target_id": "unseen_v2_cic0_quad_le_pow4_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1179,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 2351,
+      "target_id": "unseen_v2_cic0_sum_sq_div6_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1023,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 2505,
+      "target_id": "unseen_v2_cic0_fermat_cube_mod3_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1213,
+      "single_worker_attempts": 3,
+      "single_worker_cold_r1": false,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 2235,
+      "target_id": "unseen_v2_cic0_nicomachus_step_nat",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 593,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 287,
+      "target_id": "unseen_v2_cic0_list_foldl_add_shift",
+      "tier": "zero_axiom"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 651,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 388,
+      "target_id": "unseen_v2_std_trig_chord_sq",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 861,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 682,
+      "target_id": "unseen_v2_std_exp_jensen_fin",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 705,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 463,
+      "target_id": "unseen_v2_std_log_three_am_gm",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 2,
+      "engine_loop_cold_r1": false,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1796,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 543,
+      "target_id": "unseen_v2_std_hilbert_apollonius_median",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 2,
+      "engine_loop_cold_r1": false,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 1701,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 602,
+      "target_id": "unseen_v2_std_matrix_sym_skew_orthog",
+      "tier": "standard"
+    },
+    {
+      "engine_loop_attempts": 1,
+      "engine_loop_cold_r1": true,
+      "engine_loop_last_failure": "",
+      "engine_loop_solved": true,
+      "engine_loop_tokens": 798,
+      "single_worker_attempts": 1,
+      "single_worker_cold_r1": true,
+      "single_worker_last_failure": "",
+      "single_worker_solved": true,
+      "single_worker_tokens": 391,
+      "target_id": "unseen_v2_std_harmonic_arith_three",
+      "tier": "standard"
+    }
+  ],
+  "protocol_id": "r6-forge1-h2h-fair-v2-exact",
+  "protocol_sha256": "7fcf6fec0781cbf918822827088ba12ca0aa8786130547e17ef3133ed4001aaf",
+  "schema": "physproof-engine-h2h-report/v1",
+  "single_worker": {
+    "arm": "single_worker",
+    "attempt_summary": {
+      "attempts_sha256": "86d1544e17f176a138d8e9810b5bb68510f9169e53041b294fc547d3bd864393",
+      "completion_tokens": 8805,
+      "failed_attempts": 22,
+      "failure_reason_counts": {
+        "promotion_gate_failed:blind_3mode_audit:missing_blind_audits": 12,
+        "stock_lean_failed:EngineCand.lean:9:54: error: No goals to be solved\n'unseen_v2_cic0_sum_sq_div6_nat' depends on axioms:": 1,
+        "stock_lean_failed:disallowed_axioms:['propext']": 8,
+        "stock_lean_failed:ind an occurrence of the pattern\n  3 * k + n + 3 * t\nin the target expression\n  3 * k + n + (3 * (n * ": 1
+      },
+      "gate_counts": {
+        "blind_3mode_audit": {
+          "fail": 22,
+          "not_applicable": 0,
+          "pass": 0,
+          "skipped": 0
+        },
+        "dual_kernel_cic0": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 12,
+          "skipped": 0
+        },
+        "model_policy": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 22,
+          "skipped": 0
+        },
+        "prefilter_epistemic_interlock": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 22,
+          "skipped": 0
+        },
+        "prefilter_forbidden_tactics": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 22,
+          "skipped": 0
+        },
+        "prefilter_statement_pin": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 22,
+          "skipped": 0
+        },
+        "prober": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 12,
+          "skipped": 0
+        },
+        "source_and_cone": {
+          "fail": 0,
+          "not_applicable": 0,
+          "pass": 22,
+          "skipped": 0
+        },
+        "stock_lean_v4_37": {
+          "fail": 10,
+          "not_applicable": 0,
+          "pass": 12,
+          "skipped": 0
+        }
+      },
+      "promoted_attempts": 0,
+      "prompt_tokens": 5781,
+      "total_attempts": 22,
+      "total_tokens": 14586,
+      "total_wall_time_ms": 57763.877
+    },
+    "cold_round1_solve_rate": 0.5833,
+    "cold_round1_solved_count": 7,
+    "model_canonical_id": "Gemini Neon (XHigh)",
+    "outcome_breakdown": {
+      "compiled_kernel_verified_attempts": 12,
+      "compiled_lacking_audit_attempts": 12,
+      "compiler_or_gate_refused_attempts": 10,
+      "fully_promoted_attempts": 0
+    },
+    "per_target": {
+      "unseen_v2_cic0_bernoulli_nat_pow": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 1966,
+        "wall_time_ms": 3900.706
+      },
+      "unseen_v2_cic0_fermat_cube_mod3_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2505,
+        "wall_time_ms": 3168.12
+      },
+      "unseen_v2_cic0_list_foldl_add_shift": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 287,
+        "wall_time_ms": 3292.905
+      },
+      "unseen_v2_cic0_nicomachus_step_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2235,
+        "wall_time_ms": 3134.651
+      },
+      "unseen_v2_cic0_quad_le_pow4_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2173,
+        "wall_time_ms": 3224.128
+      },
+      "unseen_v2_cic0_sum_sq_div6_nat": {
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "first_solved_round": 3,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 2351,
+        "wall_time_ms": 3247.921
+      },
+      "unseen_v2_std_exp_jensen_fin": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 682,
+        "wall_time_ms": 5035.844
+      },
+      "unseen_v2_std_harmonic_arith_three": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 391,
+        "wall_time_ms": 7869.242
+      },
+      "unseen_v2_std_hilbert_apollonius_median": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 543,
+        "wall_time_ms": 5551.813
+      },
+      "unseen_v2_std_log_three_am_gm": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 463,
+        "wall_time_ms": 4742.289
+      },
+      "unseen_v2_std_matrix_sym_skew_orthog": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 602,
+        "wall_time_ms": 6548.474
+      },
+      "unseen_v2_std_trig_chord_sq": {
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "first_solved_round": 1,
+        "last_failure_reason": "",
+        "solved": true,
+        "total_tokens": 388,
+        "wall_time_ms": 8047.784
+      }
+    },
+    "solve_rate": 1.0,
+    "solved_count": 12,
+    "token_budget_utilization": 0.2431,
+    "total_attempts": 22,
+    "total_targets": 12,
+    "total_tokens": 14586,
+    "total_wall_time_ms": 57763.877
+  },
+  "solved_delta": 0,
+  "statistical_test": {
+    "by_tier": {
+      "standard": {
+        "cold_round1": {
+          "both_solved": 4,
+          "delta": -2,
+          "engine_loop_only": 0,
+          "mcnemar_exact": {
+            "alpha": 0.05,
+            "b_engine_loop_only": 0,
+            "c_single_worker_only": 2,
+            "discordant_pairs": 2,
+            "p_value_two_sided": 0.5,
+            "significant_at_alpha": false,
+            "test": "paired_exact_mcnemar_two_sided"
+          },
+          "n_paired": 6,
+          "neither_solved": 0,
+          "single_worker_only": 2
+        },
+        "engine_loop_attempts": 8,
+        "engine_loop_cold_r1": 4,
+        "engine_loop_solved": 6,
+        "engine_loop_tokens": 6512,
+        "single_worker_attempts": 6,
+        "single_worker_cold_r1": 6,
+        "single_worker_solved": 6,
+        "single_worker_tokens": 3069,
+        "solved": {
+          "both_solved": 6,
+          "delta": 0,
+          "engine_loop_only": 0,
+          "mcnemar_exact": {
+            "alpha": 0.05,
+            "b_engine_loop_only": 0,
+            "c_single_worker_only": 0,
+            "discordant_pairs": 0,
+            "p_value_two_sided": 1.0,
+            "significant_at_alpha": false,
+            "test": "paired_exact_mcnemar_two_sided"
+          },
+          "n_paired": 6,
+          "neither_solved": 0,
+          "single_worker_only": 0
+        },
+        "total_targets": 6
+      },
+      "zero_axiom": {
+        "cold_round1": {
+          "both_solved": 1,
+          "delta": 5,
+          "engine_loop_only": 5,
+          "mcnemar_exact": {
+            "alpha": 0.05,
+            "b_engine_loop_only": 5,
+            "c_single_worker_only": 0,
+            "discordant_pairs": 5,
+            "p_value_two_sided": 0.0625,
+            "significant_at_alpha": false,
+            "test": "paired_exact_mcnemar_two_sided"
+          },
+          "n_paired": 6,
+          "neither_solved": 0,
+          "single_worker_only": 0
+        },
+        "engine_loop_attempts": 6,
+        "engine_loop_cold_r1": 6,
+        "engine_loop_solved": 6,
+        "engine_loop_tokens": 6152,
+        "single_worker_attempts": 16,
+        "single_worker_cold_r1": 1,
+        "single_worker_solved": 6,
+        "single_worker_tokens": 11517,
+        "solved": {
+          "both_solved": 6,
+          "delta": 0,
+          "engine_loop_only": 0,
+          "mcnemar_exact": {
+            "alpha": 0.05,
+            "b_engine_loop_only": 0,
+            "c_single_worker_only": 0,
+            "discordant_pairs": 0,
+            "p_value_two_sided": 1.0,
+            "significant_at_alpha": false,
+            "test": "paired_exact_mcnemar_two_sided"
+          },
+          "n_paired": 6,
+          "neither_solved": 0,
+          "single_worker_only": 0
+        },
+        "total_targets": 6
+      }
+    },
+    "method": "paired_exact_mcnemar_two_sided",
+    "overall_cold_round1": {
+      "both_solved": 5,
+      "delta": 3,
+      "engine_loop_only": 5,
+      "mcnemar_exact": {
+        "alpha": 0.05,
+        "b_engine_loop_only": 5,
+        "c_single_worker_only": 2,
+        "discordant_pairs": 7,
+        "p_value_two_sided": 0.453125,
+        "significant_at_alpha": false,
+        "test": "paired_exact_mcnemar_two_sided"
+      },
+      "n_paired": 12,
+      "neither_solved": 0,
+      "single_worker_only": 2
+    },
+    "overall_solved": {
+      "both_solved": 12,
+      "delta": 0,
+      "engine_loop_only": 0,
+      "mcnemar_exact": {
+        "alpha": 0.05,
+        "b_engine_loop_only": 0,
+        "c_single_worker_only": 0,
+        "discordant_pairs": 0,
+        "p_value_two_sided": 1.0,
+        "significant_at_alpha": false,
+        "test": "paired_exact_mcnemar_two_sided"
+      },
+      "n_paired": 12,
+      "neither_solved": 0,
+      "single_worker_only": 0
+    }
+  },
+  "sub_neon_open_weights_disabled": true,
+  "success_rule": "kernel_verified_strict",
+  "total_targets": 12,
+  "total_token_budget": 60000,
+  "trust_tier": "class_c_empirical_unverified_by_kernel",
+  "verdict": "tied"
+}
