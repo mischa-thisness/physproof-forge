@@ -26,12 +26,17 @@ from control.lifted_sdp_batch import find_certificate_fast
 from control.lifted_search import SearchFailure
 from control.polytope_crown_nd import cartpole_zoh_step_real, eval_mlp4_exact_q20, load_certified_cartpole4d
 
+from forge.lifted_theory import statement_pin
+
 Q = 1 << 20
+FORGE2_CARTPOLE_PIN = "cdd808848d92c6a6aae5bdc2499b01d19f96ef0cda55ecf0bc3e6f16a1a9a08d"
 
 
 class TestCartPoleExactParity(unittest.TestCase):
     def test_cartpole_circuit_matches_polytope_crown_nd_and_lean_spec(self) -> None:
         spec = load_certified_cartpole4d()[0]
+        sys_canon = cartpole4d_loop(rho=(31, 5), eps=1073, actuator_error=F(1, 1024), use_clamp=True, name="cartpole4d")
+        self.assertEqual(statement_pin(sys_canon, "cartpole4d"), FORGE2_CARTPOLE_PIN)
         sys_cp = cartpole4d_loop(rho=(31, 5), eps=1073, actuator_error=F(0), use_clamp=True)
         self.assertEqual((sys_cp.n, sys_cp.c, sys_cp.eps, sys_cp.rn, sys_cp.m), (4, 107374, 1073, 31, 5))
         rng = random.Random(101)

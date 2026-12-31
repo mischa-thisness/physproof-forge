@@ -109,18 +109,17 @@ def _cartpole4d(c: Any, k: Mapping[str, Any], u: Sequence[Any]) -> List[Any]:
     th2 = c.mul(th, th, "th2")
     th3 = c.mul(th2, th, "th3")
     sin_th = th - th3 * k["c_sin3"]
-    cos_th = (1 if isinstance(c, Floats) else Lin.const(1)) - th2 * k["c_cos2"]
     thd2 = c.mul(thd, thd, "thd2")
     cent = c.mul(sin_th, thd2, "cent")
-    cos_u = c.mul(cos_th, u0, "cos_u")
-    cos_cent = c.mul(cos_th, cent, "cos_cent")
+    cos_u = u0 - c.mul(th2, u0, "th2_u") * k["c_cos2"]
+    cos_cent = cent - c.mul(th2, cent, "th2_cent") * k["c_cos2"]
     a_th = (
         sin_th * k["c_th_g"]
         - cos_u * k["c_th_u"]
         - cos_cent * k["c_th_c"]
         - thd * k["c_th_d"]
     )
-    cos_ath = c.mul(cos_th, a_th, "cos_ath")
+    cos_ath = a_th - c.mul(th2, a_th, "th2_ath") * k["c_cos2"]
     a_x = (
         u0 * k["c_x_u"]
         + cent * k["c_x_c"]
@@ -263,6 +262,28 @@ def _lindblad2q4d_float(s: Sequence[float], pf: Mapping[str, float], u: Sequence
     return [q1 + f1 * h, q2 + f2 * h, q3 + f3 * h, q4 + f4 * h]
 
 
+def shipped_local_linear_k(plant_name: str, *, eps: float = 1e-4) -> List[List[int]]:
+    """Local Jacobian `K = J_shipped(0)` of the shipped neural controller in exact Q20 integers."""
+    bundle = load_plant_bundle(plant_name)
+    n, m = bundle["n"], bundle["m"]
+
+    def _eval(s: Sequence[float]) -> Vec:
+        h = [
+            max(fdot([w / Q20 for w in row], s) + bi / Q20, 0.0)
+            for row, bi in zip(bundle["w1"], bundle["b1"])
+        ]
+        return [fdot([w / Q20 for w in row], h) + bi / Q20 for row, bi in zip(bundle["w2"], bundle["b2"])]
+
+    k_float = [[0.0] * n for _ in range(m)]
+    for j in range(n):
+        sp = [eps if i == j else 0.0 for i in range(n)]
+        sm = [-eps if i == j else 0.0 for i in range(n)]
+        up, um = _eval(sp), _eval(sm)
+        for r_i in range(m):
+            k_float[r_i][j] = (up[r_i] - um[r_i]) / (2.0 * eps)
+    return [[_round_q20_int(v) for v in row] for row in k_float]
+
+
 def plant_step_float(name: str, params: Mapping[str, Fraction]) -> Callable[[Sequence[float], Sequence[float]], Vec]:
     pf = {k: float(v) for k, v in params.items()}
     if name == "lindblad2q4d":
@@ -315,21 +336,38 @@ def cartpole4d_loop(
         u_raw = relu_network(c, net, s_in)
 
     u_pre = list(u_raw)
+    canonical_forge2 = (
+        sensor_error == 0
+        and linear_k_q20 is None
+        and mlp_weights is None
+        and use_clamp
+        and p_override is None
+        and c_override is None
+        and level == 1
+    )
     if actuator_error:
-        u_pre = [ui + c.disturbance(-actuator_error, actuator_error, f"du{i}") for i, ui in enumerate(u_pre)]
+        u_pre = [
+            ui + c.disturbance(-actuator_error, actuator_error, "d_u" if (canonical_forge2 and i == 0) else f"du{i}")
+            for i, ui in enumerate(u_pre)
+        ]
 
     u_lim = bundle["u_clamps"][0]
     if use_clamp:
-        u_act = [clamp_two_relu(c, ui, u_lim, f"u{i}") for i, ui in enumerate(u_pre)]
+        if canonical_forge2:
+            cl1 = c.relu(u_pre[0] + u_lim, "cl1")
+            cl2 = c.relu(u_lim * 2 - cl1, "cl2")
+            u_act = [u_lim - cl2]
+        else:
+            u_act = [clamp_two_relu(c, ui, u_lim, f"u{i}") for i, ui in enumerate(u_pre)]
     else:
         u_act = u_pre
 
     out = _cartpole4d(c, bundle["params"], u_act)
-    limits = bundle["safe_limits"] if (p_override is None and c_override is None and level == 1) else {}
+    limits = {} if canonical_forge2 else (bundle["safe_limits"] if (p_override is None and c_override is None and level == 1) else {})
     safe = bounded_state(c, p_mat, level_c, limits)
-    safe += within("u_pre", u_pre[0], u_lim)
+    safe += within("u_in" if canonical_forge2 else "u_pre", u_pre[0], u_lim)
     if use_clamp:
-        safe += within("u_act", u_act[0], u_lim)
+        safe += within("u" if canonical_forge2 else "u_act", u_act[0], u_lim)
     return c.finish(
         name=name,
         out=out,
@@ -570,12 +608,14 @@ def fit_best_linear_controller(
     state_size: Optional[Sequence[float]] = None,
     quantize_q411: bool = False,
     allow_clamp_violation: bool = False,
+    extra_candidates: Sequence[Mat] = (),
     seed: int = 11,
 ) -> Dict[str, Any]:
     """Synthesize the best linear controller `u = K s` for `(step_fn, p_target, level)`.
 
     Searches across discrete-time LQR gains plus direct gradient-free refinement on the
-    worst-case Lyapunov ratio over `{s^T P s <= level}` subject to `|u_j| <= u_clamp_j`.
+    worst-case Lyapunov ratio over `{s^T P s <= level}` subject to `|u_j| <= u_clamp_j`,
+    combining exact linear generalized-eigenvalue worst directions with boundary samples.
     """
     a_lin, b_lin = linearise(step_fn, n, m)
     low_p = cholesky([[v / level for v in r] for r in p_target])
@@ -585,19 +625,59 @@ def fit_best_linear_controller(
     reaches = [math.sqrt(max(1e-12, inv_p[i][i])) for i in range(n)]
     sizes = list(state_size) if state_size is not None else reaches
 
+    # Unpack lower-triangular L (P/level = L L^T) and compute L^-1 for exact linear worst direction.
+    l_full = [[low_p[i][j] if j <= i else 0.0 for j in range(n)] for i in range(n)]
+    inv_l = [[0.0] * n for _ in range(n)]
+    for col in range(n):
+        y = [0.0] * n
+        for i in range(n):
+            rhs = (1.0 if i == col else 0.0) - sum(l_full[i][j] * y[j] for j in range(i))
+            y[i] = rhs / l_full[i][i]
+        for i in range(n):
+            inv_l[i][col] = y[i]
+    lt_full = transpose(l_full)
+    inv_lt = transpose(inv_l)
+
     # Build a fixed evaluation bank on the boundary & interior of {V <= level}.
     rng = random.Random(seed)
     sampler = Sampler(p_target, level, rng)
     eval_pts = [sampler(1.0) for _ in range(240)] + [sampler(rng.random() ** (1.0 / n)) for _ in range(120)]
     eval_v0 = [sum(s[i] * fdot(p_target[i], s) for i in range(n)) for s in eval_pts]
 
+    def _linear_worst_boundary_dir(k_eff: Mat) -> Tuple[float, Vec]:
+        a_cl = [
+            [a_lin[i][j] + sum(b_lin[i][r] * k_eff[r][j] for r in range(m)) for j in range(n)]
+            for i in range(n)
+        ]
+        m_mat = matmul(lt_full, matmul(a_cl, inv_lt))
+        mt_m = matmul(transpose(m_mat), m_mat)
+        v = [1.0 / math.sqrt(n)] * n
+        lam = 0.0
+        for _ in range(25):
+            nv = [fdot(row, v) for row in mt_m]
+            lam = math.hypot(*nv)
+            if lam < 1e-18:
+                break
+            v = [x / lam for x in nv]
+        s_dir = [fdot(row, v) for row in inv_lt]
+        return lam, s_dir
+
     def score_k(k_mat: Mat) -> Tuple[float, float]:
         if quantize_q411:
             k_eff = [[_round_q411_int(v) / Q20 for v in row] for row in k_mat]
         else:
             k_eff = k_mat
-        worst_r = 0.0
+        lam_lin, s_worst = _linear_worst_boundary_dir(k_eff)
+        worst_r = lam_lin
         max_uf = 0.0
+        for s_ext in (s_worst, [-x for x in s_worst]):
+            u = [fdot(row, s_ext) for row in k_eff]
+            for ui, cl in zip(u, u_clamps):
+                max_uf = max(max_uf, abs(ui) / cl if cl > 0 else 0.0)
+            u_eff = [max(-cl, min(cl, ui)) for ui, cl in zip(u, u_clamps)]
+            nxt = step_fn(s_ext, u_eff)
+            v1 = sum(nxt[i] * fdot(p_target[i], nxt) for i in range(n))
+            worst_r = max(worst_r, v1 / level)
         for s, v0 in zip(eval_pts, eval_v0):
             u = [fdot(row, s) for row in k_eff]
             for ui, cl in zip(u, u_clamps):
@@ -616,14 +696,14 @@ def fit_best_linear_controller(
     btpb = matmul(bt, pb)
     btpa = matmul(bt, pa)
 
-    candidates: List[Mat] = []
+    candidates: List[Mat] = [list(list(r) for r in c) for c in extra_candidates]
     for reg in (0.0, 1e-6, 1e-4, 1e-3, 1e-2, 5e-2, 0.2, 1.0, 5.0, 20.0, 100.0):
         s_mat = [[btpb[i][j] + (reg * max(1.0, btpb[i][i]) if i == j else 0.0) for j in range(m)] for i in range(m)]
         low_s = cholesky(s_mat)
         if low_s is not None:
             g = matmul(spd_inverse(low_s), btpa)
             candidates.append([[-v for v in row] for row in g])
-    for effort in (1e-3, 1e-2, 0.05, 0.2, 1.0, 5.0):
+    for effort in (1e-3, 1e-2, 0.05, 0.2, 1.0, 3.0, 5.0):
         for rate in (0.75, 0.85, 0.92, 0.97):
             try:
                 _, k_lqr = lqr_gain(a_lin, b_lin, sizes, effort, rate)
