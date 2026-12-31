@@ -4741,6 +4741,52 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r6_statement_falsifier.TestR6StatementFalsifierGuards.test_sweep_summary_validator_rejects_phase2_go_when_zero_open",
         description="Disables pre-registered Phase-2 STOP enforcement when 0 open finite-dim conjectures remain",
     ),
+    # --- GPU-2 Local RTX 5090 PTX FP64 Guards (control/lifted_sdp_cuda.py) ---
+    GuardMutant(
+        mutant_id="lifted_sdp_cuda_forbidden_ptx_disabled",
+        rel_path="control/lifted_sdp_cuda.py",
+        anchor="    bad = _FORBIDDEN_PTX_RE.search(src)\n    if bad is not None:",
+        replacement="    bad = _FORBIDDEN_PTX_RE.search(src)\n    if False and bad is not None:",
+        positive_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_strict_fp64_ptx_passes",
+        negative_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_forbidden_lower_precision_ptx_rejected",
+        description="Disables forbidden lower-precision PTX (.f32/.f16/.bf16/.tf32/mma.sync) check in control.lifted_sdp_cuda",
+    ),
+    GuardMutant(
+        mutant_id="lifted_sdp_cuda_required_f64_ptx_disabled",
+        rel_path="control/lifted_sdp_cuda.py",
+        anchor="    if _REQUIRED_FP64_PTX_RE.search(src) is None:",
+        replacement="    if False and _REQUIRED_FP64_PTX_RE.search(src) is None:",
+        positive_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_strict_fp64_ptx_passes",
+        negative_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_ptx_without_fma_f64_rejected",
+        description="Disables required fma.rn.f64 check in control.lifted_sdp_cuda",
+    ),
+    GuardMutant(
+        mutant_id="lifted_sdp_cuda_parity_tol_disabled",
+        rel_path="control/lifted_sdp_cuda.py",
+        anchor="    if rel > max_rel_err:",
+        replacement="    if False and rel > max_rel_err:",
+        positive_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_parity_within_tol_passes",
+        negative_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_parity_out_of_tol_rejected",
+        description="Disables GPU/CPU FP64 SDP parity tolerance check in control.lifted_sdp_cuda",
+    ),
+    GuardMutant(
+        mutant_id="lifted_sdp_cuda_receipt_zero_cu_disabled",
+        rel_path="control/lifted_sdp_cuda.py",
+        anchor="    if not isinstance(cu_val, (int, float)) or float(cu_val) != 0.0:",
+        replacement="    if False and (not isinstance(cu_val, (int, float)) or float(cu_val) != 0.0):",
+        positive_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_valid_local_receipt_passes",
+        negative_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_nonzero_cu_or_missing_counts_receipt_rejected",
+        description="Disables compute_units == 0.0 check on local RTX 5090 GPU-2 receipts",
+    ),
+    GuardMutant(
+        mutant_id="lifted_sdp_cuda_receipt_counts_disabled",
+        rel_path="control/lifted_sdp_cuda.py",
+        anchor="    if not isinstance(comp_cnt, int) or comp_cnt < 0:",
+        replacement="    if False and (not isinstance(comp_cnt, int) or comp_cnt < 0):",
+        positive_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_valid_local_receipt_passes",
+        negative_test="tests.test_lifted_sdp_cuda.TestCudaFp64Guards.test_nonzero_cu_or_missing_counts_receipt_rejected",
+        description="Disables explicit pairwise_comparison_count validation on local RTX 5090 GPU-2 receipts",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
