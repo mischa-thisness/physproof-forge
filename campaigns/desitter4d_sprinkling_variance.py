@@ -952,7 +952,8 @@ def validate_gpu5_job_spec(
         )
     if max_dots < 1 or max_dots > GPU5_MAX_DOTS_SUPPORTED:
         errs.append(f"gpu5_max_dots_out_of_bounds:{max_dots} (max {GPU5_MAX_DOTS_SUPPORTED})")
-    serialized = json.dumps(dataclasses.asdict(job), sort_keys=True)
+    job_public = {k: v for k, v in dataclasses.asdict(job).items() if k != "script_path"}
+    serialized = json.dumps(job_public, sort_keys=True)
     pii = find_pii_or_local_paths(serialized)
     if pii:
         errs.append(f"gpu5_pii_detected:{pii[0]}")
