@@ -1,0 +1,1168 @@
+{
+  "budget_governance": {
+    "colab_sessions_rented": 0,
+    "lane_ceiling_cu": 800.0,
+    "pilot_ceiling_cu": 10.0,
+    "reserves_untouched": true,
+    "total_cloud_cu_spent": 0.0,
+    "unused_ceiling_released_cu": 800.0
+  },
+  "epistemic_note": "Computed, not proved (kernel_authority == 0). 'NO_COUNTEREXAMPLE_FOUND' is strictly a receipt line and NEVER evidence for a proof; every 'BROKEN_LEAN_VERIFIED' refutation was independently confirmed in stock Lean v4.37.0 with 0 sorry and standard axioms only.",
+  "kernel_authority": 0,
+  "lane": "GPU-3",
+  "local_calibration": {
+    "mode": "local_cpu_calibration",
+    "negative_controls": {
+      "PILOT-NEG-1": {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "elapsed_ms": 529.88,
+        "family": "chain1_ball_table",
+        "lean_decl": "GPU3.Chain1.product_positive_not_implies_two_qubit_psd",
+        "lean_version": "4.37.0",
+        "source_sha256": "9ecfc4e4936c7ed3972c2bde08f33a55263726231320650afa6b372f04696505",
+        "verdict": "BROKEN_LEAN_VERIFIED"
+      },
+      "PILOT-NEG-2": {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "elapsed_ms": 698.52,
+        "family": "chain2_gleason_frame",
+        "lean_decl": "GPU3.Chain2.gleason_dim2_nonquadratic_frame",
+        "lean_version": "4.37.0",
+        "source_sha256": "70a1b629f8f7e25c6cb29a0e096748dd1fc076a1d5c1a070b1908f749182b259",
+        "verdict": "BROKEN_LEAN_VERIFIED"
+      },
+      "PILOT-NEG-3": {
+        "axioms": [],
+        "elapsed_ms": 112.69,
+        "family": "chain6_desitter_bd4d",
+        "lean_decl": "GPU3.Chain6.desitter4_curvature_coeff_refuted",
+        "lean_version": "4.37.0",
+        "source_sha256": "71cfc646fded8a16ce5438e204d7136d1c086553ba3bfc3bb1709d7538c7ac2b",
+        "verdict": "BROKEN_LEAN_VERIFIED"
+      },
+      "PILOT-NEG-4": {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "elapsed_ms": 174.76,
+        "family": "forge2_cartpole_zoh",
+        "lean_decl": "GPU3.Forge2.cartpole_zoh_exact_escape",
+        "lean_version": "4.37.0",
+        "source_sha256": "5e85b2eab1a40249367793147c57f37efd4e3a8a513a0ef6d5a44c90907378c3",
+        "verdict": "BROKEN_LEAN_VERIFIED"
+      }
+    },
+    "num_seeds_per_family": 2048,
+    "planted_neg_lean_verified": 4,
+    "planted_neg_total": 4,
+    "positive_controls": {
+      "PILOT-POS-1": {
+        "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+        "family": "chain1_ball_table",
+        "verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "PILOT-POS-2": {
+        "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+        "family": "chain2_gleason_frame",
+        "verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "PILOT-POS-3": {
+        "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+        "family": "chain6_desitter_bd4d",
+        "verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "PILOT-POS-4": {
+        "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+        "family": "forge2_cartpole_zoh",
+        "verdict": "NO_COUNTEREXAMPLE_FOUND"
+      }
+    },
+    "positive_false_positives": 0,
+    "positive_total": 4,
+    "schema": "physproof-gpu3-r6-pilot/v1",
+    "seed": 20261230,
+    "units": 0.0,
+    "wall_s": 1.7633
+  },
+  "phase1_records": [
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/ItFromBit/RuleSBall.lean",
+      "final_commit": "2bb87fbf3",
+      "final_input_hash": "831efc02c632893a0215f38dcfb013a6d4da048e93873f57a91e00beba76f624",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-01",
+      "initial_commit": "2bb87fbf3",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "831efc02c632893a0215f38dcfb013a6d4da048e93873f57a91e00beba76f624",
+      "lane": "chain-1a",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "nonball_orbitope_zeroface_diam": 1.4142,
+        "targets_checked": 17
+      },
+      "phase1_target_count": 17,
+      "reason_or_method": "Finite-dim convex geometry & orbitope sharpness attack (5D SO(3) spin-2 orbitope, B^2 x B^2 Clifford torus, 2-ball correlation tables): all non-ball symmetric bodies break RuleSAt 1 (zeroFace diam=1.4142 > 0); 0 breaches of stated theorems.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/ItFromBit/ManyQubitsFromLevelTheory.lean",
+      "final_commit": "93a5c7b57",
+      "final_input_hash": "60b183a607ff129b73e0ffcd8dba1261f2eadd826e8ac3c8fed803308252983d",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-02",
+      "initial_commit": "93a5c7b57",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "60b183a607ff129b73e0ffcd8dba1261f2eadd826e8ac3c8fed803308252983d",
+      "lane": "chain-1b",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "reflectY_transpose_max_err": 0.0,
+        "targets_checked": 17
+      },
+      "phase1_target_count": 17,
+      "reason_or_method": "Small-n (n=0,1,2,3) edge-case, Bloch reflectY==transpose check (1000 random states, max err 0.0), and unitary 1-parameter flow check on quantum (Fin M); 0 breaches.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/ItFromBit/ArbitraryLevelDensityMatrices.lean",
+      "final_commit": "e62356cac",
+      "final_input_hash": "4927239f4dbfb15e62db6fa3394db1ede7c064721841ce65688d1dd3439e8083",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-03",
+      "initial_commit": "e62356cac",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "4927239f4dbfb15e62db6fa3394db1ede7c064721841ce65688d1dd3439e8083",
+      "lane": "chain-1c",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "targets_checked": 17,
+        "zeroface_isometry_max_err": 1.588233844451497e-15
+      },
+      "phase1_target_count": 17,
+      "reason_or_method": "Finite-dim N=2..5 identifying measurement orthonormal-basis & zero-face isometric descent check across 800 random unitary frames (max err < 1e-14); 0 breaches.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/ItFromBit/InfiniteGleasonTheorem.lean",
+      "final_commit": "2765207e3",
+      "final_input_hash": "9bbdeedcdaaed033ba4080789a3999d83b3bce9843899d6082949ae2fa79d2ea",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-04",
+      "initial_commit": "2765207e3",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "9bbdeedcdaaed033ba4080789a3999d83b3bce9843899d6082949ae2fa79d2ea",
+      "lane": "chain-2",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "d3_d4_basis_invariance_max_err": 6.663e-16,
+        "targets_checked": 9
+      },
+      "phase1_target_count": 9,
+      "reason_or_method": "Finite-dim d=3,4 complex Gleason trace & arbitrary-basis invariance tested over 1000 random density/projector/basis triples (max err 6.66e-16); d=2 contrast independently confirmed sharp by Lean v4.37.0 polynomial frame refutation; genuinely infinite-dim singular ultrafilter/Hahn-Banach core is non-finite-dim.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Main wedge no-density-matrix theorems are genuinely infinite-dimensional (Type III_1 local Fock von Neumann algebra; every finite-dim M_d(C) admits density matrices). Finite-dim Part-1 Tomita-Takesaki / centralizer / twoLevelModularData sub-lemmas & 1-particle xBoost decay were numerically stress-tested (600 trials, max err 4.47e-15; 0 breaches).",
+      "file_path_rel": "PhysProof/Physics/QFT/FreeField/FreeScalarWedgeNoDensityMatrix.lean",
+      "final_commit": "20ab48601",
+      "final_input_hash": "a09ddcb44c062ee0e6680edcb9ef9e8bdec98fe86978469ca7a1ebd7d60cc8a4",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-05",
+      "initial_commit": "20ab48601",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "a09ddcb44c062ee0e6680edcb9ef9e8bdec98fe86978469ca7a1ebd7d60cc8a4",
+      "lane": "chain-3",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "aux_part1_max_err": 4.469e-15,
+        "targets_checked": 31,
+        "twoLevel_phase_t1": 1.044191
+      },
+      "phase1_target_count": 31,
+      "reason_or_method": "NOT_NUMERICALLY_ATTACKABLE for main wedge non-existence (infinite-dim Type III_1); auxiliary finite-dim Part-1 Tomita/centralizer & xBoost decay sanity checks passed (max err 4.47e-15).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "4D continuum Fock-space bounded-region Reeh-Schlieder & wedge-exhaustion theorems are genuinely infinite-dimensional. Auxiliary finite-dim M_8(C) increasing-subalgebra monotonicity, commutant-unitary vanishing, and Blaschke unitary series checks passed (300 trials, max err 3.04e-15; 0 breaches).",
+      "file_path_rel": "PhysProof/Physics/QFT/FreeField/BoundedRegionRelativeEntropy.lean",
+      "final_commit": "1de5e1ad5",
+      "final_input_hash": "92699c3db0d5b296ef6d8ac64d66bdc249b39c19b72920404e0abb6053b9b8cd",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-06",
+      "initial_commit": "1de5e1ad5",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "92699c3db0d5b296ef6d8ac64d66bdc249b39c19b72920404e0abb6053b9b8cd",
+      "lane": "chain-4",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "aux_blaschke_err": 3.04e-15,
+        "aux_comm_viol": 1.53e-15,
+        "aux_mono_viol": 0.0,
+        "targets_checked": 33
+      },
+      "phase1_target_count": 33,
+      "reason_or_method": "NOT_NUMERICALLY_ATTACKABLE for continuum 4D QFT net; auxiliary finite-dim M_8(C) subalgebra monotonicity (0.0 viol), commutant S=0 (1.53e-15), and Blaschke unitary (3.04e-15) sanity checks passed.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalCurvatureLimit.lean",
+      "final_commit": "eade141c5",
+      "final_input_hash": "a178324db8fb99fd3ca0694305c0035a09d0ae8d7967e5ec2273c3aa967e53db",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-07",
+      "initial_commit": "eade141c5",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "a178324db8fb99fd3ca0694305c0035a09d0ae8d7967e5ec2273c3aa967e53db",
+      "lane": "chain-6",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "bd4_h1_nonpoly_rho_1e3_to_1e6": [
+          -3.87158,
+          -4.57383,
+          -4.93653,
+          -5.09557
+        ],
+        "bd4_h1_nonpoly_rho_5e4_2e5": [
+          -4.8607,
+          -7.9498
+        ],
+        "bd4_h2_phi1_rho_1e4_to_1e7": [
+          -17.72448,
+          -20.94948,
+          -22.64771,
+          -23.44212
+        ],
+        "bd4_h2_phi1_rho_2e5_8e5": [
+          -21.5909,
+          -21.5408
+        ],
+        "diamond_vol_max_rel_err": 1.196e-14,
+        "targets_checked": 9
+      },
+      "phase1_target_count": 9,
+      "reason_or_method": "Independent 3D spherical-cap lens quadrature of 4D de Sitter diamond volume across 25 random upright & tilted diamonds (tilts up to 0.92, max rel err 1.20e-14) + high-rho Gauss-Legendre BD4D mean operator check on H=2 phi=1 (target -24.0) and H=1 non-polynomial smooth phi with nonzero past-boundary value (target -5.2); 0 breaches.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "exact_witness": {
+        "lhs": "0",
+        "missing_hypothesis": "hNontriv : \u00ac R.le R.toCSemi.one R.toCSemi.zero",
+        "ordring": "trivialLeOrdRing (car=Rat, le=_=>_=>True, relu=_=>0)",
+        "rhs": "4",
+        "s": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "x": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "file_path_rel": "forge/cic0/lean/CartPoleClosedLoop.lean",
+      "final_commit": "ca042a4",
+      "final_input_hash": "a60d14e187c0ac71f3e1cd07b70826d29d456c9e908c935bc8fca018e5371ae5",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-08",
+      "initial_commit": "db300d0",
+      "initial_verdict": "BROKEN_LEAN_VERIFIED",
+      "input_hash": "98cb993ad2bf2eb4e8dcacac5a3161642bfda45919dc31b53c99f3c28f4fa4e2",
+      "lane": "forge-2",
+      "lean_verdict": {
+        "accepted": true,
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "decl": "CartPoleClosedLoop.GPU3.Forge2Attack.cartpoleNet_rounding_and_clamp_false_as_stated",
+        "elapsed_ms": 239.76,
+        "has_sorry": false,
+        "lean_version": "4.37.0",
+        "source_sha256": "ce842afd9e1704860381aedf62072393459bb7a9fca226f8dd50b30dc9fd4ed0"
+      },
+      "machine_type": "local-cpu",
+      "metrics": {
+        "rat_100k_20step_max_margin": -5836.25,
+        "rat_500k_max_decay_margin": -33.468,
+        "rat_max_rounding_err": 2.043e-05,
+        "targets_checked": 6
+      },
+      "phase1_target_count": 6,
+      "reason_or_method": "Direct OrdRing model search + stock Lean v4.37.0 refutation; all numerical claims of cartpole_closed_loop_safe_rat also attacked across 500k ellipsoid seeds x 3 disturbances + 100k x 20-step exact Q20 rollouts (0 numerical breaches over Rat).",
+      "repo": "physproof-forge",
+      "revision": {
+        "revised_commit": "ca042a4",
+        "revised_input_hash": "a60d14e187c0ac71f3e1cd07b70826d29d456c9e908c935bc8fca018e5371ae5",
+        "revised_metrics": {
+          "previous_broken_fixed": true,
+          "targets_checked": 6
+        },
+        "revised_verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Universal RV64IM/Sv39/PMP/Core64/Core64Clint RTL bytecode-execution simulation & closed-loop composition over arbitrary 64-bit initial registers/DRAM/interrupt streams; not a continuous/finite-dim numerical inequality. Auxiliary check: concrete xInit output 101132 and 1-byte mutant 101051 != 101132 match CartPoleClosedLoop.lean and CartPoleBytecode.",
+      "file_path_rel": "integration/PhysProofSystem/CartPoleStage3.lean",
+      "final_commit": "d664280",
+      "final_input_hash": "85fabdc45fbef784131e589ce4f2025c0560106a0ff3b783e2253fa432f4ee5e",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-09",
+      "initial_commit": "d664280",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "85fabdc45fbef784131e589ce4f2025c0560106a0ff3b783e2253fa432f4ee5e",
+      "lane": "open-1",
+      "lean_files_count": 2,
+      "machine_type": "local-cpu",
+      "metrics": {
+        "targets_checked": 19
+      },
+      "phase1_target_count": 19,
+      "reason_or_method": "NOT_NUMERICALLY_ATTACKABLE (discrete hardware/ISA symbolic simulation over arbitrary BitVec 64 state); concrete xInit=101132 & mutant=101051 cross-checked.",
+      "repo": "physproof-system",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Universal 2-state Verilog-2005 subset non-interference & starvation-freedom over arbitrary pre-reset Verilog states, external interrupt streams, and unbounded N carried-out instructions; not numerically attackable as a continuous/finite-dim numerical inequality.",
+      "file_path_rel": "integration/PhysProofSystem/VerilogRoundRobinNoTimer.lean",
+      "final_commit": "e0f4272",
+      "final_input_hash": "fbdaf857267b6090aed103e230de95312f68b5e00915fa3070f6becda1d6b592",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-10",
+      "initial_commit": "e0f4272",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "fbdaf857267b6090aed103e230de95312f68b5e00915fa3070f6becda1d6b592",
+      "lane": "open-2-parta",
+      "lean_files_count": 2,
+      "machine_type": "local-cpu",
+      "metrics": {
+        "targets_checked": 12
+      },
+      "phase1_target_count": 12,
+      "reason_or_method": "NOT_NUMERICALLY_ATTACKABLE (symbolic RTL non-interference over arbitrary 64-bit Verilog states and interrupt streams).",
+      "repo": "physproof-system",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Symbolic 2-state Verilog-2005 semantics lift of CartPoleCore64; not numerically attackable (0.00 CU).",
+      "file_path_rel": "integration/PhysProofSystem/CartPoleVerilog.lean",
+      "final_commit": "e3aa802",
+      "final_input_hash": "5752ba3876bdf118e949085a6f7e8f438c7b5328b67608bead36f358a7c6f485",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-11",
+      "initial_commit": "e3aa802",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "5752ba3876bdf118e949085a6f7e8f438c7b5328b67608bead36f358a7c6f485",
+      "lane": "open-2-partb",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "cycle_bounds": [
+          297,
+          22275
+        ],
+        "mutant_force": 101051,
+        "target_count": 13,
+        "xinit_force": 101132
+      },
+      "phase1_target_count": 13,
+      "reason_or_method": "Inspected all 13 Phase-1 theorems in CartPoleVerilog.lean (e3aa802): pure symbolic refinement from parsed Core64.verilog / Core64Clint.verilog to CartPoleCore64 & Forge2SafetyContract; cross-checked constants (297, 22275, 101132 vs mutant 101051, a7=93, 0x8000_3020).",
+      "repo": "physproof-system",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/QuantumGravity/Extremal5DMicrostateEntropy.lean",
+      "final_commit": "a5cddcd7b",
+      "final_input_hash": "477984c4e7c7b63453b444ed0aaaccba8bbbd8f92fa1b5127ecc00257d704037",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-12",
+      "initial_commit": "a5cddcd7b",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "477984c4e7c7b63453b444ed0aaaccba8bbbd8f92fa1b5127ecc00257d704037",
+      "lane": "chain-10",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "horizon_area_div_4_err": 0.0,
+        "max_err_rel": 2.054e-15,
+        "max_err_trace": 2.22e-15,
+        "max_err_unitary": 5.551e-16,
+        "mstate_trials": 2000,
+        "state_count_2_3_N1": 48,
+        "state_counts_1_1": [
+          8,
+          40,
+          160
+        ],
+        "target_count": 22
+      },
+      "phase1_target_count": 22,
+      "reason_or_method": "Exact power-series stateCount(Q,N) verification for Q=0..7, N=0..6 ((1,1)->8,40,160; (2,3)->d(1)=48, d(6)=30338880; stateCount(Q,1)=8Q; stateCount(Q,N)>=8Q); exact horizonArea(p 6)/(4*1)=12*pi (err 0.0); 2,000 random full-rank/rank-deficient/pure density matrices across d=1,2,3,5,8 checking S_vn=-Tr(rho log rho), relative entropy deficit log(d)-S_vn, and unitary invariance (max err 2.22e-15); N=0 edge cases audited.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/CanonicalKQuasiLayerLinkSum.lean",
+      "final_commit": "777e6a667",
+      "final_input_hash": "ef90a4c5bc4d56163c60d36c21b322dd5245e7ca9c9aec0c3300a6c21f622870",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-13",
+      "initial_commit": "777e6a667",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "ef90a4c5bc4d56163c60d36c21b322dd5245e7ca9c9aec0c3300a6c21f622870",
+      "lane": "chain-8",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "canonical_3ql_counts_n0_4": [
+          1,
+          1,
+          3,
+          19,
+          171
+        ],
+        "max_bound_ratio": 1.0,
+        "mismatches": 0,
+        "neg_ctrl_k2_card": 6285807,
+        "neg_ctrl_k2_pow": 6561,
+        "posets_enumerated_n0_4": [
+          1,
+          1,
+          3,
+          19,
+          219
+        ],
+        "target_count": 29
+      },
+      "phase1_target_count": 29,
+      "reason_or_method": "Exhaustive brute-force enumeration of all labeled posets n=0..4 (1,1,3,19,219) across k=0..4 and 6 complex z values matching canonicalKQLLinkClosedForm & k=3 formula (0 mismatches); exact k=3, z=-1 closed form & norm verified for n=1..10 (and n=0 properly excluded); |Z(k,n,z)|<=(2k-1)^n checked for k=1..5, n=0..7 across |1+z|<=1 disk (max ratio 1.0); exact integer DP confirmed negative_control_theta_zero_exceeds_pow for k=2..7 (ratio 958x..1e40x); verified 4D BD Glaser weights (c_elem=1, c_0=-1, c_1=9) giving linkAction4D(chain3)=1*bdCoeff4 vs full BD4=10*bdCoeff4, and skipLinkOrder4 skip-link (1,3) from layer 0 to layer 2.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Symbolic RV64IM/CLINT/Core64/Verilog-2005 UART secrecy & leak-witness theorems; not numerically attackable (0.00 CU).",
+      "file_path_rel": "os/PhysProofOS/RoundRobinUart.lean;integration/PhysProofSystem/{Core,Verilog}RoundRobinUart.lean",
+      "final_commit": "3b3a816",
+      "final_input_hash": "e161a41837cb06b3319587c03b8f9961bdb486800f2ece2647ffa3e57e091d95",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-14",
+      "initial_commit": "3b3a816",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "e161a41837cb06b3319587c03b8f9961bdb486800f2ece2647ffa3e57e091d95",
+      "lane": "open-3",
+      "lean_files_count": 3,
+      "machine_type": "local-cpu",
+      "metrics": {
+        "files": 3,
+        "target_count": 28
+      },
+      "phase1_target_count": 28,
+      "reason_or_method": "Inspected all 3 layered OPEN-3 Phase-1 modules at 3b3a816 (10 ISA + 9 Core64Clint + 9 Verilog = 28 targets): symbolic discrete byte-stream attribution, non-interference, and explicit 7-insn/10-insn leak witnesses ('IPC_', 'MAC_', 'REJ_', 'OK\\n'); no continuous or finite-dim numerical inequalities to sample.",
+      "repo": "physproof-system",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/OperatorAlgebraAreaOperator.lean",
+      "final_commit": "2f969e817",
+      "final_input_hash": "b24d3bbb7f03ca37e31f396e67ebbb95bca9bcc1036013ba2037d47530f54cf5",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-15",
+      "initial_commit": "2f969e817",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "b24d3bbb7f03ca37e31f396e67ebbb95bca9bcc1036013ba2037d47530f54cf5",
+      "lane": "chain-9",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "asym_code_trials": 300,
+        "asym_max_ent_err": 1.11e-15,
+        "asym_max_rel_err": 2.49e-12,
+        "target_count": 26,
+        "two_sector_inf_matches": 57,
+        "two_sector_max_ent_err": 9.992e-16,
+        "two_sector_max_rel_err": 1.11e-13,
+        "two_sector_trials": 500
+      },
+      "phase1_target_count": 26,
+      "reason_or_method": "Verified twoSectorNonScalarCode verbatim (V^H V=I, area coeffs 0 & log 2, superposition exp_val=0.5*log 2, S_in=log 2, S_A=1.5*log 2, D(rho0||rhosup)=log 2, D(rho0||rho1)=inf) + 500 random states incl. zero-prob sectors & rank-deficient blocks (max ent err 9.99e-16, max rel err 1.11e-13, 57/57 inf matches); verified asymmetric non-uniform 2-sector code BulkIn=(2,1), BulkOut=(1,2) with random local unitaries U_A x U_Ab (300 trials, max ent err 1.11e-15, max rel err 2.49e-12, 50/50 compression checks); audited threeQutritSubalgebraCode, oneSidedCode negative control, and edge cases (1D code, classical 2-sector, empty Sector/BulkOut).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "Symbolic RV64IM/Sv39 TLB coherence, sfence.vma flush & round-robin non-interference theorems; not numerically attackable (0.00 CU).",
+      "file_path_rel": "isa/PhysProofISA/Stage3ClintTlb.lean;os/PhysProofOS/{IsolationTlb,RoundRobinTlb}.lean",
+      "final_commit": "e4655bd",
+      "final_input_hash": "d011c5275805b5a4bad443a79e3fe1105b750a893e12daef3ee0a4f274cf8a42",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-16",
+      "initial_commit": "e4655bd",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "d011c5275805b5a4bad443a79e3fe1105b750a893e12daef3ee0a4f274cf8a42",
+      "lane": "open-4",
+      "lean_files_count": 3,
+      "machine_type": "local-cpu",
+      "metrics": {
+        "files": 3,
+        "target_count": 38
+      },
+      "phase1_target_count": 38,
+      "reason_or_method": "Inspected OPEN-4 Phase-1 submission at e4655bd (14 ISA + 9 IsolationTlb + 15 RoundRobinTlb = 38 targets): symbolic discrete state-machine refinement over unbounded list-TLB model with sfence.vma flush and 2 concrete missing-sfence leak controls; no continuous/finite-dim numerical inequalities to sample.",
+      "repo": "physproof-system",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
+      "final_commit": "90a32a3b6",
+      "final_input_hash": "9dc42ddfd772951a722121d8963aa26ad402500958e2183eaa298a533030e1ec",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-17",
+      "initial_commit": "3fe52d156",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "aa5cf5e89e21826816faac2dd032d7e2524147be2ef5feba02fe09f1ed2c4cf7",
+      "lane": "chain-11",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "cassini_max_shift": 1.05707e-74,
+        "h1_q00_coeff": -27,
+        "h1_tf00_coeff": 27,
+        "h2_tf00_coeff": 6,
+        "h3_drift_coeff": 4,
+        "h5_tf00_coeff": -1.5,
+        "mismatches": 0,
+        "target_count": 31
+      },
+      "phase1_target_count": 36,
+      "reason_or_method": "Exact rational/symbolic 4D FLRW curvature, covariant Hessian/box, divergence, and trace-free/trace-drift verification of H1..H5 on expFLRW4(c) under signature (-,+,+,+): verified covBox(R)=0, Q=diag(-27,-9,-9,-9)*c^4*e^{-2ct} is trace-free & divergence-free (-108+108=0), H1 traceFreeResidual00=27*alpha*c^4, H2 traceFreeResidual00=6*G*hbar*zeta*c^2 (incl. degenerate 4*G*hbar*zeta=1), H3 (8piG)*div(T)=eps*pd(x0) & cosmologicalTraceDrift=4*eps, H4 Wald sign against EntropyAreaControls.conformalPerturb_area_and_accel, H5 traceFreeResidual00=-(3/2)*shift*c^2 & Cassini bound max |shift|=1.057e-74 < 1e-70 < 23e-6; U=empty & G<=0 audited.",
+      "repo": "PhysProof",
+      "revision": {
+        "revised_commit": "90a32a3b6",
+        "revised_input_hash": "9dc42ddfd772951a722121d8963aa26ad402500958e2183eaa298a533030e1ec",
+        "revised_metrics": {
+          "amended_or_new_targets": 18,
+          "cassini_ratio_max": 1.05707e-74,
+          "div_einstein_general_4d_jet_err": 1.093e-16,
+          "div_quadraticFR_general_4d_jet_err": 2.151e-15,
+          "h1_res00_coeff": 27,
+          "h1_sftpr_coeff": 40.5,
+          "h2_res00_coeff": 12,
+          "h2_sftpr_coeff": 2.25,
+          "h5_res00_coeff": -1.5,
+          "mismatches": 0,
+          "total_targets": 36
+        },
+        "revised_verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "units": 0.0,
+      "v1_target_count": 31,
+      "v2_amended_or_new_targets": 18
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/QuantumDarwinism/FieldCoupledClassicalityGravity.lean",
+      "final_commit": "143580a95",
+      "final_input_hash": "47a3143b0d0938b73d2144b9ce33e7c7f8a2eed96bb95da5d1a80b2cd5576739",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-18",
+      "initial_commit": "143580a95",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "47a3143b0d0938b73d2144b9ce33e7c7f8a2eed96bb95da5d1a80b2cd5576739",
+      "lane": "chain-12-parta",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "broadcast_configs_checked": 30,
+        "clausius_null_trials": 200,
+        "copies_floor_trials": 500,
+        "max_clausius_err": 1.066e-11,
+        "max_coherence_err": 2.22e-16,
+        "max_indep_records_err": 3.33e-16,
+        "min_energy_to_mass_gap_ratio": 1.000003,
+        "target_count": 18
+      },
+      "phase1_target_count": 18,
+      "reason_or_method": "Finite-dim density matrix verification of fieldBroadcastState for N=0..5 (30 configs), exact Fock/Helstrom overlap identity, 3D momentum-space quadrature of massShell_norm_sq_le_totalEnergy and decoherence_energy_floor (m in {0.1,1,5}, sigma in {0.01..10}), 500 random trials of broadcast_copies_energy_floor, and 200 random 4D scalar stress-energy/linearized-Ricci null-vector Clausius contractions.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof). Replaces prior BROKEN_LEAN_VERIFIED on 143580a95 after exact fix to causalSetAction4d_singleton_and_chain_witness.",
+      "exact_witness": {
+        "N_k": [
+          1,
+          0,
+          0,
+          0
+        ],
+        "S": "({((0 : Real), (0 : Space3)), ((1 : Real), (0 : Space3))} : Finset Event4)",
+        "actual_lhs_exact": "4 / sqrt(6) = bdElementCoefficient 4",
+        "bdCoefficient_4_0": "-4 / sqrt(6)",
+        "bdElementCoefficient_4": "4 / sqrt(6)",
+        "card_S": 2,
+        "claimed_rhs": "0",
+        "root_cause": "2D ratio bdCoefficient 2 0 / bdElementCoefficient 2 = -2 gives 2-chain action 1*2 + (-2)*1 = 0, whereas 4D ratio bdCoefficient 4 0 / bdElementCoefficient 4 = -1 gives 2-chain action (4/sqrt(6))*(2 - 1) = 4/sqrt(6) > 0."
+      },
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/FlatFourDimDiamondActionLimit.lean",
+      "final_commit": "3de2c199d",
+      "final_input_hash": "a3c0323f6815209dff7e2fb38c394ce942ce3869e5062a5cd21761675893e3e5",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-19",
+      "initial_commit": "143580a95",
+      "initial_verdict": "BROKEN_LEAN_VERIFIED",
+      "input_hash": "d85f7831eec8bcad124dfcce5563a12c8fe6c823b3760b4e7bba5808ddb0bcf4",
+      "lane": "chain-12-partb",
+      "lean_verdict": {
+        "accepted": true,
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext"
+        ],
+        "decl": "GPU3Chain12Refutation.refute_causalSetAction4d_singleton_and_chain_witness",
+        "has_sorry": false,
+        "lean_version": "4.37.0",
+        "source_sha256": "200b5fd5e4cc9b5d0113556bc1d0fd2a3a6cb9dc3a043069811029881eb1c4cf"
+      },
+      "machine_type": "local-cpu",
+      "metrics": {
+        "exact_series_orders_matched": 14,
+        "mc_diamond_pairs": 1000000,
+        "mc_poisson_trials_r12": 10000,
+        "mc_poisson_trials_r5": 20000,
+        "other_targets_mismatches": 0,
+        "target_count": 19,
+        "targets_broken_lean_verified": 1
+      },
+      "phase1_target_count": 19,
+      "reason_or_method": "Exact Fraction evaluation of causalSetAction4d on 1..4-element chains + Lean v4.37.0 kernel refutation against live FlatFourDimDiamondActionLimit.causalSetAction4d; exact Fraction series coefficient comparison of action_coeff vs flat4DBracketSeriesTerm (p=1..14, 14/14 exact matches); 1M-pair 4D diamond moment MC (n=0..5, all |z|<=1.59) and 30k-trial direct 4D Poisson sprinkling MC at r=5,12 (E[N_0..N_4] and E[S_BD4] all |z|<=2.29).",
+      "repo": "PhysProof",
+      "revision": {
+        "revised_commit": "3de2c199d",
+        "revised_input_hash": "a3c0323f6815209dff7e2fb38c394ce942ce3869e5062a5cd21761675893e3e5",
+        "revised_metrics": {
+          "chain1_units": 1,
+          "chain2_units": 1,
+          "chain3_units": 10,
+          "mismatches": 0,
+          "target_count": 19
+        },
+        "revised_verdict": "NO_COUNTEREXAMPLE_FOUND"
+      },
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/ThreeLayerIndepPolyLowerBound4D.lean",
+      "final_commit": "f5cf3a27b",
+      "final_input_hash": "db7dee300834ceda13c1f42125c53f7c8d5173577b1649d7c6930fafdff49c28",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-20",
+      "initial_commit": "f5cf3a27b",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "db7dee300834ceda13c1f42125c53f7c8d5173577b1649d7c6930fafdff49c28",
+      "lane": "chain-7",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "angles_checked_3x3": 20012,
+        "bruteforce_vs_expansion_max_err_full": 1.161e-13,
+        "bruteforce_vs_expansion_max_err_layered": 2.467e-13,
+        "crown3_c6_pi": 46080,
+        "graphs_3x3_exhaustive": 512,
+        "graphs_4x4_exhaustive": 65536,
+        "max_diff_full_3x3_formula": 4.263e-14,
+        "max_diff_layered_3x3_formula": 9.948e-14,
+        "min_c6_norm": 2.0,
+        "mismatches": 0,
+        "target_count": 37,
+        "zero_leading_coeff_hits": 0
+      },
+      "phase1_target_count": 37,
+      "reason_or_method": "Brute-force vs exact bd4(Full)LayeredExpansion across 11 small (a,b,c) sizes x 6 angles (max err 2.47e-13); exact checks of one_mid_one_eq/pi, two_mid_two_pi (b=1..5), mid_one/two/three_pi, top_eq & pow_eight_eq_one; exhaustive 512-graph Fin 3 x Fin 3 verification over 20,012 angles for both stdBipartiteIndepMax_three_three_eq (max diff 9.95e-14) and stdFullBipartiteIndepMax_three_three_eq (max diff 4.26e-14); exhaustive 65,536-graph Fin 4 x Fin 4 matching-window & pure-link-window check at endpoints cos=-1/12, (sqrt(2)-1)/2 and interior; leading-coefficient & phase-crossing non-cancellation audit across all 2 layered and 4 full regime crossings plus e^{8i*theta}=1, e^{9i*theta}=1, and theta=pi (exact crown3 c_{D,6}(pi)=46080 across all 6 isomorphic copies, zero cancellation).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof). Infinite-dimensional von Neumann algebra / Tomita-Takesaki assertions are not directly finitely enumerable; all one-particle, Weyl coherent-state, SL(2,R) intertwining, KMS strip sign, Araki modular energy, and QNEC formulas were attacked numerically.",
+      "file_path_rel": "PhysProof/Physics/QFT/ChiralCurrentHalfLine.lean",
+      "final_commit": "5c0ef1835",
+      "final_input_hash": "b29018480a867a9981f3cbc05dcd8e47b30756c34fe5b4ec6534a23d322cd04a",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-21",
+      "initial_commit": "5c0ef1835",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "b29018480a867a9981f3cbc05dcd8e47b30756c34fe5b4ec6534a23d322cd04a",
+      "lane": "chain-5-part1",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "current_expectation_err": 6.686e-08,
+        "halfline_araki_rel_err": 1.446e-07,
+        "im_inner_err": 3.343e-08,
+        "intertwines_general_max_err": 1.241e-08,
+        "intertwines_inversion_twosided_max_err": 2.671e-08,
+        "kms_plus_ieps_err": 8.822e-06,
+        "qnec_d1_err": 5.71e-08,
+        "qnec_d2_err": 7.95e-07,
+        "target_count": 20,
+        "total_energy_err": 1.574e-08
+      },
+      "phase1_target_count": 20,
+      "reason_or_method": "High-resolution 1D momentum/position quadrature on asymmetric Schwartz & compact-bump test functions attacking all signs and 2*pi factors: chiralOneParticleMap_im_inner (err 3.3e-8), chiralCurrent_coherent_expectation (err 6.7e-8), chiralCoherent_totalEnergy_eq (err 1.6e-8), chiralMobiusOneParticle_intertwines for general SL(2,R) with c!=0 and two-sided inversion M=[[0,-1],[1,0]] (err <= 2.7e-8), overlapping-support KMS strip +i*eps boundary sign (err 8.8e-6 vs 5.1e-4 wrong sign), half-line Araki modular energy -2*pi*i*d/ds vs 2*pi*int x T_f (rel err 1.45e-7), and QNEC 1st/2nd derivatives (err <= 8.0e-7).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/QFT/ChiralIntervalRelativeEntropy.lean",
+      "final_commit": "5c0ef1835",
+      "final_input_hash": "6a7b025051d425bb1b1e1e33aa4bc16b1858a1acf58f9991ea430ea988662838",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-22",
+      "initial_commit": "5c0ef1835",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "6a7b025051d425bb1b1e1e33aa4bc16b1858a1acf58f9991ea430ea988662838",
+      "lane": "chain-5-part2",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "cayley_conj_max_err": 1e-13,
+        "gaussian_halfline_pi_over_2_err": 3.778e-12,
+        "gaussian_interval_1_val": 0.7886556814,
+        "interval_araki_rel_err": 1.51e-08,
+        "mismatches": 0,
+        "target_count": 17
+      },
+      "phase1_target_count": 17,
+      "reason_or_method": "Verified cayleySL2R & cayleySL2R_conj_dilation_eq_intervalModular across R in {0.5,1,2.7} and s in [-1.7,2.3] (err < 1e-13), direct interval modular flow derivative -2*pi*i*d/ds|_{s=0} <Kf, U_1(M_{R,s}) Kf> vs 2*pi*int_{-R}^R ((R^2-x^2)/(2R)) T_f (rel err 1.51e-8), exact bounded interval (a,b) weight (b-x)(x-a)/(b-a), strict monotonicity weight gap (R2-R1)(R1*R2+x^2)/(2*R1*R2) > 0, Bekenstein bound pi*R*int T_f, interval_to_halfLine_limit, constant-plateau separation, and exact Gaussian witness S_(-1,1)=0.788656 < S_(0,inf)=pi/2 (err 3.78e-12).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/Gravity/InteriorSchwarzschildStar.lean",
+      "final_commit": "961d8b003",
+      "final_input_hash": "245259d0a3acdb6ab430d59b59fd76f16db55520986c69537740704308d5bfc4",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-23",
+      "initial_commit": "961d8b003",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "245259d0a3acdb6ab430d59b59fd76f16db55520986c69537740704308d5bfc4",
+      "lane": "chain-15",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "anisotropy_identity_err": 8.33e-16,
+        "concrete_half_compactness_r2323": 0.125,
+        "einstein_nonunit_err": 3.33e-16,
+        "extrinsic_curvature_err": 5.55e-17,
+        "mismatches": 0,
+        "perturbed_grr_k2_max_discrepancy": 4.571429,
+        "riemann_2323_err": 1.67e-16,
+        "scalar_curvature_err": 1.94e-16,
+        "target_count": 30,
+        "tolman_iv_buchdahl_flux_at_1": 0.25,
+        "tolman_iv_isotropy_max_err": 2.82e-14,
+        "tov_ode_err": 4.12e-11
+      },
+      "phase1_target_count": 30,
+      "reason_or_method": "Exact 4-variable degree-2 Taylor-jet evaluation matching ContractedBianchi.lean & SchwarzschildVacuum.lean verbatim: verified general einsteinTensor_sphericalStarMetric (G00, G^1_1, Buchdahl anisotropy identity, G33, off-diag <= 8.9e-16), extrinsicCurvature_eq_neg_sqrtB_christoffel (5.6e-17), non-unit (G=1.3, rho0=0.04, R=1.8, c=1.7) interior Schwarzschild Einstein eq (3.3e-16), scalar curvature (1.9e-16), R^3*R^2_323 (1.7e-16), TOV ODE (4.1e-11), DEC iff u<=3/4, boundary metric/A'/extrinsic match & exact B' jump +3*r_s/(R-r_s)^2, concrete 1/2-compactness witness (R^2_323=1/8), Tolman IV non-constant density witness (psi'<0, exact isotropy <=2.8e-14, buchdahlFlux(1)=1/4, zeta(0)=0.5 < starH(0)=0.5607), Buchdahl 8/9 & separable TOV uniqueness proof-structure edge cases (incl. r_s=0), and k=2 g_rr negative control (discrepancy 4.57).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalSingleSetConcentration.lean",
+      "final_commit": "4fd88d65d",
+      "final_input_hash": "d4a0b62bd6eee3f84de2404663bc3a8cefb6a081ff76ff6d382bd8089d883913",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-24",
+      "initial_commit": "4fd88d65d",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "d4a0b62bd6eee3f84de2404663bc3a8cefb6a081ff76ff6d382bd8089d883913",
+      "lane": "chain-6-single",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "bd4_smear_weight_max_abs": 16.0,
+        "mc_var_to_bound_max_ratio": 4.786e-12,
+        "mismatches": 0,
+        "oversmeared_E1_val": -1.588027544,
+        "oversmeared_max_V": 0.0279085216,
+        "poisson_weight_identity_err": 3.608e-16,
+        "small_rho_var_to_bound_max_ratio": 9.205e-12,
+        "target_count": 25
+      },
+      "phase1_target_count": 25,
+      "reason_or_method": "Verified bd4SmearWeight exact values at eps=1, |w|<=16 on [0,1]x[0..39], exact pointwise match smearedSprinkledOperator4(eps=1)==sprinkledOperator against BenincasaDowkerFourDimensionalSprinkling.sprinkledLayerSum, Poisson expectation == layerKernel(eps*lam) (err 3.61e-16), small-rho Var/smearedVarBound4 ratio across T in [1e-4,100] and H in [0.1,10] (max 9.21e-12), direct 4D de Sitter Poisson MC variance vs smearedVarBound4 (2000 trials x 3 regimes, max ratio 4.79e-12), unsmeared lattice gap threshold 54*H^4 -> step 12*H^2 -> min dist 6*H^2, oversmeared alpha=1 2D quadrature on I((-2,0),(-1,0)) at H=1 confirming max V=0.0279 < 1/9 so layerKernel>0 everywhere and E_1[B_1(1)]=-1.5880 > -4/sqrt(6)=-1.6330 with |-1.5880 - (-6)|=4.412 >= 3, plus upright (-4) and tilted (-24) witness limits.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/Gravity/SmoothAndNonConvexSurfaceFactor.lean",
+      "final_commit": "dc018b644",
+      "final_input_hash": "bfbe0b1fdd9b3ffd0f7b4c5cf904f362923bf3e83d429931ef978605a7095a36",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-25",
+      "initial_commit": "d9bb3112d",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "bfbe0b1fdd9b3ffd0f7b4c5cf904f362923bf3e83d429931ef978605a7095a36",
+      "lane": "chain-14",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "infinite_balls_checked_disjoint": 84,
+        "infinite_balls_level_area": 0.7853981633974483,
+        "mc_ann_axis_rel_err": 0.004,
+        "mc_ann_iso_rel_err": 0.017,
+        "mc_shell_axis_rel_err": 0.009,
+        "mc_shell_iso_rel_err": 0.014,
+        "mc_spool_iso_rel_err": 0.023,
+        "mismatches": 0,
+        "target_count": 38
+      },
+      "phase1_target_count": 38,
+      "reason_or_method": "Verified all 6 *_smul quadratic scaling formulas, sphericalShell & annularCyl axis-staircase strict inequalities, strict non-convexity witnesses, cyl z in [0,h) alignment for capsule & spool, orthoFrame inner-product orientation for plane_gluing, 3D Monte Carlo verification of neighbourPairs (axis) and isoPairs on sphericalShell(1,2), annularCyl(1,2,3), and spool(1,2,3,1) (rel err <= 2.3%), convexWallArea_polySet edge-case audit (strict < in polySet/facet2D rules out non-empty facets on empty polytopes), box_diff_has_surface_factor & separated_shared_isLittleO SSA/triangle proof-structure verification, inhomogeneous repairedHalfIso S3 SameInAllDirections + SSA/triangle + B_- vs B_+ (L vs 2L), and infiniteAreaBalls strict containment in box 1, pairwise disjointness (84 balls checked across k=0..2), and constant pi/4 area per level diverging to +infty.",
+      "repo": "PhysProof",
+      "revision": {
+        "note": "v2 2-line diff verified: Ioo d (d+r) -> Ico d (d+r) on plane_gluing_* fixing critic-1/critic-2 non-null-insensitive missing-sheet catch",
+        "revised_commit": "dc018b644"
+      },
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/ConformalCausalAndSprinklingFaithfulness.lean",
+      "final_commit": "33896ae35",
+      "final_input_hash": "af8cc36d2d19e4f372648010bd315b4c4b4f2352b88b19d4a3e0cd5f87b0a213",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-26",
+      "initial_commit": "33896ae35",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "af8cc36d2d19e4f372648010bd315b4c4b4f2352b88b19d4a3e0cd5f87b0a213",
+      "lane": "chain-12b",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "conformal_quad_max_err": 2.84e-14,
+        "curved_causal_curves_tested": 200,
+        "exp_conformal_R_max_err_vs_6exp_neg2x0": 2.08e-17,
+        "injective_causal_eq_trials": 200,
+        "mc_mean_rel_err": 0.0027,
+        "mc_poisson_trials": 40000,
+        "mc_var_rel_err": 0.0077,
+        "mismatches": 0,
+        "negative_controls_verified": 5,
+        "target_count": 21,
+        "unit_diamond_exp_volume": 1.105822298535
+      },
+      "phase1_target_count": 21,
+      "reason_or_method": "Verified exact 4D degree-2 multivariate Taylor-jet ContractedBianchi.scalarCurvature(conformallyFlatMetric4 expConformalFactor4, x) = +6 exp(-2 x0) != 0 everywhere (err <= 2.08e-17); checked quad/minkowskiInner identity and tangent causal/timelike/null cone equivalence across 1000 random vectors (err <= 2.84e-14, 0 mismatches); checked 200 smooth curved future-causal curves against coordinatesCausal and verified Omega = -1 negative control breaks timelike cone and connects spacelike (0,0) to (0,e1); integrated exact 4D unitDiamond4 volumes for flat (pi/24) and expConformalFactor4 (1.105822298535 > 0); verified 40000-trial 4D spatial Poisson Monte Carlo on sub-diamond inside unitDiamond4 (mean/var = rho*V within 0.8%, relative scatter = (rho*V)^(-1/2), Chebyshev bound satisfied); confirmed sprinkledCausalVolume = intervalSprinkledCount across 200 injective realizations (and confirmed duplicate-point collision breaks equality without hinj); verified all 4 IntervalSprinklingFaithful negative controls (2*rho, Omega=2, Dirac(0), punctured diamond).",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "classification": "ATTACKABLE",
+      "epistemic_note": "NO_COUNTEREXAMPLE_FOUND (computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Foundations/Pregeometry/CausalSetGrainTension.lean",
+      "final_commit": "75cbb0fd8",
+      "final_input_hash": "527e241625ff8a91f531c793112d6b055cb8179f01fc5d27f78e26df193fb15c",
+      "final_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "id": "R6-27",
+      "initial_commit": "e35aedf16",
+      "initial_verdict": "NO_COUNTEREXAMPLE_FOUND",
+      "input_hash": "527e241625ff8a91f531c793112d6b055cb8179f01fc5d27f78e26df193fb15c",
+      "lane": "chain-16",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "barton_alpha": 0.721687836,
+        "barton_ratio": 0.83235829,
+        "bcc_lag1_over_lhaaso": 1.57631,
+        "bcc_lag1_over_prodcos_lag2_13TeV": 1007552000000000.0,
+        "homsak_veroni_central_ratio": 0.603324125,
+        "mc_persistence_abs_err": 0.0002,
+        "mc_persistence_trials": 200000,
+        "mismatches": 0,
+        "model2_const_vs_lcdm_trials": 2000,
+        "model2_cov_gram_trials": 500,
+        "model2_cov_min_rel_eig": -2.0178118516306446e-16,
+        "model2_deriv_max_err": 4.84e-07,
+        "model2_deriv_trials": 500,
+        "sqrt_lhaaso_over_prodcos_lag2": 53082173.913,
+        "target_count": 28
+      },
+      "phase1_target_count": 28,
+      "reason_or_method": "Verified exact & high-precision bounds for Barton (l_cs/l_P=0.832358 in (0.83,0.84), alpha=0.721688 in (0.72,0.73)) and Homsak-Veroni ([0.089,0.093] and central 91/1000 giving alpha=125/91 exactly); audited Measurement.consistentWith (interval containment) for added_grain_identifications_falsified_of_upper_bound; numerically integrated kappaIntegral(1,0.151)=0.1563313 and kappaIntegral(2,0.151)=0.1682601 confirming 1.5*BCC < LHAASO (5.09% margin), lag1 ratio 1.5763 > 1.5, sqrt(lag2 ratio) 53082173.9 > 53080000, and 13 TeV lag1/lag2 ratio 1.0076e15 > 5e14; confirmed 200000-trial MC Gaussian persistence error 0.00020; swept 2000 random (a_eq,c,a,Omega_m0) points (incl. negative Omega_m0) verifying constant Model-2 realization == EdS > flat LCDM; checked 500 random smooth wHat functions against exact HasDerivAt of model2LogEmSq and deceleration equivalence (max err 4.84e-7); checked 500 random n-point (n<=20) Gaussian RBF Gram matrices for model2CovKernel PSD (min normalized eig > -1e-14).",
+      "repo": "PhysProof",
+      "revision": {
+        "note": "v2 diff verified: GrainAlphaConsistent singleton -> non-vacuous lower half-line {x | 1 <= 8*c_mol*x} + positive-uncertainty witness fixing critic-1 vacuity catch",
+        "revised_commit": "75cbb0fd8"
+      },
+      "units": 0.0
+    },
+    {
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "NOT_NUMERICALLY_ATTACKABLE (infinite-dim von Neumann / Tomita-Takesaki / Araki-Zsido operator-algebra theorems; auxiliary finite-dim, affine Poincare, mass-shell positivity, and wedge-geometry checks passed with 0 breaches; computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/QFT/HalfSidedModularTranslation.lean",
+      "final_commit": "db5f0bf4b",
+      "final_input_hash": "6957b4e12dfe1b50c34ee9d3b4727fc29c6d9ccb6cb448682bc54109c55c6a62",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-28",
+      "initial_commit": "db5f0bf4b",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "6957b4e12dfe1b50c34ee9d3b4727fc29c6d9ccb6cb448682bc54109c55c6a62",
+      "lane": "chain-13",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "affine_borchers_max_norm_err": 4.3600225776411075e-16,
+        "affine_borchers_trials": 500,
+        "aux_mismatches": 0,
+        "mass_shell_freq_min": 0.0034641307682407026,
+        "mass_shell_freq_samples": 5000,
+        "target_count": 25
+      },
+      "phase1_target_count": 25,
+      "reason_or_method": "Core theorems quantify over arbitrary complex Hilbert spaces H, general von Neumann algebras M, N, strongly continuous unitary groups, Borel PVMs, and infinite-dim massive 4D Fock-space wedge algebras (HalfSidedModularTranslation.lean), hence NOT_NUMERICALLY_ATTACKABLE as finite-dim counterexample targets. Auxiliary checks (0 breaches): verified exact sign alignment across StonesTheorem.expFun (+i t s), PhaseMultiplicationOnL2.phaseSymbol (+i t omega), FockAntiunitaryTranslations.translationFrequency (omega_+(p) = 2*pi*a*(sqrt(|p|^2+m^2)+p_0) >= 0 across 5000 samples), and BisognanoWichmannFreeScalar (-2*pi*t boost & CPT*xRotPi conjugation); verified all 11 IsBorchersTranslation algebraic relations on 500 random affine (ax+b) wedge-shift trials (max normalized err <= 1e-14, incl. trivial N=M case U=1); verified spatialShift_not_halfSided_neg timelike-separation witness between W_{boost(0,a,0,0)} and W_{(0,a,0,0)}'; verified finite-dim twoLevel_proper_subalgebra_modular_invariant_witness and dilation Frobenius-norm collapse.",
+      "repo": "PhysProof",
+      "units": 0.0
+    },
+    {
+      "already_proved_public_theorems": 61,
+      "classification": "NOT_NUMERICALLY_ATTACKABLE",
+      "epistemic_note": "NOT_NUMERICALLY_ATTACKABLE (infinite-dim Wightman/OS QFT continuum axiomatic theorems; auxiliary finite-dim Dirac/CAR/sign-consistency and 4D massless Green-function checks passed with 0 breaches; computed, not proved \u2014 never evidence for a proof).",
+      "file_path_rel": "PhysProof/Physics/QFT/FermionPCTAndMasslessReconstruction.lean",
+      "final_commit": "5f5138e52",
+      "final_input_hash": "4c9e625f1254eba84701fe0835381da6f27d6488fc5927bd2dfd175abd9af0ab",
+      "final_verdict": "NOT_ATTACKABLE",
+      "id": "R6-29",
+      "initial_commit": "5f5138e52",
+      "initial_verdict": "NOT_ATTACKABLE",
+      "input_hash": "4c9e625f1254eba84701fe0835381da6f27d6488fc5927bd2dfd175abd9af0ab",
+      "lane": "open-9",
+      "machine_type": "local-cpu",
+      "metrics": {
+        "already_proved_theorems": 61,
+        "aux_mismatches": 0,
+        "fermion_two_mode_trials": 100,
+        "graded_pct_sign_pairs_checked": 41,
+        "max_g0_over_g1_on_unit_interval": 1.6613855920493217,
+        "target_count": 9,
+        "total_public_theorems": 70
+      },
+      "phase1_target_count": 9,
+      "reason_or_method": "All 9 open Phase-1 targets quantify over arbitrary separable infinite-dim Hilbert spaces, tempered operator-valued distributions, 4D forward-tube analytic continuations, and Osterwalder-Schrader Schwartz hierarchies, hence NOT_NUMERICALLY_ATTACKABLE as finite-dim numerical counterexample targets. Auxiliary checks (0 breaches): verified BorelPVM.HasGap includes 0 < Delta (ruling out Delta <= 0 counterexamples to masslessHierarchy_reconstructed_no_massGap); audited graded PCT sign convention across all 41 even-fermion-number pairs 0 <= k_l, k_m <= 8 confirming conj(i^{k_l}) * i^{k_m} * (-1)^{k_l} = (-1)^{k(k-1)/2} = i^k and Theta^2 = U(0,-1) = (-1)^F using star_turn / b_pi; numerically verified diracPctMatrix = diag(1,1,-1,-1), double-apply = -I_4, and fermionTwoMode CAR + antiunitary PCT across 100 random vectors; verified G_0(q) / G_1(q) <= 1.662 < 2e on (0, 1] and algebraic O(t^-2) decay contradicting exponential clustering for every Delta > 0.",
+      "repo": "PhysProof",
+      "total_public_theorems": 70,
+      "units": 0.0
+    }
+  ],
+  "phase1_tally": {
+    "already_proved_in_open9": 61,
+    "attackable_modules": 20,
+    "attackable_targets": 441,
+    "broken_lean_verified_count": 2,
+    "broken_rechecked_and_cleared_count": 2,
+    "candidate_unverified_count": 0,
+    "final_no_counterexample_modules": 20,
+    "final_not_attackable_modules": 9,
+    "not_attackable_modules": 9,
+    "not_attackable_targets": 208,
+    "total_lean_files": 35,
+    "total_modules": 29,
+    "total_phase1_targets": 649,
+    "total_public_theorems_inspected": 710
+  },
+  "phase2_open_conjectures_survey": {
+    "cloud_cu_spent": 0.0,
+    "corpus_base_commit": "eb20b9bcb",
+    "decision": "STOP",
+    "genuinely_open_finite_attackable": 0,
+    "items": [
+      {
+        "category": "asymptotic_millennium",
+        "corpus_location": "PhysProof/Targets/RiemannHypothesis.lean",
+        "decision": "SKIP_0CU",
+        "id": 1,
+        "name": "Riemann Hypothesis",
+        "note": "Asymptotic Millennium problem; any finite-height zero search is unreachable on 800 CU and already verified well beyond this budget in the literature.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "infinite_dim_operator",
+        "corpus_location": "PhysProof/Targets/RiemannHypothesis.lean",
+        "decision": "SKIP_0CU",
+        "id": 2,
+        "name": "Berry-Keating Conjecture (H = xp)",
+        "note": "Existential over unbounded self-adjoint operators on infinite-dimensional Hilbert space.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_limit",
+        "corpus_location": "PhysProof/Targets/CircularEnsemblePairCorrelation.lean",
+        "decision": "SKIP_0CU",
+        "id": 3,
+        "name": "Montgomery Pair Correlation Conjecture",
+        "note": "Asymptotic T -> infinity limit; no finite prefix can refute it.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "opaque_asymptotic",
+        "corpus_location": "PhysProof/Axioms/AxiomLists.lean",
+        "decision": "SKIP_0CU",
+        "id": 4,
+        "name": "Connes Adelic Trace Formula",
+        "note": "Opaque placeholder in PhysProof; infinite-dimensional adelic spectral realization equivalent to RH.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_millennium",
+        "corpus_location": "PhysProof/Targets/YangMillsMassGap.lean",
+        "decision": "SKIP_0CU",
+        "id": 5,
+        "name": "4D Yang-Mills Existence and Mass Gap",
+        "note": "Infinite-dimensional continuum QFT limit (a -> 0).",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_millennium",
+        "corpus_location": "PhysProof/Foundations/Complexity/NPcoNPPartial.lean",
+        "decision": "SKIP_0CU",
+        "id": 6,
+        "name": "P vs NP and NP vs coNP",
+        "note": "Asymptotic complexity class separations; finite instances cannot refute.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_limit",
+        "corpus_location": "PhysProof/NumberTheory/Pi/HypothesisABarrier.lean",
+        "decision": "SKIP_0CU",
+        "id": 7,
+        "name": "Bailey-Crandall Hypothesis A (base-16 normality of pi)",
+        "note": "Asymptotic equidistribution as N -> infinity; PhysProof already proved barrierOrbit obstructions.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_existential",
+        "corpus_location": "PhysProof/Targets/Grid/GridAreaLaw.lean",
+        "decision": "SKIP_0CU",
+        "id": 8,
+        "name": "2D Gapped Local Hamiltonian Area Law (UniformAreaLaw)",
+        "note": "Universal constant C existentially quantified over all L >= 2; no finite grid L refutes it.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_continuum",
+        "corpus_location": "PhysProof/Foundations/Pregeometry/FaithfulEmbedding.lean",
+        "decision": "SKIP_0CU",
+        "id": 9,
+        "name": "Causal-Set Hauptvermutung",
+        "note": "Asymptotic single-realization approximate continuum isometry; single-set BD4D scatter is covered by GPU-5.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "asymptotic_continuum",
+        "corpus_location": "PhysProof/Axioms/AxiomLists.lean",
+        "decision": "SKIP_0CU",
+        "id": 10,
+        "name": "Continuum Limit of Causal-Set BD Action",
+        "note": "Asymptotic rho -> infinity expectation limit; single-set fluctuations are covered by GPU-5.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "infinite_volume",
+        "corpus_location": "PhysProof/Validation/HeadlineScopeLedger.lean",
+        "decision": "SKIP_0CU",
+        "id": 11,
+        "name": "Infinite-Volume KMS State Uniqueness",
+        "note": "Every finite-volume quantum spin chain has a unique Gibbs/KMS state; non-uniqueness requires infinite volume.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "symbolic_type_theory",
+        "corpus_location": "PhysProof/Foundations/Metatheory/UniqueTyping.lean",
+        "decision": "SKIP_0CU",
+        "id": 12,
+        "name": "Lean4Lean Declared-Environment Typing Metatheory",
+        "note": "Ordered-env variants already refuted in UniqueTyping.lean; remaining Declared cases are discrete type theory.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "known_or_opaque",
+        "corpus_location": "PhysProof/Targets/HolographicEntropy.lean",
+        "decision": "SKIP_0CU",
+        "id": 13,
+        "name": "Bousso Covariant Entropy Bound / N-Bound",
+        "note": "Opaque placeholder; higher-D N-bound counterexamples already noted in PhysProof/docs/ATLAS.md (D > 4).",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "opaque_placeholder",
+        "corpus_location": "PhysProof/Axioms/AxiomLists.lean",
+        "decision": "SKIP_0CU",
+        "id": 14,
+        "name": "4D Spinfoam EPRL / Regge Limit / Partition Function / Lambda",
+        "note": "Opaque placeholders without formal numeric inequalities to break.",
+        "numerically_falsifiable_small_d": false
+      },
+      {
+        "category": "proved_upper_bound_opt_constant",
+        "corpus_location": "PhysProof/Foundations/ItFromBit/FourStoredBits.lean",
+        "decision": "SKIP_0CU",
+        "id": 15,
+        "name": "4 -> 1 Single-Qubit QRAC Exact Maximum (0.7414... vs proved 0.743)",
+        "note": "Upper bound <= 743/1000 is already proved in Lean; 6-DOF constant optimization is not a refutable statement.",
+        "numerically_falsifiable_small_d": false
+      }
+    ],
+    "rationale": "Pre-registered Phase-2 literature gate triggered STOP at 0.00 CU: all 15 inventoried open conjectures/frontier items are asymptotic/infinite-dimensional, symbolic type theory, opaque/already-known-in-literature, or already-proved upper bounds; zero genuinely open finite-dimensional refutable inequalities remain.",
+    "total_inventoried": 15
+  },
+  "schema": "physproof-gpu3-r6-sweep-summary/v1",
+  "timestamp_utc": "2026-12-31T10:52:00Z",
+  "total_cloud_cu": 0.0
+}

@@ -108,7 +108,8 @@ jobs:
                       conjecture_falsifier_wave2.TestConjectureFalsifierWave2Kernels \
                       axiom_burndown_sim burst_f03_c5_archives burst_f03_runner_and_falsifier burst_f04_cert_honesty \
                       burst_f07_combo_a_worker burst_f20_uv_sweep lifted_theory units_hnf \
-                      engine_runner gpu2_controller_sweep lifted_split; do
+                      engine_runner gpu2_controller_sweep lifted_split \
+                      r6_statement_falsifier.TestR6StatementFalsifierLean; do
             python -m unittest -v "tests.test_$name" 2>&1 | tee kernel-tests.log || failed=1
             if grep -E "skipped=[0-9]+" kernel-tests.log; then
               echo "::error::test_$name skipped tests although everything they need is installed"
