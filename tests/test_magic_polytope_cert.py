@@ -10,12 +10,16 @@ import unittest
 from unittest import mock
 
 from campaigns.magic_polytope_cert import (
+    ccz_3q_orbits_and_sparse_primal,
     default_magic_certificate_specs,
     enumerate_stabilizer_vertices,
+    exact_quad_1q_specs,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
+    pauli_index_to_label,
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
+    qutrit_strange_strong_duality_data,
 )
 from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
@@ -24,6 +28,7 @@ from guards.magic_farkas_guard import (
     MagicFarkasGuardError,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_named_magic_state,
     validate_primal_rom_decomposition,
 )
 
@@ -255,6 +260,43 @@ class TestMagicFarkasGuard(unittest.TestCase):
             self.assertEqual(len(line["coords"]), 3)
             self.assertEqual(len({tuple(pt) for pt in line["coords"]}), 3)
 
+    def _named_states(self) -> dict[str, dict]:
+        specs = {q["state"]: q["spec"] for q in exact_quad_1q_specs()}
+        specs["|CCZ>"] = ccz_3q_orbits_and_sparse_primal()
+        specs["|Strange>"] = qutrit_strange_strong_duality_data()["spec"]
+        return {
+            name: {k: spec[k] for k in ("vertices", "target_num", "target_den", "d") if k in spec}
+            for name, spec in specs.items()
+        }
+
+    def test_named_magic_states_pass(self) -> None:
+        # The guard counts the states from gates and the targets from amplitudes, the campaign from Pauli groups.
+        states = self._named_states()
+        for name, spec in states.items():
+            validate_named_magic_state(name, **spec)
+        self.assertEqual({name: len(spec["vertices"]) for name, spec in states.items()},
+                         {"|H>": 6, "|T>": 6, "|CCZ>": 1080, "|Strange>": 12})
+
+    def test_named_magic_state_rejects_wrong_vertices_only(self) -> None:
+        for name, spec in self._named_states().items():
+            verts = tuple(spec["vertices"])
+            flipped = (*verts[0][:-1], 1 - verts[0][-1])
+            for what, bad in (("missing", verts[1:]), ("twice", (*verts, verts[0])), ("no state", (flipped, *verts[1:]))):
+                with self.subTest(name=name, what=what), self.assertRaisesRegex(MagicFarkasGuardError, "each once"):
+                    validate_named_magic_state(name, **{**spec, "vertices": bad})
+
+    def test_named_magic_state_rejects_another_state_only(self) -> None:
+        states = self._named_states()
+        zero = tuple(int(set(pauli_index_to_label(i, 3)) <= {"I", "Z"}) for i in range(63))
+        for name, change in (
+            ("|CCZ>", {"target_num": zero, "target_den": 1}),  # |000>
+            ("|H>", {"target_num": ((0, 1), (0, 1), (0, 0))}),  # (X + Y)/sqrt(2)
+            ("|T>", {"d": 2}),
+            ("|Strange>", {"target_num": states["|Strange>"]["vertices"][0]}),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(MagicFarkasGuardError, "different state"):
+                validate_named_magic_state(name, **{**states[name], **change})
+
 
 class TestMagicPolytopeCampaign(unittest.TestCase):
     def test_stabilizer_vertex_enumeration_exact_counts(self) -> None:
@@ -289,7 +331,7 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.skipTest("Local noetheron.wasm is not available")
         _, kwasm = locate_kernel(None)  # a kernel that is there but fails its self-test is an error, not a skip
         with tempfile.TemporaryDirectory(prefix="pp-magic-e2e-") as td:
-            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS (< 1s total)
+            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS; the exact certificates always come
             # Is the certificate right? The time budget would answer how busy this machine is, so it is lifted here;
             # test_rejects_... above checks that the guard enforces it.
             validate = partial(validate_magic_cert_receipt, max_wasm_ms=float("inf"))
@@ -301,17 +343,24 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                     specs=specs,
                 )
             validate(receipt)
-            self.assertEqual(len(receipt["certificates"]), 4)
-            cert_ids = {c["id"] for c in receipt["certificates"]}
-            self.assertIn("magic_2q_cs_exact_rom", cert_ids)
+            proved = {c["id"]: (c["kind"], c["full_rom_exact_label"], c["full_rom_exact_proved"]) for c in receipt["certificates"][3:]}
+            self.assertEqual(proved, {
+                "magic_2q_cs_exact_rom": ("strong_duality_exact_rom", "11/5", True),
+                "magic_qutrit_strange_exact_rom": ("strong_duality_exact_rom", "3", True),
+                "magic_3q_ccz_rom_lower": ("rom_lower_bound", "23/9", False),
+                "magic_3q_ccz_rom_attained": ("rom_attained", "23/9", False),
+                "magic_1q_h_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(2)", True),
+                "magic_1q_t_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(3)", True),
+            })
             for cert in receipt["certificates"]:
                 self.assertTrue(cert["kernel_proves_target"], cert["id"])
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
+                self.assertEqual(cert["axioms"], [], cert["id"])
             sd_cert = next(c for c in receipt["certificates"] if c["id"] == "magic_2q_cs_exact_rom")
             self.assertEqual(sd_cert["primal_support_vertices"], 10)
             self.assertEqual(sd_cert["axioms"], [])
             self.assertEqual(sd_cert["noetheron_flags"], 0)
-            self.assertEqual(len(receipt["tamper_mutants"]), 5)
+            self.assertEqual(len(receipt["tamper_mutants"]), 8)
             self.assertTrue(all(m["rejected"] for m in receipt["tamper_mutants"]))
             self.assertEqual(receipt["primal_dual_cs_2q"]["support_vertices"], 10)
             pm_meas = receipt["peres_mermin_e3_benchmarks"]["measurements"]

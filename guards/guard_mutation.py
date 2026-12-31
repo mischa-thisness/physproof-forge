@@ -2349,6 +2349,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_rejects_changed_builtins_only",
         description="Disables pure-Peano empty kernel_changed_builtins enforcement in validate_magic_cert_receipt",
     ),
+    GuardMutant(
+        mutant_id="magic_farkas_named_state_vertices_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor="    if len(vertices) != len(states) or {tuple(v) for v in vertices} != states:",
+        replacement="    if False and (len(vertices) != len(states) or {tuple(v) for v in vertices} != states):",
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_named_magic_states_pass",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_named_magic_state_rejects_wrong_vertices_only",
+        description="Disables the check that a certificate lists every stabilizer state once in validate_named_magic_state",
+    ),
+    GuardMutant(
+        mutant_id="magic_farkas_named_state_target_disabled",
+        rel_path="guards/magic_farkas_guard.py",
+        anchor="    if d != radicand or [(a * den, b * den) for a, b in pairs] != [(a * target_den, b * target_den) for a, b in num]:",
+        replacement="    if False and (d != radicand or [(a * den, b * den) for a, b in pairs] != [(a * target_den, b * target_den) for a, b in num]):",
+        positive_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_named_magic_states_pass",
+        negative_test="tests.test_magic_polytope_cert.TestMagicFarkasGuard.test_named_magic_state_rejects_another_state_only",
+        description="Disables the check that the target is the named state in validate_named_magic_state",
+    ),
     # --- control/simplex_pcbm_emit.py (PP-0260) ---
     GuardMutant(
         mutant_id="simplex_pca1_mac_check_disabled",
