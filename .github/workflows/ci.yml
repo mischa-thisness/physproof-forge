@@ -107,7 +107,8 @@ jobs:
                       ym_cic0_campaign.TestYMCic0AndCampaign.test_negative_polarity_mutants_rejected_by_kernels \
                       conjecture_falsifier_wave2.TestConjectureFalsifierWave2Kernels \
                       axiom_burndown_sim burst_f03_c5_archives burst_f03_runner_and_falsifier burst_f04_cert_honesty \
-                      burst_f07_combo_a_worker burst_f20_uv_sweep lifted_theory units_hnf; do
+                      burst_f07_combo_a_worker burst_f20_uv_sweep lifted_theory units_hnf \
+                      engine_runner gpu2_controller_sweep lifted_split; do
             python -m unittest -v "tests.test_$name" 2>&1 | tee kernel-tests.log || failed=1
             if grep -E "skipped=[0-9]+" kernel-tests.log; then
               echo "::error::test_$name skipped tests although everything they need is installed"

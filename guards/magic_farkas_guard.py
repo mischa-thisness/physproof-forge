@@ -11,8 +11,9 @@ Zero third-party dependencies (Python >= 3.10 standard library only). Verifies:
 """
 from __future__ import annotations
 
+import functools
 import json
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from guards.pple_receipt import assert_zero_pii
 
@@ -186,6 +187,92 @@ def validate_primal_rom_decomposition(
         "rom_exact": l1_num / dw,
         "max_affine_abs": max_affine_abs,
     }
+
+
+def _gate_images(n: int) -> list[list[tuple[int, int]]]:
+    """How H and S on each qubit and CNOT on neighbours map Paulis (base-4 index, I X Y Z = 0..3) to (index, sign)."""
+    h = ((0, 1), (3, 1), (2, -1), (1, 1))
+    s = ((0, 1), (2, 1), (1, -1), (3, 1))
+    cnot = (  # images of control-target pairs II, IX, IY, IZ, XI, ...
+        (0, 1), (1, 1), (14, 1), (15, 1), (5, 1), (4, 1), (11, 1), (10, -1),
+        (9, 1), (8, 1), (7, -1), (6, 1), (12, 1), (13, 1), (2, 1), (3, 1),
+    )
+    gates = [(gate, 1, 4 ** q) for q in range(n) for gate in (h, s)] + [(cnot, 2, 4 ** q) for q in range(n - 1)]
+    return [
+        [(i + (image - part) * low, sign) for i in range(4 ** n) for part in (i // low % 4 ** width,)
+         for image, sign in (gate[part],)]
+        for gate, width, low in gates
+    ]
+
+
+@functools.lru_cache(maxsize=None)
+def stabilizer_states_by_gates(n: int) -> frozenset[tuple[int, ...]]:
+    """The Pauli expectation values (without the identity) of every state that H, S and CNOT reach from |0...0>."""
+    start = tuple(int(all(i // 4 ** q % 4 in (0, 3) for q in range(n))) for i in range(4 ** n))
+    gates = _gate_images(n)
+    seen, todo = {start}, [start]
+    while todo:
+        state = todo.pop()
+        for gate in gates:
+            image = tuple(sign * state[i] for i, sign in gate)
+            if image not in seen:
+                seen.add(image)
+                todo.append(image)
+    return frozenset(state[1:] for state in seen)
+
+
+def _ccz_target() -> tuple[int, ...]:
+    """8 <P> for the 63 Paulis P, from the eight amplitudes +-1/sqrt(8) of CCZ|+++>."""
+    amp = [1] * 7 + [-1]
+    out = []
+    for i in range(1, 64):
+        digits = [i // 4 ** q % 4 for q in range(3)]
+        flip = sum((d in (1, 2)) << q for q, d in enumerate(digits))
+        phase = sum((d in (2, 3)) << q for q, d in enumerate(digits))
+        n_y = digits.count(2)
+        real = (1, 0, -1, 0)[n_y]  # P = i^n_y X^flip Z^phase, and the amplitudes are real
+        out.append(real * sum(amp[b] * amp[b ^ flip] * (-1) ** (b & phase).bit_count() for b in range(8)))
+    return tuple(out)
+
+
+def _strange_target() -> tuple[int, ...]:
+    """12 W(q, p) for the discrete Wigner function W of (|1> - |2>)/sqrt(2)."""
+    amp = (0, 1, -1)
+    return tuple(
+        sum(amp[(q + y) % 3] * amp[(q - y) % 3] * (2 if y * p % 3 == 0 else -1) for y in range(3))
+        for q in range(3) for p in range(3)
+    )
+
+
+def _qutrit_lines() -> frozenset[tuple[int, ...]]:
+    """6 W for the 12 pure qutrit stabilizer states: 2 on one line a*q + b*p = c of the 3x3 grid, else 0."""
+    return frozenset(
+        tuple(2 * ((a * q + b * p) % 3 == c) for q in range(3) for p in range(3))
+        for a, b in ((1, 0), (0, 1), (1, 1), (1, 2)) for c in range(3)
+    )
+
+
+# name -> (radicand d, stabilizer states, numerators a + b*sqrt(d) as pairs, denominator)
+NAMED_MAGIC_STATES: dict[str, Callable[[], tuple[int, frozenset[tuple[int, ...]], tuple[tuple[int, int], ...], int]]] = {
+    # The Hadamard eigenstate with Bloch vector (1, 0, 1)/sqrt(2)
+    "|H>": lambda: (2, stabilizer_states_by_gates(1), ((0, 1), (0, 0), (0, 1)), 2),
+    # Bravyi and Kitaev's |T> with Bloch vector (1, 1, 1)/sqrt(3), not the state T|+>
+    "|T>": lambda: (3, stabilizer_states_by_gates(1), ((0, 1), (0, 1), (0, 1)), 3),
+    "|CCZ>": lambda: (0, stabilizer_states_by_gates(3), tuple((v, 0) for v in _ccz_target()), 8),
+    "|Strange>": lambda: (0, _qutrit_lines(), tuple((v, 0) for v in _strange_target()), 2),
+}
+
+
+def validate_named_magic_state(
+    name: str, *, vertices: Sequence[Sequence[int]], target_num: Sequence[Any], target_den: int, d: int = 0
+) -> None:
+    """What the kernel can't know: the list is every stabilizer state once, and the target is the named state."""
+    radicand, states, num, den = NAMED_MAGIC_STATES[name]()
+    if len(vertices) != len(states) or {tuple(v) for v in vertices} != states:
+        raise MagicFarkasGuardError(f"{name}: the vertices are not the {len(states)} stabilizer states, each once")
+    pairs = [t if isinstance(t, tuple) else (t, 0) for t in target_num]
+    if d != radicand or [(a * den, b * den) for a, b in pairs] != [(a * target_den, b * target_den) for a, b in num]:
+        raise MagicFarkasGuardError(f"{name}: the target is a different state")
 
 
 def validate_magic_cert_receipt(

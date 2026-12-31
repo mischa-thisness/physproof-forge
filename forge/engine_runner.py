@@ -617,6 +617,34 @@ def exact_mcnemar_two_sided(
     }
 
 
+def format_raw_compiler_diagnostics(
+    *,
+    stock_raw_output_tail: str = "",
+    stock_errors: Sequence[str] = (),
+    prefilter_errors: Sequence[str] = (),
+    dual_errors: Sequence[str] = (),
+    failure_reason: str = "",
+) -> str:
+    """Build a deterministic, arm-identical raw diagnostics string strictly from verifier output."""
+    parts: list[str] = []
+    clean_pre = [scrub_local_paths(str(e)).strip() for e in prefilter_errors if str(e).strip()]
+    if clean_pre:
+        parts.append("PREFILTER_ERRORS:\n" + "\n".join(clean_pre))
+    clean_se = [scrub_local_paths(str(e)).strip() for e in stock_errors if str(e).strip()]
+    if clean_se:
+        parts.append("STOCK_LEAN_ERRORS:\n" + "\n".join(clean_se))
+    clean_de = [scrub_local_paths(str(e)).strip() for e in dual_errors if str(e).strip()]
+    if clean_de:
+        parts.append("DUAL_KERNEL_ERRORS:\n" + "\n".join(clean_de))
+    clean_tail = scrub_local_paths(str(stock_raw_output_tail or "")).strip()
+    if clean_tail:
+        parts.append("RAW_OUTPUT_TAIL:\n" + clean_tail)
+    if not parts:
+        fr = scrub_local_paths(str(failure_reason or "")).strip()
+        return fr or "(no_compiler_output)"
+    return "\n\n".join(parts)
+
+
 def build_compiler_only_repair_prompt(
     base_task_prompt: str,
     *,
@@ -642,6 +670,32 @@ def build_compiler_only_repair_prompt(
     )
     assert_zero_pii(prompt, context="compiler_only_repair_prompt")
     return prompt
+
+
+def build_expected_compiler_only_repair_prompt(
+    prev_attempt: Mapping[str, Any],
+    *,
+    round1_prompt_text: str,
+    next_round_idx: int,
+) -> str:
+    """Deterministically reconstruct the exact verbatim compiler-only repair prompt from `prev_attempt`."""
+    km = prev_attempt.get("kernel_metrics")
+    if (
+        not isinstance(km, Mapping)
+        or not isinstance(km.get("raw_compiler_diagnostics"), str)
+        or not km["raw_compiler_diagnostics"].strip()
+    ):
+        raise HeadToHeadFairnessError(
+            f"Previous attempt on {prev_attempt.get('target_id')!r} missing non-empty kernel_metrics.raw_compiler_diagnostics"
+        )
+    return build_compiler_only_repair_prompt(
+        round1_prompt_text,
+        round_idx=next_round_idx,
+        target_id=str(prev_attempt["target_id"]),
+        raw_compiler_diagnostics=km["raw_compiler_diagnostics"],
+        previous_gate_verdicts=prev_attempt.get("gate_verdicts") or {},
+        previous_axioms=list(km.get("axioms") or ()),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -872,12 +926,6 @@ def _validate_arm_attempts(
                     raise HeadToHeadFairnessError(
                         f"{arm_name} round-1 prompt on {tid!r} (tier={tier!r}) missing required rule substring {req_sub!r}"
                     )
-        elif compiler_only_repair:
-            expected_hdr = f"[AUTOMATED_COMPILER_REPAIR_ROUND={int(rec['round_idx'])} TARGET={tid}]"
-            if expected_hdr not in prompt_text or "RAW_KERNEL_DIAGNOSTICS:" not in prompt_text:
-                raise HeadToHeadFairnessError(
-                    f"{arm_name} round-{rec['round_idx']} prompt on {tid!r} missing compiler-only repair header"
-                )
         toks = int(rec["tokens"]["total_tokens"])
         total_tokens += toks
         total_wall_ms += float(rec["wall_time_ms"])
@@ -892,12 +940,36 @@ def _validate_arm_attempts(
     round1_prompts: dict[str, str] = {}
     solved_count = 0
     cold_r1_solved_count = 0
+    compiler_or_gate_refused_attempts = 0
+    compiled_kernel_verified_attempts = 0
+    compiled_lacking_audit_attempts = 0
+    fully_promoted_attempts = 0
+
     for tid in target_ids:
         t_atts = sorted(per_target_attempts[tid], key=lambda r: (int(r["round_idx"]), int(r["attempt_idx"])))
         if len(t_atts) > max_att:
             raise HeadToHeadFairnessError(
                 f"{arm_name} exceeded max_attempts_per_target ({max_att}) on {tid!r}: got {len(t_atts)}"
             )
+        for expected_r, rec in enumerate(t_atts, start=1):
+            if int(rec["round_idx"]) != expected_r:
+                raise HeadToHeadFairnessError(
+                    f"{arm_name} non-contiguous round_idx on {tid!r}: expected {expected_r}, got {rec['round_idx']!r}"
+                )
+        if compiler_only_repair and len(t_atts) >= 2:
+            r1_prompt = str(t_atts[0]["prompt_text"])
+            for pos in range(1, len(t_atts)):
+                prev_rec = t_atts[pos - 1]
+                curr_rec = t_atts[pos]
+                expected_repair_prompt = build_expected_compiler_only_repair_prompt(
+                    prev_rec,
+                    round1_prompt_text=r1_prompt,
+                    next_round_idx=int(curr_rec["round_idx"]),
+                )
+                if str(curr_rec["prompt_text"]) != expected_repair_prompt:
+                    raise HeadToHeadFairnessError(
+                        f"{arm_name} round-{curr_rec['round_idx']} prompt on {tid!r} does not match verbatim compiler-only repair prompt"
+                    )
         t_tokens = sum(int(r["tokens"]["total_tokens"]) for r in t_atts)
         if per_target_budget is not None and t_tokens > int(per_target_budget):
             raise HeadToHeadFairnessError(
@@ -905,6 +977,15 @@ def _validate_arm_attempts(
             )
         if t_atts and int(t_atts[0]["round_idx"]) == 1:
             round1_prompts[tid] = str(t_atts[0]["prompt_text"])
+        for rec in t_atts:
+            if bool(rec.get("promoted")):
+                fully_promoted_attempts += 1
+                compiled_kernel_verified_attempts += 1
+            elif _attempt_satisfies_rule(rec, "kernel_verified_strict"):
+                compiled_kernel_verified_attempts += 1
+                compiled_lacking_audit_attempts += 1
+            else:
+                compiler_or_gate_refused_attempts += 1
         solved = any(_attempt_satisfies_rule(r, success_rule) for r in t_atts)
         cold_r1 = bool(t_atts) and _attempt_satisfies_rule(t_atts[0], success_rule)
         if solved:
@@ -935,6 +1016,12 @@ def _validate_arm_attempts(
         "solve_rate": round(solved_count / float(len(target_ids)), 4),
         "cold_round1_solve_rate": round(cold_r1_solved_count / float(len(target_ids)), 4),
         "total_attempts": len(attempts),
+        "outcome_breakdown": {
+            "compiler_or_gate_refused_attempts": compiler_or_gate_refused_attempts,
+            "compiled_kernel_verified_attempts": compiled_kernel_verified_attempts,
+            "compiled_lacking_audit_attempts": compiled_lacking_audit_attempts,
+            "fully_promoted_attempts": fully_promoted_attempts,
+        },
         "total_tokens": total_tokens,
         "token_budget_utilization": round(total_tokens / float(total_budget), 4),
         "total_wall_time_ms": round(total_wall_ms, 3),
@@ -1246,12 +1333,20 @@ def run_manual_probe_attempt(
 
     nanoda = eval_res["nanoda_report"] or {}
     noeth = eval_res["noetheron_report"] or {}
+    raw_compiler_diagnostics = format_raw_compiler_diagnostics(
+        stock_raw_output_tail=str(se.get("raw_output_tail") or ""),
+        stock_errors=se.get("errors") or (),
+        prefilter_errors=pre_det["errors"],
+        dual_errors=eval_res["dual_errors"],
+        failure_reason=failure_reason,
+    )
     kernel_metrics = {
         "proof_loc_ratio": pre_det["proof_loc_ratio"],
         "stock_rc": se.get("rc"),
         "stock_verified": se.get("verified"),
         "stock_elapsed_ms": se.get("elapsed_ms"),
         "axioms": list(se.get("axioms") or []),
+        "raw_compiler_diagnostics": raw_compiler_diagnostics,
         "nanoda_ok": nanoda.get("ok"),
         "nanoda_proves_target": nanoda.get("proves_target"),
         "nanoda_decls_checked": nanoda.get("decls_checked"),
@@ -1292,9 +1387,8 @@ def run_manual_probe_attempt(
     logger = AttemptReceiptLog(jsonl_path=log_path)
     logger.record(rec)
 
-    # Feedback returned to the calling worker differs STRICTLY by arm:
-    # - `single_worker` receives ONLY raw stock Lean rc + compiler tail (no ForgeSIM, no prefilter/axiom/dual-kernel hints)
-    # - `engine_loop` receives full structured multi-gate diagnostics (prefilter, interlock, axioms, dual-kernel)
+    # Feedback returned to the calling worker carries the exact logged raw diagnostics so
+    # automated compiler-only repair is reproducible verbatim from the JSONL log for both arms.
     if arm == "single_worker":
         feedback = {
             "arm": "single_worker",
@@ -1302,6 +1396,7 @@ def run_manual_probe_attempt(
             "round_idx": round_idx,
             "lean_rc": se.get("rc"),
             "lean_output_tail": se.get("raw_output_tail", ""),
+            "raw_compiler_diagnostics": raw_compiler_diagnostics,
             "tokens_used_total": used_tokens + rec["tokens"]["total_tokens"],
             "token_budget_remaining": int(protocol["total_token_budget"]) - (used_tokens + rec["tokens"]["total_tokens"]),
             "attempts_used_on_target": len(target_prev) + 1,
@@ -1321,6 +1416,7 @@ def run_manual_probe_attempt(
             "axioms": list(se.get("axioms") or []),
             "lean_rc": se.get("rc"),
             "lean_output_tail": se.get("raw_output_tail", ""),
+            "raw_compiler_diagnostics": raw_compiler_diagnostics,
             "tokens_used_total": used_tokens + rec["tokens"]["total_tokens"],
             "token_budget_remaining": int(protocol["total_token_budget"]) - (used_tokens + rec["tokens"]["total_tokens"]),
             "attempts_used_on_target": len(target_prev) + 1,

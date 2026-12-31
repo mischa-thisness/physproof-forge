@@ -1,0 +1,2545 @@
+{
+  "certified_count": 41,
+  "compute_units": 0.0,
+  "kernel_authority": 0,
+  "kernel_verifications": {
+    "cartpole4d": {
+      "claim_pin": "cdd808848d92c6a6aae5bdc2499b01d19f96ef0cda55ecf0bc3e6f16a1a9a08d",
+      "dim": 23,
+      "integer_identities": 33,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1158,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "cartpole4d",
+      "main_terms": 529,
+      "max_b": 321,
+      "max_w": 23,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 304.73,
+        "raw_bytes": 2545344,
+        "wasm_elapsed_ms": 2385.28,
+        "wasm_linear_mem_mb": 225.13
+      },
+      "n_inp": 1,
+      "n_mul": 7,
+      "n_ops": 18,
+      "n_relu": 10,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1806053,
+        "assembly_wasm_ms": 205.9,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 33,
+        "main_wasm_ms": 404.09,
+        "max_file_raw_bytes": 1806053,
+        "max_file_wasm_mem_mb": 95.88,
+        "max_file_wasm_ms": 404.09,
+        "sum_wasm_ms": 3876.63
+      }
+    },
+    "p1_cartpole4d_linear_30_32": {
+      "claim_pin": "fa3975a18e9fd6a1359994ecf32d3303fc1bb650107d77830b6b06a9abe6e774",
+      "dim": 13,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 149,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p1_cartpole4d_linear_30_32",
+      "main_terms": 79,
+      "max_b": 312,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 136.17,
+        "raw_bytes": 1857440,
+        "wasm_elapsed_ms": 335.84,
+        "wasm_linear_mem_mb": 51.13
+      },
+      "n_inp": 1,
+      "n_mul": 7,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p1_cartpole4d_linear_31_32": {
+      "claim_pin": "0fbeb6db05640ace2091900a33c7617746d602c60526d76f893ac1c7fa942035",
+      "dim": 13,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 186,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p1_cartpole4d_linear_31_32",
+      "main_terms": 79,
+      "max_b": 314,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 135.39,
+        "raw_bytes": 1857493,
+        "wasm_elapsed_ms": 325.63,
+        "wasm_linear_mem_mb": 51.13
+      },
+      "n_inp": 1,
+      "n_mul": 7,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1783059,
+        "assembly_wasm_ms": 144.53,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 25,
+        "main_wasm_ms": 82.05,
+        "max_file_raw_bytes": 1783059,
+        "max_file_wasm_mem_mb": 21.63,
+        "max_file_wasm_ms": 144.53,
+        "sum_wasm_ms": 1539.07
+      }
+    },
+    "p1_cartpole4d_shipped_30_32": {
+      "claim_pin": "55c23c565f5174579393ff1e338ae3b40ac2687fea2e6ae5275a4893bcdff65e",
+      "dim": 23,
+      "integer_identities": 33,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1261,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p1_cartpole4d_shipped_30_32",
+      "main_terms": 529,
+      "max_b": 320,
+      "max_w": 23,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 301.54,
+        "raw_bytes": 2545498,
+        "wasm_elapsed_ms": 1748.59,
+        "wasm_linear_mem_mb": 224.0
+      },
+      "n_inp": 1,
+      "n_mul": 7,
+      "n_ops": 18,
+      "n_relu": 10,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_delay1_cartpole4d_linear": {
+      "claim_pin": "2a7bb8865626b162b45aa17c08bcb91adf3fc2bcbd72ace8472fdf9890962de5",
+      "dim": 13,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 216,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_delay1_cartpole4d_linear",
+      "main_terms": 78,
+      "max_b": 307,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 161.45,
+        "raw_bytes": 1898646,
+        "wasm_elapsed_ms": 376.05,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 7,
+      "n_relu": 0,
+      "n_safe": 14,
+      "n_states": 5,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_delay1_me_symplectic4d_linear": {
+      "claim_pin": "d195c24989d97bbcac7682fda2127666d22bea923c8860e4ed63dda4470e7bef",
+      "dim": 18,
+      "integer_identities": 31,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 425,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_delay1_me_symplectic4d_linear",
+      "main_terms": 126,
+      "max_b": 239,
+      "max_w": 18,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 179.05,
+        "raw_bytes": 2103039,
+        "wasm_elapsed_ms": 671.63,
+        "wasm_linear_mem_mb": 95.19
+      },
+      "n_inp": 4,
+      "n_mul": 8,
+      "n_ops": 12,
+      "n_relu": 0,
+      "n_safe": 14,
+      "n_states": 5,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_delay1_plaquette4q8d_linear": {
+      "claim_pin": "2688443616baf148215e093c4442bfc33001c36e34b83a874b9f6b90e96445b9",
+      "dim": 29,
+      "integer_identities": 73,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 4447,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_delay1_plaquette4q8d_linear",
+      "main_terms": 380,
+      "max_b": 105,
+      "max_w": 29,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": false,
+        "browser_violations": [
+          "ram_mb_exceeded:686.88>256.0"
+        ],
+        "process_rss_mb": 686.25,
+        "raw_bytes": 4001468,
+        "wasm_elapsed_ms": 4840.77,
+        "wasm_linear_mem_mb": 686.88
+      },
+      "n_inp": 0,
+      "n_mul": 16,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 40,
+      "n_states": 12,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1897935,
+        "assembly_wasm_ms": 181.08,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 73,
+        "main_wasm_ms": 287.69,
+        "max_file_raw_bytes": 1897935,
+        "max_file_wasm_mem_mb": 65.88,
+        "max_file_wasm_ms": 287.69,
+        "sum_wasm_ms": 7963.27
+      }
+    },
+    "p2_delay1_symplectic4d_linear": {
+      "claim_pin": "dd0e620c5cf40d3264d3b3f4a2c2e81f08b3cf3404feb8b070e0b0e88d2c1311",
+      "dim": 14,
+      "integer_identities": 31,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 632,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_delay1_symplectic4d_linear",
+      "main_terms": 72,
+      "max_b": 243,
+      "max_w": 14,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 170.07,
+        "raw_bytes": 2036952,
+        "wasm_elapsed_ms": 1067.25,
+        "wasm_linear_mem_mb": 90.38
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 14,
+      "n_states": 5,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_me_cartpole4d_linear": {
+      "claim_pin": "876c745d863d972edb1bb4ecd53ae60fa48bbfb1e03b017302b117aa7247092d",
+      "dim": 17,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 512,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_cartpole4d_linear",
+      "main_terms": 137,
+      "max_b": 314,
+      "max_w": 17,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 141.91,
+        "raw_bytes": 1912756,
+        "wasm_elapsed_ms": 1001.1,
+        "wasm_linear_mem_mb": 52.5
+      },
+      "n_inp": 5,
+      "n_mul": 7,
+      "n_ops": 12,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_me_cartpole4d_shipped": {
+      "claim_pin": "ec2b4ff9cc7dff3492401bbe34c7d97dc9167de0209bcafb64a15f08e541cdf8",
+      "dim": 25,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1388,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_cartpole4d_shipped",
+      "main_terms": 516,
+      "max_b": 317,
+      "max_w": 25,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": false,
+        "browser_violations": [
+          "verify_ms_exceeded:6193.09>5000.0"
+        ],
+        "process_rss_mb": 320.02,
+        "raw_bytes": 2465832,
+        "wasm_elapsed_ms": 6193.09,
+        "wasm_linear_mem_mb": 248.56
+      },
+      "n_inp": 5,
+      "n_mul": 7,
+      "n_ops": 20,
+      "n_relu": 8,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1807083,
+        "assembly_wasm_ms": 1048.81,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 29,
+        "main_wasm_ms": 489.53,
+        "max_file_raw_bytes": 1807083,
+        "max_file_wasm_mem_mb": 111.06,
+        "max_file_wasm_ms": 1048.81,
+        "sum_wasm_ms": 8203.37
+      }
+    },
+    "p2_me_lindblad2q4d_linear": {
+      "claim_pin": "dd2f1c92709f55dd02c3bc7146805b9f135187a33cd63d5049aa2f75a79f1164",
+      "dim": 23,
+      "integer_identities": 41,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 446,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_lindblad2q4d_linear",
+      "main_terms": 217,
+      "max_b": 119,
+      "max_w": 23,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 170.86,
+        "raw_bytes": 2087771,
+        "wasm_elapsed_ms": 600.37,
+        "wasm_linear_mem_mb": 83.69
+      },
+      "n_inp": 4,
+      "n_mul": 14,
+      "n_ops": 18,
+      "n_relu": 0,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_me_lindblad2q4d_shipped": {
+      "claim_pin": "e2174da2e754d8f63102f1dc208aa8663a99c4113a21870d524ef5a1df3eb19c",
+      "dim": 31,
+      "integer_identities": 45,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 3068,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_lindblad2q4d_shipped",
+      "main_terms": 708,
+      "max_b": 129,
+      "max_w": 31,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": false,
+        "browser_violations": [
+          "ram_mb_exceeded:326.06>256.0"
+        ],
+        "process_rss_mb": 370.02,
+        "raw_bytes": 3004503,
+        "wasm_elapsed_ms": 3824.9,
+        "wasm_linear_mem_mb": 326.06
+      },
+      "n_inp": 4,
+      "n_mul": 14,
+      "n_ops": 26,
+      "n_relu": 8,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1834948,
+        "assembly_wasm_ms": 295.04,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 45,
+        "main_wasm_ms": 688.82,
+        "max_file_raw_bytes": 1834948,
+        "max_file_wasm_mem_mb": 98.31,
+        "max_file_wasm_ms": 688.82,
+        "sum_wasm_ms": 8469.52
+      }
+    },
+    "p2_me_quadrotor3d12d_linear": {
+      "claim_pin": "9466a5a43bcef94c41907d7a75ddc791086b0345f6fca021cdd7e0f243e7c033",
+      "dim": 33,
+      "integer_identities": 41,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1130,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_quadrotor3d12d_linear",
+      "main_terms": 583,
+      "max_b": 119,
+      "max_w": 33,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 288.87,
+        "raw_bytes": 2533049,
+        "wasm_elapsed_ms": 1814.62,
+        "wasm_linear_mem_mb": 207.31
+      },
+      "n_inp": 16,
+      "n_mul": 4,
+      "n_ops": 20,
+      "n_relu": 0,
+      "n_safe": 32,
+      "n_states": 12,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1841683,
+        "assembly_wasm_ms": 170.19,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 41,
+        "main_wasm_ms": 390.21,
+        "max_file_raw_bytes": 1841683,
+        "max_file_wasm_mem_mb": 95.38,
+        "max_file_wasm_ms": 390.21,
+        "sum_wasm_ms": 3933.97
+      }
+    },
+    "p2_me_quadrotor6d_linear": {
+      "claim_pin": "e573c31069451a65360bad91a4c70571e0186cd3f600c4670aa28def4e0dd190",
+      "dim": 17,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 298,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_quadrotor6d_linear",
+      "main_terms": 106,
+      "max_b": 210,
+      "max_w": 17,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 161.69,
+        "raw_bytes": 1937317,
+        "wasm_elapsed_ms": 393.1,
+        "wasm_linear_mem_mb": 89.0
+      },
+      "n_inp": 6,
+      "n_mul": 4,
+      "n_ops": 10,
+      "n_relu": 0,
+      "n_safe": 16,
+      "n_states": 6,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_me_quadrotor6d_shipped": {
+      "claim_pin": "a7d6b4782cc3a1eae66bda6578ea40e2b41fc0d025b3df604c15ed8388cd5c5c",
+      "dim": 29,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1489,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_quadrotor6d_shipped",
+      "main_terms": 793,
+      "max_b": 216,
+      "max_w": 29,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": false,
+        "browser_violations": [
+          "ram_mb_exceeded:513.75>256.0"
+        ],
+        "process_rss_mb": 530.66,
+        "raw_bytes": 2941506,
+        "wasm_elapsed_ms": 2121.61,
+        "wasm_linear_mem_mb": 513.75
+      },
+      "n_inp": 6,
+      "n_mul": 4,
+      "n_ops": 22,
+      "n_relu": 12,
+      "n_safe": 16,
+      "n_states": 6,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1799904,
+        "assembly_wasm_ms": 218.55,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 29,
+        "main_wasm_ms": 588.6,
+        "max_file_raw_bytes": 1799904,
+        "max_file_wasm_mem_mb": 150.63,
+        "max_file_wasm_ms": 588.6,
+        "sum_wasm_ms": 3766.6
+      }
+    },
+    "p2_me_symplectic4d_linear": {
+      "claim_pin": "0767fc1af67dd06aad97f0b69e2c987aeb158a783f654a431c331eba83060f1d",
+      "dim": 17,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 509,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_symplectic4d_linear",
+      "main_terms": 137,
+      "max_b": 250,
+      "max_w": 17,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 188.82,
+        "raw_bytes": 2188619,
+        "wasm_elapsed_ms": 753.58,
+        "wasm_linear_mem_mb": 105.38
+      },
+      "n_inp": 4,
+      "n_mul": 8,
+      "n_ops": 12,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p2_me_symplectic4d_shipped": {
+      "claim_pin": "29366a2aa3de1fd5e9b40aea081ef79bbed96b3db285290c8eafeda6f57cdd10",
+      "dim": 25,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 2982,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p2_me_symplectic4d_shipped",
+      "main_terms": 517,
+      "max_b": 246,
+      "max_w": 25,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": false,
+        "browser_violations": [
+          "ram_mb_exceeded:373.88>256.0"
+        ],
+        "process_rss_mb": 460.88,
+        "raw_bytes": 3119758,
+        "wasm_elapsed_ms": 3586.61,
+        "wasm_linear_mem_mb": 373.88
+      },
+      "n_inp": 4,
+      "n_mul": 8,
+      "n_ops": 20,
+      "n_relu": 8,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1",
+      "split_nanoda": {
+        "accepted": true,
+        "all_zero_axiom": true,
+        "assembly_raw_bytes": 1800757,
+        "assembly_wasm_ms": 233.3,
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "identity_count": 29,
+        "main_wasm_ms": 530.77,
+        "max_file_raw_bytes": 1800757,
+        "max_file_wasm_mem_mb": 95.94,
+        "max_file_wasm_ms": 530.77,
+        "sum_wasm_ms": 5432.04
+      }
+    },
+    "p3_cp_ml_pm05_linear": {
+      "claim_pin": "f37957b70ba7bc90408b452f6bacd92e907b5d201f3eb87f7647412c45cbf4dd",
+      "dim": 21,
+      "integer_identities": 35,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 685,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p3_cp_ml_pm05_linear",
+      "main_terms": 244,
+      "max_b": 316,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 171.55,
+        "raw_bytes": 2067173,
+        "wasm_elapsed_ms": 912.46,
+        "wasm_linear_mem_mb": 92.69
+      },
+      "n_inp": 4,
+      "n_mul": 12,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p3_cp_ml_pm10_linear": {
+      "claim_pin": "7e54addc5da8e14fe7d6fe29dba9e72faacac4283a4eea20c5903377473b56da",
+      "dim": 21,
+      "integer_identities": 35,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 690,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p3_cp_ml_pm10_linear",
+      "main_terms": 244,
+      "max_b": 314,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 172.34,
+        "raw_bytes": 2067538,
+        "wasm_elapsed_ms": 846.39,
+        "wasm_linear_mem_mb": 92.0
+      },
+      "n_inp": 4,
+      "n_mul": 12,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p3_cp_ml_pm15_linear": {
+      "claim_pin": "1cbd5be23d3cca6904a1afa597f139e03cddd0dff1fcd4f872d40865b2740d8e",
+      "dim": 21,
+      "integer_identities": 35,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 833,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p3_cp_ml_pm15_linear",
+      "main_terms": 244,
+      "max_b": 316,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 172.35,
+        "raw_bytes": 2061915,
+        "wasm_elapsed_ms": 821.51,
+        "wasm_linear_mem_mb": 92.56
+      },
+      "n_inp": 4,
+      "n_mul": 12,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p3_cp_ml_pm20_linear": {
+      "claim_pin": "d0f97448c9c2ca723750c41e584454509ae94b8b18cee46e98e400bd237a4b5a",
+      "dim": 21,
+      "integer_identities": 35,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 602,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p3_cp_ml_pm20_linear",
+      "main_terms": 244,
+      "max_b": 316,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 169.51,
+        "raw_bytes": 2059006,
+        "wasm_elapsed_ms": 1019.76,
+        "wasm_linear_mem_mb": 92.38
+      },
+      "n_inp": 4,
+      "n_mul": 12,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p3_cp_ml_pm25_linear": {
+      "claim_pin": "f985031893b45859261046e5f60e14b7b869e03358c4ee349bd1446435116af7",
+      "dim": 21,
+      "integer_identities": 35,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 825,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p3_cp_ml_pm25_linear",
+      "main_terms": 244,
+      "max_b": 317,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 172.07,
+        "raw_bytes": 2062088,
+        "wasm_elapsed_ms": 1391.03,
+        "wasm_linear_mem_mb": 93.63
+      },
+      "n_inp": 4,
+      "n_mul": 12,
+      "n_ops": 16,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x1_lin_c": {
+      "claim_pin": "8bf7a7f8054ae29c26a9f01ab39408eee2e44836285fdcd2f8f945e5f33b16c2",
+      "dim": 14,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 490,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x1_lin_c",
+      "main_terms": 142,
+      "max_b": 312,
+      "max_w": 14,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 158.58,
+        "raw_bytes": 1946524,
+        "wasm_elapsed_ms": 850.69,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 9,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x1_lin_u": {
+      "claim_pin": "be8b0d0e2fd4f09bcda8f21a1fea92130dea790821918864b8685485878e44ee",
+      "dim": 12,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 289,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x1_lin_u",
+      "main_terms": 67,
+      "max_b": 311,
+      "max_w": 12,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 132.66,
+        "raw_bytes": 1847061,
+        "wasm_elapsed_ms": 686.46,
+        "wasm_linear_mem_mb": 51.13
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 7,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x2_lin_c": {
+      "claim_pin": "7dac31687263b25b4c0cb9737423ac9ef77225f35b9b320cf23096235e90641b",
+      "dim": 14,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 513,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x2_lin_c",
+      "main_terms": 142,
+      "max_b": 313,
+      "max_w": 14,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 161.59,
+        "raw_bytes": 1952278,
+        "wasm_elapsed_ms": 894.44,
+        "wasm_linear_mem_mb": 91.19
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 9,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x2_lin_u": {
+      "claim_pin": "e728fbe99c8a3f534877f47bd12d6157fbd9ec4a6733acdba4a3c9a89cb77444",
+      "dim": 12,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 325,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x2_lin_u",
+      "main_terms": 67,
+      "max_b": 313,
+      "max_w": 12,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 131.86,
+        "raw_bytes": 1846056,
+        "wasm_elapsed_ms": 569.0,
+        "wasm_linear_mem_mb": 50.81
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 7,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x3_lin_c": {
+      "claim_pin": "39f363dc03bdbb63ccd277d8935fb1779496278a85f64cc57594ab8f0ee8e969",
+      "dim": 14,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 415,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x3_lin_c",
+      "main_terms": 142,
+      "max_b": 315,
+      "max_w": 14,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 160.99,
+        "raw_bytes": 1951332,
+        "wasm_elapsed_ms": 700.5,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 9,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_cartpole4d_x3_lin_u": {
+      "claim_pin": "9ba258ea1e567eeed4d614ffb8ddf84ce3e05812f56fa41a647d5d6b3fd3f52f",
+      "dim": 12,
+      "integer_identities": 25,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 287,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_cartpole4d_x3_lin_u",
+      "main_terms": 67,
+      "max_b": 313,
+      "max_w": 12,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 132.65,
+        "raw_bytes": 1849110,
+        "wasm_elapsed_ms": 553.19,
+        "wasm_linear_mem_mb": 51.13
+      },
+      "n_inp": 0,
+      "n_mul": 7,
+      "n_ops": 7,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_lindblad2q4d_x1_lin_c": {
+      "claim_pin": "b4fb5976bbb3333b0a7bb254a6a5dc50f6e8f5602ad0273c1fef57c40b4b1b75",
+      "dim": 23,
+      "integer_identities": 45,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1439,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_lindblad2q4d_x1_lin_c",
+      "main_terms": 368,
+      "max_b": 129,
+      "max_w": 23,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 216.23,
+        "raw_bytes": 2206557,
+        "wasm_elapsed_ms": 1919.94,
+        "wasm_linear_mem_mb": 153.88
+      },
+      "n_inp": 0,
+      "n_mul": 14,
+      "n_ops": 18,
+      "n_relu": 4,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_lindblad2q4d_x1_lin_u": {
+      "claim_pin": "652da8b08deca92496ff286e5da48387854392e6091f0b8999ab8bb17338612e",
+      "dim": 19,
+      "integer_identities": 41,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 649,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_lindblad2q4d_x1_lin_u",
+      "main_terms": 143,
+      "max_b": 122,
+      "max_w": 19,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 159.56,
+        "raw_bytes": 1933491,
+        "wasm_elapsed_ms": 1016.12,
+        "wasm_linear_mem_mb": 83.56
+      },
+      "n_inp": 0,
+      "n_mul": 14,
+      "n_ops": 14,
+      "n_relu": 0,
+      "n_safe": 12,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x16_lin_u": {
+      "claim_pin": "7cd71efddf2f967c8762efd82a26595cca4e9245fa912863e35e59ec0f8d5dce",
+      "dim": 13,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 395,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x16_lin_u",
+      "main_terms": 62,
+      "max_b": 249,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 136.61,
+        "raw_bytes": 1949512,
+        "wasm_elapsed_ms": 788.83,
+        "wasm_linear_mem_mb": 48.5
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x1_lin_c": {
+      "claim_pin": "563f5ffc10daa1fa0f5ab7290c45a89d215fde03b944a2d0e68753a5608e8d15",
+      "dim": 15,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 603,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x1_lin_c",
+      "main_terms": 164,
+      "max_b": 245,
+      "max_w": 15,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 172.08,
+        "raw_bytes": 2169895,
+        "wasm_elapsed_ms": 1185.99,
+        "wasm_linear_mem_mb": 91.5
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 10,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x1_lin_u": {
+      "claim_pin": "efad56324ad93276db588640bb633d119f1369f78a79c132a3b3d4fde4dd8a79",
+      "dim": 13,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 466,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x1_lin_u",
+      "main_terms": 62,
+      "max_b": 249,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 159.48,
+        "raw_bytes": 1958234,
+        "wasm_elapsed_ms": 608.84,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x2_lin_c": {
+      "claim_pin": "7886d26cae85e6f5cab7eaf66c9b4df60b8f307f2d6bec92bbf83f22d9e8f04b",
+      "dim": 15,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 664,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x2_lin_c",
+      "main_terms": 164,
+      "max_b": 245,
+      "max_w": 15,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 171.06,
+        "raw_bytes": 2167412,
+        "wasm_elapsed_ms": 1069.04,
+        "wasm_linear_mem_mb": 91.44
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 10,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x2_lin_u": {
+      "claim_pin": "febd3e1dd27fbc766a975fc91f6ac5bf753f9f30b5bf6ecfa926b9483d17a57e",
+      "dim": 13,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 312,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x2_lin_u",
+      "main_terms": 62,
+      "max_b": 248,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 159.29,
+        "raw_bytes": 1958116,
+        "wasm_elapsed_ms": 550.08,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x4_lin_c": {
+      "claim_pin": "2115d96d2e9393e49de879715a8255204fe19d8672e1d1d6dccfb9539ec3b477",
+      "dim": 15,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 538,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x4_lin_c",
+      "main_terms": 164,
+      "max_b": 247,
+      "max_w": 15,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 172.75,
+        "raw_bytes": 2166597,
+        "wasm_elapsed_ms": 782.63,
+        "wasm_linear_mem_mb": 91.44
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 10,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x4_lin_u": {
+      "claim_pin": "72fbe503764cd3f966875c1955862e8359327bba012d5963279eeee8645b7fcb",
+      "dim": 13,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 271,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x4_lin_u",
+      "main_terms": 62,
+      "max_b": 248,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 159.59,
+        "raw_bytes": 1957475,
+        "wasm_elapsed_ms": 486.45,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x4_mlp8": {
+      "claim_pin": "08eb0efceef35402e33651d7f217d053c9bbb9d70d3b5a8d31b71bad83033717",
+      "dim": 21,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1371,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x4_mlp8",
+      "main_terms": 321,
+      "max_b": 242,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 299.32,
+        "raw_bytes": 2721936,
+        "wasm_elapsed_ms": 1882.63,
+        "wasm_linear_mem_mb": 229.25
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 16,
+      "n_relu": 8,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x8_lin_c": {
+      "claim_pin": "1627dbb91a3d2b33528d0bd2724740a9a2397a16b466747b71d14540a9194e2d",
+      "dim": 15,
+      "integer_identities": 29,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 560,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x8_lin_c",
+      "main_terms": 164,
+      "max_b": 246,
+      "max_w": 15,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 171.58,
+        "raw_bytes": 2166515,
+        "wasm_elapsed_ms": 821.65,
+        "wasm_linear_mem_mb": 91.44
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 10,
+      "n_relu": 2,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x8_lin_u": {
+      "claim_pin": "3f9eac42a93544f01aa4a73e9256a1cb2b003bd54b6c42fb7dc65eab94b3df66",
+      "dim": 13,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 297,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x8_lin_u",
+      "main_terms": 62,
+      "max_b": 249,
+      "max_w": 13,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 160.79,
+        "raw_bytes": 1957498,
+        "wasm_elapsed_ms": 659.55,
+        "wasm_linear_mem_mb": 88.63
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 8,
+      "n_relu": 0,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    },
+    "p4a_symplectic4d_x8_mlp8": {
+      "claim_pin": "2ab32338d2663e74b59648d29376c998a0dde8d87be10697a406faae3c0bc5f3",
+      "dim": 21,
+      "integer_identities": 27,
+      "kernel_authority": 0,
+      "lean_v437": {
+        "accepted": true,
+        "axioms": [],
+        "constants": 389,
+        "kernel_ms": 1074,
+        "lean": "4.37.0",
+        "theorems": 151
+      },
+      "loop": "p4a_symplectic4d_x8_mlp8",
+      "main_terms": 272,
+      "max_b": 241,
+      "max_w": 21,
+      "monolithic_nanoda": {
+        "accepted": true,
+        "axioms": [],
+        "browser_3axis_ok": true,
+        "browser_violations": [],
+        "process_rss_mb": 278.68,
+        "raw_bytes": 2674806,
+        "wasm_elapsed_ms": 1484.3,
+        "wasm_linear_mem_mb": 221.63
+      },
+      "n_inp": 0,
+      "n_mul": 8,
+      "n_ops": 16,
+      "n_relu": 8,
+      "n_safe": 10,
+      "n_states": 4,
+      "schema": "physproof-gpu2-verified-receipt/v1"
+    }
+  },
+  "p1_cartpole": {
+    "best_linear_q20": {
+      "dim": 13,
+      "k_float": [
+        [
+          6.081137657165527,
+          5.209831237792969,
+          22.980713844299316,
+          5.553474426269531
+        ]
+      ],
+      "max_nonlin_abs": 0.0083,
+      "max_nonlin_frac": 0.019807,
+      "max_u_clamp_frac": 0.528656,
+      "quantized_q411": false,
+      "rho_30_32_certified": true,
+      "rho_30_32_s": 1.043,
+      "rho_31_32_s": 1.153,
+      "worst_ratio": 0.906861
+    },
+    "honest_verdict": "On the nominal CartPole region (|th|<=0.206 rad, nonlinearity 1.97%), the shipped 8-ReLU controller is no better than the best linear controller: both certify down to rho=30/32 (0.9375) and fail at 29/32, while the linear controller achieves a lower sampled worst ratio (0.9069 vs 0.9138) at dim=13 vs 23.",
+    "shipped_8relu": {
+      "dim": 23,
+      "max_nonlin_abs": 0.004361,
+      "max_nonlin_frac": 0.01971,
+      "max_u_clamp_frac": 0.294746,
+      "rho_30_32_certified": true,
+      "rho_30_32_s": 14.919,
+      "rho_31_32_s": 15.078,
+      "worst_ratio": 0.913808
+    }
+  },
+  "p2_measurement_error": {
+    "cartpole4d": {
+      "linear": {
+        "1/1024": {
+          "certified": true,
+          "dim": 17,
+          "error": null,
+          "k_source": "lqr_opt",
+          "time_s": 2.084
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 17,
+          "error": "decrease: best margin -9.98e-05 (optimal, 30 terms)",
+          "k_source": "none",
+          "time_s": 1.241
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 17,
+          "error": null,
+          "k_source": "shipped_local_k",
+          "time_s": 1.692
+        }
+      },
+      "max_certified_delta_linear": "1/512",
+      "max_certified_delta_shipped": "1/512",
+      "shipped": {
+        "1/1024": {
+          "certified": true,
+          "dim": 25,
+          "error": null,
+          "time_s": 13.243
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 25,
+          "error": "decrease: best margin -4.26e-05 (optimal, 170 terms)",
+          "time_s": 8.218
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 25,
+          "error": null,
+          "time_s": 13.257
+        }
+      }
+    },
+    "lindblad2q4d": {
+      "linear": {
+        "1/1024": {
+          "certified": true,
+          "dim": 23,
+          "error": null,
+          "k_source": "lqr_opt",
+          "time_s": 3.365
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 23,
+          "error": "decrease: best margin -2.99e-04 (optimal, 41 terms)",
+          "k_source": "none",
+          "time_s": 3.82
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 23,
+          "error": null,
+          "k_source": "shipped_local_k",
+          "time_s": 4.714
+        }
+      },
+      "max_certified_delta_linear": "1/512",
+      "max_certified_delta_shipped": "1/512",
+      "shipped": {
+        "1/1024": {
+          "certified": true,
+          "dim": 31,
+          "error": null,
+          "time_s": 17.197
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 31,
+          "error": "decrease: best margin -8.91e-05 (optimal, 181 terms)",
+          "time_s": 19.349
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 31,
+          "error": null,
+          "time_s": 25.942
+        }
+      }
+    },
+    "plaquette4q8d": {
+      "linear": {
+        "1/1024": {
+          "certified": false,
+          "dim": 37,
+          "error": "deferred_to_gpu_fp64(dim=37>36)",
+          "k_source": "none",
+          "time_s": 0.0
+        },
+        "1/2048": {
+          "certified": false,
+          "dim": 37,
+          "error": "deferred_to_gpu_fp64(dim=37>36)",
+          "k_source": "none",
+          "time_s": 0.0
+        },
+        "1/4096": {
+          "certified": false,
+          "dim": 37,
+          "error": "deferred_to_gpu_fp64(dim=37>36)",
+          "k_source": "none",
+          "time_s": 0.0
+        }
+      },
+      "max_certified_delta_linear": null,
+      "max_certified_delta_shipped": null,
+      "shipped": {
+        "1/1024": {
+          "certified": false,
+          "dim": 42,
+          "error": "deferred_to_gpu_fp64(dim=42>36)",
+          "time_s": 0.0
+        },
+        "1/2048": {
+          "certified": false,
+          "dim": 42,
+          "error": "deferred_to_gpu_fp64(dim=42>36)",
+          "time_s": 0.0
+        },
+        "1/4096": {
+          "certified": false,
+          "dim": 42,
+          "error": "deferred_to_gpu_fp64(dim=42>36)",
+          "time_s": 0.0
+        }
+      }
+    },
+    "quadrotor3d12d": {
+      "linear": {
+        "1/1024": {
+          "certified": true,
+          "dim": 33,
+          "error": null,
+          "k_source": "shipped_local_k",
+          "time_s": 9.795
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 33,
+          "error": "decrease: best margin -1.03e-04 (optimal, 57 terms)",
+          "k_source": "none",
+          "time_s": 8.789
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 33,
+          "error": null,
+          "k_source": "shipped_local_k",
+          "time_s": 10.257
+        }
+      },
+      "max_certified_delta_linear": "1/512",
+      "max_certified_delta_shipped": null,
+      "shipped": {
+        "1/1024": {
+          "certified": false,
+          "dim": 38,
+          "error": "deferred_to_gpu_fp64(dim=38>36)",
+          "time_s": 0.0
+        },
+        "1/2048": {
+          "certified": false,
+          "dim": 38,
+          "error": "deferred_to_gpu_fp64(dim=38>36)",
+          "time_s": 0.0
+        },
+        "1/4096": {
+          "certified": false,
+          "dim": 38,
+          "error": "deferred_to_gpu_fp64(dim=38>36)",
+          "time_s": 0.0
+        }
+      }
+    },
+    "quadrotor6d": {
+      "linear": {
+        "1/1024": {
+          "certified": false,
+          "dim": 17,
+          "error": "decrease: best margin -4.73e-04 (optimal, 27 terms)",
+          "k_source": "none",
+          "time_s": 1.454
+        },
+        "1/2048": {
+          "certified": true,
+          "dim": 17,
+          "error": null,
+          "k_source": "shipped_local_k",
+          "time_s": 3.977
+        }
+      },
+      "max_certified_delta_linear": "1/2048",
+      "max_certified_delta_shipped": "1/4096",
+      "shipped": {
+        "1/1024": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -2.09e-05 (iteration_limit, 331 terms)",
+          "time_s": 35.298
+        },
+        "1/2048": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -1.87e-07 (optimal, 331 terms)",
+          "time_s": 24.813
+        },
+        "1/4096": {
+          "certified": true,
+          "dim": 29,
+          "error": null,
+          "time_s": 35.549
+        }
+      }
+    },
+    "symplectic4d": {
+      "linear": {
+        "1/1024": {
+          "certified": true,
+          "dim": 17,
+          "error": null,
+          "k_source": "lqr_opt",
+          "time_s": 2.369
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 17,
+          "error": "decrease: best margin -1.10e-04 (optimal, 29 terms)",
+          "k_source": "none",
+          "time_s": 2.435
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 17,
+          "error": null,
+          "k_source": "lqr_opt",
+          "time_s": 3.43
+        }
+      },
+      "max_certified_delta_linear": "1/512",
+      "max_certified_delta_shipped": "1/512",
+      "shipped": {
+        "1/1024": {
+          "certified": true,
+          "dim": 25,
+          "error": null,
+          "time_s": 12.773
+        },
+        "1/256": {
+          "certified": false,
+          "dim": 25,
+          "error": "decrease: best margin -3.97e-05 (optimal, 167 terms)",
+          "time_s": 14.546
+        },
+        "1/512": {
+          "certified": true,
+          "dim": 25,
+          "error": null,
+          "time_s": 14.353
+        }
+      }
+    }
+  },
+  "p2_one_step_delay": {
+    "cartpole4d": {
+      "linear_delay_aware": {
+        "certified": true,
+        "dim": 13,
+        "error": null,
+        "time_s": 0.953,
+        "worst_ratio": 0.933318
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": false,
+        "dim": 17,
+        "error": "decrease: best margin -3.15e-05 (optimal, 27 terms)",
+        "time_s": 1.624
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "note": "linearly_unstable_or_no_P"
+      },
+      "shipped_delayed_spectral_radius": 1.073604
+    },
+    "lindblad2q4d": {
+      "linear_delay_aware": {
+        "certified": false,
+        "dim": 21,
+        "error": "decrease: best margin -6.94e-02 (optimal, 29 terms)",
+        "time_s": 2.59,
+        "worst_ratio": 0.890972
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": false,
+        "dim": 25,
+        "error": "decrease: best margin -5.61e-02 (optimal, 41 terms)",
+        "time_s": 5.63
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "note": "linearly_unstable_or_no_P"
+      },
+      "shipped_delayed_spectral_radius": 2.371607
+    },
+    "plaquette4q8d": {
+      "linear_delay_aware": {
+        "certified": true,
+        "dim": 29,
+        "error": null,
+        "time_s": 15.592,
+        "worst_ratio": 0.76489
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": false,
+        "dim": 37,
+        "error": "deferred_to_gpu_fp64(dim=37>36)",
+        "time_s": 0.0
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "dim": 34,
+        "error": "decrease: best margin -7.91e-02 (optimal, 88 terms)",
+        "time_s": 29.4
+      },
+      "shipped_delayed_spectral_radius": 0.952067
+    },
+    "quadrotor3d12d": {
+      "linear_delay_aware": {
+        "certified": false,
+        "dim": 21,
+        "error": "decrease: best margin -3.11e-04 (optimal, 9 terms)",
+        "time_s": 4.258,
+        "worst_ratio": 0.91388
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": false,
+        "dim": 33,
+        "error": "decrease: best margin -2.51e-03 (optimal, 45 terms)",
+        "time_s": 9.346
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "note": "linearly_unstable_or_no_P"
+      },
+      "shipped_delayed_spectral_radius": 1.08582
+    },
+    "quadrotor6d": {
+      "linear_delay_aware": {
+        "certified": false,
+        "dim": 13,
+        "error": "decrease: best margin -1.79e-01 (optimal, 9 terms)",
+        "time_s": 1.028,
+        "worst_ratio": 0.907133
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": false,
+        "dim": 19,
+        "error": "decrease: best margin -1.43e-01 (optimal, 27 terms)",
+        "time_s": 1.74
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "note": "linearly_unstable_or_no_P"
+      },
+      "shipped_delayed_spectral_radius": 1.598175
+    },
+    "symplectic4d": {
+      "linear_delay_aware": {
+        "certified": true,
+        "dim": 14,
+        "error": null,
+        "time_s": 1.754,
+        "worst_ratio": 0.934653
+      },
+      "linear_delay_aware_plus_me": {
+        "certified": true,
+        "dim": 18,
+        "error": null,
+        "time_s": 3.409
+      },
+      "shipped_delay_unaware": {
+        "certified": false,
+        "note": "linearly_unstable_or_no_P"
+      },
+      "shipped_delayed_spectral_radius": 1.798017
+    }
+  },
+  "p3_mass_length": {
+    "cartpole4d": {
+      "all3_pm10": {
+        "linear": {
+          "certified": false,
+          "dim": 21,
+          "error": "decrease: best margin -2.91e-04 (optimal, 37 terms)",
+          "time_s": 1.371
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.057619,
+        "rho": "63/64",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -1.00e-02 (iteration_limit, 177 terms)",
+          "time_s": 8.254
+        }
+      },
+      "pm05": {
+        "linear": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "time_s": 1.856
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.02371,
+        "rho": "31/32",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -5.86e-04 (optimal, 177 terms)",
+          "time_s": 7.761
+        }
+      },
+      "pm10": {
+        "linear": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "time_s": 1.508
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.015338,
+        "rho": "31/32",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -2.54e-03 (optimal, 177 terms)",
+          "time_s": 7.262
+        }
+      },
+      "pm15": {
+        "linear": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "time_s": 1.552
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.066663,
+        "rho": "63/64",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -4.63e-03 (optimal, 177 terms)",
+          "time_s": 6.887
+        }
+      },
+      "pm20": {
+        "linear": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "time_s": 1.451
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.076473,
+        "rho": "63/64",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -7.16e-03 (optimal, 177 terms)",
+          "time_s": 7.647
+        }
+      },
+      "pm25": {
+        "linear": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "time_s": 1.896
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.110505,
+        "rho": "127/128",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 29,
+          "error": "decrease: best margin -9.79e-03 (optimal, 177 terms)",
+          "time_s": 8.002
+        }
+      }
+    },
+    "quadrotor6d": {
+      "pm05": {
+        "linear": {
+          "certified": false,
+          "dim": 18,
+          "error": "decrease: best margin -2.68e-05 (optimal, 26 terms)",
+          "time_s": 0.683
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 1.044786,
+        "rho": "31/32",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 30,
+          "error": "decrease: best margin -3.95e-04 (optimal, 330 terms)",
+          "time_s": 20.375
+        }
+      },
+      "pm10": {
+        "linear": {
+          "certified": false,
+          "dim": 18,
+          "error": "decrease: best margin -8.67e-04 (optimal, 26 terms)",
+          "time_s": 1.814
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 1.000498,
+        "rho": "31/32",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 30,
+          "error": "decrease: best margin -9.72e-04 (optimal, 330 terms)",
+          "time_s": 26.649
+        }
+      },
+      "pm15": {
+        "linear": {
+          "certified": false,
+          "dim": 18,
+          "error": "decrease: best margin -1.25e-03 (optimal, 26 terms)",
+          "time_s": 1.872
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 1.015938,
+        "rho": "63/64",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 30,
+          "error": "decrease: best margin -1.65e-03 (optimal, 330 terms)",
+          "time_s": 26.601
+        }
+      },
+      "pm20": {
+        "linear": {
+          "certified": false,
+          "dim": 18,
+          "error": "decrease: best margin -2.72e-03 (optimal, 26 terms)",
+          "time_s": 1.481
+        },
+        "lmi_feasible": true,
+        "lmi_margin": 0.965933,
+        "rho": "63/64",
+        "shipped_nomP": {
+          "certified": false,
+          "dim": 30,
+          "error": "decrease: best margin -2.72e-03 (iteration_limit, 330 terms)",
+          "time_s": 29.331
+        }
+      }
+    }
+  },
+  "p4a_larger_regions": {
+    "cartpole4d": {
+      "x1": {
+        "level_scale": 1,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 14,
+          "error": null,
+          "max_u_frac": 0.528656,
+          "nonlin_frac": 0.019807,
+          "time_s": 1.263,
+          "worst_ratio": 0.906861
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 12,
+          "error": null,
+          "max_u_frac": 0.528656,
+          "nonlin_frac": 0.019807,
+          "time_s": 0.63,
+          "worst_ratio": 0.906861
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 20,
+          "error": "no lower bound for factor 9",
+          "max_u_frac": 0.495806,
+          "nonlin_frac": 0.017675,
+          "time_s": 1.131,
+          "worst_ratio": 0.907128
+        }
+      },
+      "x2": {
+        "level_scale": 2,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 14,
+          "error": null,
+          "max_u_frac": 0.747633,
+          "nonlin_frac": 0.039968,
+          "time_s": 1.045,
+          "worst_ratio": 0.907442
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 12,
+          "error": null,
+          "max_u_frac": 0.747633,
+          "nonlin_frac": 0.039968,
+          "time_s": 0.504,
+          "worst_ratio": 0.907442
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 20,
+          "error": "no lower bound for factor 9",
+          "max_u_frac": 0.716512,
+          "nonlin_frac": 0.035703,
+          "time_s": 1.067,
+          "worst_ratio": 0.907156
+        }
+      },
+      "x3": {
+        "level_scale": 3,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 14,
+          "error": null,
+          "max_u_frac": 0.801202,
+          "nonlin_frac": 0.059689,
+          "time_s": 1.226,
+          "worst_ratio": 0.907974
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 12,
+          "error": null,
+          "max_u_frac": 0.801202,
+          "nonlin_frac": 0.059689,
+          "time_s": 0.632,
+          "worst_ratio": 0.907974
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 20,
+          "error": "decrease: best margin -6.38e-03 (optimal, 151 terms)",
+          "max_u_frac": 0.889726,
+          "nonlin_frac": 0.054187,
+          "time_s": 4.42,
+          "worst_ratio": 0.907186
+        }
+      },
+      "x4": {
+        "level_scale": 4,
+        "linear_clamped": {
+          "certified": false,
+          "dim": 14,
+          "error": "decrease: best margin -6.45e-04 (optimal, 27 terms)",
+          "max_u_frac": 0.925148,
+          "nonlin_frac": 0.080569,
+          "time_s": 1.029,
+          "worst_ratio": 0.9085
+        },
+        "linear_unclamped": {
+          "certified": false,
+          "dim": 12,
+          "error": "decrease: best margin -8.00e-04 (optimal, 15 terms)",
+          "max_u_frac": 0.925148,
+          "nonlin_frac": 0.080569,
+          "time_s": 0.522,
+          "worst_ratio": 0.9085
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 20,
+          "error": "decrease: best margin -1.56e-03 (optimal, 151 terms)",
+          "max_u_frac": 0.866404,
+          "nonlin_frac": 0.073136,
+          "time_s": 3.627,
+          "worst_ratio": 0.907259
+        }
+      }
+    },
+    "lindblad2q4d": {
+      "x1": {
+        "level_scale": 1,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 23,
+          "error": null,
+          "max_u_frac": 0.260357,
+          "nonlin_frac": 0.078529,
+          "time_s": 4.412,
+          "worst_ratio": 0.757138
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 19,
+          "error": null,
+          "max_u_frac": 0.260357,
+          "nonlin_frac": 0.078529,
+          "time_s": 1.278,
+          "worst_ratio": 0.757138
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 27,
+          "error": "no lower bound for factor 12",
+          "max_u_frac": 0.236329,
+          "nonlin_frac": 0.080443,
+          "time_s": 2.375,
+          "worst_ratio": 0.755722
+        }
+      },
+      "x2": {
+        "level_scale": 2,
+        "linear_clamped": {
+          "certified": false,
+          "dim": 23,
+          "error": "decrease: best margin -7.33e-04 (optimal, 69 terms)",
+          "max_u_frac": 0.368145,
+          "nonlin_frac": 0.154881,
+          "time_s": 3.965,
+          "worst_ratio": 0.76465
+        },
+        "linear_unclamped": {
+          "certified": false,
+          "dim": 19,
+          "error": "decrease: best margin -1.55e-02 (optimal, 29 terms)",
+          "max_u_frac": 0.368145,
+          "nonlin_frac": 0.154881,
+          "time_s": 1.51,
+          "worst_ratio": 0.76465
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 27,
+          "error": "no lower bound for factor 12",
+          "max_u_frac": 0.343784,
+          "nonlin_frac": 0.155743,
+          "time_s": 2.999,
+          "worst_ratio": 0.763701
+        }
+      }
+    },
+    "quadrotor6d": {
+      "x1": {
+        "level_scale": 1,
+        "linear_clamped": {
+          "certified": false,
+          "dim": 15,
+          "error": "decrease: best margin -1.61e-04 (optimal, 49 terms)",
+          "max_u_frac": 0.199917,
+          "nonlin_frac": 0.078447,
+          "time_s": 1.755,
+          "worst_ratio": 0.760255
+        },
+        "linear_unclamped": {
+          "certified": false,
+          "dim": 11,
+          "error": "decrease: best margin -5.13e-02 (optimal, 9 terms)",
+          "max_u_frac": 0.199917,
+          "nonlin_frac": 0.078447,
+          "time_s": 0.57,
+          "worst_ratio": 0.760255
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 19,
+          "error": "no lower bound for factor 9",
+          "max_u_frac": 0.164477,
+          "nonlin_frac": 0.074317,
+          "time_s": 2.106,
+          "worst_ratio": 0.74201
+        }
+      }
+    },
+    "symplectic4d": {
+      "x1": {
+        "level_scale": 1,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 15,
+          "error": null,
+          "max_u_frac": 0.306018,
+          "nonlin_frac": 0.027757,
+          "time_s": 2.229,
+          "worst_ratio": 0.824595
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 13,
+          "error": null,
+          "max_u_frac": 0.306018,
+          "nonlin_frac": 0.027757,
+          "time_s": 1.041,
+          "worst_ratio": 0.824595
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 21,
+          "error": "no lower bound for factor 10",
+          "max_u_frac": 0.295932,
+          "nonlin_frac": 0.026562,
+          "time_s": 1.505,
+          "worst_ratio": 0.827212
+        }
+      },
+      "x16": {
+        "level_scale": 16,
+        "linear_clamped": {
+          "certified": false,
+          "dim": 15,
+          "error": "safety row u1 <= 4: best margin -2.78e-08 (optimal, 7 terms)",
+          "max_u_frac": 1.225295,
+          "nonlin_frac": 0.447869,
+          "time_s": 1.902,
+          "worst_ratio": 0.821361
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 13,
+          "error": null,
+          "max_u_frac": 0.971212,
+          "nonlin_frac": 0.400839,
+          "time_s": 1.419,
+          "worst_ratio": 0.82181
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 23,
+          "error": "safety row u1 <= 4: best margin -9.65e-09 (optimal, 31 terms)",
+          "max_u_frac": 0.995759,
+          "nonlin_frac": 0.413363,
+          "time_s": 7.699,
+          "worst_ratio": 0.823182
+        }
+      },
+      "x2": {
+        "level_scale": 2,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 15,
+          "error": null,
+          "max_u_frac": 0.432774,
+          "nonlin_frac": 0.055846,
+          "time_s": 2.176,
+          "worst_ratio": 0.824074
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 13,
+          "error": null,
+          "max_u_frac": 0.432774,
+          "nonlin_frac": 0.055846,
+          "time_s": 1.026,
+          "worst_ratio": 0.824074
+        },
+        "mlp8": {
+          "certified": false,
+          "dim": 21,
+          "error": "no lower bound for factor 10",
+          "max_u_frac": 0.377935,
+          "nonlin_frac": 0.053018,
+          "time_s": 1.378,
+          "worst_ratio": 0.826941
+        }
+      },
+      "x4": {
+        "level_scale": 4,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 15,
+          "error": null,
+          "max_u_frac": 0.612647,
+          "nonlin_frac": 0.112726,
+          "time_s": 2.343,
+          "worst_ratio": 0.823363
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 13,
+          "error": null,
+          "max_u_frac": 0.612647,
+          "nonlin_frac": 0.112726,
+          "time_s": 1.093,
+          "worst_ratio": 0.823363
+        },
+        "mlp8": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "max_u_frac": 0.541861,
+          "nonlin_frac": 0.106595,
+          "time_s": 8.828,
+          "worst_ratio": 0.826402
+        }
+      },
+      "x8": {
+        "level_scale": 8,
+        "linear_clamped": {
+          "certified": true,
+          "dim": 15,
+          "error": null,
+          "max_u_frac": 0.866414,
+          "nonlin_frac": 0.227826,
+          "time_s": 3.466,
+          "worst_ratio": 0.822695
+        },
+        "linear_unclamped": {
+          "certified": true,
+          "dim": 13,
+          "error": null,
+          "max_u_frac": 0.866414,
+          "nonlin_frac": 0.227826,
+          "time_s": 1.669,
+          "worst_ratio": 0.822695
+        },
+        "mlp8": {
+          "certified": true,
+          "dim": 21,
+          "error": null,
+          "max_u_frac": 0.757741,
+          "nonlin_frac": 0.212046,
+          "time_s": 10.069,
+          "worst_ratio": 0.825324
+        }
+      }
+    }
+  },
+  "schema": "physproof-gpu2-local-cpu-campaign/v1",
+  "wall_s": 1678.9
+}
