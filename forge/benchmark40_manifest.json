@@ -1,0 +1,1484 @@
+{
+  "difficulty_counts": {
+    "easy": 10,
+    "frontier": 10,
+    "hard": 10,
+    "medium": 10
+  },
+  "goals": [
+    {
+      "area": "Algebra/LieGroup",
+      "close_namespaces": [
+        "PhysProof.SU2Haar"
+      ],
+      "context_lines": [
+        "open scoped BigOperators",
+        "namespace PhysProof.SU2Haar",
+        "open PhysProof.SU2Irreps PhysProof.SU2Recoupling",
+        "open PhysProof.SU2PolynomialRepresentation PhysProof.SU2PolynomialUnitarity",
+        "open PhysProof.SpecialUnitaryGroup.SU2"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (3-line) trace-cyclicity proof of SU(2) character conjugation invariance.",
+      "first_proved_commit_sha": "22f03f62611630d608045e0f939dc3983e056692",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e01_su2_character_conj",
+      "imports": [
+        "PhysProof.Algebra.LieGroup.SU2Haar",
+        "PhysProof.Algebra.LieGroup.SU2Recoupling",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Chebyshev.Basic"
+      ],
+      "original_proof_lines": 3,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "22f03f62611630d608045e0f939dc3983e056692",
+      "source_file": "PhysProof/Algebra/LieGroup/SU2CharacterSphere.lean",
+      "source_module": "PhysProof.Algebra.LieGroup.SU2CharacterSphere",
+      "split": "practice",
+      "split_hash": "51473d751bb3fee1804eb573598ec8049fc622ebba6de58419d253c1dff0efa0",
+      "statement_code": "theorem su2Character_conj (n : ℕ) (g U : SU2) :\n    su2Character n (g * U * g⁻¹) = su2Character n U := by\n  sorry",
+      "statement_header_sha256": "f6dff92328adbecdaf3c460b7fe3f994601c670c4ea428ce3b4b6fccf81c44e6",
+      "theorem_name": "su2Character_conj",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/AlgorithmicInfo",
+      "close_namespaces": [
+        "PhysProof.BusyBeaver"
+      ],
+      "context_lines": [
+        "namespace PhysProof.BusyBeaver",
+        "open Nat.Partrec (Code)",
+        "open Nat.Partrec.Code",
+        "open Encodable Denumerable",
+        "open PhysProof.KolmogorovUncomputable",
+        "open PhysProof.Complexity"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (4-line) bounded-step halting witness extraction from Nat.Partrec.Code.eval domain.",
+      "first_proved_commit_sha": "67d9636bd98700146856f2cb75f539e42b99faaa",
+      "first_proved_date": "2026-12-05",
+      "goal_id": "f3_e02_busy_beaver_evaln_dom",
+      "imports": [
+        "Mathlib.Computability.Halting",
+        "Mathlib.Tactic",
+        "PhysProof.Foundations.AlgorithmicInfo.KolmogorovUncomputable",
+        "PhysProof.Foundations.Complexity.PhysicalSearchBudget",
+        "PhysProof.Targets.SpectralGapUndecidability"
+      ],
+      "original_proof_lines": 4,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "b304a146b85823b5c3c38f1a6059a8b81a089a52",
+      "source_file": "PhysProof/Foundations/AlgorithmicInfo/BusyBeaver.lean",
+      "source_module": "PhysProof.Foundations.AlgorithmicInfo.BusyBeaver",
+      "split": "held_out_test",
+      "split_hash": "a867230e76890f7737e380a59d0d1b7b1da23ec6ebf1359162a63d4b32a6f0b9",
+      "statement_code": "theorem exists_evaln_isSome_of_dom {c : Code} (h : (eval c 0).Dom) :\n    ∃ t : ℕ, (evaln t c 0).isSome = true := by\n  sorry",
+      "statement_header_sha256": "c202abdbe9f60e12c9dbc1f437f5feb601ac7fb192291e90026a5a7b6694fa3d",
+      "theorem_name": "exists_evaln_isSome_of_dom",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Complexity",
+      "close_namespaces": [
+        "PhysProof.RandomSAT"
+      ],
+      "context_lines": [
+        "namespace PhysProof.RandomSAT",
+        "open Filter Topology"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (7-line) real-cast union bound for random 3-SAT satisfiability probability.",
+      "first_proved_commit_sha": "073575f3c3bb333d9251bf370493af216c0b768c",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e03_random_sat_first_moment",
+      "imports": [
+        "PhysProof.Foundations.Complexity.RandomSAT",
+        "Mathlib.Analysis.SpecificLimits.Normed"
+      ],
+      "original_proof_lines": 7,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "b882fed3c3f0f24a1375b978e12205d362a9fbb8",
+      "source_file": "PhysProof/Foundations/Complexity/RandomSATUpperPartial.lean",
+      "source_module": "PhysProof.Foundations.Complexity.RandomSATUpperPartial",
+      "split": "held_out_test",
+      "split_hash": "61d21167684ba10c78baabb8437ab8f4b6023dce023e4cfab8c9cb6605643ee7",
+      "statement_code": "theorem fm_satProb_real_le (n m : ℕ) (hn : 0 < n) :\n    (satProb n m : ℝ) ≤ (2 : ℝ) ^ n * (7 / 8 : ℝ) ^ m := by\n  sorry",
+      "statement_header_sha256": "0ef4f8e19bf4bbdd8ccfaca2514214ccfef6dde6d92f207cf25cd45bd1a0e2ad",
+      "theorem_name": "fm_satProb_real_le",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/InformationTheory",
+      "close_namespaces": [
+        "PhysProof.InformationTheory.PositionFromBits"
+      ],
+      "context_lines": [
+        "open MeasureTheory Set",
+        "open scoped BigOperators",
+        "namespace PhysProof.InformationTheory.PositionFromBits"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (5-line) closed-form Lebesgue integral of quadratic window on [c-r, c+r].",
+      "first_proved_commit_sha": "2cb66e25ab738c90c36f0e58ea4877ef2e9a5919",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e04_position_integral_window",
+      "imports": [
+        "Mathlib.MeasureTheory.Integral.IntervalIntegral.Basic",
+        "Mathlib.MeasureTheory.Function.L1Space.Integrable",
+        "Mathlib.MeasureTheory.Function.Floor",
+        "Mathlib.MeasureTheory.Measure.Lebesgue.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Integrals.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Basic"
+      ],
+      "original_proof_lines": 5,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "2cb66e25ab738c90c36f0e58ea4877ef2e9a5919",
+      "source_file": "PhysProof/Foundations/InformationTheory/PositionFromBits.lean",
+      "source_module": "PhysProof.Foundations.InformationTheory.PositionFromBits",
+      "split": "held_out_test",
+      "split_hash": "625c4a8a82e5ae659a329cc414d9607b94dddf1d66b59110f2a2a3ba71446f91",
+      "statement_code": "theorem integral_window (c : ℝ) {r : ℝ} (hr : 0 ≤ r) :\n    ∫ x in Icc (c - r) (c + r), ((x - c) ^ 2 - r ^ 2) = -(4 / 3 * r ^ 3) := by\n  sorry",
+      "statement_header_sha256": "63fe5d724e380e3c091dfc6603e2fc77a5ae9ec71c2b4ce23c7bcac9a2bc0691",
+      "theorem_name": "integral_window",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/InformationThermodynamics",
+      "close_namespaces": [
+        "PhysProof.EntanglementFirstLaw"
+      ],
+      "context_lines": [
+        "namespace PhysProof.EntanglementFirstLaw",
+        "open HolographicEntropy"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (7-line) first-order stationarity derivation of dS = beta dE at a Gibbs state.",
+      "first_proved_commit_sha": "68ea2dd4d3fc0be0d4069beb4bf01f0f99c8cfb9",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e05_entanglement_first_law",
+      "imports": [
+        "PhysProof.Targets.HolographicEntropy",
+        "Mathlib.Analysis.Calculus.LocalExtr.Basic",
+        "Mathlib.Analysis.Calculus.Deriv.Mul"
+      ],
+      "original_proof_lines": 7,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "68ea2dd4d3fc0be0d4069beb4bf01f0f99c8cfb9",
+      "source_file": "PhysProof/Foundations/InformationThermodynamics/EntanglementFirstLaw.lean",
+      "source_module": "PhysProof.Foundations.InformationThermodynamics.EntanglementFirstLaw",
+      "split": "practice",
+      "split_hash": "3d8b15276ba457480e942cc3904044549a9faabb26d7fddd49c4f52bc273d3ce",
+      "statement_code": "theorem first_law_of_entanglement {d : Type} [Fintype d] [DecidableEq d] [Nonempty d]\n    (β : ℝ) (H : HermitianMat d ℂ) (ρ : ℝ → MState d) {S' E' : ℝ}\n    (h0 : ρ 0 = QuantumLandauerErasure.gibbsState β H)\n    (hS : HasDerivAt (fun s => Sᵥₙ (ρ s)) S' 0)\n    (hE : HasDerivAt (fun s => (ρ s).exp_val H) E' 0) : S' = β * E' := by\n  sorry",
+      "statement_header_sha256": "f367c0bf1aef10636e7ef99b959ba9c7a40ca952382c13b327c338dfba25e7c5",
+      "theorem_name": "first_law_of_entanglement",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Pregeometry",
+      "close_namespaces": [
+        "PhysProof.Pregeometry.BenincasaDowkerFourDimensional"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Pregeometry.BenincasaDowkerFourDimensional",
+        "open MeasureTheory Set Finset"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (3-line) Gamma(3/2) = sqrt(pi)/2 evaluation via functional equation and Gamma(1/2).",
+      "first_proved_commit_sha": "0deccf2fc0ff682d2762e20314fa17092f036ff9",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e06_bd4d_gamma_three_halves",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.BenincasaDowkerAction",
+        "Mathlib.Algebra.Group.ForwardDiff",
+        "Mathlib.Analysis.SpecialFunctions.Gamma.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Real",
+        "Mathlib.Tactic"
+      ],
+      "original_proof_lines": 3,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "224390cb9b8b5deb707904d3a1698200d8e708b8",
+      "source_file": "PhysProof/Foundations/Pregeometry/BenincasaDowkerFourDimensionalCoefficients.lean",
+      "source_module": "PhysProof.Foundations.Pregeometry.BenincasaDowkerFourDimensionalCoefficients",
+      "split": "practice",
+      "split_hash": "364b9bf32748cf978ae353d46863f5aa7edfbb5afbe9d8530444127756a6457f",
+      "statement_code": "theorem gamma_three_halves : Real.Gamma (3 / 2) = Real.sqrt Real.pi / 2 := by\n  sorry",
+      "statement_header_sha256": "675ad1323c4c89cd3e35d72896aa59d376880ef6eb20aba6ec9bf5bb80cbfc7f",
+      "theorem_name": "gamma_three_halves",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/QuantumDarwinism",
+      "close_namespaces": [
+        "PhysProof.Foundations.QuantumDarwinism.MatrixCenterProjections"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Foundations.QuantumDarwinism.MatrixCenterProjections",
+        "open scoped Matrix"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (5-line) scalar-center dichotomy for orthogonal idempotent complex matrices.",
+      "first_proved_commit_sha": "e2cc20e9c4c71f5ac0d5860cf9377ac1ba6c950d",
+      "first_proved_date": "2026-12-28",
+      "goal_id": "f3_e07_matrix_center_idempotent_orth",
+      "imports": [
+        "Mathlib.Data.Matrix.Basis",
+        "Mathlib.Algebra.GroupWithZero.Idempotent",
+        "Mathlib.Basic.Complex.Basic",
+        "Mathlib.Tactic"
+      ],
+      "original_proof_lines": 5,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-28",
+      "source_commit_sha": "e2cc20e9c4c71f5ac0d5860cf9377ac1ba6c950d",
+      "source_file": "PhysProof/Foundations/QuantumDarwinism/MatrixCenterProjections.lean",
+      "source_module": "PhysProof.Foundations.QuantumDarwinism.MatrixCenterProjections",
+      "split": "practice",
+      "split_hash": "41e0405ebf47a2b88cc5c7dce31d1a1bda502fcb1523ea463fdfe258bdf0f423",
+      "statement_code": "theorem central_idempotent_orthogonal {n : Type*} [Fintype n] [Nonempty n]\n    {P Q : Matrix n n ℂ} (hC : P ∈ Set.center (Matrix n n ℂ)) (hP : IsIdempotentElem P)\n    (hPQ : P * Q = 0) : P = 0 ∨ Q = 0 := by\n  sorry",
+      "statement_header_sha256": "e451b5bbd6e6204f01a454bf91e2d30d74e1a62120ee44589649dd1148922cdc",
+      "theorem_name": "central_idempotent_orthogonal",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Classical",
+      "close_namespaces": [
+        "PhysProof.Symplectic"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Symplectic",
+        "open scoped Matrix"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (4-line) real inner-product symmetry check for skew-symmetry of canonical symplectic form.",
+      "first_proved_commit_sha": "1c174b7f267acd4fa59fbdcd22acb6ed554efbcc",
+      "first_proved_date": "2026-12-07",
+      "goal_id": "f3_e08_symplectic_form_skew",
+      "imports": [
+        "Mathlib.Analysis.Calculus.FDeriv.Comp",
+        "Mathlib.Analysis.Calculus.FDeriv.Linear",
+        "Mathlib.Analysis.Calculus.FDeriv.Prod",
+        "Mathlib.Analysis.Calculus.FDeriv.Symmetric",
+        "Mathlib.Analysis.InnerProductSpace.PiL2",
+        "Mathlib.LinearAlgebra.Matrix.Block",
+        "Mathlib.LinearAlgebra.Matrix.Determinant.Basic",
+        "PhysProof.Physics.Classical.Hamiltonian"
+      ],
+      "original_proof_lines": 4,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-07",
+      "source_commit_sha": "1c174b7f267acd4fa59fbdcd22acb6ed554efbcc",
+      "source_file": "PhysProof/Physics/Classical/Symplectic/Basic.lean",
+      "source_module": "PhysProof.Physics.Classical.Symplectic.Basic",
+      "split": "held_out_test",
+      "split_hash": "5879c41450f9101f0f41c79137d8b1e59d6fea00371f90d3f13c70b312c46e3a",
+      "statement_code": "theorem canonicalSymplecticForm_skew {Q : Type*} [NormedAddCommGroup Q]\n    [InnerProductSpace ℝ Q] (u v : Q × Q) :\n    canonicalSymplecticForm u v = -canonicalSymplecticForm v u := by\n  sorry",
+      "statement_header_sha256": "ef57d8b8cb3c54d1f935acb92a6c3aee9ae098a1a28cea4615ffdb01c1aee584",
+      "theorem_name": "canonicalSymplecticForm_skew",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Gravity",
+      "close_namespaces": [
+        "PhysProof.Physics.Gravity.RaychaudhuriFocusing"
+      ],
+      "context_lines": [
+        "open Set Filter Topology Asymptotics MeasureTheory",
+        "namespace PhysProof.Physics.Gravity.RaychaudhuriFocusing"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (3-line) integrating-factor positivity preservation along A' = theta * A.",
+      "first_proved_commit_sha": "dcf579c59a86d916818609a6ac3d2179d78b5258",
+      "first_proved_date": "2026-12-29",
+      "goal_id": "f3_e09_raychaudhuri_area_pos",
+      "imports": [
+        "PhysProof.Physics.Gravity.ClausiusHorizon",
+        "PhysProof.Physics.Gravity.CovariantEntropyBound",
+        "Mathlib.Analysis.Calculus.Deriv.Inv",
+        "Mathlib.Analysis.Calculus.MeanValue",
+        "Mathlib.Analysis.Convex.Function",
+        "Mathlib.Analysis.Real.Pi.Bounds",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Deriv",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv",
+        "Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus"
+      ],
+      "original_proof_lines": 3,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-30",
+      "source_commit_sha": "e1ccdc6a53dc77dec33ef6e6015b3b183dfea430",
+      "source_file": "PhysProof/Physics/Gravity/RaychaudhuriFocusing.lean",
+      "source_module": "PhysProof.Physics.Gravity.RaychaudhuriFocusing",
+      "split": "held_out_test",
+      "split_hash": "85601dc2497805010bea82a4f7c82b38f1884f3168fab905718e8c0b9d7fa602",
+      "statement_code": "theorem area_pos_of_deriv_eq_mul {a b : ℝ} {θ A : ℝ → ℝ}\n    (hθ : ContinuousOn θ (Icc a b))\n    (hA : ∀ l ∈ Icc a b, HasDerivAt A (θ l * A l) l)\n    (hA0 : 0 < A a) :\n    ∀ l ∈ Icc a b, 0 < A l := by\n  sorry",
+      "statement_header_sha256": "55bdf3b28f12c9868ea47049af1fcebada72c2b85fba0d69f8563cbc631dbcd7",
+      "theorem_name": "area_pos_of_deriv_eq_mul",
+      "tier": "standard"
+    },
+    {
+      "area": "Targets/RandomMatrix",
+      "close_namespaces": [
+        "PhysProof.RiemannHypothesis.CircularEnsemble"
+      ],
+      "context_lines": [
+        "namespace PhysProof.RiemannHypothesis.CircularEnsemble",
+        "open Finset Filter Topology"
+      ],
+      "difficulty": "easy",
+      "difficulty_rationale": "Short (5-line) strict sinc bound placing Montgomery pair correlation kernel in (0, 1].",
+      "first_proved_commit_sha": "1a13ace62a6653323f97180a875609e4c508ff3c",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_e10_circular_ensemble_pair_corr",
+      "imports": [
+        "Mathlib.Analysis.SpecialFunctions.Integrals.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Bounds",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Sinc",
+        "Mathlib.LinearAlgebra.Vandermonde"
+      ],
+      "original_proof_lines": 5,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "c338bc6bbf81438ffd1a22542e2bb3ab08570fa6",
+      "source_file": "PhysProof/Targets/CircularEnsemblePairCorrelation.lean",
+      "source_module": "PhysProof.Targets.CircularEnsemblePairCorrelation",
+      "split": "practice",
+      "split_hash": "0bf64724ec3ca8ee6732351e26649f1b54addb7cf53ea2d7781df45b58b4a9c5",
+      "statement_code": "theorem pairCorrelationLimit_mem_Ioc (u : ℝ) (hu : u ≠ 0) :\n    1 - (Real.sin (Real.pi * u) / (Real.pi * u)) ^ 2 ∈ Set.Ioc (0 : ℝ) 1 := by\n  sorry",
+      "statement_header_sha256": "76f0aa26e18447a893234db22f8484b060324d4cdebb7a1e3842f73069ff496d",
+      "theorem_name": "pairCorrelationLimit_mem_Ioc",
+      "tier": "standard"
+    },
+    {
+      "area": "Algebra/LieGroup",
+      "close_namespaces": [
+        "PhysProof.SU2Recoupling"
+      ],
+      "context_lines": [
+        "open scoped BigOperators",
+        "namespace PhysProof.SU2Recoupling",
+        "open PhysProof.SU2Irreps PhysProof.SU2Racah6j",
+        "open PhysProof.SU2PolynomialRepresentation PhysProof.SU2PolynomialUnitarity",
+        "open PhysProof.SU2PolynomialTensorIntertwiners PhysProof.SU2PolynomialClebschGordan",
+        "open PhysProof.SU2PolynomialUnitaryClebschGordan"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (13-line) reality proof for unitary SU(2) Clebsch-Gordan matrix entries.",
+      "first_proved_commit_sha": "68a450f4c47ff2bbd20db3f12571ac3738f098eb",
+      "first_proved_date": "2026-12-26",
+      "goal_id": "f3_m01_su2_cg_matrix_conj",
+      "imports": [
+        "PhysProof.Algebra.LieGroup.SU2PolynomialUnitaryClebschGordan",
+        "PhysProof.Algebra.LieGroup.SU2Racah6j"
+      ],
+      "original_proof_lines": 13,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "bd2f165a0f4d6447ef90f1f7db10563086c06ddf",
+      "source_file": "PhysProof/Algebra/LieGroup/SU2Recoupling.lean",
+      "source_module": "PhysProof.Algebra.LieGroup.SU2Recoupling",
+      "split": "practice",
+      "split_hash": "59123852335b2463cc35cbe5209bf26d9207162b260397d0cb2e36ba25935173",
+      "statement_code": "theorem cgMatrix_conj (n m : ℕ) (ij : ProductIndex n m) (rk : CoupledIndex n m) :\n    starRingEnd ℂ (cgMatrix n m ij rk) = cgMatrix n m ij rk := by\n  sorry",
+      "statement_header_sha256": "bad4d053080deb2ea7894b02a48860bd58a4fa89fba609dca720eab729e6102b",
+      "theorem_name": "cgMatrix_conj",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/ItFromBit",
+      "close_namespaces": [
+        "PhysProof.ItFromBit"
+      ],
+      "context_lines": [
+        "namespace PhysProof.ItFromBit",
+        "open Finset"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (11-line) nonlinear algebraic inequality bounding u <= s^2 via rational Taylor remainder.",
+      "first_proved_commit_sha": "4c18914ede906e57dca80e6eb8192f8c28e3d6af",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_m02_random_access_sqrt_expansion",
+      "imports": [
+        "PhysProof.Foundations.ItFromBit.RandomAccess"
+      ],
+      "original_proof_lines": 11,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "4c18914ede906e57dca80e6eb8192f8c28e3d6af",
+      "source_file": "PhysProof/Foundations/ItFromBit/RandomAccessBound.lean",
+      "source_module": "PhysProof.Foundations.ItFromBit.RandomAccessBound",
+      "split": "held_out_test",
+      "split_hash": "c1f0befeb6b6573da2d6d6186deb6c14392feb7b5a32dfd222a6adac97a3d9a4",
+      "statement_code": "theorem le_sqrt_expansion {s u : ℝ} (hs : 1 ≤ s) (h0 : 0 ≤ u) (hu : u ≤ s ^ 2) :\n    u ≤ s / 2 + u ^ 2 / (2 * s) - (u ^ 2 - s ^ 2) ^ 2 / (2 * s * (s ^ 2 + s) ^ 2) := by\n  sorry",
+      "statement_header_sha256": "40b5af49ab143487d43f891bafbdcd4345b87bf3ae4695c7b4cfd3ec1097b2f1",
+      "theorem_name": "le_sqrt_expansion",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/NeuralControl",
+      "close_namespaces": [
+        "PhysProof.Foundations.NeuralControl.SimplexEnvelope0"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Foundations.NeuralControl.SimplexEnvelope0",
+        "open PhysProof.ZeroAxiomKit"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (20-line) zero-axiom constructive integer right-cancellation under positive Nat multiplier.",
+      "first_proved_commit_sha": "c19011b773e46fa42fcb11faabe06c66d78877d0",
+      "first_proved_date": "2026-12-23",
+      "goal_id": "f3_m03_simplex_envelope_int_mul_le",
+      "imports": [
+        "PhysProof.Util.ZeroAxiomKit"
+      ],
+      "original_proof_lines": 20,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-23",
+      "source_commit_sha": "9893803ad7bafff849511421123ed9a2fb349aff",
+      "source_file": "PhysProof/Foundations/NeuralControl/SimplexEnvelope0.lean",
+      "source_module": "PhysProof.Foundations.NeuralControl.SimplexEnvelope0",
+      "split": "practice",
+      "split_hash": "33d7b931b37422254f5e8a85fe66a65e8683f8e9faa23f66d1700b49311a8092",
+      "statement_code": "theorem int_le_of_mul_ofNat_le {a b : Int} {d : Nat} (hd : 0 < d)\n    (h : a * Int.ofNat d ≤ b * Int.ofNat d) : a ≤ b := by\n  sorry",
+      "statement_header_sha256": "23bab0f64d8182ad2f05b792b82db2416451a8a32befdfdbf517ca8a3eba44f8",
+      "theorem_name": "int_le_of_mul_ofNat_le",
+      "tier": "zero_axiom"
+    },
+    {
+      "area": "Foundations/Pregeometry",
+      "close_namespaces": [
+        "PhysProof.Pregeometry.CDTTwoDimensional"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Pregeometry.CDTTwoDimensional",
+        "open Filter Topology"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (11-line) continuum scaling limit g(a)^(2*floor(T/a)) -> exp(-2*sqrt(2*Lambda)*T) for 2D CDT.",
+      "first_proved_commit_sha": "c19fb3037d7f967c4c43fdf1eaeb11cb5eee8b6a",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_m04_cdt2d_fixed_fugacity_limit",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.CDTTwoDimensionalScaling",
+        "Mathlib.Analysis.SpecificLimits.Basic"
+      ],
+      "original_proof_lines": 11,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "3785cf3fb12c7268e14cf248681752e56aea7837",
+      "source_file": "PhysProof/Foundations/Pregeometry/CDTTwoDimensionalContinuum.lean",
+      "source_module": "PhysProof.Foundations.Pregeometry.CDTTwoDimensionalContinuum",
+      "split": "practice",
+      "split_hash": "1aaa4387419e5f9917984212ea8b30e9d9d9187aeb8e7fcd1b3b3e2188210a90",
+      "statement_code": "theorem tendsto_fixedFugacity_pow_floor {Λ T : ℝ} (hΛ : 0 < Λ) (hT : 0 ≤ T) :\n    Tendsto (fun a : ℝ => fixedFugacity (scaledCoupling Λ a) ^ (2 * ⌊T / a⌋₊)) (𝓝[>] 0)\n      (𝓝 (Real.exp (-(2 * √(2 * Λ) * T)))) := by\n  sorry",
+      "statement_header_sha256": "c1ad592ce4fe0464035c65047f52c529d1bc7a2b30e3ef9ed2982e4f8607ec91",
+      "theorem_name": "tendsto_fixedFugacity_pow_floor",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/QuantumCrypto",
+      "close_namespaces": [
+        "PhysProof.Foundations.QuantumCrypto"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Foundations.QuantumCrypto",
+        "open Finset BigOperators PhysProof.InformationTheory",
+        "open scoped Matrix ComplexOrder",
+        "open scoped MatrixOrder"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (12-line) finite-sum triangle inequality bounding total variation distance by 1.",
+      "first_proved_commit_sha": "836d4b094f883aa1423af1c3561e4ce3d8c3a69d",
+      "first_proved_date": "2026-12-08",
+      "goal_id": "f3_m05_cq_tv_dist_le_one",
+      "imports": [
+        "PhysProof.Foundations.QuantumCrypto.ClassicalLHL",
+        "PhysProof.QuantumInfo.TraceDistance"
+      ],
+      "original_proof_lines": 12,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-13",
+      "source_commit_sha": "db6844d5a148ca863ca2e42baa807ad719cde6ea",
+      "source_file": "PhysProof/Foundations/QuantumCrypto/CQTraceDistance.lean",
+      "source_module": "PhysProof.Foundations.QuantumCrypto.CQTraceDistance",
+      "split": "practice",
+      "split_hash": "94176ec3c32f2b3239ff90ab28209709be7d093b5a56cddb026774edd5dde02f",
+      "statement_code": "theorem tvDist_le_one {α : Type*} [Fintype α] (p q : FinDist α) :\n    tvDist p q ≤ 1 := by\n  sorry",
+      "statement_header_sha256": "1754b2d0f3251928faafbc3c2ae9acb558ada9f39d1c6e4bd8387c5dd9b415b6",
+      "theorem_name": "tvDist_le_one",
+      "tier": "standard"
+    },
+    {
+      "area": "NumberTheory/Pi",
+      "close_namespaces": [
+        "PhysProof.NumberTheory.Pi"
+      ],
+      "context_lines": [
+        "namespace PhysProof.NumberTheory.Pi",
+        "open Finset Filter Topology"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (11-line) equivalence between base-b zero digit runs and fractional-part threshold 1/b^L.",
+      "first_proved_commit_sha": "956e63452865386324d6649a3f0f33908eae94a0",
+      "first_proved_date": "2026-12-14",
+      "goal_id": "f3_m06_pi_zero_run_iff_fract",
+      "imports": [
+        "Mathlib.Analysis.Real.Pi.Irrational",
+        "Mathlib.Analysis.Real.Pi.Leibniz",
+        "Mathlib.Computability.PartrecCode",
+        "Mathlib.Computability.Primrec.List",
+        "Mathlib.Data.Nat.Log",
+        "Mathlib.Tactic",
+        "PhysProof.Foundations.ComputableAnalysis.ComputableReal",
+        "PhysProof.Foundations.Probability.MartinLofRandomness",
+        "PhysProof.NumberTheory.Pi.BorelNormality"
+      ],
+      "original_proof_lines": 11,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "7b7494c27b234137a9c880a449e4f82ba495558a",
+      "source_file": "PhysProof/NumberTheory/Pi/DigitDecidability.lean",
+      "source_module": "PhysProof.NumberTheory.Pi.DigitDecidability",
+      "split": "practice",
+      "split_hash": "6a7633a24357a708fd29f55e9edea699b0ceef3728976fa5b68795451cfd8e17",
+      "statement_code": "theorem zeroRun_iff_fract_lt {b : ℕ} (hb : 0 < b) (α : ℝ) (n L : ℕ) :\n    (∀ i : ℕ, i < L → baseDigit b α (n + i) = 0) ↔\n      Int.fract ((b : ℝ) ^ n * α) < 1 / (b : ℝ) ^ L := by\n  sorry",
+      "statement_header_sha256": "ca1974f4a185b540486deda4aedc4514416c1ddb40c7368001e8b5c55db7d9a6",
+      "theorem_name": "zeroRun_iff_fract_lt",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Classical",
+      "close_namespaces": [
+        "PhysProof.DiscreteMechanics"
+      ],
+      "context_lines": [
+        "namespace PhysProof.DiscreteMechanics",
+        "open Filter Topology"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (14-line) sharpness counterexample showing discrete Noether momentum fails beyond step N.",
+      "first_proved_commit_sha": "10f4fb76b2349879e28f84c54017797373bd4c6d",
+      "first_proved_date": "2026-12-23",
+      "goal_id": "f3_m07_discrete_noether_needs_range",
+      "imports": [
+        "Mathlib.Analysis.Calculus.Deriv.Abs",
+        "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether"
+      ],
+      "original_proof_lines": 14,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-23",
+      "source_commit_sha": "10f4fb76b2349879e28f84c54017797373bd4c6d",
+      "source_file": "PhysProof/Physics/Classical/DiscreteMechanics/DiscreteNoetherControls.lean",
+      "source_module": "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoetherControls",
+      "split": "held_out_test",
+      "split_hash": "a78bce32ede4ce453a665236217aee68b5f5d93cd1c79ded31daba72fabc1a33",
+      "statement_code": "theorem discrete_noether_telescoping_needs_range : ¬ ∀ {Q : Type} [NormedAddCommGroup Q]\n    [InnerProductSpace ℝ Q] {Ld : DiscreteLagrangian Q} (sym : DiscreteSymmetry Ld) (N : ℕ)\n    (q : ℕ → Q), IsDiscreteEulerLagrange Ld N q →\n    (∀ k ≤ N, DifferentiableAt ℝ (Function.uncurry Ld) (q k, q (k + 1))) →\n    ∀ k : ℕ, discreteNoetherMomentum Ld sym.generator (q k) (q (k + 1)) =\n      discreteNoetherMomentum Ld sym.generator (q 0) (q 1) := by\n  sorry",
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "theorem_name": "discrete_noether_telescoping_needs_range",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/CondensedMatter",
+      "close_namespaces": [
+        "PhysProof.Physics.CondensedMatter.BKTUniversalJump"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Physics.CondensedMatter.BKTUniversalJump"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (14-line) mean-value-theorem proof that x^2 - y^2 is conserved along Kosterlitz-Thouless RG flow.",
+      "first_proved_commit_sha": "0cfbae360d1b2c2b2ea6a746f4b0d0e2bb79b9f0",
+      "first_proved_date": "2026-12-16",
+      "goal_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "imports": [
+        "Mathlib.Analysis.Calculus.Deriv.Add",
+        "Mathlib.Analysis.Calculus.Deriv.Inv",
+        "Mathlib.Analysis.Calculus.Deriv.Mul",
+        "Mathlib.Analysis.Calculus.Deriv.Pow",
+        "Mathlib.Analysis.Calculus.MeanValue",
+        "Mathlib.Analysis.Complex.Exponential",
+        "Mathlib.Analysis.Real.Sqrt",
+        "Mathlib.Analysis.SpecialFunctions.ExpDeriv",
+        "Mathlib.Tactic.FieldSimp",
+        "Mathlib.Tactic.Linarith",
+        "Mathlib.Tactic.NormNum",
+        "Mathlib.Tactic.Ring",
+        "Mathlib.Topology.Order.IntermediateValue"
+      ],
+      "original_proof_lines": 14,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "3ed103acf108cfbf109e41b2daf8a44121363d23",
+      "source_file": "PhysProof/Physics/CondensedMatter/BKTUniversalJump.lean",
+      "source_module": "PhysProof.Physics.CondensedMatter.BKTUniversalJump",
+      "split": "held_out_test",
+      "split_hash": "988ba141ee2cb877a33c892d40093b3e5be525de194b42b4980a0321e8c0c627",
+      "statement_code": "theorem kt_rg_hyperbola_invariant {a b : ℝ} {x y : ℝ → ℝ}\n    (hx : ∀ ℓ ∈ Set.Icc a b, HasDerivAt x (-(y ℓ) ^ 2) ℓ)\n    (hy : ∀ ℓ ∈ Set.Icc a b, HasDerivAt y (-(x ℓ) * y ℓ) ℓ)\n    {ℓ : ℝ} (hℓ : ℓ ∈ Set.Icc a b) :\n    (x ℓ) ^ 2 - (y ℓ) ^ 2 = (x a) ^ 2 - (y a) ^ 2 := by\n  sorry",
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "theorem_name": "kt_rg_hyperbola_invariant",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Gravity",
+      "close_namespaces": [
+        "PhysProof.Gravity.GravitationalEntanglementLimits"
+      ],
+      "context_lines": [
+        "open scoped BigOperators ComplexOrder Matrix MatrixOrder Kronecker RealInnerProductSpace",
+        "namespace PhysProof.Gravity.GravitationalEntanglementLimits",
+        "open PhysProof.Quantum.ClassicalMediator",
+        "open PhysProof.Gravity.NewtonianEntanglement"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (11-line) convex-cone preservation showing product CPTP channels map separable states to separable states.",
+      "first_proved_commit_sha": "6c4ddaaf7caac0766121d45120c8eb96dadb733e",
+      "first_proved_date": "2026-12-29",
+      "goal_id": "f3_m09_local_cptp_preserves_sep",
+      "imports": [
+        "PhysProof.Physics.Gravity.NewtonianEntanglement",
+        "Mathlib.Analysis.Normed.Algebra.MatrixExponential",
+        "Mathlib.Analysis.CStarAlgebra.Matrix",
+        "Mathlib.Analysis.Complex.Trigonometric"
+      ],
+      "original_proof_lines": 11,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-30",
+      "source_commit_sha": "e1ccdc6a53dc77dec33ef6e6015b3b183dfea430",
+      "source_file": "PhysProof/Physics/Gravity/GravitationalEntanglementLimits.lean",
+      "source_module": "PhysProof.Physics.Gravity.GravitationalEntanglementLimits",
+      "split": "held_out_test",
+      "split_hash": "b279ef44a11637a2e3600ed2869ae1cb36a31fe8ced7f3797ad68564d11ef662",
+      "statement_code": "theorem local_cptp_prod_mem_productCone {a b : Type*} [Fintype a] [DecidableEq a]\n    [Fintype b] [DecidableEq b] (A : CPTPMap a a) (B : CPTPMap b b)\n    {ρ : MState (a × b)} (hρ : ρ.IsSeparable) :\n    ((A.prod B) ρ).IsSeparable := by\n  sorry",
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "theorem_name": "local_cptp_prod_mem_productCone",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Quantum",
+      "close_namespaces": [
+        "PhysProof.Physics.Quantum.FiniteRecurrenceVersusShift"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Physics.Quantum.FiniteRecurrenceVersusShift",
+        "open scoped Matrix"
+      ],
+      "difficulty": "medium",
+      "difficulty_rationale": "Medium (16-line) trace cyclicity and unitarity proof of Tr((U rho U*)^2) = Tr(rho^2).",
+      "first_proved_commit_sha": "2a7e34481d42be98b5d3a6078ffded8b8160d358",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_m10_unitary_purity_invariant",
+      "imports": [
+        "Mathlib.Data.Matrix.Basic",
+        "Mathlib.LinearAlgebra.Matrix.Trace",
+        "Mathlib.LinearAlgebra.UnitaryGroup",
+        "Mathlib.Data.Finsupp.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Bounds",
+        "Mathlib.Analysis.SpecialFunctions.Complex.Circle",
+        "Mathlib.Tactic",
+        "PhysProof.Physics.Cosmology.CyclicUniverse.QuantumRecurrence"
+      ],
+      "original_proof_lines": 16,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "2a7e34481d42be98b5d3a6078ffded8b8160d358",
+      "source_file": "PhysProof/Physics/Quantum/FiniteRecurrenceVersusShift.lean",
+      "source_module": "PhysProof.Physics.Quantum.FiniteRecurrenceVersusShift",
+      "split": "held_out_test",
+      "split_hash": "9a7f868475843b75baf9e84aee8150c2efbc6b9b757e9823ca1e9e1bfa90d00f",
+      "statement_code": "theorem unitary_purity_invariant {d : ℕ}\n    (U : Matrix.unitaryGroup (Fin d) ℂ) (ρ : Matrix (Fin d) (Fin d) ℂ) :\n    Matrix.trace ((((U : Matrix (Fin d) (Fin d) ℂ) * ρ * (U : Matrix (Fin d) (Fin d) ℂ)ᴴ) *\n      ((U : Matrix (Fin d) (Fin d) ℂ) * ρ * (U : Matrix (Fin d) (Fin d) ℂ)ᴴ))) =\n      Matrix.trace (ρ * ρ) := by\n  sorry",
+      "statement_header_sha256": "d7ee97ca2fdfd7f688607bacce592ac1dea5f855498b8b4ddfe098600e7cd8c0",
+      "theorem_name": "unitary_purity_invariant",
+      "tier": "standard"
+    },
+    {
+      "area": "Algebra/LieGroup",
+      "close_namespaces": [
+        "PhysProof.SU2Haar"
+      ],
+      "context_lines": [
+        "open scoped BigOperators",
+        "namespace PhysProof.SU2Haar",
+        "open MeasureTheory",
+        "open PhysProof.SU2PolynomialRepresentation PhysProof.SU2PolynomialUnitarity"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (29-line) Haar-measure Schur/Peter-Weyl orthogonality of SU(2) irreducible characters.",
+      "first_proved_commit_sha": "fb85aa9bd5c0fc47c7f78d1ee1d7893ce1b3729b",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_h01_su2_character_orthogonality",
+      "imports": [
+        "PhysProof.Algebra.LieGroup.SU2HaarOrthogonality",
+        "PhysProof.Algebra.LieGroup.SU2CharacterSphere"
+      ],
+      "original_proof_lines": 29,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "07317d942642234f9b6c6a2a0b3474d5f2840d4a",
+      "source_file": "PhysProof/Algebra/LieGroup/SU2CharacterOrthogonality.lean",
+      "source_module": "PhysProof.Algebra.LieGroup.SU2CharacterOrthogonality",
+      "split": "held_out_test",
+      "split_hash": "71211a08904d0281ec7f1f0340f05b1729131e04ec4df0c2564410f783ed7337",
+      "statement_code": "theorem integral_su2Character_mul_star (n m : ℕ) :\n    ∫ U, su2Character n U * star (su2Character m U) ∂su2Haar = if n = m then 1 else 0 := by\n  sorry",
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "theorem_name": "integral_su2Character_mul_star",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Complexity",
+      "close_namespaces": [
+        "PhysProof.Complexity.CellProbeCleanRoom0"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Complexity.CellProbeCleanRoom0",
+        "open PhysProof.ZeroAxiomKit"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (31-line) zero-axiom constructive pigeonhole principle on Fin U -> Fin S via induction.",
+      "first_proved_commit_sha": "0b539b8e135150dd2680bc1d8c61f1d733a92c83",
+      "first_proved_date": "2026-12-16",
+      "goal_id": "f3_h02_cell_probe_pigeonhole0",
+      "imports": [
+        "PhysProof.Util.ZeroAxiomKit"
+      ],
+      "original_proof_lines": 31,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-16",
+      "source_commit_sha": "0b539b8e135150dd2680bc1d8c61f1d733a92c83",
+      "source_file": "PhysProof/Foundations/Complexity/CellProbeCleanRoom0.lean",
+      "source_module": "PhysProof.Foundations.Complexity.CellProbeCleanRoom0",
+      "split": "practice",
+      "split_hash": "109f89e19555134c9c244e0d63ffc155490750eabb04334caf89340860150a26",
+      "statement_code": "theorem pigeonhole0 {S : Nat} :\n    ∀ {U : Nat}, S < U → ∀ (f : Fin U → Fin S), ∃ x₁ x₂ : Fin U, x₁ ≠ x₂ ∧ f x₁ = f x₂ := by\n  sorry",
+      "statement_header_sha256": "af4aab09f2c97ac0f2df546173b08c86eec7349c320fb840686c65f0ad221919",
+      "theorem_name": "pigeonhole0",
+      "tier": "zero_axiom"
+    },
+    {
+      "area": "Foundations/InformationThermodynamics",
+      "close_namespaces": [
+        "PhysProof.InformationThermodynamics.LandauerErasureCert"
+      ],
+      "context_lines": [
+        "namespace PhysProof.InformationThermodynamics.LandauerErasureCert"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (44-line) zero-Mathlib injective finite-prefix pigeonhole proof on Nat -> Nat.",
+      "first_proved_commit_sha": "434e86a87ea7368b17b3bad16cd2305985385690",
+      "first_proved_date": "2026-12-23",
+      "goal_id": "f3_h03_landauer_pigeonhole_nat",
+      "imports": [],
+      "original_proof_lines": 44,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-23",
+      "source_commit_sha": "434e86a87ea7368b17b3bad16cd2305985385690",
+      "source_file": "PhysProof/Foundations/InformationThermodynamics/LandauerErasureCert.lean",
+      "source_module": "PhysProof.Foundations.InformationThermodynamics.LandauerErasureCert",
+      "split": "held_out_test",
+      "split_hash": "5322ac1a2929fbe1deab01ac0d3d90b8c81145f06772e0917695caf3ffe61ea8",
+      "statement_code": "theorem pigeonhole_nat (n : Nat) :\n    ∀ (m : Nat) (f : Nat → Nat),\n      (∀ i, i < m → f i < n) →\n      (∀ i j, i < m → j < m → f i = f j → i = j) →\n      m ≤ n := by\n  sorry",
+      "statement_header_sha256": "7ed70a67599d3d7b7fa6a3e786a6b90f89c47f21cdd7dfd23649d37fd440230a",
+      "theorem_name": "pigeonhole_nat",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/ItFromBit",
+      "close_namespaces": [
+        "PhysProof.ItFromBit"
+      ],
+      "context_lines": [
+        "namespace PhysProof.ItFromBit",
+        "open Finset Real"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (27-line) calculus convexity proof of Pinsker quadratic bound y^2/2 <= log 2 - H_2((1+y)/2).",
+      "first_proved_commit_sha": "4c18914ede906e57dca80e6eb8192f8c28e3d6af",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_h04_nested_memory_bin_entropy",
+      "imports": [
+        "PhysProof.Foundations.ItFromBit.OneBitRule",
+        "PhysProof.Foundations.ItFromBit.RandomAccess",
+        "Mathlib.Analysis.SpecialFunctions.BinaryEntropy",
+        "Mathlib.Analysis.SpecialFunctions.Log.Deriv"
+      ],
+      "original_proof_lines": 27,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "4c18914ede906e57dca80e6eb8192f8c28e3d6af",
+      "source_file": "PhysProof/Foundations/ItFromBit/NestedMemory.lean",
+      "source_module": "PhysProof.Foundations.ItFromBit.NestedMemory",
+      "split": "practice",
+      "split_hash": "48a511e2b9e8567c7c332534f48cfc280d13b34c129e670474da61e16bebda04",
+      "statement_code": "theorem half_sq_le_log_two_sub_binEntropy {y : ℝ} (h0 : 0 ≤ y) (h1 : y ≤ 1) :\n    y ^ 2 / 2 ≤ log 2 - binEntropy ((1 + y) / 2) := by\n  sorry",
+      "statement_header_sha256": "ffd803ade280f511c3722dc057a42ca14803b8b925f72a813577d6f49ecdaccf",
+      "theorem_name": "half_sq_le_log_two_sub_binEntropy",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Pregeometry",
+      "close_namespaces": [
+        "PhysProof.Pregeometry.ThreeLayer"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Pregeometry.ThreeLayer",
+        "open Filter Topology"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (26-line) sharp Kleitman-Rothschild 3-layer partial-order log2-count lower bound for n >= 23.",
+      "first_proved_commit_sha": "240ba54e633b78e3ca26f4724cb7ad07e7ab34b2",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_h05_three_layer_orders_entropy",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersSharp",
+        "Mathlib.Analysis.SpecialFunctions.Log.Base",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Asymptotics"
+      ],
+      "original_proof_lines": 26,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "240ba54e633b78e3ca26f4724cb7ad07e7ab34b2",
+      "source_file": "PhysProof/Foundations/Pregeometry/ThreeLayerOrdersEntropy.lean",
+      "source_module": "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersEntropy",
+      "split": "held_out_test",
+      "split_hash": "877131b1142f581f18445f0feb7613eabf3ceebe5dc172426ac510c34924d449",
+      "statement_code": "theorem le_logb_threeLayerCount {n : ℕ} (hn : 23 ≤ n) :\n    (n : ℝ) ^ 2 / 4 + 3 / 2 * n - (3 + 2 * Real.logb 2 n) ≤ Real.logb 2 (threeLayerCount n) := by\n  sorry",
+      "statement_header_sha256": "833b8708bb13977acf3662dff65f22c822bd605d569280e72d1caccfff60e667",
+      "theorem_name": "le_logb_threeLayerCount",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/QuantumCrypto",
+      "close_namespaces": [
+        "PhysProof.Foundations.QuantumCrypto"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Foundations.QuantumCrypto",
+        "open Finset BigOperators PhysProof.InformationTheory PhysProof.InformationTheory.ItsCryptoBridge",
+        "open PhysProofISA.ItsCrypto"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (26-line) exact finite-distribution total variation identity 1 - 1/|alpha| between Dirac and uniform laws.",
+      "first_proved_commit_sha": "836d4b094f883aa1423af1c3561e4ce3d8c3a69d",
+      "first_proved_date": "2026-12-08",
+      "goal_id": "f3_h06_tv_dist_point_uniform",
+      "imports": [
+        "PhysProof.Foundations.QuantumCrypto.CQTraceDistance"
+      ],
+      "original_proof_lines": 26,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-08",
+      "source_commit_sha": "836d4b094f883aa1423af1c3561e4ce3d8c3a69d",
+      "source_file": "PhysProof/Foundations/QuantumCrypto/AuthenticatedPAComposition.lean",
+      "source_module": "PhysProof.Foundations.QuantumCrypto.AuthenticatedPAComposition",
+      "split": "practice",
+      "split_hash": "3151571291a5c2c136d3484f5bc7c842a13409b1d7ea3116c6b81cdba69b35d4",
+      "statement_code": "theorem tvDist_pointDist_uniform {α : Type*} [Fintype α] [Nonempty α] [DecidableEq α]\n    (a : α) :\n    tvDist (pointDist a) (uniformDist α) = 1 - 1 / (Fintype.card α : ℝ) := by\n  sorry",
+      "statement_header_sha256": "3d4e95a29bc19ffaf4c17a792af27e74513137a3d81acc553bd2f09fb47743e5",
+      "theorem_name": "tvDist_pointDist_uniform",
+      "tier": "standard"
+    },
+    {
+      "area": "NumberTheory/Pi",
+      "close_namespaces": [
+        "PhysProof.NumberTheory.Pi"
+      ],
+      "context_lines": [
+        "namespace PhysProof.NumberTheory.Pi",
+        "open Finset Filter Polynomial Topology"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (40-line) summability and partial-sum limit proof of paired Madhava-Leibniz tsum = pi/4.",
+      "first_proved_commit_sha": "956e63452865386324d6649a3f0f33908eae94a0",
+      "first_proved_date": "2026-12-14",
+      "goal_id": "f3_h07_madhava_leibniz_paired_tsum",
+      "imports": [
+        "Mathlib.Algebra.Polynomial.Roots",
+        "Mathlib.Analysis.PSeries",
+        "Mathlib.Analysis.Real.Pi.Leibniz",
+        "Mathlib.Analysis.Real.Pi.Wallis",
+        "Mathlib.LinearAlgebra.Lagrange",
+        "Mathlib.RingTheory.Polynomial.Pochhammer",
+        "Mathlib.Tactic"
+      ],
+      "original_proof_lines": 40,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "b304a146b85823b5c3c38f1a6059a8b81a089a52",
+      "source_file": "PhysProof/NumberTheory/Pi/SahaSinhaSeries.lean",
+      "source_module": "PhysProof.NumberTheory.Pi.SahaSinhaSeries",
+      "split": "practice",
+      "split_hash": "41d7de681b17aa7ae2ef6234f2e0ba685fe9f8acf489bd9126fb0ac118fdedd2",
+      "statement_code": "theorem madhavaLeibniz_paired_tsum_eq_pi_div_four :\n    ∑' k : ℕ, (1 / (4 * (k : ℝ) + 1) - 1 / (4 * (k : ℝ) + 3)) = Real.pi / 4 := by\n  sorry",
+      "statement_header_sha256": "638f2e0ee8de8f714179e7af0e135f0d2e45ae9d4bc21d9d08e2ade3c9618da5",
+      "theorem_name": "madhavaLeibniz_paired_tsum_eq_pi_div_four",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Classical",
+      "close_namespaces": [
+        "PhysProof.DiscreteMechanics"
+      ],
+      "context_lines": [
+        "namespace PhysProof.DiscreteMechanics",
+        "open PhysProof.Symplectic"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (24-line) Fréchet-derivative variational proof of discrete translation Noether momentum conservation.",
+      "first_proved_commit_sha": "1c174b7f267acd4fa59fbdcd22acb6ed554efbcc",
+      "first_proved_date": "2026-12-07",
+      "goal_id": "f3_h08_discrete_translation_noether",
+      "imports": [
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv",
+        "PhysProof.Physics.Classical.DiscreteMechanics.Variational"
+      ],
+      "original_proof_lines": 24,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-07",
+      "source_commit_sha": "1c174b7f267acd4fa59fbdcd22acb6ed554efbcc",
+      "source_file": "PhysProof/Physics/Classical/DiscreteMechanics/DiscreteNoether.lean",
+      "source_module": "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether",
+      "split": "held_out_test",
+      "split_hash": "d69290d5d4843555e5d1c2e81839c5da0c26d476f67f1fae03b9e88f56bcc424",
+      "statement_code": "theorem discrete_translation_momentum_conservation {n : ℕ}\n    (h : ℝ) (hh : h ≠ 0) (V : EuclideanSpace ℝ (Fin n) → ℝ)\n    (hV : Differentiable ℝ V) (a : EuclideanSpace ℝ (Fin n))\n    (hV_invar : ∀ (s : ℝ) (q : EuclideanSpace ℝ (Fin n)), V (q + s • a) = V q)\n    (N : ℕ) (q : ℕ → EuclideanSpace ℝ (Fin n))\n    (hDEL : IsDiscreteEulerLagrange (trapezoidalDiscreteLagrangian h V) N q) :\n    ∀ k ≤ N,\n      (1 / h) * inner (𝕜 := ℝ) (q (k + 1) - q k) a =\n        (1 / h) * inner (𝕜 := ℝ) (q 1 - q 0) a := by\n  sorry",
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "theorem_name": "discrete_translation_momentum_conservation",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/GUT",
+      "close_namespaces": [
+        "PhysProof.FmsMechanism"
+      ],
+      "context_lines": [
+        "namespace PhysProof.FmsMechanism",
+        "open Matrix MeasureTheory ProbabilityTheory WilsonConfiguration WilsonGibbs ElitzurInequality",
+        "open scoped ENNReal"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (27-line) L2 probability-space bilinearity expansion of composite Higgs fluctuation covariance.",
+      "first_proved_commit_sha": "f7142f90a27af91f9a83055b78aa7e35d5f3b887",
+      "first_proved_date": "2026-12-23",
+      "goal_id": "f3_h09_fms_higgs_covariance_expansion",
+      "imports": [
+        "PhysProof.Physics.GUT.ElitzurInequality",
+        "PhysProof.Physics.QFT.Constructive.HaarPointExpectation",
+        "PhysProof.Physics.QFT.Constructive.WilsonGibbsMeasure",
+        "Mathlib.MeasureTheory.Group.Integral",
+        "Mathlib.MeasureTheory.Integral.Prod",
+        "Mathlib.Probability.Moments.Covariance"
+      ],
+      "original_proof_lines": 27,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "6e91d0cf38d9e56dcfa7d21857c894db8b401cdc",
+      "source_file": "PhysProof/Physics/GUT/FmsMechanism.lean",
+      "source_module": "PhysProof.Physics.GUT.FmsMechanism",
+      "split": "held_out_test",
+      "split_hash": "ef1aa055394ddb4115f4975a293d355d56965d9a25ecd81c1b1e6868cb223c19",
+      "statement_code": "theorem fmsHiggsComposite_covariance_expansion {Ω : Type*} [MeasurableSpace Ω]\n    (μ : Measure Ω) [IsProbabilityMeasure μ]\n    (η₁ η₂ : Ω → ℝ) (v : ℝ)\n    (hη₁ : MemLp η₁ 2 μ) (hη₂ : MemLp η₂ 2 μ)\n    (hsq₁ : MemLp (fun ω => η₁ ω ^ 2) 2 μ) (hsq₂ : MemLp (fun ω => η₂ ω ^ 2) 2 μ) :\n    covariance (fun ω => v ^ 2 + 2 * v * η₁ ω + η₁ ω ^ 2)\n      (fun ω => v ^ 2 + 2 * v * η₂ ω + η₂ ω ^ 2) μ =\n      4 * v ^ 2 * covariance η₁ η₂ μ +\n      2 * v * (covariance η₁ (fun ω => η₂ ω ^ 2) μ + covariance (fun ω => η₁ ω ^ 2) η₂ μ) +\n      covariance (fun ω => η₁ ω ^ 2) (fun ω => η₂ ω ^ 2) μ := by\n  sorry",
+      "statement_header_sha256": "4cc1a3ecef1529c372aa546b354b5941982b01921e5d4a35cdfab552dd602499",
+      "theorem_name": "fmsHiggsComposite_covariance_expansion",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/QFT",
+      "close_namespaces": [
+        "PhysProof.Physics.QFT.Axioms.UnruhDeWittDetector"
+      ],
+      "context_lines": [
+        "open Filter Topology MeasureTheory Set Complex",
+        "open scoped Interval",
+        "namespace PhysProof.Physics.QFT.Axioms.UnruhDeWittDetector"
+      ],
+      "difficulty": "hard",
+      "difficulty_rationale": "Hard (28-line) Cauchy rectangle contour-shift theorem on horizontal strips with vanishing side integrals.",
+      "first_proved_commit_sha": "1da08985162f355fc91c2502515a0bfa3ba61120",
+      "first_proved_date": "2026-12-29",
+      "goal_id": "f3_h10_unruh_strip_contour_shift",
+      "imports": [
+        "PhysProof.Physics.QFT.Axioms.PoincareGroup",
+        "PhysProof.Physics.Gravity.ClausiusHorizon",
+        "PhysProof.Analysis.ComplexAnalysis.RealAxisGluing",
+        "PhysProof.Analysis.ComplexAnalysis.Residues.ResidueCalcOnRectangles",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.DerivHyp",
+        "Mathlib.Analysis.SpecialFunctions.ImproperIntegrals",
+        "Mathlib.MeasureTheory.Measure.Lebesgue.Integral"
+      ],
+      "original_proof_lines": 28,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-30",
+      "source_commit_sha": "e1ccdc6a53dc77dec33ef6e6015b3b183dfea430",
+      "source_file": "PhysProof/Physics/QFT/Axioms/UnruhDeWittDetector.lean",
+      "source_module": "PhysProof.Physics.QFT.Axioms.UnruhDeWittDetector",
+      "split": "practice",
+      "split_hash": "08dc5ea8110b1d7fdba00edf35791069b928fc566198c7fc73fdc70a089eb949",
+      "statement_code": "theorem horizontal_integral_eq_of_strip_holomorphic {g : ℂ → ℂ} {y₁ y₂ : ℝ} (hy : y₁ < y₂)\n    (hcont : ContinuousOn g {z : ℂ | y₁ ≤ z.im ∧ z.im ≤ y₂})\n    (hdiff : ∀ z : ℂ, y₁ < z.im → z.im < y₂ → DifferentiableAt ℂ g z)\n    (hint₁ : Integrable (fun x : ℝ => g ((x : ℂ) + (y₁ : ℂ) * I)))\n    (hint₂ : Integrable (fun x : ℝ => g ((x : ℂ) + (y₂ : ℂ) * I)))\n    (hright : Tendsto (fun R : ℝ => ∫ y in y₁..y₂, g ((R : ℂ) + (y : ℂ) * I)) atTop (𝓝 0))\n    (hleft : Tendsto (fun R : ℝ => ∫ y in y₁..y₂, g (((-R : ℝ) : ℂ) + (y : ℂ) * I))\n      atTop (𝓝 0)) :\n    (∫ x : ℝ, g ((x : ℂ) + (y₁ : ℂ) * I)) = ∫ x : ℝ, g ((x : ℂ) + (y₂ : ℂ) * I) := by\n  sorry",
+      "statement_header_sha256": "563a641eb3b98de6aed9312b9002500c825b1f594727319484578c4cb3bef0fb",
+      "theorem_name": "horizontal_integral_eq_of_strip_holomorphic",
+      "tier": "standard"
+    },
+    {
+      "area": "Algebra/LieGroup",
+      "close_namespaces": [
+        "PhysProof.SU2Wigner9j"
+      ],
+      "context_lines": [
+        "open scoped BigOperators",
+        "namespace PhysProof.SU2Wigner9j",
+        "open PhysProof.SU2Irreps PhysProof.SU2Racah6j PhysProof.SU2Wigner6j PhysProof.Pregeometry"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (114-line) multi-sum orthogonality proof for SU(2) Wigner 9j recoupling symbols.",
+      "first_proved_commit_sha": "95fcc1f25972cdbabef5f227ef23cb225f2222a3",
+      "first_proved_date": "2026-12-28",
+      "goal_id": "f3_f01_su2_wigner9j_orthogonality",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.BarrettCraneRecoupling",
+        "Mathlib.Data.Fintype.Perm"
+      ],
+      "original_proof_lines": 114,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-28",
+      "source_commit_sha": "0f9a341c2c4a8b54062dac815b57bc2d3a1e0df8",
+      "source_file": "PhysProof/Algebra/LieGroup/SU2Wigner9j.lean",
+      "source_module": "PhysProof.Algebra.LieGroup.SU2Wigner9j",
+      "split": "held_out_test",
+      "split_hash": "a548aeb35d636150eaf8fedea466bf394990583017f43a367addfad9708e0105",
+      "statement_code": "theorem wigner9j_orthogonality_cols (a b d e i c c' f f' : SpinLabel)\n    (h1 : triangleAdmissible a b c) (h2 : triangleAdmissible d e f)\n    (h3 : triangleAdmissible c f i) :\n    (∑ g ∈ clebschGordanRange a d, ∑ h ∈ clebschGordanRange b e,\n      ((g : ℝ) + 1) * ((h : ℝ) + 1) * ((c : ℝ) + 1) * ((f : ℝ) + 1) *\n        wigner9j a b c d e f g h i * wigner9j a b c' d e f' g h i) =\n      if c = c' ∧ f = f' then 1 else 0 := by\n  sorry",
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "theorem_name": "wigner9j_orthogonality_cols",
+      "tier": "standard"
+    },
+    {
+      "area": "Algebra/LieGroup",
+      "close_namespaces": [
+        "PhysProof.SU2RecouplingSpinHalf"
+      ],
+      "context_lines": [
+        "open scoped BigOperators",
+        "open MvPolynomial",
+        "namespace PhysProof.SU2RecouplingSpinHalf",
+        "open PhysProof.SU2Irreps PhysProof.SU2Racah6j PhysProof.SU2Recoupling",
+        "open PhysProof.SU2PolynomialRepresentation PhysProof.SU2PolynomialUnitarity",
+        "open PhysProof.SU2PolynomialTensorIntertwiners PhysProof.SU2PolynomialClebschGordan",
+        "open PhysProof.SU2PolynomialUnitaryClebschGordan"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (386-line) spin-1/2 SU(2) 6j recoupling identity matching the closed-form Racah formula.",
+      "first_proved_commit_sha": "388128752b7badf9bb80d6f608695e65a38dd7f9",
+      "first_proved_date": "2026-12-26",
+      "goal_id": "f3_f02_su2_recoupling6j_spin_half",
+      "imports": [
+        "PhysProof.Algebra.LieGroup.SU2Recoupling"
+      ],
+      "original_proof_lines": 386,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "bd2f165a0f4d6447ef90f1f7db10563086c06ddf",
+      "source_file": "PhysProof/Algebra/LieGroup/SU2RecouplingSpinHalf.lean",
+      "source_module": "PhysProof.Algebra.LieGroup.SU2RecouplingSpinHalf",
+      "split": "held_out_test",
+      "split_hash": "a0900d187f40533253548b2bd892f9408cde9c25ae7d46dec43eb0db904a2fbd",
+      "statement_code": "theorem recoupling6j_one_minus_minus (m n₃ n₂₃ : SpinLabel)\n    (h1 : triangleAdmissible n₃ (n₂₃ + 1) m)\n    (h2 : triangleAdmissible n₃ (m + 1) n₂₃) :\n    recoupling6j 1 (m + 1) m n₃ (n₂₃ + 1) n₂₃ =\n      racah6j 1 (m + 1) m n₃ (n₂₃ + 1) n₂₃ := by\n  sorry",
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "theorem_name": "recoupling6j_one_minus_minus",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Pregeometry",
+      "close_namespaces": [
+        "PhysProof.Pregeometry.KleitmanRothschild"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Pregeometry.KleitmanRothschild",
+        "open Finset SimpleGraph"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (150-line) Erdos-Kleitman-Rothschild asymptotic upper bound via triangle removal and Turan.",
+      "first_proved_commit_sha": "e36da7ccbf802977c00dd27fc4a969362dc4de8c",
+      "first_proved_date": "2026-12-26",
+      "goal_id": "f3_f03_triangle_free_graph_count",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.PartialOrderCount",
+        "Mathlib.Combinatorics.SimpleGraph.Regularity.Lemma",
+        "Mathlib.Combinatorics.SimpleGraph.Triangle.Removal",
+        "Mathlib.Combinatorics.SimpleGraph.Extremal.Turan",
+        "Mathlib.Analysis.Complex.ExponentialBounds",
+        "Mathlib.Topology.Order.Basic"
+      ],
+      "original_proof_lines": 150,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "17a950087247be1241feef35524bcc1c39bc1dcc",
+      "source_file": "PhysProof/Foundations/Pregeometry/TriangleFreeGraphCount.lean",
+      "source_module": "PhysProof.Foundations.Pregeometry.TriangleFreeGraphCount",
+      "split": "held_out_test",
+      "split_hash": "e3038c8ebb03e2d0eceb98213ee962f0f8f0e0bb13cf326e6dba1ff49d753933",
+      "statement_code": "theorem logb_triangleFreeCount_eventually_le (η : ℝ) (hη : 0 < η) :\n    ∃ N₀ : ℕ, ∀ n ≥ N₀,\n      Real.logb 2 (triangleFreeCount n : ℝ) ≤ (1 / 4 + η) * (n : ℝ) ^ 2 := by\n  sorry",
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "theorem_name": "logb_triangleFreeCount_eventually_le",
+      "tier": "standard"
+    },
+    {
+      "area": "Foundations/Pregeometry",
+      "close_namespaces": [
+        "PhysProof.Pregeometry.ConformallyFlatLayer"
+      ],
+      "context_lines": [
+        "open MeasureTheory Set Filter Topology",
+        "open scoped ContDiff",
+        "namespace PhysProof.Pregeometry.ConformallyFlatLayer"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (147-line) dominated-convergence asymptotic limit for 2D conformally flat Benincasa-Dowker layer integral.",
+      "first_proved_commit_sha": "7ec1cd9aea90c3b644da34df755b2294aed193af",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_f04_conformally_flat_layer_limit",
+      "imports": [
+        "PhysProof.Foundations.Pregeometry.ConformallyFlatLayerKernel",
+        "Mathlib.MeasureTheory.Integral.IntegralEqImproper",
+        "Mathlib.MeasureTheory.Integral.IntervalIntegral.IntegrationByParts",
+        "Mathlib.MeasureTheory.Integral.DominatedConvergence",
+        "Mathlib.MeasureTheory.Integral.Prod",
+        "Mathlib.MeasureTheory.Integral.ExpDecay",
+        "Mathlib.Analysis.SpecialFunctions.ImproperIntegrals"
+      ],
+      "original_proof_lines": 147,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "d585051b29bef219c86a888d917095b68d58773a",
+      "source_file": "PhysProof/Foundations/Pregeometry/ConformallyFlatLayerConcentration.lean",
+      "source_module": "PhysProof.Foundations.Pregeometry.ConformallyFlatLayerConcentration",
+      "split": "practice",
+      "split_hash": "1db42ac2355d69f5722c46ab849e216cf090888c1c087be5d623bbc144352cf7",
+      "statement_code": "theorem tendsto_layerG_double {a F : ℝ × ℝ → ℝ} (ha : ContDiff ℝ 1 a) (hpos : ∀ p, 0 < a p)\n    (hF : ContDiff ℝ 1 F) :\n    Tendsto (fun ρ : ℝ => ρ * ∫ s in (0 : ℝ)..1, ∫ t in (0 : ℝ)..1,\n        F (s, t) * layerG (ρ * boxVol a s t)) atTop\n      (𝓝 (-(1 / 2) * F (0, 0) / a (0, 0))) := by\n  sorry",
+      "statement_header_sha256": "a64c8a35432a63e231ce93c7a7d8e3099ffce75a1cf430bfb11215835615155e",
+      "theorem_name": "tendsto_layerG_double",
+      "tier": "standard"
+    },
+    {
+      "area": "NumberTheory/Pi",
+      "close_namespaces": [
+        "PhysProof.NumberTheory.Pi"
+      ],
+      "context_lines": [
+        "namespace PhysProof.NumberTheory.Pi",
+        "open scoped BigOperators Nat",
+        "open Filter Topology MeasureTheory"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (100-line) self-contained transcendence/diophantine proof of Irrational (Real.log 2).",
+      "first_proved_commit_sha": "85fc931720f002be599f4306acab3fbffef22363",
+      "first_proved_date": "2026-12-15",
+      "goal_id": "f3_f05_irrational_log_two",
+      "imports": [
+        "Mathlib.Algebra.Order.Chebyshev",
+        "Mathlib.Analysis.SpecialFunctions.Integrals.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+        "Mathlib.Analysis.SpecialFunctions.Pow.Asymptotics",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv",
+        "Mathlib.MeasureTheory.Integral.DominatedConvergence",
+        "Mathlib.NumberTheory.Transcendental.Lindemann.AnalyticalPart",
+        "Mathlib.NumberTheory.ZetaValues",
+        "PhysProof.NumberTheory.Pi.BaileyCrandall",
+        "PhysProof.NumberTheory.Pi.BorelNormality",
+        "PhysProof.NumberTheory.Pi.HypothesisABarrier"
+      ],
+      "original_proof_lines": 100,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-15",
+      "source_commit_sha": "85fc931720f002be599f4306acab3fbffef22363",
+      "source_file": "PhysProof/NumberTheory/Pi/HotSpotPolylog.lean",
+      "source_module": "PhysProof.NumberTheory.Pi.HotSpotPolylog",
+      "split": "practice",
+      "split_hash": "2275486f855e572557cb54ad4150409b07e1ee1b8b6df6dd2cb4b0becce937ce",
+      "statement_code": "theorem irrational_log_two : Irrational (Real.log 2) := by\n  sorry",
+      "statement_header_sha256": "d05fa6d0fff857e69ae4e9156f80d857089be83ac93760d87f1410dbb712f5f3",
+      "theorem_name": "irrational_log_two",
+      "tier": "standard"
+    },
+    {
+      "area": "NumberTheory/Pi",
+      "close_namespaces": [
+        "PhysProof.NumberTheory.Pi.HypothesisABarrier"
+      ],
+      "context_lines": [
+        "namespace PhysProof.NumberTheory.Pi.HypothesisABarrier"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (232-line) dynamical obstruction proof that b^n * alpha has no finite attractor modulo 1 for irrational alpha.",
+      "first_proved_commit_sha": "956e63452865386324d6649a3f0f33908eae94a0",
+      "first_proved_date": "2026-12-14",
+      "goal_id": "f3_f06_no_finite_attractor_irrational",
+      "imports": [
+        "Mathlib.Analysis.Real.Pi.Irrational",
+        "Mathlib.Analysis.SpecialFunctions.Integrals.Basic",
+        "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv",
+        "Mathlib.Analysis.SpecificLimits.Normed",
+        "Mathlib.NumberTheory.Real.Irrational",
+        "PhysProof.ThirdParty.DeepMind.PaperLib.NumberTheory.Equidistribution.Basic",
+        "PhysProof.ThirdParty.DeepMind.PaperLib.NumberTheory.Equidistribution.WeylCriterion"
+      ],
+      "original_proof_lines": 232,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-14",
+      "source_commit_sha": "956e63452865386324d6649a3f0f33908eae94a0",
+      "source_file": "PhysProof/NumberTheory/Pi/HypothesisABarrier.lean",
+      "source_module": "PhysProof.NumberTheory.Pi.HypothesisABarrier",
+      "split": "held_out_test",
+      "split_hash": "e1b09535726a633e6f8a1961475ec736f19671abc350ae30e1dd225aad2c54b4",
+      "statement_code": "theorem not_tendsto_finite_attractor_pow_mul_irrational {b : ℕ} (hb : 2 ≤ b) {α : ℝ}\n    (hα : Irrational α) (F : Finset ℝ) (hF : F.Nonempty) :\n    ¬ Filter.Tendsto (fun n : ℕ ↦ F.inf' hF fun c ↦ Real.distInt ((b : ℝ) ^ n * α - c))\n        Filter.atTop (nhds 0) := by\n  sorry",
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "theorem_name": "not_tendsto_finite_attractor_pow_mul_irrational",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Gravity",
+      "close_namespaces": [
+        "PhysProof.LinearizedAreaIdentity"
+      ],
+      "context_lines": [
+        "open Set Filter Topology Matrix MeasureTheory Asymptotics",
+        "open PhysProof.CoordinateCurvature",
+        "open PhysProof.CurvedNullToTensor",
+        "open PhysProof.LinearizedGravitationalWaves",
+        "open PhysProof.EinsteinFromClausius",
+        "open scoped ContDiff",
+        "namespace PhysProof.LinearizedAreaIdentity"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (240-line) 2D unbounded-plane divergence theorem under o(1/||y||) cocompact boundary decay.",
+      "first_proved_commit_sha": "8ea8a359961f47eb968b2b859a7c9258f1f44716",
+      "first_proved_date": "2026-12-30",
+      "goal_id": "f3_f07_plane_div_eq_zero_littleO",
+      "imports": [
+        "PhysProof.Physics.Gravity.LinearizedGravitationalWaves",
+        "PhysProof.Physics.Gravity.EinsteinFromClausius",
+        "PhysProof.Physics.QFT.Axioms.PoincareGroup",
+        "Mathlib.Analysis.Asymptotics.Defs",
+        "Mathlib.Analysis.Calculus.BumpFunction.FiniteDimension",
+        "Mathlib.Analysis.Calculus.BumpFunction.InnerProduct",
+        "Mathlib.Analysis.Calculus.ParametricIntegral",
+        "Mathlib.Analysis.SpecialFunctions.Gaussian.GaussianIntegral",
+        "Mathlib.Analysis.SpecialFunctions.ImproperIntegrals",
+        "Mathlib.Analysis.SpecialFunctions.JapaneseBracket",
+        "Mathlib.Analysis.SpecialFunctions.Sqrt",
+        "Mathlib.MeasureTheory.Constructions.Pi",
+        "Mathlib.MeasureTheory.Integral.IntegralEqImproper",
+        "Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus",
+        "Mathlib.MeasureTheory.Integral.Prod",
+        "Mathlib.MeasureTheory.Measure.Lebesgue.EqHaar"
+      ],
+      "original_proof_lines": 240,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-30",
+      "source_commit_sha": "8ea8a359961f47eb968b2b859a7c9258f1f44716",
+      "source_file": "PhysProof/Physics/Gravity/LinearizedAreaIdentity.lean",
+      "source_module": "PhysProof.Physics.Gravity.LinearizedAreaIdentity",
+      "split": "practice",
+      "split_hash": "811d736c51c5c1e1a63d40d9c82372f164585ac7badf035a17dd638f795d3924",
+      "statement_code": "theorem integral_plane_div_eq_zero_of_littleO\n    {V₀ V₁ : (Fin 2 → ℝ) → ℝ}\n    (hV₀ : ContDiff ℝ 1 V₀) (hV₁ : ContDiff ℝ 1 V₁)\n    (hint : Integrable (fun y : Fin 2 → ℝ => pd 0 V₀ y + pd 1 V₁ y))\n    (hdecay : Tendsto (fun y : Fin 2 → ℝ => ‖y‖ * (|V₀ y| + |V₁ y|))\n      (cocompact (Fin 2 → ℝ)) (𝓝 0)) :\n    ∫ y : Fin 2 → ℝ, (pd 0 V₀ y + pd 1 V₁ y) = 0 := by\n  sorry",
+      "statement_header_sha256": "c2334e6ad4833022b2840a6384ec3d7c7ead51c7ea51637ccb33e7acce6219f6",
+      "theorem_name": "integral_plane_div_eq_zero_of_littleO",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/QFT",
+      "close_namespaces": [
+        "PhysProof.Physics.QFT.FreeField.TwoCoherentWaveRelativeEntropy"
+      ],
+      "context_lines": [
+        "namespace PhysProof.Physics.QFT.FreeField.TwoCoherentWaveRelativeEntropy",
+        "open Filter MeasureTheory Matrix Set Topology",
+        "open PhysProof.BoseFockSpace PhysProof.FockAntiunitary PhysProof.FreeScalarLocalAlgebras",
+        "open PhysProof.FreeScalarVacuumAlgebraNet",
+        "open PhysProof.ModularTheory.BoundedRecovery",
+        "open PhysProof.Analysis.ModularTheory.ArakiRelativeEntropy",
+        "open PhysProof.Analysis.ModularTheory.BorelSpectralBridge",
+        "open PhysProof.Physics.QFT.FreeField.CoherentStatesWeyl",
+        "open PhysProof.Physics.QFT.FreeField.BisognanoWichmannFreeScalar",
+        "open PhysProof.Physics.QFT.FreeField.WedgeRelativeEntropy",
+        "open PhysProof.Physics.QFT.FreeField.CutWedgeRelativeEntropy",
+        "open PhysProof.Physics.QFT.Axioms.ModularRelativeEntropy",
+        "open PhysProof.CoordinateCurvature",
+        "open PhysProof.CurvedNullToTensor",
+        "open PhysProof.EinsteinFromClausius",
+        "open PhysProof.LinearizedGravitationalWaves",
+        "open PhysProof.LinearizedAreaIdentity",
+        "open PhysProof.PlanesToLinearizedEinstein",
+        "open PhysProof.LinearizedEinsteinExistence",
+        "open PhysProof.CoherentEntropyAreaEinsteinEquiv",
+        "open scoped BigOperators ContDiff",
+        "open PauliJordan (Position Momentum)"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (179-line) Tomita-Takesaki relative modular calculus and Araki relative entropy invariance under commutant unitaries.",
+      "first_proved_commit_sha": "00ce3aa4524367f76606acd3a6efa83a1605ea90",
+      "first_proved_date": "2026-12-30",
+      "goal_id": "f3_f08_araki_commutant_unitary_inv",
+      "imports": [
+        "PhysProof.Physics.Gravity.CoherentEntropyAreaEinsteinEquiv",
+        "PhysProof.Physics.Gravity.LinearizedEinsteinExistence",
+        "PhysProof.Physics.Gravity.LinearizedAreaIdentity",
+        "PhysProof.Physics.Gravity.PlanesToLinearizedEinstein",
+        "PhysProof.Physics.QFT.FreeField.CutWedgeRelativeEntropy",
+        "PhysProof.Physics.QFT.FreeField.ClassicalWaveModularEnergy",
+        "PhysProof.Physics.QFT.FreeField.WedgeRelativeEntropy"
+      ],
+      "original_proof_lines": 179,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-30",
+      "source_commit_sha": "00ce3aa4524367f76606acd3a6efa83a1605ea90",
+      "source_file": "PhysProof/Physics/QFT/FreeField/TwoCoherentWaveRelativeEntropy.lean",
+      "source_module": "PhysProof.Physics.QFT.FreeField.TwoCoherentWaveRelativeEntropy",
+      "split": "practice",
+      "split_hash": "92131013394cb3fc8f1321f48afcfd4fa817d1d4269496cfdbd62153f9a62f01",
+      "statement_code": "theorem arakiRelativeEntropy_commutant_unitary_invariant\n    {H : Type u} [NormedAddCommGroup H] [InnerProductSpace ℂ H] [CompleteSpace H]\n    (S₁ S₂ : RelativeCyclicSeparatingData H)\n    (uC vC : H →L[ℂ] H)\n    (huC : uC ∈ S₁.M.commutant) (huCL : star uC * uC = 1) (huCR : uC * star uC = 1)\n    (hvC : vC ∈ S₁.M.commutant) (hvCL : star vC * vC = 1) (hvCR : vC * star vC = 1)\n    (hM : S₂.M = S₁.M) (hphi : S₂.phi = vC S₁.phi) (hpsi : S₂.psi = uC S₁.psi) :\n    (∀ F : BoundedContinuousFunction ℝ ℂ, S₂.D.calculus F = uC * S₁.D.calculus F * star uC) ∧\n    arakiRelativeEntropy S₂ = arakiRelativeEntropy S₁ := by\n  sorry",
+      "statement_header_sha256": "99eefee36040303e8900856546728a2329394b372c2d4ab712353e67caae6066",
+      "theorem_name": "arakiRelativeEntropy_commutant_unitary_invariant",
+      "tier": "standard"
+    },
+    {
+      "area": "Physics/Quantum",
+      "close_namespaces": [
+        "PhysProof.Quantum.Contextuality.StabilizerPolytope"
+      ],
+      "context_lines": [
+        "open scoped BigOperators ComplexOrder Kronecker Matrix",
+        "open PhysProof.Quantum.Pauli",
+        "namespace PhysProof.Quantum.Contextuality.StabilizerPolytope"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (72-line) finite-space Hoeffding moment generating function bound exp(s^2 M^2 / 2).",
+      "first_proved_commit_sha": "6dbfc2b8f41ee4fbc10a05315d84148c49543528",
+      "first_proved_date": "2026-12-26",
+      "goal_id": "f3_f09_finite_hoeffding_mgf",
+      "imports": [
+        "PhysProof.Physics.Quantum.Pauli",
+        "PhysProof.Physics.Quantum.Contextuality.FarkasMagicCert",
+        "Mathlib.Analysis.Calculus.MeanValue",
+        "Mathlib.Analysis.Matrix.PosDef",
+        "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+        "Mathlib.Analysis.SpecialFunctions.Sqrt",
+        "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+        "Mathlib.Data.ZMod.Basic",
+        "Mathlib.LinearAlgebra.Matrix.Kronecker",
+        "Mathlib.LinearAlgebra.Matrix.Trace"
+      ],
+      "original_proof_lines": 72,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-26",
+      "source_commit_sha": "4bd56bf9ba68e4e5eedabe9f793dd934694c4d41",
+      "source_file": "PhysProof/Physics/Quantum/Contextuality/StabilizerPolytopeFarkas.lean",
+      "source_module": "PhysProof.Physics.Quantum.Contextuality.StabilizerPolytopeFarkas",
+      "split": "held_out_test",
+      "split_hash": "9f0e538b6440f6c6deb1be9dc686089034e5d1e8cf314222e5722e378e10962c",
+      "statement_code": "theorem finite_hoeffding_mgf {Ω : Type*} [Fintype Ω]\n    (prob : Ω → ℝ) (hprob_nn : ∀ ω, 0 ≤ prob ω) (hprob_sum : ∑ ω, prob ω = 1)\n    (Y : Ω → ℝ) (M : ℝ) (hM : 0 < M) (hY : ∀ ω, |Y ω| ≤ M) (s : ℝ) :\n    ∑ ω, prob ω * Real.exp (s * (Y ω - ∑ x, prob x * Y x)) ≤ Real.exp (s ^ 2 * M ^ 2 / 2) := by\n  sorry",
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "theorem_name": "finite_hoeffding_mgf",
+      "tier": "standard"
+    },
+    {
+      "area": "Targets/Zeta",
+      "close_namespaces": [
+        "PhysProof.RiemannHypothesis.RealSegment"
+      ],
+      "context_lines": [
+        "namespace PhysProof.RiemannHypothesis.RealSegment",
+        "open Complex",
+        "open scoped ComplexConjugate",
+        "open PhysProof.ZetaZeroSymmetry (criticalZeros)"
+      ],
+      "difficulty": "frontier",
+      "difficulty_rationale": "Frontier (58-line) analytic continuation and functional-equation exclusion of nontrivial Riemann zeta zeros with Re(s) <= 0.",
+      "first_proved_commit_sha": "a8981c8e74c91e0cfd0be4a6371c737e8c670cf4",
+      "first_proved_date": "2026-12-27",
+      "goal_id": "f3_f10_riemann_zeta_zero_re_pos",
+      "imports": [
+        "Mathlib.NumberTheory.LSeries.Nonvanishing",
+        "Mathlib.NumberTheory.LSeries.ZetaZeros",
+        "Mathlib.NumberTheory.Harmonic.ZetaAsymp",
+        "Mathlib.Data.Finset.Max",
+        "PhysProof.Analysis.ComplexAnalysis.ZetaZeroSymmetry"
+      ],
+      "original_proof_lines": 58,
+      "proof_stripped": true,
+      "source_commit_date": "2026-12-27",
+      "source_commit_sha": "c338bc6bbf81438ffd1a22542e2bb3ab08570fa6",
+      "source_file": "PhysProof/Targets/ZetaRealSegment.lean",
+      "source_module": "PhysProof.Targets.ZetaRealSegment",
+      "split": "practice",
+      "split_hash": "070daa0c4a6c816b354833f1bc7fde1350bd130ee36eb6e32ffed2bb6124ad68",
+      "statement_code": "theorem re_pos_of_riemannZeta_eq_zero {s : ℂ} (hz : riemannZeta s = 0)\n    (hnt : ¬∃ n : ℕ, s = -2 * (n + 1)) : 0 < s.re := by\n  sorry",
+      "statement_header_sha256": "b9bb9546128d64415d677a3173ab6fde3498758bc2a752a7e0d2fc1de95187d4",
+      "theorem_name": "re_pos_of_riemannZeta_eq_zero",
+      "tier": "standard"
+    }
+  ],
+  "held_out_test_count": 20,
+  "held_out_test_ids": [
+    "f3_e02_busy_beaver_evaln_dom",
+    "f3_e03_random_sat_first_moment",
+    "f3_e04_position_integral_window",
+    "f3_e08_symplectic_form_skew",
+    "f3_e09_raychaudhuri_area_pos",
+    "f3_f01_su2_wigner9j_orthogonality",
+    "f3_f02_su2_recoupling6j_spin_half",
+    "f3_f03_triangle_free_graph_count",
+    "f3_f06_no_finite_attractor_irrational",
+    "f3_f09_finite_hoeffding_mgf",
+    "f3_h01_su2_character_orthogonality",
+    "f3_h03_landauer_pigeonhole_nat",
+    "f3_h05_three_layer_orders_entropy",
+    "f3_h08_discrete_translation_noether",
+    "f3_h09_fms_higgs_covariance_expansion",
+    "f3_m02_random_access_sqrt_expansion",
+    "f3_m07_discrete_noether_needs_range",
+    "f3_m08_bkt_rg_hyperbola_invariant",
+    "f3_m09_local_cptp_preserves_sep",
+    "f3_m10_unitary_purity_invariant"
+  ],
+  "heldout_split_sha256": "376f746dd3cbcd09ab3bfd7d76b7777fd182547b34932ced3eb4ef393ed506e7",
+  "kernel_authority": 0,
+  "lean_stubs_verified_count": 40,
+  "lean_version_verified": "leanprover/lean4:v4.37.0",
+  "manifest_sha256": "217995625affc18635f81d5501c26c412cb444fb8ef17db404f53e8839c28571",
+  "max_commit_date": "2026-12-30",
+  "min_commit_date": "2026-12-01",
+  "practice_count": 20,
+  "practice_ids": [
+    "f3_e01_su2_character_conj",
+    "f3_e05_entanglement_first_law",
+    "f3_e06_bd4d_gamma_three_halves",
+    "f3_e07_matrix_center_idempotent_orth",
+    "f3_e10_circular_ensemble_pair_corr",
+    "f3_f04_conformally_flat_layer_limit",
+    "f3_f05_irrational_log_two",
+    "f3_f07_plane_div_eq_zero_littleO",
+    "f3_f08_araki_commutant_unitary_inv",
+    "f3_f10_riemann_zeta_zero_re_pos",
+    "f3_h02_cell_probe_pigeonhole0",
+    "f3_h04_nested_memory_bin_entropy",
+    "f3_h06_tv_dist_point_uniform",
+    "f3_h07_madhava_leibniz_paired_tsum",
+    "f3_h10_unruh_strip_contour_shift",
+    "f3_m01_su2_cg_matrix_conj",
+    "f3_m03_simplex_envelope_int_mul_le",
+    "f3_m04_cdt2d_fixed_fugacity_limit",
+    "f3_m05_cq_tv_dist_le_one",
+    "f3_m06_pi_zero_run_iff_fract"
+  ],
+  "practice_split_sha256": "18e021f367c740d7f2c8edcfd6d6f019ae118ed45ca54356912e962c49a83a60",
+  "schema": "physproof-forge3-benchmark40/v1",
+  "source_corpus_commit_sha": "724be9e45420b96b355e26889b26f1f7dc8df1ee",
+  "source_repo": "mischa-thisness/PhysProof",
+  "split_method": "stratified_sha256_goal_id_5_per_difficulty_tier",
+  "split_salt": "physproof-forge3-benchmark40-split/v1",
+  "total_goals": 40
+}
