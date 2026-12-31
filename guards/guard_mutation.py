@@ -3102,6 +3102,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Disables Colab slot allowlist in campaigns.metal_smt_silicon_fuzz",
     ),
     GuardMutant(
+        mutant_id="metal_fuzz_yosys_self_check_disabled",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor="    for req_mod in REQUIRED_YOSYS_SELF_CHECK_MODULES:",
+        replacement="    for req_mod in ():",
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_passes_honest_receipt",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_fails_closed_on_bypassed_tb_build_errors_or_low_kill_rate",
+        description="Disables required unchanged-circuit Yosys self-check (incl. pp_mac61_unit and pp_pmp_entry) in assert_rtl_mutation_floor",
+    ),
+    GuardMutant(
         mutant_id="lab_sweep_c3a_57_files_guard_disabled",
         rel_path="campaigns/overnight_combo_a_sweep.py",
         anchor="    if isinstance(f_done, bool) or isinstance(f_tot, bool) or int(f_done) != 57 or int(f_tot) != 57:",

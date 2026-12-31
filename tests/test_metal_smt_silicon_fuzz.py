@@ -13,6 +13,8 @@ from campaigns.metal_smt_silicon_fuzz import (
     MIN_FORGED_LRAT_CONTROLS,
     MIN_RTL_MUTANTS,
     MIN_SMT_QUERIES,
+    REQUIRED_YOSYS_SELF_CHECK_MODULES,
+    REQUIRED_YOSYS_SYNTH_EQUIV_MODULES,
     RTL_MUTATION_SPECS,
     SCHEMA_METAL_FUZZ_RECEIPT,
     MetalFuzzGuardError,
@@ -84,6 +86,10 @@ def _sample_valid_run_result() -> dict:
             "baseline_tb_marker": "RTL_TB_OK: All 9 PhysProof-SoC Verilog hardware gates passed!",
             "baseline_fail_count": 0,
             "yosys_baseline_ok": True,
+            "yosys_self_equiv_modules": {
+                mod: {"proved_equiv": True, "equiv_not_proven": False, "rc": 0, "elapsed_ms": 12.0}
+                for mod in REQUIRED_YOSYS_SELF_CHECK_MODULES
+            },
             "mutants_tested": 73,
             "killed": 66,
             "survived": 7,
@@ -270,6 +276,76 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
         bad5["rtl_mutation"]["yosys_equiv_not_proven"] = 70
         with self.assertRaises(MetalFuzzGuardError):
             assert_rtl_mutation_floor(bad5)
+
+        # Missing or failed unchanged-circuit Yosys self-check for pp_mac61_unit / pp_pmp_entry
+        for req_mod in ("pp_mac61_unit", "pp_pmp_entry"):
+            bad_missing = copy.deepcopy(base)
+            del bad_missing["rtl_mutation"]["yosys_self_equiv_modules"][req_mod]
+            with self.assertRaises(MetalFuzzGuardError, msg=f"expected failure when {req_mod} omitted"):
+                assert_rtl_mutation_floor(bad_missing)
+
+            bad_failed = copy.deepcopy(base)
+            bad_failed["rtl_mutation"]["yosys_self_equiv_modules"][req_mod]["proved_equiv"] = False
+            with self.assertRaises(MetalFuzzGuardError, msg=f"expected failure when {req_mod} not proved"):
+                assert_rtl_mutation_floor(bad_failed)
+
+            bad_flagged = copy.deepcopy(base)
+            bad_flagged["rtl_mutation"]["yosys_self_equiv_modules"][req_mod]["equiv_not_proven"] = True
+            with self.assertRaises(MetalFuzzGuardError, msg=f"expected failure when {req_mod} flagged"):
+                assert_rtl_mutation_floor(bad_flagged)
+
+        bad_no_dict = copy.deepcopy(base)
+        del bad_no_dict["rtl_mutation"]["yosys_self_equiv_modules"]
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_no_dict)
+
+    def test_self_check_includes_pp_mac61_unit_and_pp_pmp_entry_in_rendered_runner(self) -> None:
+        self.assertIn("pp_mac61_unit", REQUIRED_YOSYS_SELF_CHECK_MODULES)
+        self.assertIn("pp_pmp_entry", REQUIRED_YOSYS_SELF_CHECK_MODULES)
+        self.assertIn("pp_pmp_entry", REQUIRED_YOSYS_SYNTH_EQUIV_MODULES)
+        py_src = render_rtl_fault_runner_py()
+        self.assertIn('"-I"', py_src)
+        self.assertIn("run_sat_witness_checks", py_src)
+        self.assertIn('"pp_mac61_seq"', py_src)
+
+        runner: dict[str, object] = {"__name__": "rendered_runner_self_check"}
+        exec(compile(py_src, "rendered_runner_self_check", "exec"), runner)
+        self.assertIn("pp_mac61_unit", runner["SELF_CHECK_MODULES"])
+        self.assertIn("pp_pmp_entry", runner["SELF_CHECK_MODULES"])
+        self.assertIn("pp_pmp_entry", runner["SYNTH_EQUIV_MODULES"])
+
+        def fake_run_cmd(cmd: list[str], timeout: int = 60) -> tuple[int, str, float]:
+            if len(cmd) >= 2 and cmd[0] == "yosys" and "stat -json" in cmd[-1]:
+                # Write minimal stat JSON to the tee target path
+                m_out = cmd[-1].split("-o ", 1)[1].split(" stat", 1)[0]
+                Path(m_out).write_text(json.dumps({"design": {"num_cells": 10, "num_wires": 10}}), encoding="utf-8")
+                return 0, "", 1.0
+            return 0, "Equivalence successfully proven!", 1.0
+
+        runner["run_cmd"] = fake_run_cmd
+        base_res = runner["run_yosys_baseline"](Path("physproof_soc.v"))
+        self.assertTrue(base_res["ok"])
+        self.assertTrue(base_res["self_equiv_ok"])
+        self.assertTrue(base_res["synth_equiv_ok"])
+        self.assertTrue(base_res["self_equiv_modules"]["pp_mac61_unit"]["proved_equiv"])
+        self.assertTrue(base_res["self_equiv_modules"]["pp_pmp_entry"]["proved_equiv"])
+        self.assertTrue(base_res["synth_equiv_modules"]["pp_pmp_entry"]["proved_equiv"])
+
+        # Negative control: if unchanged pp_mac61_unit fails Yosys self-check, baseline must fail closed
+        def fake_fail_mac61(cmd: list[str], timeout: int = 60) -> tuple[int, str, float]:
+            if len(cmd) >= 2 and cmd[0] == "yosys" and "stat -json" in cmd[-1]:
+                m_out = cmd[-1].split("-o ", 1)[1].split(" stat", 1)[0]
+                Path(m_out).write_text(json.dumps({"design": {"num_cells": 10, "num_wires": 10}}), encoding="utf-8")
+                return 0, "", 1.0
+            if "pp_mac61_unit" in cmd[-1] and "equiv_make" in cmd[-1]:
+                return 1, "Found 1 unproven", 1.0
+            return 0, "Equivalence successfully proven!", 1.0
+
+        runner["run_cmd"] = fake_fail_mac61
+        fail_res = runner["run_yosys_baseline"](Path("physproof_soc.v"))
+        self.assertFalse(fail_res["ok"])
+        self.assertFalse(fail_res["self_equiv_ok"])
+        self.assertFalse(fail_res["self_equiv_modules"]["pp_mac61_unit"]["proved_equiv"])
 
     def test_pple_v1_encoding_and_full_receipt_validation_pass(self) -> None:
         receipt, pple_raw = assemble_verified_receipt(
