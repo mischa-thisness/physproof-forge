@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+from fractions import Fraction
 from functools import partial
 from pathlib import Path
 import shutil
@@ -10,21 +11,52 @@ import unittest
 from unittest import mock
 
 from campaigns.magic_polytope_cert import (
+    HEINRICH_GROSS_1807_10296_TABLES,
+    HOWARD_CAMPBELL_1609_07488_TABLES,
+    MAGIC_STATE_CATALOG,
+    build_exact_cert_1q_h,
+    build_exact_cert_1q_t,
+    build_exact_cert_2q_cs,
+    build_exact_state_target,
+    compare_against_heinrich_gross,
     default_magic_certificate_specs,
     enumerate_stabilizer_vertices,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
+    pauli_expectations_ccz_3q,
+    pauli_expectations_cs_2q,
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
+    verify_exact_magic_certificate,
+)
+from campaigns.magic_polytope_gpu_worker import (
+    PILOT_STATE_IDS,
+    MagicWorkerError,
+    build_standalone_target,
+    exact_rational_solve_crt,
+    gpu7_pilot_registration_dict,
+    verify_fp64_gpu_hardware_lock,
+    wang_rational_reconstruct,
 )
 from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
+    GPU7_PILOT_MAX_CU,
     KERNEL_AUTHORITY,
+    SCHEMA_MAGIC_EXACT_CERT,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
+    SCHEMA_MAGIC_GPU7_PILOT_RESULT,
     MagicFarkasGuardError,
+    QuadRat,
+    exact_dual_max_over_stabilizers,
+    expand_stabilizer_generators,
+    expected_lagrangian_count,
+    expected_stabilizer_count,
+    iter_lagrangian_subspaces,
     validate_farkas_witness_spec,
+    validate_gpu7_pilot_result,
     validate_magic_cert_receipt,
     validate_primal_rom_decomposition,
+    verify_exact_rom_certificate,
 )
 
 
@@ -318,6 +350,302 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.assertEqual(len(pm_meas), 2)
             self.assertEqual(len(receipt["qutrit_hudson_witness"]["lines"]), 12)
             self.assertEqual(receipt["qutrit_hudson_witness"]["strange_rom_value"], 3)
+
+
+def _synthetic_gpu7_pilot_payload() -> dict:
+    cert_cs = build_exact_cert_2q_cs()
+    certs = []
+    for sid in ("1q_h", "1q_t", "2q_cs"):
+        c = build_exact_cert_1q_h() if sid == "1q_h" else build_exact_cert_1q_t() if sid == "1q_t" else copy.deepcopy(cert_cs)
+        certs.append(c)
+    return {
+        "schema": SCHEMA_MAGIC_GPU7_PILOT_RESULT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "lane": "gpu-7",
+        "machine_type": "h100",
+        "precision": "fp64",
+        "allow_tf32": False,
+        "spend_cu": 2.4,
+        "pilot_certified_states_passed": 3,
+        "certificates": certs,
+    }
+
+
+class TestExactMagicCertificates(unittest.TestCase):
+    def test_quadrat_exact_arithmetic_and_enclosure(self) -> None:
+        s2 = QuadRat(Fraction(0), Fraction(1), 2)
+        one = QuadRat.from_int(1, 2)
+        self.assertEqual((s2 * s2), QuadRat.from_int(2, 2))
+        self.assertGreater(s2, one)
+        self.assertEqual((one / s2), QuadRat(Fraction(0), Fraction(1, 2), 2))
+        lo, hi = s2.to_rational_bounds(10**12)
+        self.assertLessEqual(lo * lo, Fraction(2))
+        self.assertGreater(hi * hi, Fraction(2))
+        with self.assertRaises(MagicFarkasGuardError):
+            QuadRat(Fraction(1), Fraction(1), 1)
+        with self.assertRaises(MagicFarkasGuardError):
+            QuadRat.from_json([1.5, 2], "Q")
+
+    def test_canonical_lagrangian_enumerator_matches_n1_n2_n3_and_counts_n4(self) -> None:
+        for n in (1, 2, 3):
+            verts = set()
+            sub_cnt = 0
+            dim = 4**n
+            for p_idx, c_sgn in iter_lagrangian_subspaces(n):
+                sub_cnt += 1
+                for sm in range(1 << n):
+                    vec = [0] * (dim - 1)
+                    for m in range(1, 1 << n):
+                        s = -c_sgn[m] if ((m & sm).bit_count() & 1) else c_sgn[m]
+                        vec[p_idx[m] - 1] = s
+                    verts.add(tuple(vec))
+            self.assertEqual(sub_cnt, expected_lagrangian_count(n))
+            self.assertEqual(len(verts), expected_stabilizer_count(n))
+            self.assertEqual(verts, set(enumerate_stabilizer_vertices(n)))
+        res4 = exact_dual_max_over_stabilizers([1] + [0] * 255, 4)
+        self.assertEqual(res4["subspaces_checked"], 2295)
+        self.assertEqual(res4["states_checked"], 36720)
+        self.assertEqual(res4["max_abs_dot"], 1)
+
+    def test_catalog_states_exact_purity_and_worker_parity(self) -> None:
+        cs_num, cs_den = pauli_expectations_cs_2q()
+        cs_vec = build_exact_state_target("2q_cs")
+        self.assertEqual([x.a for x in cs_vec[1:]], [Fraction(v, cs_den) for v in cs_num])
+        ccz_num, ccz_den = pauli_expectations_ccz_3q()
+        ccz_vec = build_exact_state_target("3q_ccz")
+        self.assertEqual([x.a for x in ccz_vec[1:]], [Fraction(v, ccz_den) for v in ccz_num])
+        self.assertEqual(HEINRICH_GROSS_1807_10296_TABLES["stab_counts"][5], 2423520)
+        self.assertEqual(HOWARD_CAMPBELL_1609_07488_TABLES["rom_multi_qubit_numerical"]["3q_hoggar"], 3.8)
+
+        for sid, entry in MAGIC_STATE_CATALOG.items():
+            vec = build_exact_state_target(sid)
+            d = vec[0].d
+            self.assertEqual(len(vec), 4**entry.n_qubits, sid)
+            self.assertEqual(vec[0], QuadRat.from_int(1, d), sid)
+            purity = QuadRat.from_int(0, d)
+            for x in vec:
+                purity = purity + (x * x)
+            self.assertEqual(purity, QuadRat.from_int(1 << entry.n_qubits, d), sid)
+            wn, wf, wvec = build_standalone_target(sid)
+            self.assertEqual(wn, entry.n_qubits, sid)
+            self.assertEqual(wf, entry.field, sid)
+            self.assertEqual([x.to_json() for x in wvec], [x.to_json() for x in vec], sid)
+
+    def test_baseline_exact_strong_duality_certificates_pass(self) -> None:
+        summaries = []
+        for builder in (build_exact_cert_1q_h, build_exact_cert_1q_t, build_exact_cert_2q_cs):
+            res = verify_exact_magic_certificate(builder())
+            self.assertTrue(res["exact_strong_duality"], res["state_id"])
+            self.assertEqual(res["gap"].sign(), 0)
+            summaries.append(res)
+        self.assertEqual(summaries[0]["lower_bound"], QuadRat(Fraction(0), Fraction(1), 2))
+        self.assertEqual(summaries[1]["lower_bound"], QuadRat(Fraction(0), Fraction(1), 3))
+        self.assertEqual(summaries[2]["lower_bound"], QuadRat(Fraction(11, 5), Fraction(0), 1))
+        comp = compare_against_heinrich_gross(summaries)
+        self.assertEqual(comp["calibration_count"], 2)
+        self.assertEqual(comp["beyond_heinrich_gross_count"], 1)
+
+    def test_expand_stabilizer_generators_valid_passes(self) -> None:
+        exp = expand_stabilizer_generators(["+XZ", "+YY"], 2)
+        self.assertEqual(len(exp), 4)
+        self.assertEqual(dict(exp)[0], 1)
+
+    def test_expand_stabilizer_generators_rejects_noncommuting_only(self) -> None:
+        with self.assertRaises(MagicFarkasGuardError):
+            expand_stabilizer_generators(["+XI", "+ZI"], 2)
+
+    def test_expand_stabilizer_generators_rejects_dependent_rank_only(self) -> None:
+        with self.assertRaises(MagicFarkasGuardError):
+            expand_stabilizer_generators(["+ZI", "+ZI"], 2)
+
+    def test_exact_cert_rejects_purity_bound_violation_only(self) -> None:
+        cert = {
+            "schema": SCHEMA_MAGIC_EXACT_CERT,
+            "kernel_authority": KERNEL_AUTHORITY,
+            "cert_id": "bad_purity",
+            "state_id": "synthetic_unphysical",
+            "n_qubits": 1,
+            "field": "Q",
+            "target_pauli": [[1, 1], [2, 1], [0, 1], [0, 1]],
+            "primal": {
+                "support": [
+                    {"gens": ["+X"], "weight": [3, 2]},
+                    {"gens": ["-X"], "weight": [-1, 2]},
+                ]
+            },
+            "dual": {"y_num": [0, 1, 0, 0], "y_den": 1},
+            "claimed_bounds": {"exact_strong_duality": True},
+        }
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_rom_certificate(cert, check_literature_ref=False)
+
+    def test_exact_cert_rejects_spoofed_catalog_target_only(self) -> None:
+        cert = {
+            "schema": SCHEMA_MAGIC_EXACT_CERT,
+            "kernel_authority": KERNEL_AUTHORITY,
+            "cert_id": "spoofed_cs",
+            "state_id": "2q_cs",
+            "n_qubits": 2,
+            "field": "Q",
+            "target_pauli": [x.to_json() for x in build_exact_state_target("2q_cs")],
+            "primal": {"support": [{"gens": ["+ZI", "+IZ"], "weight": [1, 1]}]},
+            "dual": {"y_num": [1] + [0] * 15, "y_den": 1},
+            "claimed_bounds": {"exact_strong_duality": True},
+        }
+        # Set target_pauli to |00> so everything EXCEPT catalog target parity is valid
+        zero_target = [[0, 1]] * 16
+        for idx, sgn in expand_stabilizer_generators(["+ZI", "+IZ"], 2):
+            zero_target[idx] = [sgn, 1]
+        cert["target_pauli"] = zero_target
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_magic_certificate(cert, verify_catalog_target=True, check_literature_ref=False)
+
+    def test_exact_cert_rejects_primal_reconstruction_mismatch_only(self) -> None:
+        cert = {
+            "schema": SCHEMA_MAGIC_EXACT_CERT,
+            "kernel_authority": KERNEL_AUTHORITY,
+            "cert_id": "bad_recon",
+            "state_id": "synthetic_x",
+            "n_qubits": 1,
+            "field": "Q",
+            "target_pauli": [[1, 1], [1, 1], [0, 1], [0, 1]],
+            "primal": {"support": [{"gens": ["+Z"], "weight": [1, 1]}]},
+            "dual": {"y_num": [1, 0, 0, 0], "y_den": 1},
+            "claimed_bounds": {"exact_strong_duality": True},
+        }
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_rom_certificate(cert, check_literature_ref=False)
+
+    def test_exact_cert_rejects_infeasible_dual_only(self) -> None:
+        cert = {
+            "schema": SCHEMA_MAGIC_EXACT_CERT,
+            "kernel_authority": KERNEL_AUTHORITY,
+            "cert_id": "bad_dual",
+            "state_id": "synthetic_mixed",
+            "n_qubits": 1,
+            "field": "Q",
+            "target_pauli": [[1, 1], [0, 1], [0, 1], [0, 1]],
+            "primal": {
+                "support": [
+                    {"gens": ["+X"], "weight": [1, 2]},
+                    {"gens": ["-X"], "weight": [1, 2]},
+                ]
+            },
+            "dual": {"y_num": [1, 2, 0, 0], "y_den": 1},
+            "claimed_bounds": {"exact_strong_duality": True},
+        }
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_rom_certificate(cert, check_literature_ref=False)
+
+    def test_exact_cert_rejects_false_strong_duality_claim_only(self) -> None:
+        cert = build_exact_cert_2q_cs()
+        cert["dual"] = {"y_num": [1] + [0] * 15, "y_den": 1}
+        cert["claimed_bounds"] = {"exact_strong_duality": True}
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_magic_certificate(cert, check_literature_ref=False)
+
+    def test_exact_cert_rejects_literature_parity_mismatch_only(self) -> None:
+        cert = build_exact_cert_2q_cs()
+        cert["literature_ref"] = {"source": "synthetic", "value": 3.5, "tol": 1e-4}
+        with self.assertRaises(MagicFarkasGuardError):
+            verify_exact_magic_certificate(cert, check_literature_ref=True)
+
+    def test_gpu7_pilot_result_validator_positive_and_negatives(self) -> None:
+        payload = _synthetic_gpu7_pilot_payload()
+        out = validate_gpu7_pilot_result(
+            payload,
+            verify_certificates=True,
+            expected_targets={s: build_exact_state_target(s) for s in ("1q_h", "1q_t", "2q_cs")},
+            required_states=("1q_h", "1q_t", "2q_cs"),
+        )
+        self.assertEqual(out["verdict"], "GO")
+        self.assertEqual(out["verified_count"], 3)
+        self.assertEqual(out["exact_zero_gap_count"], 3)
+
+    def test_gpu7_pilot_result_rejects_non_fp64_sku_only(self) -> None:
+        payload = _synthetic_gpu7_pilot_payload()
+        payload["machine_type"] = "l4"
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_gpu7_pilot_result(
+                payload,
+                verify_certificates=False,
+                required_states=("1q_h", "1q_t", "2q_cs"),
+            )
+
+    def test_gpu7_pilot_result_rejects_spend_over_cap_only(self) -> None:
+        payload = _synthetic_gpu7_pilot_payload()
+        payload["spend_cu"] = GPU7_PILOT_MAX_CU + 0.5
+        with self.assertRaises(MagicFarkasGuardError):
+            validate_gpu7_pilot_result(
+                payload,
+                verify_certificates=False,
+                required_states=("1q_h", "1q_t", "2q_cs"),
+            )
+
+
+class TestMagicPolytopeGpu7Worker(unittest.TestCase):
+    def test_pilot_registration_contract_matches_prereg(self) -> None:
+        reg = gpu7_pilot_registration_dict()
+        self.assertEqual(reg["lane"], "gpu-7")
+        self.assertEqual(reg["metric_name"], "pilot_certified_states_passed")
+        self.assertEqual(reg["comparison_op"], ">=")
+        self.assertEqual(reg["threshold"], 7.0)
+        self.assertEqual(reg["max_pilot_cu"], 9.0)
+        self.assertEqual(len(PILOT_STATE_IDS), 7)
+
+    def test_fp64_hardware_lock_accepts_h100_a100_and_rejects_fp32(self) -> None:
+        self.assertEqual(
+            verify_fp64_gpu_hardware_lock(
+                device_name="NVIDIA H100 80GB HBM3",
+                dtype_name="torch.float64",
+                allow_tf32=False,
+            ),
+            "h100",
+        )
+        self.assertEqual(
+            verify_fp64_gpu_hardware_lock(
+                device_name="NVIDIA A100-SXM4-40GB",
+                dtype_name="float64",
+                allow_tf32=False,
+            ),
+            "a100",
+        )
+        with self.assertRaises(MagicWorkerError):
+            verify_fp64_gpu_hardware_lock(
+                device_name="NVIDIA L4",
+                dtype_name="float64",
+                allow_tf32=False,
+            )
+
+    def test_fp64_hardware_lock_rejects_float32_only(self) -> None:
+        with self.assertRaises(MagicWorkerError):
+            verify_fp64_gpu_hardware_lock(
+                device_name="NVIDIA H100 80GB HBM3",
+                dtype_name="float32",
+                allow_tf32=False,
+            )
+
+    def test_exact_rational_solve_crt_reconstructs_cs_2q_primal(self) -> None:
+        # Exact rational reconstruction check + full 2q_cs 16x10 overdetermined solve
+        m = 1073741789 * 1073741783
+        self.assertEqual(wang_rational_reconstruct((11 * pow(5, -1, m)) % m, m), Fraction(11, 5))
+        cert = build_exact_cert_2q_cs()
+        support = cert["primal"]["support"]
+        mat_rows = [[0] * len(support) for _ in range(16)]
+        for j, entry in enumerate(support):
+            for p_idx, sgn in expand_stabilizer_generators(entry["gens"], 2):
+                mat_rows[p_idx][j] = sgn
+        cs_target = build_exact_state_target("2q_cs")
+        rhs_num = [int(x.a * 2) for x in cs_target]
+        sol = exact_rational_solve_crt(mat_rows, rhs_num, 2)
+        self.assertIsNotNone(sol)
+        expected_w = [Fraction(entry["weight"][0], entry["weight"][1]) for entry in support]
+        self.assertEqual(sol, expected_w)
+
+    def test_exact_rational_solve_crt_rejects_inconsistent_overdetermined_system(self) -> None:
+        # x = 1 and x = 2 has no exact solution; CRT must fail closed via exact row verification!
+        sol = exact_rational_solve_crt([[1], [1]], [1, 2], 1)
+        self.assertIsNone(sol)
 
 
 if __name__ == "__main__":
