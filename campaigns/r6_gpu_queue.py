@@ -58,12 +58,19 @@ any legacy `campaigns/colab_runner.py` caps (`15/run`, `25/day`, `40/program`) o
        - Pre-session unreadable balance (`usage` fails / returns `None` / non-finite / `< 0`
          or live status query fails) refuses to rent (`0` starts) and halts the shared ledger;
        - Every receipt (full and minimal) writes explicit boolean `balance_checked` (`true`
-         strictly when both pre- and post-session balances were read and verified within
-         tolerance; `false` otherwise) AND `balance_drop_cu` (`round(pre - post, 6)`
-         difference ONLY — never raw balances; `null` whenever either balance was unread);
-         unreadable post-session balance books wall-clock units (or full reservation if stop
-         unconfirmed), writes `balance_checked=false` and `balance_drop_cu=null`, and halts
-         the shared ledger atomically under `fcntl.flock`;
+         when both pre- and post-session balances were read and did not exceed tolerance;
+         `false` on unread balance or balance-drop-exceeded) AND `balance_drop_cu`
+         (`round(pre - post, 6)` difference ONLY — never raw balances; `null` whenever
+         either balance was unread); unreadable post-session balance books wall-clock units
+         (or full reservation if stop unconfirmed), writes `balance_checked=false` and
+         `balance_drop_cu=null`, and halts the shared ledger atomically under `fcntl.flock`;
+       - Executed billed sessions (`not provision_unavailable`, `verdict != "NOT_RUN"`,
+         `teardown_confirmed=True`, `units >= R6_ZERO_DROP_HALT_MIN_BOOKED_CU` [`0.05 CU`])
+         with a confirmed `balance_drop_cu <= 0.0` book the receipt (`balance_checked=true`,
+         `balance_drop_cu=0.0`) AND halt the shared ledger across all processes/accounts
+         with `zero_balance_drop_on_billed_run` (requiring `unhalt --reviewed-by ...` with
+         empty `sessions` before resuming); capacity refusals (`provision_unavailable=True`
+         / `verdict == "NOT_RUN"`) with `balance_drop_cu == 0.0` do NOT halt;
        - Unconfirmed stops on EVERY path (timeout, hung start / unnamed `[?]` machine, failed
          start, interrupted start, end-of-session stop failure or machine still listed in
          `sessions`, idle reap failure) book the full reservation (`max(reserved_cu, wall_cu)`)
@@ -164,9 +171,16 @@ R6_PILOT_RECOMMENDED_PLANNED_CU: float = 9.0
 
 R6_BALANCE_DELTA_TOLERANCE_ABS_CU: float = 2.0
 R6_BALANCE_DELTA_TOLERANCE_REL: float = 0.25
+R6_ZERO_DROP_HALT_MIN_BOOKED_CU: float = 0.05
 
 VALID_HALT_KINDS: frozenset[str] = frozenset(
-    {"unconfirmed_stop", "balance_unreadable", "balance_drop_exceeded", "manual"}
+    {
+        "unconfirmed_stop",
+        "balance_unreadable",
+        "balance_drop_exceeded",
+        "zero_balance_drop_on_billed_run",
+        "manual",
+    }
 )
 _FORBIDDEN_REVIEWER_PLACEHOLDERS: frozenset[str] = frozenset(
     {"", "none", "null", "n/a", "na", "unknown", "auto", "bot", "system", "tbd"}
@@ -976,6 +990,7 @@ class BalanceDeltaCheck:
     balance_drop_cu: float | None
     allowed_max_drop_cu: float
     halt_reason: str = ""
+    halt_kind: str = ""
 
 
 def evaluate_balance_delta_guard(
@@ -984,12 +999,24 @@ def evaluate_balance_delta_guard(
     balance_before_cu: float | None,
     balance_after_cu: float | None,
     compute_pool: str,
+    provision_unavailable: bool = False,
+    verdict: str = "",
+    teardown_confirmed: bool = True,
 ) -> BalanceDeltaCheck:
     """Compare live account balance drop against booked CU without ever retaining raw balances.
 
-    Fail-closed: if EITHER pre- or post-session balance is missing, non-finite, or negative,
-    returns `checked=False, halted=True, balance_drop_cu=None` so the queue never silently
-    skips the guard or confuses an unread balance with a measured `0.0` drop.
+    Fail-closed:
+      - If EITHER pre- or post-session balance is missing, non-finite, or negative,
+        returns `checked=False, halted=True, balance_drop_cu=None` so the queue never silently
+        skips the guard or confuses an unread balance with a measured `0.0` drop.
+      - If measured drop exceeds booked CU + tolerance, returns `checked=True, halted=True`
+        (`balance_drop_exceeded`).
+      - On an executed billed session (`not provision_unavailable`, `verdict != "NOT_RUN"`,
+        `teardown_confirmed=True`, `booked >= R6_ZERO_DROP_HALT_MIN_BOOKED_CU`), if the
+        confirmed drop is `<= 0.0`, returns `checked=True, halted=True`
+        (`zero_balance_drop_on_billed_run`) so the shared ledger stops all subsequent runs.
+        Capacity refusals (`provision_unavailable=True` / `verdict == "NOT_RUN"`) with
+        `0.0` balance drop do NOT halt.
     """
     booked = round(max(0.0, float(booked_cu)), 6)
     allowed = round(
@@ -1013,6 +1040,7 @@ def evaluate_balance_delta_guard(
             balance_drop_cu=None,
             allowed_max_drop_cu=allowed,
             halt_reason=reason,
+            halt_kind="balance_unreadable",
         )
     drop = round(float(balance_before_cu) - float(balance_after_cu), 6)  # type: ignore[arg-type]
     if drop == 0.0:
@@ -1030,6 +1058,28 @@ def evaluate_balance_delta_guard(
             balance_drop_cu=drop,
             allowed_max_drop_cu=allowed,
             halt_reason=reason,
+            halt_kind="balance_drop_exceeded",
+        )
+    is_not_run = bool(provision_unavailable) or (str(verdict or "").strip().upper() == "NOT_RUN")
+    if (
+        not is_not_run
+        and teardown_confirmed
+        and booked >= R6_ZERO_DROP_HALT_MIN_BOOKED_CU
+        and drop <= 0.0
+    ):
+        reason = (
+            f"zero_balance_drop_on_billed_run:pool={compute_pool}:"
+            f"drop={drop:.3f}(booked={booked:.3f})"
+        )
+        return BalanceDeltaCheck(
+            checked=True,
+            halted=True,
+            compute_pool=compute_pool,
+            booked_cu=booked,
+            balance_drop_cu=drop,
+            allowed_max_drop_cu=allowed,
+            halt_reason=reason,
+            halt_kind="zero_balance_drop_on_billed_run",
         )
     return BalanceDeltaCheck(
         checked=True,
@@ -1039,6 +1089,7 @@ def evaluate_balance_delta_guard(
         balance_drop_cu=drop,
         allowed_max_drop_cu=allowed,
         halt_reason="",
+        halt_kind="",
     )
 
 
@@ -1153,7 +1204,10 @@ def _build_halt_payload(
         reason_parts.append(part)
 
     if delta_check is not None and delta_check.halted:
-        kinds.append("balance_unreadable" if not delta_check.checked else "balance_drop_exceeded")
+        if delta_check.halt_kind in VALID_HALT_KINDS:
+            kinds.append(delta_check.halt_kind)
+        else:
+            kinds.append("balance_unreadable" if not delta_check.checked else "balance_drop_exceeded")
         base_r = delta_check.halt_reason or f"balance_guard_halted:pool={pool_label}"
         if f"slot={slot_key}" not in base_r:
             base_r = f"{base_r}:slot={slot_key}"
@@ -2645,7 +2699,13 @@ def _infer_halt_scope(
         kinds.add("unconfirmed_stop")
     if "balance_unreadable" in reason_low:
         kinds.add("balance_unreadable")
-    if "balance_drop" in reason_low or ("balance" in reason_low and "balance_unreadable" not in kinds):
+    if "zero_balance_drop" in reason_low:
+        kinds.add("zero_balance_drop_on_billed_run")
+    if "balance_drop_exceeded" in reason_low or (
+        "balance" in reason_low
+        and "balance_unreadable" not in kinds
+        and "zero_balance_drop_on_billed_run" not in kinds
+    ):
         kinds.add("balance_drop_exceeded")
 
     affected_slots = {
@@ -2743,6 +2803,7 @@ def unhalt_ledger(
         needs_balance_review = (
             ("balance_unreadable" in kinds)
             or ("balance_drop_exceeded" in kinds)
+            or ("zero_balance_drop_on_billed_run" in kinds)
             or ("manual" in kinds)
             or ("balance" in prev_reason.lower())
             or (not kinds)
@@ -3337,6 +3398,9 @@ class R6GpuQueue:
                                     balance_before_cu=balance_before_cu,
                                     balance_after_cu=bal_after,
                                     compute_pool=pool_label,
+                                    provision_unavailable=True,
+                                    verdict="NOT_RUN",
+                                    teardown_confirmed=True,
                                 )
                                 bal_checked = bool(delta_chk.checked and not delta_chk.halted)
                                 booked_cu = (
@@ -3422,6 +3486,8 @@ class R6GpuQueue:
                                 balance_before_cu=balance_before_cu,
                                 balance_after_cu=bal_after,
                                 compute_pool=pool_label,
+                                provision_unavailable=True,
+                                teardown_confirmed=False,
                             )
                             if (
                                 delta_chk.halted
@@ -3478,6 +3544,8 @@ class R6GpuQueue:
                             balance_before_cu=balance_before_cu,
                             balance_after_cu=bal_after,
                             compute_pool=pool_label,
+                            provision_unavailable=True,
+                            teardown_confirmed=True,
                         )
                         bal_checked = bool(delta_chk.checked and not delta_chk.halted)
                         booked_cu = (
@@ -3559,6 +3627,8 @@ class R6GpuQueue:
                             balance_before_cu=balance_before_cu,
                             balance_after_cu=bal_after,
                             compute_pool=pool_label,
+                            provision_unavailable=True,
+                            teardown_confirmed=False,
                         )
                         if (
                             delta_chk.halted
@@ -3621,6 +3691,8 @@ class R6GpuQueue:
                         balance_before_cu=balance_before_cu,
                         balance_after_cu=bal_after,
                         compute_pool=pool_label,
+                        provision_unavailable=True,
+                        teardown_confirmed=True,
                     )
                     bal_checked = bool(delta_chk.checked and not delta_chk.halted)
                     booked_cu = (
@@ -3711,6 +3783,8 @@ class R6GpuQueue:
                             balance_before_cu=balance_before_cu,
                             balance_after_cu=bal_after,
                             compute_pool=pool_label,
+                            provision_unavailable=True,
+                            teardown_confirmed=stop_confirmed,
                         )
                         if (
                             delta_chk.halted
@@ -3789,6 +3863,9 @@ class R6GpuQueue:
                     balance_before_cu=balance_before_cu,
                     balance_after_cu=bal_after,
                     compute_pool=pool_label,
+                    provision_unavailable=True,
+                    verdict="NOT_RUN",
+                    teardown_confirmed=True,
                 )
                 bal_checked = bool(delta_chk.checked and not delta_chk.halted)
                 if delta_chk.halted:
@@ -4244,7 +4321,7 @@ class R6GpuQueue:
                     raw_v = str(result_payload.get("verdict", "")).strip().upper()
                     if job.is_booking_test and raw_v == "GO":
                         run_verdict = "COMPLETED"
-                    elif raw_v in VALID_RECEIPT_VERDICTS:
+                    elif raw_v in VALID_RECEIPT_VERDICTS and raw_v != "NOT_RUN":
                         run_verdict = raw_v
                     elif result_payload.get("checkpoint_needed") is True:
                         run_verdict = "CHECKPOINTED"
@@ -4287,13 +4364,16 @@ class R6GpuQueue:
                     if run_verdict in ("COMPLETED", "GO", "CHECKPOINTED"):
                         run_verdict = "ABORTED"
 
-                # MUST FIX 4 + V3 (a): Post-session live balance-delta cross-check (balances never persisted)
+                # MUST FIX 4 + V3 (a) + V3.2: Post-session live balance-delta cross-check (balances never persisted)
                 balance_after_cu = self._read_slot_balance(slot_key)
                 delta_check = evaluate_balance_delta_guard(
                     booked_cu=units,
                     balance_before_cu=balance_before_cu,
                     balance_after_cu=balance_after_cu,
                     compute_pool=pool_label,
+                    provision_unavailable=False,
+                    verdict=run_verdict,
+                    teardown_confirmed=teardown_confirmed,
                 )
                 if (
                     delta_check.halted
@@ -4301,7 +4381,13 @@ class R6GpuQueue:
                     and delta_check.balance_drop_cu is not None
                 ):
                     units = round(max(units, delta_check.balance_drop_cu), 6)
-                balance_checked = bool(delta_check.checked and not delta_check.halted)
+                balance_checked = bool(
+                    delta_check.checked
+                    and (
+                        not delta_check.halted
+                        or delta_check.halt_kind == "zero_balance_drop_on_billed_run"
+                    )
+                )
 
                 reg = job.pilot_registration
                 clean_result = {
