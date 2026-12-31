@@ -37,8 +37,12 @@ from campaigns.r6_gpu_queue import (
     R6_MAX_GPUS_PER_ACCOUNT,
     R6_MAX_MINUTES_PER_SESSION,
     R6_PILOT_MAX_CU,
+    R6_PILOT_RECOMMENDED_PLANNED_CU,
+    R6_SKU_COLAB_FLAG_CHAINS,
     R6_TOTAL_CU_CAP,
     R6_WORK_LANES,
+    SCHEMA_R6_JOB_RECEIPT,
+    SCHEMA_R6_JOB_RECEIPT_V1,
     PilotRegistration,
     R6BudgetExceededError,
     R6CheckpointError,
@@ -49,11 +53,13 @@ from campaigns.r6_gpu_queue import (
     R6JobSpec,
     R6PilotRequiredError,
     R6PrecisionLockError,
+    R6QueueError,
     R6QueueHaltedError,
     R6ReceiptValidationError,
     R6Reservation,
     R6SpendLedger,
     R6TelemetryViolationError,
+    R6UnhaltResult,
     SingleTelemetryStreamGuard,
     assert_safe_to_stop_r6_session,
     assert_valid_r6_receipt,
@@ -74,6 +80,7 @@ from campaigns.r6_gpu_queue import (
     save_checkpoint_state,
     select_r6_account_slot,
     slot_has_any_running_machine,
+    unhalt_ledger,
     validate_r6_job_provenance,
     validate_r6_ledger_path,
     validate_r6_receipt,
@@ -136,6 +143,7 @@ def _make_receipt(
     pilot_observed_value: float | None = None,
     reserve_draw: bool = False,
     reserve_reason: str = "",
+    balance_checked: bool = True,
     result: dict | None = None,
 ) -> R6JobReceipt:
     return R6JobReceipt(
@@ -169,6 +177,7 @@ def _make_receipt(
         pilot_observed_value=pilot_observed_value,
         reserve_draw=reserve_draw,
         reserve_reason=reserve_reason,
+        balance_checked=balance_checked,
     )
 
 
@@ -2120,7 +2129,7 @@ class TestR6GpuQueueEndToEndWithFakeColab(unittest.TestCase):
         self.assertEqual(r_fp32.compute_pool, "U1")
         self.assertEqual(r_fp32.machine_type, "l4")
         started_gpus_fp32 = [a[a.index("--gpu") + 1] for _, a in self.cloud.started() if "--gpu" in a]
-        self.assertEqual(started_gpus_fp32, ["H100", "A100", "G4", "L4"])
+        self.assertEqual(started_gpus_fp32, ["H100", "A100", "A100", "G4", "L4"])
         self.assertEqual(self.cloud.running(), [])
 
     def test_idle_owned_machine_stopped_while_foreign_and_unnamed_only_reported(self) -> None:
@@ -2387,6 +2396,1103 @@ class TestR6GpuQueueEndToEndWithFakeColab(unittest.TestCase):
             sum_doc = json.loads(out_sum.getvalue())
             self.assertEqual(sum_doc["total_cu_spent"], 5.0)
             self.assertTrue(sum_doc["lanes"]["GPU-4"]["pilot_go"])
+
+
+class TestR6V3BalanceAndUnconfirmedStopHardening(unittest.TestCase):
+    """Positive & negative tests for GPU-0 V3 (Claude 16:53 PT & 19:57 PT mandatory fixes)."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.cloud = FakeColab()
+        self.cloud.balances = {"u1": 5500.0, "u2": 2500.0, "u3": 2500.0}
+        self.cloud.on_exec = lambda s, a, i: (0, '__R6_RESULT_JSON__:{"verdict":"COMPLETED"}\n')
+        self.cloud.on_transfer = lambda s, a: (1, "none")
+
+    def _job(self, job_id: str = "v3-job", lane: str = "GPU-4", cu: float = 15.0, **kw) -> R6JobSpec:
+        return R6JobSpec(
+            job_id=job_id,
+            lane=lane,
+            title=f"V3 test {job_id}",
+            precision=PRECISION_FP64,
+            estimated_cu_per_session=cu,
+            ttl_minutes=60,
+            commit="bc1e31c",
+            **kw,
+        )
+
+    # --- V3 (a) Positive: readable pre/post balance sets balance_checked=True ---
+    def test_v3_a_positive_readable_pre_and_post_balance_sets_balance_checked_true(self) -> None:
+        self.assertEqual(R6_PILOT_RECOMMENDED_PLANNED_CU, 9.0)
+        self.assertLessEqual(R6_PILOT_RECOMMENDED_PLANNED_CU, R6_PILOT_MAX_CU)
+
+        chk = evaluate_balance_delta_guard(
+            booked_cu=5.0, balance_before_cu=5500.0, balance_after_cu=5494.5, compute_pool="U1"
+        )
+        self.assertTrue(chk.checked)
+        self.assertFalse(chk.halted)
+
+        clk = [0.0]
+
+        def on_exec(slot, args, stdin):
+            clk[0] += 1200.0  # 20 min H100 (~4.833333 CU)
+            self.cloud.balances[slot] = round(float(self.cloud.balances[slot]) - 4.9, 4)
+            return 0, '__R6_RESULT_JSON__:{"exact_match_rate":1.0}\n'
+
+        self.cloud.on_exec = on_exec
+        led_path = self.tmp / "v3_a_pos.json"
+        led = R6SpendLedger(led_path)
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_a_pos",
+            ledger=led,
+            runner=self.cloud.run,
+            clock=lambda: clk[0],
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        rec = q.run_job_session(
+            self._job(
+                "pilot-9cu",
+                lane="GPU-4",
+                cu=R6_PILOT_RECOMMENDED_PLANNED_CU,
+                is_pilot=True,
+                pilot_registration=_pilot_reg("GPU-4"),
+            ),
+            slots=_healthy_slots(),
+            utc_date=TEST_DAY,
+        )
+        self.assertEqual(rec.verdict, "GO")
+        self.assertTrue(rec.balance_checked)
+        self.assertTrue(rec.teardown_confirmed)
+        self.assertFalse(led.halted)
+        receipt_doc = json.loads(q.receipt_path("pilot-9cu", 0).read_text(encoding="utf-8"))
+        self.assertIs(receipt_doc["balance_checked"], True)
+
+        # Backwards compatibility: legacy V1/V2 receipts on disk (both GO and pre-V3 FAILED
+        # provision_unavailable without balance_checked or pilot fields) load cleanly and survive re-save!
+        legacy_path = self.tmp / "legacy_v2_ledger.json"
+        doc = led.to_dict()
+        doc["receipts"][0]["schema"] = SCHEMA_R6_JOB_RECEIPT_V1
+        del doc["receipts"][0]["balance_checked"]
+        legacy_unavail = dict(doc["receipts"][0])
+        legacy_unavail.update(
+            {
+                "job_id": "gpu2-pilot-01",
+                "lane": "GPU-2",
+                "verdict": "FAILED",
+                "units": 0.537308,
+                "pilot_question": "",
+                "pilot_go_criterion": "",
+                "pilot_stop_criterion": "",
+                "pilot_metric_name": "",
+                "pilot_comparison_op": "",
+                "pilot_threshold": None,
+                "pilot_observed_value": None,
+                "result": {"provision_unavailable": True},
+                "schema": SCHEMA_R6_JOB_RECEIPT_V1,
+            }
+        )
+        doc["receipts"].append(legacy_unavail)
+        doc.pop("halt_details", None)
+        doc.pop("unhalt_history", None)
+        legacy_path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+        loaded_legacy = R6SpendLedger(legacy_path)
+        self.assertIs(loaded_legacy.receipts[0].balance_checked, False)
+        self.assertTrue(loaded_legacy.has_passing_pilot("GPU-4"))
+        self.assertFalse(loaded_legacy.has_passing_pilot("GPU-2"))
+        # Append a new V3 receipt and reload a second time -> legacy v1 rows still load cleanly!
+        loaded_legacy.append(_make_receipt(job_id="v3-after-legacy", lane="GPU-4", units=1.0))
+        reloaded_legacy = R6SpendLedger(legacy_path)
+        self.assertEqual(len(reloaded_legacy.receipts), 3)
+        self.assertEqual(reloaded_legacy.receipts[2].schema, SCHEMA_R6_JOB_RECEIPT)
+
+    # --- V3 (a) Negative 1: unreadable balance BEFORE renting refuses to rent & halts shared ledger ---
+    def test_v3_a_negative_pre_session_unreadable_balance_refuses_rent_and_halts_ledger(self) -> None:
+        # 1. `usage` fails (returns None) on chosen slot U1 -> MUST NOT rent (0 starts) and MUST halt!
+        self.cloud.balances["u1"] = None
+        led_path = self.tmp / "v3_pre_unreadable.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_pre",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q.run_job_session(self._job("pre-fail"), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        self.assertEqual(self.cloud.started(), [])
+        reloaded = R6SpendLedger(led_path)
+        self.assertEqual(reloaded.total_cu_reserved(), 0.0)
+        self.assertTrue(reloaded.halted)
+        self.assertIn("balance_unreadable_before_session", reloaded.halt_reason)
+        self.assertEqual(reloaded.halt_details.get("kinds"), ["balance_unreadable"])
+        self.assertEqual(reloaded.halt_details.get("affected_slots"), ["u1"])
+
+        # Second queue / account U2 is NOW blocked by the persisted shared-ledger halt!
+        self.cloud.balances["u1"] = 5500.0
+        q2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_pre_2",
+            ledger=R6SpendLedger(led_path),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q2.run_job_session(self._job("pre-fail-2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertEqual(self.cloud.started(), [])
+
+        # 2. Non-finite / negative / raising balance_reader also refuses to rent and halts!
+        for idx, bad_reader in enumerate(
+            (
+                lambda _s: float("nan"),
+                lambda _s: float("inf"),
+                lambda _s: -10.0,
+                lambda _s: (_ for _ in ()).throw(RuntimeError("boom")),
+            )
+        ):
+            p_bad = self.tmp / f"v3_pre_bad_{idx}.json"
+            l_bad = R6SpendLedger(p_bad)
+            l_bad.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+            c_bad = FakeColab()
+            q_bad = R6GpuQueue(
+                state_dir=self.tmp / f"q_pre_bad_{idx}",
+                ledger=l_bad,
+                runner=c_bad.run,
+                live_telemetry=False,
+                allow_test_ledger=True,
+                balance_reader=bad_reader,
+            )
+            with self.assertRaises(R6QueueHaltedError):
+                q_bad.run_job_session(self._job(f"bad-pre-{idx}"), slots=_healthy_slots(), utc_date=TEST_DAY)
+            self.assertEqual(c_bad.started(), [])
+            self.assertTrue(R6SpendLedger(p_bad).halted)
+
+        # 3. `status --json` failure when `slots=None` refuses to rent and halts!
+        c_stat = FakeColab()
+        c_stat.balances["u2"] = None
+        p_stat = self.tmp / "v3_pre_status.json"
+        l_stat = R6SpendLedger(p_stat)
+        l_stat.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q_stat = R6GpuQueue(
+            state_dir=self.tmp / "q_pre_status",
+            ledger=l_stat,
+            runner=c_stat.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q_stat.run_job_session(self._job("stat-fail"), slots=None, utc_date=TEST_DAY)
+        self.assertEqual(c_stat.started(), [])
+        self.assertTrue(R6SpendLedger(p_stat).halted)
+
+    # --- V3 (a) Negative 2: unreadable balance AFTER session books wall-clock, writes balance_checked=False, halts all ---
+    def test_v3_a_negative_post_session_unreadable_balance_books_wallclock_sets_false_and_halts_all(self) -> None:
+        # Direct guard unit check: unreadable post-session balance MUST return checked=False, halted=True!
+        d_unr = evaluate_balance_delta_guard(
+            booked_cu=7.25, balance_before_cu=5500.0, balance_after_cu=None, compute_pool="U1"
+        )
+        self.assertFalse(d_unr.checked)
+        self.assertTrue(d_unr.halted)
+        self.assertIn("balance_unreadable_after", d_unr.halt_reason)
+
+        clk = [0.0]
+
+        def on_exec_then_break_usage(slot, args, stdin):
+            clk[0] += 1800.0  # 30 min H100 = 7.25 CU
+            # Post-session balance becomes unreadable while the session ran!
+            self.cloud.balances[slot] = None
+            return 0, '__R6_RESULT_JSON__:{"verdict":"COMPLETED","n":1}\n'
+
+        self.cloud.on_exec = on_exec_then_break_usage
+        led_path = self.tmp / "v3_post_unreadable.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        before_cu = led.total_cu_spent()
+
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_post",
+            ledger=led,
+            runner=self.cloud.run,
+            clock=lambda: clk[0],
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q.run_job_session(self._job("post-unr", cu=20.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        reloaded = R6SpendLedger(led_path)
+        self.assertAlmostEqual(reloaded.total_cu_spent() - before_cu, 7.25, places=4)
+        self.assertEqual(reloaded.total_cu_reserved(), 0.0)
+        last = reloaded.receipts[-1]
+        self.assertTrue(last.teardown_confirmed)
+        self.assertIs(last.balance_checked, False)
+        self.assertTrue(reloaded.halted)
+        self.assertIn("balance_unreadable_after", reloaded.halt_reason)
+        self.assertEqual(reloaded.halt_details.get("kinds"), ["balance_unreadable"])
+        receipt_doc = json.loads(q.receipt_path("post-unr", 0).read_text(encoding="utf-8"))
+        self.assertIs(receipt_doc["balance_checked"], False)
+
+        # Even if a worker also leaks PII in result JSON, minimal spend receipt records balance_checked=False & halts!
+        c_pii = FakeColab()
+        c_pii.balances = {"u1": 5500.0, "u2": 2500.0, "u3": 2500.0}
+        c_pii.on_transfer = lambda s, a: (1, "none")
+        pii_clk = [0.0]
+
+        def exec_pii_and_unr(slot, args, stdin):
+            pii_clk[0] += 600.0
+            c_pii.balances[slot] = None
+            bad_p = "/home/" + "alice/out.log"
+            return 0, f'__R6_RESULT_JSON__:{{"verdict":"COMPLETED","log":"{bad_p}"}}\n'
+
+        c_pii.on_exec = exec_pii_and_unr
+        p_pii = self.tmp / "v3_post_pii.json"
+        l_pii = R6SpendLedger(p_pii)
+        l_pii.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q_pii = R6GpuQueue(
+            state_dir=self.tmp / "q_post_pii",
+            ledger=l_pii,
+            runner=c_pii.run,
+            clock=lambda: pii_clk[0],
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q_pii.run_job_session(self._job("post-pii", cu=20.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+        rel_pii = R6SpendLedger(p_pii)
+        self.assertIs(rel_pii.receipts[-1].balance_checked, False)
+        self.assertTrue(rel_pii.halted)
+        self.assertEqual(find_pii_or_local_paths(p_pii.read_text(encoding="utf-8")), [])
+
+        # Second process trying to rent on U2 MUST be blocked by the persisted halt!
+        c_proc2 = FakeColab()
+        c_proc2.named["u1"]["other"] = "m-s-99"
+        q_proc2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_post_p2",
+            ledger=R6SpendLedger(led_path),
+            runner=c_proc2.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q_proc2.run_job_session(self._job("post-p2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertEqual(c_proc2.started(), [])
+
+    # --- V3 (a) Negative 3: receipt validation enforces explicit boolean balance_checked ---
+    def test_v3_a_negative_receipt_missing_or_non_bool_balance_checked_rejected(self) -> None:
+        base = _make_receipt(job_id="bc-check", lane="GPU-4", balance_checked=True).to_dict()
+        missing = dict(base)
+        del missing["balance_checked"]
+        errs_missing = validate_r6_receipt(missing)
+        self.assertIn("missing_receipt_field:balance_checked", errs_missing)
+        self.assertTrue(any("invalid_balance_checked" in e for e in errs_missing))
+
+        for bad_val in (None, 1, 0, "true", "false"):
+            errs_bad = validate_r6_receipt({**base, "balance_checked": bad_val})
+            self.assertTrue(any("invalid_balance_checked" in e for e in errs_bad), (bad_val, errs_bad))
+            with self.assertRaises(ValueError):
+                R6JobReceipt.from_dict({**base, "balance_checked": bad_val})
+
+    # --- V3 (b) Positive: confirmed stop does not halt ledger & allows subsequent run on U2 ---
+    def test_v3_b_positive_confirmed_stop_does_not_halt_and_allows_next_run_on_u2(self) -> None:
+        led_path = self.tmp / "v3_b_pos.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q1 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_b_pos1",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        r1 = q1.run_job_session(self._job("ok-u1"), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertTrue(r1.teardown_confirmed)
+        self.assertTrue(r1.balance_checked)
+        self.assertEqual(r1.compute_pool, "U1")
+        self.assertFalse(R6SpendLedger(led_path).halted)
+
+        self.cloud.named["u1"]["other-job"] = "m-s-99"
+        q2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_b_pos2",
+            ledger=R6SpendLedger(led_path),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        r2 = q2.run_job_session(self._job("ok-u2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertTrue(r2.teardown_confirmed)
+        self.assertTrue(r2.balance_checked)
+        self.assertEqual(r2.compute_pool, "U2")
+        self.assertFalse(R6SpendLedger(led_path).halted)
+
+    # --- V3 (b) Negative 1: unconfirmed stop at session end (stop fail OR still listed in sessions) halts ALL processes ---
+    def test_v3_b_negative_unconfirmed_stop_session_end_halts_shared_ledger_across_processes(self) -> None:
+        # 1a. `stop_mode="fail"` on U1 -> books full reservation, halts ledger, blocks separate OS process on U2!
+        self.cloud.stop_mode = "fail"
+        led_path = self.tmp / "v3_b_end_fail.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        before_cu = led.total_cu_spent()
+
+        q1 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_end_fail",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q1.run_job_session(self._job("end-fail", cu=20.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        rel = R6SpendLedger(led_path)
+        self.assertAlmostEqual(rel.total_cu_spent() - before_cu, 20.0, places=4)
+        self.assertFalse(rel.receipts[-1].teardown_confirmed)
+        self.assertTrue(rel.halted)
+        self.assertIn("unconfirmed_stop:path=session_end", rel.halt_reason)
+        self.assertIn("slot=u1", rel.halt_reason)
+        self.assertIn(rel.receipts[-1].session_name, rel.halt_reason)
+        self.assertEqual(find_pii_or_local_paths(led_path.read_text(encoding="utf-8")), [])
+
+        # Real cross-process OS check: Process 2 opens the SAME ledger and tries to rent on U2 -> BLOCKED!
+        proc2_code = "\n".join(
+            [
+                "import sys",
+                "from pathlib import Path",
+                "from campaigns.fleet_arbiter import SlotPoolState",
+                "from campaigns.r6_gpu_queue import R6GpuQueue, R6JobSpec, R6QueueHaltedError, R6SpendLedger",
+                "from tests.fake_colab import FakeColab",
+                "p = Path(sys.argv[1])",
+                "c = FakeColab()",
+                "c.named['u1']['occupied'] = 'm-s-1'",
+                "q = R6GpuQueue(state_dir=p.parent / 'p2', ledger=R6SpendLedger(p), runner=c.run, live_telemetry=False, allow_test_ledger=True)",
+                "slots = [SlotPoolState(slot=s, authenticated=True, balance_cu=b) for s, b in (('u1',5500.0),('u2',2500.0),('u3',2500.0))]",
+                "try:",
+                "    q.run_job_session(R6JobSpec(job_id='p2-u2', lane='GPU-4', title='t', estimated_cu_per_session=15.0, ttl_minutes=60, commit='bc1e31c'), slots=slots, utc_date='2026-12-31')",
+                "    sys.exit(99)",
+                "except R6QueueHaltedError:",
+                "    assert c.started() == [], c.started()",
+                "    sys.exit(0)",
+            ]
+        )
+        env = dict(os.environ, PYTHONPATH=str(REPO_ROOT))
+        p2 = subprocess.run(
+            [sys.executable, "-c", proc2_code, str(led_path)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+        self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+
+        # 1b. `stop` falsely returns rc=0 while machine is STILL listed in `sessions`!
+        c_ghost = FakeColab()
+        c_ghost.balances = {"u1": 5500.0, "u2": 2500.0, "u3": 2500.0}
+        c_ghost.on_exec = lambda s, a, i: (0, '__R6_RESULT_JSON__:{"verdict":"COMPLETED"}\n')
+        c_ghost.on_transfer = lambda s, a: (1, "none")
+        real_ghost_run = c_ghost.run
+
+        def ghost_stop_run(cmd, **kwargs):
+            words = [str(w) for w in cmd]
+            if "stop" in words:
+                # Pretend stop returned rc=0 without removing the VM from `sessions`!
+                return subprocess.CompletedProcess(cmd, 0, stdout="stopped", stderr="")
+            return real_ghost_run(cmd, **kwargs)
+
+        p_ghost = self.tmp / "v3_b_ghost.json"
+        l_ghost = R6SpendLedger(p_ghost)
+        l_ghost.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q_ghost = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_ghost",
+            ledger=l_ghost,
+            runner=ghost_stop_run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q_ghost.run_job_session(self._job("ghost-1", cu=20.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+        rel_ghost = R6SpendLedger(p_ghost)
+        self.assertTrue(rel_ghost.halted)
+        self.assertFalse(rel_ghost.receipts[-1].teardown_confirmed)
+        self.assertEqual(rel_ghost.receipts[-1].units, 20.0)
+        self.assertIn("unconfirmed_stop:path=session_end", rel_ghost.halt_reason)
+
+    # --- V3 (b) Negative 2: hung start / timeout leaving unnamed [?] machine halts shared ledger ---
+    def test_v3_b_negative_unconfirmed_stop_provision_timeout_hung_start_halts_shared_ledger(self) -> None:
+        self.cloud.create_s = lambda slot, args: 10_000.0
+        led_path = self.tmp / "v3_b_timeout.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_timeout",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q.run_job_session(self._job("hung-v3", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        rel = R6SpendLedger(led_path)
+        self.assertTrue(rel.halted)
+        self.assertIn("unconfirmed_stop:path=provision_timeout", rel.halt_reason)
+        self.assertEqual(rel.receipts[-1].units, 15.0)
+        self.assertFalse(rel.receipts[-1].teardown_confirmed)
+        self.assertEqual(rel.halt_details["unconfirmed_sessions"][0]["unnamed_endpoints"], ["m-s-1"])
+
+        # Blocked on U2 as well!
+        q2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_timeout_2",
+            ledger=R6SpendLedger(led_path),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q2.run_job_session(self._job("hung-v3-2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+    # --- V3 (b) Negative 3: failed start with unconfirmed stop halts shared ledger ---
+    def test_v3_b_negative_unconfirmed_stop_provision_failed_halts_shared_ledger(self) -> None:
+        real_run = self.cloud.run
+
+        def fail_new_and_leave_running(cmd, **kwargs):
+            words = [str(w) for w in cmd]
+            if "new" in words:
+                slot = words[words.index("--slot") + 1]
+                sname = words[words.index("-s") + 1]
+                self.cloud.named[slot][sname] = "m-s-fail-1"
+                return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="internal error")
+            return real_run(cmd, **kwargs)
+
+        self.cloud.stop_mode = "fail"
+        led_path = self.tmp / "v3_b_prov_fail.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_prov_fail",
+            ledger=led,
+            runner=fail_new_and_leave_running,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q.run_job_session(self._job("pfail-v3", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        rel = R6SpendLedger(led_path)
+        self.assertTrue(rel.halted)
+        self.assertIn("unconfirmed_stop:path=provision_failed", rel.halt_reason)
+        self.assertEqual(rel.receipts[-1].units, 15.0)
+        self.assertFalse(rel.receipts[-1].teardown_confirmed)
+
+        q2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_prov_fail_2",
+            ledger=R6SpendLedger(led_path),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q2.run_job_session(self._job("pfail-v3-2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+    # --- V3 (b) Negative 4: interrupted start with unconfirmed stop halts shared ledger ---
+    def test_v3_b_negative_unconfirmed_stop_provision_interrupted_halts_shared_ledger(self) -> None:
+        self.cloud.stop_mode = "fail"
+
+        def interrupted_run(cmd, **kwargs):
+            done = self.cloud.run(cmd, **kwargs)
+            if "new" in [str(c) for c in cmd]:
+                raise KeyboardInterrupt
+            return done
+
+        led_path = self.tmp / "v3_b_prov_int.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_prov_int",
+            ledger=led,
+            runner=interrupted_run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(KeyboardInterrupt):
+            q.run_job_session(self._job("pint-v3", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        rel = R6SpendLedger(led_path)
+        self.assertTrue(rel.halted)
+        self.assertIn("unconfirmed_stop:path=provision_interrupted", rel.halt_reason)
+        self.assertEqual(rel.receipts[-1].units, 15.0)
+        self.assertFalse(rel.receipts[-1].teardown_confirmed)
+
+        q2 = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_prov_int_2",
+            ledger=R6SpendLedger(led_path),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueHaltedError):
+            q2.run_job_session(self._job("pint-v3-2"), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+    # --- V3 (b) Negative 5: idle-machine reap with unconfirmed stop halts shared ledger ---
+    def test_v3_b_negative_reap_idle_unconfirmed_stop_halts_shared_ledger(self) -> None:
+        owned_name = make_r6_session_name("GPU-4", "u1", "idle-stuck", 0)
+        ps = PaidSession(slot="u1", name=owned_name, runner=self.cloud.run)
+        ps.check_before_start()
+        self.assertEqual(ps.new(["--gpu", "H100"]).returncode, 0)
+        self.cloud.stop_mode = "fail"
+
+        led_path = self.tmp / "v3_b_reap.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_reap",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        q._owned_sessions["u1"][owned_name] = ps
+        reap = q.reap_idle_machines()
+        self.assertTrue(reap["halted"])
+        self.assertEqual(len(reap["unconfirmed_stops"]), 1)
+
+        rel = R6SpendLedger(led_path)
+        self.assertTrue(rel.halted)
+        self.assertIn("unconfirmed_stop:path=reap_idle", rel.halt_reason)
+        with self.assertRaises(R6QueueHaltedError):
+            q.run_job_session(self._job("after-reap"), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+    # --- V3 (b) Positive: explicit sessions-verified unhalt succeeds once machine is gone ---
+    def test_v3_b_positive_unhalt_succeeds_after_sessions_confirms_machine_gone_and_reviewer_for_balance(self) -> None:
+        # 1. Unconfirmed-stop halt -> machine removed -> unhalt API lifts halt and re-enables runs!
+        self.cloud.stop_mode = "fail"
+        led_path = self.tmp / "v3_unhalt_pos.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_unhalt_pos",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q.run_job_session(self._job("unh-1", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertTrue(R6SpendLedger(led_path).halted)
+
+        # Operator stops the leftover machine so `sessions` confirms it is gone
+        self.cloud.named["u1"].clear()
+        self.cloud.stop_mode = "ok"
+
+        res = unhalt_ledger(ledger=R6SpendLedger(led_path), runner=self.cloud.run, allow_test_ledger=True)
+        self.assertIsInstance(res, R6UnhaltResult)
+        self.assertTrue(res.ok, res.violations)
+        self.assertTrue(res.unhalted)
+        self.assertFalse(res.already_clear)
+        self.assertEqual(res.verified_slots, ("u1", "u2", "u3"))
+
+        after = R6SpendLedger(led_path)
+        self.assertFalse(after.halted)
+        self.assertEqual(after.halt_reason, "")
+        self.assertEqual(len(after.unhalt_history), 1)
+        rec_next = q.run_job_session(self._job("unh-after", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertEqual(rec_next.verdict, "COMPLETED")
+        self.assertTrue(rec_next.balance_checked)
+
+        # 2. Balance-unchecked halt -> CLI `unhalt --reviewed-by claude` succeeds once `sessions` is empty!
+        bal_path = self.tmp / "v3_unhalt_bal_pos.json"
+        bal_led = R6SpendLedger(bal_path)
+        bal_led.halt(
+            "balance_unreadable_after:pool=U1:slot=u1",
+            halt_details={"kinds": ["balance_unreadable"], "affected_slots": ["u1"], "unconfirmed_sessions": []},
+        )
+        with self.cloud.installed():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = r6_gpu_queue.main(
+                    ["unhalt", "--reviewed-by", "claude", "--ledger", str(bal_path), "--allow-test-ledger"]
+                )
+        self.assertEqual(rc, 0, out.getvalue())
+        cli_doc = json.loads(out.getvalue())
+        self.assertTrue(cli_doc["ok"])
+        self.assertTrue(cli_doc["unhalted"])
+        self.assertEqual(cli_doc["reviewed_by"], "claude")
+        bal_after = R6SpendLedger(bal_path)
+        self.assertFalse(bal_after.halted)
+        self.assertEqual(bal_after.unhalt_history[-1]["reviewed_by"], "claude")
+
+    # --- V3 (b) Negative 6: unhalt REFUSES while machine or unnamed [?] is listed or listing fails ---
+    def test_v3_b_negative_unhalt_refused_while_machine_or_unnamed_listed_or_listing_fails(self) -> None:
+        # 1. Machine still listed in `sessions` on U1 -> unhalt MUST REFUSE!
+        self.cloud.stop_mode = "fail"
+        led_path = self.tmp / "v3_unhalt_neg.json"
+        led = R6SpendLedger(led_path)
+        led.append(_go_pilot_receipt("GPU-4", units=5.0, utc_date="2026-12-30"))
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_unhalt_neg",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(MachineMayBeRunningError):
+            q.run_job_session(self._job("still-there", cu=15.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+
+        res_still = unhalt_ledger(ledger=R6SpendLedger(led_path), runner=self.cloud.run, allow_test_ledger=True)
+        self.assertFalse(res_still.ok)
+        self.assertFalse(res_still.unhalted)
+        self.assertTrue(
+            any("unconfirmed_session_still_listed:u1:" in v for v in res_still.violations),
+            res_still.violations,
+        )
+        self.assertTrue(R6SpendLedger(led_path).halted)
+
+        # CLI `unhalt` also exits 1 while machine is still listed!
+        with self.cloud.installed():
+            out_cli = io.StringIO()
+            with contextlib.redirect_stdout(out_cli):
+                rc_cli = r6_gpu_queue.main(["unhalt", "--ledger", str(led_path), "--allow-test-ledger"])
+        self.assertEqual(rc_cli, 1)
+        self.assertTrue(R6SpendLedger(led_path).halted)
+
+        # 2. Named session removed, but unnamed [?] machine remains on U1 -> unhalt MUST REFUSE!
+        self.cloud.named["u1"].clear()
+        self.cloud.unnamed["u1"].add("m-s-mystery-1")
+        res_unnamed = unhalt_ledger(ledger=R6SpendLedger(led_path), runner=self.cloud.run, allow_test_ledger=True)
+        self.assertFalse(res_unnamed.ok)
+        self.assertIn("unnamed_machine_still_listed:u1:m-s-mystery-1", res_unnamed.violations)
+        self.assertTrue(R6SpendLedger(led_path).halted)
+
+        # 3. `sessions` listing fails (503) -> unhalt MUST REFUSE!
+        self.cloud.unnamed["u1"].clear()
+        self.cloud.listing_mode = "fail"
+        res_listfail = unhalt_ledger(ledger=R6SpendLedger(led_path), runner=self.cloud.run, allow_test_ledger=True)
+        self.assertFalse(res_listfail.ok)
+        self.assertTrue(any("sessions_listing_failed" in v for v in res_listfail.violations))
+        self.assertTrue(R6SpendLedger(led_path).halted)
+
+        # 4. Real subprocess runner forbids allow_test_ledger=True
+        with self.assertRaises(R6BudgetExceededError):
+            unhalt_ledger(ledger=R6SpendLedger(led_path), runner=None, allow_test_ledger=True)
+
+    # --- V3 (b) Negative 7: balance-unchecked halt unhalt requires reviewer AND empty sessions ---
+    def test_v3_b_negative_unhalt_balance_halt_requires_reviewer_and_empty_sessions(self) -> None:
+        bal_path = self.tmp / "v3_unhalt_bal_neg.json"
+        bal_led = R6SpendLedger(bal_path)
+        bal_led.halt(
+            "balance_unreadable_after:pool=U1:slot=u1",
+            halt_details={"kinds": ["balance_unreadable"], "affected_slots": ["u1"], "unconfirmed_sessions": []},
+        )
+
+        # Missing or placeholder reviewer refused even when sessions is empty!
+        for bad_rev in ("", "   ", "none", "auto", "bot", "unknown"):
+            res = unhalt_ledger(
+                ledger=R6SpendLedger(bal_path),
+                runner=self.cloud.run,
+                reviewed_by=bad_rev,
+                allow_test_ledger=True,
+            )
+            self.assertFalse(res.ok, bad_rev)
+            self.assertIn("balance_halt_reviewer_required", res.violations)
+            self.assertTrue(R6SpendLedger(bal_path).halted)
+
+        # PII in reviewer refused!
+        res_pii = unhalt_ledger(
+            ledger=R6SpendLedger(bal_path),
+            runner=self.cloud.run,
+            reviewed_by="alice" + "@gmail.com",
+            allow_test_ledger=True,
+        )
+        self.assertFalse(res_pii.ok)
+        self.assertIn("reviewer_pii_detected", res_pii.violations)
+        self.assertTrue(R6SpendLedger(bal_path).halted)
+
+        # Valid reviewer STILL refused if affected slot `sessions` is non-empty!
+        self.cloud.named["u1"]["other-vm"] = "m-s-77"
+        res_nonempty = unhalt_ledger(
+            ledger=R6SpendLedger(bal_path),
+            runner=self.cloud.run,
+            reviewed_by="claude",
+            allow_test_ledger=True,
+        )
+        self.assertFalse(res_nonempty.ok)
+        self.assertIn("affected_slot_sessions_not_empty:u1", res_nonempty.violations)
+        self.assertTrue(R6SpendLedger(bal_path).halted)
+
+        # CLI without --reviewed-by exits 1 and keeps ledger halted!
+        self.cloud.named["u1"].clear()
+        with self.cloud.installed():
+            out_cli = io.StringIO()
+            with contextlib.redirect_stdout(out_cli):
+                rc_cli = r6_gpu_queue.main(["unhalt", "--ledger", str(bal_path), "--allow-test-ledger"])
+        self.assertEqual(rc_cli, 1)
+        self.assertTrue(R6SpendLedger(bal_path).halted)
+
+    # --- V3 field finding (#256): A100 --high-mem fallback to standard A100 strictly keeping FP64 lock ---
+    def test_v3_fp64_a100_high_mem_fallback_to_standard_a100_keeps_fp64_lock(self) -> None:
+        self.assertEqual(
+            R6_SKU_COLAB_FLAG_CHAINS["a100"],
+            (("--gpu", "A100", "--high-mem"), ("--gpu", "A100")),
+        )
+        # H100 unavailable AND A100 --high-mem unavailable, but standard A100 IS available on U1!
+        self.cloud.unavailable = lambda slot, args: ("H100" in args) or ("--high-mem" in args)
+        led = R6SpendLedger(receipts=[_go_pilot_receipt("GPU-2", units=5.0, utc_date="2026-12-30")])
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_a100_std",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        rec = q.run_job_session(self._job("a100-std", lane="GPU-2", cu=9.0), slots=_healthy_slots(), utc_date=TEST_DAY)
+        self.assertEqual(rec.compute_pool, "U1")
+        self.assertEqual(rec.machine_type, "a100")
+        self.assertTrue(rec.balance_checked)
+        self.assertTrue(rec.teardown_confirmed)
+        started_flags = [a for _, a in self.cloud.started()]
+        self.assertEqual(len(started_flags), 3)
+        self.assertIn("H100", started_flags[0])
+        self.assertIn("A100", started_flags[1])
+        self.assertIn("--high-mem", started_flags[1])
+        self.assertIn("A100", started_flags[2])
+        self.assertNotIn("--high-mem", started_flags[2])
+        for fl in started_flags:
+            for forbidden in ("G4", "L4", "T4", "V5E1", "V6E1"):
+                self.assertNotIn(forbidden, fl)
+
+    # --- V3 (c) Positive: complete pilot registration & prereg written into EVERY pilot receipt ---
+    def test_v3_c_positive_complete_pilot_registration_written_into_full_and_minimal_receipts(self) -> None:
+        reg = PilotRegistration(
+            lane="GPU-2",
+            question="Does 6D CartPole controller achieve 4/4 lift checks in <= 9 CU?",
+            go_criterion="pilot_go_checks_passed >= 4.0",
+            stop_criterion="pilot_go_checks_passed < 4.0 or > 10 CU",
+            metric_name="pilot_go_checks_passed",
+            comparison_op=">=",
+            threshold=4.0,
+            prereg_path="docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md",
+            prereg_commit="72d22d1",
+        )
+        self.cloud.on_exec = lambda s, a, i: (0, '__R6_RESULT_JSON__:{"pilot_go_checks_passed":4.0}\n')
+        led_path = self.tmp / "v3_c_pos.json"
+        led = R6SpendLedger(led_path)
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_c_pos",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        rec = q.run_job_session(
+            self._job("gpu2-pilot-full", lane="GPU-2", cu=9.0, is_pilot=True, pilot_registration=reg),
+            slots=_healthy_slots(),
+            utc_date=TEST_DAY,
+        )
+        self.assertEqual(rec.verdict, "GO")
+        self.assertEqual(rec.pilot_question, reg.question)
+        self.assertEqual(rec.pilot_go_criterion, reg.go_criterion)
+        self.assertEqual(rec.pilot_stop_criterion, reg.stop_criterion)
+        self.assertEqual(rec.pilot_metric_name, "pilot_go_checks_passed")
+        self.assertEqual(rec.pilot_comparison_op, ">=")
+        self.assertEqual(rec.pilot_threshold, 4.0)
+        self.assertEqual(rec.pilot_observed_value, 4.0)
+        self.assertEqual(rec.pilot_prereg_path, "docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md")
+        self.assertEqual(rec.pilot_prereg_commit, "72d22d1")
+        assert_valid_r6_receipt(rec)
+
+        # Also check non-pilot minimal receipt path stays unaffected (positive control for minimal pilot-copy mutant)
+        non_pilot_rec = _make_receipt(job_id="np-ok", lane="GPU-2", is_pilot=False, verdict="FAILED")
+        assert_valid_r6_receipt(non_pilot_rec)
+
+    # --- V3 (c) Negative 1: preflight/queue refuses any pilot missing required registration fields ---
+    def test_v3_c_negative_incomplete_pilot_registration_refused_before_renting(self) -> None:
+        base_reg = PilotRegistration(
+            lane="GPU-2",
+            question="Q?",
+            go_criterion="m >= 4",
+            stop_criterion="m < 4",
+            metric_name="m",
+            comparison_op=">=",
+            threshold=4.0,
+            prereg_path="docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md",
+            prereg_commit="72d22d1",
+        )
+        bad_regs = [
+            dataclasses.replace(base_reg, question=""),
+            dataclasses.replace(base_reg, go_criterion="   "),
+            dataclasses.replace(base_reg, stop_criterion=""),
+            dataclasses.replace(base_reg, metric_name=""),
+            dataclasses.replace(base_reg, comparison_op=""),
+            dataclasses.replace(base_reg, threshold=None),
+            dataclasses.replace(base_reg, prereg_path="/etc/passwd"),
+            dataclasses.replace(base_reg, prereg_path="../escape.md"),
+            dataclasses.replace(base_reg, prereg_commit="uncommitted"),
+        ]
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_c_neg",
+            ledger=R6SpendLedger(),
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        for idx, bad_reg in enumerate(bad_regs):
+            with self.subTest(idx=idx, bad_reg=bad_reg):
+                with self.assertRaises(R6PilotRequiredError):
+                    q.run_job_session(
+                        self._job(
+                            f"bad-pilot-{idx}",
+                            lane="GPU-2",
+                            cu=9.0,
+                            is_pilot=True,
+                            pilot_registration=bad_reg,
+                        ),
+                        slots=_healthy_slots(),
+                        utc_date=TEST_DAY,
+                    )
+        self.assertEqual(self.cloud.started(), [])
+
+    # --- V3 (c) Negative 2: validate_r6_receipt rejects ANY pilot receipt (even STOP/NOT_RUN/FAILED) lacking pilot fields ---
+    def test_v3_c_negative_pilot_receipt_missing_fields_rejected_on_all_verdicts_and_minimal_preserves_fields(self) -> None:
+        reg = PilotRegistration(
+            lane="GPU-2",
+            question="Does CartPole lift pass 4/4 checks?",
+            go_criterion="pilot_go_checks_passed >= 4.0",
+            stop_criterion="pilot_go_checks_passed < 4.0",
+            metric_name="pilot_go_checks_passed",
+            comparison_op=">=",
+            threshold=4.0,
+            prereg_path="docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md",
+            prereg_commit="72d22d1",
+        )
+        # 1. Direct receipt validation: non-GO pilot receipts (STOP, NOT_RUN, FAILED, ABORTED) MUST still carry all 6 fields!
+        for verdict in ("STOP", "NOT_RUN", "FAILED", "ABORTED"):
+            for missing_field, bad_val in (
+                ("pilot_question", ""),
+                ("pilot_go_criterion", ""),
+                ("pilot_stop_criterion", ""),
+                ("pilot_metric_name", ""),
+                ("pilot_comparison_op", ""),
+                ("pilot_threshold", None),
+            ):
+                rec = _make_receipt(
+                    job_id=f"inc-{verdict}-{missing_field}",
+                    lane="GPU-2",
+                    is_pilot=True,
+                    units=0.5,
+                    verdict=verdict,
+                    pilot_question=reg.question,
+                    pilot_go_criterion=reg.go_criterion,
+                    pilot_stop_criterion=reg.stop_criterion,
+                    pilot_metric_name=reg.metric_name,
+                    pilot_comparison_op=reg.comparison_op,
+                    pilot_threshold=reg.threshold,
+                    result={"provision_unavailable": True} if verdict == "NOT_RUN" else {"m": 0.0},
+                )
+                doc = rec.to_dict()
+                doc[missing_field] = bad_val
+                errs = validate_r6_receipt(doc)
+                self.assertTrue(
+                    any("pilot_receipt_incomplete:" in e for e in errs),
+                    (verdict, missing_field, errs),
+                )
+
+        # 2. End-to-end minimal receipt (e.g. worker prints PII in result JSON on a pilot):
+        # booked minimal receipt MUST preserve all pilot registration & prereg fields!
+        c_pii = FakeColab()
+        c_pii.balances = {"u1": 5500.0, "u2": 2500.0, "u3": 2500.0}
+        c_pii.on_transfer = lambda s, a: (1, "none")
+        bad_p = "/home/" + "alice/leak.log"
+        c_pii.on_exec = lambda s, a, i: (0, f'__R6_RESULT_JSON__:{{"pilot_go_checks_passed":4.0,"log":"{bad_p}"}}\n')
+        p_led = self.tmp / "v3_c_min.json"
+        l_min = R6SpendLedger(p_led)
+        q_min = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_c_min",
+            ledger=l_min,
+            runner=c_pii.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6ReceiptValidationError):
+            q_min.run_job_session(
+                self._job("pilot-pii-min", lane="GPU-2", cu=9.0, is_pilot=True, pilot_registration=reg),
+                slots=_healthy_slots(),
+                utc_date=TEST_DAY,
+            )
+        saved = R6SpendLedger(p_led).receipts[-1]
+        self.assertTrue(saved.is_pilot)
+        self.assertEqual(saved.pilot_question, reg.question)
+        self.assertEqual(saved.pilot_go_criterion, reg.go_criterion)
+        self.assertEqual(saved.pilot_stop_criterion, reg.stop_criterion)
+        self.assertEqual(saved.pilot_metric_name, reg.metric_name)
+        self.assertEqual(saved.pilot_comparison_op, reg.comparison_op)
+        self.assertEqual(saved.pilot_threshold, 4.0)
+        self.assertEqual(saved.pilot_prereg_path, reg.prereg_path)
+        self.assertEqual(saved.pilot_prereg_commit, reg.prereg_commit)
+
+    # --- V3 (d) Positive & Negative: capacity unavailability records NOT_RUN (never FAILED/GO), keeps lane locked, preserves pilot fields ---
+    def test_v3_d_positive_not_run_receipt_valid_and_normal_worker_failure_stays_failed(self) -> None:
+        reg = PilotRegistration(
+            lane="GPU-2",
+            question="Does CartPole lift pass 4/4 checks?",
+            go_criterion="pilot_go_checks_passed >= 4.0",
+            stop_criterion="pilot_go_checks_passed < 4.0",
+            metric_name="pilot_go_checks_passed",
+            comparison_op=">=",
+            threshold=4.0,
+            prereg_path="docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md",
+            prereg_commit="72d22d1",
+        )
+        not_run_rec = _make_receipt(
+            job_id="pilot-nr-ok",
+            lane="GPU-2",
+            is_pilot=True,
+            units=0.5,
+            verdict="NOT_RUN",
+            pilot_question=reg.question,
+            pilot_go_criterion=reg.go_criterion,
+            pilot_stop_criterion=reg.stop_criterion,
+            pilot_metric_name=reg.metric_name,
+            pilot_comparison_op=reg.comparison_op,
+            pilot_threshold=reg.threshold,
+            result={"provision_unavailable": True},
+        )
+        assert_valid_r6_receipt(not_run_rec)
+
+        # Normal non-zero worker exit (NOT capacity unavailability) stays FAILED!
+        self.cloud.on_exec = lambda s, a, i: (1, "worker crashed")
+        led = R6SpendLedger(self.tmp / "v3_d_pos.json")
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_d_pos",
+            ledger=led,
+            runner=self.cloud.run,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        rec = q.run_job_session(
+            self._job("pilot-crash", lane="GPU-2", cu=9.0, is_pilot=True, pilot_registration=reg),
+            slots=_healthy_slots(),
+            utc_date=TEST_DAY,
+        )
+        self.assertEqual(rec.verdict, "FAILED")
+        self.assertFalse(led.has_passing_pilot("GPU-2"))
+
+    def test_v3_d_negative_capacity_unavailable_records_not_run_with_pilot_fields_and_keeps_long_runs_locked(self) -> None:
+        reg = PilotRegistration(
+            lane="GPU-2",
+            question="Does CartPole lift pass 4/4 checks?",
+            go_criterion="pilot_go_checks_passed >= 4.0",
+            stop_criterion="pilot_go_checks_passed < 4.0",
+            metric_name="pilot_go_checks_passed",
+            comparison_op=">=",
+            threshold=4.0,
+            prereg_path="docs/research/2026-12-30_gpu2_fp64_pilot_prereg.md",
+            prereg_commit="72d22d1",
+        )
+        # 1. All GPUs unavailable across U1/U2/U3 with wait time (mirrors real gpu-2 Step-1 trial!)
+        clk = [0.0]
+        self.cloud.unavailable = lambda slot, args: True
+        real_run = self.cloud.run
+
+        def slow_unavail(cmd, **kwargs):
+            words = [str(w) for w in cmd]
+            if "new" in words:
+                clk[0] += 45.0
+            return real_run(cmd, **kwargs)
+
+        led_path = self.tmp / "v3_d_unavail.json"
+        led = R6SpendLedger(led_path)
+        q = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_d_unavail",
+            ledger=led,
+            runner=slow_unavail,
+            clock=lambda: clk[0],
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueError):
+            q.run_job_session(
+                self._job("gpu2-pilot-cap", lane="GPU-2", cu=9.0, is_pilot=True, pilot_registration=reg),
+                slots=_healthy_slots(),
+                utc_date=TEST_DAY,
+            )
+
+        reloaded = R6SpendLedger(led_path)
+        self.assertGreaterEqual(len(reloaded.receipts), 1)
+        for rec in reloaded.receipts:
+            self.assertEqual(rec.verdict, "NOT_RUN")
+            self.assertNotEqual(rec.verdict, "FAILED")
+            self.assertNotEqual(rec.verdict, "GO")
+            self.assertTrue(rec.result.get("provision_unavailable"))
+            self.assertTrue(rec.teardown_confirmed)
+            self.assertTrue(rec.balance_checked)
+            self.assertGreater(rec.units, 0.0)
+            self.assertEqual(rec.pilot_question, reg.question)
+            self.assertEqual(rec.pilot_go_criterion, reg.go_criterion)
+            self.assertEqual(rec.pilot_stop_criterion, reg.stop_criterion)
+            self.assertEqual(rec.pilot_metric_name, reg.metric_name)
+            self.assertEqual(rec.pilot_comparison_op, reg.comparison_op)
+            self.assertEqual(rec.pilot_threshold, 4.0)
+            self.assertEqual(rec.pilot_prereg_path, reg.prereg_path)
+            self.assertEqual(rec.pilot_prereg_commit, reg.prereg_commit)
+        # Long runs MUST stay locked after NOT_RUN!
+        self.assertFalse(reloaded.has_passing_pilot("GPU-2"))
+        v_long = evaluate_r6_preflight(
+            job=self._job("gpu2-long-after-not-run", lane="GPU-2", cu=15.0, is_pilot=False),
+            slots=_healthy_slots(),
+            ledger=reloaded,
+            utc_date=TEST_DAY,
+            allow_test_ledger=True,
+        )
+        self.assertFalse(v_long.ok)
+        self.assertTrue(any("pilot_go_receipt_required" in v for v in v_long.violations))
+
+        # 2. Zero-clock instant 503 across all accounts ALSO records a clean NOT_RUN receipt!
+        p_zero = self.tmp / "v3_d_zero.json"
+        l_zero = R6SpendLedger(p_zero)
+        q_zero = R6GpuQueue(
+            state_dir=self.tmp / "q_v3_d_zero",
+            ledger=l_zero,
+            runner=self.cloud.run,
+            clock=lambda: 0.0,
+            live_telemetry=False,
+            allow_test_ledger=True,
+        )
+        with self.assertRaises(R6QueueError):
+            q_zero.run_job_session(
+                self._job("gpu2-pilot-zero", lane="GPU-2", cu=9.0, is_pilot=True, pilot_registration=reg),
+                slots=_healthy_slots(),
+                utc_date=TEST_DAY,
+            )
+        rel_zero = R6SpendLedger(p_zero)
+        self.assertEqual(len(rel_zero.receipts), 1)
+        self.assertEqual(rel_zero.receipts[0].verdict, "NOT_RUN")
+        self.assertEqual(rel_zero.receipts[0].pilot_question, reg.question)
+        self.assertFalse(rel_zero.has_passing_pilot("GPU-2"))
+
+        # 3. Receipt validator rejects provision_unavailable with verdict FAILED, GO, COMPLETED, or STOP!
+        for bad_verdict in ("FAILED", "GO", "COMPLETED", "STOP"):
+            bad_doc = _make_receipt(
+                job_id=f"bad-unavail-{bad_verdict}",
+                lane="GPU-2",
+                is_pilot=True,
+                units=0.5,
+                verdict=bad_verdict,
+                pilot_question=reg.question,
+                pilot_go_criterion=reg.go_criterion,
+                pilot_stop_criterion=reg.stop_criterion,
+                pilot_metric_name=reg.metric_name,
+                pilot_comparison_op=reg.comparison_op,
+                pilot_threshold=reg.threshold,
+                result={"provision_unavailable": True, "pilot_go_checks_passed": 4.0},
+            ).to_dict()
+            errs = validate_r6_receipt(bad_doc)
+            self.assertTrue(
+                any("provision_unavailable_must_use_not_run_verdict" in e for e in errs),
+                (bad_verdict, errs),
+            )
 
 
 if __name__ == "__main__":
