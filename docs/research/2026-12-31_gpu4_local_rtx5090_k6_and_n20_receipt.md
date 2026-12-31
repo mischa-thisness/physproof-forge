@@ -23,7 +23,7 @@ Using zero-dependency PTX 8.0 exact integer Tensor-Core kernels (`mma.sync.align
    - Exact 2-adic valuation $v_2(Z_{\text{layered}}(k, 2k, k; \pi))$ follows $1, 3, 5, 7, 9, 11 = 2k - 1$ for $k = 1, \dots, 6$.
 
 2. **Complete `100%` of all `615` unique (`1,140` ordered) layer triples $(a, b, c)$ with $a + b + c \le 20$ across all `33` couplings $\theta_j = j\pi / 32$ ($j = 0, \dots, 32$):**
-   - Computed the final `7` unique triples of $n = 19, 20$ (`(4,11,4)`, `(4,11,5)`, `(4,12,4)`, `(5,9,5)`, `(5,9,6)`, `(5,10,5)`, `(6,8,6)`) via 7-prime 20-bit 64-root NTT in `332.7 s` (`5m 33s`), matching our independent 61-bit CRT $\theta = \pi$ values bit-for-bit on all `615 / 615` triples, followed by exact $\mathbb{Z}[x]/(x^{64} - 1)$ binomial inversion (`layeredOrdersFinset -> fullThreeLayerFinset`) and 80-digit `Decimal` evaluation (matching the independent `n = 3..11` all-posets census across all `297` complex values to $< 10^{-18}$).
+   - Computed the final `7` unique triples of $n = 19, 20$ (`(4,11,4)`, `(4,11,5)`, `(4,12,4)`, `(5,9,5)`, `(5,9,6)`, `(5,10,5)`, `(6,8,6)`) via 7-prime 20-bit 64-root NTT (`6` reconstruction + `1` independent check prime) in `332.84 s` wall time (`332.66 s` GPU batch sum), matching our independent 61-bit CRT $\theta = \pi$ values bit-for-bit on all `615 / 615` triples, followed by exact $\mathbb{Z}[x]/(x^{64} - 1)$ binomial inversion (`layeredOrdersFinset -> fullThreeLayerFinset`) and 80-digit `Decimal` evaluation (matching the independent `n = 3..11` all-posets census across all `297` complex values to $< 10^{-18}$).
 
 ### Direct Answers (Computed, Not Proved)
 
@@ -34,7 +34,7 @@ Using zero-dependency PTX 8.0 exact integer Tensor-Core kernels (`mma.sync.align
 - **Question 2: Do different layer sizes $(a, b, c)$ cancel each other?**
   - **Yes — strongly at isolated $(n, \theta)$ combinations, but not uniformly across couplings and not strongly enough up to $n = 20$ to suppress the $O(n^2)$ exponent.** Using the cross-size cancellation ratio
     $$R_{\text{cancel}}(n, \theta) = \frac{\left|\sum_{a+b+c=n} \binom{n}{a,b,c} Z(a,b,c;\theta)\right|}{\sum_{a+b+c=n} \binom{n}{a,b,c} |Z(a,b,c;\theta)|} \in [0, 1],$$
-    at $n = 20, \theta = \pi$, cross-size cancellation reaches `97.6%` (`R_cancel = 0.02417`) for `fullThreeLayerFinset` and `99.5%` (`R_cancel = 0.00504`) for `layeredOrdersFinset`. Yet at $n = 19, \theta = \pi$, cancellation is only `78.7%` (`R_cancel = 0.21270` for `full3`), and across all `32` non-zero couplings at $n = 20$, `fullThreeLayerFinset` `R_cancel` ranges from `0.02417` ($j = 32$) and `0.08017` ($j = 17$) up to `0.75377` ($\theta = \pi/4$), `0.78121` ($j = 18$), and `0.95956` ($\theta = \pi/32$). Even `97.6%` cancellation removes only `5.37` bits out of `118.43` bits of $\log_2|\text{full}_3(20)|$.
+    at $n = 20, \theta = \pi$, cross-size cancellation reaches `97.6%` (`R_cancel = 0.02417`) for `fullThreeLayerFinset` and `99.5%` (`R_cancel = 0.00504`) for `layeredOrdersFinset`. Yet at $n = 19, \theta = \pi$, cancellation is only `78.7%` (`R_cancel = 0.21270` for `full3`), and across all `32` non-zero couplings at $n = 20$, `fullThreeLayerFinset` `R_cancel` ranges from `0.02417` ($j = 32$) and `0.08017` ($j = 17$) up to `0.75377` ($\theta = \pi/4$), `0.78121` ($j = 18$), and `0.95956` ($\theta = \pi/32$). Even `97.6%` cancellation removes only `5.37` bits out of `127.51` bits of $\log_2|\text{full}_3(20)|$.
 
 ---
 
@@ -46,7 +46,7 @@ Before launching the full `(6, 12, 6)` computation or the remaining 7-triple swe
 | :--- | :--- | :---: |
 | 1. Exact reproduction of `k = 1..5` at $\theta = \pi$ (`2`, `408`, `-7,759,520`, `-2,768,240,504,960`, `-170,411,638,975,967,135,232`) with `2/2` independent 30-bit check primes | `5/5` exact (`k=3`: `0.0004 s`, `k=4`: `0.0010 s`, `k=5`: `0.1304 s`); all `7/7` 30-bit residues verified | **PASS** |
 | 2. Bit-exact dual-engine cross-check (`pi_b1_twolimb_fused` vs independent `pi_s8_perprime_ref`) across all `7` 30-bit primes on `(5, 10, 5)` and on `200` stratified orbits of `(6, 12, 6)` | `100%` bit-exact match on both `(5, 10, 5)` (`0.130 s` vs `0.384 s`) and `200` orbits / `174,574` rows of `(6, 12, 6)` (`0.103 s` vs `1.470 s`, `14.3×` speedup) | **PASS** |
-| 3. Exact 3-limb base-128 `s8.s8.s32` 64-root NTT check on `(5, 10, 5)` across `7` 20-bit primes (`5` recon + `2` check, $c_r \ge 0$, $\sum c_r = 2^{100}$, $\theta = \pi$ match) | Exact match to `-170,411,638,975,967,135,232` in `97.825 s`, check primes verified | **PASS** |
+| 3. Exact 3-limb base-128 `s8.s8.s32` 64-root NTT check on `(5, 10, 5)` across `7` 20-bit primes (`6` recon + `1` check, $c_r \ge 0$, $\sum c_r = 2^{100}$, $\theta = \pi$ match) | Exact match to `-170,411,638,975,967,135,232` in `97.825 s`, check prime verified | **PASS** |
 | 4. Projected full `(6, 12, 6)` runtime $\le 7{,}200\text{ s}$ (`2 h`) from `2,000`-orbit stratified benchmark (`1,735,476` rows in `1.076 s`) | Projected `427.44 s` (`7.1 min` $\ll 7{,}200\text{ s}$; actual full run took `413.69 s`) | **PASS (`GO`)** |
 
 ---
@@ -94,7 +94,7 @@ At $k = 5$ ($n = 20$), across all `32` non-zero couplings ($j = 1 \dots 32$), $|
 
 ## 5. Complete `n = 3..20` Multinomial Totals Across All 33 Couplings (`615 / 615` Triples)
 
-The final `7` unique triples of $n = 19, 20$ were computed on the local RTX 5090 in `332.7 s` (`(4,11,4..5)`: `14.18 s`, `(4,12,4)`: `95.59 s`, `(5,9,5..6)`: `19.22 s`, `(5,10,5)`: `97.32 s`, `(6,8,6)`: `106.34 s`), completing all `615` unique (`1,140` ordered) layer triples for $n = 3 \dots 20$. In the dominant-profile column, `x2` denotes the symmetric pair $(a, b, c) + (c, b, a)$ when $a \neq c$ (which carry identical histograms by time-reversal symmetry of the 4D Benincasa–Dowker action).
+The final `7` unique triples of $n = 19, 20$ were computed on the local RTX 5090 in `332.84 s` wall time (`332.66 s` GPU batch sum: `(4,11,4..5)`: `14.181 s`, `(4,12,4)`: `95.588 s`, `(5,9,5..6)`: `19.224 s`, `(5,10,5)`: `97.323 s`, `(6,8,6)`: `106.342 s`), completing all `615` unique (`1,140` ordered) layer triples for $n = 3 \dots 20$. In the dominant-profile column, `x2` denotes the symmetric pair $(a, b, c) + (c, b, a)$ when $a \neq c$ (which carry identical histograms by time-reversal symmetry of the 4D Benincasa–Dowker action).
 
 ### 5.1 Full Three-Layer Multinomial Totals (`fullThreeLayerFinset`, Exact Binomial Inversion)
 
@@ -136,7 +136,7 @@ The final `7` unique triples of $n = 19, 20$ were computed on the local RTX 5090
 1. **Multi-Layer Exact Cross-Checks (all `0` discrepancies):**
    - `2/2` independent 30-bit check primes verified on `(3,6,3)`, `(4,8,4)`, `(5,10,5)`, and `(6,12,6)`.
    - Independent dual-engine PTX parity (`pi_b1_twolimb_fused` vs `pi_s8_perprime_ref`) bit-exact across all `7` 30-bit primes on `(5,10,5)` and on `200` stratified orbits (`174,574` expanded rows) of `(6,12,6)`.
-   - `2/2` independent 20-bit NTT check primes + $c_r \ge 0$ + $\sum c_r = 2^{b(a+c)}$ + exact $\theta = \pi$ parity against independent 61-bit CRT verified across all `615 / 615` unique triples for $a + b + c \le 20$.
+   - `1/1` independent 20-bit NTT check prime (`6` reconstruction + `1` check prime on GPU; minimal sufficient reconstruction count + at least `1` check prime on CPU) + $c_r \ge 0$ + $\sum c_r = 2^{b(a+c)}$ + exact $\theta = \pi$ parity against independent 61-bit CRT verified across all `615 / 615` unique triples for $a + b + c \le 20$.
    - Exact parity against the independent `n = 1..11` CPU all-posets census (`297 / 297` complex values across $n = 3 \dots 11 \times 33$ couplings agree to $< 10^{-18}$) and bit-exact parity against the committed `2026-12-30` CPU summary for $n = 3 \dots 20$ at $\theta = \pi$ and $n = 3 \dots 18$ across all `33` couplings.
 2. **Honest Limits:**
    - Every number in this receipt is **`computed, not proved`** (`kernel_authority == 0`).
