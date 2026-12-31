@@ -41,7 +41,7 @@ Both primary references were opened directly from arXiv TeX sources (zero `anc/`
    - `3q_ccz` (`23/9`, also proved in `kernel.wasm` on `main`), `3q_hoggar` (`19/5`), and `4q_choi_u2` (`23/5`), each with exact zero-gap full-polytope primal+dual certificates.
 3. **`15` States Absent from Both Heinrich & Gross (`1807.10296`) and Howard & Campbell (`1609.07488`) (`in_hg = 0, in_hc = 0`):**
    - **3 qubits (`2` new):** `3q_w3 = 5/3` (`supp = 3`, `y_den = 3`), `3q_cs_tri = 11/5` (`supp = 10`, `y_den = 5`).
-   - **4 qubits (`7` new):** `4q_cccz = 7/2`, `4q_cs_tensor2 = 79/19` (strict submultiplicativity vs `(11/5)^2 = 121/25`: exact gap `682/475`), `4q_w4 = 23/9`, `4q_dicke_4_2 = 5/3` (`supp = 3`, `y_den = 6`), `4q_cs_ring4 = 23/9`, `4q_ccz123_cs34 = 4`, `4q_h_otimes_ccz = (55 + 106*sqrt(2))/63` (strict submultiplicativity vs `(23/9)*sqrt(2)`).
+   - **4 qubits (`7` new):** `4q_cccz = 7/2`, `4q_cs_tensor2 = 79/19` (strict submultiplicativity vs `(11/5)^2 = 121/25`: exact gap `324/475`), `4q_w4 = 23/9`, `4q_dicke_4_2 = 5/3` (`supp = 3`, `y_den = 6`), `4q_cs_ring4 = 23/9`, `4q_ccz123_cs34 = 4`, `4q_h_otimes_ccz = (55 + 106*sqrt(2))/63` (strict submultiplicativity vs `(23/9)*sqrt(2)`).
    - **5 qubits (`6` new):** `5q_ccccz = 43/12`, `5q_cs_otimes_ccz = 320/63` (strict submultiplicativity vs `(11/5)*(23/9) = 253/45`: exact gap `19/35`), `5q_w5 = 31/9`, `5q_dicke_5_2 = 3` (`supp = 12`, `y_den = 408`), `5q_ccz123_ccz345 = 53/13`, `5q_cs_ring5 = 117/32`.
 
 ---
@@ -83,7 +83,7 @@ Every row below matches `docs/research/2026-12-31_gpu7_magic_3q_5q_exact_certifi
 - **Clifford-hierarchy `|C^{n-1}Z>` exact sequence:** `|CS> = 11/5` (`n=2`), `|CCZ> = 23/9` (`n=3`), `|CCCZ> = 7/2` (`n=4`), `|CCCCZ> = 43/12` (`n=5`).
 - **W-state and Dicke-state exact values:** `|W_3> = 5/3`, `|W_4> = 23/9`, `|W_5> = 31/9`; `|D_4^2> = 5/3` (attained by only `3` stabilizer states out of `36,720`), `|D_5^2> = 3` (attained by only `12` stabilizer states out of `2,423,520`).
 - **Exact strict submultiplicativity witnesses:**
-  - `R(|CS>^{\otimes 2}) = 79/19 < (11/5)^2 = 121/25` (exact gap `682/475 = 0.68210526...`).
+  - `R(|CS>^{\otimes 2}) = 79/19 < (11/5)^2 = 121/25` (exact gap `324/475 = 0.68210526...`).
   - `R(|CS> \otimes |CCZ>) = 320/63 < (11/5)*(23/9) = 253/45` (exact gap `19/35 = 0.54285714...`).
   - `R(|H> \otimes |CCZ>) = (55 + 106*sqrt(2))/63 < (23/9)*sqrt(2)` (`3.25248631... < 3.61410133...`).
 - **CS-cycle sequence:** `|CS_tri> = 11/5` (`n=3`), `|CS_ring4> = 23/9` (`n=4`), `|CS_ring5> = 117/32` (`n=5`).
