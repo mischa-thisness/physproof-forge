@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import shutil
 import unittest
 from fractions import Fraction as F
 from pathlib import Path
@@ -19,6 +20,7 @@ from campaigns.gpu2_controller_sweep import (
 )
 from control.lifted_certificate import Circuit, check
 from control.lifted_sdp_batch import find_certificate_fast
+from forge.nanoda_fastpath import resolve_default_kernel_wasm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,6 +69,7 @@ class TestGpu2ControllerSweep(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_campaign_worker_source(REPO_ROOT, phase="invalid_phase")
 
+    @unittest.skipUnless(shutil.which("node") and resolve_default_kernel_wasm(), "node / kernel.wasm required")
     def test_local_verification_accepts_tiny_certificate_in_nanoda(self) -> None:
         sys_obj = _tiny_loop()
         cert = find_certificate_fast(sys_obj, backend="stdlib")
