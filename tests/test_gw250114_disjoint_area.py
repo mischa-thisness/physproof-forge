@@ -7,23 +7,31 @@ import unittest
 
 from campaigns.c2_lvk_kerr_area import kerr_area_physical_km2
 from campaigns.gw250114_disjoint_area import (
+    DEFAULT_BOOTSTRAP_SEED,
+    FIXED_COMPOSITE_PRIOR_P_GROW,
     GW250114_ARCHIVES,
     RETIRED_C2_FIXED_A_INIT_KM2,
-    PreregisteredDecisionRule,
+    FixedDecisionRule,
     SameClockDisjointWindow,
     assert_epistemic_grade_ceiling,
     assert_nondegenerate_premerger_posterior,
     build_gpu6_attribution_manifest,
     classify_area_growth_verdict,
+    compute_empirical_bf_grow,
     compute_exact_pairwise_area_stats,
+    compute_pairwise_area_bootstrap,
+    compute_weighted_mixture_area_stats,
+    compute_weighted_mixture_bootstrap,
     evaluate_disjoint_gw250114_pair,
     geom_det_to_source_km2_scale,
     kerr_area_geom_msun2,
     make_gw250114_same_clock_window,
+    onesided_gaussian_sigma_from_prob,
     run_gpu6_negative_controls,
+    validate_bootstrap_config,
     validate_common_area_frame_and_units,
+    validate_fixed_decision_rule,
     validate_gw250114_spdx_surface,
-    validate_preregistered_decision_rule,
     validate_same_clock_disjoint_window,
 )
 
@@ -48,6 +56,17 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
             kerr_area_geom_msun2(60.0, 1.01)
         with self.assertRaisesRegex(ValueError, "gw250114_invalid_redshift"):
             geom_det_to_source_km2_scale(-0.01)
+
+    def test_onesided_gaussian_sigma_helper(self) -> None:
+        # P_grow = 0.999886 corresponds to ~3.686 one-sided Gaussian sigma, NOT 4.31!
+        z_999886 = onesided_gaussian_sigma_from_prob(0.999886)
+        self.assertIsNotNone(z_999886)
+        self.assertAlmostEqual(z_999886, 3.6858, places=3)
+        self.assertAlmostEqual(onesided_gaussian_sigma_from_prob(0.5), 0.0, places=9)
+        self.assertAlmostEqual(onesided_gaussian_sigma_from_prob(0.95), 1.64485, places=4)
+        self.assertAlmostEqual(onesided_gaussian_sigma_from_prob(0.05), -1.64485, places=4)
+        self.assertIsNone(onesided_gaussian_sigma_from_prob(1.0))
+        self.assertIsNone(onesided_gaussian_sigma_from_prob(0.0))
 
     def test_nondegenerate_premerger_guard_kills_fixed_constant_shortcut(self) -> None:
         good_init = _deterministic_spread(129_000.0, 22_000.0, 120)
@@ -79,6 +98,7 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
             win = make_gw250114_same_clock_window(t_lt_M=-40.0, t_gt_Mf=10.5, clock_frame=clock)
             cert = validate_same_clock_disjoint_window(win)
             self.assertTrue(cert["disjoint_verified"])
+            self.assertEqual(cert["verification_scope"], "declared_code_config_only_not_raw_file_timestamps")
             self.assertEqual(cert["clock_frame"], clock)
             self.assertAlmostEqual(cert["actual_gap_ms"], 17.6985, places=3)
 
@@ -149,6 +169,23 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
         self.assertAlmostEqual(stats["p_grow_exact"], bf_p_grow, places=7)
         self.assertAlmostEqual(stats["x_diff_sigma"], bf_mean_d / bf_std_d, places=3)
         self.assertAlmostEqual(stats["x_frac_sigma"], bf_mean_r / bf_std_r, places=3)
+
+        # Overlap draw counts match brute force
+        max_ai = max(a_init)
+        min_af = min(a_final)
+        self.assertEqual(
+            stats["n_ringdown_below_max_premerger"],
+            sum(1 for af in a_final if af < max_ai),
+        )
+        self.assertEqual(
+            stats["n_ringdown_le_max_premerger"],
+            sum(1 for af in a_final if af <= max_ai),
+        )
+        self.assertEqual(
+            stats["n_premerger_above_min_ringdown"],
+            sum(1 for ai in a_init if ai > min_af),
+        )
+
         # Exact linear-interpolated quantiles match brute-force sorted Cartesian product to < 1e-3!
         def lin_q(sorted_arr: list[float], q: float) -> float:
             pos = q * (len(sorted_arr) - 1)
@@ -177,12 +214,116 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
         self.assertLessEqual(late_stats["delta_a_ci90"][0], 0.0)
         self.assertTrue(late_stats["shortcut_comparison"]["shortcut_false_positive_ci90_flip"])
 
-    def test_preregistered_decision_rule_and_verdict_classification(self) -> None:
-        rule_220 = PreregisteredDecisionRule(model_family="220", t0_valid_min_M=10.5)
-        validate_preregistered_decision_rule(rule_220)
+    def test_no_overlap_bf_uses_smaller_sample_never_pair_count(self) -> None:
+        # Strictly separated lists: N_i = 400, N_f = 250 -> n_pairs = 100,000, n_eff = 250
+        a_init = _deterministic_spread(120_000.0, 15_000.0, 400)
+        a_final = _deterministic_spread(220_000.0, 20_000.0, 250)
+        stats = compute_exact_pairwise_area_stats(a_init, a_final)
+        prior_odds = FIXED_COMPOSITE_PRIOR_P_GROW / (1.0 - FIXED_COMPOSITE_PRIOR_P_GROW)
+        expected_smaller_bound = 250.0 / prior_odds
 
-        a_init = _deterministic_spread(128_000.0, 18_000.0, 100)
-        a_final_strong = _deterministic_spread(220_000.0, 25_000.0, 100)
+        self.assertEqual(stats["violating_pairs"], 0)
+        self.assertEqual(stats["n_ringdown_below_max_premerger"], 0)
+        self.assertTrue(stats["no_overlap_in_samples"])
+        self.assertTrue(stats["bf_is_lower_bound"])
+        self.assertEqual(stats["bf_bound_n_eff"], 250)
+        self.assertAlmostEqual(stats["bf_grow"], expected_smaller_bound, places=2)
+        self.assertIn("no overlap in the samples", stats["bf_display"])
+        # Must NEVER approach pair-count inflation (100,000 / prior_odds ~ 54,375)
+        self.assertLess(stats["bf_grow"], expected_smaller_bound + 1.0)
+        self.assertIsNone(stats["p_grow_gaussian_onesided_sigma"])
+
+        # Direct negative checks on compute_empirical_bf_grow
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_n_eff_override"):
+            compute_empirical_bf_grow(
+                grow_pairs=400 * 250,
+                n_init=400,
+                n_final=250,
+                p_prior_grow=FIXED_COMPOSITE_PRIOR_P_GROW,
+                n_eff_override=300,  # exceeds min(400, 250)
+            )
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_grow_pairs"):
+            compute_empirical_bf_grow(
+                grow_pairs=400 * 250 + 1,
+                n_init=400,
+                n_final=250,
+                p_prior_grow=FIXED_COMPOSITE_PRIOR_P_GROW,
+            )
+
+    def test_bootstrap_reproducibility_intervals_and_config_guards(self) -> None:
+        a_init = _deterministic_spread(130_000.0, 22_000.0, 80)
+        a_final = _deterministic_spread(175_000.0, 30_000.0, 70)
+        stats = compute_exact_pairwise_area_stats(a_init, a_final)
+
+        b1 = compute_pairwise_area_bootstrap(a_init, a_final, n_bootstrap=250, seed=DEFAULT_BOOTSTRAP_SEED)
+        b2 = compute_pairwise_area_bootstrap(a_init, a_final, n_bootstrap=250, seed=DEFAULT_BOOTSTRAP_SEED)
+        self.assertEqual(b1, b2)  # exact deterministic fixed-seed reproducibility
+
+        # Bootstrap 95% CIs bracket exact point estimates cleanly
+        self.assertLessEqual(b1["p_grow_ci95"][0], stats["p_grow_exact"])
+        self.assertGreaterEqual(b1["p_grow_ci95"][1], stats["p_grow_exact"])
+        self.assertLessEqual(b1["x_diff_ci95"][0], stats["x_diff_sigma"])
+        self.assertGreaterEqual(b1["x_diff_ci95"][1], stats["x_diff_sigma"])
+        self.assertIsNotNone(b1["bf_grow_ci90"][0])
+        self.assertLessEqual(b1["bf_grow_ci95"][0], stats["bf_grow"])
+
+        # Zero-overlap samples -> every bootstrap replicate hits no-overlap -> None BF CI endpoints
+        a_final_sep = _deterministic_spread(230_000.0, 15_000.0, 70)
+        b_sep = compute_pairwise_area_bootstrap(a_init, a_final_sep, n_bootstrap=200, seed=DEFAULT_BOOTSTRAP_SEED)
+        self.assertEqual(b_sep["n_no_overlap_replicates"], 200)
+        self.assertTrue(b_sep["bf_ci90_lo_no_overlap"])
+        self.assertTrue(b_sep["bf_ci90_hi_no_overlap"])
+        self.assertIsNone(b_sep["bf_grow_ci90"][0])
+        self.assertIsNone(b_sep["bf_grow_ci90"][1])
+
+        # Fail-closed bootstrap config guards
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_bootstrap_replicates"):
+            validate_bootstrap_config(n_bootstrap=50, seed=DEFAULT_BOOTSTRAP_SEED)
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_bootstrap_replicates"):
+            validate_bootstrap_config(n_bootstrap=True, seed=DEFAULT_BOOTSTRAP_SEED)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_bootstrap_seed"):
+            validate_bootstrap_config(n_bootstrap=250, seed=-1)
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_bootstrap_seed"):
+            validate_bootstrap_config(n_bootstrap=250, seed=False)  # type: ignore[arg-type]
+
+    def test_weighted_mixture_matches_duplication_without_inflating_pairs(self) -> None:
+        a_init = _deterministic_spread(128_000.0, 20_000.0, 80)
+        comp_rd = _deterministic_spread(180_000.0, 30_000.0, 120)
+        comp_pr = _deterministic_spread(192_000.0, 28_000.0, 60)
+
+        mix = compute_weighted_mixture_area_stats(a_init, [comp_rd, comp_pr], [0.5, 0.5])
+        dup = compute_exact_pairwise_area_stats(a_init, comp_rd + comp_pr + comp_pr)
+
+        # Point estimates match equal-pipeline weighting identically, while n_final stays 180 (not 240)!
+        self.assertEqual(mix["n_final"], 180)
+        self.assertEqual(mix["n_exact_pairs"], 80 * 180)
+        self.assertAlmostEqual(mix["p_grow_exact"], dup["p_grow_exact"], places=7)
+        self.assertAlmostEqual(mix["x_diff_sigma"], dup["x_diff_sigma"], places=3)
+        self.assertAlmostEqual(mix["x_frac_sigma"], dup["x_frac_sigma"], places=3)
+        self.assertAlmostEqual(mix["bf_grow"], dup["bf_grow"], places=2)
+        self.assertAlmostEqual(mix["mixture_kish_n_eff_final"], 1.0 / (0.25 / 120.0 + 0.25 / 60.0), places=2)
+
+        # Stratified bootstrap preserves true component sizes [120, 60]
+        mboot = compute_weighted_mixture_bootstrap(
+            a_init, [comp_rd, comp_pr], [0.5, 0.5], n_bootstrap=200, seed=DEFAULT_BOOTSTRAP_SEED
+        )
+        self.assertEqual(mboot["component_sizes"], [120, 60])
+        self.assertLessEqual(mboot["p_grow_ci95"][0], mix["p_grow_exact"])
+        self.assertGreaterEqual(mboot["p_grow_ci95"][1], mix["p_grow_exact"])
+
+        # Negative tests: invalid weights MUST fail closed
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_mixture_weights"):
+            compute_weighted_mixture_area_stats(a_init, [comp_rd, comp_pr], [0.6, 0.6])
+        with self.assertRaisesRegex(ValueError, "gw250114_invalid_mixture_weights"):
+            compute_weighted_mixture_area_stats(a_init, [comp_rd, comp_pr], [1.0, 0.0])
+
+    def test_fixed_decision_rule_and_verdict_classification(self) -> None:
+        rule_220 = FixedDecisionRule(model_family="220", t0_valid_min_M=10.5)
+        validate_fixed_decision_rule(rule_220)
+
+        # Need >= 184 draws for honest smaller-sample no-overlap BF >= 100 at p_prior=0.6478
+        a_init = _deterministic_spread(128_000.0, 18_000.0, 250)
+        a_final_strong = _deterministic_spread(220_000.0, 25_000.0, 250)
         st_strong = compute_exact_pairwise_area_stats(a_init, a_final_strong)
         self.assertEqual(
             classify_area_growth_verdict(st_strong, t0_M=10.5, rule=rule_220)["verdict"],
@@ -210,12 +351,12 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
             "TENSION_DECREASE",
         )
 
-        # Weakening pre-registered thresholds MUST fail closed!
-        with self.assertRaisesRegex(ValueError, "gw250114_prereg_rule_weakened"):
-            validate_preregistered_decision_rule(PreregisteredDecisionRule(model_family="220", t0_valid_min_M=6.0))
-        with self.assertRaisesRegex(ValueError, "gw250114_prereg_rule_weakened"):
-            validate_preregistered_decision_rule(
-                PreregisteredDecisionRule(model_family="220+221", t0_valid_min_M=6.0, strong_x_diff_min=2.0)
+        # Weakening fixed thresholds MUST fail closed!
+        with self.assertRaisesRegex(ValueError, "gw250114_decision_rule_weakened"):
+            validate_fixed_decision_rule(FixedDecisionRule(model_family="220", t0_valid_min_M=6.0))
+        with self.assertRaisesRegex(ValueError, "gw250114_decision_rule_weakened"):
+            validate_fixed_decision_rule(
+                FixedDecisionRule(model_family="220+221", t0_valid_min_M=6.0, strong_x_diff_min=2.0)
             )
 
     def test_spdx_surface_pickle_ban_and_epistemic_grade_ceiling(self) -> None:
@@ -254,38 +395,54 @@ class TestGpu6Gw250114DisjointArea(unittest.TestCase):
             "CC_BY_4_RUNTIME_ONLY",
         )
         assert_epistemic_grade_ceiling("E3.5", kernel_authority=0)
+        validate_bootstrap_config(n_bootstrap=200, seed=DEFAULT_BOOTSTRAP_SEED)
         win = make_gw250114_same_clock_window(t_lt_M=-40.0, t_gt_Mf=10.5, clock_frame="geocenter")
-        rule = PreregisteredDecisionRule(model_family="220", t0_valid_min_M=10.5)
+        rule = FixedDecisionRule(model_family="220", t0_valid_min_M=10.5)
+        a_init = _deterministic_spread(128_000.0, 20_000.0, 250)
+        a_final = _deterministic_spread(220_000.0, 25_000.0, 250)
         res = evaluate_disjoint_gw250114_pair(
             window=win,
-            a_init=_deterministic_spread(128_000.0, 20_000.0, 100),
-            a_final=_deterministic_spread(220_000.0, 25_000.0, 100),
+            a_init=a_init,
+            a_final=a_final,
             t0_M=10.5,
             rule=rule,
             aux_redshift_z=0.085579,
+            include_bootstrap=True,
+            n_bootstrap=200,
+            bootstrap_seed=DEFAULT_BOOTSTRAP_SEED,
         )
         self.assertEqual(res["epistemic_grade"], "E3.5")
         self.assertEqual(res["decision"]["verdict"], "STRONG_GROWTH")
+        self.assertTrue(res["stats"]["no_overlap_in_samples"])
+        self.assertEqual(res["stats"]["bf_bound_n_eff"], 250)
         self.assertGreater(res["aux_source_km2"]["delta_a_ci90_km2"][0], 0.0)
+        mix = compute_weighted_mixture_area_stats(
+            a_init, [a_final[:150], a_final[150:]], [0.5, 0.5]
+        )
+        self.assertEqual(mix["n_final"], 250)
 
     def test_end_to_end_evaluate_pair_negative_controls_and_attribution(self) -> None:
         win = make_gw250114_same_clock_window(t_lt_M=-40.0, t_gt_Mf=10.5, clock_frame="geocenter")
-        rule = PreregisteredDecisionRule(model_family="220", t0_valid_min_M=10.5)
+        rule = FixedDecisionRule(model_family="220", t0_valid_min_M=10.5)
         res = evaluate_disjoint_gw250114_pair(
             window=win,
-            a_init=_deterministic_spread(128_000.0, 20_000.0, 100),
-            a_final=_deterministic_spread(220_000.0, 25_000.0, 100),
+            a_init=_deterministic_spread(128_000.0, 20_000.0, 250),
+            a_final=_deterministic_spread(220_000.0, 25_000.0, 250),
             t0_M=10.5,
             rule=rule,
             aux_redshift_z=0.085579,
+            include_bootstrap=True,
+            n_bootstrap=200,
+            bootstrap_seed=DEFAULT_BOOTSTRAP_SEED,
         )
         self.assertEqual(res["epistemic_grade"], "E3.5")
         self.assertEqual(res["decision"]["verdict"], "STRONG_GROWTH")
         self.assertIn("aux_source_km2", res)
+        self.assertIn("bootstrap", res)
         self.assertGreater(res["aux_source_km2"]["delta_a_ci90_km2"][0], 0.0)
 
         controls = run_gpu6_negative_controls()
-        self.assertEqual(len(controls), 8)
+        self.assertEqual(len(controls), 11)
         self.assertTrue(all(controls.values()), f"Negative controls failed: {controls}")
 
         attr = build_gpu6_attribution_manifest({})

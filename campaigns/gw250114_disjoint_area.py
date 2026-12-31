@@ -26,12 +26,13 @@ same-clock disjoint time-window enforcement:
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 import hashlib
 import json
 import math
 from pathlib import Path
+import random
 import re
 import tarfile
 import time
@@ -60,6 +61,25 @@ GPU6_TRUST_TIER = "class_c_empirical_unverified_by_kernel"
 MIN_PREMERGER_POSTERIOR_SAMPLES = 50
 MIN_RINGDOWN_POSTERIOR_SAMPLES = 50
 MIN_PREMERGER_REL_STD = 1e-4  # Rejects fixed-constant or near-degenerate A_init shortcuts
+
+DEFAULT_BOOTSTRAP_REPLICATES = 2000
+MIN_BOOTSTRAP_REPLICATES = 200
+DEFAULT_BOOTSTRAP_SEED = 20261230
+
+SIGMA_DEFINITION_NOTE = (
+    "X_diff = mean(Delta A) / std(Delta A) and X_frac = mean(Delta A / A_i) / std(Delta A / A_i) "
+    "follow Eq. 15 of arXiv:2509.08054 and Eq. 10 of arXiv:2509.08099; they are mean/std ratios, "
+    "not one-sided Gaussian tail-probability equivalents Phi^{-1}(P_grow)."
+)
+DISJOINTNESS_SCOPE_NOTE = (
+    "validate_same_clock_disjoint_window verifies the time-window bounds declared in code "
+    "configuration (Table 2 of arXiv:2509.08054); it does not independently inspect timestamps "
+    "or likelihood masks inside raw LVK data files."
+)
+DECISION_RULE_PROVENANCE_NOTE = (
+    "Decision rule fixed in code; linear-QNM start times (10.5 t_Mf for 220, 6 t_Mf for 220+221, "
+    "10 t_Mf for pyRing) taken from arXiv:2509.08054 and arXiv:2509.08099."
+)
 
 VALID_CLOCK_FRAMES: frozenset[str] = frozenset({"geocenter", "H1", "L1"})
 VALID_AREA_FRAMES: frozenset[str] = frozenset({"detector_frame", "source_frame"})
@@ -96,7 +116,7 @@ RETIRED_C2_FIXED_A_INIT_KM2: float = round(
     kerr_area_physical_km2(33.6, 0.05) + kerr_area_physical_km2(32.2, 0.05), 2
 )
 
-# Model linear-QNM validity onsets fixed from arXiv:2509.08054 & arXiv:2509.08099 BEFORE evaluation
+# Model linear-QNM validity onsets taken from arXiv:2509.08054 & arXiv:2509.08099 (fixed in code)
 MODEL_VALIDITY_ONSET_M: dict[str, float] = {
     "220": 10.5,
     "220+221": 6.0,
@@ -182,13 +202,13 @@ GW250114_ARCHIVES: dict[str, dict[str, Any]] = {
     },
 }
 
-# Pre-registered composite prior P_prior(Delta A > 0) from data/area_change_prior.dat
-PREREG_COMPOSITE_PRIOR_P_GROW: float = 0.647774
+# Composite prior P_prior(Delta A > 0) from data/area_change_prior.dat (fixed in code)
+FIXED_COMPOSITE_PRIOR_P_GROW: float = 0.647774
 
 
 @dataclass(frozen=True)
 class SameClockDisjointWindow:
-    """Strictly same-clock disjoint pre-merger and post-merger time windows."""
+    """Declared same-clock disjoint pre-merger and post-merger time windows (code configuration)."""
 
     inspiral_clock_frame: str
     ringdown_clock_frame: str
@@ -202,12 +222,12 @@ class SameClockDisjointWindow:
 
 
 @dataclass(frozen=True)
-class PreregisteredDecisionRule:
-    """Pre-registered GW250114 'area grew' classification thresholds (locked before evaluation)."""
+class FixedDecisionRule:
+    """GW250114 'area grew' classification thresholds (fixed in code; start times from paper)."""
 
     model_family: str
     t0_valid_min_M: float
-    p_prior_grow: float = PREREG_COMPOSITE_PRIOR_P_GROW
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW
     strong_p_min: float = 0.9973
     strong_x_diff_min: float = 3.0
     strong_bf_min: float = 100.0
@@ -314,6 +334,8 @@ def validate_same_clock_disjoint_window(window: SameClockDisjointWindow) -> dict
 
     Catches mixed-clock bugs (e.g., comparing LIGO Hanford peak against geocenter ringdown t_0)
     as well as full-IMR mode labels and touching/overlapping time windows.
+    Scope: verifies the time windows declared in code configuration only; it does not
+    independently inspect timestamps inside raw LVK data files.
     """
     iclock = window.inspiral_clock_frame.strip()
     rclock = window.ringdown_clock_frame.strip()
@@ -354,6 +376,7 @@ def validate_same_clock_disjoint_window(window: SameClockDisjointWindow) -> dict
         )
     return {
         "disjoint_verified": True,
+        "verification_scope": "declared_code_config_only_not_raw_file_timestamps",
         "clock_frame": iclock,
         "inspiral_window_s": [window.inspiral_start_s, window.inspiral_end_s],
         "ringdown_window_s": [window.ringdown_start_s, window.ringdown_end_s],
@@ -424,24 +447,126 @@ def validate_common_area_frame_and_units(
     return {"frame": inspiral_frame, "units": inspiral_units}
 
 
-def validate_preregistered_decision_rule(rule: PreregisteredDecisionRule) -> None:
-    """Fail-closed sanity check protecting pre-registered thresholds from silent weakening."""
+def validate_fixed_decision_rule(rule: FixedDecisionRule) -> None:
+    """Fail-closed sanity check protecting fixed decision-rule thresholds from silent weakening."""
     if rule.model_family not in MODEL_VALIDITY_ONSET_M:
         raise ValueError(f"gw250114_unknown_model_family: {rule.model_family!r}")
     min_onset = MODEL_VALIDITY_ONSET_M[rule.model_family]
     if not math.isfinite(rule.t0_valid_min_M) or rule.t0_valid_min_M < min_onset:
         raise ValueError(
-            f"gw250114_prereg_rule_weakened: t0_valid_min_M={rule.t0_valid_min_M} < "
-            f"pre-registered onset {min_onset} for {rule.model_family!r}"
+            f"gw250114_decision_rule_weakened: t0_valid_min_M={rule.t0_valid_min_M} < "
+            f"paper validity onset {min_onset} for {rule.model_family!r}"
         )
     if not (0.0 < rule.p_prior_grow < 1.0):
         raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={rule.p_prior_grow}")
     if not (0.99 <= rule.strong_p_min < 1.0) or rule.strong_x_diff_min < 3.0 or rule.strong_bf_min < 100.0:
-        raise ValueError("gw250114_prereg_rule_weakened: STRONG_GROWTH thresholds below pre-registered floors")
+        raise ValueError("gw250114_decision_rule_weakened: STRONG_GROWTH thresholds below fixed floors")
     if not (0.90 <= rule.consistent_p_min < rule.strong_p_min) or rule.consistent_x_diff_min < 1.645:
-        raise ValueError("gw250114_prereg_rule_weakened: CONSISTENT_GROWTH thresholds below pre-registered floors")
+        raise ValueError("gw250114_decision_rule_weakened: CONSISTENT_GROWTH thresholds below fixed floors")
     if not (0.0 < rule.tension_p_max <= 0.05):
-        raise ValueError("gw250114_prereg_rule_weakened: TENSION_DECREASE threshold invalid")
+        raise ValueError("gw250114_decision_rule_weakened: TENSION_DECREASE threshold invalid")
+
+
+def validate_bootstrap_config(*, n_bootstrap: int, seed: int) -> None:
+    """Fail-closed guard requiring deterministic non-negative integer seed and sufficient replicates."""
+    if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, int) or n_bootstrap < MIN_BOOTSTRAP_REPLICATES:
+        raise ValueError(
+            f"gw250114_invalid_bootstrap_replicates: n_bootstrap={n_bootstrap!r} < {MIN_BOOTSTRAP_REPLICATES}"
+        )
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(
+            f"gw250114_invalid_bootstrap_seed: seed={seed!r} must be a non-negative integer"
+        )
+
+
+def onesided_gaussian_sigma_from_prob(p: float) -> float | None:
+    """Return one-sided Gaussian tail equivalent Phi^{-1}(p), or None if p <= 0 or p >= 1."""
+    if not math.isfinite(p) or p <= 0.0 or p >= 1.0:
+        return None
+    if p == 0.5:
+        return 0.0
+    inv_sqrt2 = 1.0 / math.sqrt(2.0)
+    if p > 0.5:
+        target_tail = 1.0 - p
+        lo, hi = 0.0, 12.0
+        for _ in range(70):
+            mid = 0.5 * (lo + hi)
+            if 0.5 * math.erfc(mid * inv_sqrt2) > target_tail:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+    target_tail = p
+    lo, hi = 0.0, 12.0
+    for _ in range(70):
+        mid = 0.5 * (lo + hi)
+        if 0.5 * math.erfc(mid * inv_sqrt2) > target_tail:
+            lo = mid
+        else:
+            hi = mid
+    return -0.5 * (lo + hi)
+
+
+def compute_empirical_bf_grow(
+    *,
+    grow_pairs: int,
+    n_init: int,
+    n_final: int,
+    p_prior_grow: float,
+    n_eff_override: int | None = None,
+) -> dict[str, Any]:
+    """Compute prior-adjusted BF_grow with an honest smaller-sample scale on zero overlap.
+
+    When zero pairs violate A_f > A_i, we NEVER treat N_i * N_f pairs as independent draws;
+    instead we flag `no_overlap_in_samples = True` and report the smaller-sample lower-bound
+    scale `n_eff / prior_odds` where `n_eff = min(N_i, N_f)` (or an explicit conservative
+    effective sample size `n_eff_override <= min(N_i, N_f)`).
+    """
+    if n_init <= 0 or n_final <= 0:
+        raise ValueError(f"gw250114_invalid_sample_counts: n_init={n_init}, n_final={n_final}")
+    n_pairs = n_init * n_final
+    if grow_pairs < 0 or grow_pairs > n_pairs:
+        raise ValueError(f"gw250114_invalid_grow_pairs: grow_pairs={grow_pairs} outside [0, {n_pairs}]")
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+
+    violating_pairs = n_pairs - grow_pairs
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+    n_eff = min(n_init, n_final)
+    if n_eff_override is not None:
+        if n_eff_override <= 0 or n_eff_override > n_eff:
+            raise ValueError(
+                f"gw250114_invalid_n_eff_override: {n_eff_override} outside (0, {n_eff}]"
+            )
+        n_eff = int(n_eff_override)
+
+    if violating_pairs == 0:
+        # Honest smaller-sample scale (p_eff = n_eff / (n_eff + 1) => odds = n_eff), NEVER n_pairs!
+        bf_lower = float(n_eff) / prior_odds
+        return {
+            "bf_grow": round(bf_lower, 4),
+            "bf_is_lower_bound": True,
+            "no_overlap_in_samples": True,
+            "bf_bound_n_eff": int(n_eff),
+            "bf_display": f"no overlap in the samples (>{bf_lower:.0f} at n_eff={n_eff})",
+        }
+    if grow_pairs == 0:
+        return {
+            "bf_grow": 0.0,
+            "bf_is_lower_bound": False,
+            "no_overlap_in_samples": False,
+            "bf_bound_n_eff": None,
+            "bf_display": "0.0",
+        }
+    p_grow = grow_pairs / float(n_pairs)
+    bf = (p_grow / (1.0 - p_grow)) / prior_odds
+    return {
+        "bf_grow": round(bf, 4),
+        "bf_is_lower_bound": False,
+        "no_overlap_in_samples": False,
+        "bf_bound_n_eff": None,
+        "bf_display": f"{bf:.1f}",
+    }
 
 
 def _sorted_quantile(sorted_vals: Sequence[float], q: float) -> float:
@@ -562,11 +687,25 @@ def _exact_pairwise_quantile_frac(
     return v_lo * (1.0 - frac) + v_hi * frac
 
 
+def _bootstrap_bf_quantile(sorted_bf: Sequence[float], q: float) -> float | None:
+    """Return linear-interpolated quantile of bootstrap BF values, or None if infinite (no overlap)."""
+    n = len(sorted_bf)
+    if n == 0:
+        raise ValueError("empty bootstrap array")
+    pos = max(0.0, min(1.0, q)) * (n - 1)
+    lo = int(math.floor(pos))
+    hi = min(n - 1, lo + 1)
+    if math.isinf(sorted_bf[lo]) or math.isinf(sorted_bf[hi]):
+        return None
+    frac = pos - lo
+    return round(float(sorted_bf[lo] * (1.0 - frac) + sorted_bf[hi] * frac), 4)
+
+
 def compute_exact_pairwise_area_stats(
     a_init: Sequence[float],
     a_final: Sequence[float],
     *,
-    p_prior_grow: float = PREREG_COMPOSITE_PRIOR_P_GROW,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
     a_init_fixed_shortcut: float | None = None,
     min_premerger_samples: int = MIN_PREMERGER_POSTERIOR_SAMPLES,
     min_ringdown_samples: int = MIN_RINGDOWN_POSTERIOR_SAMPLES,
@@ -575,6 +714,8 @@ def compute_exact_pairwise_area_stats(
 
     Pure Python standard library (zero Monte Carlo pairing noise, deterministic to machine precision).
     Enforces `assert_nondegenerate_premerger_posterior` fail-closed.
+    Note: `x_diff_sigma` and `x_frac_sigma` are mean/std ratios (Eq. 15 of arXiv:2509.08054),
+    not one-sided Gaussian tail equivalents (`p_grow_gaussian_onesided_sigma`).
     """
     init_chk = assert_nondegenerate_premerger_posterior(
         a_init, min_samples=min_premerger_samples
@@ -601,11 +742,12 @@ def compute_exact_pairwise_area_stats(
     var_f = sum((v - mu_f) ** 2 for v in af_sorted) / float(n_f)
     std_f = math.sqrt(max(0.0, var_f))
 
-    # Exact two-cumulant difference significance X_diff (Eq. 15 of 2509.08054 / Eq. 10 of 2509.08099)
+    # Exact two-cumulant difference ratio X_diff = mean(Delta A) / std(Delta A)
+    # (Eq. 15 of 2509.08054 / Eq. 10 of 2509.08099 — NOT a Gaussian tail probability equivalent)
     sigma_diff = math.sqrt(std_f * std_f + std_i * std_i)
     x_diff = (mu_f - mu_i) / sigma_diff if sigma_diff > 0.0 else 0.0
 
-    # Exact two-cumulant fractional-difference significance X_frac (2509.08099 Sec. .9)
+    # Exact two-cumulant fractional-difference ratio X_frac (2509.08099 Sec. .9)
     inv_ai = [1.0 / v for v in ai_sorted]
     mu_u = sum(inv_ai) / float(n_i)
     var_u = sum((u - mu_u) ** 2 for u in inv_ai) / float(n_i)
@@ -621,18 +763,18 @@ def compute_exact_pairwise_area_stats(
     p_grow = grow_pairs / float(n_pairs)
     violating_pairs = n_pairs - grow_pairs
 
-    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
-    if violating_pairs == 0:
-        # Exact Laplace / finite-sample lower bound when zero pairs violate A_f > A_i
-        p_eff = n_pairs / float(n_pairs + 1)
-        bf_grow = (p_eff / (1.0 - p_eff)) / prior_odds
-        bf_is_lower_bound = True
-    elif grow_pairs == 0:
-        bf_grow = 0.0
-        bf_is_lower_bound = False
-    else:
-        bf_grow = (p_grow / (1.0 - p_grow)) / prior_odds
-        bf_is_lower_bound = False
+    # Overlap draw counts: how many individual draws sit in the overlap region?
+    n_rd_below_max_pre = bisect_left(af_sorted, ai_sorted[-1])
+    n_rd_le_max_pre = bisect_right(af_sorted, ai_sorted[-1])
+    n_pre_above_min_rd = n_i - bisect_right(ai_sorted, af_sorted[0])
+
+    bf_info = compute_empirical_bf_grow(
+        grow_pairs=grow_pairs,
+        n_init=n_i,
+        n_final=n_f,
+        p_prior_grow=p_prior_grow,
+    )
+    z_tail = onesided_gaussian_sigma_from_prob(p_grow)
 
     # Exact order-statistic quantiles over all N_i * N_f pairs
     da_q05 = _exact_pairwise_quantile_diff(ai_sorted, af_sorted, 0.05)
@@ -672,10 +814,12 @@ def compute_exact_pairwise_area_stats(
         "a_init_mean": round(mu_i, 4),
         "a_init_std": round(std_i, 4),
         "a_init_median": round(ai_q50, 4),
+        "a_init_max": round(ai_sorted[-1], 4),
         "a_init_ci90": [round(ai_q05, 4), round(ai_q95, 4)],
         "a_final_mean": round(mu_f, 4),
         "a_final_std": round(std_f, 4),
         "a_final_median": round(af_q50, 4),
+        "a_final_min": round(af_sorted[0], 4),
         "a_final_ci90": [round(af_q05, 4), round(af_q95, 4)],
         "delta_a_mean": round(mu_f - mu_i, 4),
         "delta_a_std": round(sigma_diff, 4),
@@ -688,12 +832,19 @@ def compute_exact_pairwise_area_stats(
         "frac_delta_a_ci50": [round(r_q25, 6), round(r_q75, 6)],
         "frac_delta_a_ci90": [round(r_q05, 6), round(r_q95, 6)],
         "p_grow_exact": round(p_grow, 8),
+        "p_grow_gaussian_onesided_sigma": round(z_tail, 4) if z_tail is not None else None,
         "violating_pairs": int(violating_pairs),
+        "n_ringdown_below_max_premerger": int(n_rd_below_max_pre),
+        "n_ringdown_le_max_premerger": int(n_rd_le_max_pre),
+        "n_premerger_above_min_ringdown": int(n_pre_above_min_rd),
         "x_diff_sigma": round(x_diff, 4),
         "x_frac_sigma": round(x_frac, 4),
         "p_prior_grow": round(p_prior_grow, 6),
-        "bf_grow": round(bf_grow, 4),
-        "bf_is_lower_bound": bf_is_lower_bound,
+        "bf_grow": bf_info["bf_grow"],
+        "bf_is_lower_bound": bf_info["bf_is_lower_bound"],
+        "no_overlap_in_samples": bf_info["no_overlap_in_samples"],
+        "bf_bound_n_eff": bf_info["bf_bound_n_eff"],
+        "bf_display": bf_info["bf_display"],
         "shortcut_comparison": {
             "a_init_fixed_ref": round(fixed_ref, 4),
             "delta_a_fixed_median": round(da_fixed_med, 4),
@@ -708,14 +859,526 @@ def compute_exact_pairwise_area_stats(
     }
 
 
+def compute_pairwise_area_bootstrap(
+    a_init: Sequence[float],
+    a_final: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    min_premerger_samples: int = MIN_PREMERGER_POSTERIOR_SAMPLES,
+    min_ringdown_samples: int = MIN_RINGDOWN_POSTERIOR_SAMPLES,
+) -> dict[str, Any]:
+    """Fixed-seed nonparametric bootstrap over BOTH posterior lists (`a_init` and `a_final`).
+
+    Quantifies finite-sample sampling uncertainty on `P_grow`, `BF_grow`, and `X_diff`
+    using exact prefix-sum pair counting on each bootstrap resample (zero external deps).
+    """
+    init_chk = assert_nondegenerate_premerger_posterior(
+        a_init, min_samples=min_premerger_samples
+    )
+    validate_bootstrap_config(n_bootstrap=n_bootstrap, seed=seed)
+    n_f = len(a_final)
+    if n_f < min_ringdown_samples:
+        raise ValueError(
+            f"gw250114_insufficient_ringdown_samples: n={n_f} < min={min_ringdown_samples}"
+        )
+    af_vals = [float(v) for v in a_final]
+    if any((not math.isfinite(v)) or v <= 0.0 for v in af_vals):
+        raise ValueError("gw250114_invalid_area_samples: all post-merger areas must be finite positive")
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+
+    ai_sorted = sorted(float(v) for v in a_init)
+    af_sorted = sorted(af_vals)
+    n_i = len(ai_sorted)
+    n_pairs = n_i * n_f
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+
+    mu_i0 = float(init_chk["mean"])
+    mu_f0 = sum(af_sorted) / float(n_f)
+    ai_c = [v - mu_i0 for v in ai_sorted]
+    ai_c2 = [d * d for d in ai_c]
+    af_c = [v - mu_f0 for v in af_sorted]
+    af_c2 = [d * d for d in af_c]
+    c_idx = [bisect_left(ai_sorted, af) for af in af_sorted]
+
+    rng = random.Random(seed)
+    p_boot: list[float] = []
+    x_boot: list[float] = []
+    bf_boot: list[float] = []
+    n_no_overlap = 0
+
+    for _ in range(n_bootstrap):
+        w_i = [0] * n_i
+        dm_i_sum = 0.0
+        dm_i2_sum = 0.0
+        for _ in range(n_i):
+            idx = rng.randrange(n_i)
+            w_i[idx] += 1
+            dm_i_sum += ai_c[idx]
+            dm_i2_sum += ai_c2[idx]
+        prefix_i = [0] * (n_i + 1)
+        acc = 0
+        for j, mult in enumerate(w_i):
+            acc += mult
+            prefix_i[j + 1] = acc
+
+        grow_b = 0
+        dm_f_sum = 0.0
+        dm_f2_sum = 0.0
+        for _ in range(n_f):
+            k = rng.randrange(n_f)
+            grow_b += prefix_i[c_idx[k]]
+            dm_f_sum += af_c[k]
+            dm_f2_sum += af_c2[k]
+
+        p_b = grow_b / float(n_pairs)
+        p_boot.append(p_b)
+
+        dm_i = dm_i_sum / float(n_i)
+        var_i = max(0.0, dm_i2_sum / float(n_i) - dm_i * dm_i)
+        dm_f = dm_f_sum / float(n_f)
+        var_f = max(0.0, dm_f2_sum / float(n_f) - dm_f * dm_f)
+        sig_b = math.sqrt(var_f + var_i)
+        x_boot.append(((mu_f0 + dm_f) - (mu_i0 + dm_i)) / sig_b if sig_b > 0.0 else 0.0)
+
+        if grow_b == n_pairs:
+            bf_boot.append(math.inf)
+            n_no_overlap += 1
+        elif grow_b == 0:
+            bf_boot.append(0.0)
+        else:
+            bf_boot.append((p_b / (1.0 - p_b)) / prior_odds)
+
+    p_boot.sort()
+    x_boot.sort()
+    bf_boot.sort()
+
+    p_mean = sum(p_boot) / float(n_bootstrap)
+    p_std = math.sqrt(max(0.0, sum((v - p_mean) ** 2 for v in p_boot) / float(n_bootstrap)))
+    x_mean = sum(x_boot) / float(n_bootstrap)
+    x_std = math.sqrt(max(0.0, sum((v - x_mean) ** 2 for v in x_boot) / float(n_bootstrap)))
+
+    bf_q025 = _bootstrap_bf_quantile(bf_boot, 0.025)
+    bf_q05 = _bootstrap_bf_quantile(bf_boot, 0.05)
+    bf_q50 = _bootstrap_bf_quantile(bf_boot, 0.50)
+    bf_q95 = _bootstrap_bf_quantile(bf_boot, 0.95)
+    bf_q975 = _bootstrap_bf_quantile(bf_boot, 0.975)
+    n_eff = min(n_i, n_f)
+
+    return {
+        "method": "independent_nonparametric_bootstrap_both_lists",
+        "rng_backend": "stdlib_mt19937",
+        "n_bootstrap": int(n_bootstrap),
+        "seed": int(seed),
+        "n_init": n_i,
+        "n_final": n_f,
+        "p_grow_ci90": [round(_sorted_quantile(p_boot, 0.05), 8), round(_sorted_quantile(p_boot, 0.95), 8)],
+        "p_grow_ci95": [round(_sorted_quantile(p_boot, 0.025), 8), round(_sorted_quantile(p_boot, 0.975), 8)],
+        "p_grow_boot_std": round(p_std, 8),
+        "x_diff_ci90": [round(_sorted_quantile(x_boot, 0.05), 4), round(_sorted_quantile(x_boot, 0.95), 4)],
+        "x_diff_ci95": [round(_sorted_quantile(x_boot, 0.025), 4), round(_sorted_quantile(x_boot, 0.975), 4)],
+        "x_diff_boot_std": round(x_std, 4),
+        "bf_grow_median": bf_q50,
+        "bf_grow_ci90": [bf_q05, bf_q95],
+        "bf_grow_ci95": [bf_q025, bf_q975],
+        "bf_ci90_lo_no_overlap": bf_q05 is None,
+        "bf_ci90_hi_no_overlap": bf_q95 is None,
+        "bf_ci95_lo_no_overlap": bf_q025 is None,
+        "bf_ci95_hi_no_overlap": bf_q975 is None,
+        "n_no_overlap_replicates": int(n_no_overlap),
+        "frac_no_overlap_replicates": round(n_no_overlap / float(n_bootstrap), 6),
+        "bf_smaller_sample_lower_bound": round(float(n_eff) / prior_odds, 4),
+        "bf_smaller_sample_n_eff": int(n_eff),
+    }
+
+
+def _validate_weighted_components(
+    components: Sequence[Sequence[float]],
+    weights: Sequence[float],
+    *,
+    min_ringdown_samples: int = MIN_RINGDOWN_POSTERIOR_SAMPLES,
+) -> tuple[list[list[float]], list[float]]:
+    if not components or len(components) != len(weights):
+        raise ValueError(
+            f"gw250114_invalid_mixture_weights: n_components={len(components)} != n_weights={len(weights)}"
+        )
+    w_list = [float(w) for w in weights]
+    if any((not math.isfinite(w)) or w <= 0.0 for w in w_list):
+        raise ValueError(f"gw250114_invalid_mixture_weights: all weights must be finite positive ({w_list})")
+    if abs(sum(w_list) - 1.0) > 1e-9:
+        raise ValueError(f"gw250114_invalid_mixture_weights: sum(weights)={sum(w_list):.12f} != 1.0")
+    sorted_comps: list[list[float]] = []
+    for idx, comp in enumerate(components):
+        if len(comp) < min_ringdown_samples:
+            raise ValueError(
+                f"gw250114_insufficient_ringdown_samples: component[{idx}] n={len(comp)} < {min_ringdown_samples}"
+            )
+        vals = sorted(float(v) for v in comp)
+        if any((not math.isfinite(v)) or v <= 0.0 for v in vals):
+            raise ValueError("gw250114_invalid_area_samples: all component areas must be finite positive")
+        sorted_comps.append(vals)
+    return sorted_comps, w_list
+
+
+def compute_weighted_mixture_area_stats(
+    a_init: Sequence[float],
+    components: Sequence[Sequence[float]],
+    weights: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    a_init_fixed_shortcut: float | None = None,
+    min_premerger_samples: int = MIN_PREMERGER_POSTERIOR_SAMPLES,
+    min_ringdown_samples: int = MIN_RINGDOWN_POSTERIOR_SAMPLES,
+) -> dict[str, Any]:
+    """Compute exact weighted-mixture statistics over multiple post-merger ensembles without duplication.
+
+    For `ringdown (4,000 draws)` + `pyRing (2,000 draws)` at `weights=(0.5, 0.5)`, point estimates
+    match equal-pipeline weighting without inflating sample count or distinct pair count.
+    """
+    init_chk = assert_nondegenerate_premerger_posterior(
+        a_init, min_samples=min_premerger_samples
+    )
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+    sorted_comps, w_list = _validate_weighted_components(
+        components, weights, min_ringdown_samples=min_ringdown_samples
+    )
+    ai_sorted = sorted(float(v) for v in a_init)
+    n_i = len(ai_sorted)
+    comp_sizes = [len(c) for c in sorted_comps]
+    n_distinct_f = sum(comp_sizes)
+    n_distinct_pairs = n_i * n_distinct_f
+
+    mu_i = init_chk["mean"]
+    std_i = init_chk["std"]
+    comp_means = [sum(c) / float(len(c)) for c in sorted_comps]
+    mu_f = sum(w * m for w, m in zip(w_list, comp_means))
+    m2_f = sum(
+        w * (sum((v - mu_f) ** 2 for v in c) / float(len(c)))
+        for w, c in zip(w_list, sorted_comps)
+    )
+    var_f = max(0.0, m2_f)
+    std_f = math.sqrt(var_f)
+
+    sigma_diff = math.sqrt(std_f * std_f + std_i * std_i)
+    x_diff = (mu_f - mu_i) / sigma_diff if sigma_diff > 0.0 else 0.0
+
+    inv_ai = [1.0 / v for v in ai_sorted]
+    mu_u = sum(inv_ai) / float(n_i)
+    var_u = sum((u - mu_u) ** 2 for u in inv_ai) / float(n_i)
+    mu_frac = mu_f * mu_u - 1.0
+    var_frac = (var_f * var_u) + (var_f * mu_u * mu_u) + (mu_f * mu_f * var_u)
+    std_frac = math.sqrt(max(0.0, var_frac))
+    x_frac = mu_frac / std_frac if std_frac > 0.0 else 0.0
+
+    p_grow = 0.0
+    violating_distinct = 0
+    grow_distinct = 0
+    per_comp_below_max_pre: list[int] = []
+    per_comp_le_max_pre: list[int] = []
+    for w, c in zip(w_list, sorted_comps):
+        gp = sum(bisect_left(ai_sorted, af) for af in c)
+        np_c = n_i * len(c)
+        p_grow += w * (gp / float(np_c))
+        grow_distinct += gp
+        violating_distinct += np_c - gp
+        per_comp_below_max_pre.append(bisect_left(c, ai_sorted[-1]))
+        per_comp_le_max_pre.append(bisect_right(c, ai_sorted[-1]))
+
+    min_af_all = min(c[0] for c in sorted_comps)
+    max_af_all = max(c[-1] for c in sorted_comps)
+    n_pre_above_min_rd = n_i - bisect_right(ai_sorted, min_af_all)
+
+    # Kish effective sample size for weighted mixture
+    kish_n_eff_f = 1.0 / sum((w * w) / float(len(c)) for w, c in zip(w_list, sorted_comps))
+    n_eff_mix = min(n_i, max(1, int(math.floor(kish_n_eff_f))))
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+    if violating_distinct == 0:
+        bf_lower = float(n_eff_mix) / prior_odds
+        bf_grow = round(bf_lower, 4)
+        bf_is_lower_bound = True
+        no_overlap = True
+        bf_bound_n_eff: int | None = int(n_eff_mix)
+        bf_display = f"no overlap in the samples (>{bf_lower:.0f} at n_eff={n_eff_mix})"
+    elif grow_distinct == 0:
+        bf_grow = 0.0
+        bf_is_lower_bound = False
+        no_overlap = False
+        bf_bound_n_eff = None
+        bf_display = "0.0"
+    else:
+        bf_val = (p_grow / (1.0 - p_grow)) / prior_odds
+        bf_grow = round(bf_val, 4)
+        bf_is_lower_bound = False
+        no_overlap = False
+        bf_bound_n_eff = None
+        bf_display = f"{bf_val:.1f}"
+
+    z_tail = onesided_gaussian_sigma_from_prob(p_grow)
+
+    def _mix_q_diff(q: float) -> float:
+        lo = min_af_all - ai_sorted[-1]
+        hi = max_af_all - ai_sorted[0]
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            cdf = sum(
+                w * (_count_diff_le(ai_sorted, c, mid) / float(n_i * len(c)))
+                for w, c in zip(w_list, sorted_comps)
+            )
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    def _mix_q_frac(q: float) -> float:
+        lo = (min_af_all / ai_sorted[-1]) - 1.0
+        hi = (max_af_all / ai_sorted[0]) - 1.0
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            cdf = sum(
+                w * (_count_frac_le(ai_sorted, c, mid) / float(n_i * len(c)))
+                for w, c in zip(w_list, sorted_comps)
+            )
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    def _mix_q_af(q: float) -> float:
+        lo, hi = min_af_all, max_af_all
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            cdf = sum(w * (bisect_right(c, mid) / float(len(c))) for w, c in zip(w_list, sorted_comps))
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    da_q05, da_q25, da_q50, da_q75, da_q95 = (_mix_q_diff(q) for q in (0.05, 0.25, 0.50, 0.75, 0.95))
+    r_q05, r_q25, r_q50, r_q75, r_q95 = (_mix_q_frac(q) for q in (0.05, 0.25, 0.50, 0.75, 0.95))
+    af_q05, af_q50, af_q95 = (_mix_q_af(q) for q in (0.05, 0.50, 0.95))
+    ai_q05, ai_q50, ai_q95 = (_sorted_quantile(ai_sorted, q) for q in (0.05, 0.50, 0.95))
+
+    fixed_ref = float(a_init_fixed_shortcut) if a_init_fixed_shortcut is not None else ai_q50
+    da_fixed_lo90 = af_q05 - fixed_ref
+    da_fixed_med = af_q50 - fixed_ref
+    da_fixed_hi90 = af_q95 - fixed_ref
+    width_full = da_q95 - da_q05
+    width_fixed = da_fixed_hi90 - da_fixed_lo90
+    width_inflation = (width_full / width_fixed) if width_fixed > 0.0 else 1.0
+    x_diff_fixed = ((mu_f - fixed_ref) / std_f) if std_f > 0.0 else 0.0
+    p_grow_fixed = sum(
+        w * ((len(c) - bisect_left(c, fixed_ref)) / float(len(c)))
+        for w, c in zip(w_list, sorted_comps)
+    )
+
+    return {
+        "n_init": n_i,
+        "n_final": n_distinct_f,
+        "n_exact_pairs": n_distinct_pairs,
+        "mixture_component_sizes": comp_sizes,
+        "mixture_component_weights": [round(w, 6) for w in w_list],
+        "mixture_kish_n_eff_final": round(kish_n_eff_f, 2),
+        "a_init_mean": round(mu_i, 4),
+        "a_init_std": round(std_i, 4),
+        "a_init_median": round(ai_q50, 4),
+        "a_init_max": round(ai_sorted[-1], 4),
+        "a_init_ci90": [round(ai_q05, 4), round(ai_q95, 4)],
+        "a_final_mean": round(mu_f, 4),
+        "a_final_std": round(std_f, 4),
+        "a_final_median": round(af_q50, 4),
+        "a_final_min": round(min_af_all, 4),
+        "a_final_ci90": [round(af_q05, 4), round(af_q95, 4)],
+        "delta_a_mean": round(mu_f - mu_i, 4),
+        "delta_a_std": round(sigma_diff, 4),
+        "delta_a_median": round(da_q50, 4),
+        "delta_a_ci50": [round(da_q25, 4), round(da_q75, 4)],
+        "delta_a_ci90": [round(da_q05, 4), round(da_q95, 4)],
+        "frac_delta_a_mean": round(mu_frac, 6),
+        "frac_delta_a_std": round(std_frac, 6),
+        "frac_delta_a_median": round(r_q50, 6),
+        "frac_delta_a_ci50": [round(r_q25, 6), round(r_q75, 6)],
+        "frac_delta_a_ci90": [round(r_q05, 6), round(r_q95, 6)],
+        "p_grow_exact": round(p_grow, 8),
+        "p_grow_gaussian_onesided_sigma": round(z_tail, 4) if z_tail is not None else None,
+        "violating_pairs_distinct": int(violating_distinct),
+        "n_ringdown_below_max_premerger": int(sum(per_comp_below_max_pre)),
+        "n_ringdown_below_max_premerger_per_component": per_comp_below_max_pre,
+        "n_ringdown_le_max_premerger": int(sum(per_comp_le_max_pre)),
+        "n_premerger_above_min_ringdown": int(n_pre_above_min_rd),
+        "x_diff_sigma": round(x_diff, 4),
+        "x_frac_sigma": round(x_frac, 4),
+        "p_prior_grow": round(p_prior_grow, 6),
+        "bf_grow": bf_grow,
+        "bf_is_lower_bound": bf_is_lower_bound,
+        "no_overlap_in_samples": no_overlap,
+        "bf_bound_n_eff": bf_bound_n_eff,
+        "bf_display": bf_display,
+        "shortcut_comparison": {
+            "a_init_fixed_ref": round(fixed_ref, 4),
+            "delta_a_fixed_median": round(da_fixed_med, 4),
+            "delta_a_fixed_ci90": [round(da_fixed_lo90, 4), round(da_fixed_hi90, 4)],
+            "ci90_width_full": round(width_full, 4),
+            "ci90_width_fixed": round(width_fixed, 4),
+            "ci90_width_inflation_ratio": round(width_inflation, 4),
+            "x_diff_fixed_shortcut_sigma": round(x_diff_fixed, 4),
+            "p_grow_fixed_shortcut": round(p_grow_fixed, 8),
+            "shortcut_false_positive_ci90_flip": bool(da_fixed_lo90 > 0.0 and da_q05 <= 0.0),
+        },
+    }
+
+
+def compute_weighted_mixture_bootstrap(
+    a_init: Sequence[float],
+    components: Sequence[Sequence[float]],
+    weights: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+    min_premerger_samples: int = MIN_PREMERGER_POSTERIOR_SAMPLES,
+    min_ringdown_samples: int = MIN_RINGDOWN_POSTERIOR_SAMPLES,
+) -> dict[str, Any]:
+    """Stratified fixed-seed bootstrap over `a_init` and each component at its true sample size."""
+    init_chk = assert_nondegenerate_premerger_posterior(
+        a_init, min_samples=min_premerger_samples
+    )
+    validate_bootstrap_config(n_bootstrap=n_bootstrap, seed=seed)
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+    sorted_comps, w_list = _validate_weighted_components(
+        components, weights, min_ringdown_samples=min_ringdown_samples
+    )
+    ai_sorted = sorted(float(v) for v in a_init)
+    n_i = len(ai_sorted)
+    comp_sizes = [len(c) for c in sorted_comps]
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+
+    mu_i0 = float(init_chk["mean"])
+    ai_c = [v - mu_i0 for v in ai_sorted]
+    ai_c2 = [d * d for d in ai_c]
+    mu_ref = sum(w * (sum(c) / float(len(c))) for w, c in zip(w_list, sorted_comps))
+    comp_c = [[v - mu_ref for v in c] for c in sorted_comps]
+    comp_c2 = [[d * d for d in dc] for dc in comp_c]
+    comp_c_idx = [[bisect_left(ai_sorted, af) for af in c] for c in sorted_comps]
+
+    rng = random.Random(seed)
+    p_boot: list[float] = []
+    x_boot: list[float] = []
+    bf_boot: list[float] = []
+    n_no_overlap = 0
+
+    for _ in range(n_bootstrap):
+        w_i = [0] * n_i
+        dm_i_sum = 0.0
+        dm_i2_sum = 0.0
+        for _ in range(n_i):
+            idx = rng.randrange(n_i)
+            w_i[idx] += 1
+            dm_i_sum += ai_c[idx]
+            dm_i2_sum += ai_c2[idx]
+        prefix_i = [0] * (n_i + 1)
+        acc = 0
+        for j, mult in enumerate(w_i):
+            acc += mult
+            prefix_i[j + 1] = acc
+
+        p_b = 0.0
+        dm_f = 0.0
+        m2_f = 0.0
+        all_grow = True
+        none_grow = True
+        for w, sz, dc, dc2, cidx in zip(w_list, comp_sizes, comp_c, comp_c2, comp_c_idx):
+            gp = 0
+            s1 = 0.0
+            s2 = 0.0
+            for _ in range(sz):
+                k = rng.randrange(sz)
+                gp += prefix_i[cidx[k]]
+                s1 += dc[k]
+                s2 += dc2[k]
+            np_c = n_i * sz
+            if gp < np_c:
+                all_grow = False
+            if gp > 0:
+                none_grow = False
+            p_b += w * (gp / float(np_c))
+            dm_f += w * (s1 / float(sz))
+            m2_f += w * (s2 / float(sz))
+
+        p_boot.append(p_b)
+        dm_i = dm_i_sum / float(n_i)
+        var_i = max(0.0, dm_i2_sum / float(n_i) - dm_i * dm_i)
+        var_f = max(0.0, m2_f - dm_f * dm_f)
+        sig_b = math.sqrt(var_f + var_i)
+        x_boot.append(((mu_ref + dm_f) - (mu_i0 + dm_i)) / sig_b if sig_b > 0.0 else 0.0)
+
+        if all_grow:
+            bf_boot.append(math.inf)
+            n_no_overlap += 1
+        elif none_grow:
+            bf_boot.append(0.0)
+        else:
+            bf_boot.append((p_b / (1.0 - p_b)) / prior_odds)
+
+    p_boot.sort()
+    x_boot.sort()
+    bf_boot.sort()
+
+    p_mean = sum(p_boot) / float(n_bootstrap)
+    p_std = math.sqrt(max(0.0, sum((v - p_mean) ** 2 for v in p_boot) / float(n_bootstrap)))
+    x_mean = sum(x_boot) / float(n_bootstrap)
+    x_std = math.sqrt(max(0.0, sum((v - x_mean) ** 2 for v in x_boot) / float(n_bootstrap)))
+
+    bf_q025 = _bootstrap_bf_quantile(bf_boot, 0.025)
+    bf_q05 = _bootstrap_bf_quantile(bf_boot, 0.05)
+    bf_q50 = _bootstrap_bf_quantile(bf_boot, 0.50)
+    bf_q95 = _bootstrap_bf_quantile(bf_boot, 0.95)
+    bf_q975 = _bootstrap_bf_quantile(bf_boot, 0.975)
+    kish_n_eff_f = 1.0 / sum((w * w) / float(sz) for w, sz in zip(w_list, comp_sizes))
+    n_eff = min(n_i, max(1, int(math.floor(kish_n_eff_f))))
+
+    return {
+        "method": "stratified_nonparametric_bootstrap_weighted_mixture",
+        "rng_backend": "stdlib_mt19937",
+        "n_bootstrap": int(n_bootstrap),
+        "seed": int(seed),
+        "n_init": n_i,
+        "component_sizes": comp_sizes,
+        "component_weights": [round(w, 6) for w in w_list],
+        "p_grow_ci90": [round(_sorted_quantile(p_boot, 0.05), 8), round(_sorted_quantile(p_boot, 0.95), 8)],
+        "p_grow_ci95": [round(_sorted_quantile(p_boot, 0.025), 8), round(_sorted_quantile(p_boot, 0.975), 8)],
+        "p_grow_boot_std": round(p_std, 8),
+        "x_diff_ci90": [round(_sorted_quantile(x_boot, 0.05), 4), round(_sorted_quantile(x_boot, 0.95), 4)],
+        "x_diff_ci95": [round(_sorted_quantile(x_boot, 0.025), 4), round(_sorted_quantile(x_boot, 0.975), 4)],
+        "x_diff_boot_std": round(x_std, 4),
+        "bf_grow_median": bf_q50,
+        "bf_grow_ci90": [bf_q05, bf_q95],
+        "bf_grow_ci95": [bf_q025, bf_q975],
+        "bf_ci90_lo_no_overlap": bf_q05 is None,
+        "bf_ci90_hi_no_overlap": bf_q95 is None,
+        "bf_ci95_lo_no_overlap": bf_q025 is None,
+        "bf_ci95_hi_no_overlap": bf_q975 is None,
+        "n_no_overlap_replicates": int(n_no_overlap),
+        "frac_no_overlap_replicates": round(n_no_overlap / float(n_bootstrap), 6),
+        "bf_smaller_sample_lower_bound": round(float(n_eff) / prior_odds, 4),
+        "bf_smaller_sample_n_eff": int(n_eff),
+    }
+
+
 def classify_area_growth_verdict(
     stats: dict[str, Any],
     *,
     t0_M: float,
-    rule: PreregisteredDecisionRule,
+    rule: FixedDecisionRule,
 ) -> dict[str, Any]:
-    """Mechanically apply the pre-registered GW250114 'area grew' decision rule."""
-    validate_preregistered_decision_rule(rule)
+    """Mechanically apply the fixed GW250114 'area grew' decision rule."""
+    validate_fixed_decision_rule(rule)
     in_validity_regime = bool(t0_M >= rule.t0_valid_min_M)
     p_grow = float(stats["p_grow_exact"])
     x_diff = float(stats["x_diff_sigma"])
@@ -759,7 +1422,7 @@ def evaluate_disjoint_gw250114_pair(
     a_init: Sequence[float],
     a_final: Sequence[float],
     t0_M: float,
-    rule: PreregisteredDecisionRule,
+    rule: FixedDecisionRule,
     inspiral_frame: str = "detector_frame",
     ringdown_frame: str = "detector_frame",
     inspiral_units: str = "geom_msun2",
@@ -767,6 +1430,9 @@ def evaluate_disjoint_gw250114_pair(
     a_init_fixed_shortcut: float | None = None,
     aux_redshift_z: float | None = None,
     epistemic_grade: str = GPU6_MAX_EPISTEMIC_GRADE,
+    include_bootstrap: bool = False,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> dict[str, Any]:
     """Full fail-closed single-point evaluation of GW250114 disjoint pre-merger vs ringdown area."""
     assert_epistemic_grade_ceiling(epistemic_grade)
@@ -795,6 +1461,14 @@ def evaluate_disjoint_gw250114_pair(
         "decision": decision,
         "stats": stats,
     }
+    if include_bootstrap:
+        out["bootstrap"] = compute_pairwise_area_bootstrap(
+            a_init,
+            a_final,
+            p_prior_grow=rule.p_prior_grow,
+            n_bootstrap=n_bootstrap,
+            seed=bootstrap_seed,
+        )
     if aux_redshift_z is not None and fu["frame"] == "detector_frame" and fu["units"] == "geom_msun2":
         scale = geom_det_to_source_km2_scale(aux_redshift_z)
         sc = stats["shortcut_comparison"]
@@ -934,12 +1608,40 @@ def run_gpu6_negative_controls() -> dict[str, bool]:
     except ValueError as exc:
         controls["grade_ceiling_e4_rejected"] = "gw250114_grade_ceiling_exceeded" in str(exc)
 
-    # 7. Weakening pre-registered validity onset MUST be rejected
+    # 7. Weakening fixed decision-rule validity onset MUST be rejected
     try:
-        validate_preregistered_decision_rule(PreregisteredDecisionRule(model_family="220", t0_valid_min_M=0.0))
-        controls["weakened_prereg_onset_rejected"] = False
+        validate_fixed_decision_rule(FixedDecisionRule(model_family="220", t0_valid_min_M=0.0))
+        controls["weakened_decision_rule_onset_rejected"] = False
     except ValueError as exc:
-        controls["weakened_prereg_onset_rejected"] = "gw250114_prereg_rule_weakened" in str(exc)
+        controls["weakened_decision_rule_onset_rejected"] = "gw250114_decision_rule_weakened" in str(exc)
+
+    # 8. Invalid bootstrap configuration (too few replicates or negative seed) MUST be rejected
+    try:
+        validate_bootstrap_config(n_bootstrap=10, seed=DEFAULT_BOOTSTRAP_SEED)
+        controls["invalid_bootstrap_replicates_rejected"] = False
+    except ValueError as exc:
+        controls["invalid_bootstrap_replicates_rejected"] = "gw250114_invalid_bootstrap_replicates" in str(exc)
+
+    # 9. Zero-overlap BF MUST use smaller-sample scale min(N_i, N_f), NEVER pair count N_i * N_f
+    bf_zero = compute_empirical_bf_grow(
+        grow_pairs=200 * 100,
+        n_init=200,
+        n_final=100,
+        p_prior_grow=FIXED_COMPOSITE_PRIOR_P_GROW,
+    )
+    prior_odds_ref = FIXED_COMPOSITE_PRIOR_P_GROW / (1.0 - FIXED_COMPOSITE_PRIOR_P_GROW)
+    controls["no_overlap_bf_uses_smaller_sample_not_pairs"] = bool(
+        bf_zero["no_overlap_in_samples"]
+        and bf_zero["bf_bound_n_eff"] == 100
+        and bf_zero["bf_grow"] <= (100.0 / prior_odds_ref) + 1e-3
+    )
+
+    # 10. Invalid mixture weights (not summing to 1.0) MUST be rejected
+    try:
+        _validate_weighted_components([[100.0 + i for i in range(60)], [200.0 + i for i in range(60)]], [0.6, 0.6])
+        controls["invalid_mixture_weights_rejected"] = False
+    except ValueError as exc:
+        controls["invalid_mixture_weights_rejected"] = "gw250114_invalid_mixture_weights" in str(exc)
 
     return controls
 
@@ -967,7 +1669,7 @@ def _compute_exact_pairwise_fast(
     a_init: Sequence[float],
     a_final: Sequence[float],
     *,
-    p_prior_grow: float = PREREG_COMPOSITE_PRIOR_P_GROW,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
     a_init_fixed_shortcut: float | None = None,
 ) -> dict[str, Any]:
     """Exact N_i x N_f pairwise evaluator using numpy searchsorted when available, else stdlib.
@@ -1020,17 +1722,17 @@ def _compute_exact_pairwise_fast(
     p_grow = grow_pairs / float(n_pairs)
     violating_pairs = n_pairs - grow_pairs
 
-    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
-    if violating_pairs == 0:
-        p_eff = n_pairs / float(n_pairs + 1)
-        bf_grow = (p_eff / (1.0 - p_eff)) / prior_odds
-        bf_is_lower_bound = True
-    elif grow_pairs == 0:
-        bf_grow = 0.0
-        bf_is_lower_bound = False
-    else:
-        bf_grow = (p_grow / (1.0 - p_grow)) / prior_odds
-        bf_is_lower_bound = False
+    n_rd_below_max_pre = int(np.searchsorted(af, ai[-1], side="left"))
+    n_rd_le_max_pre = int(np.searchsorted(af, ai[-1], side="right"))
+    n_pre_above_min_rd = int(n_i - np.searchsorted(ai, af[0], side="right"))
+
+    bf_info = compute_empirical_bf_grow(
+        grow_pairs=grow_pairs,
+        n_init=n_i,
+        n_final=n_f,
+        p_prior_grow=p_prior_grow,
+    )
+    z_tail = onesided_gaussian_sigma_from_prob(p_grow)
 
     def _ord_diff(rank_1based: int) -> float:
         lo = float(af[0] - ai[-1])
@@ -1104,10 +1806,12 @@ def _compute_exact_pairwise_fast(
         "a_init_mean": round(mu_i, 4),
         "a_init_std": round(std_i, 4),
         "a_init_median": round(ai_q50, 4),
+        "a_init_max": round(float(ai[-1]), 4),
         "a_init_ci90": [round(ai_q05, 4), round(ai_q95, 4)],
         "a_final_mean": round(mu_f, 4),
         "a_final_std": round(std_f, 4),
         "a_final_median": round(af_q50, 4),
+        "a_final_min": round(float(af[0]), 4),
         "a_final_ci90": [round(af_q05, 4), round(af_q95, 4)],
         "delta_a_mean": round(mu_f - mu_i, 4),
         "delta_a_std": round(sigma_diff, 4),
@@ -1120,12 +1824,19 @@ def _compute_exact_pairwise_fast(
         "frac_delta_a_ci50": [round(r_q25, 6), round(r_q75, 6)],
         "frac_delta_a_ci90": [round(r_q05, 6), round(r_q95, 6)],
         "p_grow_exact": round(p_grow, 8),
+        "p_grow_gaussian_onesided_sigma": round(z_tail, 4) if z_tail is not None else None,
         "violating_pairs": int(violating_pairs),
+        "n_ringdown_below_max_premerger": n_rd_below_max_pre,
+        "n_ringdown_le_max_premerger": n_rd_le_max_pre,
+        "n_premerger_above_min_ringdown": n_pre_above_min_rd,
         "x_diff_sigma": round(x_diff, 4),
         "x_frac_sigma": round(x_frac, 4),
         "p_prior_grow": round(p_prior_grow, 6),
-        "bf_grow": round(bf_grow, 4),
-        "bf_is_lower_bound": bf_is_lower_bound,
+        "bf_grow": bf_info["bf_grow"],
+        "bf_is_lower_bound": bf_info["bf_is_lower_bound"],
+        "no_overlap_in_samples": bf_info["no_overlap_in_samples"],
+        "bf_bound_n_eff": bf_info["bf_bound_n_eff"],
+        "bf_display": bf_info["bf_display"],
         "shortcut_comparison": {
             "a_init_fixed_ref": round(fixed_ref, 4),
             "delta_a_fixed_median": round(da_fixed_med, 4),
@@ -1140,15 +1851,464 @@ def _compute_exact_pairwise_fast(
     }
 
 
+def _compute_pairwise_area_bootstrap_fast(
+    a_init: Sequence[float],
+    a_final: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Fixed-seed nonparametric bootstrap over BOTH posterior lists using NumPy prefix sums."""
+    try:
+        import numpy as np  # optional runtime extra
+    except ImportError:
+        return compute_pairwise_area_bootstrap(
+            a_init,
+            a_final,
+            p_prior_grow=p_prior_grow,
+            n_bootstrap=n_bootstrap,
+            seed=seed,
+        )
+
+    assert_nondegenerate_premerger_posterior(a_init)
+    validate_bootstrap_config(n_bootstrap=n_bootstrap, seed=seed)
+    ai = np.sort(np.asarray(a_init, dtype=np.float64))
+    af = np.sort(np.asarray(a_final, dtype=np.float64))
+    n_i = int(ai.size)
+    n_f = int(af.size)
+    if n_f < MIN_RINGDOWN_POSTERIOR_SAMPLES:
+        raise ValueError(
+            f"gw250114_insufficient_ringdown_samples: n={n_f} < min={MIN_RINGDOWN_POSTERIOR_SAMPLES}"
+        )
+    if not (np.all(np.isfinite(af)) and np.all(af > 0.0)):
+        raise ValueError("gw250114_invalid_area_samples: all post-merger areas must be finite positive")
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+
+    n_pairs = n_i * n_f
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+    c_idx = np.searchsorted(ai, af, side="left")
+    mu_i0 = float(np.mean(ai))
+    mu_f0 = float(np.mean(af))
+    ai_c = ai - mu_i0
+    ai_c2 = ai_c * ai_c
+    af_c = af - mu_f0
+    af_c2 = af_c * af_c
+
+    rng = np.random.default_rng(seed)
+    p_boot = np.empty(n_bootstrap, dtype=np.float64)
+    x_boot = np.empty(n_bootstrap, dtype=np.float64)
+    bf_boot: list[float] = []
+    n_no_overlap = 0
+
+    prefix_i = np.empty(n_i + 1, dtype=np.int64)
+    prefix_i[0] = 0
+    for b in range(n_bootstrap):
+        w_i = np.bincount(rng.integers(0, n_i, size=n_i), minlength=n_i).astype(np.int64, copy=False)
+        w_f = np.bincount(rng.integers(0, n_f, size=n_f), minlength=n_f).astype(np.int64, copy=False)
+        np.cumsum(w_i, out=prefix_i[1:])
+        grow_b = int(np.sum(w_f * prefix_i[c_idx]))
+        p_b = grow_b / float(n_pairs)
+        p_boot[b] = p_b
+
+        dm_i = float(np.sum(w_i * ai_c)) / float(n_i)
+        var_i = max(0.0, float(np.sum(w_i * ai_c2)) / float(n_i) - dm_i * dm_i)
+        dm_f = float(np.sum(w_f * af_c)) / float(n_f)
+        var_f = max(0.0, float(np.sum(w_f * af_c2)) / float(n_f) - dm_f * dm_f)
+        sig_b = math.sqrt(var_f + var_i)
+        x_boot[b] = ((mu_f0 + dm_f) - (mu_i0 + dm_i)) / sig_b if sig_b > 0.0 else 0.0
+
+        if grow_b == n_pairs:
+            bf_boot.append(math.inf)
+            n_no_overlap += 1
+        elif grow_b == 0:
+            bf_boot.append(0.0)
+        else:
+            bf_boot.append((p_b / (1.0 - p_b)) / prior_odds)
+
+    p_sorted = [float(v) for v in np.sort(p_boot)]
+    x_sorted = [float(v) for v in np.sort(x_boot)]
+    bf_boot.sort()
+
+    bf_q025 = _bootstrap_bf_quantile(bf_boot, 0.025)
+    bf_q05 = _bootstrap_bf_quantile(bf_boot, 0.05)
+    bf_q50 = _bootstrap_bf_quantile(bf_boot, 0.50)
+    bf_q95 = _bootstrap_bf_quantile(bf_boot, 0.95)
+    bf_q975 = _bootstrap_bf_quantile(bf_boot, 0.975)
+    n_eff = min(n_i, n_f)
+
+    return {
+        "method": "independent_nonparametric_bootstrap_both_lists",
+        "rng_backend": "numpy_pcg64",
+        "n_bootstrap": int(n_bootstrap),
+        "seed": int(seed),
+        "n_init": n_i,
+        "n_final": n_f,
+        "p_grow_ci90": [round(_sorted_quantile(p_sorted, 0.05), 8), round(_sorted_quantile(p_sorted, 0.95), 8)],
+        "p_grow_ci95": [round(_sorted_quantile(p_sorted, 0.025), 8), round(_sorted_quantile(p_sorted, 0.975), 8)],
+        "p_grow_boot_std": round(float(np.std(p_boot, ddof=0)), 8),
+        "x_diff_ci90": [round(_sorted_quantile(x_sorted, 0.05), 4), round(_sorted_quantile(x_sorted, 0.95), 4)],
+        "x_diff_ci95": [round(_sorted_quantile(x_sorted, 0.025), 4), round(_sorted_quantile(x_sorted, 0.975), 4)],
+        "x_diff_boot_std": round(float(np.std(x_boot, ddof=0)), 4),
+        "bf_grow_median": bf_q50,
+        "bf_grow_ci90": [bf_q05, bf_q95],
+        "bf_grow_ci95": [bf_q025, bf_q975],
+        "bf_ci90_lo_no_overlap": bf_q05 is None,
+        "bf_ci90_hi_no_overlap": bf_q95 is None,
+        "bf_ci95_lo_no_overlap": bf_q025 is None,
+        "bf_ci95_hi_no_overlap": bf_q975 is None,
+        "n_no_overlap_replicates": int(n_no_overlap),
+        "frac_no_overlap_replicates": round(n_no_overlap / float(n_bootstrap), 6),
+        "bf_smaller_sample_lower_bound": round(float(n_eff) / prior_odds, 4),
+        "bf_smaller_sample_n_eff": int(n_eff),
+    }
+
+
+def _compute_weighted_mixture_area_stats_fast(
+    a_init: Sequence[float],
+    components: Sequence[Sequence[float]],
+    weights: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    a_init_fixed_shortcut: float | None = None,
+) -> dict[str, Any]:
+    """Fast NumPy implementation of exact weighted-mixture statistics without draw duplication."""
+    try:
+        import numpy as np  # optional runtime extra
+    except ImportError:
+        return compute_weighted_mixture_area_stats(
+            a_init,
+            components,
+            weights,
+            p_prior_grow=p_prior_grow,
+            a_init_fixed_shortcut=a_init_fixed_shortcut,
+        )
+
+    init_chk = assert_nondegenerate_premerger_posterior(a_init)
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+    sorted_comps_py, w_list = _validate_weighted_components(components, weights)
+    ai = np.sort(np.asarray(a_init, dtype=np.float64))
+    comps = [np.asarray(c, dtype=np.float64) for c in sorted_comps_py]
+    n_i = int(ai.size)
+    comp_sizes = [int(c.size) for c in comps]
+    n_distinct_f = sum(comp_sizes)
+    n_distinct_pairs = n_i * n_distinct_f
+
+    mu_i = float(init_chk["mean"])
+    std_i = float(init_chk["std"])
+    mu_f = sum(w * float(np.mean(c)) for w, c in zip(w_list, comps))
+    var_f = max(0.0, sum(w * float(np.mean((c - mu_f) ** 2)) for w, c in zip(w_list, comps)))
+    std_f = math.sqrt(var_f)
+
+    sigma_diff = math.sqrt(std_f * std_f + std_i * std_i)
+    x_diff = (mu_f - mu_i) / sigma_diff if sigma_diff > 0.0 else 0.0
+
+    inv_ai = 1.0 / ai
+    mu_u = float(np.mean(inv_ai))
+    var_u = float(np.var(inv_ai, ddof=0))
+    mu_frac = mu_f * mu_u - 1.0
+    var_frac = (var_f * var_u) + (var_f * mu_u * mu_u) + (mu_f * mu_f * var_u)
+    std_frac = math.sqrt(max(0.0, var_frac))
+    x_frac = mu_frac / std_frac if std_frac > 0.0 else 0.0
+
+    p_grow = 0.0
+    violating_distinct = 0
+    grow_distinct = 0
+    per_comp_below_max_pre: list[int] = []
+    per_comp_le_max_pre: list[int] = []
+    for w, c in zip(w_list, comps):
+        gp = int(np.sum(np.searchsorted(ai, c, side="left")))
+        np_c = n_i * int(c.size)
+        p_grow += w * (gp / float(np_c))
+        grow_distinct += gp
+        violating_distinct += np_c - gp
+        per_comp_below_max_pre.append(int(np.searchsorted(c, ai[-1], side="left")))
+        per_comp_le_max_pre.append(int(np.searchsorted(c, ai[-1], side="right")))
+
+    min_af_all = min(float(c[0]) for c in comps)
+    max_af_all = max(float(c[-1]) for c in comps)
+    n_pre_above_min_rd = int(n_i - np.searchsorted(ai, min_af_all, side="right"))
+
+    kish_n_eff_f = 1.0 / sum((w * w) / float(sz) for w, sz in zip(w_list, comp_sizes))
+    n_eff_mix = min(n_i, max(1, int(math.floor(kish_n_eff_f))))
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+    if violating_distinct == 0:
+        bf_lower = float(n_eff_mix) / prior_odds
+        bf_grow = round(bf_lower, 4)
+        bf_is_lower_bound = True
+        no_overlap = True
+        bf_bound_n_eff: int | None = int(n_eff_mix)
+        bf_display = f"no overlap in the samples (>{bf_lower:.0f} at n_eff={n_eff_mix})"
+    elif grow_distinct == 0:
+        bf_grow = 0.0
+        bf_is_lower_bound = False
+        no_overlap = False
+        bf_bound_n_eff = None
+        bf_display = "0.0"
+    else:
+        bf_val = (p_grow / (1.0 - p_grow)) / prior_odds
+        bf_grow = round(bf_val, 4)
+        bf_is_lower_bound = False
+        no_overlap = False
+        bf_bound_n_eff = None
+        bf_display = f"{bf_val:.1f}"
+
+    z_tail = onesided_gaussian_sigma_from_prob(p_grow)
+
+    def _mix_q_diff(q: float) -> float:
+        lo = min_af_all - float(ai[-1])
+        hi = max_af_all - float(ai[0])
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            cdf = sum(
+                w * (float(n_i * c.size - np.sum(np.searchsorted(ai, c - mid, side="left"))) / float(n_i * c.size))
+                for w, c in zip(w_list, comps)
+            )
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    def _mix_q_frac(q: float) -> float:
+        lo = (min_af_all / float(ai[-1])) - 1.0
+        hi = (max_af_all / float(ai[0])) - 1.0
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            if mid <= -1.0:
+                cdf = 0.0
+            else:
+                cdf = sum(
+                    w * (float(n_i * c.size - np.sum(np.searchsorted(ai, c / (1.0 + mid), side="left"))) / float(n_i * c.size))
+                    for w, c in zip(w_list, comps)
+                )
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    def _mix_q_af(q: float) -> float:
+        lo, hi = min_af_all, max_af_all
+        for _ in range(64):
+            mid = 0.5 * (lo + hi)
+            cdf = sum(w * (float(np.searchsorted(c, mid, side="right")) / float(c.size)) for w, c in zip(w_list, comps))
+            if cdf >= q:
+                hi = mid
+            else:
+                lo = mid
+        return 0.5 * (lo + hi)
+
+    da_q05, da_q25, da_q50, da_q75, da_q95 = (_mix_q_diff(q) for q in (0.05, 0.25, 0.50, 0.75, 0.95))
+    r_q05, r_q25, r_q50, r_q75, r_q95 = (_mix_q_frac(q) for q in (0.05, 0.25, 0.50, 0.75, 0.95))
+    af_q05, af_q50, af_q95 = (_mix_q_af(q) for q in (0.05, 0.50, 0.95))
+    ai_q05, ai_q50, ai_q95 = (float(x) for x in np.percentile(ai, [5.0, 50.0, 95.0]))
+
+    fixed_ref = float(a_init_fixed_shortcut) if a_init_fixed_shortcut is not None else ai_q50
+    da_fixed_lo90 = af_q05 - fixed_ref
+    da_fixed_med = af_q50 - fixed_ref
+    da_fixed_hi90 = af_q95 - fixed_ref
+    width_full = da_q95 - da_q05
+    width_fixed = da_fixed_hi90 - da_fixed_lo90
+    width_inflation = (width_full / width_fixed) if width_fixed > 0.0 else 1.0
+    x_diff_fixed = ((mu_f - fixed_ref) / std_f) if std_f > 0.0 else 0.0
+    p_grow_fixed = sum(w * float(np.mean(c > fixed_ref)) for w, c in zip(w_list, comps))
+
+    return {
+        "n_init": n_i,
+        "n_final": n_distinct_f,
+        "n_exact_pairs": n_distinct_pairs,
+        "mixture_component_sizes": comp_sizes,
+        "mixture_component_weights": [round(w, 6) for w in w_list],
+        "mixture_kish_n_eff_final": round(kish_n_eff_f, 2),
+        "a_init_mean": round(mu_i, 4),
+        "a_init_std": round(std_i, 4),
+        "a_init_median": round(ai_q50, 4),
+        "a_init_max": round(float(ai[-1]), 4),
+        "a_init_ci90": [round(ai_q05, 4), round(ai_q95, 4)],
+        "a_final_mean": round(mu_f, 4),
+        "a_final_std": round(std_f, 4),
+        "a_final_median": round(af_q50, 4),
+        "a_final_min": round(min_af_all, 4),
+        "a_final_ci90": [round(af_q05, 4), round(af_q95, 4)],
+        "delta_a_mean": round(mu_f - mu_i, 4),
+        "delta_a_std": round(sigma_diff, 4),
+        "delta_a_median": round(da_q50, 4),
+        "delta_a_ci50": [round(da_q25, 4), round(da_q75, 4)],
+        "delta_a_ci90": [round(da_q05, 4), round(da_q95, 4)],
+        "frac_delta_a_mean": round(mu_frac, 6),
+        "frac_delta_a_std": round(std_frac, 6),
+        "frac_delta_a_median": round(r_q50, 6),
+        "frac_delta_a_ci50": [round(r_q25, 6), round(r_q75, 6)],
+        "frac_delta_a_ci90": [round(r_q05, 6), round(r_q95, 6)],
+        "p_grow_exact": round(p_grow, 8),
+        "p_grow_gaussian_onesided_sigma": round(z_tail, 4) if z_tail is not None else None,
+        "violating_pairs_distinct": int(violating_distinct),
+        "n_ringdown_below_max_premerger": int(sum(per_comp_below_max_pre)),
+        "n_ringdown_below_max_premerger_per_component": per_comp_below_max_pre,
+        "n_ringdown_le_max_premerger": int(sum(per_comp_le_max_pre)),
+        "n_premerger_above_min_ringdown": n_pre_above_min_rd,
+        "x_diff_sigma": round(x_diff, 4),
+        "x_frac_sigma": round(x_frac, 4),
+        "p_prior_grow": round(p_prior_grow, 6),
+        "bf_grow": bf_grow,
+        "bf_is_lower_bound": bf_is_lower_bound,
+        "no_overlap_in_samples": no_overlap,
+        "bf_bound_n_eff": bf_bound_n_eff,
+        "bf_display": bf_display,
+        "shortcut_comparison": {
+            "a_init_fixed_ref": round(fixed_ref, 4),
+            "delta_a_fixed_median": round(da_fixed_med, 4),
+            "delta_a_fixed_ci90": [round(da_fixed_lo90, 4), round(da_fixed_hi90, 4)],
+            "ci90_width_full": round(width_full, 4),
+            "ci90_width_fixed": round(width_fixed, 4),
+            "ci90_width_inflation_ratio": round(width_inflation, 4),
+            "x_diff_fixed_shortcut_sigma": round(x_diff_fixed, 4),
+            "p_grow_fixed_shortcut": round(p_grow_fixed, 8),
+            "shortcut_false_positive_ci90_flip": bool(da_fixed_lo90 > 0.0 and da_q05 <= 0.0),
+        },
+    }
+
+
+def _compute_weighted_mixture_bootstrap_fast(
+    a_init: Sequence[float],
+    components: Sequence[Sequence[float]],
+    weights: Sequence[float],
+    *,
+    p_prior_grow: float = FIXED_COMPOSITE_PRIOR_P_GROW,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    seed: int = DEFAULT_BOOTSTRAP_SEED,
+) -> dict[str, Any]:
+    """Stratified NumPy bootstrap over `a_init` and each component at its true draw count."""
+    try:
+        import numpy as np  # optional runtime extra
+    except ImportError:
+        return compute_weighted_mixture_bootstrap(
+            a_init,
+            components,
+            weights,
+            p_prior_grow=p_prior_grow,
+            n_bootstrap=n_bootstrap,
+            seed=seed,
+        )
+
+    assert_nondegenerate_premerger_posterior(a_init)
+    validate_bootstrap_config(n_bootstrap=n_bootstrap, seed=seed)
+    if not (0.0 < p_prior_grow < 1.0):
+        raise ValueError(f"gw250114_invalid_prior_prob: p_prior_grow={p_prior_grow}")
+    sorted_comps_py, w_list = _validate_weighted_components(components, weights)
+    ai = np.sort(np.asarray(a_init, dtype=np.float64))
+    comps = [np.asarray(c, dtype=np.float64) for c in sorted_comps_py]
+    n_i = int(ai.size)
+    comp_sizes = [int(c.size) for c in comps]
+    prior_odds = p_prior_grow / (1.0 - p_prior_grow)
+
+    mu_i0 = float(np.mean(ai))
+    ai_c = ai - mu_i0
+    ai_c2 = ai_c * ai_c
+    mu_ref = sum(w * float(np.mean(c)) for w, c in zip(w_list, comps))
+    comp_c = [c - mu_ref for c in comps]
+    comp_c2 = [dc * dc for dc in comp_c]
+    comp_c_idx = [np.searchsorted(ai, c, side="left") for c in comps]
+
+    rng = np.random.default_rng(seed)
+    p_boot = np.empty(n_bootstrap, dtype=np.float64)
+    x_boot = np.empty(n_bootstrap, dtype=np.float64)
+    bf_boot: list[float] = []
+    n_no_overlap = 0
+
+    prefix_i = np.empty(n_i + 1, dtype=np.int64)
+    prefix_i[0] = 0
+    for b in range(n_bootstrap):
+        w_i = np.bincount(rng.integers(0, n_i, size=n_i), minlength=n_i).astype(np.int64, copy=False)
+        np.cumsum(w_i, out=prefix_i[1:])
+
+        p_b = 0.0
+        dm_f = 0.0
+        m2_f = 0.0
+        all_grow = True
+        none_grow = True
+        for w, sz, dc, dc2, cidx in zip(w_list, comp_sizes, comp_c, comp_c2, comp_c_idx):
+            w_m = np.bincount(rng.integers(0, sz, size=sz), minlength=sz).astype(np.int64, copy=False)
+            gp = int(np.sum(w_m * prefix_i[cidx]))
+            np_c = n_i * sz
+            if gp < np_c:
+                all_grow = False
+            if gp > 0:
+                none_grow = False
+            p_b += w * (gp / float(np_c))
+            dm_f += w * (float(np.sum(w_m * dc)) / float(sz))
+            m2_f += w * (float(np.sum(w_m * dc2)) / float(sz))
+
+        p_boot[b] = p_b
+        dm_i = float(np.sum(w_i * ai_c)) / float(n_i)
+        var_i = max(0.0, float(np.sum(w_i * ai_c2)) / float(n_i) - dm_i * dm_i)
+        var_f = max(0.0, m2_f - dm_f * dm_f)
+        sig_b = math.sqrt(var_f + var_i)
+        x_boot[b] = ((mu_ref + dm_f) - (mu_i0 + dm_i)) / sig_b if sig_b > 0.0 else 0.0
+
+        if all_grow:
+            bf_boot.append(math.inf)
+            n_no_overlap += 1
+        elif none_grow:
+            bf_boot.append(0.0)
+        else:
+            bf_boot.append((p_b / (1.0 - p_b)) / prior_odds)
+
+    p_sorted = [float(v) for v in np.sort(p_boot)]
+    x_sorted = [float(v) for v in np.sort(x_boot)]
+    bf_boot.sort()
+
+    bf_q025 = _bootstrap_bf_quantile(bf_boot, 0.025)
+    bf_q05 = _bootstrap_bf_quantile(bf_boot, 0.05)
+    bf_q50 = _bootstrap_bf_quantile(bf_boot, 0.50)
+    bf_q95 = _bootstrap_bf_quantile(bf_boot, 0.95)
+    bf_q975 = _bootstrap_bf_quantile(bf_boot, 0.975)
+    kish_n_eff_f = 1.0 / sum((w * w) / float(sz) for w, sz in zip(w_list, comp_sizes))
+    n_eff = min(n_i, max(1, int(math.floor(kish_n_eff_f))))
+
+    return {
+        "method": "stratified_nonparametric_bootstrap_weighted_mixture",
+        "rng_backend": "numpy_pcg64",
+        "n_bootstrap": int(n_bootstrap),
+        "seed": int(seed),
+        "n_init": n_i,
+        "component_sizes": comp_sizes,
+        "component_weights": [round(w, 6) for w in w_list],
+        "p_grow_ci90": [round(_sorted_quantile(p_sorted, 0.05), 8), round(_sorted_quantile(p_sorted, 0.95), 8)],
+        "p_grow_ci95": [round(_sorted_quantile(p_sorted, 0.025), 8), round(_sorted_quantile(p_sorted, 0.975), 8)],
+        "p_grow_boot_std": round(float(np.std(p_boot, ddof=0)), 8),
+        "x_diff_ci90": [round(_sorted_quantile(x_sorted, 0.05), 4), round(_sorted_quantile(x_sorted, 0.95), 4)],
+        "x_diff_ci95": [round(_sorted_quantile(x_sorted, 0.025), 4), round(_sorted_quantile(x_sorted, 0.975), 4)],
+        "x_diff_boot_std": round(float(np.std(x_boot, ddof=0)), 4),
+        "bf_grow_median": bf_q50,
+        "bf_grow_ci90": [bf_q05, bf_q95],
+        "bf_grow_ci95": [bf_q025, bf_q975],
+        "bf_ci90_lo_no_overlap": bf_q05 is None,
+        "bf_ci90_hi_no_overlap": bf_q95 is None,
+        "bf_ci95_lo_no_overlap": bf_q025 is None,
+        "bf_ci95_hi_no_overlap": bf_q975 is None,
+        "n_no_overlap_replicates": int(n_no_overlap),
+        "frac_no_overlap_replicates": round(n_no_overlap / float(n_bootstrap), 6),
+        "bf_smaller_sample_lower_bound": round(float(n_eff) / prior_odds, 4),
+        "bf_smaller_sample_n_eff": int(n_eff),
+    }
+
+
 def run_gw250114_full_sweep(
     *,
     z16877102_dir: Path,
     z16877102_tar: Path | None = None,
     z17018009_dir: Path | None = None,
     z17018009_tar: Path | None = None,
+    n_bootstrap: int = DEFAULT_BOOTSTRAP_REPLICATES,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run the complete pre-registered GW250114 disjoint-area sweep across Zenodo 16877102 & 17018009.
+    """Run the complete GW250114 disjoint-area sweep across Zenodo 16877102 & 17018009.
 
+    Decision rule fixed in code; linear-QNM start times taken from arXiv:2509.08054 & 2509.08099.
     Requires optional `h5py` + `numpy`. Never unpickles any file (`allow_pickle=False`).
     Returns `(receipt, attribution_manifest)` with zero PII and zero raw data.
     """
@@ -1156,6 +2316,7 @@ def run_gw250114_full_sweep(
     import numpy as np  # optional runtime extra
 
     t0_wall = time.monotonic()
+    validate_bootstrap_config(n_bootstrap=n_bootstrap, seed=bootstrap_seed)
     validate_gw250114_spdx_surface("zenodo_16877102", target_surface="forge_runtime", allow_pickle=False)
     validate_gw250114_spdx_surface("zenodo_17018009", target_surface="forge_runtime", allow_pickle=False)
 
@@ -1229,22 +2390,47 @@ def run_gw250114_full_sweep(
     km2_scale = geom_det_to_source_km2_scale(z_ref)
     retired_c2_geom_equiv = RETIRED_C2_FIXED_A_INIT_KM2 / km2_scale
 
-    # Pre-registered rules (locked before evaluating any sweep)
-    rule_220 = PreregisteredDecisionRule(
+    # Decision rule fixed in code; linear-QNM start times taken from arXiv:2509.08054 & 2509.08099
+    rule_220 = FixedDecisionRule(
         model_family="220",
         t0_valid_min_M=MODEL_VALIDITY_ONSET_M["220"],
         p_prior_grow=p_prior_live,
     )
-    rule_220_221 = PreregisteredDecisionRule(
+    rule_220_221 = FixedDecisionRule(
         model_family="220+221",
         t0_valid_min_M=MODEL_VALIDITY_ONSET_M["220+221"],
         p_prior_grow=p_prior_live,
     )
-    rule_pyring = PreregisteredDecisionRule(
+    rule_pyring = FixedDecisionRule(
         model_family="pyring_220",
         t0_valid_min_M=MODEL_VALIDITY_ONSET_M["pyring_220"],
         p_prior_grow=p_prior_live,
     )
+
+    def _aux_km2_block(stats: dict[str, Any]) -> dict[str, Any]:
+        sc = stats["shortcut_comparison"]
+        return {
+            "a_init_median_km2": round(stats["a_init_median"] * km2_scale, 2),
+            "a_init_std_km2": round(stats["a_init_std"] * km2_scale, 2),
+            "a_init_ci90_km2": [
+                round(stats["a_init_ci90"][0] * km2_scale, 2),
+                round(stats["a_init_ci90"][1] * km2_scale, 2),
+            ],
+            "a_final_median_km2": round(stats["a_final_median"] * km2_scale, 2),
+            "a_final_ci90_km2": [
+                round(stats["a_final_ci90"][0] * km2_scale, 2),
+                round(stats["a_final_ci90"][1] * km2_scale, 2),
+            ],
+            "delta_a_median_km2": round(stats["delta_a_median"] * km2_scale, 2),
+            "delta_a_ci90_km2": [
+                round(stats["delta_a_ci90"][0] * km2_scale, 2),
+                round(stats["delta_a_ci90"][1] * km2_scale, 2),
+            ],
+            "delta_a_fixed_shortcut_ci90_km2": [
+                round(sc["delta_a_fixed_ci90"][0] * km2_scale, 2),
+                round(sc["delta_a_fixed_ci90"][1] * km2_scale, 2),
+            ],
+        }
 
     def eval_row(
         *,
@@ -1254,7 +2440,7 @@ def run_gw250114_full_sweep(
         t_gt_Mf: float,
         a_init_arr: Any,
         a_final_arr: Any,
-        rule: PreregisteredDecisionRule,
+        rule: FixedDecisionRule,
         mf_med: float | None = None,
         cf_med: float | None = None,
         ringdown_duration_s: float = 0.6,
@@ -1271,6 +2457,7 @@ def run_gw250114_full_sweep(
         if win.inspiral_end_s >= win.ringdown_start_s:
             win_cert: dict[str, Any] = {
                 "disjoint_verified": False,
+                "verification_scope": "declared_code_config_only_not_raw_file_timestamps",
                 "clock_frame": "geocenter",
                 "actual_gap_ms": round((win.ringdown_start_s - win.inspiral_end_s) * 1000.0, 4),
                 "warning": "touching_or_overlapping_excluded_from_disjoint_claims",
@@ -1284,8 +2471,14 @@ def run_gw250114_full_sweep(
             p_prior_grow=rule.p_prior_grow,
             a_init_fixed_shortcut=retired_c2_geom_equiv,
         )
+        boot = _compute_pairwise_area_bootstrap_fast(
+            a_init_arr,
+            a_final_arr,
+            p_prior_grow=rule.p_prior_grow,
+            n_bootstrap=n_bootstrap,
+            seed=bootstrap_seed,
+        )
         decision = classify_area_growth_verdict(stats, t0_M=t_gt_Mf, rule=rule)
-        sc = stats["shortcut_comparison"]
         row: dict[str, Any] = {
             "source": source,
             "model_family": model,
@@ -1297,28 +2490,8 @@ def run_gw250114_full_sweep(
             "mf_src_median_msun": round(mf_med / (1.0 + z_ref), 4) if mf_med is not None else None,
             "chif_median": round(cf_med, 5) if cf_med is not None else None,
             "stats_geom_det": stats,
-            "aux_source_km2": {
-                "a_init_median_km2": round(stats["a_init_median"] * km2_scale, 2),
-                "a_init_std_km2": round(stats["a_init_std"] * km2_scale, 2),
-                "a_init_ci90_km2": [
-                    round(stats["a_init_ci90"][0] * km2_scale, 2),
-                    round(stats["a_init_ci90"][1] * km2_scale, 2),
-                ],
-                "a_final_median_km2": round(stats["a_final_median"] * km2_scale, 2),
-                "a_final_ci90_km2": [
-                    round(stats["a_final_ci90"][0] * km2_scale, 2),
-                    round(stats["a_final_ci90"][1] * km2_scale, 2),
-                ],
-                "delta_a_median_km2": round(stats["delta_a_median"] * km2_scale, 2),
-                "delta_a_ci90_km2": [
-                    round(stats["delta_a_ci90"][0] * km2_scale, 2),
-                    round(stats["delta_a_ci90"][1] * km2_scale, 2),
-                ],
-                "delta_a_fixed_shortcut_ci90_km2": [
-                    round(sc["delta_a_fixed_ci90"][0] * km2_scale, 2),
-                    round(sc["delta_a_fixed_ci90"][1] * km2_scale, 2),
-                ],
-            },
+            "bootstrap": boot,
+            "aux_source_km2": _aux_km2_block(stats),
         }
         return row
 
@@ -1421,20 +2594,71 @@ def run_gw250114_full_sweep(
             row["label"] = label
             sweep_168_pyring.append(row)
 
-    # Combined 2509.08054 Fig. 5 bottom histogram: equal-weight mixture of ringdown(10.5M) + pyRing(reweighted)
-    combined_2509_08054_primary = None
+    # Combined 2509.08054 Fig. 5 comparison: report BOTH
+    # (a) 50/50 equal-pipeline weighted mixture (4,000 ringdown + 2,000 pyRing weighted 0.5/0.5;
+    #     same point estimates as duplicating the 2,000 pyRing draws, while preserving 49.05M
+    #     distinct pairs and stratified bootstrap at true [4000, 2000] sample sizes), AND
+    # (b) unweighted 6,000-draw pool (4,000 ringdown + 2,000 pyRing concatenated once: 2/3 vs 1/3).
+    combined_50_50_weighted = None
+    combined_unweighted_6000 = None
     if ("220", 10.5) in rd_168_cache and pyring_rew_arr is not None:
         rd_105 = rd_168_cache[("220", 10.5)]
-        # Equal-weight combination: tile/replicate to exact equal count (LCM = 4000 vs 2000 -> 2x pyring_rew)
-        comb_af = np.concatenate([rd_105, pyring_rew_arr, pyring_rew_arr])
-        combined_2509_08054_primary = eval_row(
-            source="zenodo_16877102/ringdown_10.5M_plus_pyring_reweighted_equal_weight",
+        win_comb = make_gw250114_same_clock_window(
+            t_lt_M=-40.0,
+            t_gt_Mf=10.5,
+            clock_frame="geocenter",
+            ringdown_duration_s=0.6,
+            ringdown_mode="ringdown_plus_pyring_postmerger_qnm",
+        )
+        win_comb_cert = validate_same_clock_disjoint_window(win_comb)
+        mix_stats = _compute_weighted_mixture_area_stats_fast(
+            a_init_40_h5,
+            [rd_105, pyring_rew_arr],
+            [0.5, 0.5],
+            p_prior_grow=rule_220.p_prior_grow,
+            a_init_fixed_shortcut=retired_c2_geom_equiv,
+        )
+        mix_boot = _compute_weighted_mixture_bootstrap_fast(
+            a_init_40_h5,
+            [rd_105, pyring_rew_arr],
+            [0.5, 0.5],
+            p_prior_grow=rule_220.p_prior_grow,
+            n_bootstrap=n_bootstrap,
+            seed=bootstrap_seed,
+        )
+        combined_50_50_weighted = {
+            "source": "zenodo_16877102/ringdown_10.5M_4000_plus_pyring_10M_rew_2000_50_50_weighted",
+            "model_family": "220",
+            "weighting_note": (
+                "Equal 50/50 pipeline weighting across 4,000 ringdown (10.5M) draws and 2,000 pyRing "
+                "(10M reweighted) draws (49,050,000 distinct pairs; point estimates equal duplicating "
+                "the 2,000 pyRing draws, while stratified bootstrap resamples 4,000 and 2,000 draws)."
+            ),
+            "t_lt_M": -40.0,
+            "t_gt_Mf": 10.5,
+            "disjoint_window": win_comb_cert,
+            "decision": classify_area_growth_verdict(mix_stats, t0_M=10.5, rule=rule_220),
+            "mf_det_median_msun": None,
+            "mf_src_median_msun": None,
+            "chif_median": None,
+            "stats_geom_det": mix_stats,
+            "bootstrap": mix_boot,
+            "aux_source_km2": _aux_km2_block(mix_stats),
+        }
+        comb_unweighted_af = np.concatenate([rd_105, pyring_rew_arr])
+        combined_unweighted_6000 = eval_row(
+            source="zenodo_16877102/ringdown_10.5M_4000_plus_pyring_10M_rew_2000_unweighted_6000",
             model="220",
             t_lt_M=-40.0,
             t_gt_Mf=10.5,
             a_init_arr=a_init_40_h5,
-            a_final_arr=comb_af,
+            a_final_arr=comb_unweighted_af,
             rule=rule_220,
+            ringdown_mode="ringdown_plus_pyring_postmerger_qnm",
+        )
+        combined_unweighted_6000["weighting_note"] = (
+            "Unweighted concatenation of 4,000 ringdown (10.5M) draws + 2,000 pyRing (10M reweighted) "
+            "draws (6,000 distinct draws, 49,050,000 pairs; 2/3 ringdown weight, 1/3 pyRing weight)."
         )
 
     # 5. Sweep C: Full pre-merger truncation sweep t_< in [-250M .. 0M] against primary 220 (10.5M) & 220+221 (6M)
@@ -1568,6 +2792,10 @@ def run_gw250114_full_sweep(
     # Extract primary headline rows
     prim_220_105 = next((r for r in sweep_168_220 if r["t_gt_Mf"] == 10.5), None)
     prim_220_221_6 = next((r for r in sweep_168_220_221 if r["t_gt_Mf"] == 6.0), None)
+    prim_pyring_rew = next(
+        (r for r in sweep_168_pyring if r.get("label") == "pyring_220_reweighted_flat_A_eps_10M"),
+        None,
+    )
 
     receipt: dict[str, Any] = {
         "schema": GPU6_SCHEMA_VERSION,
@@ -1580,6 +2808,14 @@ def run_gw250114_full_sweep(
         "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "wall_s": round(time.monotonic() - t0_wall, 3),
         "zero_bundled_raw_data": True,
+        "sigma_definition_note": SIGMA_DEFINITION_NOTE,
+        "disjointness_scope_note": DISJOINTNESS_SCOPE_NOTE,
+        "decision_rule_provenance_note": DECISION_RULE_PROVENANCE_NOTE,
+        "bootstrap_config": {
+            "n_bootstrap": int(n_bootstrap),
+            "seed": int(bootstrap_seed),
+            "method": "independent_nonparametric_bootstrap_both_lists",
+        },
         "reference_clock": GW250114_REFERENCE_CLOCK,
         "pre_40M_kerr_formula_max_rel_diff": pre40_parity_rel,
         "composite_prior_p_grow": round(p_prior_live, 6),
@@ -1589,7 +2825,9 @@ def run_gw250114_full_sweep(
         "archive_checksums": checksums,
         "primary_headlines": {
             "tdinf_neg40M_vs_ringdown_220_10.5M": prim_220_105,
-            "tdinf_neg40M_vs_combined_ringdown_pyring_10.5M": combined_2509_08054_primary,
+            "tdinf_neg40M_vs_combined_ringdown_pyring_50_50_weighted": combined_50_50_weighted,
+            "tdinf_neg40M_vs_combined_ringdown_pyring_unweighted_6000": combined_unweighted_6000,
+            "tdinf_neg40M_vs_pyring_220_10M_reweighted": prim_pyring_rew,
             "tdinf_neg40M_vs_ringdown_220_221_6M": prim_220_221_6,
         },
         "sweep_summaries": {
@@ -1655,6 +2893,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--z17018009-tar", type=Path, default=None, help="Optional Zenodo 17018009 tar.gz for hash pin")
     parser.add_argument("--out-receipt", type=Path, required=True, help="Output JSON receipt path (outside repo or scratch)")
     parser.add_argument("--out-attribution", type=Path, default=None, help="Optional attribution JSON output path")
+    parser.add_argument(
+        "--n-bootstrap",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_REPLICATES,
+        help=f"Fixed-seed nonparametric bootstrap replicates over both lists (default: {DEFAULT_BOOTSTRAP_REPLICATES})",
+    )
+    parser.add_argument(
+        "--bootstrap-seed",
+        type=int,
+        default=DEFAULT_BOOTSTRAP_SEED,
+        help=f"Deterministic integer RNG seed for bootstrap (default: {DEFAULT_BOOTSTRAP_SEED})",
+    )
     args = parser.parse_args(argv)
 
     receipt, attribution = run_gw250114_full_sweep(
@@ -1662,6 +2912,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         z16877102_tar=args.z16877102_tar,
         z17018009_dir=args.z17018009_dir,
         z17018009_tar=args.z17018009_tar,
+        n_bootstrap=args.n_bootstrap,
+        bootstrap_seed=args.bootstrap_seed,
     )
     args.out_receipt.parent.mkdir(parents=True, exist_ok=True)
     args.out_receipt.write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n", encoding="utf-8")
