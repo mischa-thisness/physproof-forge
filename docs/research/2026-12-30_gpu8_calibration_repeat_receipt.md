@@ -1,6 +1,6 @@
 # GPU-8 Execution Receipt: High-N Repeat of the Failed 18D `affine_ensemble_5x` Calibration Test
 
-> **Date:** `2026-12-30` · **Protocol Locked Before Execution:** [`2026-12-30_gpu8_calibration_repeat_protocol.md`](2026-12-30_gpu8_calibration_repeat_protocol.md) (standalone commit `4d7c1ed`, pushed before running any trial; `protocol_sha256 = d4588094de1c2f6b103535afc19b33e7fc53e2f9aac9af612aa3a15682073499`) · **Compute:** Local `NVIDIA GeForce RTX 5090 Laptop GPU` (`0.00 CU`, `783.159 s` total wall time) · **Epistemic Status:** Strictly **`class_c_empirical_quarantined`** (`trust_tier = "class_c_empirical_unverified_by_kernel"`, `kernel_authority = 0`) — **computed, not proved**.
+> **Date:** `2026-12-30` · **Protocol Locked Before Execution:** [`2026-12-30_gpu8_calibration_repeat_protocol.md`](2026-12-30_gpu8_calibration_repeat_protocol.md) (standalone commit `4d7c1ed`, pushed before running any trial; locked manifest `protocol_sha256 = d4588094de1c2f6b103535afc19b33e7fc53e2f9aac9af612aa3a15682073499`) · **Compute:** Local `NVIDIA GeForce RTX 5090 Laptop GPU` (`0.00 CU`, `783.159 s` total wall time) · **Epistemic Status:** Strictly **`class_c_empirical_quarantined`** (`trust_tier = "class_c_empirical_unverified_by_kernel"`, `kernel_authority = 0`) — **computed, not proved**.
 
 ---
 
@@ -78,8 +78,8 @@ Repeating that exact test **without moving any threshold or changing any archite
 - **Artifact checksums (SHA-256):**
   - Committed summary receipt JSON (includes all `5` ensemble tables, exact full-precision p-values, all `5` `trial_log_sha256` digests, and all `267` rejected trial records): [`2026-12-30_gpu8_calibration_repeat_receipt.json`](2026-12-30_gpu8_calibration_repeat_receipt.json)
   - Emitted worker script (`gpu8_worker.py`): `203e9ca4d19c1ab9460c37d88072cc5892e10870e4408bf0d96df902adf0c731`
-  - Full raw 9,000-trial report (`2,418,176 B`, archived outside git): `bc01a653671bb3fffe3f91d6e9f95f7d67a0ad795cc985bd3159db8c4863a5c6`
-  - Full raw 9,000-trial JSONL (`1,813,343 B`, `9,000` lines, archived outside git): `d5c68b9e2b3a473346cbd1709b42c50e5d3d9a5bdc2a9605efaec0e0495142a5`
+  - Full raw 9,000-trial report (`2,481,126 B`, archived outside git): `bc01a653671bb3fffe3f91d6e9f95f7d67a0ad795cc985bd3159db8c4863a5c6`
+  - Full raw 9,000-trial JSONL (`1,850,911 B`, `9,000` lines, archived outside git): `d5c68b9e2b3a473346cbd1709b42c50e5d3d9a5bdc2a9605efaec0e0495142a5`
   - Per-ensemble `trial_log_sha256`:
     - `primary` (`5,000` trials): `1239678d6d1d9dfdd47852b2b5172aa435930afbf5298ed62a7620b9063c927e`
     - `rep_1` (`1,000` trials): `a6b71205a5bf0a2e13a9ba68ccc55f88d595c94847e14272c140bc0d22fee365`
