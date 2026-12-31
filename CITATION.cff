@@ -120,7 +120,7 @@ references:
     license: CC0-1.0
     scope: "Downstream Layer-6 Lean 4 kernel target replaying emitted neural control, TheoryCert, and empirical certificates."
   - type: software
-    title: "PhysProof System: Zero-Mathlib Lean 4 RISC-V ISA, Stage-3 Microkernel, Pure-CIC0 CMOS & Proof-to-Transistor Silicon, and Bare-Metal Enclave Stack"
+    title: "PhysProof System: Zero-Mathlib Lean 4 Models of a RISC-V Instruction Set, a Microkernel and a Chip Design, with Bare-Metal Rust"
     authors:
       - name: Mischa
         website: "https://github.com/mischa-thisness"
