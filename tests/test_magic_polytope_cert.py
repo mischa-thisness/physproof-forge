@@ -16,19 +16,20 @@ from campaigns.magic_polytope_cert import (
     exact_quad_1q_specs,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
+    pauli_index_to_label,
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
+    qutrit_strange_strong_duality_data,
 )
 from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
     KERNEL_AUTHORITY,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
-    validate_ccz_orbit_bijection,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_named_magic_state,
     validate_primal_rom_decomposition,
-    validate_quad_rom_spec,
 )
 
 
@@ -259,57 +260,42 @@ class TestMagicFarkasGuard(unittest.TestCase):
             self.assertEqual(len(line["coords"]), 3)
             self.assertEqual(len({tuple(pt) for pt in line["coords"]}), 3)
 
-    def test_quad_rom_exact_sqrt2_and_sqrt3_pass(self) -> None:
-        for quad in exact_quad_1q_specs():
-            out = validate_quad_rom_spec(**quad["spec"])
-            self.assertEqual(out["rom_quad"], [0, 1], quad["cert_id"])
+    def _named_states(self) -> dict[str, dict]:
+        specs = {q["state"]: q["spec"] for q in exact_quad_1q_specs()}
+        specs["|CCZ>"] = ccz_3q_orbits_and_sparse_primal()
+        specs["|Strange>"] = qutrit_strange_strong_duality_data()["spec"]
+        return {
+            name: {k: spec[k] for k in ("vertices", "target_num", "target_den", "d") if k in spec}
+            for name, spec in specs.items()
+        }
 
-    def test_quad_rom_rejects_nonunit_bloch_norm_only(self) -> None:
-        # Bound, decomposition and value fit together; only the length of the Bloch vector is 2 instead of 1.
-        with self.assertRaisesRegex(MagicFarkasGuardError, "unit norm"):
-            validate_quad_rom_spec(
-                d=2,
-                vertices=((1,), (-1,)),
-                target_num=((2, 0),),
-                target_den=1,
-                dual_y=(1,),
-                dual_bound_abs=1,
-                weights_num=((3, 0), (-1, 0)),
-                weights_den=2,
-                rom_quad=(2, 0),
-                rom_den=1,
-            )
+    def test_named_magic_states_pass(self) -> None:
+        # The guard counts the states from gates and the targets from amplitudes, the campaign from Pauli groups.
+        states = self._named_states()
+        for name, spec in states.items():
+            validate_named_magic_state(name, **spec)
+        self.assertEqual({name: len(spec["vertices"]) for name, spec in states.items()},
+                         {"|H>": 6, "|T>": 6, "|CCZ>": 1080, "|Strange>": 12})
 
-    def test_quad_rom_rejects_duality_gap_only(self) -> None:
-        # A valid decomposition of |H> that also uses +Y and -Y: its L1 norm is above sqrt(2).
-        spec = exact_quad_1q_specs()[0]["spec"]
-        weights = tuple((2, 0) if v[1] else (1, 2 * sum(v)) for v in spec["vertices"])
-        with self.assertRaisesRegex(MagicFarkasGuardError, "duality gap"):
-            validate_quad_rom_spec(**{**spec, "weights_num": weights, "weights_den": 8})
+    def test_named_magic_state_rejects_wrong_vertices_only(self) -> None:
+        for name, spec in self._named_states().items():
+            verts = tuple(spec["vertices"])
+            flipped = (*verts[0][:-1], 1 - verts[0][-1])
+            for what, bad in (("missing", verts[1:]), ("twice", (*verts, verts[0])), ("no state", (flipped, *verts[1:]))):
+                with self.subTest(name=name, what=what), self.assertRaisesRegex(MagicFarkasGuardError, "each once"):
+                    validate_named_magic_state(name, **{**spec, "vertices": bad})
 
-    def _ccz_guard_kwargs(self) -> dict:
-        ccz = ccz_3q_orbits_and_sparse_primal()
-        del ccz["summary"]
-        return {**ccz, "expected_vertices": enumerate_stabilizer_vertices(3)}
-
-    def test_ccz_orbit_bijection_passes(self) -> None:
-        summary = validate_ccz_orbit_bijection(**self._ccz_guard_kwargs())
-        self.assertEqual(summary["orbit_count"], 45)
-        self.assertEqual(summary["lagrangian_count"], 135)
-        self.assertEqual(summary["expanded_vertices"], 1080)
-        self.assertEqual(summary["support_size"], 36)
-        self.assertEqual(summary["l1_num"] * 9, summary["weights_den"] * 23)
-
-    def test_ccz_orbit_rejects_non_s3_invariant_dual_only(self) -> None:
-        # The first dual that was found gives the same bound, but isn't the same for all orders of the qubits.
-        dual = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_3q_ccz").full_dual_y
-        with self.assertRaisesRegex(MagicFarkasGuardError, "NOT S_3-invariant"):
-            validate_ccz_orbit_bijection(**{**self._ccz_guard_kwargs(), "dual_y": dual})
-
-    def test_ccz_orbit_rejects_incomplete_orbit_bijection_only(self) -> None:
-        bad = self._ccz_guard_kwargs()
-        with self.assertRaisesRegex(MagicFarkasGuardError, "bijection failed"):
-            validate_ccz_orbit_bijection(**{**bad, "orbits": bad["orbits"][:-1]})
+    def test_named_magic_state_rejects_another_state_only(self) -> None:
+        states = self._named_states()
+        zero = tuple(int(set(pauli_index_to_label(i, 3)) <= {"I", "Z"}) for i in range(63))
+        for name, change in (
+            ("|CCZ>", {"target_num": zero, "target_den": 1}),  # |000>
+            ("|H>", {"target_num": ((0, 1), (0, 1), (0, 0))}),  # (X + Y)/sqrt(2)
+            ("|T>", {"d": 2}),
+            ("|Strange>", {"target_num": states["|Strange>"]["vertices"][0]}),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(MagicFarkasGuardError, "different state"):
+                validate_named_magic_state(name, **{**states[name], **change})
 
 
 class TestMagicPolytopeCampaign(unittest.TestCase):

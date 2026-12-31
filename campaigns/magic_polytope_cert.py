@@ -13,6 +13,7 @@ every closure + fail-closed tamper mutant through two programs. Only the first o
 
 The projected certificates only bound the robustness of magic (RoM) from below. The exact ones also give a
 decomposition that reaches the bound: |CS> 11/5, qutrit |Strange> 3, |CCZ> 23/9, |H> sqrt(2) and |T> sqrt(3).
+Here |T> is the state with Bloch vector (1, 1, 1)/sqrt(3). T|+> has the same value as |H>, sqrt(2).
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 from forge.bdag_exporter import export_ndjson_to_bdag
 from forge.cic0.core import CicError, Env
@@ -48,14 +49,10 @@ from guards.magic_farkas_guard import (
     MAX_WASM_VERIFY_MS,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
-    S3_PERMS,
-    perm_pauli3_label,
-    validate_ccz_orbit_bijection,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_named_magic_state,
     validate_primal_rom_decomposition,
-    validate_quad_rom_spec,
-    walsh_sign_vec7,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -374,6 +371,50 @@ def _canonical_basis_rep7(vertex: tuple[int, ...]) -> tuple[tuple[str, int], ...
     return tuple((lbl, entries[lbl]) for lbl in ordered)
 
 
+S3_PERMS: dict[str, tuple[int, int, int]] = {
+    "id": (0, 1, 2),
+    "s01": (1, 0, 2),
+    "s12": (0, 2, 1),
+    "s02": (2, 1, 0),
+    "c012": (1, 2, 0),
+    "c021": (2, 0, 1),
+}
+
+
+def perm_pauli3_label(label: str, perm_name: str) -> str:
+    p = S3_PERMS[perm_name]
+    return label[p[0]] + label[p[1]] + label[p[2]]
+
+
+def _pauli3_label_to_idx(label: str) -> int:
+    lut = {"I": 0, "X": 1, "Y": 2, "Z": 3}
+    return (lut[label[0]] * 16 + lut[label[1]] * 4 + lut[label[2]]) - 1
+
+
+def walsh_sign_vec7(
+    rep_paulis: Sequence[tuple[str, int]],
+    perm_name: str,
+    b0: int,
+    b1: int,
+    b2: int,
+) -> tuple[int, ...]:
+    flips = (
+        b0,
+        b1,
+        b0 ^ b1,
+        b2,
+        b0 ^ b2,
+        b1 ^ b2,
+        b0 ^ b1 ^ b2,
+    )
+    vec = [0] * 63
+    for (lbl, sgn), fl in zip(rep_paulis, flips):
+        plbl = perm_pauli3_label(lbl, perm_name)
+        idx = _pauli3_label_to_idx(plbl)
+        vec[idx] = -sgn if fl else sgn
+    return tuple(vec)
+
+
 def ccz_3q_orbits_and_sparse_primal() -> dict[str, Any]:
     """Build the 45 S_3 Lagrangian orbits (135 subspaces -> 1,080 vertices) and 36-vertex exact primal for |CCZ>."""
     verts = enumerate_stabilizer_vertices(3)
@@ -404,12 +445,14 @@ def ccz_3q_orbits_and_sparse_primal() -> dict[str, Any]:
             "rep_paulis": _canonical_basis_rep7(rep_vert),
         })
 
-    # Map every expanded vertex tuple to its (oi, pos, b0, b1, b2) coordinates
-    vert_to_coord: dict[tuple[int, ...], tuple[int, int, int, int, int]] = {}
-    for oi, orb in enumerate(orbits):
-        for pos, pname in enumerate(orb["perms"]):
-            for b2, b1, b0 in itertools.product((0, 1), repeat=3):
-                vert_to_coord[walsh_sign_vec7(orb["rep_paulis"], pname, b0, b1, b2)] = (oi, pos, b0, b1, b2)
+    # Every listed vertex, in the order of `expandOrbits`, with its place (orbit, permutation, three sign bits)
+    places = [
+        (walsh_sign_vec7(orb["rep_paulis"], pname, b0, b1, b2), (oi, pos, b0, b1, b2))
+        for oi, orb in enumerate(orbits)
+        for pos, pname in enumerate(orb["perms"])
+        for b2, b1, b0 in itertools.product((0, 1), repeat=3)
+    ]
+    vert_to_coord = dict(places)
 
     ccz_num, ccz_den = pauli_expectations_ccz_3q()
     target = tuple(c // 2 for c in ccz_num)
@@ -422,8 +465,9 @@ def ccz_3q_orbits_and_sparse_primal() -> dict[str, Any]:
         elif dot == -2 and sum(1 for a, b in zip(target, v) if a and b) == 4:
             sparse_weights.append((-1, *vert_to_coord[v]))
 
-    ccz = {
+    return {
         "orbits": tuple(orbits),
+        "vertices": tuple(v for v, _ in places),
         "target_num": target,
         "target_den": ccz_den // 2,
         "dual_y": ccz_num,
@@ -434,7 +478,6 @@ def ccz_3q_orbits_and_sparse_primal() -> dict[str, Any]:
         "rom_num": 23,
         "rom_den": 9,
     }
-    return {**ccz, "summary": validate_ccz_orbit_bijection(expected_vertices=verts, **ccz)}
 
 
 def exact_quad_1q_specs() -> tuple[dict[str, Any], ...]:
@@ -799,15 +842,16 @@ def render_ccz_lower_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]
     """No signed decomposition of the target over the 1,080 listed vertices has an L1 norm below rom_num/rom_den."""
     sfx = theorem_short_name
     target_den, bound, rom_num = ccz["target_den"], ccz["dual_bound_abs"], ccz["rom_num"]
+    subspaces = sum(len(orb["perms"]) for orb in ccz["orbits"])
     return (
         _render_ccz_orbits_and_target(sfx, ccz)
         + f"def dual_{sfx} : Z64 := {_fmt_z64_from_63(ccz['dual_y'])}\n\n"
         f"theorem {sfx} :\n"
-        f"    (countVerts7 (expandOrbits orbits_{sfx}) = 8 * countLagOrbits orbits_{sfx}) ∧\n"
+        f"    (countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
         f"    (∀ (ws : SignedWeights) (Dw : Nat),\n"
         f"      IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw →\n"
         f"      {rom_num} * Dw ≤ {bound} * l1SignedW ws) :=\n"
-        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dual_{sfx} {target_den} {_fmt_z(ccz['dual_y0'])} {bound} {rom_num} rfl\n\n"
+        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dual_{sfx} {target_den} {_fmt_z(ccz['dual_y0'])} {bound} {rom_num} {subspaces} rfl rfl\n\n"
         "end MagicFarkas\n"
     )
 
@@ -1075,8 +1119,7 @@ def compile_and_verify_quad_strong_duality_cic0(
     noetheron_wasm_path: Path | None = None,
 ) -> dict[str, Any]:
     """Compile an exact Z[sqrt(d)] strong-duality closure and run both Wasm programs."""
-    quad_summary = validate_quad_rom_spec(**spec)
-    rec = _export_and_dual_verify_cic0(
+    return _export_and_dual_verify_cic0(
         cert_id=cert_id,
         target_decl=f"MagicFarkas.cert_{cert_id}",
         inst_src=render_quad_strong_duality_cic0_source(theorem_short_name=f"cert_{cert_id}", **spec),
@@ -1086,8 +1129,6 @@ def compile_and_verify_quad_strong_duality_cic0(
         noetheron_wasm_path=noetheron_wasm_path,
         kind="quad_strong_duality_exact_rom",
     )
-    rec["quad_summary"] = quad_summary
-    return rec
 
 
 def compile_and_verify_ccz_rom_cic0(
@@ -1191,14 +1232,6 @@ def corrupted_closure_mutants(
             "description": "Custom axiom smuggled into target theorem proof rejected fail-closed by ndjson_pin --tier zero_axiom.",
         })
     return mutants
-
-
-def _raises(error: type[Exception], call: Callable[[], Any]) -> bool:
-    try:
-        call()
-    except error:
-        return True
-    return False
 
 
 def run_tamper_mutants(
@@ -1336,12 +1369,10 @@ def run_tamper_mutants(
     quad_t = next(s for s in exact_quad_1q_specs() if s["cert_id"] == "magic_1q_t_exact_rom")["spec"]
     quad_t = {**quad_t, "target_num": ((1, 1), (0, 1), (0, 1))}
     ccz = {**ccz_3q_orbits_and_sparse_primal(), "dual_bound_abs": 8}
-    del ccz["summary"]
-    for mutant_id, kind, guard_check, source, theory_files, description in (
+    for mutant_id, kind, source, theory_files, description in (
         (
             "mutant_qutrit_strange_bad_primal",
             "qutrit_primal_tamper",
-            lambda: validate_primal_rom_decomposition(**strange),
             render_strong_duality_cic0_source(
                 theorem_short_name="mutant_qutrit_bad_primal", **strange_rom_args(strange)
             ),
@@ -1351,7 +1382,6 @@ def run_tamper_mutants(
         (
             "mutant_quad_sqrt3_nonunit_bloch",
             "quad_bloch_norm_tamper",
-            lambda: validate_quad_rom_spec(**quad_t),
             render_quad_strong_duality_cic0_source(theorem_short_name="mutant_quad_bad_norm", **quad_t),
             QUAD_THEORY_FILES,
             "Changing one coordinate of |T> to (1+sqrt(3))/3 gives a Bloch vector that is too long",
@@ -1359,21 +1389,22 @@ def run_tamper_mutants(
         (
             "mutant_ccz_bad_dual_bound",
             "ccz_dual_bound_tamper",
-            lambda: validate_ccz_orbit_bijection(expected_vertices=enumerate_stabilizer_vertices(3), **ccz),
             render_ccz_lower_cic0_source("mutant_ccz_bad_bound", ccz),
             CCZ_SYMM_THEORY_FILES,
             "Lowering the |CCZ> dual bound from 9 to 8 is wrong for some of the 1,080 vertices",
         ),
     ):
-        guard_rejected = _raises(MagicFarkasGuardError, guard_check)
-        cic0_rejected = _raises(CicError, lambda: _elaborate_magic_cic0(source, theory_files=theory_files))
+        try:
+            _elaborate_magic_cic0(source, theory_files=theory_files)
+            cic0_rejected = False
+        except CicError:
+            cic0_rejected = True
         mutants.append({
             "id": mutant_id,
             "kind": kind,
-            "rejected": guard_rejected and cic0_rejected,
-            "guard_rejected": guard_rejected,
+            "rejected": cic0_rejected,
             "cic0_rejected": cic0_rejected,
-            "description": f"{description}; rejected by both guard and pure-CIC_0 kernel.",
+            "description": f"{description}; rejected by the pure-CIC_0 kernel.",
         })
 
     return mutants
@@ -1394,11 +1425,14 @@ def exact_rom_certificates(
 ) -> list[dict[str, Any]]:
     """The exact values for |Strange>, |CCZ> (two certificates), |H> and |T>.
 
-    The kernel sees lists of numbers. That these lists are the stabilizer states, that the |CCZ> list has
-    no vertex twice, and that the target is the named state is checked here and in the guard, not proved.
+    The kernel sees lists of numbers. That a list holds every stabilizer state once and that the target is the
+    named state is not proved. The guard computes both in another way and compares.
     """
     run = {"out_dir": out_dir, "kernel_wasm_path": kernel_wasm_path, "noetheron_wasm_path": noetheron_wasm_path}
     strange = qutrit_strange_strong_duality_data()["spec"]
+    named = [("|Strange>", strange), ("|CCZ>", ccz), *((q["state"], q["spec"]) for q in exact_quad_1q_specs())]
+    for name, spec in named:
+        validate_named_magic_state(name, **{k: spec[k] for k in ("vertices", "target_num", "target_den", "d") if k in spec})
     strange_cert = compile_and_verify_strong_duality_cic0(
         cert_id="magic_qutrit_strange_exact_rom",
         theorem_short_name="cert_magic_qutrit_strange_exact_rom",
@@ -1422,7 +1456,6 @@ def exact_rom_certificates(
     rows = [_exact_rom_fields(strange_cert, strange, label="3", value=3.0, proved=True)]
 
     lower, attained = compile_and_verify_ccz_rom_cic0(ccz, **run)
-    summary = ccz["summary"]
     for cert, relation, text in (
         (lower, ">=", (
             "Every signed decomposition of the |CCZ> vector over the 1,080 listed vertices (63 numbers each) has an L1 "
@@ -1438,15 +1471,13 @@ def exact_rom_certificates(
             "state_symbol": f"|CCZ> RoM{relation}23/9",
             "n_qubits": 3,
             "support_paulis": [pauli_index_to_label(i, 3) for i in range(63)],
-            "primal_support_vertices": summary["support_size"],
-            "primal_l1_num": summary["l1_num"],
-            "s3_orbit_count": summary["orbit_count"],
-            "lagrangian_count": summary["lagrangian_count"],
+            "primal_support_vertices": len(ccz["sparse_weights"]),
+            "primal_l1_num": sum(abs(w[0]) for w in ccz["sparse_weights"]),
+            "s3_orbit_count": len(ccz["orbits"]),
+            "lagrangian_count": len(ccz["vertices"]) // 8,
             "description": text,
         })
-        rows.append(_exact_rom_fields(
-            cert, {**ccz, "vertices": enumerate_stabilizer_vertices(3)}, label="23/9", value=23 / 9, proved=False
-        ))
+        rows.append(_exact_rom_fields(cert, ccz, label="23/9", value=23 / 9, proved=False))
 
     for quad in exact_quad_1q_specs():
         spec, root = quad["spec"], quad["rom_label"]
@@ -1457,7 +1488,7 @@ def exact_rom_certificates(
             "n_qubits": 1,
             "quad_radicand": spec["d"],
             "support_paulis": ["X", "Y", "Z"],
-            "primal_support_vertices": cert["quad_summary"]["support_size"],
+            "primal_support_vertices": sum(w != (0, 0) for w in spec["weights_num"]),
             "description": (
                 f"The exact Bloch vector of {quad['state']} has length 1. Every signed decomposition over the 6 stabilizer "
                 f"states has an L1 norm of at least {root}, if its weights have the form (a + b*{root})/n with whole numbers, "
@@ -1700,9 +1731,9 @@ def generate_magic_polytope_receipt(
             "lower_bound_cert_id": "magic_3q_ccz_rom_lower",
             "attained_cert_id": "magic_3q_ccz_rom_attained",
             "rom_exact_label": "23/9",
-            "full_vertices": ccz["summary"]["expanded_vertices"],
-            "s3_orbits": ccz["summary"]["orbit_count"],
-            "support_vertices": ccz["summary"]["support_size"],
+            "full_vertices": len(ccz["vertices"]),
+            "s3_orbits": len(ccz["orbits"]),
+            "support_vertices": len(ccz["sparse_weights"]),
             "weights_formula": "8*(+8/36) + 28*(-1/36)",
             "dual_y0": ccz["dual_y0"],
             "dual_bound_abs": ccz["dual_bound_abs"],

@@ -4,10 +4,10 @@
 -- The list is 45 orbits of the qubit permutations S_3 (135 Lagrangian subspaces), times 8 Walsh sign
 -- flips. `rom7_lower_sound` bounds every decomposition from below, `rom7_attained_sound` gives one that
 -- reaches the bound. Together they are RoM(|CCZ>) = 23/9 for the numbers in `campaigns/magic_polytope_cert.py`.
--- They are two theorems so that each closure stays within the time limit of the browser checker.
+-- They are two theorems to keep each closure small: the forge guard refuses one that takes `kernel.wasm` 200 ms.
 --
--- Not proved here: that these 1,080 lists of numbers are the stabilizer states and that no list occurs
--- twice. `validate_ccz_orbit_bijection` compares them with a separate enumeration.
+-- Not proved here: that these 1,080 lists of numbers are the stabilizer states, each once, and that the
+-- target is |CCZ>. `validate_named_magic_state` computes both again, from gates and from amplitudes.
 
 namespace MagicFarkas
 
@@ -762,11 +762,9 @@ def checkYInv64 (y : Z64) (g : S3) : Bool :=
     (Lifted.band (checkYInv2 y g P1.X)
       (Lifted.band (checkYInv2 y g P1.Y) (checkYInv2 y g P1.Z)))
 
+-- Two swaps are enough: they generate the other permutations.
 def checkYInvAll (y : Z64) : Bool :=
-  Lifted.band (checkYInv64 y S3.s01)
-    (Lifted.band (checkYInv64 y S3.s12)
-      (Lifted.band (checkYInv64 y S3.s02)
-        (Lifted.band (checkYInv64 y S3.c012) (checkYInv64 y S3.c021))))
+  Lifted.band (checkYInv64 y S3.s01) (checkYInv64 y S3.s12)
 
 theorem checkYInv1_sound (y : Z64) (g : S3) (a b : P1) (h : checkYInv1 y g a b = Bool.true) (c : P1) :
     zEq (z64Get y (permP3 g (P3.mk a b c))) (z64Get y (P3.mk a b c)) :=
@@ -805,17 +803,16 @@ theorem checkYInv64_sound (y : Z64) (g : S3) (h : checkYInv64 y g = Bool.true) (
 
 theorem checkYInvAll_sound (y : Z64) (h : checkYInvAll y = Bool.true) (g : S3) (p : P3) :
     zEq (z64Get y (permP3 g p)) (z64Get y p) :=
-  have hp1 := Lifted.band_elim h;
-  have hp2 := Lifted.band_elim (And.right hp1);
-  have hp3 := Lifted.band_elim (And.right hp2);
-  have hp4 := Lifted.band_elim (And.right hp3);
+  have hp := Lifted.band_elim h;
+  have h01 : ∀ (q : P3), zEq (z64Get y (permP3 S3.s01 q)) (z64Get y q) := checkYInv64_sound y S3.s01 (And.left hp);
+  have h12 : ∀ (q : P3), zEq (z64Get y (permP3 S3.s12 q)) (z64Get y q) := checkYInv64_sound y S3.s12 (And.right hp);
   induction g with
   | id => zEq_refl (z64Get y p)
-  | s01 => checkYInv64_sound y S3.s01 (And.left hp1) p
-  | s12 => checkYInv64_sound y S3.s12 (And.left hp2) p
-  | s02 => checkYInv64_sound y S3.s02 (And.left hp3) p
-  | c012 => checkYInv64_sound y S3.c012 (And.left hp4) p
-  | c021 => checkYInv64_sound y S3.c021 (And.right hp4) p
+  | s01 => h01 p
+  | s12 => h12 p
+  | s02 => zEq_trans _ _ _ (h01 (permP3 S3.s12 (permP3 S3.s01 p))) (zEq_trans _ _ _ (h12 (permP3 S3.s01 p)) (h01 p))
+  | c012 => zEq_trans _ _ _ (h12 (permP3 S3.s01 p)) (h01 p)
+  | c021 => zEq_trans _ _ _ (h01 (permP3 S3.s12 p)) (h12 p)
 
 theorem dot7_permVert7 (y : Z64) (h : checkYInvAll y = Bool.true) (g : S3) (v : Vert7) :
     zEq (dot7 y (permVert7 g v)) (dot7 y v) :=
@@ -1497,9 +1494,10 @@ def checkSparsePrimal7 (os : OrbitList) (x : Z64) (Dx : Nat) (sp : SparseList7) 
           (Lifted.band (Nat.beq (l1Sparse7 sp) (P * k)) (Nat.beq Dw (Q * k))))))
 
 theorem rom7_lower_sound
-    (os : OrbitList) (x y : Z64) (Dx : Nat) (y0 : Z) (B P : Nat)
+    (os : OrbitList) (x y : Z64) (Dx : Nat) (y0 : Z) (B P N : Nat)
+    (hcount : Nat.beq (countLagOrbits os) N = Bool.true)
     (hdual : checkOrbitsAffineDual os x y Dx y0 B P = Bool.true) :
-    (countVerts7 (expandOrbits os) = 8 * countLagOrbits os) ∧
+    (countVerts7 (expandOrbits os) = 8 * N) ∧
     (∀ (ws : SignedWeights) (Dw : Nat),
       IsSignedAffineDecomp7 (expandOrbits os) x Dx ws Dw → P * Dw ≤ B * l1SignedW ws) :=
   have hd1 := Lifted.band_elim hdual;
@@ -1511,7 +1509,7 @@ theorem rom7_lower_sound
   have hgap : P * (B * Dx) ≤ B * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x))) :=
     rw [(ring : P * (B * Dx) = B * (P * Dx))];
     nat_mul_le_mul_left B (P * Dx) (zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) (And.right hd4);
-  ⟨countVerts7_expandOrbits os,
+  ⟨rw [countVerts7_expandOrbits os, Lifted.Nat.beq_eq (countLagOrbits os) N hcount]; rfl,
    affine_dual_rom7_sound (expandOrbits os) x y Dx y0 B P B (And.left hd1) (And.left hd2) hall_verts hgap⟩
 
 -- `B * l1 ≤ P * Dw` is enough here: with `rom7_lower_sound` for the same orbits and target it is an equality.
