@@ -31,7 +31,7 @@ All four targets that remained `rc = 1` in Wave 3 (`2026-12-28_physproof_bench_w
 | `frontier_grid_cauchy_schwarz_2d_nat` | `X_evolve` | `5` | `242.04 ms` (`axioms=[]`) | `53.37 ms` (`120` decls, `proves_target=true`) | `1.253 ms` (`rc=0`, `flags=0`) | `13.00` | `201fe1ed3cad1327` / `fa9078430668d904` |
 | `frontier_causet_diamond_vol_nat` | `X_evolve` | `5` | `255.67 ms` (`axioms=[]`) | `81.36 ms` (`118` decls, `proves_target=true`) | `2.257 ms` (`rc=0`, `flags=0`) | `13.67` | `c30a1dde666c1f76` / `7f7b477ff08f24c0` |
 
-- **Scope disclosure:** all four statements are finite `Nat` algebraic inequalities (`p5`: 2D bilinear area expansion; `p15`: `2×2` diagonally dominant Gram form; `grid`: 2D 4-term Cauchy–Schwarz; `causet`: 4-term Alexandrov diamond product bound), checked in pure `CIC_0` without Mathlib. Full attempt log (including all `13` failed earlier attempts): [`2026-12-30_forge1_open4_attempts.jsonl`](2026-12-30_forge1_open4_attempts.jsonl).
+- **Scope disclosure:** all four statements are finite `Nat` algebraic inequalities (`p5`: 2D bilinear area expansion; `p15`: `2×2` diagonally dominant Gram form; `grid`: 2D 4-term Cauchy–Schwarz; `causet`: 4-term Alexandrov diamond product bound), checked in pure `CIC_0` without Mathlib. Full attempt log (`17` entries: `9` were refused by the compiler, `4` compiled and only lacked the blind audit, `4` are the promoted ones; every entry carries `round_idx = 1`, because each was started by hand, but the prompts of the later ones are marked "Repair Round" and contain a short written hint about the last failure; the log does not say who wrote the hints, and their cost is not counted): [`2026-12-30_forge1_open4_attempts.jsonl`](2026-12-30_forge1_open4_attempts.jsonl).
 
 ---
 
