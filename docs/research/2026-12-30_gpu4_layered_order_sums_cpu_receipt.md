@@ -67,7 +67,7 @@ Log-scale share for any non-empty family `\mathcal{F}` is defined as `\log_2 |Z(
 
 ### 4.2 Coupling Sweep Summary (`n = 18` Across Representative Couplings `\theta_j = j\pi/32`)
 
-At `n = 18`, across all `32` non-zero couplings `j = 1..32`, the `fullThreeLayerFinset` multinomial total stays above log-share **`0.747391`** (the minimum over all `32` non-zero couplings occurs at `\theta = \pi`, `j = 32`):
+At `n = 18`, across all `32` non-zero couplings `j = 1..32`, the `fullThreeLayerFinset` multinomial total stays above log-share **`0.747391`** (the minimum over all `32` non-zero couplings occurs at `\theta = \pi`, `j = 32`). In the dominant-profile columns below, `x2` denotes the combined symmetric ordered pair `(a,b,c)+(c,b,a)` (which is why Section 4.1's single ordered triple at `n = 18, \pi` is `(5,8,5)` while the combined symmetric pair here is `(5,7,6)x2`):
 
 | `j` | `\theta / \pi` | `full3` log-share | `full3` cancel ratio | Dominant `full3` profile | `layered` log-share | `layered` cancel ratio |
 |---:|---:|---:|---:|---|---:|---:|
@@ -87,10 +87,10 @@ At `n = 18`, across all `32` non-zero couplings `j = 1..32`, the `fullThreeLayer
 
 At `n = 11` (`46,749,427` unlabelled / `1,396,281,677,105,899` labelled partial orders):
 
-| Type (`n = 11`) | Labelled count | Exact `Z(\pi)` | `\pi` log-share | `\pi/2` log-share | `\pi/4` log-share | `\min_{j>0}` log-share (`j`) |
+| Type (`n = 11`) | Labelled count | Exact `Z(\pi)` | `\pi` log-share | `\pi/2` log-share | `\pi/4` log-share | `\min_{j>0,\, Z\neq 0}` log-share (`j`) |
 |---|---:|---:|---:|---:|---:|---:|
 | `all` | `1,396,281,677,105,899` | `-40,491,236,963` | `0.70039` | `0.75189` | `0.91202` | `0.69408` (`j=31`) |
-| `height_2` | `1,014,466,283,292` | `0` | `0.00000` | `0.65146` | `0.92195` | `0.08999` (`j=31`) |
+| `height_2` | `1,014,466,283,292` | `0` | — (`Z=0`) | `0.65146` | `0.92195` | `0.08999` (`j=31`) |
 | `height_3` | `181,782,466,114,326` | `+559,984,238` | `0.61350` | `0.68882` | `0.91169` | `0.61350` (`j=32`) |
 | `height_3_full` | `10,494,132,844,206` | `+22,106,570,618` | `0.79445` | `0.76039` | `0.86972` | `0.69726` (`j=18`) |
 | `height_3_nonfull` | `171,288,333,270,120` | `-21,546,586,380` | `0.72598` | `0.70228` | `0.91395` | `0.68633` (`j=18`) |

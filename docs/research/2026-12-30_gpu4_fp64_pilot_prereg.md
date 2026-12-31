@@ -4,7 +4,7 @@
 - **Repository / Module:** `physproof-forge` (`campaigns/layered_order_sums.py`, to be routed through the Round-6 GPU queue once cleared)
 - **Epistemic Boundary:** `kernel_authority == 0`, `epistemic_label == "computed_not_proved"`. No GPU output is claimed as a formal proof; every integer output is verified against independent check primes, exact total-order checksums, and independent precision/CPU cross-checks.
 - **Hardware & Precision Lock:** `fp64` (`H100 -> A100` ONLY; `T4`, `L4`, `G4`, and `TPU` strictly forbidden).
-- **Account Priority & Reserve Protection:** Single account `U1` first (`U1 -> U2 -> U3`), reserving all `5,500.0 CU` protected floors (`U1 >= 3,500`, `U2 >= 1,000`, `U3 >= 1,000`), single canonical external spend ledger, single telemetry stream labelled `U1`/`U2`/`U3` only.
+- **Account Priority & Reserve Protection:** Single account `U1` first (`U1 -> U2 -> U3`), preserving all protected compute-pool reserve floors, single canonical external spend ledger, single telemetry stream labelled `U1`/`U2`/`U3` only.
 - **Planned Pilot Budget:** `4.0 CU` planned (`<= 9.0 CU` single-account trial ceiling; `<= 10.0 CU` lane pilot cap; `<= 60` minutes watchdog TTL; `<= 600.0 CU` total `GPU-4` ceiling).
 
 ## 1. Mathematical Target (Matching Lean Definitions)
