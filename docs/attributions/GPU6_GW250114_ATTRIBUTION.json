@@ -1,0 +1,105 @@
+{
+  "archives": [
+    {
+      "archive_id": "gw250114_gwosc_strain",
+      "clean_room_no_cc_by_code_copied": true,
+      "doi": "10.7935/1g4j-2028",
+      "epistemic_grade_ceiling": "E3.5",
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "CC0-1.0",
+      "primary_file": "GW250114_082203-v1_H1_L1_strain",
+      "role": "GWOSC CC0-1.0 raw H1/L1 strain provenance anchor (0 B in git)",
+      "source_ref": "https://gwosc.org/eventapi/html/O4_Discovery_Papers/GW250114_082203/v1/",
+      "spdx_tier": "CC0_PUBLIC_DOMAIN",
+      "verified_bytes": 81639827,
+      "verified_md5": "",
+      "verified_sha256": "0d5b4d04cbba860ec368cc18f907a921d47ba4599b2f61d5f2dad011319ea4c6",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "archive_id": "zenodo_16877102",
+      "clean_room_no_cc_by_code_copied": true,
+      "doi": "10.5281/zenodo.16877102",
+      "epistemic_grade_ceiling": "E3.5",
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "CC-BY-4.0",
+      "primary_file": "GW250114_data_release.tar.gz",
+      "role": "LVK GW250114 discovery paper (arXiv:2509.08054) time-domain truncated pre-merger TDInf and post-merger ringdown/pyRing posterior ensembles (runtime scratch only; zero LVK code copied)",
+      "source_ref": "https://zenodo.org/records/16877102",
+      "spdx_tier": "CC_BY_4_RUNTIME_ONLY",
+      "verified_bytes": 113795240,
+      "verified_md5": "58c00488e66bc87d588b642cbdf33e2d",
+      "verified_sha256": "385dee99e0c0cd93503945e4e090104371d5d989d0b9a664a2047de6646a5640",
+      "zero_bytes_in_physproof_or_r2": true
+    },
+    {
+      "archive_id": "zenodo_17018009",
+      "clean_room_no_cc_by_code_copied": true,
+      "doi": "10.5281/zenodo.17018009",
+      "epistemic_grade_ceiling": "E3.5",
+      "fetch_status": "fetched_and_verified",
+      "license_spdx": "MIT",
+      "primary_file": "TGR_companion_S250114ax_results.tar.gz",
+      "role": "LVK GW250114 companion paper (arXiv:2509.08099) complete 0M..30M (220) and 0M..20M (220+221) ringdown ArviZ NetCDF4 sweeps, pyRing posteriors, and IMRCT summary",
+      "source_ref": "https://zenodo.org/records/17018009",
+      "spdx_tier": "PERMISSIVE_RUNTIME",
+      "verified_bytes": 1671496586,
+      "verified_md5": "8778398081ef5713e4c762169c9fd65c",
+      "verified_sha256": "18d740c816285451532892466d05de603568dc38169f18057bddf78d01eced36",
+      "zero_bytes_in_physproof_or_r2": true
+    }
+  ],
+  "epistemic_grade_ceiling": "E3.5",
+  "generated_utc": "2026-12-31T04:44:16Z",
+  "gpu_cu_spent": 0.0,
+  "lane_id": "GPU-6",
+  "literature_references": {
+    "arxiv_2509_08054": {
+      "arxiv_id": "2509.08054",
+      "doi": "10.1103/kw5g-d732",
+      "method": "time_domain_disjoint_tdinf_vs_ringdown_pyring",
+      "min_sigma_for_t_lt_gt_neg250M": 3.4,
+      "pre_merger_snr_at_neg40M": 55.0,
+      "primary_220_221_significance_sigma": 3.6,
+      "primary_220_221_t_gt_Mf": 6.0,
+      "primary_220_significance_sigma": 4.4,
+      "primary_post_merger_220_t_gt_Mf": 10.5,
+      "primary_pre_merger_t_lt_M": -40.0,
+      "sigma_threshold_for_t_lt_ge_neg10M": 5.0,
+      "title": "GW250114: testing Hawking's area law and the Kerr nature of black holes"
+    },
+    "arxiv_2509_08099": {
+      "arxiv_id": "2509.08099",
+      "imrct_area_diff_significance_sigma": 4.8,
+      "imrct_area_frac_significance_sigma": 3.7,
+      "method": "frequency_domain_imrct_full_signal",
+      "note": "2509.08099 Sec. .9 splits the full signal in frequency domain (IMRCT) without excising the merger and maps post-inspiral progenitor parameters to remnant area via NR fits; stronger GR assumptions and full-signal SNR yield 4.8 sigma_IMRCT (3.7 sigma_IMRCT fractional).",
+      "nr_fit_stability_220_221_M": [
+        6,
+        34
+      ],
+      "nr_fit_stability_220_M": [
+        11,
+        40
+      ],
+      "title": "Black Hole Spectroscopy and Tests of General Relativity with GW250114"
+    }
+  },
+  "o4b_gr_concordance_disclosure": {
+    "companion_zenodo_id": 20918160,
+    "delta_f220_ci90": [
+      -0.043,
+      0.122
+    ],
+    "doi": "10.5281/zenodo.24860081",
+    "gr_quantile_range_pct": [
+      76.9,
+      79.8
+    ],
+    "n_o4b_events": 14,
+    "summary": "Chronological O4b pSEOBNR ringdown population test (14 events) agrees with General Relativity at the 76.9%-79.8% quantile (90% CI [-0.043, +0.122]); C2 tests Kerr area consistency strictly on disjoint windows without claiming GR deviations.",
+    "zenodo_id": 24860081
+  },
+  "schema": "physproof-gpu6-attribution-v1",
+  "zero_bundled_raw_data": true
+}
