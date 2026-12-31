@@ -3383,6 +3383,143 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_held_out_accessor_closed_without_ack",
         description="Disables closed-by-default sealed_eval_ack lock in forge.benchmark40.get_held_out_test_goals",
     ),
+    # --- campaigns/gpu8_sbi18d_calibration_repeat.py (GPU-8 18D affine_ensemble_5x calibration repeat) ---
+    GuardMutant(
+        mutant_id="gpu8_chi2_threshold_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        abs(chi2_thr - LOCKED_CHI2_THRESHOLD) > 1e-6\n"
+            "        or int(proto.get(\"df_resid\", -1)) != LOCKED_DF_RESID\n"
+            "        or abs(float(proto.get(\"chi2_quantile\", -1.0)) - LOCKED_CHI2_QUANTILE) > 1e-12\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        abs(chi2_thr - LOCKED_CHI2_THRESHOLD) > 1e-6\n"
+            "        or int(proto.get(\"df_resid\", -1)) != LOCKED_DF_RESID\n"
+            "        or abs(float(proto.get(\"chi2_quantile\", -1.0)) - LOCKED_CHI2_QUANTILE) > 1e-12\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_moved_chi2_threshold_rejected",
+        description="Disables immutable chi2_threshold=25.18817957197117 lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_fpr_alpha_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        abs(alpha - LOCKED_ID_FPR_ALPHA) > 1e-12\n"
+            "        or str(proto.get(\"rejection_operator\", \"\")) != LOCKED_REJECTION_OP\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        abs(alpha - LOCKED_ID_FPR_ALPHA) > 1e-12\n"
+            "        or str(proto.get(\"rejection_operator\", \"\")) != LOCKED_REJECTION_OP\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_moved_fpr_alpha_or_operator_rejected",
+        description="Disables immutable id_fpr_alpha=0.05 and '>' operator lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_hyperparams_and_min_trials_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        primary_n < MIN_PRIMARY_TRIALS\n"
+            "        or primary_n != PRIMARY_N_TRIALS"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        primary_n < MIN_PRIMARY_TRIALS\n"
+            "        or primary_n != PRIMARY_N_TRIALS"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_altered_hyperparams_or_small_n_rejected",
+        description="Disables minimum trial count and immutable estimator hyperparameter lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_trial_seed_completeness_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor="    if len(trials) != expected_n_trials or observed_seeds != expected_seeds:",
+        replacement="    if False and (len(trials) != expected_n_trials or observed_seeds != expected_seeds):",
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_selective_trial_filtering_and_skipped_seeds_rejected",
+        description="Disables contiguous pre-registered trial seed completeness check in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_per_trial_relabeling_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor="        if not isinstance(reported_rejected, bool) or reported_rejected != expected_rejected:",
+        replacement="        if False and (not isinstance(reported_rejected, bool) or reported_rejected != expected_rejected):",
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_per_trial_threshold_relabeling_rejected",
+        description="Disables per-trial best_chi2 > chi2_threshold relabeling guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_replicate_completeness_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if not isinstance(replicates, list) or [\n"
+            "        r.get(\"replicate_id\") for r in replicates if isinstance(r, Mapping)\n"
+            "    ] != expected_rep_ids:"
+        ),
+        replacement=(
+            "    if False and (not isinstance(replicates, list) or [\n"
+            "        r.get(\"replicate_id\") for r in replicates if isinstance(r, Mapping)\n"
+            "    ] != expected_rep_ids):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_dropped_retraining_replicate_rejected",
+        description="Disables independent retraining replicate completeness guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_honest_verdict_fidelity_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "        if (\n"
+            "            stats.get(\"gate_passed\") is not expected_stats[\"gate_passed\"]\n"
+            "            or stats.get(\"calibration_verdict\") != expected_stats[\"calibration_verdict\"]\n"
+            "        ):"
+        ),
+        replacement=(
+            "        if False and (\n"
+            "            stats.get(\"gate_passed\") is not expected_stats[\"gate_passed\"]\n"
+            "            or stats.get(\"calibration_verdict\") != expected_stats[\"calibration_verdict\"]\n"
+            "        ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_dishonest_verdict_on_failing_fpr_rejected",
+        description="Disables honest gate_passed and calibration_verdict fidelity guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_class_c_and_flavio_anchor_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        report.get(\"trust_tier\") != REQUIRED_CLASS_C_TRUST_TIER\n"
+            "        or report.get(\"epistemic_class\") != EPISTEMIC_CLASS_C_QUARANTINED\n"
+            "        or report.get(\"kernel_authority\") != KERNEL_AUTHORITY_FORGE\n"
+            "        or report.get(\"flavio_live_anchored\") is not True\n"
+            "        or int(report.get(\"flavio_anchored_obs\", -1)) != LOCKED_FLAVIO_ANCHORED_OBS\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        report.get(\"trust_tier\") != REQUIRED_CLASS_C_TRUST_TIER\n"
+            "        or report.get(\"epistemic_class\") != EPISTEMIC_CLASS_C_QUARANTINED\n"
+            "        or report.get(\"kernel_authority\") != KERNEL_AUTHORITY_FORGE\n"
+            "        or report.get(\"flavio_live_anchored\") is not True\n"
+            "        or int(report.get(\"flavio_anchored_obs\", -1)) != LOCKED_FLAVIO_ANCHORED_OBS\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_class_c_quarantine_and_flavio_anchor_violations_rejected",
+        description="Disables Class-C quarantine and live flavio anchor check in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

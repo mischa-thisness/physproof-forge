@@ -4,7 +4,7 @@
 
 ## 1. Summary
 
-The five existing closed-loop control cases and prior small synthetic target banks are insufficient to measure engine progress across real mathematical physics. **FORGE-3** extracts **40 genuine, non-trivial lemmas proved by hand in `PhysProof` between `2026-12-01` and `2026-12-30`**, strips every proof body cleanly to `:= by sorry`, partitions the 40 goals deterministically into **20 `practice` / 20 `held_out_test`** via `SHA-256(f"{SPLIT_SALT}:{goal_id}")` (stratified `5/5` per difficulty tier), and locks the split and manifest behind fail-closed Gate-0 guards (`guards/benchmark40_guard.py`, `forge/benchmark40.py`).
+The five existing closed-loop control cases and prior small synthetic target banks are insufficient to measure engine progress across real mathematical physics. **FORGE-3** extracts **40 lemmas from `PhysProof` whose proofs were written one by one, not by a generator script, between `2026-12-01` and `2026-12-30`** (most of them by AI sessions of this project), strips every proof body cleanly to `:= by sorry`, partitions the 40 goals deterministically into **20 `practice` / 20 `held_out_test`** via `SHA-256(f"{SPLIT_SALT}:{goal_id}")` (stratified `5/5` per difficulty tier), and locks the split and manifest behind fail-closed Gate-0 guards (`guards/benchmark40_guard.py`, `forge/benchmark40.py`).
 
 - **Zero overlap** with all `24` `BENCHMARK_TARGETS` (`forge/prover_swarm.py`), `8` `WAVE2_FRONTIER_TARGETS` (`campaigns/physproof_bench_arena.py`), `8` FORGE-1 unseen head-to-head targets (`r6-forge1-h2h-unseen-v1`), and `5` canonical closed-loop control targets.
 - **Whole-file separation:** all `40` goals come from **`40` distinct `.lean` files** across **`19` mathematical-physics areas** (`0` `ThirdParty/`, `0` `Validation/`, `0` auto-generated neural-control/theory-cert shards, `0` `OAI.*` vendored imports).
@@ -75,6 +75,9 @@ python3 -m guards.spdx_audit --repo . --check-pyproject --check-source
 
 ## 6. Disclosed Limits
 
+- **"Unseen" has a limit:** the 40 goals are new to this engine and overlap none of its earlier targets. Their original proofs are public in `PhysProof`, though, and AI sessions wrote most of them. A model that was trained later, or that can read the repository, may know them. A solve rate on these goals is a fair figure only if the solver has no access to the source files.
+- **The closed half is closed by code, not by encryption:** the 20 test goals stand in plain text in the public `forge/benchmark40_manifest.json`.
+- **Imports checked in the review:** none of the 40 source modules can be reached through the imports of its goal, directly or through other modules, at `PhysProof` `724be9e45`, and no module in these imports has a theorem of the same name. The guard itself checks only the direct imports.
 - **Stub verification vs. solver evaluation:** Lean `v4.37.0` verified that all `40/40` stripped stubs typecheck cleanly against their recorded upstream `PhysProof` + `Mathlib` imports (`:= by sorry`). No prover or engine solve-rate benchmark was run on either split in this lane (`0.00 CU`).
 - **Proof-line count as a proxy:** `original_proof_lines` measures tactic-body length in the source `PhysProof` file; actual engine difficulty also depends on premise retrieval across the `PhysProof` / `Mathlib` import cone.
 - **Axiom-tier split skew:** Both `zero_axiom` goals (`f3_m03_simplex_envelope_int_mul_le`, `f3_h02_cell_probe_pigeonhole0`) landed in `practice` under the fixed hash salt `physproof-forge3-benchmark40-split/v1`; the salt was fixed before computing the split and was not altered to rebalance axiom tiers.

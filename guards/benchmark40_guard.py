@@ -4,12 +4,12 @@
 Pure Python >= 3.10 standard-library module (`dependencies = []`, `KERNEL_AUTHORITY == 0`).
 
 Enforces anti-Goodhart and split-isolation invariants on the 40-goal graded unseen
-Lean 4 benchmark mined from hand-proved `PhysProof` lemmas committed after 2026-12-01:
+Lean 4 benchmark mined from individually written (not script-generated) `PhysProof` lemmas committed after 2026-12-01:
   1. Exact cardinality (`len(goals) == 40`), distinct source files (`40/40`), and
      balanced graded difficulty tiers (`10 easy / 10 medium / 10 hard / 10 frontier`);
   2. Verified post-2026-12-01 provenance (`source_commit_date` and `first_proved_date`
      strictly within `2026-12-01..2026-12-30`, valid 40-hex commit SHAs, non-ThirdParty
-     hand-proved `PhysProof/**/*.lean` paths);
+     individually written `PhysProof/**/*.lean` paths);
   3. Zero proof leakage (`proof_stripped == True`, top-level proof body strictly `sorry`
      with zero leaked tactics, no forbidden proof/hint fields, no self-module import,
      no definitions/proofs smuggled in `context_lines`, no escape hatches or vacuity);
@@ -376,7 +376,7 @@ def assert_proof_stripped_and_clean(goal: Mapping[str, Any]) -> None:
 
 
 def assert_post_dec1_provenance(goal: Mapping[str, Any]) -> None:
-    """Fail-closed provenance check: hand-proved in PhysProof with commit dates in 2026-12-01..2026-12-30."""
+    """Fail-closed provenance check: individually written in PhysProof with commit dates in 2026-12-01..2026-12-30."""
     gid = str(goal.get("goal_id", "<unknown>"))
 
     for sha_field in ("source_commit_sha", "first_proved_commit_sha"):

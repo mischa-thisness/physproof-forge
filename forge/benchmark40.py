@@ -4,7 +4,7 @@
 Pure Python >= 3.10 standard-library module (`dependencies = []`, `KERNEL_AUTHORITY == 0`).
 
 Provides:
-  1. Verified loading of `forge/benchmark40_manifest.json` (40 genuine, hand-proved
+  1. Verified loading of `forge/benchmark40_manifest.json` (40 individually written
      post-2026-12-01 `PhysProof` lemmas across 40 distinct files and 19 areas,
      graded 10 Easy / 10 Medium / 10 Hard / 10 Frontier, 100% proof-stripped and
      typechecked in stock Lean v4.37.0);
