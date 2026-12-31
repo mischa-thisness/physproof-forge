@@ -90,6 +90,7 @@ class TestCircuitsMatchTheForge(unittest.TestCase):
         """What is claimed, spelled out: a change here is a change of the theorem."""
         claims = {n: (s.n, F(s.rn, 2**s.m), F(s.eps, s.c), len(s.safe)) for n, s in ((n, f()) for n, f in CERTIFIED_LOOPS.items())}
         self.assertEqual({n: c for n, c in claims.items() if n not in TRAINED_LOOPS}, {
+            "cartpole4d": (4, F(31, 32), F(1073, 107374), 12),
             "plaquette4q8d": (8, F(13, 16), 0, 24),
             "plaquette4q8d_robust": (8, F(7, 8), F(1, 1024), 24),
             "plaquette4q8d_strict": (8, F(7, 8), F(4, 123), 24),

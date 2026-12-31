@@ -51,6 +51,7 @@ from campaigns.r6_gpu_queue import (
     R6JobSpec,
     R6SpendLedger,
     compute_canonical_sha256,
+    compute_file_sha256,
 )
 from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths
 
@@ -126,6 +127,12 @@ DEFAULT_ALPHA_GRID: tuple[float, ...] = (
 
 # Fixed effective non-locality densities rho_k = eps * rho (matching CHAIN-6 calibration!)
 DEFAULT_FIXED_RHO_K_GRID: tuple[float, ...] = (1e3, 3e3, 1e4, 3e4, 1e5, 1e6)
+
+GPU5_PREREG_PATH: str = "docs/research/2026-12-30_gpu5_desitter4d_pilot_prereg.md"
+GPU5_PREREG_COMMIT: str = "97037c0"
+GPU5_PILOT_METRIC_NAME: str = "pilot_checks_passed"
+GPU5_PILOT_COMPARISON_OP: str = ">="
+GPU5_PILOT_THRESHOLD: float = 5.0
 
 PILOT_MAX_Z_CALIBRATION: float = 3.5
 PILOT_MAX_REL_ERR_SMEARED_ANCHOR: float = 0.15
@@ -892,7 +899,7 @@ def fit_power_law_1d(points: Sequence[tuple[float, float]]) -> dict[str, Any]:
 # Fail-Closed GPU-5 Job Guard & Pilot GO/STOP Verdict Evaluator
 # ---------------------------------------------------------------------------
 def build_gpu5_pilot_registration() -> PilotRegistration:
-    """Return the pre-registered GPU-5 pilot registration (must match gpu-5-pilot.md)."""
+    """Return the pre-registered quantitative GPU-5 pilot registration (matching 97037c0)."""
     return PilotRegistration(
         lane=GPU5_LANE,
         question=(
@@ -902,17 +909,23 @@ def build_gpu5_pilot_registration() -> PilotRegistration:
             "to measure operator and action scatter across smearing scales within 500 CU?"
         ),
         go_criterion=(
-            "0 integer discrepancies vs stdlib bit-parallel oracle, 0 unfiltered vs filtered "
-            "discrepancies at rho=1e6, |z|<=3.5 on all layer counts and CHAIN-6 unsmeared/smeared "
-            "calibration targets (<15% rel err at rho=1e6, rho_k=1e3 anchor), >=5 realizations at "
-            "N=1e6 with projected full sweep <=250 CU, pilot spend <=10 CU on H100/A100 with clean teardown."
+            "All 5 quantitative checks pass (pilot_checks_passed >= 5): 0 integer discrepancies "
+            "vs stdlib bit-parallel oracle, 0 unfiltered vs filtered discrepancies at rho=1e6, "
+            "|z|<=3.5 on all layer counts and CHAIN-6 unsmeared/smeared calibration targets "
+            "(<15% rel err at rho=1e6, rho_k=1e3 anchor), >=5 realizations at N=1e6 with "
+            "projected full sweep <=250 CU, pilot spend <=10 CU on H100/A100 with clean teardown."
         ),
         stop_criterion=(
-            "Any bit-parallel discrepancy vs oracle, any |z|>4.0 calibration failure, any FP64 "
-            "precision lock breach or NaN/Inf, unconfirmed teardown, or projected production "
-            "campaign >400 CU without a verified algorithmic improvement."
+            "pilot_checks_passed < 5, any bit-parallel discrepancy vs oracle, any |z|>4.0 "
+            "calibration failure, any FP64 precision lock breach or NaN/Inf, unconfirmed teardown, "
+            "or projected production campaign >400 CU without a verified algorithmic improvement."
         ),
+        metric_name=GPU5_PILOT_METRIC_NAME,
+        comparison_op=GPU5_PILOT_COMPARISON_OP,
+        threshold=GPU5_PILOT_THRESHOLD,
         max_pilot_cu=GPU5_PILOT_MAX_CU,
+        prereg_path=GPU5_PREREG_PATH,
+        prereg_commit=GPU5_PREREG_COMMIT,
     )
 
 
@@ -2656,6 +2669,7 @@ def build_gpu5_job_spec(
     mode: str,
     script_path: Path,
     commit: str,
+    input_hash: str = "",
     seed: int = 20261230,
     estimated_cu_per_session: float | None = None,
     ttl_minutes: int | None = None,
@@ -2669,6 +2683,9 @@ def build_gpu5_job_spec(
         else (8.0 if is_pilot else 20.0)
     )
     ttl = int(ttl_minutes) if ttl_minutes is not None else (30 if is_pilot else 85)
+    resolved_hash = input_hash or (
+        compute_file_sha256(script_path) if Path(script_path).is_file() else ""
+    )
     job = R6JobSpec(
         job_id=f"gpu5-desitter4d-{mode}",
         lane=GPU5_LANE,
@@ -2680,6 +2697,7 @@ def build_gpu5_job_spec(
         is_pilot=is_pilot,
         seed=int(seed),
         commit=commit,
+        input_hash=resolved_hash,
         script_path=str(script_path),
         preferred_skus=("h100", "a100"),
         live_room="lab",
@@ -2703,7 +2721,7 @@ def _git_head_sha(repo_dir: Path) -> str:
 def run_gpu5_via_queue(
     *,
     mode: str,
-    state_dir: Path,
+    state_dir: Path | None = None,
     receipts_out_dir: Path | None = None,
     seed: int = 20261230,
     max_sessions: int = 4,
@@ -2712,10 +2730,17 @@ def run_gpu5_via_queue(
     live_telemetry: bool = True,
     runner: Any = None,
     slots: Any = None,
+    allow_test_ledger: bool = False,
+    balance_reader: Any = None,
 ) -> list[R6JobReceipt]:
-    """Execute GPU-5 pilot or production campaign strictly through `R6GpuQueue`."""
-    state_dir = Path(state_dir)
-    state_dir.mkdir(parents=True, exist_ok=True)
+    """Execute GPU-5 pilot or production campaign strictly through `R6GpuQueue` V3.
+
+    Real rentals (`runner is None`) ALWAYS use `R6SpendLedger.open_canonical()` outside all
+    repositories; `allow_test_ledger=True` is permitted strictly with injected test runners.
+    """
+    work_state = Path(state_dir) if state_dir is not None else None
+    if work_state is not None:
+        work_state.mkdir(parents=True, exist_ok=True)
     plan = default_pilot_plan() if mode == "pilot" else default_production_plan()
     ttl = int(ttl_minutes) if ttl_minutes is not None else (30 if mode == "pilot" else 85)
     wall_budget_s = max(120, ttl * 60 - 240)
@@ -2726,7 +2751,21 @@ def run_gpu5_via_queue(
         seed=seed,
         wall_budget_seconds=wall_budget_s,
     )
-    worker_file = state_dir / f"gpu5_worker_{mode}.py"
+    ledger = (
+        R6SpendLedger(work_state / "test_r6_ledger.json")
+        if (allow_test_ledger and work_state is not None)
+        else None
+    )
+    queue = R6GpuQueue(
+        state_dir=work_state,
+        ledger=ledger,
+        runner=runner,
+        live_telemetry=live_telemetry,
+        allow_test_ledger=allow_test_ledger,
+        balance_reader=balance_reader,
+    )
+    queue.state_dir.mkdir(parents=True, exist_ok=True)
+    worker_file = queue.state_dir / f"gpu5_worker_{mode}.py"
     worker_file.write_text(worker_src, encoding="utf-8", newline="\n")
 
     commit = _git_head_sha(Path(__file__).resolve().parent.parent)
@@ -2734,12 +2773,12 @@ def run_gpu5_via_queue(
         mode=mode,
         script_path=worker_file,
         commit=commit,
+        input_hash=compute_file_sha256(worker_file),
         seed=seed,
         estimated_cu_per_session=estimated_cu_per_session,
         ttl_minutes=ttl,
         max_sessions=max_sessions,
     )
-    queue = R6GpuQueue(state_dir=state_dir, runner=runner, live_telemetry=live_telemetry)
     receipts = queue.drain([job], slots=slots, max_workers=1)
 
     if receipts_out_dir is not None:

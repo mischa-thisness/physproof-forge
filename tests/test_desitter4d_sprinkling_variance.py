@@ -33,6 +33,8 @@ def _valid_pilot_payload() -> dict:
         "kernel_authority": 0,
         "epistemic_label": gpu5.GPU5_EPISTEMIC_BANNER,
         "machine_type": "h100",
+        "pilot_checks_passed": 5,
+        "pilot_checks_total": 5,
         "oracle_crosscheck": {
             "passed": True,
             "max_int_diff": 0,
@@ -301,9 +303,11 @@ class TestGpu5FailClosedGuardsAndFakeColabQueue(unittest.TestCase):
                     runner=cloud.run,
                     slots=_healthy_slots(),
                     live_telemetry=False,
+                    allow_test_ledger=True,
+                    balance_reader=lambda s: 5500.0,
                 )
 
-            # Pilot runs on U1 H100, tears down cleanly, exports zero-PII receipt!
+            # Pilot runs on U1 H100, tears down cleanly, exports zero-PII V3 receipt!
             p_recs = gpu5.run_gpu5_via_queue(
                 mode="pilot",
                 state_dir=st_dir,
@@ -311,11 +315,16 @@ class TestGpu5FailClosedGuardsAndFakeColabQueue(unittest.TestCase):
                 runner=cloud.run,
                 slots=_healthy_slots(),
                 live_telemetry=False,
+                allow_test_ledger=True,
+                balance_reader=lambda s: 5500.0,
             )
             self.assertEqual(len(p_recs), 1)
             self.assertEqual(p_recs[0].verdict, "GO")
             self.assertEqual(p_recs[0].compute_pool, "U1")
             self.assertEqual(p_recs[0].machine_type, "h100")
+            self.assertEqual(p_recs[0].pilot_metric_name, "pilot_checks_passed")
+            self.assertEqual(p_recs[0].pilot_prereg_commit, gpu5.GPU5_PREREG_COMMIT)
+            self.assertTrue(p_recs[0].balance_checked)
             self.assertEqual(cloud.running(), [])
             self.assertTrue((rc_dir / "gpu-5-pilot-s000.json").is_file())
 
@@ -327,6 +336,8 @@ class TestGpu5FailClosedGuardsAndFakeColabQueue(unittest.TestCase):
                 runner=cloud.run,
                 slots=_healthy_slots(),
                 live_telemetry=False,
+                allow_test_ledger=True,
+                balance_reader=lambda s: 5500.0,
             )
             self.assertEqual(len(prod_recs), 1)
             self.assertEqual(prod_recs[0].verdict, "COMPLETED")
