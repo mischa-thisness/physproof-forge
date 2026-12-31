@@ -45,14 +45,21 @@ from forge.nanoda_fastpath import (
 )
 from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.magic_farkas_guard import (
+    EXACT_FIELD_RADICANDS,
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
+    SCHEMA_MAGIC_EXACT_BUNDLE,
+    SCHEMA_MAGIC_EXACT_CERT,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    QuadRat,
+    full_pauli_index_to_bits,
+    validate_exact_magic_bundle,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
     validate_named_magic_state,
     validate_primal_rom_decomposition,
+    verify_exact_rom_certificate,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -1790,9 +1797,636 @@ def generate_magic_polytope_receipt(
     return receipt
 
 
+# =========================================================================
+# Exact Rational & Q(sqrt(d)) Primal + Exhaustive Dual Certificates (n=1..5)
+# =========================================================================
+
+# Verified verbatim from opened arXiv:1807.10296v3 (Heinrich & Gross, Quantum 3, 132, 2019),
+# Table 1 (`tab:vertices`), Fig. 7 (`fig:rom_plot`), and Fig. 8 (`fig:rom_plotT`).
+HEINRICH_GROSS_1807_10296_TABLES: dict[str, Any] = {
+    "citation": "Heinrich & Gross, arXiv:1807.10296v3 (Quantum 3, 132, 2019)",
+    "stab_counts": {1: 6, 2: 60, 3: 1080, 4: 36720, 5: 2423520},
+    "projected_vertices_H": {1: 2, 2: 4, 3: 8, 4: 13, 5: 32},
+    "projected_vertices_T": {1: 2, 2: 4, 3: 6, 4: 12, 5: 22},
+    "rom_H_tensor_n": {
+        1: 1.41422,
+        2: 1.74754,
+        3: 2.21896,
+        4: 2.86274,
+        5: 3.68705,
+    },
+    "rom_T_tensor_n": {
+        1: 1.73206,
+        2: 2.23206,
+        3: 3.09808,
+        4: 4.33100,
+        5: 6.04494,
+    },
+}
+
+# Verified verbatim from opened arXiv:1609.07488v2 (Howard & Campbell, PRL 118, 090501, 2017),
+# Eqs. 45-57 and Table III.
+HOWARD_CAMPBELL_1609_07488_TABLES: dict[str, Any] = {
+    "citation": "Howard & Campbell, arXiv:1609.07488v2 (PRL 118, 090501, 2017)",
+    "rom_H_tensor_n_exact": {
+        1: QuadRat(Fraction(0), Fraction(1), 2),
+        2: QuadRat(Fraction(1, 3), Fraction(1), 2),
+        3: QuadRat(Fraction(1, 3), Fraction(4, 3), 2),
+        4: QuadRat(Fraction(3, 5), Fraction(8, 5), 2),
+    },
+    "rom_T_tensor_n_exact": {
+        1: QuadRat(Fraction(0), Fraction(1), 3),
+        2: QuadRat(Fraction(1, 2), Fraction(1), 3),
+        3: QuadRat(Fraction(1, 2), Fraction(3, 2), 3),
+        4: QuadRat(Fraction(13, 11), Fraction(20, 11), 3),
+    },
+    "rom_multi_qubit_numerical": {
+        "2q_cs": 2.2,
+        "3q_ccz": 2.55556,
+        "3q_hoggar": 3.8,
+        "4q_choi_u2": 4.6,
+        "5q_h_tensor5": 3.68705,
+    },
+}
+
+
+@dataclass(frozen=True)
+class MagicStateCatalogEntry:
+    state_id: str
+    n_qubits: int
+    field: str
+    label: str
+    in_heinrich_gross: bool
+    in_howard_campbell: bool
+    literature_ref: dict[str, Any] | None
+
+
+def pure_state_pauli_expectations_exact(
+    amplitudes: Sequence[tuple[int | Fraction, int | Fraction]],
+    n_qubits: int,
+    *,
+    field: str = "Q",
+) -> tuple[QuadRat, ...]:
+    """Compute exact 4^n Pauli expectations `Tr(P_k |psi><psi|) / <psi|psi>` from exact amplitudes in Q[i]."""
+    if field not in EXACT_FIELD_RADICANDS:
+        raise MagicFarkasGuardError(f"unsupported field {field!r}")
+    d_rad = EXACT_FIELD_RADICANDS[field]
+    hilb = 1 << n_qubits
+    if len(amplitudes) != hilb:
+        raise MagicFarkasGuardError(
+            f"expected {hilb} amplitudes for {n_qubits} qubits (got {len(amplitudes)})"
+        )
+    re_v = [Fraction(a[0]) for a in amplitudes]
+    im_v = [Fraction(a[1]) for a in amplitudes]
+    norm2 = sum(r * r + im * im for r, im in zip(re_v, im_v))
+    if norm2 <= 0:
+        raise MagicFarkasGuardError("state vector norm must be strictly positive")
+
+    dim = 1 << (2 * n_qubits)
+    mask_n = hilb - 1
+    out: list[QuadRat] = []
+    for p_idx in range(dim):
+        bits = full_pauli_index_to_bits(p_idx, n_qubits)
+        x = bits >> n_qubits
+        z = bits & mask_n
+        ny = (x & z).bit_count()
+        acc_re = Fraction(0)
+        acc_im = Fraction(0)
+        for j in range(hilb):
+            rj = re_v[j]
+            ij = im_v[j]
+            if rj == 0 and ij == 0:
+                continue
+            k = j ^ x
+            rk = re_v[k]
+            ik = im_v[k]
+            if rk == 0 and ik == 0:
+                continue
+            phase = (ny + 2 * (z & j).bit_count()) & 3
+            if phase == 0:
+                pr, pi = rj, ij
+            elif phase == 1:
+                pr, pi = -ij, rj
+            elif phase == 2:
+                pr, pi = -rj, -ij
+            else:
+                pr, pi = ij, -rj
+            acc_re += rk * pr + ik * pi
+            acc_im += rk * pi - ik * pr
+        if acc_im != 0:
+            raise MagicFarkasGuardError(
+                f"non-zero imaginary part {acc_im} for Hermitian Pauli expectation at idx={p_idx}"
+            )
+        out.append(QuadRat(acc_re / norm2, Fraction(0), d_rad))
+    return tuple(out)
+
+
+def tensor_pauli_expectations_exact(
+    vec_a: Sequence[QuadRat],
+    vec_b: Sequence[QuadRat],
+) -> tuple[QuadRat, ...]:
+    """Exact Kronecker product of two Pauli expectation vectors over compatible fields."""
+    if not vec_a or not vec_b:
+        raise MagicFarkasGuardError("tensor factors must be non-empty")
+    d_a = vec_a[0].d
+    d_b = vec_b[0].d
+    if d_a != d_b:
+        if d_a == 1:
+            vec_a = tuple(QuadRat(x.a, Fraction(0), d_b) for x in vec_a)
+        elif d_b == 1:
+            vec_b = tuple(QuadRat(x.a, Fraction(0), d_a) for x in vec_b)
+        else:
+            raise MagicFarkasGuardError(f"cannot combine incompatible quadratic fields d={d_a} and d={d_b}")
+    return tuple(a * b for a in vec_a for b in vec_b)
+
+
+def _single_qubit_h_pauli() -> tuple[QuadRat, ...]:
+    # Heinrich & Gross 1807.10296v3 Eq. 11: T|+> with Bloch vector (1, 1, 0)/sqrt(2),
+    # Clifford-equivalent to the Hadamard eigenstate (1, 0, 1)/sqrt(2) with identical RoM.
+    inv_sqrt2 = QuadRat(Fraction(0), Fraction(1, 2), 2)
+    return (
+        QuadRat.from_int(1, 2),
+        inv_sqrt2,
+        inv_sqrt2,
+        QuadRat.from_int(0, 2),
+    )
+
+
+def _single_qubit_t_pauli() -> tuple[QuadRat, ...]:
+    # Heinrich & Gross 1807.10296v3 Eq. 11: Bravyi-Kitaev |T> with Bloch vector (1, 1, 1)/sqrt(3).
+    inv_sqrt3 = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    return (
+        QuadRat.from_int(1, 3),
+        inv_sqrt3,
+        inv_sqrt3,
+        inv_sqrt3,
+    )
+
+
+def _tensor_power_pauli(base: Sequence[QuadRat], n_copies: int) -> tuple[QuadRat, ...]:
+    cur = tuple(base)
+    for _ in range(n_copies - 1):
+        cur = tensor_pauli_expectations_exact(cur, base)
+    return cur
+
+
+def _diag_clifford_hierarchy_amps(n_qubits: int, phase_fn: Any) -> list[tuple[int, int]]:
+    """Build exact unnormalized amplitudes in {+1, +i, -1, -i} for diagonal gate on |+>^n."""
+    phases = ((1, 0), (0, 1), (-1, 0), (0, -1))
+    amps: list[tuple[int, int]] = []
+    for j in range(1 << n_qubits):
+        bits = tuple((j >> q) & 1 for q in range(n_qubits))
+        amps.append(phases[int(phase_fn(bits)) & 3])
+    return amps
+
+
+def _dicke_amps(n_qubits: int, hamming_weight: int) -> list[tuple[int, int]]:
+    return [(1, 0) if j.bit_count() == hamming_weight else (0, 0) for j in range(1 << n_qubits)]
+
+
+def _choi_u2_amps() -> list[tuple[int, int]]:
+    # Howard & Campbell arXiv:1609.07488v2 Eq. (56): 5*U (exact Gaussian integers, unitary/5)
+    u5 = (
+        ((-1, -2), (3, 1), (1, -3), (0, 0)),
+        ((1, -3), (-3, -1), (-1, -2), (0, 0)),
+        ((3, 1), (1, 2), (-3, -1), (0, 0)),
+        ((0, 0), (0, 0), (0, 0), (5, 0)),
+    )
+    amps: list[tuple[int, int]] = [(0, 0)] * 16
+    for j in range(4):
+        for r in range(4):
+            amps[(j << 2) | r] = u5[r][j]
+    return amps
+
+
+MAGIC_STATE_CATALOG: dict[str, MagicStateCatalogEntry] = {
+    "1q_h": MagicStateCatalogEntry(
+        "1q_h", 1, "Q_sqrt2", "1-qubit |H> = T|+> magic state", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 1.41422, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "1q_t": MagicStateCatalogEntry(
+        "1q_t", 1, "Q_sqrt3", "1-qubit |T> magic state", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 1.73206, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "2q_cs": MagicStateCatalogEntry(
+        "2q_cs", 2, "Q", "2-qubit |CS> resource state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.2, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_ccz": MagicStateCatalogEntry(
+        "3q_ccz", 3, "Q", "3-qubit |CCZ> = CCZ|+++> resource state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.55556, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_hoggar": MagicStateCatalogEntry(
+        "3q_hoggar", 3, "Q", "3-qubit Hoggar SIC-POVM fiducial state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Eq. 53", "value": 3.8, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_w3": MagicStateCatalogEntry(
+        "3q_w3", 3, "Q", "3-qubit W-state |W_3>", False, False, None,
+    ),
+    "3q_cs_tri": MagicStateCatalogEntry(
+        "3q_cs_tri", 3, "Q", "3-qubit CS triangle CS_01 CS_12 CS_02 |+++>", False, False, None,
+    ),
+    "3q_h_tensor3": MagicStateCatalogEntry(
+        "3q_h_tensor3", 3, "Q_sqrt2", "3-qubit |H>^{\\otimes 3}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.21896, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "3q_t_tensor3": MagicStateCatalogEntry(
+        "3q_t_tensor3", 3, "Q_sqrt3", "3-qubit |T>^{\\otimes 3}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 3.09808, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_h_tensor4": MagicStateCatalogEntry(
+        "4q_h_tensor4", 4, "Q_sqrt2", "4-qubit |H>^{\\otimes 4}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.86274, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_t_tensor4": MagicStateCatalogEntry(
+        "4q_t_tensor4", 4, "Q_sqrt3", "4-qubit |T>^{\\otimes 4}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 4.33100, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_choi_u2": MagicStateCatalogEntry(
+        "4q_choi_u2", 4, "Q", "4-qubit Choi state |J_{U_2}> (H&C Eq. 56)", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Eq. 57", "value": 4.6, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "4q_cccz": MagicStateCatalogEntry(
+        "4q_cccz", 4, "Q", "4-qubit 4th-level Clifford hierarchy |CCCZ>", False, False, None,
+    ),
+    "4q_cs_tensor2": MagicStateCatalogEntry(
+        "4q_cs_tensor2", 4, "Q", "4-qubit |CS>^{\\otimes 2} submultiplicativity state", False, False, None,
+    ),
+    "4q_w4": MagicStateCatalogEntry(
+        "4q_w4", 4, "Q", "4-qubit W-state |W_4>", False, False, None,
+    ),
+    "4q_dicke_4_2": MagicStateCatalogEntry(
+        "4q_dicke_4_2", 4, "Q", "4-qubit Dicke state |D_4^2>", False, False, None,
+    ),
+    "4q_cs_ring4": MagicStateCatalogEntry(
+        "4q_cs_ring4", 4, "Q", "4-qubit CS 4-cycle ring state", False, False, None,
+    ),
+    "4q_ccz123_cs34": MagicStateCatalogEntry(
+        "4q_ccz123_cs34", 4, "Q", "4-qubit non-symmetric CCZ_012 CS_23 |++++>", False, False, None,
+    ),
+    "4q_h_otimes_ccz": MagicStateCatalogEntry(
+        "4q_h_otimes_ccz", 4, "Q_sqrt2", "4-qubit heterogeneous |H> \\otimes |CCZ>", False, False, None,
+    ),
+    "5q_h_tensor5": MagicStateCatalogEntry(
+        "5q_h_tensor5", 5, "Q_sqrt2", "5-qubit |H>^{\\otimes 5} (exact Q(sqrt(2)) form)", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 3.68705, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "5q_t_tensor5": MagicStateCatalogEntry(
+        "5q_t_tensor5", 5, "Q_sqrt3", "5-qubit |T>^{\\otimes 5} (exact Q(sqrt(3)) form)", True, False,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 6.04494, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "5q_ccccz": MagicStateCatalogEntry(
+        "5q_ccccz", 5, "Q", "5-qubit 5th-level Clifford hierarchy |CCCCZ>", False, False, None,
+    ),
+    "5q_cs_otimes_ccz": MagicStateCatalogEntry(
+        "5q_cs_otimes_ccz", 5, "Q", "5-qubit |CS> \\otimes |CCZ> submultiplicativity state", False, False, None,
+    ),
+    "5q_w5": MagicStateCatalogEntry(
+        "5q_w5", 5, "Q", "5-qubit W-state |W_5>", False, False, None,
+    ),
+    "5q_dicke_5_2": MagicStateCatalogEntry(
+        "5q_dicke_5_2", 5, "Q", "5-qubit Dicke state |D_5^2>", False, False, None,
+    ),
+    "5q_ccz123_ccz345": MagicStateCatalogEntry(
+        "5q_ccz123_ccz345", 5, "Q", "5-qubit overlapping CCZ_012 CCZ_234 |+++++>", False, False, None,
+    ),
+    "5q_cs_ring5": MagicStateCatalogEntry(
+        "5q_cs_ring5", 5, "Q", "5-qubit CS 5-cycle ring state", False, False, None,
+    ),
+    "5q_cccz1234_cs45": MagicStateCatalogEntry(
+        "5q_cccz1234_cs45", 5, "Q", "5-qubit non-symmetric CCCZ_0123 CS_34 |+++++>", False, False, None,
+    ),
+}
+
+_STATE_TARGET_CACHE: dict[str, tuple[QuadRat, ...]] = {}
+
+
+def build_exact_state_target(state_id: str) -> tuple[QuadRat, ...]:
+    """Independently compute the exact 4^n Pauli expectation vector for a catalog state."""
+    if state_id in _STATE_TARGET_CACHE:
+        return _STATE_TARGET_CACHE[state_id]
+    if state_id not in MAGIC_STATE_CATALOG:
+        raise MagicFarkasGuardError(f"unknown magic state_id: {state_id!r}")
+
+    if state_id == "1q_h":
+        vec = _single_qubit_h_pauli()
+    elif state_id == "1q_t":
+        vec = _single_qubit_t_pauli()
+    elif state_id == "2q_cs":
+        vec = pure_state_pauli_expectations_exact([(1, 0), (1, 0), (1, 0), (0, 1)], 2)
+    elif state_id == "3q_ccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 7 + [(-1, 0)], 3)
+    elif state_id == "3q_hoggar":
+        vec = pure_state_pauli_expectations_exact(
+            [(1, 1), (0, 0), (-1, 0), (1, 0), (0, -1), (1, 0), (0, 0), (0, 0)], 3
+        )
+    elif state_id == "3q_w3":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(3, 1), 3)
+    elif state_id == "3q_cs_tri":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(3, lambda b: b[0] * b[1] + b[1] * b[2] + b[0] * b[2]), 3
+        )
+    elif state_id == "3q_h_tensor3":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 3)
+    elif state_id == "3q_t_tensor3":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 3)
+    elif state_id == "4q_h_tensor4":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 4)
+    elif state_id == "4q_t_tensor4":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 4)
+    elif state_id == "4q_choi_u2":
+        vec = pure_state_pauli_expectations_exact(_choi_u2_amps(), 4)
+    elif state_id == "4q_cccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 15 + [(-1, 0)], 4)
+    elif state_id == "4q_cs_tensor2":
+        cs = build_exact_state_target("2q_cs")
+        vec = tensor_pauli_expectations_exact(cs, cs)
+    elif state_id == "4q_w4":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(4, 1), 4)
+    elif state_id == "4q_dicke_4_2":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(4, 2), 4)
+    elif state_id == "4q_cs_ring4":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                4, lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[0]
+            ),
+            4,
+        )
+    elif state_id == "4q_ccz123_cs34":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(4, lambda b: 2 * (b[0] * b[1] * b[2]) + (b[2] * b[3])), 4
+        )
+    elif state_id == "4q_h_otimes_ccz":
+        vec = tensor_pauli_expectations_exact(_single_qubit_h_pauli(), build_exact_state_target("3q_ccz"))
+    elif state_id == "5q_h_tensor5":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 5)
+    elif state_id == "5q_t_tensor5":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 5)
+    elif state_id == "5q_ccccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 31 + [(-1, 0)], 5)
+    elif state_id == "5q_cs_otimes_ccz":
+        vec = tensor_pauli_expectations_exact(
+            build_exact_state_target("2q_cs"), build_exact_state_target("3q_ccz")
+        )
+    elif state_id == "5q_w5":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(5, 1), 5)
+    elif state_id == "5q_dicke_5_2":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(5, 2), 5)
+    elif state_id == "5q_ccz123_ccz345":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5, lambda b: 2 * ((b[0] * b[1] * b[2]) ^ (b[2] * b[3] * b[4]))
+            ),
+            5,
+        )
+    elif state_id == "5q_cs_ring5":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5,
+                lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[4] + b[4] * b[0],
+            ),
+            5,
+        )
+    elif state_id == "5q_cccz1234_cs45":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5, lambda b: 2 * (b[0] * b[1] * b[2] * b[3]) + (b[3] * b[4])
+            ),
+            5,
+        )
+    else:
+        raise MagicFarkasGuardError(f"unhandled magic state_id: {state_id!r}")
+
+    _STATE_TARGET_CACHE[state_id] = vec
+    return vec
+
+
+def build_exact_cert_1q_h() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q(sqrt(2)) certificate for 1-qubit |H> = T|+> (RoM = sqrt(2))."""
+    target = build_exact_state_target("1q_h")
+    entry = MAGIC_STATE_CATALOG["1q_h"]
+    w_px = QuadRat(Fraction(0), Fraction(1, 2), 2)
+    w_py = QuadRat(Fraction(1, 2), Fraction(0), 2)
+    w_my = QuadRat(Fraction(1, 2), Fraction(-1, 2), 2)
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_1q_h",
+        "state_id": "1q_h",
+        "n_qubits": 1,
+        "field": "Q_sqrt2",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {
+            "support": [
+                {"gens": ["+X"], "weight": w_px.to_json()},
+                {"gens": ["+Y"], "weight": w_py.to_json()},
+                {"gens": ["-Y"], "weight": w_my.to_json()},
+            ]
+        },
+        "dual": {"y_num": [0, 1, 1, 0], "y_den": 1},
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def build_exact_cert_1q_t() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q(sqrt(3)) certificate for 1-qubit |T> (RoM = sqrt(3))."""
+    target = build_exact_state_target("1q_t")
+    entry = MAGIC_STATE_CATALOG["1q_t"]
+    w_px = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    w_py = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    w_pz = QuadRat(Fraction(1, 2), Fraction(-1, 6), 3)
+    w_mz = QuadRat(Fraction(1, 2), Fraction(-1, 2), 3)
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_1q_t",
+        "state_id": "1q_t",
+        "n_qubits": 1,
+        "field": "Q_sqrt3",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {
+            "support": [
+                {"gens": ["+X"], "weight": w_px.to_json()},
+                {"gens": ["+Y"], "weight": w_py.to_json()},
+                {"gens": ["+Z"], "weight": w_pz.to_json()},
+                {"gens": ["-Z"], "weight": w_mz.to_json()},
+            ]
+        },
+        "dual": {"y_num": [0, 1, 1, 1], "y_den": 1},
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def build_exact_cert_2q_cs() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q certificate for 2-qubit |CS> (RoM = 11/5 over all 60 states)."""
+    target = build_exact_state_target("2q_cs")
+    entry = MAGIC_STATE_CATALOG["2q_cs"]
+    cs_spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+    pos_gens = (
+        ["+XZ", "+YY"],
+        ["+XX", "-YZ"],
+        ["+IY", "+XI"],
+        ["+IX", "+YI"],
+    )
+    neg_gens = (
+        ["-IX", "+ZI"],
+        ["-IY", "-ZI"],
+        ["-IZ", "-YI"],
+        ["-XX", "-YY"],
+        ["-XY", "-YX"],
+        ["+IZ", "-XI"],
+    )
+    support = (
+        [{"gens": g, "weight": [2, 5]} for g in pos_gens]
+        + [{"gens": g, "weight": [-1, 10]} for g in neg_gens]
+    )
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_2q_cs",
+        "state_id": "2q_cs",
+        "n_qubits": 2,
+        "field": "Q",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {"support": support},
+        "dual": {
+            "y_num": [cs_spec.full_dual_y0, *cs_spec.full_dual_y],
+            "y_den": cs_spec.full_bound_abs,
+        },
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def verify_exact_magic_certificate(
+    cert: Mapping[str, Any],
+    *,
+    verify_catalog_target: bool = True,
+    max_gap: Fraction | None = None,
+    check_literature_ref: bool = True,
+) -> dict[str, Any]:
+    """Independently verify a `physproof-magic-exact-cert/v1` certificate in pure stdlib exact arithmetic."""
+    expected_target: tuple[QuadRat, ...] | None = None
+    sid = str(cert.get("state_id") or "")
+    if verify_catalog_target and sid in MAGIC_STATE_CATALOG:
+        expected_target = build_exact_state_target(sid)
+    return verify_exact_rom_certificate(
+        cert,
+        expected_target=expected_target,
+        max_gap=max_gap,
+        check_literature_ref=check_literature_ref,
+    )
+
+
+def verify_exact_magic_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    verify_catalog_targets: bool = True,
+    max_gap: Fraction | None = None,
+    require_exact_strong_duality: bool = False,
+    check_literature_ref: bool = True,
+) -> dict[str, Any]:
+    """Independently verify a `physproof-magic-exact-bundle/v1` archive in pure stdlib exact arithmetic."""
+    expected_targets: dict[str, tuple[QuadRat, ...]] | None = None
+    if verify_catalog_targets:
+        expected_targets = {}
+        for cert in bundle.get("certificates", ()):
+            if isinstance(cert, Mapping):
+                sid = str(cert.get("state_id") or "")
+                if sid in MAGIC_STATE_CATALOG:
+                    expected_targets[sid] = build_exact_state_target(sid)
+    return validate_exact_magic_bundle(
+        bundle,
+        expected_targets=expected_targets,
+        max_gap=max_gap,
+        require_exact_strong_duality=require_exact_strong_duality,
+        check_literature_ref=check_literature_ref,
+    )
+
+
+def compare_against_heinrich_gross(
+    verified_summaries: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Classify verified exact certificates cleanly into H&G (1807.10296) calibrations vs beyond-H&G states."""
+    calibration_rows: list[dict[str, Any]] = []
+    beyond_hg_rows: list[dict[str, Any]] = []
+    for rec in verified_summaries:
+        sid = str(rec.get("state_id") or "")
+        entry = MAGIC_STATE_CATALOG.get(sid)
+        in_hg = bool(entry.in_heinrich_gross) if entry is not None else False
+        in_hc = bool(entry.in_howard_campbell) if entry is not None else False
+        row = {
+            "state_id": sid,
+            "n_qubits": int(rec["n_qubits"]),
+            "field": str(rec["field"]),
+            "states_checked": int(rec["states_checked"]),
+            "lower_str": (
+                rec["lower_bound"].pretty()
+                if isinstance(rec.get("lower_bound"), QuadRat)
+                else str(rec.get("lower_bound"))
+            ),
+            "upper_str": (
+                rec["upper_bound"].pretty()
+                if isinstance(rec.get("upper_bound"), QuadRat)
+                else str(rec.get("upper_bound"))
+            ),
+            "gap_str": (
+                rec["gap"].pretty()
+                if isinstance(rec.get("gap"), QuadRat)
+                else str(rec.get("gap"))
+            ),
+            "exact_strong_duality": bool(rec.get("exact_strong_duality")),
+            "lower_float": float(rec.get("lower_float", 0.0)),
+            "upper_float": float(rec.get("upper_float", 0.0)),
+            "in_heinrich_gross_1807_10296": in_hg,
+            "in_howard_campbell_1609_07488": in_hc,
+        }
+        if in_hg:
+            n_q = int(rec["n_qubits"])
+            hg_val = (
+                HEINRICH_GROSS_1807_10296_TABLES["rom_H_tensor_n"].get(n_q)
+                if "h_tensor" in sid or sid == "1q_h"
+                else HEINRICH_GROSS_1807_10296_TABLES["rom_T_tensor_n"].get(n_q)
+            )
+            row["heinrich_gross_table_value"] = hg_val
+            row["claim_scope"] = "calibration_and_exact_certificate_upgrade"
+            calibration_rows.append(row)
+        else:
+            row["claim_scope"] = (
+                "howard_campbell_exact_certificate_upgrade"
+                if in_hc
+                else "new_state_beyond_hg_and_hc"
+            )
+            beyond_hg_rows.append(row)
+    return {
+        "reference": HEINRICH_GROSS_1807_10296_TABLES["citation"],
+        "calibration_count": len(calibration_rows),
+        "beyond_heinrich_gross_count": len(beyond_hg_rows),
+        "calibration_rows": calibration_rows,
+        "beyond_heinrich_gross_rows": beyond_hg_rows,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compile & dual-Wasm verify pure-CIC_0 Quantum Magic-State Farkas certificates."
+        description=(
+            "Compile & dual-Wasm verify pure-CIC_0 Quantum Magic-State Farkas certificates, "
+            "or verify exact rational/QuadRat primal+dual LP certificates (n=1..5)."
+        )
+    )
+    parser.add_argument(
+        "--verify-exact-cert",
+        type=Path,
+        default=None,
+        help="Verify a standalone physproof-magic-exact-cert/v1 JSON certificate in pure stdlib exact arithmetic",
+    )
+    parser.add_argument(
+        "--verify-exact-bundle",
+        type=Path,
+        default=None,
+        help="Verify a physproof-magic-exact-bundle/v1 JSON archive in pure stdlib exact arithmetic",
     )
     parser.add_argument(
         "--out-dir",
@@ -1819,6 +2453,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional physproof-live/public/data directory to copy verified closures + lab-magic.json",
     )
     args = parser.parse_args(argv)
+
+    if args.verify_exact_cert is not None:
+        cert = json.loads(args.verify_exact_cert.read_text(encoding="utf-8"))
+        res = verify_exact_magic_certificate(cert)
+        print(
+            f"[EXACT-CERT PASS] {res['state_id']} (n={res['n_qubits']}, {res['states_checked']} states) | "
+            f"L={res['lower_bound'].pretty()} U={res['upper_bound'].pretty()} gap={res['gap'].pretty()} "
+            f"strong_duality={res['exact_strong_duality']}"
+        )
+        return 0
+
+    if args.verify_exact_bundle is not None:
+        bundle = json.loads(args.verify_exact_bundle.read_text(encoding="utf-8"))
+        res = verify_exact_magic_bundle(bundle)
+        print(
+            f"[EXACT-BUNDLE PASS] {res['verified_count']} states verified "
+            f"({res['exact_zero_gap_count']} exact zero-gap strong duality) | "
+            f"by_qubit_count={res['by_qubit_count']}"
+        )
+        for v in res["verified"]:
+            print(
+                f"  - {v['state_id']:18s} n={v['n_qubits']} ({v['states_checked']:7d} states) "
+                f"RoM={v['lower_bound'].pretty()} (gap={v['gap'].pretty()}, supp={v['primal_support_size']}, y_den={v['dual_y_den']})"
+            )
+        return 0
 
     receipt = generate_magic_polytope_receipt(
         args.out_dir,
