@@ -697,12 +697,20 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
     def test_yosys_timeout_classified_undecided_fails_closed(self) -> None:
         base = self._sample_receipt_with_per_mutant_rows()
 
-        # Timeout row mislabeled as yosys_equiv_not_proven=True must fail closed
+        # Timeout row mislabeled as yosys_equiv_not_proven=True must fail closed in row-level validator
         bad_to_unp = copy.deepcopy(base)
         bad_to_unp["rtl_mutation"]["results"][0]["yosys_equiv_not_proven"] = True
         bad_to_unp["rtl_mutation"]["yosys_equiv_not_proven"] += 1
+        bad_to_unp["rtl_mutation"]["yosys_undecided"] -= 1
         with self.assertRaises(MetalFuzzGuardError):
             assert_rtl_mutation_floor(bad_to_unp)
+
+        # Error row mislabeled as yosys_equiv_not_proven=True must fail closed
+        bad_err_unp = copy.deepcopy(base)
+        bad_err_unp["rtl_mutation"]["results"][1]["yosys_verdict"] = YOSYS_VERDICT_ERROR
+        bad_err_unp["rtl_mutation"]["results"][1]["yosys_equiv_not_proven"] = True
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_err_unp)
 
         # Timeout row mislabeled with yosys_verdict='unproven' must fail closed
         bad_to_verdict = copy.deepcopy(base)

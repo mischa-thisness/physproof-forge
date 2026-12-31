@@ -454,6 +454,10 @@ def assert_yosys_verdicts_honest(rtl: dict[str, Any]) -> None:
             raise MetalFuzzGuardError(
                 f"Yosys timeout on {mid!r} must be classified 'undecided', never 'unproven' or 'caught'"
             )
+        if verdict not in (None, YOSYS_VERDICT_UNPROVEN) and row.get("yosys_equiv_not_proven") is True:
+            raise MetalFuzzGuardError(
+                f"Fault {mid!r} has yosys_verdict={verdict!r} inconsistent with yosys_equiv_not_proven=True"
+            )
         if verdict == YOSYS_VERDICT_PROVED_EQUIV:
             raise MetalFuzzGuardError(
                 f"Planted RTL fault {mid!r} was classified proved_equiv by Yosys"
