@@ -37,11 +37,13 @@ import time
 from typing import Any, Iterator, Mapping, Sequence
 
 from campaigns.magic_polytope_cert import (
+    HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES,
     HEINRICH_GROSS_1807_10296_TABLES,
     HOWARD_CAMPBELL_1609_07488_TABLES,
     MAGIC_STATE_CATALOG,
     build_exact_state_target,
     compare_against_heinrich_gross,
+    compare_against_literature,
     verify_exact_magic_bundle,
     verify_exact_magic_certificate,
 )
@@ -1932,6 +1934,7 @@ def run_local_campaign(
         "reference_citations": {
             "heinrich_gross": HEINRICH_GROSS_1807_10296_TABLES["citation"],
             "howard_campbell": HOWARD_CAMPBELL_1609_07488_TABLES["citation"],
+            "hamaguchi_hamada_yoshioka": HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["citation"],
         },
         "certified_count": len(certs),
         "exact_zero_gap_count": sum(

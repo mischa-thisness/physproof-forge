@@ -4932,6 +4932,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_magic_exact_3q_5q.TestExactMagicCertificateVerifier.test_bundle_rejects_nonzero_gap_when_exact_required",
         description="Disables require_exact_strong_duality enforcement in validate_exact_magic_bundle",
     ),
+    # --- campaigns/magic_polytope_cert.py (3-paper literature comparison) ---
+    GuardMutant(
+        mutant_id="magic_lit_compare_hg_parity_disabled",
+        rel_path="campaigns/magic_polytope_cert.py",
+        anchor="            if lo_l > hg_frac + hg_tol or hi_u < hg_frac - hg_tol:",
+        replacement="            if False and (lo_l > hg_frac + hg_tol or hi_u < hg_frac - hg_tol):",
+        positive_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_hhy_2024_table_metadata_and_positive_comparison_passes",
+        negative_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_compare_against_literature_rejects_hg_mismatch_only",
+        description="Disables Heinrich & Gross 1807.10296 interval parity check in compare_against_literature",
+    ),
+    GuardMutant(
+        mutant_id="magic_lit_compare_hc_exact_parity_disabled",
+        rel_path="campaigns/magic_polytope_cert.py",
+        anchor="                if lower > hc_exact or upper < hc_exact:",
+        replacement="                if False and (lower > hc_exact or upper < hc_exact):",
+        positive_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_hhy_2024_table_metadata_and_positive_comparison_passes",
+        negative_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_compare_against_literature_rejects_hc_exact_mismatch_only",
+        description="Disables Howard & Campbell 1609.07488 exact QuadRat containment check in compare_against_literature",
+    ),
+    GuardMutant(
+        mutant_id="magic_lit_compare_hc_numerical_parity_disabled",
+        rel_path="campaigns/magic_polytope_cert.py",
+        anchor="                if lo_l > hc_frac + hc_tol or hi_u < hc_frac - hc_tol:",
+        replacement="                if False and (lo_l > hc_frac + hc_tol or hi_u < hc_frac - hc_tol):",
+        positive_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_hhy_2024_table_metadata_and_positive_comparison_passes",
+        negative_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_compare_against_literature_rejects_hc_numerical_mismatch_only",
+        description="Disables Howard & Campbell 1609.07488 numerical interval parity check in compare_against_literature",
+    ),
+    GuardMutant(
+        mutant_id="magic_lit_compare_hhy_parity_disabled",
+        rel_path="campaigns/magic_polytope_cert.py",
+        anchor="            if lo_l > hhy_frac + hhy_tol or hi_u < hhy_frac - hhy_tol:",
+        replacement="            if False and (lo_l > hhy_frac + hhy_tol or hi_u < hhy_frac - hhy_tol):",
+        positive_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_hhy_2024_table_metadata_and_positive_comparison_passes",
+        negative_test="tests.test_magic_exact_3q_5q.TestThreePaperLiteratureComparisonAndQubitSymmetry.test_compare_against_literature_rejects_hhy_mismatch_only",
+        description="Disables Hamaguchi-Hamada-Yoshioka 2311.01362 Fig. 9 FP64 parity check in compare_against_literature",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

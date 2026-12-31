@@ -1897,6 +1897,52 @@ HOWARD_CAMPBELL_1609_07488_TABLES: dict[str, Any] = {
     },
 }
 
+# Verified verbatim from opened arXiv:2311.01362v5 (Hamaguchi, Hamada, & Yoshioka,
+# Quantum 8, 1461 (2024), DOI 10.22331/q-2024-09-05-1461), Table 1 (`table:solutions`),
+# Table 2 (`table:sizeOfAn`), Sec. 4.1, Fig. 5 (`fig:CG_7_8`), Fig. 9 (`fig:mixed_random_symmetry`),
+# and its cited MIT-licensed supplemental repository `quantum-programming/RoM-handbook` (Ref. [32]),
+# `doc/summary/imgs/result_H_cg.txt` (exact FP64 Gurobi LP/CG values plotted in Fig. 9).
+HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES: dict[str, Any] = {
+    "citation": "Hamaguchi, Hamada, & Yoshioka, Quantum 8, 1461 (2024), arXiv:2311.01362v5",
+    "doi": "10.22331/q-2024-09-05-1461",
+    "companion_repo": "https://github.com/quantum-programming/RoM-handbook",
+    "table1_methods": {
+        "naive_lp_max_n": 5,
+        "column_generation_arbitrary_max_n": 8,
+        "minimal_feasible_approx_max_n": 14,
+        "symmetry_reduction_exact_max_n": 7,
+        "symmetry_reduction_approx_random_max_n": 17,
+        "symmetry_reduction_approx_H_max_n": 21,
+        "partition_optimization_approx_max_n": 15,
+    },
+    "table2_memory": {
+        4: {"full_A_n": "3 MiB", "reduced_C0": "301 KiB", "K": 1e-1},
+        5: {"full_A_n": "379 MiB", "reduced_C0": "4 MiB", "K": 1e-2},
+        6: {"full_A_n": "95 GiB", "reduced_C0": "97 MiB", "K": 1e-3},
+        7: {"full_A_n": "86 TiB", "reduced_C0": "499 MiB", "K": 1e-5},
+        8: {"full_A_n": "86 PiB", "reduced_C0": "512 MiB", "K": 1e-8},
+    },
+    "fig9_data_source": (
+        "Fig. 9 (fig:mixed_random_symmetry, Sec. 4.1) plots log-scale RoM for |H>^{\\otimes n} "
+        "(n=1..7 exact FP64 Gurobi LP/CG, n=8..21 approximate divide-and-conquer) alongside "
+        "Haar-random pure and mixed states; numeric FP64 values verified verbatim from cited "
+        "supplemental file doc/summary/imgs/result_H_cg.txt."
+    ),
+    "rom_H_tensor_n_exact_fp64": {
+        1: 1.414213562373095,
+        2: 1.7475468957064286,
+        3: 2.2189514164974606,
+        4: 2.862741699796952,
+        5: 3.687052192369317,
+        6: 4.738934269922081,
+        7: 6.076445859043665,
+    },
+    "fig9_H_approx_max_ratio_vs_hg": 1.007,
+    "exact_symbolic_closed_forms_reported": False,
+    "exact_arithmetic_certificates_reported": False,
+    "other_named_magic_states_tabulated": (),
+}
+
 
 @dataclass(frozen=True)
 class MagicStateCatalogEntry:
@@ -1906,6 +1952,7 @@ class MagicStateCatalogEntry:
     label: str
     in_heinrich_gross: bool
     in_howard_campbell: bool
+    in_hamaguchi_hamada_yoshioka: bool
     literature_ref: dict[str, Any] | None
 
 
@@ -2019,7 +2066,15 @@ def _tensor_power_pauli(base: Sequence[QuadRat], n_copies: int) -> tuple[QuadRat
 
 
 def _diag_clifford_hierarchy_amps(n_qubits: int, phase_fn: Any) -> list[tuple[int, int]]:
-    """Build exact unnormalized amplitudes in {+1, +i, -1, -i} for diagonal gate on |+>^n."""
+    """Build exact unnormalized amplitudes in {+1, +i, -1, -i} for diagonal gate on |+>^n.
+
+    Qubit-order note: `bits[q] = (j >> q) & 1` indexes from LSB (`bits[0]`, rightmost letter of
+    a big-endian Pauli string) to MSB (`bits[n_qubits - 1]`, leftmost letter). Symmetric phase
+    polynomials (`3q_cs_tri`, `4q_cs_ring4`, `5q_ccz123_ccz345`, `5q_cs_ring5`) are invariant
+    under qubit reversal, while asymmetric ones (`4q_ccz123_cs34`, `5q_cccz1234_cs45`) are stored
+    with reversed qubit order relative to big-endian Pauli labels; qubit reversal is a Clifford
+    permutation and leaves Robustness of Magic strictly unchanged.
+    """
     phases = ((1, 0), (0, 1), (-1, 0), (0, -1))
     amps: list[tuple[int, int]] = []
     for j in range(1 << n_qubits):
@@ -2049,100 +2104,100 @@ def _choi_u2_amps() -> list[tuple[int, int]]:
 
 MAGIC_STATE_CATALOG: dict[str, MagicStateCatalogEntry] = {
     "1q_h": MagicStateCatalogEntry(
-        "1q_h", 1, "Q_sqrt2", "1-qubit |H> = T|+> magic state", True, True,
+        "1q_h", 1, "Q_sqrt2", "1-qubit |H> = T|+> magic state", True, True, True,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 1.41422, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "1q_t": MagicStateCatalogEntry(
-        "1q_t", 1, "Q_sqrt3", "1-qubit |T> magic state", True, True,
+        "1q_t", 1, "Q_sqrt3", "1-qubit |T> magic state", True, True, False,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 1.73206, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "2q_cs": MagicStateCatalogEntry(
-        "2q_cs", 2, "Q", "2-qubit |CS> resource state", False, True,
+        "2q_cs", 2, "Q", "2-qubit |CS> resource state", False, True, False,
         {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.2, "tol": 1e-4, "beyond_heinrich_gross": True},
     ),
     "3q_ccz": MagicStateCatalogEntry(
-        "3q_ccz", 3, "Q", "3-qubit |CCZ> = CCZ|+++> resource state", False, True,
+        "3q_ccz", 3, "Q", "3-qubit |CCZ> = CCZ|+++> resource state", False, True, False,
         {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.55556, "tol": 1e-4, "beyond_heinrich_gross": True},
     ),
     "3q_hoggar": MagicStateCatalogEntry(
-        "3q_hoggar", 3, "Q", "3-qubit Hoggar SIC-POVM fiducial state", False, True,
+        "3q_hoggar", 3, "Q", "3-qubit Hoggar SIC-POVM fiducial state", False, True, False,
         {"source": "Howard & Campbell 1609.07488v2 Eq. 53", "value": 3.8, "tol": 1e-4, "beyond_heinrich_gross": True},
     ),
     "3q_w3": MagicStateCatalogEntry(
-        "3q_w3", 3, "Q", "3-qubit W-state |W_3>", False, False, None,
+        "3q_w3", 3, "Q", "3-qubit W-state |W_3>", False, False, False, None,
     ),
     "3q_cs_tri": MagicStateCatalogEntry(
-        "3q_cs_tri", 3, "Q", "3-qubit CS triangle CS_01 CS_12 CS_02 |+++>", False, False, None,
+        "3q_cs_tri", 3, "Q", "3-qubit CS triangle CS_01 CS_12 CS_02 |+++>", False, False, False, None,
     ),
     "3q_h_tensor3": MagicStateCatalogEntry(
-        "3q_h_tensor3", 3, "Q_sqrt2", "3-qubit |H>^{\\otimes 3}", True, True,
+        "3q_h_tensor3", 3, "Q_sqrt2", "3-qubit |H>^{\\otimes 3}", True, True, True,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.21896, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "3q_t_tensor3": MagicStateCatalogEntry(
-        "3q_t_tensor3", 3, "Q_sqrt3", "3-qubit |T>^{\\otimes 3}", True, True,
+        "3q_t_tensor3", 3, "Q_sqrt3", "3-qubit |T>^{\\otimes 3}", True, True, False,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 3.09808, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "4q_h_tensor4": MagicStateCatalogEntry(
-        "4q_h_tensor4", 4, "Q_sqrt2", "4-qubit |H>^{\\otimes 4}", True, True,
+        "4q_h_tensor4", 4, "Q_sqrt2", "4-qubit |H>^{\\otimes 4}", True, True, True,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.86274, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "4q_t_tensor4": MagicStateCatalogEntry(
-        "4q_t_tensor4", 4, "Q_sqrt3", "4-qubit |T>^{\\otimes 4}", True, True,
+        "4q_t_tensor4", 4, "Q_sqrt3", "4-qubit |T>^{\\otimes 4}", True, True, False,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 4.33100, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "4q_choi_u2": MagicStateCatalogEntry(
-        "4q_choi_u2", 4, "Q", "4-qubit Choi state |J_{U_2}> (H&C Eq. 56)", False, True,
+        "4q_choi_u2", 4, "Q", "4-qubit Choi state |J_{U_2}> (H&C Eq. 56)", False, True, False,
         {"source": "Howard & Campbell 1609.07488v2 Eq. 57", "value": 4.6, "tol": 1e-4, "beyond_heinrich_gross": True},
     ),
     "4q_cccz": MagicStateCatalogEntry(
-        "4q_cccz", 4, "Q", "4-qubit 4th-level Clifford hierarchy |CCCZ>", False, False, None,
+        "4q_cccz", 4, "Q", "4-qubit 4th-level Clifford hierarchy |CCCZ>", False, False, False, None,
     ),
     "4q_cs_tensor2": MagicStateCatalogEntry(
-        "4q_cs_tensor2", 4, "Q", "4-qubit |CS>^{\\otimes 2} submultiplicativity state", False, False, None,
+        "4q_cs_tensor2", 4, "Q", "4-qubit |CS>^{\\otimes 2} submultiplicativity state", False, False, False, None,
     ),
     "4q_w4": MagicStateCatalogEntry(
-        "4q_w4", 4, "Q", "4-qubit W-state |W_4>", False, False, None,
+        "4q_w4", 4, "Q", "4-qubit W-state |W_4>", False, False, False, None,
     ),
     "4q_dicke_4_2": MagicStateCatalogEntry(
-        "4q_dicke_4_2", 4, "Q", "4-qubit Dicke state |D_4^2>", False, False, None,
+        "4q_dicke_4_2", 4, "Q", "4-qubit Dicke state |D_4^2>", False, False, False, None,
     ),
     "4q_cs_ring4": MagicStateCatalogEntry(
-        "4q_cs_ring4", 4, "Q", "4-qubit CS 4-cycle ring state", False, False, None,
+        "4q_cs_ring4", 4, "Q", "4-qubit CS 4-cycle ring state", False, False, False, None,
     ),
     "4q_ccz123_cs34": MagicStateCatalogEntry(
-        "4q_ccz123_cs34", 4, "Q", "4-qubit non-symmetric CCZ_012 CS_23 |++++>", False, False, None,
+        "4q_ccz123_cs34", 4, "Q", "4-qubit non-symmetric CCZ_012 CS_23 |++++>", False, False, False, None,
     ),
     "4q_h_otimes_ccz": MagicStateCatalogEntry(
-        "4q_h_otimes_ccz", 4, "Q_sqrt2", "4-qubit heterogeneous |H> \\otimes |CCZ>", False, False, None,
+        "4q_h_otimes_ccz", 4, "Q_sqrt2", "4-qubit heterogeneous |H> \\otimes |CCZ>", False, False, False, None,
     ),
     "5q_h_tensor5": MagicStateCatalogEntry(
-        "5q_h_tensor5", 5, "Q_sqrt2", "5-qubit |H>^{\\otimes 5} (exact Q(sqrt(2)) form)", True, True,
+        "5q_h_tensor5", 5, "Q_sqrt2", "5-qubit |H>^{\\otimes 5} (exact Q(sqrt(2)) form)", True, True, True,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 3.68705, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "5q_t_tensor5": MagicStateCatalogEntry(
-        "5q_t_tensor5", 5, "Q_sqrt3", "5-qubit |T>^{\\otimes 5} (exact Q(sqrt(3)) form)", True, False,
+        "5q_t_tensor5", 5, "Q_sqrt3", "5-qubit |T>^{\\otimes 5} (exact Q(sqrt(3)) form)", True, False, False,
         {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 6.04494, "tol": 1e-4, "beyond_heinrich_gross": False},
     ),
     "5q_ccccz": MagicStateCatalogEntry(
-        "5q_ccccz", 5, "Q", "5-qubit 5th-level Clifford hierarchy |CCCCZ>", False, False, None,
+        "5q_ccccz", 5, "Q", "5-qubit 5th-level Clifford hierarchy |CCCCZ>", False, False, False, None,
     ),
     "5q_cs_otimes_ccz": MagicStateCatalogEntry(
-        "5q_cs_otimes_ccz", 5, "Q", "5-qubit |CS> \\otimes |CCZ> submultiplicativity state", False, False, None,
+        "5q_cs_otimes_ccz", 5, "Q", "5-qubit |CS> \\otimes |CCZ> submultiplicativity state", False, False, False, None,
     ),
     "5q_w5": MagicStateCatalogEntry(
-        "5q_w5", 5, "Q", "5-qubit W-state |W_5>", False, False, None,
+        "5q_w5", 5, "Q", "5-qubit W-state |W_5>", False, False, False, None,
     ),
     "5q_dicke_5_2": MagicStateCatalogEntry(
-        "5q_dicke_5_2", 5, "Q", "5-qubit Dicke state |D_5^2>", False, False, None,
+        "5q_dicke_5_2", 5, "Q", "5-qubit Dicke state |D_5^2>", False, False, False, None,
     ),
     "5q_ccz123_ccz345": MagicStateCatalogEntry(
-        "5q_ccz123_ccz345", 5, "Q", "5-qubit overlapping CCZ_012 CCZ_234 |+++++>", False, False, None,
+        "5q_ccz123_ccz345", 5, "Q", "5-qubit overlapping CCZ_012 CCZ_234 |+++++>", False, False, False, None,
     ),
     "5q_cs_ring5": MagicStateCatalogEntry(
-        "5q_cs_ring5", 5, "Q", "5-qubit CS 5-cycle ring state", False, False, None,
+        "5q_cs_ring5", 5, "Q", "5-qubit CS 5-cycle ring state", False, False, False, None,
     ),
     "5q_cccz1234_cs45": MagicStateCatalogEntry(
-        "5q_cccz1234_cs45", 5, "Q", "5-qubit non-symmetric CCCZ_0123 CS_34 |+++++>", False, False, None,
+        "5q_cccz1234_cs45", 5, "Q", "5-qubit non-symmetric CCCZ_0123 CS_34 |+++++>", False, False, False, None,
     ),
 }
 
@@ -2445,7 +2500,7 @@ def compare_against_heinrich_gross(
             row["claim_scope"] = (
                 "howard_campbell_exact_certificate_upgrade"
                 if in_hc
-                else "new_state_beyond_hg_and_hc"
+                else "not_in_hg_or_hc"
             )
             beyond_hg_rows.append(row)
     return {
@@ -2454,6 +2509,182 @@ def compare_against_heinrich_gross(
         "beyond_heinrich_gross_count": len(beyond_hg_rows),
         "calibration_rows": calibration_rows,
         "beyond_heinrich_gross_rows": beyond_hg_rows,
+    }
+
+
+def compare_against_literature(
+    verified_summaries: Sequence[Mapping[str, Any]],
+    *,
+    hg_tol: Fraction = Fraction(1, 10000),
+    hc_tol: Fraction = Fraction(1, 10000),
+    hhy_tol: Fraction = Fraction(1, 10**12),
+) -> dict[str, Any]:
+    """Fail-closed pure-stdlib cross-check of verified certificates against H&G, H&C, and HHY-2024.
+
+    Compares exact certified `QuadRat` lower/upper bounds against all three opened primary papers:
+      - Heinrich & Gross, arXiv:1807.10296v3 (Quantum 3, 132, 2019), Figs. 7-8 (5-decimal floats)
+      - Howard & Campbell, arXiv:1609.07488v2 (PRL 118, 090501, 2017), Eqs. 45-57 & Table III
+      - Hamaguchi, Hamada, & Yoshioka, Quantum 8, 1461 (2024), arXiv:2311.01362v5, Fig. 9 &
+        cited supplemental data `doc/summary/imgs/result_H_cg.txt` (FP64 Gurobi LP/CG values)
+
+    States absent from all three papers are strictly labelled `"Not in H&G, H&C, or HHY-2024"`
+    (never claiming unconditional novelty across all literature).
+    """
+    rows: list[dict[str, Any]] = []
+    in_hg_count = 0
+    in_hc_count = 0
+    in_hhy_count = 0
+    in_any_count = 0
+    not_in_any_count = 0
+
+    for rec in verified_summaries:
+        sid = str(rec.get("state_id") or "")
+        n_q = int(rec["n_qubits"])
+        lower = rec.get("lower_bound")
+        upper = rec.get("upper_bound")
+        if not isinstance(lower, QuadRat) or not isinstance(upper, QuadRat):
+            raise MagicFarkasGuardError(
+                f"{sid}: compare_against_literature requires exact QuadRat lower_bound and upper_bound"
+            )
+        if lower > upper:
+            raise MagicFarkasGuardError(
+                f"{sid}: invalid certified interval lower={lower.pretty()} > upper={upper.pretty()}"
+            )
+        lo_l, _ = lower.to_rational_bounds()
+        _, hi_u = upper.to_rational_bounds()
+
+        entry = MAGIC_STATE_CATALOG.get(sid)
+        in_hg = bool(entry.in_heinrich_gross) if entry is not None else False
+        in_hc = bool(entry.in_howard_campbell) if entry is not None else False
+        in_hhy = bool(entry.in_hamaguchi_hamada_yoshioka) if entry is not None else False
+        is_h_family = "h_tensor" in sid or sid == "1q_h"
+        is_t_family = "t_tensor" in sid or sid == "1q_t"
+
+        hg_val: float | None = None
+        if in_hg:
+            in_hg_count += 1
+            hg_val = (
+                HEINRICH_GROSS_1807_10296_TABLES["rom_H_tensor_n"].get(n_q)
+                if is_h_family
+                else HEINRICH_GROSS_1807_10296_TABLES["rom_T_tensor_n"].get(n_q)
+            )
+            if hg_val is None:
+                raise MagicFarkasGuardError(f"{sid}: marked in_heinrich_gross but missing H&G table entry")
+            hg_frac = Fraction(str(hg_val))
+            if lo_l > hg_frac + hg_tol or hi_u < hg_frac - hg_tol:
+                raise MagicFarkasGuardError(
+                    f"{sid}: certified interval [{float(lo_l):.8f}, {float(hi_u):.8f}] "
+                    f"disagrees with H&G 1807.10296 value {hg_val} +/- {float(hg_tol)}"
+                )
+
+        hc_exact: QuadRat | None = None
+        hc_num: float | None = None
+        if in_hc:
+            in_hc_count += 1
+            if is_h_family and n_q in HOWARD_CAMPBELL_1609_07488_TABLES["rom_H_tensor_n_exact"]:
+                hc_exact = HOWARD_CAMPBELL_1609_07488_TABLES["rom_H_tensor_n_exact"][n_q]
+            elif is_t_family and n_q in HOWARD_CAMPBELL_1609_07488_TABLES["rom_T_tensor_n_exact"]:
+                hc_exact = HOWARD_CAMPBELL_1609_07488_TABLES["rom_T_tensor_n_exact"][n_q]
+            if hc_exact is not None:
+                if lower > hc_exact or upper < hc_exact:
+                    raise MagicFarkasGuardError(
+                        f"{sid}: certified interval [{lower.pretty()}, {upper.pretty()}] "
+                        f"disagrees with H&C 1609.07488 exact formula {hc_exact.pretty()}"
+                    )
+            elif sid in HOWARD_CAMPBELL_1609_07488_TABLES["rom_multi_qubit_numerical"]:
+                hc_num = HOWARD_CAMPBELL_1609_07488_TABLES["rom_multi_qubit_numerical"][sid]
+                hc_frac = Fraction(str(hc_num))
+                if lo_l > hc_frac + hc_tol or hi_u < hc_frac - hc_tol:
+                    raise MagicFarkasGuardError(
+                        f"{sid}: certified interval [{float(lo_l):.8f}, {float(hi_u):.8f}] "
+                        f"disagrees with H&C 1609.07488 numerical value {hc_num} +/- {float(hc_tol)}"
+                    )
+            else:
+                raise MagicFarkasGuardError(f"{sid}: marked in_howard_campbell but missing H&C table entry")
+
+        hhy_val: float | None = None
+        hhy_abs_diff: float | None = None
+        if in_hhy:
+            in_hhy_count += 1
+            hhy_val = (
+                HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["rom_H_tensor_n_exact_fp64"].get(n_q)
+                if is_h_family
+                else None
+            )
+            if hhy_val is None:
+                raise MagicFarkasGuardError(
+                    f"{sid}: marked in_hamaguchi_hamada_yoshioka but missing HHY 2311.01362 table entry"
+                )
+            hhy_frac = Fraction(str(hhy_val))
+            if lo_l > hhy_frac + hhy_tol or hi_u < hhy_frac - hhy_tol:
+                raise MagicFarkasGuardError(
+                    f"{sid}: certified interval [{float(lo_l):.15f}, {float(hi_u):.15f}] "
+                    f"disagrees with HHY 2311.01362 Fig. 9 FP64 value {hhy_val} +/- {float(hhy_tol)}"
+                )
+            hhy_abs_diff = abs(lower.to_float() - hhy_val)
+
+        if in_hg or in_hc or in_hhy:
+            in_any_count += 1
+        else:
+            not_in_any_count += 1
+
+        if in_hg and in_hc and in_hhy:
+            if hc_exact is not None:
+                scope_code = "in_hg_hc_hhy_calibration"
+                scope_label = "In H&G (5dp), H&C (exact), & HHY-2024 (Fig. 9 FP64); exact zero-gap cert"
+            else:
+                scope_code = "in_hg_hc_hhy_exact_upgrade"
+                scope_label = "In H&G (5dp), H&C (5dp), & HHY-2024 (Fig. 9 FP64); exact closed-form & cert upgrade"
+        elif in_hg and in_hc:
+            scope_code = "in_hg_hc_only_calibration"
+            scope_label = "In H&G (5dp) & H&C (exact), not in HHY-2024; exact zero-gap cert"
+        elif in_hg:
+            scope_code = "in_hg_only_exact_upgrade"
+            scope_label = "In H&G (5dp), not in H&C or HHY-2024; exact closed-form & cert upgrade"
+        elif in_hc:
+            scope_code = "in_hc_only_exact_upgrade"
+            scope_label = "In H&C only (not in H&G or HHY-2024); exact zero-gap cert"
+        else:
+            scope_code = "not_in_hg_hc_or_hhy_2024"
+            scope_label = "Not in H&G, H&C, or HHY-2024"
+
+        rows.append({
+            "state_id": sid,
+            "n_qubits": n_q,
+            "field": str(rec["field"]),
+            "exact_rom_str": lower.pretty(),
+            "exact_rom_float": lower.to_float(),
+            "exact_strong_duality": bool(rec.get("exact_strong_duality")),
+            "in_heinrich_gross_1807_10296": in_hg,
+            "heinrich_gross_value": hg_val,
+            "in_howard_campbell_1609_07488": in_hc,
+            "howard_campbell_exact": hc_exact.pretty() if hc_exact is not None else None,
+            "howard_campbell_numerical": hc_num,
+            "in_hamaguchi_hamada_yoshioka_2311_01362": in_hhy,
+            "hhy_2024_fp64_value": hhy_val,
+            "hhy_2024_abs_diff": hhy_abs_diff,
+            "hhy_2024_precision": (
+                "fp64_numerical_gurobi_lp_cg_no_closed_form" if in_hhy else None
+            ),
+            "our_precision": "exact_closed_form_quadrat_zero_gap_cert",
+            "scope_code": scope_code,
+            "scope_label": scope_label,
+        })
+
+    return {
+        "references": {
+            "heinrich_gross": HEINRICH_GROSS_1807_10296_TABLES["citation"],
+            "howard_campbell": HOWARD_CAMPBELL_1609_07488_TABLES["citation"],
+            "hamaguchi_hamada_yoshioka": HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["citation"],
+        },
+        "total_count": len(rows),
+        "in_hg_count": in_hg_count,
+        "in_hc_count": in_hc_count,
+        "in_hhy_count": in_hhy_count,
+        "in_any_reference_count": in_any_count,
+        "not_in_hg_hc_or_hhy_count": not_in_any_count,
+        "all_literature_parity_ok": True,
+        "rows": rows,
     }
 
 
