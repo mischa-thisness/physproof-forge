@@ -13,6 +13,7 @@ Each loop has an energy `V`, and its region is `V ≤ c`. In every step the ener
 | `quadrotor6d` | 6 | 12 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `a65e886ef17cafcc1ddbe540e90f7b03d5a7b92165e8e2018c0087669ae46aec` |
 | `symplectic4d` | 4 | 8 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `e471df01823bf321e63c262afd810fa30d7e7ad1eaaefffc076a26aaf7bd4d7c` |
 | `lindblad2q4d` | 4 | 8 ReLU, trained 2026-12-17 | 31/32 | 1% of `c` | none | `a8899c9df177ae8be074a862b5e6c13f42bd5509e5d3600bda02438d1ac178f9` |
+| `cartpole4d` | 4 | 8 ReLU, shipped `cartpole4d_rv64im.pcbm` | 31/32 | 1% of `c` | command error up to 1/1024 + explicit ±4 clamp | `cdd808848d92c6a6aae5bdc2499b01d19f96ef0cda55ecf0bc3e6f16a1a9a08d` |
 | `plaquette4q8d` | 8 | 5 ReLU, new | 13/16 | 0 (the origin) | none | `5224ff087f21788d5b9aaafaba499c81b9813586bef1a3cc68b0c792c1b9fefb` |
 | `plaquette4q8d_robust` | 8 | the same 5 ReLU | 7/8 | 0.1% of `c` | command error up to 1/1024 | `871a4d5a29c25483c348e571e08402a4928722495c9d1bd3eb5b7b44cdef05cd` |
 | `plaquette4q8d_strict` | 8 | the same 5 ReLU | 7/8 | 3.3% of `c` | command error up to 1/1024 | `568985e05daa2734138f6c066f3371ca6411a298207c007671c049a3038586f8` |
@@ -37,6 +38,7 @@ How far each coordinate can be from the origin inside the region (the limits in 
 | `quadrotor6d` | position 0.130 / 0.138, tilt 0.102, velocity 0.358 / 0.560, tilt rate 0.602 |
 | `symplectic4d` | positions 0.254 / 0.120, momenta 0.587 / 0.313 |
 | `lindblad2q4d` | 0.275 / 0.215 / 0.275 / 0.215 |
+| `cartpole4d` | cart position 0.205, cart velocity 0.878, pole angle 0.204, angular rate 1.301 |
 | `plaquette4q8d`, `plaquette4q8d_robust` | `x` 0.219, `y` 0.105 |
 | `plaquette4q8d_strict` | `x` 0.038, `y` 0.018 |
 | `quadrotor3d12d`, `quadrotor3d12d_robust` | position 1.00 / 1.00 / 1.08, tilt 0.199, yaw 0.302, velocity 0.51 / 0.51 / 0.80, body rates 0.31 / 0.31 / 0.39 |
@@ -62,6 +64,7 @@ There was no Lean toolchain on the machine this was built on. `forge/cic0/` comp
 | `quadrotor6d` | 19.2 s | 1.2 s | 2.5 MB |
 | `symplectic4d` | 11.6 s | 1.9 s | 2.7 MB |
 | `lindblad2q4d` | 12.8 s | 1.9 s | 2.5 MB |
+| `cartpole4d` | 15.4 s | 1.8 s | 2.5 MB |
 | `plaquette4q8d` | 15.7 s | 2.9 s | 2.9 MB |
 | `plaquette4q8d_robust` | 23.2 s | 2.5 s | 3.0 MB |
 | `plaquette4q8d_strict` | 23.3 s | 2.6 s | 3.1 MB |
@@ -80,7 +83,9 @@ They are not better than linear laws either. With the same energies, regions, ra
 - **What has to be trusted.** Two kernels accept all nine files, so a mistake in only one of them would not be enough to let a wrong proof through. But a kernel only checks that a proof fits its statement. So one still trusts the definitions behind the statement and the compiler that wrote them down. The version over the real numbers (below) says the claim again in ordinary Lean. Whoever relies on that version trusts Lean, Mathlib's definition of the real numbers, the program that reads the file into Lean, and the comparison of the loop's numbers with the registered loop, but no longer the compiler. For a file from someone else, one also trusts the Python checks that run before the kernels: they compare its statement with the registered claim and look for redefined arithmetic (Section 5.1). Lean's kernel needs the second check too, because it also computes `Nat.add` and other functions by name. It accepted `1 + 1 = 2` from a file whose `Nat.add` always returns 0.
 - **The plants are models.** They are the repository's idealised discrete-time equations. Nothing here is about a physical quadrotor or a real qubit device. The theorems do not cover measurement errors, delays, wrong model constants or the motion between two time steps.
 - **The two new plants are nearly linear on their regions.** The largest nonlinear contribution seen in one step was 2.0e-5 in 8D and 5.1e-4 in 12D, while single coordinates move by up to 0.15 and 0.21.
-- **The circuits have no clamp.** The real controllers cut commands off at 4. The circuits leave this out, because the theorem says that no command goes beyond 4.
+- **The circuits have no clamp.** The real controllers cut commands off at 4. The earlier nine circuits leave this out, because their theorems say that no command goes beyond 4. `cartpole4d` (added 2026-12-30) models the ±4 clamp explicitly inside the circuit via two ReLUs (`4 - relu(8 - relu(u_in + 4))`), together with a pre-clamp disturbance `|d_u| ≤ 1/1024` that covers the shipped integer network's Euclidean floor rounding and Q20 sensor quantization (`65095823 / 2^41 ≈ 2.96 × 10^-5 < 1/33781`), and proves in `forge/cic0/lean/CartPoleClosedLoop.lean` (`import Init` only, zero Mathlib) that if the initial state satisfies `V(s_0) ≤ 107374`, sensors quantize each coordinate within `±2^-20`, the controller equals `cartpoleNet` on `certBox`, and the idealised discrete-time ZOH cart-pole model steps under that force (`h = 1/32 s`), then for all time `k` the state stays in `{V ≤ 107374}` and `InSafeBox`, decays at rate `31/32` toward `eps = 1073`, keeps sensor readings inside `certBox`, and keeps both pre-clamp and clamped outputs within `±4` (`±4194304` Q20).
+  - *Idealised cart-pole model limits:* `cartpoleStep` uses cubic `sin θ ≈ θ - (174763/2^20) θ^3`, quadratic `cos θ ≈ 1 - (1/2) θ^2`, a constant upright inertia denominator, viscous damping, semi-implicit Euler ZOH updates at exact step `h = 1/32 s`, ideal Q20 sensors, and an ideal actuator; it omits continuous inter-sample motion, delays, friction, rail stops, parameter drift, and external disturbances.
+  - *Separate Lean axioms vs. physical assumptions:* the `cartpole4d.ndjson` lifted certificate uses `0` axioms (`[]`) in both `nanoda_lib 0.4.33` (`1.8 s`) and empty-environment Lean `v4.37.0` (`1.2 s`); the standalone zero-Mathlib Lean proof `forge/cic0/lean/CartPoleClosedLoop.lean` depends only on Lean's standard axioms (`[propext, Classical.choice]` for `Lifted.cartpole_lifted_claim`; `[propext, Classical.choice, Quot.sound]` for the `CartPoleClosedLoop.*` theorems), and `RealLoops.cartpole4d` over Mathlib `ℝ` depends on `[propext, Classical.choice, Quot.sound]`. None of these kernel axioms asserts that a physical cart-pole obeys the idealised model.
 - **Only the `_robust` and `_strict` loops allow for rounding.** The integer controller that would run on hardware rounds its results. Its error is at most 1/7,873 per command in 12D and 1/24,537 in 8D, well below the 1/1024 that these four theorems allow. The other five are about exact arithmetic.
 - **CI does not run Lean.** The checks with Lean below were run on one desktop. Without Lean, 10 of the 27 tests in `tests/test_lean_check.py` are skipped. The others test the program around Lean and compare the Lean definitions with the theory of the Forge.
 - **The guard of Section 5.1 can still reject an honest proof**, namely one that needs `Nat.gcd`, right shifts or bitwise functions on large numbers. It rejects none of the 127 files that were published on 2026-12-22.

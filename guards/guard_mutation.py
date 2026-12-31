@@ -3137,6 +3137,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_burst_f07_combo_a_worker.TestComboAWorker.test_lab_sweep_snapshot_rejects_missing_desi_transpose_control",
         description="Disables DESI DR2 z=2.330 transpose negative-control check in campaigns.overnight_combo_a_sweep",
     ),
+    # --- control/lifted_systems.py & control/lifted_lean_emit.py (CartPole closed loop & Lean emitter) ---
+    GuardMutant(
+        mutant_id="cartpole_loop_rounding_bound_guard_disabled",
+        rel_path="control/lifted_systems.py",
+        anchor="    if actuator_error < min_err:",
+        replacement="    if False and actuator_error < min_err:",
+        positive_test="tests.test_cartpole_lifted.TestCartPoleLiftedLoop.test_exact_rounding_bound_and_actuator_error_guard_positive",
+        negative_test="tests.test_cartpole_lifted.TestCartPoleLiftedLoop.test_actuator_error_below_rounding_bound_rejected",
+        description="Disables exact integer rounding-error floor check on actuator_error in cartpole_loop",
+    ),
+    GuardMutant(
+        mutant_id="lifted_lean_emit_invalid_cert_guard_disabled",
+        rel_path="control/lifted_lean_emit.py",
+        anchor="    if errors:\n        raise ValueError(f\"refusing to emit invalid certificate: {errors}\")",
+        replacement="    if False and errors:\n        raise ValueError(f\"refusing to emit invalid certificate: {errors}\")",
+        positive_test="tests.test_cartpole_lifted.TestLiftedLeanEmitter.test_emitter_positive_and_matches_cartpole_lean",
+        negative_test="tests.test_cartpole_lifted.TestLiftedLeanEmitter.test_emitter_rejects_invalid_certificate",
+        description="Disables fail-closed explain_check certificate rejection in control.lifted_lean_emit.emit_cert_lean",
+    ),
+    GuardMutant(
+        mutant_id="lifted_lean_emit_sys_dims_guard_disabled",
+        rel_path="control/lifted_lean_emit.py",
+        anchor="    if system.n <= 0 or len(system.out) != system.n or len(system.p) != system.n:",
+        replacement="    if False and (system.n <= 0 or len(system.out) != system.n or len(system.p) != system.n):",
+        positive_test="tests.test_cartpole_lifted.TestLiftedLeanEmitter.test_emitter_positive_and_matches_cartpole_lean",
+        negative_test="tests.test_cartpole_lifted.TestLiftedLeanEmitter.test_emitter_rejects_invalid_system_dimensions_and_unknown_terms",
+        description="Disables LiftedSystem dimension parity check in control.lifted_lean_emit.emit_sys_lean",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
