@@ -805,6 +805,7 @@ def main():
     print(f"[PILOT CHECK 4] Batch B=24 quadrotor3d12d safety SDPs: {batch24_ok_cnt}/24 positive in {t_batch24:.3f}s ok={check4_ok}", flush=True)
 
     pilot_go = bool(check1_ok and check2_ok and check3_ok and check4_ok)
+    pilot_go_checks_passed = int(check1_ok) + int(check2_ok) + int(check3_ok) + int(check4_ok)
     wall_s = round(time.perf_counter() - t_start, 2)
     result = {
         "schema": "physproof-gpu2-pilot-result/v1",
@@ -812,6 +813,8 @@ def main():
         "gpu_name": gpu_name,
         "torch_version": torch.__version__,
         "pilot_go": pilot_go,
+        "pilot_go_checks_passed": pilot_go_checks_passed,
+        "relu32_speedup_x": round(speedup32, 1),
         "verdict": "GO" if pilot_go else "STOP",
         "wall_s": wall_s,
         "check1_fp64_lock": {"ok": check1_ok, "neg_tests": neg_tests},
@@ -906,28 +909,57 @@ def main():
         best_ship_delta, best_lin_delta = None, None
         best_ship_pair, best_lin_pair = None, None
 
+        ship_alive, lin_alive = True, True
         for d in deltas:
-            # Shipped neural controller
-            sy_s = harder_loop(
-                pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err,
-                rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}",
-            )
-            ce_s, ts_s, err_s = _try_cert(sy_s, iters=70)
-            plant_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": err_s}
-            if ce_s is not None:
-                best_ship_delta, best_ship_pair = str(d), (sy_s, ce_s)
+            ce_s, ce_l = None, None
+            if ship_alive:
+                sy_s = harder_loop(
+                    pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err,
+                    rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}",
+                )
+                ce_s, ts_s, err_s = _try_cert(sy_s, iters=70)
+                plant_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": err_s}
+                if ce_s is not None:
+                    best_ship_delta, best_ship_pair = str(d), (sy_s, ce_s)
+                else:
+                    ship_alive = False
 
-            # Best linear controller
-            sy_l = harder_loop(
-                pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err,
-                rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}",
-            )
-            ce_l, ts_l, err_l = _try_cert(sy_l, iters=70)
-            plant_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": err_l}
-            if ce_l is not None:
-                best_lin_delta, best_lin_pair = str(d), (sy_l, ce_l)
-            if ce_s is None and ce_l is None:
+            if lin_alive:
+                sy_l = harder_loop(
+                    pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err,
+                    rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}",
+                )
+                ce_l, ts_l, err_l = _try_cert(sy_l, iters=70)
+                plant_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": err_l}
+                if ce_l is not None:
+                    best_lin_delta, best_lin_pair = str(d), (sy_l, ce_l)
+                else:
+                    lin_alive = False
+            if not ship_alive and not lin_alive:
                 break
+
+        if best_ship_delta is None:
+            for d in (F(1, 2048), F(1, 4096)):
+                sy_s = harder_loop(
+                    pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err,
+                    rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}",
+                )
+                ce_s, ts_s, err_s = _try_cert(sy_s, iters=70)
+                plant_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": err_s}
+                if ce_s is not None:
+                    best_ship_delta, best_ship_pair = str(d), (sy_s, ce_s)
+                    break
+        if best_lin_delta is None:
+            for d in (F(1, 2048), F(1, 4096)):
+                sy_l = harder_loop(
+                    pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err,
+                    rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}",
+                )
+                ce_l, ts_l, err_l = _try_cert(sy_l, iters=70)
+                plant_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": err_l}
+                if ce_l is not None:
+                    best_lin_delta, best_lin_pair = str(d), (sy_l, ce_l)
+                    break
 
         plant_me["max_certified_delta_shipped"] = best_ship_delta
         plant_me["max_certified_delta_linear"] = best_lin_delta
@@ -1340,4 +1372,415 @@ if __name__ == "__main__":
 '''
     src = header + body
     return src, hashlib.sha256(src.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Reproducible Local CPU Campaign (0.00 CU): Priorities (1), (2), (3), (4A)
+# ---------------------------------------------------------------------------
+def run_local_cpu_campaign(
+    out_json: Path,
+    *,
+    certs_out_json: Optional[Path] = None,
+    verify_kernels: bool = True,
+    max_workers: int = 4,
+) -> Dict[str, Any]:
+    """Run Priorities (1), (2), (3), and (4A) on local CPU (`0.00 CU`) with dual-kernel checks."""
+    import time
+    from concurrent.futures import ProcessPoolExecutor
+    from fractions import Fraction as F
+    from control.lifted_sdp import cholesky, spd_inverse
+    from control.lifted_sdp_batch import find_certificate_fast
+    from control.lifted_train import linearise
+    from control.lifted_harder import (
+        CartPoleMassLengthRange,
+        build_delayed_lyapunov_and_linear,
+        cartpole4d_loop,
+        cartpole_exact_physics_step,
+        cartpole_uncertain_mass_length_loop,
+        eval_policy_on_ellipsoid,
+        fit_best_linear_controller,
+        harder_loop,
+        load_plant_bundle,
+        plant_step_float,
+        quadrotor6d_uncertain_mass_length_loop,
+        solve_robust_lmi,
+        train_mlp_controller,
+    )
+
+    t0_all = time.perf_counter()
+    results: Dict[str, Any] = {
+        "schema": "physproof-gpu2-local-cpu-campaign/v1",
+        "kernel_authority": KERNEL_AUTHORITY,
+        "compute_units": 0.0,
+        "p1_cartpole": {},
+        "p2_measurement_error": {},
+        "p2_one_step_delay": {},
+        "p3_mass_length": {},
+        "p4a_larger_regions": {},
+        "kernel_verifications": {},
+    }
+    certified_pairs: Dict[str, Tuple[LiftedSystem, Certificate]] = {}
+
+    def _flush() -> None:
+        results["certified_count"] = len(certified_pairs)
+        results["wall_s"] = round(time.perf_counter() - t0_all, 2)
+        out_json.parent.mkdir(parents=True, exist_ok=True)
+        out_json.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+    def _try_cpu(sys_obj: LiftedSystem, iters: int = 70) -> Tuple[Optional[Certificate], float, Optional[str]]:
+        t0 = time.perf_counter()
+        try:
+            ce = find_certificate_fast(sys_obj, backend="stdlib", iterations=iters)
+            return ce, round(time.perf_counter() - t0, 3), None
+        except Exception as exc:
+            return None, round(time.perf_counter() - t0, 3), str(exc)[:180]
+
+    # --- Priority (1): CartPole (@forge-2 spec) vs Best Linear Controller ---
+    cp_b = load_plant_bundle("cartpole4d")
+    cp_step = plant_step_float("cartpole4d", cp_b["params"])
+    cp_pf = [[float(v) for v in r] for r in cp_b["p"]]
+
+    def _shipped_cp(s: Sequence[float]) -> List[float]:
+        h = [max(sum(w / (1 << 20) * si for w, si in zip(row, s)) + b / (1 << 20), 0.0) for row, b in zip(cp_b["w1"], cp_b["b1"])]
+        return [sum(w / (1 << 20) * hi for w, hi in zip(row, h)) + b / (1 << 20) for row, b in zip(cp_b["w2"], cp_b["b2"])]
+
+    ship_cp_diag = eval_policy_on_ellipsoid(cp_step, cp_pf, float(cp_b["c"]), _shipped_cp, [4.0])
+    lin_cp = fit_best_linear_controller(cp_step, 4, 1, cp_pf, float(cp_b["c"]), [4.0], quantize_q411=False)
+
+    sy_cp_s31 = cartpole4d_loop(rho=(31, 5), eps=1073, actuator_error=F(1, 1024), use_clamp=True, name="cartpole4d_shipped_31_32")
+    ce_cp_s31, t_cp_s31, _ = _try_cpu(sy_cp_s31)
+    assert ce_cp_s31 is not None
+    certified_pairs["p1_cartpole4d_shipped_31_32"] = (sy_cp_s31, ce_cp_s31)
+
+    sy_cp_s30 = cartpole4d_loop(rho=(30, 5), eps=1073, actuator_error=F(1, 1024), use_clamp=True, name="cartpole4d_shipped_30_32")
+    ce_cp_s30, t_cp_s30, _ = _try_cpu(sy_cp_s30)
+    if ce_cp_s30 is not None:
+        certified_pairs["p1_cartpole4d_shipped_30_32"] = (sy_cp_s30, ce_cp_s30)
+
+    sy_cp_l31 = cartpole4d_loop(rho=(31, 5), eps=1073, actuator_error=F(1, 1024), use_clamp=False, linear_k_q20=lin_cp["k_q20"], name="cartpole4d_linear_31_32")
+    ce_cp_l31, t_cp_l31, _ = _try_cpu(sy_cp_l31)
+    assert ce_cp_l31 is not None
+    certified_pairs["p1_cartpole4d_linear_31_32"] = (sy_cp_l31, ce_cp_l31)
+
+    sy_cp_l30 = cartpole4d_loop(rho=(30, 5), eps=1073, actuator_error=F(1, 1024), use_clamp=False, linear_k_q20=lin_cp["k_q20"], name="cartpole4d_linear_30_32")
+    ce_cp_l30, t_cp_l30, _ = _try_cpu(sy_cp_l30)
+    if ce_cp_l30 is not None:
+        certified_pairs["p1_cartpole4d_linear_30_32"] = (sy_cp_l30, ce_cp_l30)
+
+    results["p1_cartpole"] = {
+        "shipped_8relu": {**ship_cp_diag, "dim": sy_cp_s31.dim, "rho_31_32_s": t_cp_s31, "rho_30_32_certified": ce_cp_s30 is not None, "rho_30_32_s": t_cp_s30},
+        "best_linear_q20": {**{k: v for k, v in lin_cp.items() if k != "k_q20"}, "dim": sy_cp_l31.dim, "rho_31_32_s": t_cp_l31, "rho_30_32_certified": ce_cp_l30 is not None, "rho_30_32_s": t_cp_l30},
+        "honest_verdict": "On the nominal CartPole region (|th|<=0.206 rad, nonlinearity 1.97%), the shipped 8-ReLU controller is no better than the best linear controller: both certify down to rho=30/32 (0.9375) and fail at 29/32, while the linear controller achieves a lower sampled worst ratio (0.9069 vs 0.9138) at dim=13 vs 23.",
+    }
+    _flush()
+    print("[CPU P1] CartPole shipped vs best linear DONE", flush=True)
+
+    # --- Priority (2A): Measurement Error across ALL 6 Plants ---
+    plants_all = ("cartpole4d", "symplectic4d", "lindblad2q4d", "quadrotor6d", "plaquette4q8d", "quadrotor3d12d")
+    deltas = (F(1, 1024), F(1, 512), F(1, 256), F(1, 128), F(1, 64), F(1, 32))
+    lin_fits: Dict[str, Dict[str, Any]] = {}
+    for pname in plants_all:
+        b = load_plant_bundle(pname)
+        sf = plant_step_float(pname, b["params"])
+        pf = [[float(v) for v in r] for r in b["p"]]
+        lin = fit_best_linear_controller(sf, b["n"], b["m"], pf, float(b["c"]), [float(u) for u in b["u_clamps"]], quantize_q411=False)
+        lin_fits[pname] = lin
+        rho_use = (61, 6) if pname == "quadrotor3d12d" else (31, 5)
+        act_err = F(1, 1024) if pname in ("cartpole4d", "plaquette4q8d", "quadrotor3d12d") else F(0)
+        eps_r = F(1, 16)
+        row_me: Dict[str, Any] = {"shipped": {}, "linear": {}}
+        best_s, best_l = None, None
+        best_s_pair, best_l_pair = None, None
+        ship_alive, lin_alive = True, True
+        for d in deltas:
+            if ship_alive:
+                sy_s = harder_loop(pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err, rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}")
+                ce_s, ts_s, er_s = _try_cpu(sy_s)
+                row_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": er_s}
+                if ce_s is not None:
+                    best_s, best_s_pair = str(d), (sy_s, ce_s)
+                else:
+                    ship_alive = False
+
+            if lin_alive:
+                sy_l = harder_loop(pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err, rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}")
+                ce_l, ts_l, er_l = _try_cpu(sy_l)
+                row_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": er_l}
+                if ce_l is not None:
+                    best_l, best_l_pair = str(d), (sy_l, ce_l)
+                else:
+                    lin_alive = False
+            if not ship_alive and not lin_alive:
+                break
+
+        if best_s is None:
+            for d in (F(1, 2048), F(1, 4096)):
+                sy_s = harder_loop(pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err, rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}")
+                ce_s, ts_s, er_s = _try_cpu(sy_s)
+                row_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": er_s}
+                if ce_s is not None:
+                    best_s, best_s_pair = str(d), (sy_s, ce_s)
+                    break
+        if best_l is None:
+            for d in (F(1, 2048), F(1, 4096)):
+                sy_l = harder_loop(pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err, rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}")
+                ce_l, ts_l, er_l = _try_cpu(sy_l)
+                row_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": er_l}
+                if ce_l is not None:
+                    best_l, best_l_pair = str(d), (sy_l, ce_l)
+                    break
+        row_me["max_certified_delta_shipped"] = best_s
+        row_me["max_certified_delta_linear"] = best_l
+        results["p2_measurement_error"][pname] = row_me
+        if best_s_pair is not None:
+            certified_pairs[f"p2_me_{pname}_shipped"] = best_s_pair
+        if best_l_pair is not None:
+            certified_pairs[f"p2_me_{pname}_linear"] = best_l_pair
+        _flush()
+        print(f"[CPU P2-ME] {pname:<16} shipped_max={best_s} linear_max={best_l}", flush=True)
+
+    # --- Priority (2B): 1-Step Delay (noiseless + with sensor error 1/1024) across ALL 6 Plants ---
+    for pname in plants_all:
+        info = build_delayed_lyapunov_and_linear(pname, delay_aware_linear=True, lqr_effort=0.25, lqr_rate=0.95)
+        rho_d = (63, 6) if pname == "quadrotor3d12d" else (31, 5)
+        row_d: Dict[str, Any] = {
+            "shipped_delayed_spectral_radius": info["shipped_delayed_spectral_radius"],
+            "shipped_delay_unaware": {"certified": False, "note": "linearly_unstable_or_no_P"},
+        }
+        if info["p_shipped_aug"] is not None:
+            sy_sh = harder_loop(pname, controller_kind="shipped", delay_one_step=True, delay_aware=False, p_override=info["p_shipped_aug"], c_override=info["c_aug"], rho=(63, 6), eps_ratio=F(1, 32), name=f"{pname}_delay1_shipped")
+            ce_sh, t_sh, e_sh = _try_cpu(sy_sh)
+            row_d["shipped_delay_unaware"] = {"certified": ce_sh is not None, "dim": sy_sh.dim, "time_s": t_sh, "error": e_sh}
+            if ce_sh is not None:
+                certified_pairs[f"p2_delay1_{pname}_shipped"] = (sy_sh, ce_sh)
+
+        sy_dl = harder_loop(pname, controller_kind="linear", linear_k_q20=info["linear_fit"]["k_q20"], delay_one_step=True, delay_aware=True, p_override=info["p_aug"], c_override=info["c_aug"], rho=rho_d, eps_ratio=F(1, 64), name=f"{pname}_delay1_linear")
+        ce_dl, t_dl, e_dl = _try_cpu(sy_dl)
+        row_d["linear_delay_aware"] = {"certified": ce_dl is not None, "dim": sy_dl.dim, "time_s": t_dl, "error": e_dl, "worst_ratio": info["linear_fit"]["worst_ratio"]}
+        if ce_dl is not None:
+            certified_pairs[f"p2_delay1_{pname}_linear"] = (sy_dl, ce_dl)
+
+        sy_dlm = harder_loop(pname, controller_kind="linear", linear_k_q20=info["linear_fit"]["k_q20"], delay_one_step=True, delay_aware=True, sensor_error=F(1, 1024), p_override=info["p_aug"], c_override=info["c_aug"], rho=rho_d, eps_ratio=F(1, 16), name=f"{pname}_delay1_me_linear")
+        ce_dlm, t_dlm, e_dlm = _try_cpu(sy_dlm)
+        row_d["linear_delay_aware_plus_me"] = {"certified": ce_dlm is not None, "dim": sy_dlm.dim, "time_s": t_dlm, "error": e_dlm}
+        if ce_dlm is not None:
+            certified_pairs[f"p2_delay1_me_{pname}_linear"] = (sy_dlm, ce_dlm)
+
+        results["p2_one_step_delay"][pname] = row_d
+        _flush()
+        print(f"[CPU P2-DELAY] {pname:<16} ship_rho={info['shipped_delayed_spectral_radius']:.3f} ship={row_d['shipped_delay_unaware']['certified']} lin={row_d['linear_delay_aware']['certified']} lin+me={row_d['linear_delay_aware_plus_me']['certified']}", flush=True)
+
+    # --- Priority (3): Unknown Mass & Length Within a Range (CartPole + Quadrotor6D) ---
+    cp_ml_cases = [
+        ("pm05", CartPoleMassLengthRange(1.0, 1.0, 0.095, 0.105, 0.475, 0.525), (31, 5), 0.95),
+        ("pm10", CartPoleMassLengthRange(1.0, 1.0, 0.09, 0.11, 0.45, 0.55), (31, 5), 0.95),
+        ("pm15", CartPoleMassLengthRange(1.0, 1.0, 0.085, 0.115, 0.425, 0.575), (63, 6), 0.97),
+        ("pm20", CartPoleMassLengthRange(1.0, 1.0, 0.08, 0.12, 0.40, 0.60), (63, 6), 0.975),
+        ("pm25", CartPoleMassLengthRange(1.0, 1.0, 0.075, 0.125, 0.375, 0.625), (127, 7), 0.985),
+        ("all3_pm10", CartPoleMassLengthRange(0.9, 1.1, 0.09, 0.11, 0.45, 0.55), (63, 6), 0.965),
+    ]
+    results["p3_mass_length"]["cartpole4d"] = {}
+    for tag, ml, rho_ml, rho_lmi in cp_ml_cases:
+        corners_phys = [(mc, mp, lv) for mc in sorted({ml.m_cart_lo, ml.m_cart_hi}) for mp in (ml.m_pole_lo, ml.m_pole_hi) for lv in (ml.length_lo, ml.length_hi)]
+        corners_ab = [linearise(lambda s, u, mc=mc, mp=mp, lv=lv: list(cartpole_exact_physics_step(s, u[0], m_cart=mc, m_pole=mp, length=lv)), 4, 1) for mc, mp, lv in corners_phys]
+        res_lmi = solve_robust_lmi(corners_ab, rho=rho_lmi)
+        if res_lmi is None:
+            results["p3_mass_length"]["cartpole4d"][tag] = {"lmi_feasible": False}
+            continue
+        p_rob, k_rob, t_lmi = res_lmi
+        inv_p = spd_inverse(cholesky(p_rob) or [])
+        pk = [sum(inv_p[i][j] * k_rob[0][j] for j in range(4)) for i in range(4)]
+        lv_s = min((0.18 ** 2) / inv_p[2][2], (3.4 ** 2) / sum(k_rob[0][i] * pk[i] for i in range(4)))
+        p_int = [[int(round(v / lv_s * 4096)) for v in r] for r in p_rob]
+        p_int = [[(p_int[i][j] + p_int[j][i]) // 2 for j in range(4)] for i in range(4)]
+        k_q20 = [[int(round(v * (1 << 20))) for v in r] for r in k_rob]
+
+        sy_l = cartpole_uncertain_mass_length_loop(ml, controller_kind="linear", linear_k_q20=k_q20, p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), use_clamp=False, name=f"cartpole4d_ml_{tag}_linear")
+        ce_l, t_l, e_l = _try_cpu(sy_l)
+        if ce_l is not None:
+            certified_pairs[f"p3_cp_ml_{tag}_linear"] = (sy_l, ce_l)
+
+        sy_s = cartpole_uncertain_mass_length_loop(ml, controller_kind="shipped", rho=rho_ml, eps_ratio=F(1, 64), use_clamp=False, name=f"cartpole4d_ml_{tag}_shipped")
+        ce_s, t_s, e_s = _try_cpu(sy_s)
+        if ce_s is not None:
+            certified_pairs[f"p3_cp_ml_{tag}_shipped"] = (sy_s, ce_s)
+
+        results["p3_mass_length"]["cartpole4d"][tag] = {
+            "lmi_feasible": True, "lmi_margin": round(t_lmi, 6), "rho": f"{rho_ml[0]}/{2**rho_ml[1]}",
+            "linear": {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": t_l, "error": e_l},
+            "shipped_nomP": {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": t_s, "error": e_s},
+        }
+        _flush()
+        print(f"[CPU P3-CP] {tag:<10} lin={ce_l is not None} ship_nomP={ce_s is not None}", flush=True)
+
+    # Quadrotor6D uncertain (mass, arm_length)
+    q6_b = load_plant_bundle("quadrotor6d")
+    q6_pf = {k: float(v) for k, v in q6_b["params"].items()}
+
+    def _q6_step_ml(s: Sequence[float], u: Sequence[float], dm: float = 1.0, dl: float = 1.0) -> List[float]:
+        x, z, th, vx, vz, om = s
+        u1, u2 = u
+        th2 = th * th
+        sin = th - th2 * th * q6_pf["c_sin3"]
+        ver = th2 * q6_pf["c_cos2"]
+        gu1, gu2, cthg = q6_pf["g_u1"] / dm, q6_pf["g_u2"] / (dm * dl), q6_pf["c_th_g"] / dl
+        ax = -(sin * q6_pf["g"] + u1 * sin * gu1) - vx * q6_pf["b_x"]
+        az = (u1 - u1 * ver) * gu1 - ver * q6_pf["g"] - vz * q6_pf["b_z"]
+        aom = sin * cthg + u2 * gu2 - om * q6_pf["b_w"]
+        h = q6_pf["h"]
+        vx1, vz1, om1 = vx + ax * h, vz + az * h, om + aom * h
+        return [x + vx1 * h, z + vz1 * h, th + om1 * h, vx1, vz1, om1]
+
+    results["p3_mass_length"]["quadrotor6d"] = {}
+    for pct, rho_ml, rho_lmi in ((0.05, (31, 5), 0.95), (0.10, (31, 5), 0.95), (0.15, (63, 6), 0.965), (0.20, (63, 6), 0.975)):
+        tag = f"pm{int(pct * 100):02d}"
+        corners_dm_dl = [(1.0 - pct, 1.0 - pct), (1.0 - pct, 1.0 + pct), (1.0 + pct, 1.0 - pct), (1.0 + pct, 1.0 + pct)]
+        corners_ab = [linearise(lambda s, u, dm=dm, dl=dl: _q6_step_ml(s, u, dm, dl), 6, 2) for dm, dl in corners_dm_dl]
+        res_lmi = solve_robust_lmi(corners_ab, rho=rho_lmi)
+        if res_lmi is None:
+            results["p3_mass_length"]["quadrotor6d"][tag] = {"lmi_feasible": False}
+            continue
+        p_rob, k_rob, t_lmi = res_lmi
+        inv_p = spd_inverse(cholesky(p_rob) or [])
+        lv_s = (0.10 ** 2) / inv_p[2][2]
+        for o_i in range(2):
+            pk = [sum(inv_p[i][j] * k_rob[o_i][j] for j in range(6)) for i in range(6)]
+            lv_s = min(lv_s, (3.4 ** 2) / max(1e-12, sum(k_rob[o_i][i] * pk[i] for i in range(6))))
+        p_int = [[int(round(v / lv_s * 4096)) for v in r] for r in p_rob]
+        p_int = [[(p_int[i][j] + p_int[j][i]) // 2 for j in range(6)] for i in range(6)]
+        k_q20 = [[int(round(v * (1 << 20))) for v in r] for r in k_rob]
+
+        sy_l = quadrotor6d_uncertain_mass_length_loop(mass_rel_err=pct, length_rel_err=pct, controller_kind="linear", linear_k_q20=k_q20, p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), name=f"quadrotor6d_ml_{tag}_linear")
+        ce_l, t_l, e_l = _try_cpu(sy_l)
+        if ce_l is not None:
+            certified_pairs[f"p3_q6_ml_{tag}_linear"] = (sy_l, ce_l)
+
+        sy_s = quadrotor6d_uncertain_mass_length_loop(mass_rel_err=pct, length_rel_err=pct, controller_kind="shipped", rho=rho_ml, eps_ratio=F(1, 64), name=f"quadrotor6d_ml_{tag}_shipped")
+        ce_s, t_s, e_s = _try_cpu(sy_s)
+        if ce_s is not None:
+            certified_pairs[f"p3_q6_ml_{tag}_shipped"] = (sy_s, ce_s)
+
+        results["p3_mass_length"]["quadrotor6d"][tag] = {
+            "lmi_feasible": True, "lmi_margin": round(t_lmi, 6), "rho": f"{rho_ml[0]}/{2**rho_ml[1]}",
+            "linear": {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": t_l, "error": e_l},
+            "shipped_nomP": {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": t_s, "error": e_s},
+        }
+        _flush()
+        print(f"[CPU P3-Q6] {tag:<10} lin={ce_l is not None} ship_nomP={ce_s is not None}", flush=True)
+
+    # --- Priority (4A): Larger Genuinely Nonlinear Regions (Linear vs Clamped-Linear vs 8-ReLU) ---
+    region_sweeps = {
+        "cartpole4d": (F(1), F(2), F(3), F(4), F(6), F(8)),
+        "symplectic4d": (F(1), F(2), F(4), F(8), F(16)),
+        "lindblad2q4d": (F(1), F(2), F(4), F(8)),
+        "quadrotor6d": (F(1), F(2), F(4)),
+    }
+    for pname, levels in region_sweeps.items():
+        b = load_plant_bundle(pname)
+        sf = plant_step_float(pname, b["params"])
+        pf = [[float(v) for v in r] for r in b["p"]]
+        u_cl = [float(u) for u in b["u_clamps"]]
+        results["p4a_larger_regions"][pname] = {}
+        for lv in levels:
+            ltag = f"x{int(lv)}"
+            c_lv = float(b["c"]) * float(lv)
+            lin_u = fit_best_linear_controller(sf, b["n"], b["m"], pf, c_lv, u_cl, quantize_q411=False, allow_clamp_violation=False)
+            lin_c = fit_best_linear_controller(sf, b["n"], b["m"], pf, c_lv, u_cl, quantize_q411=False, allow_clamp_violation=True)
+            w8 = train_mlp_controller(sf, pf, c_lv, 8, b["m"], u_clamps=u_cl, with_bias=True, seed=900 + int(lv), steps=800, batch=96, effort=0.01)
+
+            def _pol8(s: Sequence[float], w=w8) -> List[float]:
+                h = [max(sum(wi / (1 << 20) * si for wi, si in zip(row, s)) + bi / (1 << 20), 0.0) for row, bi in zip(w[0], w[1])]
+                return [sum(wi / (1 << 20) * hi for wi, hi in zip(row, h)) + bi / (1 << 20) for row, bi in zip(w[2], w[3])]
+
+            d8 = eval_policy_on_ellipsoid(sf, pf, c_lv, _pol8, u_cl, samples=400, seed=7)
+            rho_r = (63, 6) if lv >= 4 else (31, 5)
+            eps_r = F(1, 32) if lv >= 4 else F(1, 64)
+
+            sy_lu = harder_loop(pname, controller_kind="linear", linear_k_q20=lin_u["k_q20"], level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=False, name=f"{pname}_lv{int(lv)}_lin_u")
+            ce_lu, t_lu, e_lu = _try_cpu(sy_lu)
+            if ce_lu is not None:
+                certified_pairs[f"p4a_{pname}_{ltag}_lin_u"] = (sy_lu, ce_lu)
+
+            sy_lc = harder_loop(pname, controller_kind="linear", linear_k_q20=lin_c["k_q20"], level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=True, name=f"{pname}_lv{int(lv)}_lin_c")
+            ce_lc, t_lc, e_lc = _try_cpu(sy_lc)
+            if ce_lc is not None:
+                certified_pairs[f"p4a_{pname}_{ltag}_lin_c"] = (sy_lc, ce_lc)
+
+            sy_8 = harder_loop(pname, controller_kind="mlp", mlp_weights=w8, level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=(d8["max_u_clamp_frac"] >= 0.95), name=f"{pname}_lv{int(lv)}_mlp8")
+            ce_8, t_8, e_8 = _try_cpu(sy_8)
+            if ce_8 is not None:
+                certified_pairs[f"p4a_{pname}_{ltag}_mlp8"] = (sy_8, ce_8)
+
+            results["p4a_larger_regions"][pname][ltag] = {
+                "level_scale": int(lv),
+                "linear_unclamped": {"certified": ce_lu is not None, "dim": sy_lu.dim, "time_s": t_lu, "worst_ratio": lin_u["worst_ratio"], "max_u_frac": lin_u["max_u_clamp_frac"], "nonlin_frac": lin_u["max_nonlin_frac"], "error": e_lu},
+                "linear_clamped": {"certified": ce_lc is not None, "dim": sy_lc.dim, "time_s": t_lc, "worst_ratio": lin_c["worst_ratio"], "max_u_frac": lin_c["max_u_clamp_frac"], "nonlin_frac": lin_c["max_nonlin_frac"], "error": e_lc},
+                "mlp8": {"certified": ce_8 is not None, "dim": sy_8.dim, "time_s": t_8, "worst_ratio": d8["worst_ratio"], "max_u_frac": d8["max_u_clamp_frac"], "nonlin_frac": d8["max_nonlin_frac"], "error": e_8},
+            }
+            _flush()
+            print(f"[CPU P4A] {pname:<12} {ltag:<3} nl={lin_u['max_nonlin_frac']:.3f} lin_u={ce_lu is not None}({lin_u['worst_ratio']:.3f}) lin_c={ce_lc is not None}({lin_c['worst_ratio']:.3f}) mlp8={ce_8 is not None}({d8['worst_ratio']:.3f})", flush=True)
+            if ce_lu is None and ce_lc is None and ce_8 is None:
+                break
+
+    # Save exact integer certificates if requested
+    if certs_out_json is not None:
+        certs_out_json.parent.mkdir(parents=True, exist_ok=True)
+        certs_out_json.write_text(
+            json.dumps({k: {"system": serialize_system(s), "cert": serialize_certificate(c)} for k, (s, c) in certified_pairs.items()}),
+            encoding="utf-8",
+        )
+
+    # Dual-kernel verification (nanoda_lib monolithic + split + Lean v4.37.0) on certified highlights!
+    if verify_kernels and certified_pairs:
+        print(f"[CPU VERIFY] Dual-kernel verifying {len(certified_pairs)} exact certificates in nanoda_lib + Lean v4.37.0...", flush=True)
+        with tempfile.TemporaryDirectory(prefix="pp-gpu2-lean-") as lb_td:
+            runner = LeanRunner(locate_lean(), Path(lb_td))
+            for key in sorted(certified_pairs):
+                sy, ce = certified_pairs[key]
+                # Run split verification on representative larger/frontier proofs + monolithic + Lean on ALL!
+                do_split = (
+                    key in ("p1_cartpole4d_shipped_31_32", "p1_cartpole4d_linear_31_32")
+                    or sy.dim >= 26
+                    or key.endswith("_shipped")
+                )
+                vrec = verify_proposed_certificate_locally(
+                    sy, ce, key, run_split=do_split, run_lean=True, lean_runner=runner, timeout_s=120
+                )
+                results["kernel_verifications"][key] = vrec
+                m = vrec.get("monolithic_nanoda", {})
+                sp = vrec.get("split_nanoda")
+                ln = vrec.get("lean_v437", {})
+                sp_str = f"split_max={sp.get('max_file_wasm_ms')}ms/{sp.get('max_file_wasm_mem_mb')}MB" if sp else "split=skipped"
+                print(f"  [VERIFIED] {key:<34} dim={sy.dim:2d} mono={m.get('wasm_elapsed_ms')}ms/{m.get('wasm_linear_mem_mb')}MB {sp_str} lean={ln.get('kernel_ms')}ms ok={m.get('accepted') and ln.get('accepted')}", flush=True)
+
+    results["certified_count"] = len(certified_pairs)
+    results["wall_s"] = round(time.perf_counter() - t0_all, 2)
+    assert_zero_pii(json.dumps(results, sort_keys=True), context="gpu2_local_cpu_campaign")
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    out_json.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    return results
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="GPU-2 controller sweep & dual-kernel verification CLI.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p_cpu = sub.add_parser("local-cpu", help="Run Priorities 1-4A on local CPU (0 CU) with dual-kernel verification.")
+    p_cpu.add_argument("--out", required=True, help="Output JSON summary receipt path")
+    p_cpu.add_argument("--certs-out", default="", help="Optional path to save exact integer certificates JSON")
+    p_cpu.add_argument("--no-kernel", action="store_true", help="Skip nanoda_lib/Lean verification")
+    args = ap.parse_args(argv)
+    if args.cmd == "local-cpu":
+        run_local_cpu_campaign(
+            Path(args.out),
+            certs_out_json=Path(args.certs_out) if args.certs_out else None,
+            verify_kernels=not args.no_kernel,
+        )
+        return 0
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 

@@ -247,8 +247,26 @@ def load_plant_bundle(name: str) -> Dict[str, Any]:
     raise ValueError(f"Unknown plant {name!r}; expected one of {sorted(ALL_PLANTS)}")
 
 
+def _lindblad2q4d_float(s: Sequence[float], pf: Mapping[str, float], u: Sequence[float]) -> Vec:
+    q1, q2, q3, q4 = (float(v) for v in s)
+    u1, u2 = float(u[0]), float(u[1])
+    r2 = q1 * q1 + q2 * q2 + q3 * q3 + q4 * q4
+    u1e = u1 - (r2 * u1) * pf["c_curv"]
+    u2e = u2 - (r2 * u2) * pf["c_curv"]
+    wd, jc, gl, gd = pf["omega_d"], pf["j_coup"], pf["gamma_leak"], pf["gamma_deph"]
+    g1, g2, cb, ck = pf["g1"], pf["g2"], pf["c_bi"], pf["c_kerr"]
+    f1 = q2 * wd + q4 * jc + q1 * gl + u1e * g1 + (u1 * q3) * cb - (r2 * q2) * ck
+    f2 = -(q1 * wd) - q3 * jc - q2 * gd + u1e * g2 - (u1 * q4) * cb + (r2 * q1) * ck
+    f3 = q2 * jc + q4 * wd + q3 * gl + u2e * g1 - (u2 * q2) * cb - (r2 * q4) * ck
+    f4 = -(q1 * jc) - q3 * wd - q4 * gd + u2e * g2 + (u2 * q1) * cb + (r2 * q3) * ck
+    h = pf["h"]
+    return [q1 + f1 * h, q2 + f2 * h, q3 + f3 * h, q4 + f4 * h]
+
+
 def plant_step_float(name: str, params: Mapping[str, Fraction]) -> Callable[[Sequence[float], Sequence[float]], Vec]:
     pf = {k: float(v) for k, v in params.items()}
+    if name == "lindblad2q4d":
+        return lambda s, u: _lindblad2q4d_float(s, pf, u)
     fn = ALL_PLANTS[name]
     return lambda s, u: [float(v) for v in fn(Floats(s), pf, u)]
 

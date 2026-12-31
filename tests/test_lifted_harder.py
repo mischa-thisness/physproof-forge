@@ -229,6 +229,29 @@ class TestUnknownMassAndLength(unittest.TestCase):
         with self.assertRaises(ValueError):
             quadrotor6d_uncertain_mass_length_loop(mass_rel_err=0.95)
 
+    def test_plant_step_float_matches_circuit_on_all_six_plants(self) -> None:
+        for pname in ("cartpole4d", "symplectic4d", "lindblad2q4d", "quadrotor6d", "plaquette4q8d", "quadrotor3d12d"):
+            bundle = load_plant_bundle(pname)
+            step_f = plant_step_float(pname, bundle["params"])
+            n, m = bundle["n"], bundle["m"]
+            s0 = [F(1, 32) if i % 2 == 0 else F(-1, 64) for i in range(n)]
+            k_q20 = [[(1 << 18) if (i + j) % 2 == 0 else -(1 << 17) for i in range(n)] for j in range(m)]
+            sys_l = harder_loop(
+                pname,
+                controller_kind="linear",
+                linear_k_q20=k_q20,
+                use_clamp=False,
+                actuator_error=F(0),
+                sensor_error=F(0),
+            )
+            z = run_circuit(sys_l, s0)
+            got = [float(v) for v in next_state(sys_l, z)]
+            u0 = [sum(w / Q * float(x) for w, x in zip(row, s0)) for row in k_q20]
+            exp = step_f([float(v) for v in s0], u0)
+            self.assertEqual(len(exp), n)
+            for a, b in zip(got, exp):
+                self.assertAlmostEqual(a, b, places=10, msg=f"mismatch on {pname}")
+
 
 if __name__ == "__main__":
     unittest.main()
