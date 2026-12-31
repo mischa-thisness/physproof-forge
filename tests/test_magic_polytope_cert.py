@@ -10,8 +10,10 @@ import unittest
 from unittest import mock
 
 from campaigns.magic_polytope_cert import (
+    ccz_3q_orbits_and_sparse_primal,
     default_magic_certificate_specs,
     enumerate_stabilizer_vertices,
+    exact_quad_1q_specs,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
     primal_rom_decomposition_cs_2q,
@@ -22,9 +24,11 @@ from guards.magic_farkas_guard import (
     KERNEL_AUTHORITY,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    validate_ccz_orbit_bijection,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
     validate_primal_rom_decomposition,
+    validate_quad_rom_spec,
 )
 
 
@@ -255,6 +259,58 @@ class TestMagicFarkasGuard(unittest.TestCase):
             self.assertEqual(len(line["coords"]), 3)
             self.assertEqual(len({tuple(pt) for pt in line["coords"]}), 3)
 
+    def test_quad_rom_exact_sqrt2_and_sqrt3_pass(self) -> None:
+        for quad in exact_quad_1q_specs():
+            out = validate_quad_rom_spec(**quad["spec"])
+            self.assertEqual(out["rom_quad"], [0, 1], quad["cert_id"])
+
+    def test_quad_rom_rejects_nonunit_bloch_norm_only(self) -> None:
+        # Bound, decomposition and value fit together; only the length of the Bloch vector is 2 instead of 1.
+        with self.assertRaisesRegex(MagicFarkasGuardError, "unit norm"):
+            validate_quad_rom_spec(
+                d=2,
+                vertices=((1,), (-1,)),
+                target_num=((2, 0),),
+                target_den=1,
+                dual_y=(1,),
+                dual_bound_abs=1,
+                weights_num=((3, 0), (-1, 0)),
+                weights_den=2,
+                rom_quad=(2, 0),
+                rom_den=1,
+            )
+
+    def test_quad_rom_rejects_duality_gap_only(self) -> None:
+        # A valid decomposition of |H> that also uses +Y and -Y: its L1 norm is above sqrt(2).
+        spec = exact_quad_1q_specs()[0]["spec"]
+        weights = tuple((2, 0) if v[1] else (1, 2 * sum(v)) for v in spec["vertices"])
+        with self.assertRaisesRegex(MagicFarkasGuardError, "duality gap"):
+            validate_quad_rom_spec(**{**spec, "weights_num": weights, "weights_den": 8})
+
+    def _ccz_guard_kwargs(self) -> dict:
+        ccz = ccz_3q_orbits_and_sparse_primal()
+        del ccz["summary"]
+        return {**ccz, "expected_vertices": enumerate_stabilizer_vertices(3)}
+
+    def test_ccz_orbit_bijection_passes(self) -> None:
+        summary = validate_ccz_orbit_bijection(**self._ccz_guard_kwargs())
+        self.assertEqual(summary["orbit_count"], 45)
+        self.assertEqual(summary["lagrangian_count"], 135)
+        self.assertEqual(summary["expanded_vertices"], 1080)
+        self.assertEqual(summary["support_size"], 36)
+        self.assertEqual(summary["l1_num"] * 9, summary["weights_den"] * 23)
+
+    def test_ccz_orbit_rejects_non_s3_invariant_dual_only(self) -> None:
+        # The first dual that was found gives the same bound, but isn't the same for all orders of the qubits.
+        dual = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_3q_ccz").full_dual_y
+        with self.assertRaisesRegex(MagicFarkasGuardError, "NOT S_3-invariant"):
+            validate_ccz_orbit_bijection(**{**self._ccz_guard_kwargs(), "dual_y": dual})
+
+    def test_ccz_orbit_rejects_incomplete_orbit_bijection_only(self) -> None:
+        bad = self._ccz_guard_kwargs()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "bijection failed"):
+            validate_ccz_orbit_bijection(**{**bad, "orbits": bad["orbits"][:-1]})
+
 
 class TestMagicPolytopeCampaign(unittest.TestCase):
     def test_stabilizer_vertex_enumeration_exact_counts(self) -> None:
@@ -289,7 +345,7 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.skipTest("Local noetheron.wasm is not available")
         _, kwasm = locate_kernel(None)  # a kernel that is there but fails its self-test is an error, not a skip
         with tempfile.TemporaryDirectory(prefix="pp-magic-e2e-") as td:
-            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS (< 1s total)
+            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS; the exact certificates always come
             # Is the certificate right? The time budget would answer how busy this machine is, so it is lifted here;
             # test_rejects_... above checks that the guard enforces it.
             validate = partial(validate_magic_cert_receipt, max_wasm_ms=float("inf"))
@@ -301,17 +357,24 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                     specs=specs,
                 )
             validate(receipt)
-            self.assertEqual(len(receipt["certificates"]), 4)
-            cert_ids = {c["id"] for c in receipt["certificates"]}
-            self.assertIn("magic_2q_cs_exact_rom", cert_ids)
+            proved = {c["id"]: (c["kind"], c["full_rom_exact_label"], c["full_rom_exact_proved"]) for c in receipt["certificates"][3:]}
+            self.assertEqual(proved, {
+                "magic_2q_cs_exact_rom": ("strong_duality_exact_rom", "11/5", True),
+                "magic_qutrit_strange_exact_rom": ("strong_duality_exact_rom", "3", True),
+                "magic_3q_ccz_rom_lower": ("rom_lower_bound", "23/9", False),
+                "magic_3q_ccz_rom_attained": ("rom_attained", "23/9", False),
+                "magic_1q_h_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(2)", True),
+                "magic_1q_t_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(3)", True),
+            })
             for cert in receipt["certificates"]:
                 self.assertTrue(cert["kernel_proves_target"], cert["id"])
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
+                self.assertEqual(cert["axioms"], [], cert["id"])
             sd_cert = next(c for c in receipt["certificates"] if c["id"] == "magic_2q_cs_exact_rom")
             self.assertEqual(sd_cert["primal_support_vertices"], 10)
             self.assertEqual(sd_cert["axioms"], [])
             self.assertEqual(sd_cert["noetheron_flags"], 0)
-            self.assertEqual(len(receipt["tamper_mutants"]), 5)
+            self.assertEqual(len(receipt["tamper_mutants"]), 8)
             self.assertTrue(all(m["rejected"] for m in receipt["tamper_mutants"]))
             self.assertEqual(receipt["primal_dual_cs_2q"]["support_vertices"], 10)
             pm_meas = receipt["peres_mermin_e3_benchmarks"]["measurements"]
