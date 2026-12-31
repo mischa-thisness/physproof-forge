@@ -95,8 +95,8 @@ abstract: >-
   order-invariant saturation stoppers (blind_review.py, saturation.py), split
   Class-A vs. Class-C PPLE v1 receipts (pple_receipt.py), constitutional model
   policy enforcement (model_policy.py), and a blocking single-guard mutation CI
-  suite (guard_mutation.py: 487/487 killed mutants across 75 modules, 0
-  survived, backed by 122 stdlib test files). Additional subsystems cover Wave 2
+  suite (guard_mutation.py: 506/506 killed mutants across 77 modules, 0
+  survived, backed by 124 stdlib test files). Additional subsystems cover Wave 2
   SMEFT/WET UV/BSM falsification with Kraft-valid MDL Occam diagnostics, Waves
   0-3 raw-data empirical grounding campaigns (C1 NIST photonic Bell, C2 LVK
   GW250114 Kerr area, C3a CERN CC0-1.0 CMS dimuon, C3b G1-Human-gated HEPData
