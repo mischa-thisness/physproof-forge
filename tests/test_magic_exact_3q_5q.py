@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import copy
 from fractions import Fraction
+import hashlib
 import json
 from pathlib import Path
 import unittest
 
 from campaigns.magic_polytope_cert import (
+    HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES,
     HEINRICH_GROSS_1807_10296_TABLES,
     HOWARD_CAMPBELL_1609_07488_TABLES,
     MAGIC_STATE_CATALOG,
@@ -16,6 +18,8 @@ from campaigns.magic_polytope_cert import (
     build_exact_cert_2q_cs,
     build_exact_state_target,
     compare_against_heinrich_gross,
+    compare_against_literature,
+    pure_state_pauli_expectations_exact,
     verify_exact_magic_bundle,
     verify_exact_magic_certificate,
 )
@@ -31,11 +35,14 @@ from guards.magic_farkas_guard import (
     SCHEMA_MAGIC_EXACT_CERT,
     MagicFarkasGuardError,
     QuadRat,
+    bits_to_full_pauli_index,
     exact_dual_max_over_stabilizers,
     expand_stabilizer_generators,
     expected_lagrangian_count,
     expected_stabilizer_count,
+    full_pauli_index_to_label,
     iter_lagrangian_subspaces,
+    pauli_label_to_bits,
     stabilizer_states_by_gates,
     validate_exact_magic_bundle,
     verify_exact_rom_certificate,
@@ -356,6 +363,197 @@ class TestCommittedMagic3q5qBundle(unittest.TestCase):
         self.assertLess(by_id["4q_cs_tensor2"], QuadRat(Fraction(121, 25), Fraction(0), 1))
         self.assertLess(by_id["5q_cs_otimes_ccz"], QuadRat(Fraction(253, 45), Fraction(0), 1))
         self.assertLess(by_id["4q_h_otimes_ccz"], QuadRat(Fraction(0), Fraction(23, 9), 2))
+
+        # Complete 24-row three-paper cross-check (H&G 1807.10296, H&C 1609.07488, HHY 2311.01362)
+        lit = compare_against_literature(res["verified"])
+        self.assertTrue(lit["all_literature_parity_ok"])
+        self.assertEqual(lit["total_count"], 24)
+        self.assertEqual(lit["in_hg_count"], 6)
+        self.assertEqual(lit["in_hc_count"], 8)
+        self.assertEqual(lit["in_hhy_count"], 3)
+        self.assertEqual(lit["in_any_reference_count"], 9)
+        self.assertEqual(lit["not_in_hg_hc_or_hhy_count"], 15)
+
+        hhy_rows = [r for r in lit["rows"] if r["in_hamaguchi_hamada_yoshioka_2311_01362"]]
+        self.assertEqual(
+            {r["state_id"] for r in hhy_rows},
+            {"3q_h_tensor3", "4q_h_tensor4", "5q_h_tensor5"},
+        )
+        for r in hhy_rows:
+            self.assertLess(r["hhy_2024_abs_diff"], 1e-15, r["state_id"])
+            self.assertEqual(r["hhy_2024_precision"], "fp64_numerical_gurobi_lp_cg_no_closed_form")
+            self.assertEqual(r["our_precision"], "exact_closed_form_quadrat_zero_gap_cert")
+
+        not_in_any = [r for r in lit["rows"] if r["scope_code"] == "not_in_hg_hc_or_hhy_2024"]
+        self.assertEqual(len(not_in_any), 15)
+        for r in not_in_any:
+            self.assertEqual(r["scope_label"], "Not in H&G, H&C, or HHY-2024")
+            self.assertNotIn("new", r["scope_label"].lower())
+
+
+def _big_endian_diag_amps(n_qubits: int, phase_fn) -> list[tuple[int, int]]:
+    """Diagonal Clifford-hierarchy amplitudes indexed in big-endian Pauli-label order (b[0] = MSB)."""
+    phases = ((1, 0), (0, 1), (-1, 0), (0, -1))
+    amps: list[tuple[int, int]] = []
+    for j in range(1 << n_qubits):
+        bits = tuple((j >> (n_qubits - 1 - q)) & 1 for q in range(n_qubits))
+        amps.append(phases[int(phase_fn(bits)) & 3])
+    return amps
+
+
+def _reverse_pauli_index(p_idx: int, n_qubits: int) -> int:
+    rev_label = full_pauli_index_to_label(p_idx, n_qubits)[::-1]
+    return bits_to_full_pauli_index(pauli_label_to_bits(rev_label, n_qubits), n_qubits)
+
+
+class TestThreePaperLiteratureComparisonAndQubitSymmetry(unittest.TestCase):
+    def test_hhy_2024_table_metadata_and_positive_comparison_passes(self) -> None:
+        self.assertEqual(
+            HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["doi"],
+            "10.22331/q-2024-09-05-1461",
+        )
+        self.assertEqual(
+            HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["table1_methods"]["column_generation_arbitrary_max_n"],
+            8,
+        )
+        self.assertEqual(
+            HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["table1_methods"]["symmetry_reduction_exact_max_n"],
+            7,
+        )
+        self.assertFalse(HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["exact_symbolic_closed_forms_reported"])
+        self.assertFalse(HAMAGUCHI_HAMADA_YOSHIOKA_2311_01362_TABLES["exact_arithmetic_certificates_reported"])
+
+        res = verify_exact_magic_bundle(_valid_exact_bundle(), require_exact_strong_duality=True)
+        lit = compare_against_literature(res["verified"])
+        self.assertTrue(lit["all_literature_parity_ok"])
+        self.assertEqual(lit["total_count"], 3)
+        self.assertEqual(lit["in_hg_count"], 2)
+        self.assertEqual(lit["in_hc_count"], 3)
+        self.assertEqual(lit["in_hhy_count"], 1)
+        self.assertEqual(lit["not_in_hg_hc_or_hhy_count"], 0)
+        h_row = next(r for r in lit["rows"] if r["state_id"] == "1q_h")
+        self.assertLess(h_row["hhy_2024_abs_diff"], 1e-15)
+
+    def test_compare_against_literature_rejects_hhy_mismatch_only(self) -> None:
+        # 3.68706 lies within H&G (3.68705 +/- 1e-4) and H&C (3.68705 +/- 1e-4),
+        # so ONLY the HHY-2024 Fig. 9 FP64 check (3.687052192369317 +/- 1e-12) rejects it.
+        q = QuadRat(Fraction(368706, 100000), Fraction(0), 2)
+        fake = [{
+            "state_id": "5q_h_tensor5",
+            "n_qubits": 5,
+            "field": "Q_sqrt2",
+            "lower_bound": q,
+            "upper_bound": q,
+            "exact_strong_duality": True,
+        }]
+        with self.assertRaisesRegex(MagicFarkasGuardError, "HHY 2311.01362"):
+            compare_against_literature(fake)
+
+    def test_compare_against_literature_rejects_hc_exact_mismatch_only(self) -> None:
+        # 1.73205 lies within H&G (1.73206 +/- 1e-4) and 1q_t is not in HHY-2024,
+        # so ONLY the H&C exact QuadRat containment check (sqrt(3)) rejects it.
+        q = QuadRat(Fraction(173205, 100000), Fraction(0), 3)
+        fake = [{
+            "state_id": "1q_t",
+            "n_qubits": 1,
+            "field": "Q_sqrt3",
+            "lower_bound": q,
+            "upper_bound": q,
+            "exact_strong_duality": True,
+        }]
+        with self.assertRaisesRegex(MagicFarkasGuardError, "H&C 1609.07488 exact"):
+            compare_against_literature(fake)
+
+    def test_compare_against_literature_rejects_hc_numerical_mismatch_only(self) -> None:
+        # 2q_cs is in H&C numerical only (not in H&G or HHY-2024).
+        q = QuadRat(Fraction(23, 10), Fraction(0), 1)
+        fake = [{
+            "state_id": "2q_cs",
+            "n_qubits": 2,
+            "field": "Q",
+            "lower_bound": q,
+            "upper_bound": q,
+            "exact_strong_duality": True,
+        }]
+        with self.assertRaisesRegex(MagicFarkasGuardError, "H&C 1609.07488 numerical"):
+            compare_against_literature(fake)
+
+    def test_compare_against_literature_rejects_hg_mismatch_only(self) -> None:
+        # 5q_t_tensor5 is in H&G only (not in H&C or HHY-2024).
+        q = QuadRat(Fraction(605, 100), Fraction(0), 3)
+        fake = [{
+            "state_id": "5q_t_tensor5",
+            "n_qubits": 5,
+            "field": "Q_sqrt3",
+            "lower_bound": q,
+            "upper_bound": q,
+            "exact_strong_duality": True,
+        }]
+        with self.assertRaisesRegex(MagicFarkasGuardError, "H&G 1807.10296"):
+            compare_against_literature(fake)
+
+    def test_diag_clifford_hierarchy_qubit_order_and_4q_ccz123_cs34_reversal_invariance(self) -> None:
+        # 1. Symmetric diagonal states are strictly identical in LSB-first and big-endian qubit order.
+        sym_cases = (
+            ("3q_cs_tri", 3, lambda b: b[0] * b[1] + b[1] * b[2] + b[0] * b[2]),
+            ("4q_cs_ring4", 4, lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[0]),
+            ("5q_ccz123_ccz345", 5, lambda b: 2 * ((b[0] * b[1] * b[2]) ^ (b[2] * b[3] * b[4]))),
+            ("5q_cs_ring5", 5, lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[4] + b[4] * b[0]),
+        )
+        for sid, n_q, phase_fn in sym_cases:
+            be_vec = pure_state_pauli_expectations_exact(_big_endian_diag_amps(n_q, phase_fn), n_q)
+            self.assertEqual(build_exact_state_target(sid), be_vec, sid)
+
+        # 2. Asymmetric states (4q_ccz123_cs34, 5q_cccz1234_cs45) are stored in exact reversed qubit order
+        # relative to big-endian Pauli labels (because _diag_clifford_hierarchy_amps reads b[0] from LSB).
+        for sid, n_q, phase_fn in (
+            ("4q_ccz123_cs34", 4, lambda b: 2 * (b[0] * b[1] * b[2]) + (b[2] * b[3])),
+            ("5q_cccz1234_cs45", 5, lambda b: 2 * (b[0] * b[1] * b[2] * b[3]) + (b[3] * b[4])),
+        ):
+            stored = build_exact_state_target(sid)
+            be_vec = pure_state_pauli_expectations_exact(_big_endian_diag_amps(n_q, phase_fn), n_q)
+            self.assertNotEqual(stored, be_vec, f"{sid} should be asymmetric under qubit reversal")
+            reversed_stored = tuple(stored[_reverse_pauli_index(k, n_q)] for k in range(1 << (2 * n_q)))
+            self.assertEqual(reversed_stored, be_vec, sid)
+
+        # 3. Verify directly on the committed 4q_ccz123_cs34 certificate (without altering its hash)
+        # that reversing all 4 qubits in target, primal generators, and dual witness produces an exact
+        # zero-gap certificate for big-endian CCZ_012 CS_23 |++++> with identical RoM = 4 over all 36,720 states.
+        bundle_path = (
+            Path(__file__).resolve().parent.parent
+            / "docs"
+            / "research"
+            / "2026-12-31_gpu7_magic_3q_5q_exact_certificates.json"
+        )
+        if not bundle_path.is_file():
+            return
+        self.assertEqual(
+            hashlib.sha256(bundle_path.read_bytes()).hexdigest(),
+            "5c95fadc8e9eaa1f8b26728f308903011a31be32132388d41bfe191de5f7771a",
+        )
+        bundle = json.loads(bundle_path.read_text(encoding="utf-8"))
+        orig_cert = next(c for c in bundle["certificates"] if c["state_id"] == "4q_ccz123_cs34")
+        n_q = 4
+        dim = 1 << (2 * n_q)
+        rev_idx = [_reverse_pauli_index(k, n_q) for k in range(dim)]
+        rev_cert = copy.deepcopy(orig_cert)
+        rev_cert["cert_id"] = "exact_4q_ccz123_cs34_big_endian_reversed"
+        rev_cert["target_pauli"] = [orig_cert["target_pauli"][rev_idx[k]] for k in range(dim)]
+        rev_cert["primal"]["support"] = [
+            {"gens": [g[0] + g[1:][::-1] for g in entry["gens"]], "weight": entry["weight"]}
+            for entry in orig_cert["primal"]["support"]
+        ]
+        rev_cert["dual"]["y_num"] = [orig_cert["dual"]["y_num"][rev_idx[k]] for k in range(dim)]
+
+        be_4q = pure_state_pauli_expectations_exact(
+            _big_endian_diag_amps(4, lambda b: 2 * (b[0] * b[1] * b[2]) + (b[2] * b[3])), 4
+        )
+        rev_res = verify_exact_rom_certificate(rev_cert, expected_target=be_4q, max_gap=Fraction(0))
+        self.assertTrue(rev_res["exact_strong_duality"])
+        self.assertEqual(rev_res["states_checked"], 36720)
+        self.assertEqual(rev_res["lower_bound"], QuadRat(Fraction(4, 1), Fraction(0), 1))
+        self.assertEqual(rev_res["upper_bound"], QuadRat(Fraction(4, 1), Fraction(0), 1))
+        self.assertEqual(rev_res["gap"].sign(), 0)
 
 
 if __name__ == "__main__":
