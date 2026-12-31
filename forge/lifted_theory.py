@@ -58,6 +58,7 @@ PUBLISHED = {
     "quadrotor6d": "a65e886ef17cafcc1ddbe540e90f7b03d5a7b92165e8e2018c0087669ae46aec",
     "symplectic4d": "e471df01823bf321e63c262afd810fa30d7e7ad1eaaefffc076a26aaf7bd4d7c",
     "lindblad2q4d": "a8899c9df177ae8be074a862b5e6c13f42bd5509e5d3600bda02438d1ac178f9",
+    "cartpole4d": "cdd808848d92c6a6aae5bdc2499b01d19f96ef0cda55ecf0bc3e6f16a1a9a08d",
     "plaquette4q8d": "5224ff087f21788d5b9aaafaba499c81b9813586bef1a3cc68b0c792c1b9fefb",
     "plaquette4q8d_robust": "871a4d5a29c25483c348e571e08402a4928722495c9d1bd3eb5b7b44cdef05cd",
     "plaquette4q8d_strict": "568985e05daa2734138f6c066f3371ca6411a298207c007671c049a3038586f8",

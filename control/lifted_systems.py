@@ -23,6 +23,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from control.lifted_certificate import Circuit, Lin, LiftedSystem
 from control.polytope_crown_6d import ControlCertSpec, MLPNQ411, SYSTEM_NAMES, load_certified_system
+from control.polytope_crown_nd import CartPoleCertSpec, MLP4Q411, load_certified_cartpole4d
 
 KERNEL_AUTHORITY = 0
 NETWORKS_PATH = Path(__file__).resolve().parent / "lifted_networks.json"
@@ -134,9 +135,37 @@ def _quadrotor3d12d(c: Circuit, k: Params, u: Sequence[Lin]) -> List[Lin]:
     return [s + ds * h for s, ds in zip(c.state, rates)]
 
 
+def _cartpole4d(c: Circuit, k: Params, u: Sequence[Lin]) -> List[Lin]:
+    x, xd, th, thd = c.state
+    th2 = c.mul(th, th, "th2")
+    th3 = c.mul(th2, th, "th3")
+    sin_th = th - th3 * k["c_sin3"]
+    thd2 = c.mul(thd, thd, "thd2")
+    cent = c.mul(sin_th, thd2, "cent")
+    cos_u = u[0] - c.mul(th2, u[0], "th2_u") * k["c_cos2"]
+    cos_cent = cent - c.mul(th2, cent, "th2_cent") * k["c_cos2"]
+    a_th = (
+        sin_th * k["c_th_g"]
+        - cos_u * k["c_th_u"]
+        - cos_cent * k["c_th_c"]
+        - thd * k["c_th_d"]
+    )
+    cos_ath = a_th - c.mul(th2, a_th, "th2_ath") * k["c_cos2"]
+    a_x = (
+        u[0] * k["c_x_u"]
+        + cent * k["c_x_c"]
+        - cos_ath * k["c_x_th"]
+        - xd * k["c_x_d"]
+    )
+    h = k["h"]
+    xd1 = xd + a_x * h
+    thd1 = thd + a_th * h
+    return [x + xd1 * h, xd1, th + thd1 * h, thd1]
+
+
 PLANTS = {
     "quadrotor6d": _quadrotor6d, "symplectic4d": _symplectic4d, "lindblad2q4d": _lindblad2q4d,
-    "plaquette4q8d": _plaquette4q8d, "quadrotor3d12d": _quadrotor3d12d,
+    "plaquette4q8d": _plaquette4q8d, "quadrotor3d12d": _quadrotor3d12d, "cartpole4d": _cartpole4d,
 }
 STATES = {
     "quadrotor6d": ("x", "z", "theta", "vx", "vz", "omega"),
@@ -144,6 +173,7 @@ STATES = {
     "lindblad2q4d": ("q1", "q2", "q3", "q4"),
     "plaquette4q8d": ("x1", "y1", "x2", "y2", "x3", "y3", "x4", "y4"),
     "quadrotor3d12d": ("x", "y", "z", "phi", "theta", "psi", "vx", "vy", "vz", "p", "q", "r"),
+    "cartpole4d": ("x", "xd", "th", "thd"),
 }
 
 
@@ -286,12 +316,81 @@ def integer_runtime_error(net: Mapping[str, Any]) -> Fraction:
     return max(_q(1) * (1 + sum(_q(abs(v)) * e for v, e in zip(row, hidden))) for row in net["w2_q20"])
 
 
+def cartpole_integer_runtime_error(ctrl: MLP4Q411 | None = None) -> Fraction:
+    """Exact rational triangle-inequality upper bound on |raw_integer / 2^20 - u_ideal(s)| for the shipped CartPole MLP.
+
+    Covers Euclidean floor division (/ 2^20) on all 8 hidden neurons and the output layer, plus
+    Q20 sensor quantization error |x_j / 2^20 - s_j| <= 2^-20. ReLU is 1-Lipschitz.
+    """
+    ctrl = ctrl or load_certified_cartpole4d()[0].controller
+    hidden = [1 + _q(sum(abs(w) for w in row)) for row in ctrl.w1]
+    return _q(1) * (1 + sum(_q(abs(w)) * e for w, e in zip(ctrl.w2, hidden)))
+
+
+def cartpole_loop(
+    *,
+    rho: Tuple[int, int] = (31, 5),
+    eps: int = 1073,
+    actuator_error: Fraction = Fraction(1, 1024),
+    spec: CartPoleCertSpec | None = None,
+) -> LiftedSystem:
+    """Closed loop of the shipped 4 -> 8 -> 1 Q4.11 CartPole controller on its published ellipsoid.
+
+    Models the shipped controller's floor rounding and Q20 sensor quantization via a pre-clamp
+    disturbance ``|d_u| <= actuator_error`` (default 1/1024, over 32x the proved triangle-inequality
+    upper bound ``65095823 / 2^41``), followed by the explicit two-ReLU output clamp
+    ``clamp(v, 4) = 4 - relu(8 - relu(v + 4))`` matching ``CartPoleBytecode.cartpoleNet``.
+    """
+    spec = spec or load_certified_cartpole4d()[0]
+    p = spec.params
+    c = Circuit(STATES["cartpole4d"])
+    ctrl = spec.controller
+    min_err = cartpole_integer_runtime_error(ctrl)
+    if actuator_error < min_err:
+        raise ValueError(
+            f"actuator_error {actuator_error} is smaller than exact worst-case integer rounding error {min_err}"
+        )
+    hidden = [
+        c.relu(dot([_q(w) for w in row], c.state) + _q(b), f"r{i}")
+        for i, (row, b) in enumerate(zip(ctrl.w1, ctrl.b1))
+    ]
+    u_raw = dot([_q(w) for w in ctrl.w2], hidden) + _q(ctrl.b2)
+    u_in = u_raw + c.disturbance(-actuator_error, actuator_error, "d_u") if actuator_error else u_raw
+    u_bnd = _q(p.u_clamp)
+    cl1 = c.relu(u_in + u_bnd, "cl1")
+    cl2 = c.relu(2 * u_bnd - cl1, "cl2")
+    u = u_bnd - cl2
+    params = {
+        "h": _q(p.h), "c_th_g": _q(p.c_th_g), "c_th_u": _q(p.c_th_u),
+        "c_th_c": _q(p.c_th_c), "c_th_d": _q(p.c_th_d), "c_x_u": _q(p.c_x_u),
+        "c_x_c": _q(p.c_x_c), "c_x_th": _q(p.c_x_th), "c_x_d": _q(p.c_x_d),
+        "c_sin3": _q(p.c_sin3), "c_cos2": _q(p.c_cos2),
+    }
+    out = _cartpole4d(c, params, [u])
+    p_mat = [list(row) for row in spec.p_mat]
+    level_c = int(spec.sublevel_c)
+    safe = bounded_state(c, p_mat, level_c, {})
+    safe += within("u_in", u_in, u_bnd)
+    safe += within("u", u, u_bnd)
+    return c.finish(
+        name="cartpole4d",
+        out=out,
+        p=p_mat,
+        c=level_c,
+        eps=int(eps),
+        rn=rho[0],
+        m=rho[1],
+        safe=safe,
+    )
+
+
 def _trained(name: str) -> Callable[[], LiftedSystem]:
     return lambda: trained_loop(name, rho=(31, 5), eps_ratio=Fraction(1, 100))
 
 
 CERTIFIED_LOOPS: Dict[str, Callable[[], LiftedSystem]] = {
     **{name: _trained(name) for name in TRAINED_LOOPS},
+    "cartpole4d": cartpole_loop,
     "plaquette4q8d": lambda: network_loop("plaquette4q8d", rho=(13, 4)),
     "plaquette4q8d_robust": lambda: network_loop(
         "plaquette4q8d", rho=(7, 3), eps_ratio=Fraction(1, 1024), actuator_error=Fraction(1, 1024)
