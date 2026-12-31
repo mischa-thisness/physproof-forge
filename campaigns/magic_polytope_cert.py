@@ -10,14 +10,20 @@ every closure + fail-closed tamper mutant through two programs. Only the first o
   1. `ndjson_pin --tier zero_axiom` + `kernel_primitives` + `nanoda_lib 0.4.33` (`kernel.wasm`)
   2. `noetheron-core-bdag` (`noetheron.wasm`, `rc == 0`, `flags == 0`, `< 200 ms` 1T): structure
      and hashes of the `.bdag` file. It has no type checker and also accepts a false certificate.
+
+The projected certificates only bound the robustness of magic (RoM) from below. The exact ones also give a
+decomposition that reaches the bound: |CS> 11/5, qutrit |Strange> 3, |CCZ> 23/9, |H> sqrt(2) and |T> sqrt(3).
+Here |T> is the state with Bloch vector (1, 1, 1)/sqrt(3). T|+> has the same value as |H>, sqrt(2).
 """
 from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
 from fractions import Fraction
+import functools
 import gzip
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
@@ -28,6 +34,7 @@ import time
 from typing import Any, Mapping, Sequence
 
 from forge.bdag_exporter import export_ndjson_to_bdag
+from forge.cic0.core import CicError, Env
 from forge.cic0.elab import Elaborator
 from forge.cic0.export import export_closure
 from forge.nanoda_fastpath import (
@@ -38,19 +45,32 @@ from forge.nanoda_fastpath import (
 )
 from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.magic_farkas_guard import (
+    CCZ_ATTAINED_EXACT_CONE_SHA256,
+    CCZ_LOWER_EXACT_CONE_SHA256,
+    EXACT_FIELD_RADICANDS,
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
+    SCHEMA_MAGIC_EXACT_BUNDLE,
+    SCHEMA_MAGIC_EXACT_CERT,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    assert_unconditional_cic0_theorem,
+    QuadRat,
+    full_pauli_index_to_bits,
+    validate_exact_magic_bundle,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_named_magic_state,
     validate_primal_rom_decomposition,
+    verify_exact_rom_certificate,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 THEORY_DIR = REPO_ROOT / "forge" / "cic0" / "theory"
 THEORY_PATH = THEORY_DIR / "magic_farkas.cic0"
-BASE_THEORY_FILES = ("base.cic0", "algebra.cic0", "magic_farkas.cic0")
+BASE_THEORY_FILES = ("base.cic0", "magic_farkas.cic0")
+QUAD_THEORY_FILES = ("base.cic0", "algebra.cic0", "magic_farkas.cic0", "magic_quad.cic0")
+CCZ_SYMM_THEORY_FILES = ("base.cic0", "magic_farkas.cic0", "magic_ccz_symm.cic0")
 
 _NOETHERON_NODE_HARNESS = r"""
 const fs = require('fs');
@@ -251,13 +271,8 @@ def primal_rom_decomposition_cs_2q() -> tuple[tuple[int, ...], int]:
     return tuple(weights), 10
 
 
-def qutrit_hudson_strange_witness() -> dict[str, Any]:
-    """Exact 12-line qutrit Gross discrete Wigner polytope and RoM(|Strange>) = 3 strong-duality witness.
-
-    Represented over 9 scaled phase-space coordinates (`W_scaled = 6 * W`), where each of the 12
-    pure qutrit stabilizer states takes value `2` on 3 collinear points of `Z/3Z x Z/3Z` (`>= 0`)
-    and `rhoStrange3` takes `-2` at `(0,0)` and `+1` on all 8 other points (`W(0,0) = -1/3`).
-    """
+def qutrit_strange_strong_duality_data() -> dict[str, Any]:
+    """The 12 qutrit stabilizer states as lines of the 3x3 Wigner grid, with both halves of RoM(|Strange>) = 3."""
     lines: list[tuple[int, ...]] = []
     line_specs: list[dict[str, Any]] = []
     families = [
@@ -279,27 +294,44 @@ def qutrit_hudson_strange_witness() -> dict[str, Any]:
                 "coords": coords,
             })
             idx += 1
-    strange_num = (-2, 1, 1, 1, 1, 1, 1, 1, 1)
-    weights_num = tuple(-1 if i % 3 == 0 else 1 for i in range(12))
-    dual_y = (-5, 1, 1, 1, 1, 1, 1, 1, 1)
-    check = validate_primal_rom_decomposition(
-        vertices=lines,
-        target_num=strange_num,
-        target_den=1,
-        weights_num=weights_num,
-        weights_den=4,
-        dual_y=dual_y,
-        dual_y0=0,
-        dual_bound_abs=6,
-    )
+    return {
+        "line_specs": line_specs,
+        "spec": {
+            "vertices": tuple(lines),
+            "target_num": (-2, 1, 1, 1, 1, 1, 1, 1, 1),
+            "target_den": 1,
+            "weights_num": tuple(-1 if i % 3 == 0 else 1 for i in range(12)),
+            "weights_den": 4,
+            "dual_y": (-5, 1, 1, 1, 1, 1, 1, 1, 1),
+            "dual_y0": 0,
+            "dual_bound_abs": 6,
+        },
+    }
+
+
+def strange_rom_args(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """The |Strange> numbers under the argument names of the strong-duality certificate, with RoM = 3/1."""
+    names = {"weights_num": "primal_weights_num", "weights_den": "primal_weights_den"}
+    return {**{names.get(k, k): v for k, v in spec.items()}, "rom_num": 3, "rom_den": 1}
+
+
+def qutrit_hudson_strange_witness() -> dict[str, Any]:
+    """Exact 12-line qutrit Gross discrete Wigner polytope and RoM(|Strange>) = 3 strong-duality witness.
+
+    Represented over 9 scaled phase-space coordinates (`W_scaled = 6 * W`), where each of the 12
+    pure qutrit stabilizer states takes value `2` on 3 collinear points of `Z/3Z x Z/3Z` (`>= 0`)
+    and `rhoStrange3` takes `-2` at `(0,0)` and `+1` on all 8 other points (`W(0,0) = -1/3`).
+    """
+    data = qutrit_strange_strong_duality_data()
+    check = validate_primal_rom_decomposition(**data["spec"])
     return {
         "stabilizer_states": 12,
-        "all_stabilizer_wigner_nonneg": all(min(v) >= 0 for v in lines),
+        "all_stabilizer_wigner_nonneg": all(min(v) >= 0 for v in data["spec"]["vertices"]),
         "strange_wigner_origin": "-1/3",
         "strange_wigner_negativity": "1/3",
         "strange_rom_exact": "3",
         "strong_duality": check,
-        "lines": line_specs,
+        "lines": data["line_specs"],
     }
 
 
@@ -311,6 +343,197 @@ def pauli_expectations_ccz_3q() -> tuple[tuple[int, ...], int]:
         0, 0, 2, 0, 0, 0, 2, 0, 2, 2, 0, -2, 0, 0, -2, 0,
         0, 2, 0, 0, 2, 2, 0, -2, 0, 0, -2, 0, 0, -2, 0, 0,
     ), 4
+
+
+def _pauli3_label_mul(a: str, b: str) -> str:
+    tbl = {
+        ("I", "I"): "I", ("I", "X"): "X", ("I", "Y"): "Y", ("I", "Z"): "Z",
+        ("X", "I"): "X", ("X", "X"): "I", ("X", "Y"): "Z", ("X", "Z"): "Y",
+        ("Y", "I"): "Y", ("Y", "X"): "Z", ("Y", "Y"): "I", ("Y", "Z"): "X",
+        ("Z", "I"): "Z", ("Z", "X"): "Y", ("Z", "Y"): "X", ("Z", "Z"): "I",
+    }
+    return tbl[(a[0], b[0])] + tbl[(a[1], b[1])] + tbl[(a[2], b[2])]
+
+
+def _canonical_basis_rep7(vertex: tuple[int, ...]) -> tuple[tuple[str, int], ...]:
+    """Order the 7 non-identity Paulis of a 3-qubit stabilizer vertex into a Walsh basis."""
+    entries = {
+        pauli_index_to_label(k, 3): vertex[k]
+        for k in range(63)
+        if vertex[k] != 0
+    }
+    labels = sorted(entries)
+    if len(labels) != 7:
+        raise RuntimeError(f"Expected 7 nonzero Paulis for 3q stabilizer vertex, got {len(labels)}")
+    g1 = labels[0]
+    g2 = labels[1]
+    g12 = _pauli3_label_mul(g1, g2)
+    g3 = next(lbl for lbl in labels if lbl not in (g1, g2, g12))
+    ordered = (
+        g1,
+        g2,
+        g12,
+        g3,
+        _pauli3_label_mul(g1, g3),
+        _pauli3_label_mul(g2, g3),
+        _pauli3_label_mul(g12, g3),
+    )
+    return tuple((lbl, entries[lbl]) for lbl in ordered)
+
+
+S3_PERMS: dict[str, tuple[int, int, int]] = {
+    "id": (0, 1, 2),
+    "s01": (1, 0, 2),
+    "s12": (0, 2, 1),
+    "s02": (2, 1, 0),
+    "c012": (1, 2, 0),
+    "c021": (2, 0, 1),
+}
+
+
+def perm_pauli3_label(label: str, perm_name: str) -> str:
+    p = S3_PERMS[perm_name]
+    return label[p[0]] + label[p[1]] + label[p[2]]
+
+
+def _pauli3_label_to_idx(label: str) -> int:
+    lut = {"I": 0, "X": 1, "Y": 2, "Z": 3}
+    return (lut[label[0]] * 16 + lut[label[1]] * 4 + lut[label[2]]) - 1
+
+
+def walsh_sign_vec7(
+    rep_paulis: Sequence[tuple[str, int]],
+    perm_name: str,
+    b0: int,
+    b1: int,
+    b2: int,
+) -> tuple[int, ...]:
+    flips = (
+        b0,
+        b1,
+        b0 ^ b1,
+        b2,
+        b0 ^ b2,
+        b1 ^ b2,
+        b0 ^ b1 ^ b2,
+    )
+    vec = [0] * 63
+    for (lbl, sgn), fl in zip(rep_paulis, flips):
+        plbl = perm_pauli3_label(lbl, perm_name)
+        idx = _pauli3_label_to_idx(plbl)
+        vec[idx] = -sgn if fl else sgn
+    return tuple(vec)
+
+
+def ccz_3q_orbits_and_sparse_primal() -> dict[str, Any]:
+    """Build the 45 S_3 Lagrangian orbits (135 subspaces -> 1,080 vertices) and 36-vertex exact primal for |CCZ>."""
+    verts = enumerate_stabilizer_vertices(3)
+    lag_groups: dict[frozenset[str], list[tuple[int, ...]]] = {}
+    for v in verts:
+        supp = frozenset(pauli_index_to_label(k, 3) for k in range(63) if v[k] != 0)
+        lag_groups.setdefault(supp, []).append(v)
+
+    visited: set[frozenset[str]] = set()
+    orbits: list[dict[str, Any]] = []
+    for supp in sorted(lag_groups, key=lambda s: tuple(sorted(s))):
+        if supp in visited:
+            continue
+        seen_sub: dict[frozenset[str], str] = {}
+        perm_names: list[str] = []
+        for pname in S3_PERMS:
+            psupp = frozenset(perm_pauli3_label(lbl, pname) for lbl in supp)
+            if psupp not in seen_sub:
+                seen_sub[psupp] = pname
+                perm_names.append(pname)
+        visited.update(seen_sub)
+        if len(perm_names) not in (1, 3, 6):
+            raise RuntimeError(f"Unexpected S_3 orbit size {len(perm_names)}")
+        rep_vert = sorted(lag_groups[supp])[0]
+        orbits.append({
+            "kind": f"orb{len(perm_names)}",
+            "perms": tuple(perm_names),
+            "rep_paulis": _canonical_basis_rep7(rep_vert),
+        })
+
+    # Every listed vertex, in the order of `expandOrbits`, with its place (orbit, permutation, three sign bits)
+    places = [
+        (walsh_sign_vec7(orb["rep_paulis"], pname, b0, b1, b2), (oi, pos, b0, b1, b2))
+        for oi, orb in enumerate(orbits)
+        for pos, pname in enumerate(orb["perms"])
+        for b2, b1, b0 in itertools.product((0, 1), repeat=3)
+    ]
+    vert_to_coord = dict(places)
+
+    ccz_num, ccz_den = pauli_expectations_ccz_3q()
+    target = tuple(c // 2 for c in ccz_num)
+    # The best decomposition: +8/36 on each vertex with y.v = 7, -1/36 on each with y.v = -2 and four shared Paulis
+    sparse_weights: list[tuple[int, int, int, int, int, int]] = []
+    for v in verts:
+        dot = sum(a * b for a, b in zip(target, v))
+        if dot == 7:
+            sparse_weights.append((8, *vert_to_coord[v]))
+        elif dot == -2 and sum(1 for a, b in zip(target, v) if a and b) == 4:
+            sparse_weights.append((-1, *vert_to_coord[v]))
+
+    return {
+        "orbits": tuple(orbits),
+        "vertices": tuple(v for v, _ in places),
+        "target_num": target,
+        "target_den": ccz_den // 2,
+        "dual_y": ccz_num,
+        "dual_y0": -5,
+        "dual_bound_abs": 9,
+        "sparse_weights": tuple(sparse_weights),
+        "weights_den": 36,
+        "rom_num": 23,
+        "rom_den": 9,
+    }
+
+
+def exact_quad_1q_specs() -> tuple[dict[str, Any], ...]:
+    """|H> and |T> with their exact Bloch vectors: every number is a pair (a, b), meaning a + b*sqrt(d)."""
+    v1 = enumerate_stabilizer_vertices(1)
+
+    def _weights(axes: Sequence[int]) -> tuple[tuple[int, int], ...]:
+        # 1 + sqrt(d) on the vertex +axis and 1 - sqrt(d) on -axis, for every axis that the state uses
+        return tuple((1, sum(v)) if any(v[a] for a in axes) else (0, 0) for v in v1)
+
+    return (
+        {
+            "cert_id": "magic_1q_h_exact_rom",
+            "state": "|H>",
+            "rom_label": "sqrt(2)",
+            "spec": {
+                "d": 2,
+                "vertices": v1,
+                "target_num": ((0, 1), (0, 0), (0, 1)),
+                "target_den": 2,
+                "dual_y": (1, 0, 1),
+                "dual_bound_abs": 1,
+                "weights_num": _weights((0, 2)),
+                "weights_den": 4,
+                "rom_quad": (0, 1),
+                "rom_den": 1,
+            },
+        },
+        {
+            "cert_id": "magic_1q_t_exact_rom",
+            "state": "|T>",
+            "rom_label": "sqrt(3)",
+            "spec": {
+                "d": 3,
+                "vertices": v1,
+                "target_num": ((0, 1), (0, 1), (0, 1)),
+                "target_den": 3,
+                "dual_y": (1, 1, 1),
+                "dual_bound_abs": 1,
+                "weights_num": _weights((0, 1, 2)),
+                "weights_den": 6,
+                "rom_quad": (0, 1),
+                "rom_den": 1,
+            },
+        },
+    )
 
 
 def default_magic_certificate_specs() -> tuple[MagicCertificateSpec, ...]:
@@ -433,6 +656,75 @@ def _fmt_signed_weights(weights: Sequence[int]) -> str:
     return out
 
 
+def _fmt_quad(ab: tuple[int, int]) -> str:
+    return f"(Quad.mk {_fmt_z(ab[0])} {_fmt_z(ab[1])})"
+
+
+def _fmt_quad_vec(vals: Sequence[tuple[int, int]]) -> str:
+    out = "QuadVec.nil"
+    for q in reversed(vals):
+        out = f"(QuadVec.cons {_fmt_quad(q)} {out})"
+    return out
+
+
+def _fmt_quad_weights(vals: Sequence[tuple[int, int]]) -> str:
+    out = "QuadWeights.nil"
+    for q in reversed(vals):
+        out = f"(QuadWeights.cons {_fmt_quad(q)} {out})"
+    return out
+
+
+def _fmt_bool(b: int | bool) -> str:
+    return "Bool.true" if bool(b) else "Bool.false"
+
+
+def _fmt_p3(lbl: str) -> str:
+    return f"(P3.mk P1.{lbl[0]} P1.{lbl[1]} P1.{lbl[2]})"
+
+
+def _fmt_signed_p3(lbl: str, sgn: int) -> str:
+    return f"(SignedP3.mk {_fmt_p3(lbl)} {_fmt_bool(sgn < 0)})"
+
+
+def _fmt_vert7(rep_paulis: Sequence[tuple[str, int]]) -> str:
+    parts = " ".join(_fmt_signed_p3(lbl, sgn) for lbl, sgn in rep_paulis)
+    return f"(Vert7.mk {parts})"
+
+
+def _fmt_z64_from_63(vec63: Sequence[int]) -> str:
+    full64 = [0] + list(vec63)
+
+    def _z4(base: int) -> str:
+        return f"(Z4.mk {_fmt_z(full64[base])} {_fmt_z(full64[base+1])} {_fmt_z(full64[base+2])} {_fmt_z(full64[base+3])})"
+
+    def _z16(base: int) -> str:
+        return f"(Z16.mk {_z4(base)} {_z4(base+4)} {_z4(base+8)} {_z4(base+12)})"
+
+    return f"(Z64.mk {_z16(0)} {_z16(16)} {_z16(32)} {_z16(48)})"
+
+
+def _fmt_orbit_list(orbits: Sequence[Mapping[str, Any]]) -> str:
+    out = "OrbitList.nil"
+    for orb in reversed(orbits):
+        kind = orb["kind"]
+        if kind == "orb1":
+            kterm = "OrbitKind.orb1"
+        elif kind == "orb3":
+            perms = orb["perms"]
+            kterm = f"(OrbitKind.orb3 S3.{perms[1]} S3.{perms[2]})"
+        else:
+            kterm = "OrbitKind.orb6"
+        out = f"(OrbitList.cons {kterm} {_fmt_vert7(orb['rep_paulis'])} {out})"
+    return out
+
+
+def _fmt_sparse_list7(entries: Sequence[tuple[int, int, int, int, int, int]]) -> str:
+    out = "SparseList7.nil"
+    for w, oi, pos, b0, b1, b2 in reversed(entries):
+        out = f"(SparseList7.cons {_fmt_z(w)} {oi} {pos} {_fmt_bool(b0)} {_fmt_bool(b1)} {_fmt_bool(b2)} {out})"
+    return out
+
+
 def _projected_spec_data(
     spec: MagicCertificateSpec,
 ) -> tuple[list[tuple[int, ...]], tuple[int, ...], tuple[int, ...], list[tuple[int, ...]]]:
@@ -508,6 +800,128 @@ def render_strong_duality_cic0_source(
     )
 
 
+def render_quad_strong_duality_cic0_source(
+    *,
+    theorem_short_name: str,
+    d: int,
+    vertices: Sequence[Sequence[int]],
+    target_num: Sequence[tuple[int, int]],
+    target_den: int,
+    dual_y: Sequence[int],
+    dual_bound_abs: int,
+    weights_num: Sequence[tuple[int, int]],
+    weights_den: int,
+    rom_quad: tuple[int, int],
+    rom_den: int,
+) -> str:
+    """Render a standalone pure-Peano CIC_0 exact Z[sqrt(d)] strong-duality RoM instance."""
+    sfx = theorem_short_name
+    return (
+        "\nnamespace MagicFarkas\n\n"
+        f"def verts_{sfx} : Verts := {_fmt_verts(vertices)}\n"
+        f"def target_{sfx} : QuadVec := {_fmt_quad_vec(target_num)}\n"
+        f"def dual_{sfx} : Vec := {_fmt_vec(dual_y)}\n"
+        f"def primal_ws_{sfx} : QuadWeights := {_fmt_quad_weights(weights_num)}\n"
+        f"def rom_{sfx} : Quad := {_fmt_quad(rom_quad)}\n\n"
+        f"theorem {sfx} :\n"
+        f"    qEq (qDotQuad {d} target_{sfx} target_{sfx}) (qOfNat ({target_den} * {target_den})) ∧\n"
+        f"    (∀ (ws : QuadWeights) (Dw : Nat),\n"
+        f"      IsQuadAffineDecomp verts_{sfx} target_{sfx} {target_den} ws Dw →\n"
+        f"      qLe {d} (qScale Dw rom_{sfx}) (qScale {rom_den} (l1QuadW {d} ws))) ∧\n"
+        f"    (Exists (fun (ws : QuadWeights) => Exists (fun (Dw : Nat) =>\n"
+        f"      IsQuadAffineDecomp verts_{sfx} target_{sfx} {target_den} ws Dw ∧\n"
+        f"      qEq (qScale {rom_den} (l1QuadW {d} ws)) (qScale Dw rom_{sfx})))) :=\n"
+        f"  quad_strong_duality_rom_sound\n"
+        f"    {d} verts_{sfx} target_{sfx} {target_den}\n"
+        f"    dual_{sfx} {dual_bound_abs}\n"
+        f"    primal_ws_{sfx} {weights_den} rom_{sfx} {rom_den}\n"
+        f"    rfl rfl rfl\n\n"
+        "end MagicFarkas\n"
+    )
+
+
+def _render_ccz_orbits_and_target(sfx: str, ccz: Mapping[str, Any]) -> str:
+    return (
+        "\nnamespace MagicFarkas\n\n"
+        f"def orbits_{sfx} : OrbitList := {_fmt_orbit_list(ccz['orbits'])}\n"
+        f"def target_{sfx} : Z64 := {_fmt_z64_from_63(ccz['target_num'])}\n"
+    )
+
+
+def _fmt_dual_trit_fn(sfx: str, vec63: Sequence[int]) -> str:
+    """Format an O(1) 3-level P1-dispatch `P3 -> Trit` witness."""
+    trit = {-1: "Trit.neg", 0: "Trit.zero", 1: "Trit.pos"}
+    arr = [0] + list(vec63)
+    if len(arr) != 64 or any(v not in trit for v in arr):
+        raise ValueError("dual Trit witness requires 63 entries in {-1, 0, 1}")
+    ps = ("I", "X", "Y", "Z")
+
+    def row_c(a: int, b: int) -> str:
+        base = a * 16 + b * 4
+        return (
+            f"(induction c with | I => {trit[arr[base]]} | X => {trit[arr[base + 1]]} "
+            f"| Y => {trit[arr[base + 2]]} | Z => {trit[arr[base + 3]]})"
+        )
+
+    def row_b(a: int) -> str:
+        return "(induction b with " + " ".join(f"| {ps[b]} => {row_c(a, b)}" for b in range(4)) + ")"
+
+    body = "(induction a with " + " ".join(f"| {ps[a]} => {row_b(a)}" for a in range(4)) + ")"
+    return f"def dualH_{sfx} (p : P3) : Trit := induction p with | mk a b c => {body}\n"
+
+
+def _ccz_dual_params(ccz: Mapping[str, Any]) -> tuple[int, int, int, int, int, tuple[int, ...], int, int]:
+    """Return `(target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack)` for CCZ lower certs."""
+    target_den, bound, rom_num = ccz["target_den"], ccz["dual_bound_abs"], ccz["rom_num"]
+    subspaces = sum(len(orb["perms"]) for orb in ccz["orbits"])
+    dual_y = tuple(ccz["dual_y"])
+    scale = max(abs(v) for v in dual_y) if any(dual_y) else 1
+    if all(v % scale == 0 for v in dual_y):
+        half_y = tuple(v // scale for v in dual_y)
+    else:
+        scale, half_y = 1, dual_y
+    y0 = int(ccz["dual_y0"])
+    y0_p, y0_n = (y0, 0) if y0 >= 0 else (0, -y0)
+    lo_slack = max(0, (bound + y0_p - y0_n) // scale)
+    return target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack
+
+
+def render_ccz_lower_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]) -> str:
+    """No signed decomposition of the target over the 1,080 listed vertices has an L1 norm below rom_num/bound."""
+    sfx = theorem_short_name
+    target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack = _ccz_dual_params(ccz)
+    return (
+        _render_ccz_orbits_and_target(sfx, ccz)
+        + _fmt_dual_trit_fn(sfx, half_y)
+        + f"\ntheorem {sfx} :\n"
+        f"    (countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
+        f"    (∀ (ws : SignedWeights) (Dw : Nat),\n"
+        f"      IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw →\n"
+        f"      {rom_num} * Dw ≤ {bound} * l1SignedW ws) :=\n"
+        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dualH_{sfx} "
+        f"{target_den} {scale} {_fmt_z(y0)} {bound} {lo_slack} {rom_num} {subspaces} "
+        f"rfl rfl rfl rfl rfl rfl rfl\n\n"
+        "end MagicFarkas\n"
+    )
+
+
+def render_ccz_attained_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]) -> str:
+    """Some signed decomposition of the target over the same vertices has an L1 norm of at most rom_num/rom_den."""
+    sfx = theorem_short_name
+    target_den, bound, rom_num = ccz["target_den"], ccz["dual_bound_abs"], ccz["rom_num"]
+    return (
+        _render_ccz_orbits_and_target(sfx, ccz)
+        + f"def sparse_{sfx} : SparseList7 := {_fmt_sparse_list7(ccz['sparse_weights'])}\n\n"
+        f"theorem {sfx} :\n"
+        f"    Exists (fun (ws : SignedWeights) => Exists (fun (Dw : Nat) =>\n"
+        f"      IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw ∧\n"
+        f"      {bound} * l1SignedW ws ≤ {rom_num} * Dw)) :=\n"
+        f"  rom7_attained_sound orbits_{sfx} target_{sfx} {target_den} sparse_{sfx} "
+        f"{ccz['weights_den']} {rom_num} {bound} {ccz['weights_den'] // bound} rfl\n\n"
+        "end MagicFarkas\n"
+    )
+
+
 def locate_noetheron_wasm(explicit: Path | None = None) -> Path:
     candidates = []
     if explicit is not None:
@@ -540,49 +954,41 @@ def run_noetheron_wasm_check(bdag_path: Path, noetheron_wasm_path: Path) -> dict
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def _elaborate_magic_cic0(inst_src: str) -> Elaborator:
+@functools.lru_cache(maxsize=None)
+def _theory_env(theory_files: tuple[str, ...]) -> Env:
+    """The elaborated theory files. The largest one takes about 10 s, so each instance starts from this result."""
     el = Elaborator()
-    for fname in BASE_THEORY_FILES:
+    for fname in theory_files:
         el.load((THEORY_DIR / fname).read_text(encoding="utf-8"))
+    return el.env
+
+
+def _elaborate_magic_cic0(
+    inst_src: str,
+    *,
+    theory_files: tuple[str, ...] = BASE_THEORY_FILES,
+) -> Elaborator:
+    theory = _theory_env(theory_files)
+    el = Elaborator(Env(dict(theory.decls), list(theory.order), dict(theory.implicit)))
     el.load(inst_src)
     return el
 
 
-def compile_and_verify_cic0_certificate(
+def _export_and_dual_verify_cic0(
     *,
     cert_id: str,
-    theorem_short_name: str,
-    vertices: Sequence[Sequence[int]],
-    target_num: Sequence[int],
-    target_den: int,
-    dual_y: Sequence[int],
-    bound_b: int,
-    bound_abs: int | None,
+    target_decl: str,
+    inst_src: str,
+    theory_files: tuple[str, ...],
     out_dir: Path,
-    kernel_wasm_path: Path | None = None,
-    noetheron_wasm_path: Path | None = None,
+    kernel_wasm_path: Path | None,
+    noetheron_wasm_path: Path | None,
+    kind: str,
 ) -> dict[str, Any]:
-    """Compile a validated Farkas spec to pure-CIC_0 `.ndjson.gz` + `.bdag` and dual-Wasm check."""
-    spec_summary = validate_farkas_witness_spec(
-        vertices=vertices,
-        target_num=target_num,
-        target_den=target_den,
-        dual_y=dual_y,
-        bound_b=bound_b,
-        bound_abs=bound_abs,
-    )
+    """Elaborate one instance, export its closure as `.ndjson.gz` and `.bdag`, and run both Wasm programs."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    inst_src = render_certificate_cic0_source(
-        theorem_short_name=theorem_short_name,
-        vertices=vertices,
-        target_num=target_num,
-        target_den=target_den,
-        dual_y=dual_y,
-        bound_b=bound_b,
-    )
-    target_decl = f"MagicFarkas.{theorem_short_name}"
     t_elab0 = time.perf_counter()
-    el = _elaborate_magic_cic0(inst_src)
+    el = _elaborate_magic_cic0(inst_src, theory_files=theory_files)
     ndjson_text = _deaccelerate_nat_ops_ndjson(export_closure(el.env, [target_decl]))
     elab_ms = (time.perf_counter() - t_elab0) * 1000.0
 
@@ -618,6 +1024,7 @@ def compile_and_verify_cic0_certificate(
         "id": cert_id,
         "decl": target_decl,
         "tier": "zero_axiom",
+        "kind": kind,
         "axioms": list(nanoda_rec.get("axioms") or []),
         "quots_used": list(nanoda_rec.get("quots_used") or []),
         "opaques_used": list(nanoda_rec.get("opaques_used") or []),
@@ -636,15 +1043,60 @@ def compile_and_verify_cic0_certificate(
         "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
         "noetheron_h_sig": str(noeth_rec.get("h_sig", "")),
         "ndjson_gz_bytes": len(ndjson_gz_bytes),
+        "ndjson_raw_bytes": len(ndjson_bytes),
         "ndjson_gz_sha256": hashlib.sha256(ndjson_gz_bytes).hexdigest(),
         "bdag_bytes": len(bdag_bytes),
         "bdag_sha256": hashlib.sha256(bdag_bytes).hexdigest(),
         "bdag_exprs": int(bdag_stats.num_exprs),
         "elab_ms": round(elab_ms, 2),
-        "spec_summary": spec_summary,
         "ndjson_gz_filename": ndjson_gz_path.name,
         "bdag_filename": bdag_path.name,
     }
+
+
+def compile_and_verify_cic0_certificate(
+    *,
+    cert_id: str,
+    theorem_short_name: str,
+    vertices: Sequence[Sequence[int]],
+    target_num: Sequence[int],
+    target_den: int,
+    dual_y: Sequence[int],
+    bound_b: int,
+    bound_abs: int | None,
+    out_dir: Path,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compile a validated Farkas spec to pure-CIC_0 `.ndjson.gz` + `.bdag` and dual-Wasm check."""
+    spec_summary = validate_farkas_witness_spec(
+        vertices=vertices,
+        target_num=target_num,
+        target_den=target_den,
+        dual_y=dual_y,
+        bound_b=bound_b,
+        bound_abs=bound_abs,
+    )
+    inst_src = render_certificate_cic0_source(
+        theorem_short_name=theorem_short_name,
+        vertices=vertices,
+        target_num=target_num,
+        target_den=target_den,
+        dual_y=dual_y,
+        bound_b=bound_b,
+    )
+    rec = _export_and_dual_verify_cic0(
+        cert_id=cert_id,
+        target_decl=f"MagicFarkas.{theorem_short_name}",
+        inst_src=inst_src,
+        theory_files=BASE_THEORY_FILES,
+        out_dir=out_dir,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+        kind="farkas_separation",
+    )
+    rec["spec_summary"] = spec_summary
+    return rec
 
 
 def compile_and_verify_strong_duality_cic0(
@@ -680,7 +1132,6 @@ def compile_and_verify_strong_duality_cic0(
         raise MagicFarkasGuardError(
             f"exact RoM fraction mismatch: {sd_summary['l1_num']}/{sd_summary['weights_den']} != {rom_num}/{rom_den}"
         )
-    out_dir.mkdir(parents=True, exist_ok=True)
     inst_src = render_strong_duality_cic0_source(
         theorem_short_name=theorem_short_name,
         vertices=vertices,
@@ -694,73 +1145,72 @@ def compile_and_verify_strong_duality_cic0(
         rom_num=rom_num,
         rom_den=rom_den,
     )
-    target_decl = f"MagicFarkas.{theorem_short_name}"
-    t_elab0 = time.perf_counter()
-    el = _elaborate_magic_cic0(inst_src)
-    ndjson_text = _deaccelerate_nat_ops_ndjson(export_closure(el.env, [target_decl]))
-    elab_ms = (time.perf_counter() - t_elab0) * 1000.0
-
-    ndjson_gz_path = out_dir / f"{cert_id}.ndjson.gz"
-    ndjson_bytes = ndjson_text.encode("utf-8")
-    ndjson_gz_bytes = gzip.compress(ndjson_bytes, compresslevel=9, mtime=0)
-    ndjson_gz_path.write_bytes(ndjson_gz_bytes)
-
-    bdag_bytes, bdag_stats = export_ndjson_to_bdag(ndjson_gz_path, mode="full")
-    bdag_path = out_dir / f"{cert_id}.bdag"
-    bdag_path.write_bytes(bdag_bytes)
-
-    _, kwasm = locate_kernel(kernel_wasm_path)
-    nwasm = locate_noetheron_wasm(noetheron_wasm_path)
-
-    nanoda_rec = verify_cic0_closure_with_nanoda(ndjson_gz_path, target_decl, kernel_wasm_path=kwasm)
-    direct_k = run_nanoda_kernel(ndjson_text, target_decl, kernel_wasm_path=kwasm)
-    direct_rep = direct_k.get("report") or {}
-    if direct_rep.get("proves_target") is not True or direct_rep.get("changed_builtins"):
-        raise NanodaFastPathError(
-            f"kernel.wasm proves_target check failed for {target_decl}: "
-            f"proves_target={direct_rep.get('proves_target')}, "
-            f"changed_builtins={direct_rep.get('changed_builtins')}, "
-            f"objection={direct_rep.get('objection')}"
-        )
-    noeth_rec = run_noetheron_wasm_check(bdag_path, nwasm)
-
-    k_ms_best = min(
-        float(nanoda_rec.get("wasm_elapsed_ms", 9999.0)),
-        float(direct_k.get("wasm_elapsed_ms", 9999.0)),
+    rec = _export_and_dual_verify_cic0(
+        cert_id=cert_id,
+        target_decl=f"MagicFarkas.{theorem_short_name}",
+        inst_src=inst_src,
+        theory_files=BASE_THEORY_FILES,
+        out_dir=out_dir,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+        kind="strong_duality_exact_rom",
     )
-    return {
-        "id": cert_id,
-        "decl": target_decl,
-        "tier": "zero_axiom",
-        "kind": "strong_duality_exact_rom",
-        "axioms": list(nanoda_rec.get("axioms") or []),
-        "quots_used": list(nanoda_rec.get("quots_used") or []),
-        "opaques_used": list(nanoda_rec.get("opaques_used") or []),
-        "kernel_wasm_ok": bool(nanoda_rec.get("verify_ready") and direct_rep.get("proves_target") is True),
-        "kernel_proves_target": bool(direct_rep.get("proves_target") is True),
-        "kernel_changed_builtins": list(direct_rep.get("changed_builtins") or []),
-        "kernel_wasm_ms": round(k_ms_best, 3),
-        "kernel_decls": int(nanoda_rec.get("decls_checked", 0)),
-        "kernel_statement_and_type_cone_sha256": str(
-            nanoda_rec.get("kernel_statement_and_type_cone_sha256") or ""
-        ),
-        "noetheron_wasm_ok": bool(noeth_rec.get("ok")),
-        "noetheron_checks_proof": False,
-        "noetheron_wasm_rc": int(noeth_rec.get("rc", -1)),
-        "noetheron_flags": int(noeth_rec.get("flags", -1)),
-        "noetheron_wasm_ms": round(float(noeth_rec.get("ms", -1.0)), 3),
-        "noetheron_h_sig": str(noeth_rec.get("h_sig", "")),
-        "ndjson_gz_bytes": len(ndjson_gz_bytes),
-        "ndjson_raw_bytes": len(ndjson_bytes),
-        "ndjson_gz_sha256": hashlib.sha256(ndjson_gz_bytes).hexdigest(),
-        "bdag_bytes": len(bdag_bytes),
-        "bdag_sha256": hashlib.sha256(bdag_bytes).hexdigest(),
-        "bdag_exprs": int(bdag_stats.num_exprs),
-        "elab_ms": round(elab_ms, 2),
-        "strong_duality_summary": sd_summary,
-        "ndjson_gz_filename": ndjson_gz_path.name,
-        "bdag_filename": bdag_path.name,
-    }
+    rec["strong_duality_summary"] = sd_summary
+    return rec
+
+
+def compile_and_verify_quad_strong_duality_cic0(
+    *,
+    cert_id: str,
+    spec: Mapping[str, Any],
+    out_dir: Path,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> dict[str, Any]:
+    """Compile an exact Z[sqrt(d)] strong-duality closure and run both Wasm programs."""
+    return _export_and_dual_verify_cic0(
+        cert_id=cert_id,
+        target_decl=f"MagicFarkas.cert_{cert_id}",
+        inst_src=render_quad_strong_duality_cic0_source(theorem_short_name=f"cert_{cert_id}", **spec),
+        theory_files=QUAD_THEORY_FILES,
+        out_dir=out_dir,
+        kernel_wasm_path=kernel_wasm_path,
+        noetheron_wasm_path=noetheron_wasm_path,
+        kind="quad_strong_duality_exact_rom",
+    )
+
+
+def compile_and_verify_ccz_rom_cic0(
+    ccz: Mapping[str, Any],
+    *,
+    out_dir: Path,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """RoM(|CCZ>) = 23/9 as two unconditional closures: universal dual lower bound and primal attainment."""
+    lower, attained = (
+        _export_and_dual_verify_cic0(
+            cert_id=cert_id,
+            target_decl=f"MagicFarkas.cert_{cert_id}",
+            inst_src=render(f"cert_{cert_id}", ccz),
+            theory_files=CCZ_SYMM_THEORY_FILES,
+            out_dir=out_dir,
+            kernel_wasm_path=kernel_wasm_path,
+            noetheron_wasm_path=noetheron_wasm_path,
+            kind=kind,
+        )
+        for cert_id, render, kind in (
+            ("magic_3q_ccz_rom_lower", render_ccz_lower_cic0_source, "rom_lower_bound"),
+            ("magic_3q_ccz_rom_attained", render_ccz_attained_cic0_source, "rom_attained"),
+        )
+    )
+    for cert, pinned_cone in (
+        (lower, CCZ_LOWER_EXACT_CONE_SHA256),
+        (attained, CCZ_ATTAINED_EXACT_CONE_SHA256),
+    ):
+        nd_text = gzip.decompress((out_dir / cert["ndjson_gz_filename"]).read_bytes()).decode("utf-8")
+        assert_unconditional_cic0_theorem(nd_text, cert["decl"], expected_cone_sha256=pinned_cone)
+    return lower, attained
 
 
 def corrupted_closure_mutants(
@@ -847,7 +1297,7 @@ def run_tamper_mutants(
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Verify 4 fail-closed tamper mutants across guard, CIC_0 checker, noetheron.wasm, and ndjson_pin."""
+    """Verify 8 fail-closed tamper mutants across guard, CIC_0 checker, noetheron.wasm, and ndjson_pin."""
     _, kwasm = locate_kernel(kernel_wasm_path)
     nwasm = locate_noetheron_wasm(noetheron_wasm_path)
     v1 = enumerate_stabilizer_vertices(1)
@@ -968,6 +1418,50 @@ def run_tamper_mutants(
         "description": "Perturbing one primal weight (+4 -> +3) breaks affine normalization & 15D Pauli reconstruction; rejected by both guard and pure-CIC_0 kernel.",
     })
 
+    # Mutants 6 to 8: one wrong number in each of the exact |Strange>, |T> and |CCZ> certificates
+    strange = qutrit_strange_strong_duality_data()["spec"]
+    strange = {**strange, "weights_num": (0, *strange["weights_num"][1:])}
+    quad_t = next(s for s in exact_quad_1q_specs() if s["cert_id"] == "magic_1q_t_exact_rom")["spec"]
+    quad_t = {**quad_t, "target_num": ((1, 1), (0, 1), (0, 1))}
+    ccz = {**ccz_3q_orbits_and_sparse_primal(), "dual_bound_abs": 8}
+    for mutant_id, kind, source, theory_files, description in (
+        (
+            "mutant_qutrit_strange_bad_primal",
+            "qutrit_primal_tamper",
+            render_strong_duality_cic0_source(
+                theorem_short_name="mutant_qutrit_bad_primal", **strange_rom_args(strange)
+            ),
+            BASE_THEORY_FILES,
+            "Dropping one of the 12 weights breaks the decomposition of |Strange>",
+        ),
+        (
+            "mutant_quad_sqrt3_nonunit_bloch",
+            "quad_bloch_norm_tamper",
+            render_quad_strong_duality_cic0_source(theorem_short_name="mutant_quad_bad_norm", **quad_t),
+            QUAD_THEORY_FILES,
+            "Changing one coordinate of |T> to (1+sqrt(3))/3 gives a Bloch vector that is too long",
+        ),
+        (
+            "mutant_ccz_bad_dual_bound",
+            "ccz_dual_bound_tamper",
+            render_ccz_lower_cic0_source("mutant_ccz_bad_bound", ccz),
+            CCZ_SYMM_THEORY_FILES,
+            "Lowering the |CCZ> dual bound from 9 to 8 is wrong for some of the 1,080 vertices",
+        ),
+    ):
+        try:
+            _elaborate_magic_cic0(source, theory_files=theory_files)
+            cic0_rejected = False
+        except CicError:
+            cic0_rejected = True
+        mutants.append({
+            "id": mutant_id,
+            "kind": kind,
+            "rejected": cic0_rejected,
+            "cic0_rejected": cic0_rejected,
+            "description": f"{description}; rejected by the pure-CIC_0 kernel.",
+        })
+
     return mutants
 
 
@@ -975,6 +1469,113 @@ def full_rom_lower_bound(spec: MagicCertificateSpec) -> Fraction:
     """The bound on RoM(target) that the affine dual gives if `|y.v + y0| <= full_bound_abs` for all v."""
     num = sum(a * b for a, b in zip(spec.full_dual_y, spec.target_num)) + spec.full_dual_y0 * spec.target_den
     return Fraction(abs(num), spec.target_den * spec.full_bound_abs)
+
+
+def exact_rom_certificates(
+    ccz: Mapping[str, Any],
+    *,
+    out_dir: Path,
+    kernel_wasm_path: Path | None = None,
+    noetheron_wasm_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    """The exact values for |Strange>, |CCZ> (two certificates), |H> and |T>.
+
+    The kernel sees lists of numbers. That a list holds every stabilizer state once and that the target is the
+    named state is not proved. The guard computes both in another way and compares.
+    """
+    run = {"out_dir": out_dir, "kernel_wasm_path": kernel_wasm_path, "noetheron_wasm_path": noetheron_wasm_path}
+    strange = qutrit_strange_strong_duality_data()["spec"]
+    named = [("|Strange>", strange), ("|CCZ>", ccz), *((q["state"], q["spec"]) for q in exact_quad_1q_specs())]
+    for name, spec in named:
+        validate_named_magic_state(name, **{k: spec[k] for k in ("vertices", "target_num", "target_den", "d") if k in spec})
+    strange_cert = compile_and_verify_strong_duality_cic0(
+        cert_id="magic_qutrit_strange_exact_rom",
+        theorem_short_name="cert_magic_qutrit_strange_exact_rom",
+        **strange_rom_args(strange),
+        **run,
+    )
+    strange_cert.update({
+        "label": "Qutrit |Strange>, exact RoM = 3 (12 lines of the Wigner grid)",
+        "state_symbol": "|S> RoM=3",
+        "n_qubits": 1,
+        "qudit_dim": 3,
+        "support_paulis": [f"W({q},{p})" for q in range(3) for p in range(3)],
+        "primal_support_vertices": strange_cert["strong_duality_summary"]["support_size"],
+        "primal_l1_num": strange_cert["strong_duality_summary"]["l1_num"],
+        "description": (
+            "For 12 vectors with 9 numbers each, the Wigner functions of the 12 pure qutrit stabilizer states: every "
+            "signed decomposition of the |Strange> vector has an L1 norm of at least 3 (weights are whole numbers over "
+            "a common denominator), and one with 8 weights of +1/4 and 4 of -1/4 has exactly 3."
+        ),
+    })
+    rows = [_exact_rom_fields(strange_cert, strange, label="3", value=3.0, proved=True)]
+
+    lower, attained = compile_and_verify_ccz_rom_cic0(ccz, **run)
+    for cert, relation, text in (
+        (lower, ">=", (
+            "Every signed decomposition of the |CCZ> vector over the 1,080 listed vertices (63 numbers each) has an L1 "
+            "norm of at least 23/9. The list is built from 45 orbits of the qubit permutations, times 8 sign choices."
+        )),
+        (attained, "<=", (
+            "One signed decomposition of the |CCZ> vector over the same 1,080 vertices has an L1 norm of at most 23/9: "
+            "8 weights of +8/36 and 28 of -1/36. With the lower bound, the value is exactly 23/9."
+        )),
+    ):
+        cert.update({
+            "label": f"3-Qubit |CCZ>, RoM {relation} 23/9 (all 1,080 vertices)",
+            "state_symbol": f"|CCZ> RoM{relation}23/9",
+            "n_qubits": 3,
+            "support_paulis": [pauli_index_to_label(i, 3) for i in range(63)],
+            "primal_support_vertices": len(ccz["sparse_weights"]),
+            "primal_l1_num": sum(abs(w[0]) for w in ccz["sparse_weights"]),
+            "s3_orbit_count": len(ccz["orbits"]),
+            "lagrangian_count": len(ccz["vertices"]) // 8,
+            "description": text,
+        })
+        rows.append(_exact_rom_fields(cert, ccz, label="23/9", value=23 / 9, proved=False))
+
+    for quad in exact_quad_1q_specs():
+        spec, root = quad["spec"], quad["rom_label"]
+        cert = compile_and_verify_quad_strong_duality_cic0(cert_id=quad["cert_id"], spec=spec, **run)
+        cert.update({
+            "label": f"1-Qubit {quad['state']}, exact RoM = {root}",
+            "state_symbol": f"{quad['state']} RoM={root}",
+            "n_qubits": 1,
+            "quad_radicand": spec["d"],
+            "support_paulis": ["X", "Y", "Z"],
+            "primal_support_vertices": sum(w != (0, 0) for w in spec["weights_num"]),
+            "description": (
+                f"The exact Bloch vector of {quad['state']} has length 1. Every signed decomposition over the 6 stabilizer "
+                f"states has an L1 norm of at least {root}, if its weights have the form (a + b*{root})/n with whole numbers, "
+                "and one reaches this value. No number is rounded."
+            ),
+        })
+        rows.append(_exact_rom_fields(cert, spec, label=root, value=spec["d"] ** 0.5, proved=True))
+    return rows
+
+
+def _exact_rom_fields(
+    cert: dict[str, Any], spec: Mapping[str, Any], *, label: str, value: float, proved: bool
+) -> dict[str, Any]:
+    """The receipt fields that every certificate over a full vertex list shares."""
+    dim, count = len(spec["target_num"]), len(spec["vertices"])
+    cert.update({
+        "full_dim": dim,
+        "full_vertex_count": count,
+        "projected_dim": dim,
+        "projected_vertex_count": count,
+        "cert_dual_y": list(spec["dual_y"]),
+        "target_den": spec["target_den"],
+        "full_rom_exact_label": label,
+        "full_rom_exact_value": round(value, 8),
+        "full_rom_exact_proved": proved,
+        "full_rom_lower_bound": label,
+        "full_dual_y0": spec.get("dual_y0", 0),
+        "full_dual_bound_abs": spec["dual_bound_abs"],
+        "primal_weights_den": spec["weights_den"],
+        "duality_gap": 0,
+    })
+    return cert
 
 
 def generate_magic_polytope_receipt(
@@ -1129,6 +1730,10 @@ def generate_magic_polytope_receipt(
     })
     cert_rows.append(sd_cert)
     qutrit_hudson = qutrit_hudson_strange_witness()
+    ccz = ccz_3q_orbits_and_sparse_primal()
+    cert_rows += exact_rom_certificates(
+        ccz, out_dir=out_dir, kernel_wasm_path=kernel_wasm_path, noetheron_wasm_path=noetheron_wasm_path
+    )
 
     receipt: dict[str, Any] = {
         "schema": SCHEMA_MAGIC_FARKAS_RECEIPT,
@@ -1140,6 +1745,9 @@ def generate_magic_polytope_receipt(
             "n3_vertices": 1080,
             "rom_cs_exact": "11/5",
             "rom_cs_primal_support_vertices": cs_strong_duality["support_size"],
+            "rom_h_exact": "sqrt(2)",
+            "rom_t_exact": "sqrt(3)",
+            "rom_ccz_exact": "23/9",
             "peres_mermin_quantum_score": 6,
             "peres_mermin_nchv_bound": 4,
             "peres_mermin_kirchmair2009_singlet": "5.46(4)",
@@ -1172,6 +1780,18 @@ def generate_magic_polytope_receipt(
             "dual_y0": cs_spec.full_dual_y0,
             "dual_bound_abs": cs_spec.full_bound_abs,
             "lean_thm": "rhoCS_rom_exact_eleven_fifths",
+        },
+        "primal_dual_ccz_3q": {
+            "projected_cert_id": "magic_3q_ccz",
+            "lower_bound_cert_id": "magic_3q_ccz_rom_lower",
+            "attained_cert_id": "magic_3q_ccz_rom_attained",
+            "rom_exact_label": "23/9",
+            "full_vertices": len(ccz["vertices"]),
+            "s3_orbits": len(ccz["orbits"]),
+            "support_vertices": len(ccz["sparse_weights"]),
+            "weights_formula": "8*(+8/36) + 28*(-1/36)",
+            "dual_y0": ccz["dual_y0"],
+            "dual_bound_abs": ccz["dual_bound_abs"],
         },
         "peres_mermin_e3_benchmarks": {
             "citation": "Kirchmair et al., Nature 460, 494 (2009)",
@@ -1206,6 +1826,7 @@ def generate_magic_polytope_receipt(
             "converse_proved": True,
             "strange_wigner_origin": qutrit_hudson["strange_wigner_origin"],
             "strange_negativity": qutrit_hudson["strange_wigner_negativity"],
+            "strange_cert_id": "magic_qutrit_strange_exact_rom",
             "strange_rom_exact": qutrit_hudson["strange_rom_exact"],
             "strange_rom_value": int(qutrit_hudson["strong_duality"]["rom_exact"]),
             "lean_thm": "gross_discrete_hudson_qutrit_iff",
@@ -1224,9 +1845,636 @@ def generate_magic_polytope_receipt(
     return receipt
 
 
+# =========================================================================
+# Exact Rational & Q(sqrt(d)) Primal + Exhaustive Dual Certificates (n=1..5)
+# =========================================================================
+
+# Verified verbatim from opened arXiv:1807.10296v3 (Heinrich & Gross, Quantum 3, 132, 2019),
+# Table 1 (`tab:vertices`), Fig. 7 (`fig:rom_plot`), and Fig. 8 (`fig:rom_plotT`).
+HEINRICH_GROSS_1807_10296_TABLES: dict[str, Any] = {
+    "citation": "Heinrich & Gross, arXiv:1807.10296v3 (Quantum 3, 132, 2019)",
+    "stab_counts": {1: 6, 2: 60, 3: 1080, 4: 36720, 5: 2423520},
+    "projected_vertices_H": {1: 2, 2: 4, 3: 8, 4: 13, 5: 32},
+    "projected_vertices_T": {1: 2, 2: 4, 3: 6, 4: 12, 5: 22},
+    "rom_H_tensor_n": {
+        1: 1.41422,
+        2: 1.74754,
+        3: 2.21896,
+        4: 2.86274,
+        5: 3.68705,
+    },
+    "rom_T_tensor_n": {
+        1: 1.73206,
+        2: 2.23206,
+        3: 3.09808,
+        4: 4.33100,
+        5: 6.04494,
+    },
+}
+
+# Verified verbatim from opened arXiv:1609.07488v2 (Howard & Campbell, PRL 118, 090501, 2017),
+# Eqs. 45-57 and Table III.
+HOWARD_CAMPBELL_1609_07488_TABLES: dict[str, Any] = {
+    "citation": "Howard & Campbell, arXiv:1609.07488v2 (PRL 118, 090501, 2017)",
+    "rom_H_tensor_n_exact": {
+        1: QuadRat(Fraction(0), Fraction(1), 2),
+        2: QuadRat(Fraction(1, 3), Fraction(1), 2),
+        3: QuadRat(Fraction(1, 3), Fraction(4, 3), 2),
+        4: QuadRat(Fraction(3, 5), Fraction(8, 5), 2),
+    },
+    "rom_T_tensor_n_exact": {
+        1: QuadRat(Fraction(0), Fraction(1), 3),
+        2: QuadRat(Fraction(1, 2), Fraction(1), 3),
+        3: QuadRat(Fraction(1, 2), Fraction(3, 2), 3),
+        4: QuadRat(Fraction(13, 11), Fraction(20, 11), 3),
+    },
+    "rom_multi_qubit_numerical": {
+        "2q_cs": 2.2,
+        "3q_ccz": 2.55556,
+        "3q_hoggar": 3.8,
+        "4q_choi_u2": 4.6,
+        "5q_h_tensor5": 3.68705,
+    },
+}
+
+
+@dataclass(frozen=True)
+class MagicStateCatalogEntry:
+    state_id: str
+    n_qubits: int
+    field: str
+    label: str
+    in_heinrich_gross: bool
+    in_howard_campbell: bool
+    literature_ref: dict[str, Any] | None
+
+
+def pure_state_pauli_expectations_exact(
+    amplitudes: Sequence[tuple[int | Fraction, int | Fraction]],
+    n_qubits: int,
+    *,
+    field: str = "Q",
+) -> tuple[QuadRat, ...]:
+    """Compute exact 4^n Pauli expectations `Tr(P_k |psi><psi|) / <psi|psi>` from exact amplitudes in Q[i]."""
+    if field not in EXACT_FIELD_RADICANDS:
+        raise MagicFarkasGuardError(f"unsupported field {field!r}")
+    d_rad = EXACT_FIELD_RADICANDS[field]
+    hilb = 1 << n_qubits
+    if len(amplitudes) != hilb:
+        raise MagicFarkasGuardError(
+            f"expected {hilb} amplitudes for {n_qubits} qubits (got {len(amplitudes)})"
+        )
+    re_v = [Fraction(a[0]) for a in amplitudes]
+    im_v = [Fraction(a[1]) for a in amplitudes]
+    norm2 = sum(r * r + im * im for r, im in zip(re_v, im_v))
+    if norm2 <= 0:
+        raise MagicFarkasGuardError("state vector norm must be strictly positive")
+
+    dim = 1 << (2 * n_qubits)
+    mask_n = hilb - 1
+    out: list[QuadRat] = []
+    for p_idx in range(dim):
+        bits = full_pauli_index_to_bits(p_idx, n_qubits)
+        x = bits >> n_qubits
+        z = bits & mask_n
+        ny = (x & z).bit_count()
+        acc_re = Fraction(0)
+        acc_im = Fraction(0)
+        for j in range(hilb):
+            rj = re_v[j]
+            ij = im_v[j]
+            if rj == 0 and ij == 0:
+                continue
+            k = j ^ x
+            rk = re_v[k]
+            ik = im_v[k]
+            if rk == 0 and ik == 0:
+                continue
+            phase = (ny + 2 * (z & j).bit_count()) & 3
+            if phase == 0:
+                pr, pi = rj, ij
+            elif phase == 1:
+                pr, pi = -ij, rj
+            elif phase == 2:
+                pr, pi = -rj, -ij
+            else:
+                pr, pi = ij, -rj
+            acc_re += rk * pr + ik * pi
+            acc_im += rk * pi - ik * pr
+        if acc_im != 0:
+            raise MagicFarkasGuardError(
+                f"non-zero imaginary part {acc_im} for Hermitian Pauli expectation at idx={p_idx}"
+            )
+        out.append(QuadRat(acc_re / norm2, Fraction(0), d_rad))
+    return tuple(out)
+
+
+def tensor_pauli_expectations_exact(
+    vec_a: Sequence[QuadRat],
+    vec_b: Sequence[QuadRat],
+) -> tuple[QuadRat, ...]:
+    """Exact Kronecker product of two Pauli expectation vectors over compatible fields."""
+    if not vec_a or not vec_b:
+        raise MagicFarkasGuardError("tensor factors must be non-empty")
+    d_a = vec_a[0].d
+    d_b = vec_b[0].d
+    if d_a != d_b:
+        if d_a == 1:
+            vec_a = tuple(QuadRat(x.a, Fraction(0), d_b) for x in vec_a)
+        elif d_b == 1:
+            vec_b = tuple(QuadRat(x.a, Fraction(0), d_a) for x in vec_b)
+        else:
+            raise MagicFarkasGuardError(f"cannot combine incompatible quadratic fields d={d_a} and d={d_b}")
+    return tuple(a * b for a in vec_a for b in vec_b)
+
+
+def _single_qubit_h_pauli() -> tuple[QuadRat, ...]:
+    # Heinrich & Gross 1807.10296v3 Eq. 11: T|+> with Bloch vector (1, 1, 0)/sqrt(2),
+    # Clifford-equivalent to the Hadamard eigenstate (1, 0, 1)/sqrt(2) with identical RoM.
+    inv_sqrt2 = QuadRat(Fraction(0), Fraction(1, 2), 2)
+    return (
+        QuadRat.from_int(1, 2),
+        inv_sqrt2,
+        inv_sqrt2,
+        QuadRat.from_int(0, 2),
+    )
+
+
+def _single_qubit_t_pauli() -> tuple[QuadRat, ...]:
+    # Heinrich & Gross 1807.10296v3 Eq. 11: Bravyi-Kitaev |T> with Bloch vector (1, 1, 1)/sqrt(3).
+    inv_sqrt3 = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    return (
+        QuadRat.from_int(1, 3),
+        inv_sqrt3,
+        inv_sqrt3,
+        inv_sqrt3,
+    )
+
+
+def _tensor_power_pauli(base: Sequence[QuadRat], n_copies: int) -> tuple[QuadRat, ...]:
+    cur = tuple(base)
+    for _ in range(n_copies - 1):
+        cur = tensor_pauli_expectations_exact(cur, base)
+    return cur
+
+
+def _diag_clifford_hierarchy_amps(n_qubits: int, phase_fn: Any) -> list[tuple[int, int]]:
+    """Build exact unnormalized amplitudes in {+1, +i, -1, -i} for diagonal gate on |+>^n."""
+    phases = ((1, 0), (0, 1), (-1, 0), (0, -1))
+    amps: list[tuple[int, int]] = []
+    for j in range(1 << n_qubits):
+        bits = tuple((j >> q) & 1 for q in range(n_qubits))
+        amps.append(phases[int(phase_fn(bits)) & 3])
+    return amps
+
+
+def _dicke_amps(n_qubits: int, hamming_weight: int) -> list[tuple[int, int]]:
+    return [(1, 0) if j.bit_count() == hamming_weight else (0, 0) for j in range(1 << n_qubits)]
+
+
+def _choi_u2_amps() -> list[tuple[int, int]]:
+    # Howard & Campbell arXiv:1609.07488v2 Eq. (56): 5*U (exact Gaussian integers, unitary/5)
+    u5 = (
+        ((-1, -2), (3, 1), (1, -3), (0, 0)),
+        ((1, -3), (-3, -1), (-1, -2), (0, 0)),
+        ((3, 1), (1, 2), (-3, -1), (0, 0)),
+        ((0, 0), (0, 0), (0, 0), (5, 0)),
+    )
+    amps: list[tuple[int, int]] = [(0, 0)] * 16
+    for j in range(4):
+        for r in range(4):
+            amps[(j << 2) | r] = u5[r][j]
+    return amps
+
+
+MAGIC_STATE_CATALOG: dict[str, MagicStateCatalogEntry] = {
+    "1q_h": MagicStateCatalogEntry(
+        "1q_h", 1, "Q_sqrt2", "1-qubit |H> = T|+> magic state", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 1.41422, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "1q_t": MagicStateCatalogEntry(
+        "1q_t", 1, "Q_sqrt3", "1-qubit |T> magic state", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 1.73206, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "2q_cs": MagicStateCatalogEntry(
+        "2q_cs", 2, "Q", "2-qubit |CS> resource state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.2, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_ccz": MagicStateCatalogEntry(
+        "3q_ccz", 3, "Q", "3-qubit |CCZ> = CCZ|+++> resource state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Table III", "value": 2.55556, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_hoggar": MagicStateCatalogEntry(
+        "3q_hoggar", 3, "Q", "3-qubit Hoggar SIC-POVM fiducial state", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Eq. 53", "value": 3.8, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "3q_w3": MagicStateCatalogEntry(
+        "3q_w3", 3, "Q", "3-qubit W-state |W_3>", False, False, None,
+    ),
+    "3q_cs_tri": MagicStateCatalogEntry(
+        "3q_cs_tri", 3, "Q", "3-qubit CS triangle CS_01 CS_12 CS_02 |+++>", False, False, None,
+    ),
+    "3q_h_tensor3": MagicStateCatalogEntry(
+        "3q_h_tensor3", 3, "Q_sqrt2", "3-qubit |H>^{\\otimes 3}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.21896, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "3q_t_tensor3": MagicStateCatalogEntry(
+        "3q_t_tensor3", 3, "Q_sqrt3", "3-qubit |T>^{\\otimes 3}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 3.09808, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_h_tensor4": MagicStateCatalogEntry(
+        "4q_h_tensor4", 4, "Q_sqrt2", "4-qubit |H>^{\\otimes 4}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 2.86274, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_t_tensor4": MagicStateCatalogEntry(
+        "4q_t_tensor4", 4, "Q_sqrt3", "4-qubit |T>^{\\otimes 4}", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 4.33100, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "4q_choi_u2": MagicStateCatalogEntry(
+        "4q_choi_u2", 4, "Q", "4-qubit Choi state |J_{U_2}> (H&C Eq. 56)", False, True,
+        {"source": "Howard & Campbell 1609.07488v2 Eq. 57", "value": 4.6, "tol": 1e-4, "beyond_heinrich_gross": True},
+    ),
+    "4q_cccz": MagicStateCatalogEntry(
+        "4q_cccz", 4, "Q", "4-qubit 4th-level Clifford hierarchy |CCCZ>", False, False, None,
+    ),
+    "4q_cs_tensor2": MagicStateCatalogEntry(
+        "4q_cs_tensor2", 4, "Q", "4-qubit |CS>^{\\otimes 2} submultiplicativity state", False, False, None,
+    ),
+    "4q_w4": MagicStateCatalogEntry(
+        "4q_w4", 4, "Q", "4-qubit W-state |W_4>", False, False, None,
+    ),
+    "4q_dicke_4_2": MagicStateCatalogEntry(
+        "4q_dicke_4_2", 4, "Q", "4-qubit Dicke state |D_4^2>", False, False, None,
+    ),
+    "4q_cs_ring4": MagicStateCatalogEntry(
+        "4q_cs_ring4", 4, "Q", "4-qubit CS 4-cycle ring state", False, False, None,
+    ),
+    "4q_ccz123_cs34": MagicStateCatalogEntry(
+        "4q_ccz123_cs34", 4, "Q", "4-qubit non-symmetric CCZ_012 CS_23 |++++>", False, False, None,
+    ),
+    "4q_h_otimes_ccz": MagicStateCatalogEntry(
+        "4q_h_otimes_ccz", 4, "Q_sqrt2", "4-qubit heterogeneous |H> \\otimes |CCZ>", False, False, None,
+    ),
+    "5q_h_tensor5": MagicStateCatalogEntry(
+        "5q_h_tensor5", 5, "Q_sqrt2", "5-qubit |H>^{\\otimes 5} (exact Q(sqrt(2)) form)", True, True,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 7", "value": 3.68705, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "5q_t_tensor5": MagicStateCatalogEntry(
+        "5q_t_tensor5", 5, "Q_sqrt3", "5-qubit |T>^{\\otimes 5} (exact Q(sqrt(3)) form)", True, False,
+        {"source": "Heinrich & Gross 1807.10296v3 Fig. 8", "value": 6.04494, "tol": 1e-4, "beyond_heinrich_gross": False},
+    ),
+    "5q_ccccz": MagicStateCatalogEntry(
+        "5q_ccccz", 5, "Q", "5-qubit 5th-level Clifford hierarchy |CCCCZ>", False, False, None,
+    ),
+    "5q_cs_otimes_ccz": MagicStateCatalogEntry(
+        "5q_cs_otimes_ccz", 5, "Q", "5-qubit |CS> \\otimes |CCZ> submultiplicativity state", False, False, None,
+    ),
+    "5q_w5": MagicStateCatalogEntry(
+        "5q_w5", 5, "Q", "5-qubit W-state |W_5>", False, False, None,
+    ),
+    "5q_dicke_5_2": MagicStateCatalogEntry(
+        "5q_dicke_5_2", 5, "Q", "5-qubit Dicke state |D_5^2>", False, False, None,
+    ),
+    "5q_ccz123_ccz345": MagicStateCatalogEntry(
+        "5q_ccz123_ccz345", 5, "Q", "5-qubit overlapping CCZ_012 CCZ_234 |+++++>", False, False, None,
+    ),
+    "5q_cs_ring5": MagicStateCatalogEntry(
+        "5q_cs_ring5", 5, "Q", "5-qubit CS 5-cycle ring state", False, False, None,
+    ),
+    "5q_cccz1234_cs45": MagicStateCatalogEntry(
+        "5q_cccz1234_cs45", 5, "Q", "5-qubit non-symmetric CCCZ_0123 CS_34 |+++++>", False, False, None,
+    ),
+}
+
+_STATE_TARGET_CACHE: dict[str, tuple[QuadRat, ...]] = {}
+
+
+def build_exact_state_target(state_id: str) -> tuple[QuadRat, ...]:
+    """Independently compute the exact 4^n Pauli expectation vector for a catalog state."""
+    if state_id in _STATE_TARGET_CACHE:
+        return _STATE_TARGET_CACHE[state_id]
+    if state_id not in MAGIC_STATE_CATALOG:
+        raise MagicFarkasGuardError(f"unknown magic state_id: {state_id!r}")
+
+    if state_id == "1q_h":
+        vec = _single_qubit_h_pauli()
+    elif state_id == "1q_t":
+        vec = _single_qubit_t_pauli()
+    elif state_id == "2q_cs":
+        vec = pure_state_pauli_expectations_exact([(1, 0), (1, 0), (1, 0), (0, 1)], 2)
+    elif state_id == "3q_ccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 7 + [(-1, 0)], 3)
+    elif state_id == "3q_hoggar":
+        vec = pure_state_pauli_expectations_exact(
+            [(1, 1), (0, 0), (-1, 0), (1, 0), (0, -1), (1, 0), (0, 0), (0, 0)], 3
+        )
+    elif state_id == "3q_w3":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(3, 1), 3)
+    elif state_id == "3q_cs_tri":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(3, lambda b: b[0] * b[1] + b[1] * b[2] + b[0] * b[2]), 3
+        )
+    elif state_id == "3q_h_tensor3":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 3)
+    elif state_id == "3q_t_tensor3":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 3)
+    elif state_id == "4q_h_tensor4":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 4)
+    elif state_id == "4q_t_tensor4":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 4)
+    elif state_id == "4q_choi_u2":
+        vec = pure_state_pauli_expectations_exact(_choi_u2_amps(), 4)
+    elif state_id == "4q_cccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 15 + [(-1, 0)], 4)
+    elif state_id == "4q_cs_tensor2":
+        cs = build_exact_state_target("2q_cs")
+        vec = tensor_pauli_expectations_exact(cs, cs)
+    elif state_id == "4q_w4":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(4, 1), 4)
+    elif state_id == "4q_dicke_4_2":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(4, 2), 4)
+    elif state_id == "4q_cs_ring4":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                4, lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[0]
+            ),
+            4,
+        )
+    elif state_id == "4q_ccz123_cs34":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(4, lambda b: 2 * (b[0] * b[1] * b[2]) + (b[2] * b[3])), 4
+        )
+    elif state_id == "4q_h_otimes_ccz":
+        vec = tensor_pauli_expectations_exact(_single_qubit_h_pauli(), build_exact_state_target("3q_ccz"))
+    elif state_id == "5q_h_tensor5":
+        vec = _tensor_power_pauli(_single_qubit_h_pauli(), 5)
+    elif state_id == "5q_t_tensor5":
+        vec = _tensor_power_pauli(_single_qubit_t_pauli(), 5)
+    elif state_id == "5q_ccccz":
+        vec = pure_state_pauli_expectations_exact([(1, 0)] * 31 + [(-1, 0)], 5)
+    elif state_id == "5q_cs_otimes_ccz":
+        vec = tensor_pauli_expectations_exact(
+            build_exact_state_target("2q_cs"), build_exact_state_target("3q_ccz")
+        )
+    elif state_id == "5q_w5":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(5, 1), 5)
+    elif state_id == "5q_dicke_5_2":
+        vec = pure_state_pauli_expectations_exact(_dicke_amps(5, 2), 5)
+    elif state_id == "5q_ccz123_ccz345":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5, lambda b: 2 * ((b[0] * b[1] * b[2]) ^ (b[2] * b[3] * b[4]))
+            ),
+            5,
+        )
+    elif state_id == "5q_cs_ring5":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5,
+                lambda b: b[0] * b[1] + b[1] * b[2] + b[2] * b[3] + b[3] * b[4] + b[4] * b[0],
+            ),
+            5,
+        )
+    elif state_id == "5q_cccz1234_cs45":
+        vec = pure_state_pauli_expectations_exact(
+            _diag_clifford_hierarchy_amps(
+                5, lambda b: 2 * (b[0] * b[1] * b[2] * b[3]) + (b[3] * b[4])
+            ),
+            5,
+        )
+    else:
+        raise MagicFarkasGuardError(f"unhandled magic state_id: {state_id!r}")
+
+    _STATE_TARGET_CACHE[state_id] = vec
+    return vec
+
+
+def build_exact_cert_1q_h() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q(sqrt(2)) certificate for 1-qubit |H> = T|+> (RoM = sqrt(2))."""
+    target = build_exact_state_target("1q_h")
+    entry = MAGIC_STATE_CATALOG["1q_h"]
+    w_px = QuadRat(Fraction(0), Fraction(1, 2), 2)
+    w_py = QuadRat(Fraction(1, 2), Fraction(0), 2)
+    w_my = QuadRat(Fraction(1, 2), Fraction(-1, 2), 2)
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_1q_h",
+        "state_id": "1q_h",
+        "n_qubits": 1,
+        "field": "Q_sqrt2",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {
+            "support": [
+                {"gens": ["+X"], "weight": w_px.to_json()},
+                {"gens": ["+Y"], "weight": w_py.to_json()},
+                {"gens": ["-Y"], "weight": w_my.to_json()},
+            ]
+        },
+        "dual": {"y_num": [0, 1, 1, 0], "y_den": 1},
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def build_exact_cert_1q_t() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q(sqrt(3)) certificate for 1-qubit |T> (RoM = sqrt(3))."""
+    target = build_exact_state_target("1q_t")
+    entry = MAGIC_STATE_CATALOG["1q_t"]
+    w_px = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    w_py = QuadRat(Fraction(0), Fraction(1, 3), 3)
+    w_pz = QuadRat(Fraction(1, 2), Fraction(-1, 6), 3)
+    w_mz = QuadRat(Fraction(1, 2), Fraction(-1, 2), 3)
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_1q_t",
+        "state_id": "1q_t",
+        "n_qubits": 1,
+        "field": "Q_sqrt3",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {
+            "support": [
+                {"gens": ["+X"], "weight": w_px.to_json()},
+                {"gens": ["+Y"], "weight": w_py.to_json()},
+                {"gens": ["+Z"], "weight": w_pz.to_json()},
+                {"gens": ["-Z"], "weight": w_mz.to_json()},
+            ]
+        },
+        "dual": {"y_num": [0, 1, 1, 1], "y_den": 1},
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def build_exact_cert_2q_cs() -> dict[str, Any]:
+    """Exact zero-gap strong-duality Q certificate for 2-qubit |CS> (RoM = 11/5 over all 60 states)."""
+    target = build_exact_state_target("2q_cs")
+    entry = MAGIC_STATE_CATALOG["2q_cs"]
+    cs_spec = next(s for s in default_magic_certificate_specs() if s.cert_id == "magic_2q_cs")
+    pos_gens = (
+        ["+XZ", "+YY"],
+        ["+XX", "-YZ"],
+        ["+IY", "+XI"],
+        ["+IX", "+YI"],
+    )
+    neg_gens = (
+        ["-IX", "+ZI"],
+        ["-IY", "-ZI"],
+        ["-IZ", "-YI"],
+        ["-XX", "-YY"],
+        ["-XY", "-YX"],
+        ["+IZ", "-XI"],
+    )
+    support = (
+        [{"gens": g, "weight": [2, 5]} for g in pos_gens]
+        + [{"gens": g, "weight": [-1, 10]} for g in neg_gens]
+    )
+    return {
+        "schema": SCHEMA_MAGIC_EXACT_CERT,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "cert_id": "exact_2q_cs",
+        "state_id": "2q_cs",
+        "n_qubits": 2,
+        "field": "Q",
+        "target_pauli": [x.to_json() for x in target],
+        "primal": {"support": support},
+        "dual": {
+            "y_num": [cs_spec.full_dual_y0, *cs_spec.full_dual_y],
+            "y_den": cs_spec.full_bound_abs,
+        },
+        "claimed_bounds": {"exact_strong_duality": True},
+        "literature_ref": entry.literature_ref,
+    }
+
+
+def verify_exact_magic_certificate(
+    cert: Mapping[str, Any],
+    *,
+    verify_catalog_target: bool = True,
+    max_gap: Fraction | None = None,
+    check_literature_ref: bool = True,
+) -> dict[str, Any]:
+    """Independently verify a `physproof-magic-exact-cert/v1` certificate in pure stdlib exact arithmetic."""
+    expected_target: tuple[QuadRat, ...] | None = None
+    sid = str(cert.get("state_id") or "")
+    if verify_catalog_target and sid in MAGIC_STATE_CATALOG:
+        expected_target = build_exact_state_target(sid)
+    return verify_exact_rom_certificate(
+        cert,
+        expected_target=expected_target,
+        max_gap=max_gap,
+        check_literature_ref=check_literature_ref,
+    )
+
+
+def verify_exact_magic_bundle(
+    bundle: Mapping[str, Any],
+    *,
+    verify_catalog_targets: bool = True,
+    max_gap: Fraction | None = None,
+    require_exact_strong_duality: bool = False,
+    check_literature_ref: bool = True,
+) -> dict[str, Any]:
+    """Independently verify a `physproof-magic-exact-bundle/v1` archive in pure stdlib exact arithmetic."""
+    expected_targets: dict[str, tuple[QuadRat, ...]] | None = None
+    if verify_catalog_targets:
+        expected_targets = {}
+        for cert in bundle.get("certificates", ()):
+            if isinstance(cert, Mapping):
+                sid = str(cert.get("state_id") or "")
+                if sid in MAGIC_STATE_CATALOG:
+                    expected_targets[sid] = build_exact_state_target(sid)
+    return validate_exact_magic_bundle(
+        bundle,
+        expected_targets=expected_targets,
+        max_gap=max_gap,
+        require_exact_strong_duality=require_exact_strong_duality,
+        check_literature_ref=check_literature_ref,
+    )
+
+
+def compare_against_heinrich_gross(
+    verified_summaries: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Classify verified exact certificates cleanly into H&G (1807.10296) calibrations vs beyond-H&G states."""
+    calibration_rows: list[dict[str, Any]] = []
+    beyond_hg_rows: list[dict[str, Any]] = []
+    for rec in verified_summaries:
+        sid = str(rec.get("state_id") or "")
+        entry = MAGIC_STATE_CATALOG.get(sid)
+        in_hg = bool(entry.in_heinrich_gross) if entry is not None else False
+        in_hc = bool(entry.in_howard_campbell) if entry is not None else False
+        row = {
+            "state_id": sid,
+            "n_qubits": int(rec["n_qubits"]),
+            "field": str(rec["field"]),
+            "states_checked": int(rec["states_checked"]),
+            "lower_str": (
+                rec["lower_bound"].pretty()
+                if isinstance(rec.get("lower_bound"), QuadRat)
+                else str(rec.get("lower_bound"))
+            ),
+            "upper_str": (
+                rec["upper_bound"].pretty()
+                if isinstance(rec.get("upper_bound"), QuadRat)
+                else str(rec.get("upper_bound"))
+            ),
+            "gap_str": (
+                rec["gap"].pretty()
+                if isinstance(rec.get("gap"), QuadRat)
+                else str(rec.get("gap"))
+            ),
+            "exact_strong_duality": bool(rec.get("exact_strong_duality")),
+            "lower_float": float(rec.get("lower_float", 0.0)),
+            "upper_float": float(rec.get("upper_float", 0.0)),
+            "in_heinrich_gross_1807_10296": in_hg,
+            "in_howard_campbell_1609_07488": in_hc,
+        }
+        if in_hg:
+            n_q = int(rec["n_qubits"])
+            hg_val = (
+                HEINRICH_GROSS_1807_10296_TABLES["rom_H_tensor_n"].get(n_q)
+                if "h_tensor" in sid or sid == "1q_h"
+                else HEINRICH_GROSS_1807_10296_TABLES["rom_T_tensor_n"].get(n_q)
+            )
+            row["heinrich_gross_table_value"] = hg_val
+            row["claim_scope"] = "calibration_and_exact_certificate_upgrade"
+            calibration_rows.append(row)
+        else:
+            row["claim_scope"] = (
+                "howard_campbell_exact_certificate_upgrade"
+                if in_hc
+                else "new_state_beyond_hg_and_hc"
+            )
+            beyond_hg_rows.append(row)
+    return {
+        "reference": HEINRICH_GROSS_1807_10296_TABLES["citation"],
+        "calibration_count": len(calibration_rows),
+        "beyond_heinrich_gross_count": len(beyond_hg_rows),
+        "calibration_rows": calibration_rows,
+        "beyond_heinrich_gross_rows": beyond_hg_rows,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Compile & dual-Wasm verify pure-CIC_0 Quantum Magic-State Farkas certificates."
+        description=(
+            "Compile & dual-Wasm verify pure-CIC_0 Quantum Magic-State Farkas certificates, "
+            "or verify exact rational/QuadRat primal+dual LP certificates (n=1..5)."
+        )
+    )
+    parser.add_argument(
+        "--verify-exact-cert",
+        type=Path,
+        default=None,
+        help="Verify a standalone physproof-magic-exact-cert/v1 JSON certificate in pure stdlib exact arithmetic",
+    )
+    parser.add_argument(
+        "--verify-exact-bundle",
+        type=Path,
+        default=None,
+        help="Verify a physproof-magic-exact-bundle/v1 JSON archive in pure stdlib exact arithmetic",
     )
     parser.add_argument(
         "--out-dir",
@@ -1254,6 +2502,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.verify_exact_cert is not None:
+        cert = json.loads(args.verify_exact_cert.read_text(encoding="utf-8"))
+        res = verify_exact_magic_certificate(cert)
+        print(
+            f"[EXACT-CERT PASS] {res['state_id']} (n={res['n_qubits']}, {res['states_checked']} states) | "
+            f"L={res['lower_bound'].pretty()} U={res['upper_bound'].pretty()} gap={res['gap'].pretty()} "
+            f"strong_duality={res['exact_strong_duality']}"
+        )
+        return 0
+
+    if args.verify_exact_bundle is not None:
+        bundle = json.loads(args.verify_exact_bundle.read_text(encoding="utf-8"))
+        res = verify_exact_magic_bundle(bundle)
+        print(
+            f"[EXACT-BUNDLE PASS] {res['verified_count']} states verified "
+            f"({res['exact_zero_gap_count']} exact zero-gap strong duality) | "
+            f"by_qubit_count={res['by_qubit_count']}"
+        )
+        for v in res["verified"]:
+            print(
+                f"  - {v['state_id']:18s} n={v['n_qubits']} ({v['states_checked']:7d} states) "
+                f"RoM={v['lower_bound'].pretty()} (gap={v['gap'].pretty()}, supp={v['primal_support_size']}, y_den={v['dual_y_den']})"
+            )
+        return 0
+
     receipt = generate_magic_polytope_receipt(
         args.out_dir,
         kernel_wasm_path=args.kernel_wasm,
@@ -1268,9 +2541,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         shutil.copy2(args.out_dir / "lab-magic.json", args.export_live_dir / "lab-magic.json")
 
     for c in receipt["certificates"]:
+        relation = (
+            "<="
+            if c["kind"] == "rom_attained"
+            else "="
+            if c["full_rom_exact_proved"]
+            else ">="
+        )
         print(
-            f"[PASS] {c['id']:13s} | {c['n_qubits']}q ({c['full_vertex_count']:4d} verts -> {c['projected_vertex_count']:2d} proj) | "
-            f"RoM{'=' if c['full_rom_exact_proved'] else '>='}{c['full_rom_lower_bound']:6s} | kernel.wasm={c['kernel_wasm_ms']:6.2f} ms ({c['kernel_decls']} decls, axioms={len(c['axioms'])}) | "
+            f"[PASS] {c['id']:30s} | {c['n_qubits']}q ({c['full_vertex_count']:4d} verts -> {c['projected_vertex_count']:2d} proj) | "
+            f"RoM{relation}{c['full_rom_lower_bound']:7s} | kernel.wasm={c['kernel_wasm_ms']:6.2f} ms ({c['kernel_decls']} decls, axioms={len(c['axioms'])}) | "
             f"noetheron.wasm={c['noetheron_wasm_ms']:5.2f} ms (rc={c['noetheron_wasm_rc']}, flags={c['noetheron_flags']}, {c['bdag_exprs']} exprs)"
         )
     for m in receipt["tamper_mutants"]:

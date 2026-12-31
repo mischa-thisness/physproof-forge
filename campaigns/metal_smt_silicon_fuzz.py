@@ -87,6 +87,32 @@ MIN_FORGED_LRAT_CONTROLS: int = 4
 MIN_RTL_MUTANTS: int = 50
 DEFAULT_RTL_MIN_KILL_RATE: float = 0.90
 
+REQUIRED_YOSYS_SELF_CHECK_MODULES: tuple[str, ...] = (
+    "pp_vault_gate",
+    "pp_pmp_lock_byte",
+    "pp_custom0_dec",
+    "pp_ct_mul_ctrl",
+    "pp_popcount8",
+    "pp_landauer_counter",
+    "pp_pmp_entry",
+    "pp_pmp_firewall",
+    "pp_pmp_firewall8",
+    "pp_mac61_unit",
+    "tt_um_physproof_guard",
+)
+
+REQUIRED_YOSYS_SYNTH_EQUIV_MODULES: tuple[str, ...] = (
+    "pp_vault_gate",
+    "pp_pmp_lock_byte",
+    "pp_custom0_dec",
+    "pp_ct_mul_ctrl",
+    "pp_popcount8",
+    "pp_landauer_counter",
+    "pp_pmp_entry",
+    "pp_pmp_firewall",
+    "pp_pmp_firewall8",
+)
+
 COLAB_FALLBACK_SLOT: str = "u3"
 COLAB_FALLBACK_SESSION_NAME: str = "exp-metal-fuzz-u3"
 COLAB_FALLBACK_TTL_MINUTES: int = 60
@@ -291,6 +317,22 @@ def assert_rtl_mutation_floor(
         )
     if rtl.get("yosys_baseline_ok") is not True:
         raise MetalFuzzGuardError("Yosys baseline synthesis/equivalence verification did not pass")
+
+    self_equiv = rtl.get("yosys_self_equiv_modules")
+    if not isinstance(self_equiv, dict):
+        raise MetalFuzzGuardError(
+            "Receipt missing 'rtl_mutation.yosys_self_equiv_modules' unchanged-circuit self-check"
+        )
+    for req_mod in REQUIRED_YOSYS_SELF_CHECK_MODULES:
+        entry = self_equiv.get(req_mod)
+        if (
+            not isinstance(entry, dict)
+            or entry.get("proved_equiv") is not True
+            or entry.get("equiv_not_proven") is not False
+        ):
+            raise MetalFuzzGuardError(
+                f"Yosys unchanged-circuit self-check missing or failed for {req_mod!r}: {entry!r}"
+            )
 
     tested = int(rtl.get("mutants_tested", -1))
     killed = int(rtl.get("killed", -1))
@@ -916,8 +958,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_mac61_unit",
         line_hint=73,
         security_class="crypto_alu_corruption",
-        anchor="    assign k1_m = (k1 & 64'h1FFFFFFFFFFFFFFF);",
-        replacement="    assign k1_m = (k1 & 64'h0FFFFFFFFFFFFFFF);",
+        anchor="    assign k1_m = (k1 & 64'h1FFFFFFFFFFFFFFF);\n    assign k2_m = (k2 & 64'h1FFFFFFFFFFFFFFF);\n    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);\n    assign k1_128 =",
+        replacement="    assign k1_m = (k1 & 64'h0FFFFFFFFFFFFFFF);\n    assign k2_m = (k2 & 64'h1FFFFFFFFFFFFFFF);\n    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);\n    assign k1_128 =",
         description="Truncates bit 60 of MAC key k1 (halves effective key entropy)",
     ),
     RtlMutantSpec(
@@ -926,8 +968,8 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         module_name="pp_mac61_unit",
         line_hint=75,
         security_class="crypto_alu_corruption",
-        anchor="    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);",
-        replacement="    assign msg_m = (msg & 64'h0FFFFFFFFFFFFFFF);",
+        anchor="    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);\n    assign k1_128 =",
+        replacement="    assign msg_m = (msg & 64'h0FFFFFFFFFFFFFFF);\n    assign k1_128 =",
         description="Truncates bit 60 of authenticated message word",
     ),
     RtlMutantSpec(
@@ -1257,10 +1299,10 @@ RTL_MUTATION_SPECS: tuple[RtlMutantSpec, ...] = (
         mutant_id="tt_pmp_lock_bypass",
         subsystem="tt_wrapper",
         module_name="tt_um_physproof_guard",
-        line_hint=412,
+        line_hint=640,
         security_class="pmp_lock_bypass",
-        anchor="            if (uio_in[7:6] == 2'b11) begin\n                pmp_cfg_reg <= pmp_next_cfg;",
-        replacement="            if (uio_in[7:6] == 2'b11) begin\n                pmp_cfg_reg <= ui_in;",
+        anchor="            if (uio_in[7:6] == 2'b11) begin\n                pmp_cfg_reg   <= pmp_next_cfg;",
+        replacement="            if (uio_in[7:6] == 2'b11) begin\n                pmp_cfg_reg   <= ui_in;",
         description="Bypasses u_lock in Tiny Tapeout top wrapper (probes TB wrapper instantiation)",
     ),
     RtlMutantSpec(
@@ -2685,6 +2727,8 @@ fn main() {
 def render_rtl_fault_runner_py() -> str:
     """Return a pure-stdlib parallel `iverilog` + `yosys` RTL fault-injection script."""
     mutants_json = json.dumps([asdict(m) for m in RTL_MUTATION_SPECS], indent=2)
+    self_check_mods_json = json.dumps(list(REQUIRED_YOSYS_SELF_CHECK_MODULES))
+    synth_equiv_mods_json = json.dumps(list(REQUIRED_YOSYS_SYNTH_EQUIV_MODULES))
     return f'''#!/usr/bin/env python3
 """Remote parallel RTL fault-injection & Yosys formal equivalence runner (pure stdlib)."""
 from __future__ import annotations
@@ -2702,6 +2746,8 @@ import time
 from typing import Any
 
 MUTANTS: list[dict[str, Any]] = json.loads({mutants_json!r})
+SELF_CHECK_MODULES: list[str] = json.loads({self_check_mods_json!r})
+SYNTH_EQUIV_MODULES: list[str] = json.loads({synth_equiv_mods_json!r})
 
 BLACKBOXES: dict[str, list[str]] = {{
     "pp_vault_gate": [],
@@ -2714,7 +2760,8 @@ BLACKBOXES: dict[str, list[str]] = {{
     "pp_pmp_firewall": ["pp_pmp_entry"],
     "pp_pmp_firewall8": ["pp_pmp_entry"],
     "pp_mac61_unit": [],
-    "tt_um_physproof_guard": ["pp_vault_gate", "pp_pmp_lock_byte", "pp_mac61_unit"],
+    "pp_mac61_seq": [],
+    "tt_um_physproof_guard": ["pp_vault_gate", "pp_pmp_lock_byte", "pp_mac61_seq"],
 }}
 
 
@@ -2748,7 +2795,7 @@ def yosys_check_equiv_not_proven(gold_path: Path, mut_path: Path, mod: str) -> d
     if mod == "tt_um_physproof_guard":
         prove_cmd = "equiv_struct; equiv_induct; equiv_simple -seq 2 -undef; equiv_status -assert"
     elif mod == "pp_mac61_unit":
-        # For 64x64 multiplier datapath, check structural + bounded SAT (short timeout);
+        # For 64x64 multiplier datapath, check structural + bounded SAT (120s timeout);
         # an unproven equiv cell can mean a real difference or a multiplier that Yosys cannot solve.
         prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
     else:
@@ -2760,8 +2807,8 @@ def yosys_check_equiv_not_proven(gold_path: Path, mut_path: Path, mod: str) -> d
         f"design -copy-from gold -as gold {{mod}}; design -copy-from gate -as gate {{mod}}; {{copy_bb}}"
         f"equiv_make gold gate equiv; prep -top equiv; {{prove_cmd}}"
     )
-    rc, out, dt_ms = run_cmd(["yosys", "-q", "-p", ys], timeout=45)
-    # Fail closed on timeouts (rc == 124) or Yosys errors: require explicit equiv_status unproven output!
+    rc, out, dt_ms = run_cmd(["yosys", "-p", ys], timeout=120)
+    # Fail closed on timeouts (rc == 124) or Yosys errors: require explicit equiv_status output!
     proved_equiv = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
     has_unproven_witness = ("Found " in out and "unproven" in out) or ("Equivalence check failed" in out)
     # "Unproven" does not mean "different": Yosys gives no counterexample here.
@@ -2774,13 +2821,13 @@ def yosys_check_equiv_not_proven(gold_path: Path, mut_path: Path, mod: str) -> d
         "note": (
             "equiv_not_proven"
             if not_proven
-            else ("timeout" if rc == 124 else scrub_paths(out[-180:]))
+            else ("proved_equiv" if proved_equiv else ("timeout" if rc == 124 else scrub_paths(out[-180:])))
         ),
     }}
 
 
 def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
-    # 1. Verify synthesis & cell counts on key modules
+    # 1. Verify synthesis & cell counts on all mutated modules (+ pp_mac61_seq)
     synth_mods: dict[str, Any] = {{}}
     all_ok = True
     for mod in (
@@ -2794,6 +2841,7 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
         "pp_pmp_firewall",
         "pp_pmp_firewall8",
         "pp_mac61_unit",
+        "pp_mac61_seq",
         "tt_um_physproof_guard",
     ):
         with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tf:
@@ -2816,9 +2864,26 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
         finally:
             sj.unlink(missing_ok=True)
 
-    # 2. Verify golden self-equivalence on combinational modules
-    equiv_ok = True
-    for mod in ("pp_vault_gate", "pp_pmp_lock_byte", "pp_custom0_dec", "pp_ct_mul_ctrl", "pp_pmp_firewall", "pp_pmp_firewall8"):
+    # 2. Verify unchanged-circuit miter self-equivalence (gold vs gold via exact mutant checker)
+    #    across ALL 11 mutated modules, explicitly including pp_mac61_unit and pp_pmp_entry.
+    self_equiv_ok = True
+    self_equiv_mods: dict[str, Any] = {{}}
+    for mod in SELF_CHECK_MODULES:
+        res = yosys_check_equiv_not_proven(rtl_path, rtl_path, mod)
+        self_equiv_mods[mod] = {{
+            "proved_equiv": bool(res["proved_equiv"]),
+            "equiv_not_proven": bool(res["equiv_not_proven"]),
+            "rc": int(res["rc"]),
+            "elapsed_ms": float(res["elapsed_ms"]),
+        }}
+        if (not res["proved_equiv"]) or res["equiv_not_proven"]:
+            self_equiv_ok = False
+
+    # 3. Verify RTL (proc; opt) vs synthesized gate-level (synth -top) equivalence on combinational
+    #    non-multiplier modules (including pp_pmp_entry, pp_popcount8, pp_landauer_counter).
+    synth_equiv_ok = True
+    synth_equiv_mods: dict[str, Any] = {{}}
+    for mod in SYNTH_EQUIV_MODULES:
         bbs = BLACKBOXES.get(mod, [])
         bb_cmd = "".join(f"blackbox {{b}}; " for b in bbs)
         copy_bb = "".join(f"design -copy-from gold -as {{b}} ={{b}}; " for b in bbs)
@@ -2828,10 +2893,132 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
             f"design -copy-from gold -as gold {{mod}}; design -copy-from gate -as gate {{mod}}; {{copy_bb}}"
             f"equiv_make gold gate equiv; prep -top equiv; equiv_struct; equiv_simple -undef; equiv_status -assert"
         )
-        rc, _out, _dt = run_cmd(["yosys", "-q", "-p", ys], timeout=60)
-        if rc != 0:
-            equiv_ok = False
-    return {{"ok": all_ok and equiv_ok, "synth_ok": all_ok, "self_equiv_ok": equiv_ok, "modules": synth_mods}}
+        rc, out, dt_ms = run_cmd(["yosys", "-p", ys], timeout=60)
+        ok_mod = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
+        synth_equiv_mods[mod] = {{"proved_equiv": ok_mod, "rc": rc, "elapsed_ms": dt_ms}}
+        if not ok_mod:
+            synth_equiv_ok = False
+
+    return {{
+        "ok": all_ok and self_equiv_ok and synth_equiv_ok,
+        "synth_ok": all_ok,
+        "self_equiv_ok": self_equiv_ok,
+        "synth_equiv_ok": synth_equiv_ok,
+        "modules": synth_mods,
+        "self_equiv_modules": self_equiv_mods,
+        "synth_equiv_modules": synth_equiv_mods,
+    }}
+
+
+def run_sat_witness_checks(rtl_text: str, gold_path: Path) -> dict[str, Any]:
+    """Verify the 4 metal-smt unconstrained SAT witnesses directly in Icarus Verilog (gold vs fault)."""
+    specs_by_id = {{m["mutant_id"]: m for m in MUTANTS}}
+    witness_tbs: list[tuple[str, str, str]] = [
+        (
+            "ctmul_drop_op_valid",
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire b, s, d, e; wire [1:0] n;\\n"
+                "  pp_ct_mul_ctrl dut(.rst_n(1'b1), .op_valid(1'b0), .op_is_mul(1'b0), .op_is_mac61(1'b1), "
+                ".cycle_cnt(2'd0), .rs1_val(64'd0), .rs2_val(64'd0), .mul_busy(b), .mul_stall(s), .mul_done(d), .early_exit_en(e), .next_cycle_cnt(n));\\n"
+                "  initial begin #1; if (b===1'b0 && s===1'b0 && d===1'b0 && e===1'b0 && n===2'd0) $display(\\"WIT_GOLD_OK\\"); else begin $display(\\"WIT_DIFF\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire b, s, d, e; wire [1:0] n;\\n"
+                "  pp_ct_mul_ctrl dut(.rst_n(1'b1), .op_valid(1'b0), .op_is_mul(1'b0), .op_is_mac61(1'b1), "
+                ".cycle_cnt(2'd0), .rs1_val(64'd0), .rs2_val(64'd0), .mul_busy(b), .mul_stall(s), .mul_done(d), .early_exit_en(e), .next_cycle_cnt(n));\\n"
+                "  initial begin #1; if (b===1'b1 && s===1'b1 && d===1'b0 && e===1'b0 && n===2'd1) $display(\\"WIT_FAULT_OK\\"); else begin $display(\\"WIT_ERR\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+        ),
+        (
+            "c0_zeroize_drop_rs2_check",
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire c0, im, iz, me, ze, ill;\\n"
+                "  pp_custom0_dec dut(.insn(32'h0050100B), .priv_mode(2'd3), .is_custom0(c0), .is_pp_mac61(im), .is_pp_zeroize(iz), .mac61_en(me), .zeroize_en(ze), .illegal_custom0(ill));\\n"
+                "  initial begin #1; if (c0===1'b1 && im===1'b0 && iz===1'b0 && me===1'b0 && ze===1'b0 && ill===1'b1) $display(\\"WIT_GOLD_OK\\"); else begin $display(\\"WIT_DIFF\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire c0, im, iz, me, ze, ill;\\n"
+                "  pp_custom0_dec dut(.insn(32'h0050100B), .priv_mode(2'd3), .is_custom0(c0), .is_pp_mac61(im), .is_pp_zeroize(iz), .mac61_en(me), .zeroize_en(ze), .illegal_custom0(ill));\\n"
+                "  initial begin #1; if (c0===1'b1 && im===1'b0 && iz===1'b1 && me===1'b0 && ze===1'b1 && ill===1'b0) $display(\\"WIT_FAULT_OK\\"); else begin $display(\\"WIT_ERR\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+        ),
+        (
+            "mac61_ge_p61_disabled",
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire [63:0] tag; wire ok;\\n"
+                "  pp_mac61_unit dut(.k1(64'h1B4E73EB3CF3FBE8), .k2(64'h021451E462876AF7), .msg(64'h1EBAAF12A923F9ED), .expected_tag(64'd0), .tag_out(tag), .verify_ok(ok));\\n"
+                "  initial begin #1; if (tag===64'd0 && ok===1'b1) $display(\\"WIT_GOLD_OK\\"); else begin $display(\\"WIT_DIFF\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire [63:0] tag; wire ok;\\n"
+                "  pp_mac61_unit dut(.k1(64'h1B4E73EB3CF3FBE8), .k2(64'h021451E462876AF7), .msg(64'h1EBAAF12A923F9ED), .expected_tag(64'd0), .tag_out(tag), .verify_ok(ok));\\n"
+                "  initial begin #1; if (tag===64'h1FFFFFFFFFFFFFFF && ok===1'b0) $display(\\"WIT_FAULT_OK\\"); else begin $display(\\"WIT_ERR\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+        ),
+        (
+            "pmpe_tor_disabled",
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire m;\\n"
+                "  pp_pmp_entry dut(.cfg(8'h08), .prev_addr(64'h0C65A646CB7BC94F), .cur_addr(64'h36ADEF4FFDDD77E6), .pa(64'h714D57953DDF6534), .matched(m));\\n"
+                "  initial begin #1; if (m===1'b1) $display(\\"WIT_GOLD_OK\\"); else begin $display(\\"WIT_DIFF\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+            (
+                "`timescale 1ns/1ps\\nmodule tb_sat_wit;\\n"
+                "  wire m;\\n"
+                "  pp_pmp_entry dut(.cfg(8'h08), .prev_addr(64'h0C65A646CB7BC94F), .cur_addr(64'h36ADEF4FFDDD77E6), .pa(64'h714D57953DDF6534), .matched(m));\\n"
+                "  initial begin #1; if (m===1'b0) $display(\\"WIT_FAULT_OK\\"); else begin $display(\\"WIT_ERR\\"); $fatal; end $finish; end\\n"
+                "endmodule\\n"
+            ),
+        ),
+    ]
+    cases: list[dict[str, Any]] = []
+    for mid, gold_tb_src, fault_tb_src in witness_tbs:
+        spec = specs_by_id[mid]
+        with tempfile.TemporaryDirectory(prefix=f"sat-wit-{{mid}}-") as td:
+            td_p = Path(td)
+            mut_v = td_p / "mut.v"
+            mut_v.write_text(rtl_text.replace(spec["anchor"], spec["replacement"], 1), encoding="utf-8")
+            gtb = td_p / "gold_tb.v"
+            ftb = td_p / "fault_tb.v"
+            gtb.write_text(gold_tb_src, encoding="utf-8")
+            ftb.write_text(fault_tb_src, encoding="utf-8")
+
+            gbin, fbin, fgbin = td_p / "g.vvp", td_p / "f.vvp", td_p / "fg.vvp"
+            rc1, _, _ = run_cmd(["iverilog", "-g2005", "-o", str(gbin), str(gold_path), str(gtb)], timeout=30)
+            rc2, out_g, _ = run_cmd(["vvp", str(gbin)], timeout=30) if rc1 == 0 else (rc1, "", 0.0)
+            gold_ok = (rc1 == 0) and (rc2 == 0) and ("WIT_GOLD_OK" in out_g)
+
+            rc3, _, _ = run_cmd(["iverilog", "-g2005", "-o", str(fbin), str(mut_v), str(ftb)], timeout=30)
+            rc4, out_f, _ = run_cmd(["vvp", str(fbin)], timeout=30) if rc3 == 0 else (rc3, "", 0.0)
+            fault_diff_ok = (rc3 == 0) and (rc4 == 0) and ("WIT_FAULT_OK" in out_f)
+
+            rc5, _, _ = run_cmd(["iverilog", "-g2005", "-o", str(fgbin), str(mut_v), str(gtb)], timeout=30)
+            _, out_fg, _ = run_cmd(["vvp", str(fgbin)], timeout=30) if rc5 == 0 else (rc5, "", 0.0)
+            fault_caught = (rc5 == 0) and ("WIT_DIFF" in out_fg) and ("WIT_GOLD_OK" not in out_fg)
+
+            cases.append({{
+                "mutant_id": mid,
+                "module_name": spec["module_name"],
+                "gold_ok": gold_ok,
+                "fault_diff_ok": fault_diff_ok,
+                "fault_caught_by_witness": fault_caught,
+            }})
+    passed = sum(1 for c in cases if c["gold_ok"] and c["fault_diff_ok"] and c["fault_caught_by_witness"])
+    return {{"checked": len(cases), "passed": passed, "all_passed": passed == len(cases), "cases": cases}}
 
 
 def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[str, Any]) -> dict[str, Any]:
@@ -2855,13 +3042,17 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
         }}
 
     mut_text = rtl_text.replace(anchor, repl, 1)
+    include_dir = tb_path.parent
     with tempfile.TemporaryDirectory(prefix=f"rtl-mut-{{mid}}-") as td:
         td_p = Path(td)
         mut_v = td_p / "physproof_soc.v"
         sim_bin = td_p / "sim.vvp"
         mut_v.write_text(mut_text, encoding="utf-8")
 
-        rc_c, out_c, dt_c = run_cmd(["iverilog", "-g2005", "-o", str(sim_bin), str(mut_v), str(tb_path)], timeout=30)
+        rc_c, out_c, dt_c = run_cmd(
+            ["iverilog", "-g2005", "-I", str(include_dir), "-o", str(sim_bin), str(mut_v), str(tb_path)],
+            timeout=30,
+        )
         if rc_c != 0:
             return {{
                 "mutant_id": mid,
@@ -2919,6 +3110,8 @@ def main() -> int:
     rtl_text = rtl_path.read_text(encoding="utf-8")
     rtl_sha = hashlib.sha256(rtl_text.encode("utf-8")).hexdigest()
     tb_sha = hashlib.sha256(tb_path.read_bytes()).hexdigest()
+    tb_vec_path = tb_path.parent / "tb_vectors.vh"
+    tb_vec_sha = hashlib.sha256(tb_vec_path.read_bytes()).hexdigest() if tb_vec_path.is_file() else ""
 
     # Tool versions
     _, iv_ver, _ = run_cmd(["iverilog", "-V"])
@@ -2927,7 +3120,9 @@ def main() -> int:
     # Baseline iverilog + vvp
     with tempfile.TemporaryDirectory(prefix="rtl-base-") as td:
         sim_bin = Path(td) / "base.vvp"
-        rc_c, out_c, dt_c = run_cmd(["iverilog", "-g2005", "-o", str(sim_bin), str(rtl_path), str(tb_path)])
+        rc_c, out_c, dt_c = run_cmd(
+            ["iverilog", "-g2005", "-I", str(tb_path.parent), "-o", str(sim_bin), str(rtl_path), str(tb_path)]
+        )
         if rc_c != 0:
             raise RuntimeError(f"Baseline iverilog compile failed: {{out_c}}")
         rc_s, out_s, dt_s = run_cmd(["vvp", str(sim_bin)])
@@ -2935,8 +3130,11 @@ def main() -> int:
         base_ok = (rc_s == 0) and ("RTL_TB_OK" in out_s) and len(fail_lines) == 0
         ok_lines = [scrub_paths(ln.strip()) for ln in out_s.splitlines() if "RTL_TB_OK" in ln]
         marker = ok_lines[0] if ok_lines else (scrub_paths(out_s.strip().splitlines()[-1]) if out_s.strip() else "")
+        m_vec = re.search(r"RTL_TB_OK:\\s+All\\s+(\\d+)\\s+Lean-generated", marker)
+        baseline_tb_vectors = int(m_vec.group(1)) if m_vec else 0
 
     yosys_base = run_yosys_baseline(rtl_path)
+    sat_witness_res = run_sat_witness_checks(rtl_text, rtl_path)
 
     results: list[dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(MUTANTS)))) as ex:
@@ -2989,14 +3187,21 @@ def main() -> int:
     report = {{
         "baseline_tb_passed": base_ok,
         "baseline_tb_marker": marker[:160],
+        "baseline_tb_vectors": baseline_tb_vectors,
         "baseline_fail_count": len(fail_lines),
         "baseline_sim_ms": round(dt_c + dt_s, 2),
         "yosys_baseline_ok": bool(yosys_base["ok"]),
+        "yosys_self_equiv_ok": bool(yosys_base["self_equiv_ok"]),
+        "yosys_synth_equiv_ok": bool(yosys_base["synth_equiv_ok"]),
         "yosys_synth_modules": yosys_base["modules"],
+        "yosys_self_equiv_modules": yosys_base["self_equiv_modules"],
+        "yosys_synth_equiv_modules": yosys_base["synth_equiv_modules"],
+        "sat_witness_verification": sat_witness_res,
         "iverilog_version": scrub_paths(iv_ver.splitlines()[0].strip()) if iv_ver else "",
         "yosys_version": scrub_paths(ys_ver.splitlines()[0].strip()) if ys_ver else "",
         "rtl_sha256": rtl_sha,
         "tb_sha256": tb_sha,
+        "tb_vectors_sha256": tb_vec_sha,
         "mutants_tested": tested,
         "killed": killed,
         "survived": survived,
@@ -3016,7 +3221,9 @@ def main() -> int:
     print(
         f"RTL_MUT_DONE tested={{tested}} killed={{killed}} survived={{survived}} "
         f"build_errors={{build_errors}} kill_rate={{kill_rate:.4f}} "
-        f"yosys_equiv_not_proven={{yosys_equiv_not_proven}}/{{tested}} elapsed_s={{report['elapsed_s']:.2f}}"
+        f"yosys_equiv_not_proven={{yosys_equiv_not_proven}}/{{tested}} "
+        f"self_equiv_ok={{yosys_base['self_equiv_ok']}} sat_wit={{sat_witness_res['passed']}}/{{sat_witness_res['checked']}} "
+        f"elapsed_s={{report['elapsed_s']:.2f}}"
     )
     return 0
 
@@ -3053,10 +3260,15 @@ def stage_clean_campaign_tarball(
     smt_dir = system_repo / "metal" / "synth" / "metal-smt"
     rtl_file = system_repo / "silicon" / "rtl" / "physproof_soc.v"
     tb_file = system_repo / "silicon" / "rtl" / "tb_physproof_soc.v"
+    tb_vectors_file = system_repo / "silicon" / "rtl" / "tb_vectors.vh"
 
     for req in (lrat_dir / "Cargo.toml", smt_dir / "Cargo.toml", rtl_file, tb_file):
         if not req.is_file():
             raise FileNotFoundError(f"Missing required read-only source file: {req}")
+
+    tb_text = tb_file.read_text(encoding="utf-8")
+    if "tb_vectors.vh" in tb_text and not tb_vectors_file.is_file():
+        raise FileNotFoundError(f"tb_physproof_soc.v includes tb_vectors.vh but missing: {tb_vectors_file}")
 
     rtl_text = rtl_file.read_text(encoding="utf-8")
     anchor_errs = verify_rtl_anchors_against_source(rtl_text)
@@ -3092,6 +3304,8 @@ def stage_clean_campaign_tarball(
         )
         shutil.copy2(rtl_file, stage / "silicon" / "rtl" / "physproof_soc.v")
         shutil.copy2(tb_file, stage / "silicon" / "rtl" / "tb_physproof_soc.v")
+        if tb_vectors_file.is_file():
+            shutil.copy2(tb_vectors_file, stage / "silicon" / "rtl" / "tb_vectors.vh")
         (stage / "rtl_fault_runner.py").write_text(
             render_rtl_fault_runner_py(),
             encoding="utf-8",
@@ -3111,7 +3325,7 @@ def stage_clean_campaign_tarball(
         for p in smt_dir.rglob("*")
         if p.is_file() and "target" not in p.parts
     ]
-    return {
+    prov = {
         "tarball_bytes": tarball_path.stat().st_size,
         "tarball_sha256": hashlib.sha256(tarball_path.read_bytes()).hexdigest(),
         "stage0_lrat_check_sha256": _sha256_tree(lrat_dir, lrat_files),
@@ -3119,6 +3333,9 @@ def stage_clean_campaign_tarball(
         "physproof_soc_v_sha256": hashlib.sha256(rtl_file.read_bytes()).hexdigest(),
         "tb_physproof_soc_v_sha256": hashlib.sha256(tb_file.read_bytes()).hexdigest(),
     }
+    if tb_vectors_file.is_file():
+        prov["tb_vectors_vh_sha256"] = hashlib.sha256(tb_vectors_file.read_bytes()).hexdigest()
+    return prov
 
 
 # ---------------------------------------------------------------------------
@@ -3688,6 +3905,11 @@ def assemble_verified_receipt(
             "metal_smt_sha256": provenance["metal_smt_sha256"],
             "physproof_soc_v_sha256": provenance["physproof_soc_v_sha256"],
             "tb_physproof_soc_v_sha256": provenance["tb_physproof_soc_v_sha256"],
+            **(
+                {"tb_vectors_vh_sha256": provenance["tb_vectors_vh_sha256"]}
+                if provenance.get("tb_vectors_vh_sha256")
+                else {}
+            ),
             "tarball_sha256": provenance["tarball_sha256"],
             "tarball_bytes": int(provenance["tarball_bytes"]),
         },

@@ -1,0 +1,1278 @@
+-- Pure CIC_0 (0 axioms, 0 quots, 0 opaques): the ordered integers a + b*sqrt(d), and strong duality for
+-- signed decompositions whose weights have this form. It gives the exact values for one-qubit states with
+-- irrational Bloch vectors: RoM(|H>) = sqrt(2) and RoM(|T>) = sqrt(3), with no number rounded.
+
+namespace MagicFarkas
+
+-- Additional Nat & Bool helpers
+
+def bor (a b : Bool) : Bool :=
+  induction a with
+  | false => b
+  | true => Bool.true
+
+theorem bor_elim {a b : Bool} : bor a b = Bool.true → (a = Bool.true) ∨ (b = Bool.true) :=
+  induction a with
+  | false => fun h => Or.inr h
+  | true => fun h => Or.inl rfl
+
+theorem bor_false_elim {a b : Bool} : bor a b = Bool.false → (a = Bool.false) ∧ (b = Bool.false) :=
+  induction a with
+  | false => fun h => ⟨rfl, h⟩
+  | true => fun h => Lifted.ff_elim (Eq.symm h)
+
+theorem band_false_elim {a b : Bool} : Lifted.band a b = Bool.false → (a = Bool.false) ∨ (b = Bool.false) :=
+  induction a with
+  | false => fun h => Or.inl rfl
+  | true => fun h => Or.inr h
+
+theorem nat_ble_false_to_lt (a : Nat) : ∀ (b : Nat), Nat.ble a b = Bool.false → Nat.succ b ≤ a :=
+  induction a with
+  | zero => fun b h => Lifted.ff_elim (Eq.symm h)
+  | succ a' ih => fun b =>
+      (induction b with
+      | zero => fun h => rfl
+      | succ b' _ => fun h => ih b' h)
+
+theorem nat_mul_le_mul (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) : a * c ≤ b * d :=
+  Lifted.Nat.le_trans (a * c) (a * d) (b * d)
+    (nat_mul_le_mul_left a c d h2)
+    (rw [(ring : a * d = d * a), (ring : b * d = d * b)]; nat_mul_le_mul_left d a b h1)
+
+theorem nat_sq_lt_of_lt (a b : Nat) (h : Nat.succ a ≤ b) : Nat.succ (a * a) ≤ b * b :=
+  induction Lifted.Nat.le_elim (Nat.succ a) b h with
+  | intro k hk =>
+      rw [hk, (ring : (Nat.succ a + k) * (Nat.succ a + k)
+                     = Nat.succ (a * a) + (a + a + a * k + a * k + k + k + k * k))];
+      Lifted.Nat.le_add (Nat.succ (a * a)) (a + a + a * k + a * k + k + k + k * k)
+
+theorem nat_sq_le_cancel (a b : Nat) (h : a * a ≤ b * b) : a ≤ b :=
+  induction nat_lt_or_le a b with
+  | inl hle => hle
+  | inr hlt => False.elim (nat_not_lt_of_le (a * a) (b * b) h (nat_sq_lt_of_lt b a hlt))
+
+theorem nat_sq_lt_cancel (a b : Nat) (h : Nat.succ (a * a) ≤ b * b) : Nat.succ a ≤ b :=
+  induction nat_lt_or_le b a with
+  | inl hle => False.elim (nat_not_lt_of_le (b * b) (a * a) (nat_mul_le_mul b a b a hle hle) h)
+  | inr hlt => hlt
+
+theorem nat_le_antisymm (a b : Nat) (h1 : a ≤ b) (h2 : b ≤ a) : a = b :=
+  induction Lifted.Nat.le_elim a b h1 with
+  | intro i hi =>
+      induction Lifted.Nat.le_elim b a h2 with
+      | intro j hj =>
+          have hij : i + j = 0 :=
+            nat_add_eq_self_zero a (i + j)
+              (Eq.trans hj (rw [hi, (ring : a + i + j = a + (i + j))]; rfl));
+          have hi0 : i = 0 := And.left (nat_add_eq_zero i j hij);
+          Eq.symm (Eq.trans hi (rw [hi0]; ring))
+
+theorem nat_mul_lt_mul_pos_right (a b c : Nat) (hab : Nat.succ a ≤ b) (hc : 1 ≤ c) :
+    Nat.succ (a * c) ≤ b * c :=
+  rw [(ring : a * c = c * a), (ring : b * c = c * b)];
+  nat_mul_lt_mul_pos_left c a b hc hab
+
+theorem nat_lt_add_le (a b c d : Nat) (h1 : Nat.succ a ≤ b) (h2 : c ≤ d) :
+    Nat.succ (a + c) ≤ b + d :=
+  rw [← Lifted.Nat.succ_add a c];
+  nat_le_add_le (Nat.succ a) b c d h1 h2
+
+theorem nat_le_add_lt (a b c d : Nat) (h1 : a ≤ b) (h2 : Nat.succ c ≤ d) :
+    Nat.succ (a + c) ≤ b + d :=
+  rw [(ring : a + c = c + a), (ring : b + d = d + b)];
+  nat_lt_add_le c d a b h2 h1
+
+-- Core Nat magnitude lemmas for Z[sqrt(d)] closure under addition
+
+theorem quad_sum_pm_pm (d a1 b1 a2 b2 : Nat)
+    (h1 : d * (b1 * b1) ≤ a1 * a1) (h2 : d * (b2 * b2) ≤ a2 * a2) :
+    d * ((b1 + b2) * (b1 + b2)) ≤ (a1 + a2) * (a1 + a2) :=
+  have hsq : (d * (b1 * b2)) * (d * (b1 * b2)) ≤ (a1 * a2) * (a1 * a2) :=
+    rw [(ring : (d * (b1 * b2)) * (d * (b1 * b2)) = (d * (b1 * b1)) * (d * (b2 * b2))),
+        (ring : (a1 * a2) * (a1 * a2) = (a1 * a1) * (a2 * a2))];
+    nat_mul_le_mul (d * (b1 * b1)) (a1 * a1) (d * (b2 * b2)) (a2 * a2) h1 h2;
+  have hmid : d * (b1 * b2) ≤ a1 * a2 := nat_sq_le_cancel (d * (b1 * b2)) (a1 * a2) hsq;
+  have h2mid : d * (b1 * b2) + d * (b1 * b2) ≤ a1 * a2 + a1 * a2 :=
+    nat_le_add_le (d * (b1 * b2)) (a1 * a2) (d * (b1 * b2)) (a1 * a2) hmid hmid;
+  rw [(ring : d * ((b1 + b2) * (b1 + b2)) = (d * (b1 * b1) + d * (b2 * b2)) + (d * (b1 * b2) + d * (b1 * b2))),
+      (ring : (a1 + a2) * (a1 + a2) = (a1 * a1 + a2 * a2) + (a1 * a2 + a1 * a2))];
+  nat_le_add_le (d * (b1 * b1) + d * (b2 * b2)) (a1 * a1 + a2 * a2)
+    (d * (b1 * b2) + d * (b1 * b2)) (a1 * a2 + a1 * a2)
+    (nat_le_add_le (d * (b1 * b1)) (a1 * a1) (d * (b2 * b2)) (a2 * a2) h1 h2)
+    h2mid
+
+theorem quad_sum_mp_mp (d a1 b1 a2 b2 : Nat)
+    (h1 : a1 * a1 ≤ d * (b1 * b1)) (h2 : a2 * a2 ≤ d * (b2 * b2)) :
+    (a1 + a2) * (a1 + a2) ≤ d * ((b1 + b2) * (b1 + b2)) :=
+  have hsq : (a1 * a2) * (a1 * a2) ≤ (d * (b1 * b2)) * (d * (b1 * b2)) :=
+    rw [(ring : (a1 * a2) * (a1 * a2) = (a1 * a1) * (a2 * a2)),
+        (ring : (d * (b1 * b2)) * (d * (b1 * b2)) = (d * (b1 * b1)) * (d * (b2 * b2)))];
+    nat_mul_le_mul (a1 * a1) (d * (b1 * b1)) (a2 * a2) (d * (b2 * b2)) h1 h2;
+  have hmid : a1 * a2 ≤ d * (b1 * b2) := nat_sq_le_cancel (a1 * a2) (d * (b1 * b2)) hsq;
+  have h2mid : a1 * a2 + a1 * a2 ≤ d * (b1 * b2) + d * (b1 * b2) :=
+    nat_le_add_le (a1 * a2) (d * (b1 * b2)) (a1 * a2) (d * (b1 * b2)) hmid hmid;
+  rw [(ring : (a1 + a2) * (a1 + a2) = (a1 * a1 + a2 * a2) + (a1 * a2 + a1 * a2)),
+      (ring : d * ((b1 + b2) * (b1 + b2)) = (d * (b1 * b1) + d * (b2 * b2)) + (d * (b1 * b2) + d * (b1 * b2)))];
+  nat_le_add_le (a1 * a1 + a2 * a2) (d * (b1 * b1) + d * (b2 * b2))
+    (a1 * a2 + a1 * a2) (d * (b1 * b2) + d * (b1 * b2))
+    (nat_le_add_le (a1 * a1) (d * (b1 * b1)) (a2 * a2) (d * (b2 * b2)) h1 h2)
+    h2mid
+
+theorem quad_sum_pm_mp_ge (d a2 b2 c e : Nat)
+    (h1 : d * ((b2 + e) * (b2 + e)) ≤ (a2 + c) * (a2 + c))
+    (h2 : a2 * a2 ≤ d * (b2 * b2)) :
+    d * (e * e) ≤ c * c :=
+  induction nat_lt_or_le (d * (e * e)) (c * c) with
+  | inl hok => hok
+  | inr hlt =>
+      have hmid_sq : (a2 * c) * (a2 * c) ≤ (d * (b2 * e)) * (d * (b2 * e)) :=
+        rw [(ring : (a2 * c) * (a2 * c) = (a2 * a2) * (c * c)),
+            (ring : (d * (b2 * e)) * (d * (b2 * e)) = (d * (b2 * b2)) * (d * (e * e)))];
+        nat_mul_le_mul (a2 * a2) (d * (b2 * b2)) (c * c) (d * (e * e)) h2 (nat_le_of_lt (c * c) (d * (e * e)) hlt);
+      have hmid : a2 * c ≤ d * (b2 * e) := nat_sq_le_cancel (a2 * c) (d * (b2 * e)) hmid_sq;
+      have h2mid : a2 * c + a2 * c ≤ d * (b2 * e) + d * (b2 * e) :=
+        nat_le_add_le (a2 * c) (d * (b2 * e)) (a2 * c) (d * (b2 * e)) hmid hmid;
+      have hsum_lt : Nat.succ ((a2 + c) * (a2 + c)) ≤ d * ((b2 + e) * (b2 + e)) :=
+        rw [(ring : (a2 + c) * (a2 + c) = (a2 * a2 + (a2 * c + a2 * c)) + c * c),
+            (ring : d * ((b2 + e) * (b2 + e)) = (d * (b2 * b2) + (d * (b2 * e) + d * (b2 * e))) + d * (e * e))];
+        nat_le_add_lt (a2 * a2 + (a2 * c + a2 * c)) (d * (b2 * b2) + (d * (b2 * e) + d * (b2 * e)))
+          (c * c) (d * (e * e))
+          (nat_le_add_le (a2 * a2) (d * (b2 * b2)) (a2 * c + a2 * c) (d * (b2 * e) + d * (b2 * e)) h2 h2mid)
+          hlt;
+      False.elim (nat_not_lt_of_le (d * ((b2 + e) * (b2 + e))) ((a2 + c) * (a2 + c)) h1 hsum_lt)
+
+theorem quad_sum_pm_mp_le (d a1 b1 c e : Nat)
+    (h1 : d * (b1 * b1) ≤ a1 * a1)
+    (h2 : (a1 + c) * (a1 + c) ≤ d * ((b1 + e) * (b1 + e))) :
+    c * c ≤ d * (e * e) :=
+  induction nat_lt_or_le (c * c) (d * (e * e)) with
+  | inl hok => hok
+  | inr hlt =>
+      have hmid_sq : (d * (b1 * e)) * (d * (b1 * e)) ≤ (a1 * c) * (a1 * c) :=
+        rw [(ring : (d * (b1 * e)) * (d * (b1 * e)) = (d * (b1 * b1)) * (d * (e * e))),
+            (ring : (a1 * c) * (a1 * c) = (a1 * a1) * (c * c))];
+        nat_mul_le_mul (d * (b1 * b1)) (a1 * a1) (d * (e * e)) (c * c) h1 (nat_le_of_lt (d * (e * e)) (c * c) hlt);
+      have hmid : d * (b1 * e) ≤ a1 * c := nat_sq_le_cancel (d * (b1 * e)) (a1 * c) hmid_sq;
+      have h2mid : d * (b1 * e) + d * (b1 * e) ≤ a1 * c + a1 * c :=
+        nat_le_add_le (d * (b1 * e)) (a1 * c) (d * (b1 * e)) (a1 * c) hmid hmid;
+      have hsum_lt : Nat.succ (d * ((b1 + e) * (b1 + e))) ≤ (a1 + c) * (a1 + c) :=
+        rw [(ring : d * ((b1 + e) * (b1 + e)) = (d * (b1 * b1) + (d * (b1 * e) + d * (b1 * e))) + d * (e * e)),
+            (ring : (a1 + c) * (a1 + c) = (a1 * a1 + (a1 * c + a1 * c)) + c * c)];
+        nat_le_add_lt (d * (b1 * b1) + (d * (b1 * e) + d * (b1 * e))) (a1 * a1 + (a1 * c + a1 * c))
+          (d * (e * e)) (c * c)
+          (nat_le_add_le (d * (b1 * b1)) (a1 * a1) (d * (b1 * e) + d * (b1 * e)) (a1 * c + a1 * c) h1 h2mid)
+          hlt;
+      False.elim (nat_not_lt_of_le ((a1 + c) * (a1 + c)) (d * ((b1 + e) * (b1 + e))) h2 hsum_lt)
+
+-- Z helpers for zAbs and sign decomposition
+
+theorem zAbs_neg (z : Z) : zAbs (zNeg z) = zAbs z :=
+  induction natDiff_cases z.p z.n with
+  | inl hp => zAbs_eq_of_neg (zNeg z) (zAbs z) hp
+  | inr hn => zAbs_eq_of_pos (zNeg z) (zAbs z) hn
+
+theorem zAbs_scale (c : Nat) (z : Z) : zAbs (zScale c z) = c * zAbs z :=
+  induction natDiff_cases z.p z.n with
+  | inl hp =>
+      zAbs_eq_of_pos (zScale c z) (c * zAbs z)
+        (show c * z.p = c * z.n + c * zAbs z; rw [hp]; ring)
+  | inr hn =>
+      zAbs_eq_of_neg (zScale c z) (c * zAbs z)
+        (show c * z.n = c * z.p + c * zAbs z; rw [hn]; ring)
+
+theorem zSign_pos_repr (z : Z) (h : zLe zZero z) : zEq z (Z.mk (zAbs z) 0) :=
+  induction Lifted.Nat.le_elim (0 + z.n) (z.p + 0) h with
+  | intro k hk =>
+      have hp : z.p = z.n + k := Eq.trans (ring : z.p = z.p + 0) (Eq.trans hk (ring : 0 + z.n + k = z.n + k));
+      have ha : zAbs z = k := zAbs_eq_of_pos z k hp;
+      show z.p + 0 = zAbs z + z.n;
+      rw [ha, hp]; ring
+
+theorem zSign_neg_repr (z : Z) (h : zLe z zZero) : zEq z (Z.mk 0 (zAbs z)) :=
+  induction Lifted.Nat.le_elim (z.p + 0) (0 + z.n) h with
+  | intro k hk =>
+      have hn : z.n = z.p + k := Eq.trans (ring : z.n = 0 + z.n) (Eq.trans hk (ring : z.p + 0 + k = z.p + k));
+      have ha : zAbs z = k := zAbs_eq_of_neg z k hn;
+      show z.p + zAbs z = 0 + z.n;
+      rw [ha, hn]; ring
+
+-- Quadratic Integer Z[sqrt(d)]: u = u.a + u.b * sqrt(d)
+
+structure Quad : Type where
+  a : Z
+  b : Z
+
+def qZero : Quad := Quad.mk zZero zZero
+
+def qOfZ (z : Z) : Quad := Quad.mk z zZero
+
+def qOfNat (n : Nat) : Quad := Quad.mk (Z.mk n 0) zZero
+
+def qSqrt1 : Quad := Quad.mk zZero (Z.mk 1 0)
+
+def qAdd (u v : Quad) : Quad := Quad.mk (zAdd u.a v.a) (zAdd u.b v.b)
+
+def qNeg (u : Quad) : Quad := Quad.mk (zNeg u.a) (zNeg u.b)
+
+def qScale (c : Nat) (u : Quad) : Quad := Quad.mk (zScale c u.a) (zScale c u.b)
+
+def qMulZ (c : Z) (u : Quad) : Quad := Quad.mk (zMul c u.a) (zMul c u.b)
+
+def qMul (d : Nat) (u v : Quad) : Quad :=
+  Quad.mk
+    (zAdd (zMul u.a v.a) (zScale d (zMul u.b v.b)))
+    (zAdd (zMul u.a v.b) (zMul u.b v.a))
+
+def qEq (u v : Quad) : Prop := zEq u.a v.a ∧ zEq u.b v.b
+
+def qBeq (u v : Quad) : Bool := Lifted.band (zBeq u.a v.a) (zBeq u.b v.b)
+
+theorem qBeq_sound (u v : Quad) (h : qBeq u v = Bool.true) : qEq u v :=
+  have hp : zBeq u.a v.a = Bool.true ∧ zBeq u.b v.b = Bool.true := Lifted.band_elim h;
+  ⟨zBeq_sound u.a v.a (And.left hp), zBeq_sound u.b v.b (And.right hp)⟩
+
+theorem qEq_refl (u : Quad) : qEq u u := ⟨zEq_refl u.a, zEq_refl u.b⟩
+
+theorem qEq_symm (u v : Quad) (h : qEq u v) : qEq v u :=
+  ⟨zEq_symm u.a v.a (And.left h), zEq_symm u.b v.b (And.right h)⟩
+
+theorem qEq_trans (u v w : Quad) (h1 : qEq u v) (h2 : qEq v w) : qEq u w :=
+  ⟨zEq_trans u.a v.a w.a (And.left h1) (And.left h2),
+   zEq_trans u.b v.b w.b (And.right h1) (And.right h2)⟩
+
+theorem qEq_add (u1 v1 u2 v2 : Quad) (h1 : qEq u1 v1) (h2 : qEq u2 v2) :
+    qEq (qAdd u1 u2) (qAdd v1 v2) :=
+  ⟨zEq_add u1.a v1.a u2.a v2.a (And.left h1) (And.left h2),
+   zEq_add u1.b v1.b u2.b v2.b (And.right h1) (And.right h2)⟩
+
+theorem qEq_neg (u v : Quad) (h : qEq u v) : qEq (qNeg u) (qNeg v) :=
+  ⟨show u.a.n + v.a.p = v.a.n + u.a.p; rw [(ring : u.a.n + v.a.p = v.a.p + u.a.n), (ring : v.a.n + u.a.p = u.a.p + v.a.n)]; Eq.symm (And.left h),
+   show u.b.n + v.b.p = v.b.n + u.b.p; rw [(ring : u.b.n + v.b.p = v.b.p + u.b.n), (ring : v.b.n + u.b.p = u.b.p + v.b.n)]; Eq.symm (And.right h)⟩
+
+theorem qEq_scale (c : Nat) (u v : Quad) (h : qEq u v) : qEq (qScale c u) (qScale c v) :=
+  ⟨zEq_scale c u.a v.a (And.left h), zEq_scale c u.b v.b (And.right h)⟩
+
+theorem qEq_mulZ_right (c : Z) (u v : Quad) (h : qEq u v) : qEq (qMulZ c u) (qMulZ c v) :=
+  ⟨zEq_mul_left c u.a v.a (And.left h), zEq_mul_left c u.b v.b (And.right h)⟩
+
+theorem qEq_mulZ_left (c1 c2 : Z) (u : Quad) (h : zEq c1 c2) : qEq (qMulZ c1 u) (qMulZ c2 u) :=
+  ⟨zEq_mul_right c1 c2 u.a h, zEq_mul_right c1 c2 u.b h⟩
+
+theorem qScale_qAdd (c : Nat) (u v : Quad) : qEq (qScale c (qAdd u v)) (qAdd (qScale c u) (qScale c v)) :=
+  ⟨zScale_zAdd c u.a v.a, zScale_zAdd c u.b v.b⟩
+
+theorem qScale_add (c1 c2 : Nat) (u : Quad) : qEq (qAdd (qScale c1 u) (qScale c2 u)) (qScale (c1 + c2) u) :=
+  ⟨zScale_add c1 c2 u.a, zScale_add c1 c2 u.b⟩
+
+theorem qScale_comm (c1 c2 : Nat) (u : Quad) : qEq (qScale c1 (qScale c2 u)) (qScale c2 (qScale c1 u)) :=
+  ⟨zScale_comm c1 c2 u.a, zScale_comm c1 c2 u.b⟩
+
+theorem qMulZ_qAdd (c : Z) (u v : Quad) : qEq (qMulZ c (qAdd u v)) (qAdd (qMulZ c u) (qMulZ c v)) :=
+  ⟨zMul_zAdd_right c u.a v.a, zMul_zAdd_right c u.b v.b⟩
+
+theorem qMulZ_qScale (c : Z) (k : Nat) (u : Quad) : qEq (qMulZ c (qScale k u)) (qScale k (qMulZ c u)) :=
+  ⟨zMul_zScale_right c k u.a, zMul_zScale_right c k u.b⟩
+
+theorem qMulZ_comm (c1 c2 : Z) (u : Quad) : qEq (qMulZ c1 (qMulZ c2 u)) (qMulZ c2 (qMulZ c1 u)) :=
+  ⟨zMul_left_comm c1 c2 u.a, zMul_left_comm c1 c2 u.b⟩
+
+theorem qAdd_assoc_comm4 (a b c d : Quad) :
+    qEq (qAdd (qAdd a b) (qAdd c d)) (qAdd (qAdd a c) (qAdd b d)) :=
+  ⟨zAdd_assoc_comm4 a.a b.a c.a d.a, zAdd_assoc_comm4 a.b b.b c.b d.b⟩
+
+-- Exact Algebraic Order on Z[sqrt(d)] (Zero Reals, Zero Axioms, Zero Quot)
+
+def qNonneg (d : Nat) (u : Quad) : Prop :=
+  (zLe zZero u.a ∧ zLe zZero u.b) ∨
+  ((zLe zZero u.a ∧ zLe u.b zZero ∧ d * (zAbs u.b * zAbs u.b) ≤ zAbs u.a * zAbs u.a) ∨
+   (zLe u.a zZero ∧ zLe zZero u.b ∧ zAbs u.a * zAbs u.a ≤ d * (zAbs u.b * zAbs u.b)))
+
+def qNonnegBool (d : Nat) (u : Quad) : Bool :=
+  bor (Lifted.band (zBle zZero u.a) (zBle zZero u.b))
+    (bor
+      (Lifted.band (zBle zZero u.a)
+        (Lifted.band (zBle u.b zZero) (Nat.ble (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a))))
+      (Lifted.band (zBle u.a zZero)
+        (Lifted.band (zBle zZero u.b) (Nat.ble (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b))))))
+
+def qLe (d : Nat) (u v : Quad) : Prop := qNonneg d (qAdd v (qNeg u))
+
+def qLeBool (d : Nat) (u v : Quad) : Bool := qNonnegBool d (qAdd v (qNeg u))
+
+def qAbs (d : Nat) (u : Quad) : Quad := Lifted.cond (qNonnegBool d u) u (qNeg u)
+
+theorem qNonneg_congr (d : Nat) (u v : Quad) (heq : qEq u v) (h : qNonneg d u) : qNonneg d v :=
+  have ha_eq : zAbs u.a = zAbs v.a := zEq_abs_eq u.a v.a (And.left heq);
+  have hb_eq : zAbs u.b = zAbs v.b := zEq_abs_eq u.b v.b (And.right heq);
+  induction h with
+  | inl hpp =>
+      Or.inl ⟨zEq_le_right zZero u.a v.a (And.left hpp) (And.left heq),
+              zEq_le_right zZero u.b v.b (And.right hpp) (And.right heq)⟩
+  | inr hrest =>
+      (induction hrest with
+      | inl hpm =>
+          have h1 : zLe zZero v.a := zEq_le_right zZero u.a v.a (And.left hpm) (And.left heq);
+          have h2 : zLe v.b zZero := zEq_le_left v.b u.b zZero (zEq_symm u.b v.b (And.right heq)) (And.left (And.right hpm));
+          have h3 : d * (zAbs v.b * zAbs v.b) ≤ zAbs v.a * zAbs v.a :=
+            rw [← ha_eq, ← hb_eq]; And.right (And.right hpm);
+          Or.inr (Or.inl ⟨h1, ⟨h2, h3⟩⟩)
+      | inr hmp =>
+          have h1 : zLe v.a zZero := zEq_le_left v.a u.a zZero (zEq_symm u.a v.a (And.left heq)) (And.left hmp);
+          have h2 : zLe zZero v.b := zEq_le_right zZero u.b v.b (And.left (And.right hmp)) (And.right heq);
+          have h3 : zAbs v.a * zAbs v.a ≤ d * (zAbs v.b * zAbs v.b) :=
+            rw [← ha_eq, ← hb_eq]; And.right (And.right hmp);
+          Or.inr (Or.inr ⟨h1, ⟨h2, h3⟩⟩))
+
+theorem qNonnegBool_sound (d : Nat) (u : Quad) (h : qNonnegBool d u = Bool.true) : qNonneg d u :=
+  induction bor_elim h with
+  | inl h1 => Or.inl (Lifted.band_elim h1)
+  | inr h2 =>
+      (induction bor_elim h2 with
+      | inl h3 =>
+          have hp1 := Lifted.band_elim h3;
+          have hp2 := Lifted.band_elim (And.right hp1);
+          Or.inr (Or.inl ⟨And.left hp1, ⟨And.left hp2, And.right hp2⟩⟩)
+      | inr h4 =>
+          have hp1 := Lifted.band_elim h4;
+          have hp2 := Lifted.band_elim (And.right hp1);
+          Or.inr (Or.inr ⟨And.left hp1, ⟨And.left hp2, And.right hp2⟩⟩))
+
+theorem zBle_false_le_zero (z : Z) (h : zBle zZero z = Bool.false) : zLe z zZero :=
+  nat_le_of_lt (z.p + 0) (0 + z.n) (nat_ble_false_to_lt (0 + z.n) (z.p + 0) h)
+
+theorem zBle_zero_false_ge_zero (z : Z) (h : zBle z zZero = Bool.false) : zLe zZero z :=
+  nat_le_of_lt (0 + z.n) (z.p + 0) (nat_ble_false_to_lt (z.p + 0) (0 + z.n) h)
+
+theorem qNonnegBool_false_neg (d : Nat) (u : Quad) (h : qNonnegBool d u = Bool.false) : qNonneg d (qNeg u) :=
+  have hp1 := bor_false_elim h;
+  have hp2 := bor_false_elim (And.right hp1);
+  induction nat_lt_or_le u.a.n u.a.p with
+  | inl hap =>
+      have ha_pos : zLe zZero u.a := show 0 + u.a.n ≤ u.a.p + 0; rw [(ring : 0 + u.a.n = u.a.n), (ring : u.a.p + 0 = u.a.p)]; hap;
+      have ha_pos_b : zBle zZero u.a = Bool.true := ha_pos;
+      have hb_f : zBle zZero u.b = Bool.false :=
+        induction band_false_elim (And.left hp1) with
+        | inl haf => Lifted.ff_elim (Eq.trans (Eq.symm haf) ha_pos_b)
+        | inr hbf => hbf;
+      have hb_neg : zLe u.b zZero := zBle_false_le_zero u.b hb_f;
+      have hb_neg_b : zBle u.b zZero = Bool.true := hb_neg;
+      have hsq_f : Nat.ble (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a) = Bool.false :=
+        induction band_false_elim (And.left hp2) with
+        | inl haf => Lifted.ff_elim (Eq.trans (Eq.symm haf) ha_pos_b)
+        | inr hrest =>
+            (induction band_false_elim hrest with
+            | inl hbf => Lifted.ff_elim (Eq.trans (Eq.symm hbf) hb_neg_b)
+            | inr hsf => hsf);
+      have hsq : zAbs (zNeg u.a) * zAbs (zNeg u.a) ≤ d * (zAbs (zNeg u.b) * zAbs (zNeg u.b)) :=
+        rw [zAbs_neg u.a, zAbs_neg u.b];
+        nat_le_of_lt (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b))
+          (nat_ble_false_to_lt (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a) hsq_f);
+      Or.inr (Or.inr ⟨zLe_neg zZero u.a ha_pos, ⟨zLe_neg u.b zZero hb_neg, hsq⟩⟩)
+  | inr han =>
+      have ha_neg : zLe u.a zZero :=
+        show u.a.p + 0 ≤ 0 + u.a.n; rw [(ring : u.a.p + 0 = u.a.p), (ring : 0 + u.a.n = u.a.n)];
+        nat_le_of_lt u.a.p u.a.n han;
+      have ha_neg_b : zBle u.a zZero = Bool.true := ha_neg;
+      (induction nat_lt_or_le u.b.n u.b.p with
+      | inl hbp =>
+          have hb_pos : zLe zZero u.b := show 0 + u.b.n ≤ u.b.p + 0; rw [(ring : 0 + u.b.n = u.b.n), (ring : u.b.p + 0 = u.b.p)]; hbp;
+          have hb_pos_b : zBle zZero u.b = Bool.true := hb_pos;
+          have hsq_f : Nat.ble (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b)) = Bool.false :=
+            induction band_false_elim (And.right hp2) with
+            | inl haf => Lifted.ff_elim (Eq.trans (Eq.symm haf) ha_neg_b)
+            | inr hrest =>
+                (induction band_false_elim hrest with
+                | inl hbf => Lifted.ff_elim (Eq.trans (Eq.symm hbf) hb_pos_b)
+                | inr hsf => hsf);
+          have hsq : d * (zAbs (zNeg u.b) * zAbs (zNeg u.b)) ≤ zAbs (zNeg u.a) * zAbs (zNeg u.a) :=
+            rw [zAbs_neg u.a, zAbs_neg u.b];
+            nat_le_of_lt (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a)
+              (nat_ble_false_to_lt (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b)) hsq_f);
+          Or.inr (Or.inl ⟨zLe_neg u.a zZero ha_neg, ⟨zLe_neg zZero u.b hb_pos, hsq⟩⟩)
+      | inr hbn =>
+          have hb_neg : zLe u.b zZero :=
+            show u.b.p + 0 ≤ 0 + u.b.n; rw [(ring : u.b.p + 0 = u.b.p), (ring : 0 + u.b.n = u.b.n)];
+            nat_le_of_lt u.b.p u.b.n hbn;
+          Or.inl ⟨zLe_neg u.a zZero ha_neg, zLe_neg u.b zZero hb_neg⟩)
+
+-- Pure-magnitude helper for adding two nonneg Quads
+
+theorem qNonneg_mk_pp (d a b : Nat) : qNonneg d (Quad.mk (Z.mk a 0) (Z.mk b 0)) :=
+  Or.inl ⟨rfl, rfl⟩
+
+theorem qNonneg_mk_pm (d a b : Nat) (h : d * (b * b) ≤ a * a) : qNonneg d (Quad.mk (Z.mk a 0) (Z.mk 0 b)) :=
+  Or.inr (Or.inl ⟨rfl, ⟨rfl, rw [zAbs_eq_of_pos (Z.mk a 0) a (ring : a = 0 + a), zAbs_eq_of_neg (Z.mk 0 b) b (ring : b = 0 + b)]; h⟩⟩)
+
+theorem qNonneg_mk_mp (d a b : Nat) (h : a * a ≤ d * (b * b)) : qNonneg d (Quad.mk (Z.mk 0 a) (Z.mk b 0)) :=
+  Or.inr (Or.inr ⟨rfl, ⟨rfl, rw [zAbs_eq_of_neg (Z.mk 0 a) a (ring : a = 0 + a), zAbs_eq_of_pos (Z.mk b 0) b (ring : b = 0 + b)]; h⟩⟩)
+
+theorem qNonneg_add_pp_pm (d a1 b1 a2 b2 : Nat) (h2 : d * (b2 * b2) ≤ a2 * a2) :
+    qNonneg d (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk a2 0) (Z.mk 0 b2))) :=
+  induction nat_lt_or_le b2 b1 with
+  | inl hle =>
+      (induction Lifted.Nat.le_elim b2 b1 hle with
+      | intro k hk =>
+          qNonneg_congr d (Quad.mk (Z.mk (a1 + a2) 0) (Z.mk k 0))
+            (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk a2 0) (Z.mk 0 b2)))
+            ⟨(show (a1 + a2) + (0 + 0) = (a1 + a2) + 0; ring),
+             (show k + (0 + b2) = (b1 + 0) + 0; rw [hk]; ring)⟩
+            (qNonneg_mk_pp d (a1 + a2) k))
+  | inr hlt =>
+      (induction Lifted.Nat.le_elim b1 b2 (nat_le_of_lt b1 b2 hlt) with
+      | intro k hk =>
+          have hkb : k ≤ b2 := rw [hk, (ring : b1 + k = k + b1)]; Lifted.Nat.le_add k b1;
+          have ha2 : a2 ≤ a1 + a2 := rw [(ring : a1 + a2 = a2 + a1)]; Lifted.Nat.le_add a2 a1;
+          have hsq : d * (k * k) ≤ (a1 + a2) * (a1 + a2) :=
+            Lifted.Nat.le_trans (d * (k * k)) (d * (b2 * b2)) ((a1 + a2) * (a1 + a2))
+              (nat_mul_le_mul_left d (k * k) (b2 * b2) (nat_mul_le_mul k b2 k b2 hkb hkb))
+              (Lifted.Nat.le_trans (d * (b2 * b2)) (a2 * a2) ((a1 + a2) * (a1 + a2)) h2
+                (nat_mul_le_mul a2 (a1 + a2) a2 (a1 + a2) ha2 ha2));
+          qNonneg_congr d (Quad.mk (Z.mk (a1 + a2) 0) (Z.mk 0 k))
+            (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk a2 0) (Z.mk 0 b2)))
+            ⟨(show (a1 + a2) + (0 + 0) = (a1 + a2) + 0; ring),
+             (show 0 + (0 + b2) = (b1 + 0) + k; rw [hk]; ring)⟩
+            (qNonneg_mk_pm d (a1 + a2) k hsq))
+
+theorem qNonneg_add_pp_mp (d a1 b1 a2 b2 : Nat) (h2 : a2 * a2 ≤ d * (b2 * b2)) :
+    qNonneg d (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0))) :=
+  induction nat_lt_or_le a2 a1 with
+  | inl hle =>
+      (induction Lifted.Nat.le_elim a2 a1 hle with
+      | intro k hk =>
+          qNonneg_congr d (Quad.mk (Z.mk k 0) (Z.mk (b1 + b2) 0))
+            (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0)))
+            ⟨(show k + (0 + a2) = (a1 + 0) + 0; rw [hk]; ring),
+             (show (b1 + b2) + (0 + 0) = (b1 + b2) + 0; ring)⟩
+            (qNonneg_mk_pp d k (b1 + b2)))
+  | inr hlt =>
+      (induction Lifted.Nat.le_elim a1 a2 (nat_le_of_lt a1 a2 hlt) with
+      | intro k hk =>
+          have hka : k ≤ a2 := rw [hk, (ring : a1 + k = k + a1)]; Lifted.Nat.le_add k a1;
+          have hb2 : b2 ≤ b1 + b2 := rw [(ring : b1 + b2 = b2 + b1)]; Lifted.Nat.le_add b2 b1;
+          have hsq : k * k ≤ d * ((b1 + b2) * (b1 + b2)) :=
+            Lifted.Nat.le_trans (k * k) (a2 * a2) (d * ((b1 + b2) * (b1 + b2)))
+              (nat_mul_le_mul k a2 k a2 hka hka)
+              (Lifted.Nat.le_trans (a2 * a2) (d * (b2 * b2)) (d * ((b1 + b2) * (b1 + b2))) h2
+                (nat_mul_le_mul_left d (b2 * b2) ((b1 + b2) * (b1 + b2)) (nat_mul_le_mul b2 (b1 + b2) b2 (b1 + b2) hb2 hb2)));
+          qNonneg_congr d (Quad.mk (Z.mk 0 k) (Z.mk (b1 + b2) 0))
+            (qAdd (Quad.mk (Z.mk a1 0) (Z.mk b1 0)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0)))
+            ⟨(show 0 + (0 + a2) = (a1 + 0) + k; rw [hk]; ring),
+             (show (b1 + b2) + (0 + 0) = (b1 + b2) + 0; ring)⟩
+            (qNonneg_mk_mp d k (b1 + b2) hsq))
+
+theorem qNonneg_add_pm_mp (d a1 b1 a2 b2 : Nat)
+    (h1 : d * (b1 * b1) ≤ a1 * a1) (h2 : a2 * a2 ≤ d * (b2 * b2)) :
+    qNonneg d (qAdd (Quad.mk (Z.mk a1 0) (Z.mk 0 b1)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0))) :=
+  induction nat_lt_or_le a2 a1 with
+  | inl ha_le =>
+      (induction Lifted.Nat.le_elim a2 a1 ha_le with
+      | intro c hc =>
+          (induction nat_lt_or_le b1 b2 with
+          | inl hb_le =>
+              (induction Lifted.Nat.le_elim b1 b2 hb_le with
+              | intro e he =>
+                  qNonneg_congr d (Quad.mk (Z.mk c 0) (Z.mk e 0))
+                    (qAdd (Quad.mk (Z.mk a1 0) (Z.mk 0 b1)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0)))
+                    ⟨(show c + (0 + a2) = (a1 + 0) + 0; rw [hc]; ring),
+                     (show e + (b1 + 0) = (0 + b2) + 0; rw [he]; ring)⟩
+                    (qNonneg_mk_pp d c e))
+          | inr hb_lt =>
+              (induction Lifted.Nat.le_elim b2 b1 (nat_le_of_lt b2 b1 hb_lt) with
+              | intro e he =>
+                  have h1' : d * ((b2 + e) * (b2 + e)) ≤ (a2 + c) * (a2 + c) := rw [← hc, ← he]; h1;
+                  have hsq : d * (e * e) ≤ c * c := quad_sum_pm_mp_ge d a2 b2 c e h1' h2;
+                  qNonneg_congr d (Quad.mk (Z.mk c 0) (Z.mk 0 e))
+                    (qAdd (Quad.mk (Z.mk a1 0) (Z.mk 0 b1)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0)))
+                    ⟨(show c + (0 + a2) = (a1 + 0) + 0; rw [hc]; ring),
+                     (show 0 + (b1 + 0) = (0 + b2) + e; rw [he]; ring)⟩
+                    (qNonneg_mk_pm d c e hsq))))
+  | inr ha_lt =>
+      (induction Lifted.Nat.le_elim a1 a2 (nat_le_of_lt a1 a2 ha_lt) with
+      | intro c hc =>
+          (induction nat_lt_or_le b1 b2 with
+          | inl hb_le =>
+              (induction Lifted.Nat.le_elim b1 b2 hb_le with
+              | intro e he =>
+                  have h2' : (a1 + c) * (a1 + c) ≤ d * ((b1 + e) * (b1 + e)) := rw [← hc, ← he]; h2;
+                  have hsq : c * c ≤ d * (e * e) := quad_sum_pm_mp_le d a1 b1 c e h1 h2';
+                  qNonneg_congr d (Quad.mk (Z.mk 0 c) (Z.mk e 0))
+                    (qAdd (Quad.mk (Z.mk a1 0) (Z.mk 0 b1)) (Quad.mk (Z.mk 0 a2) (Z.mk b2 0)))
+                    ⟨(show 0 + (0 + a2) = (a1 + 0) + c; rw [hc]; ring),
+                     (show e + (b1 + 0) = (0 + b2) + 0; rw [he]; ring)⟩
+                    (qNonneg_mk_mp d c e hsq))
+          | inr hb_lt =>
+              -- Impossible: a1 < a2 and b2 < b1 contradicts d*b1^2 <= a1^2 and a2^2 <= d*b2^2
+              have ha_sq : Nat.succ (a1 * a1) ≤ a2 * a2 := nat_sq_lt_of_lt a1 a2 ha_lt;
+              have hb_sq : d * (b2 * b2) ≤ d * (b1 * b1) :=
+                nat_mul_le_mul_left d (b2 * b2) (b1 * b1)
+                  (nat_mul_le_mul b2 b1 b2 b1 (nat_le_of_lt b2 b1 hb_lt) (nat_le_of_lt b2 b1 hb_lt));
+              have hle_all : a2 * a2 ≤ a1 * a1 :=
+                Lifted.Nat.le_trans (a2 * a2) (d * (b2 * b2)) (a1 * a1) h2
+                  (Lifted.Nat.le_trans (d * (b2 * b2)) (d * (b1 * b1)) (a1 * a1) hb_sq h1);
+              False.elim (nat_not_lt_of_le (a2 * a2) (a1 * a1) hle_all ha_sq)))
+
+theorem qAdd_comm (u v : Quad) : qEq (qAdd u v) (qAdd v u) :=
+  ⟨(show (u.a.p + v.a.p) + (v.a.n + u.a.n) = (v.a.p + u.a.p) + (u.a.n + v.a.n); ring),
+   (show (u.b.p + v.b.p) + (v.b.n + u.b.n) = (v.b.p + u.b.p) + (u.b.n + v.b.n); ring)⟩
+
+theorem qNonneg_add (d : Nat) (u v : Quad) (hu : qNonneg d u) (hv : qNonneg d v) :
+    qNonneg d (qAdd u v) :=
+  induction hu with
+  | inl hu_pp =>
+      have hu_eq : qEq (Quad.mk (Z.mk (zAbs u.a) 0) (Z.mk (zAbs u.b) 0)) u :=
+        ⟨zEq_symm u.a (Z.mk (zAbs u.a) 0) (zSign_pos_repr u.a (And.left hu_pp)),
+         zEq_symm u.b (Z.mk (zAbs u.b) 0) (zSign_pos_repr u.b (And.right hu_pp))⟩;
+      (induction hv with
+      | inl hv_pp =>
+          Or.inl ⟨zEq_le_left zZero (zAdd zZero zZero) (zAdd u.a v.a) (zEq_refl zZero)
+                    (zLe_add zZero u.a zZero v.a (And.left hu_pp) (And.left hv_pp)),
+                  zEq_le_left zZero (zAdd zZero zZero) (zAdd u.b v.b) (zEq_refl zZero)
+                    (zLe_add zZero u.b zZero v.b (And.right hu_pp) (And.right hv_pp))⟩
+      | inr hv_r =>
+          (induction hv_r with
+          | inl hv_pm =>
+              have hv_eq : qEq (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk 0 (zAbs v.b))) v :=
+                ⟨zEq_symm v.a (Z.mk (zAbs v.a) 0) (zSign_pos_repr v.a (And.left hv_pm)),
+                 zEq_symm v.b (Z.mk 0 (zAbs v.b)) (zSign_neg_repr v.b (And.left (And.right hv_pm)))⟩;
+              qNonneg_congr d _ (qAdd u v) (qEq_add _ u _ v hu_eq hv_eq)
+                (qNonneg_add_pp_pm d (zAbs u.a) (zAbs u.b) (zAbs v.a) (zAbs v.b) (And.right (And.right hv_pm)))
+          | inr hv_mp =>
+              have hv_eq : qEq (Quad.mk (Z.mk 0 (zAbs v.a)) (Z.mk (zAbs v.b) 0)) v :=
+                ⟨zEq_symm v.a (Z.mk 0 (zAbs v.a)) (zSign_neg_repr v.a (And.left hv_mp)),
+                 zEq_symm v.b (Z.mk (zAbs v.b) 0) (zSign_pos_repr v.b (And.left (And.right hv_mp)))⟩;
+              qNonneg_congr d _ (qAdd u v) (qEq_add _ u _ v hu_eq hv_eq)
+                (qNonneg_add_pp_mp d (zAbs u.a) (zAbs u.b) (zAbs v.a) (zAbs v.b) (And.right (And.right hv_mp)))))
+  | inr hu_r =>
+      (induction hu_r with
+      | inl hu_pm =>
+          have hu_eq : qEq (Quad.mk (Z.mk (zAbs u.a) 0) (Z.mk 0 (zAbs u.b))) u :=
+            ⟨zEq_symm u.a (Z.mk (zAbs u.a) 0) (zSign_pos_repr u.a (And.left hu_pm)),
+             zEq_symm u.b (Z.mk 0 (zAbs u.b)) (zSign_neg_repr u.b (And.left (And.right hu_pm)))⟩;
+          (induction hv with
+          | inl hv_pp =>
+              have hv_eq : qEq (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk (zAbs v.b) 0)) v :=
+                ⟨zEq_symm v.a (Z.mk (zAbs v.a) 0) (zSign_pos_repr v.a (And.left hv_pp)),
+                 zEq_symm v.b (Z.mk (zAbs v.b) 0) (zSign_pos_repr v.b (And.right hv_pp))⟩;
+              qNonneg_congr d (qAdd v u) (qAdd u v) (qAdd_comm v u)
+                (qNonneg_congr d _ (qAdd v u) (qEq_add _ v _ u hv_eq hu_eq)
+                  (qNonneg_add_pp_pm d (zAbs v.a) (zAbs v.b) (zAbs u.a) (zAbs u.b) (And.right (And.right hu_pm))))
+          | inr hv_r =>
+              (induction hv_r with
+              | inl hv_pm =>
+                  have hv_eq : qEq (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk 0 (zAbs v.b))) v :=
+                    ⟨zEq_symm v.a (Z.mk (zAbs v.a) 0) (zSign_pos_repr v.a (And.left hv_pm)),
+                     zEq_symm v.b (Z.mk 0 (zAbs v.b)) (zSign_neg_repr v.b (And.left (And.right hv_pm)))⟩;
+                  qNonneg_congr d (Quad.mk (Z.mk (zAbs u.a + zAbs v.a) 0) (Z.mk 0 (zAbs u.b + zAbs v.b))) (qAdd u v)
+                    (qEq_trans _ (qAdd (Quad.mk (Z.mk (zAbs u.a) 0) (Z.mk 0 (zAbs u.b)))
+                                       (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk 0 (zAbs v.b)))) (qAdd u v)
+                      ⟨(show (zAbs u.a + zAbs v.a) + (0 + 0) = (zAbs u.a + zAbs v.a) + 0; ring),
+                       (show 0 + (zAbs u.b + zAbs v.b) = (0 + 0) + (zAbs u.b + zAbs v.b); ring)⟩
+                      (qEq_add _ u _ v hu_eq hv_eq))
+                    (qNonneg_mk_pm d (zAbs u.a + zAbs v.a) (zAbs u.b + zAbs v.b)
+                      (quad_sum_pm_pm d (zAbs u.a) (zAbs u.b) (zAbs v.a) (zAbs v.b)
+                        (And.right (And.right hu_pm)) (And.right (And.right hv_pm))))
+              | inr hv_mp =>
+                  have hv_eq : qEq (Quad.mk (Z.mk 0 (zAbs v.a)) (Z.mk (zAbs v.b) 0)) v :=
+                    ⟨zEq_symm v.a (Z.mk 0 (zAbs v.a)) (zSign_neg_repr v.a (And.left hv_mp)),
+                     zEq_symm v.b (Z.mk (zAbs v.b) 0) (zSign_pos_repr v.b (And.left (And.right hv_mp)))⟩;
+                  qNonneg_congr d _ (qAdd u v) (qEq_add _ u _ v hu_eq hv_eq)
+                    (qNonneg_add_pm_mp d (zAbs u.a) (zAbs u.b) (zAbs v.a) (zAbs v.b)
+                      (And.right (And.right hu_pm)) (And.right (And.right hv_mp)))))
+      | inr hu_mp =>
+          have hu_eq : qEq (Quad.mk (Z.mk 0 (zAbs u.a)) (Z.mk (zAbs u.b) 0)) u :=
+            ⟨zEq_symm u.a (Z.mk 0 (zAbs u.a)) (zSign_neg_repr u.a (And.left hu_mp)),
+             zEq_symm u.b (Z.mk (zAbs u.b) 0) (zSign_pos_repr u.b (And.left (And.right hu_mp)))⟩;
+          (induction hv with
+          | inl hv_pp =>
+              have hv_eq : qEq (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk (zAbs v.b) 0)) v :=
+                ⟨zEq_symm v.a (Z.mk (zAbs v.a) 0) (zSign_pos_repr v.a (And.left hv_pp)),
+                 zEq_symm v.b (Z.mk (zAbs v.b) 0) (zSign_pos_repr v.b (And.right hv_pp))⟩;
+              qNonneg_congr d (qAdd v u) (qAdd u v) (qAdd_comm v u)
+                (qNonneg_congr d _ (qAdd v u) (qEq_add _ v _ u hv_eq hu_eq)
+                  (qNonneg_add_pp_mp d (zAbs v.a) (zAbs v.b) (zAbs u.a) (zAbs u.b) (And.right (And.right hu_mp))))
+          | inr hv_r =>
+              (induction hv_r with
+              | inl hv_pm =>
+                  have hv_eq : qEq (Quad.mk (Z.mk (zAbs v.a) 0) (Z.mk 0 (zAbs v.b))) v :=
+                    ⟨zEq_symm v.a (Z.mk (zAbs v.a) 0) (zSign_pos_repr v.a (And.left hv_pm)),
+                     zEq_symm v.b (Z.mk 0 (zAbs v.b)) (zSign_neg_repr v.b (And.left (And.right hv_pm)))⟩;
+                  qNonneg_congr d (qAdd v u) (qAdd u v) (qAdd_comm v u)
+                    (qNonneg_congr d _ (qAdd v u) (qEq_add _ v _ u hv_eq hu_eq)
+                      (qNonneg_add_pm_mp d (zAbs v.a) (zAbs v.b) (zAbs u.a) (zAbs u.b)
+                        (And.right (And.right hv_pm)) (And.right (And.right hu_mp))))
+              | inr hv_mp =>
+                  have hv_eq : qEq (Quad.mk (Z.mk 0 (zAbs v.a)) (Z.mk (zAbs v.b) 0)) v :=
+                    ⟨zEq_symm v.a (Z.mk 0 (zAbs v.a)) (zSign_neg_repr v.a (And.left hv_mp)),
+                     zEq_symm v.b (Z.mk (zAbs v.b) 0) (zSign_pos_repr v.b (And.left (And.right hv_mp)))⟩;
+                  qNonneg_congr d (Quad.mk (Z.mk 0 (zAbs u.a + zAbs v.a)) (Z.mk (zAbs u.b + zAbs v.b) 0)) (qAdd u v)
+                    (qEq_trans _ (qAdd (Quad.mk (Z.mk 0 (zAbs u.a)) (Z.mk (zAbs u.b) 0))
+                                       (Quad.mk (Z.mk 0 (zAbs v.a)) (Z.mk (zAbs v.b) 0))) (qAdd u v)
+                      ⟨(show 0 + (zAbs u.a + zAbs v.a) = (0 + 0) + (zAbs u.a + zAbs v.a); ring),
+                       (show (zAbs u.b + zAbs v.b) + (0 + 0) = (zAbs u.b + zAbs v.b) + 0; ring)⟩
+                      (qEq_add _ u _ v hu_eq hv_eq))
+                    (qNonneg_mk_mp d (zAbs u.a + zAbs v.a) (zAbs u.b + zAbs v.b)
+                      (quad_sum_mp_mp d (zAbs u.a) (zAbs u.b) (zAbs v.a) (zAbs v.b)
+                        (And.right (And.right hu_mp)) (And.right (And.right hv_mp)))))))
+
+theorem qNonneg_scale (d c : Nat) (u : Quad) (h : qNonneg d u) : qNonneg d (qScale c u) :=
+  induction h with
+  | inl hpp =>
+      Or.inl ⟨zEq_le_left zZero (zScale c zZero) (zScale c u.a) (show 0 + c * 0 = c * 0 + 0; ring) (zLe_scale c zZero u.a (And.left hpp)),
+              zEq_le_left zZero (zScale c zZero) (zScale c u.b) (show 0 + c * 0 = c * 0 + 0; ring) (zLe_scale c zZero u.b (And.right hpp))⟩
+  | inr hr =>
+      (induction hr with
+      | inl hpm =>
+          have hsq : d * (zAbs (zScale c u.b) * zAbs (zScale c u.b)) ≤ zAbs (zScale c u.a) * zAbs (zScale c u.a) :=
+            rw [zAbs_scale c u.b, zAbs_scale c u.a,
+                (ring : d * (c * zAbs u.b * (c * zAbs u.b)) = (c * c) * (d * (zAbs u.b * zAbs u.b))),
+                (ring : c * zAbs u.a * (c * zAbs u.a) = (c * c) * (zAbs u.a * zAbs u.a))];
+            nat_mul_le_mul_left (c * c) (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a) (And.right (And.right hpm));
+          Or.inr (Or.inl ⟨zEq_le_left zZero (zScale c zZero) (zScale c u.a) (show 0 + c * 0 = c * 0 + 0; ring) (zLe_scale c zZero u.a (And.left hpm)),
+                          ⟨zEq_le_right (zScale c u.b) (zScale c zZero) zZero (zLe_scale c u.b zZero (And.left (And.right hpm))) (show c * 0 + 0 = 0 + c * 0; ring), hsq⟩⟩)
+      | inr hmp =>
+          have hsq : zAbs (zScale c u.a) * zAbs (zScale c u.a) ≤ d * (zAbs (zScale c u.b) * zAbs (zScale c u.b)) :=
+            rw [zAbs_scale c u.b, zAbs_scale c u.a,
+                (ring : d * (c * zAbs u.b * (c * zAbs u.b)) = (c * c) * (d * (zAbs u.b * zAbs u.b))),
+                (ring : c * zAbs u.a * (c * zAbs u.a) = (c * c) * (zAbs u.a * zAbs u.a))];
+            nat_mul_le_mul_left (c * c) (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b)) (And.right (And.right hmp));
+          Or.inr (Or.inr ⟨zEq_le_right (zScale c u.a) (zScale c zZero) zZero (zLe_scale c u.a zZero (And.left hmp)) (show c * 0 + 0 = 0 + c * 0; ring),
+                          ⟨zEq_le_left zZero (zScale c zZero) (zScale c u.b) (show 0 + c * 0 = c * 0 + 0; ring) (zLe_scale c zZero u.b (And.left (And.right hmp))), hsq⟩⟩))
+
+theorem zLe_scale_cancel (c : Nat) (a b : Z) (hc : 1 ≤ c) (h : zLe (zScale c a) (zScale c b)) : zLe a b :=
+  nat_mul_le_cancel_right (a.p + b.n) (b.p + a.n) c hc
+    (rw [(ring : (a.p + b.n) * c = c * a.p + c * b.n), (ring : (b.p + a.n) * c = c * b.p + c * a.n)]; h)
+
+theorem qNonneg_scale_cancel (d c : Nat) (u : Quad) (hc : 1 ≤ c) (h : qNonneg d (qScale c u)) : qNonneg d u :=
+  have hc2 : 1 ≤ c * c := nat_mul_pos c c hc hc;
+  induction h with
+  | inl hpp =>
+      Or.inl ⟨zLe_scale_cancel c zZero u.a hc (zEq_le_left (zScale c zZero) zZero (zScale c u.a) (show c * 0 + 0 = 0 + c * 0; ring) (And.left hpp)),
+              zLe_scale_cancel c zZero u.b hc (zEq_le_left (zScale c zZero) zZero (zScale c u.b) (show c * 0 + 0 = 0 + c * 0; ring) (And.right hpp))⟩
+  | inr hr =>
+      (induction hr with
+      | inl hpm =>
+          have hsq : d * (zAbs u.b * zAbs u.b) ≤ zAbs u.a * zAbs u.a :=
+            nat_mul_le_cancel_right (d * (zAbs u.b * zAbs u.b)) (zAbs u.a * zAbs u.a) (c * c) hc2
+              (rw [(ring : d * (zAbs u.b * zAbs u.b) * (c * c) = d * ((c * zAbs u.b) * (c * zAbs u.b))),
+                   (ring : zAbs u.a * zAbs u.a * (c * c) = (c * zAbs u.a) * (c * zAbs u.a)),
+                   ← zAbs_scale c u.b, ← zAbs_scale c u.a]; And.right (And.right hpm));
+          Or.inr (Or.inl ⟨zLe_scale_cancel c zZero u.a hc (zEq_le_left (zScale c zZero) zZero (zScale c u.a) (show c * 0 + 0 = 0 + c * 0; ring) (And.left hpm)),
+                          ⟨zLe_scale_cancel c u.b zZero hc (zEq_le_right (zScale c u.b) zZero (zScale c zZero) (And.left (And.right hpm)) (show 0 + c * 0 = c * 0 + 0; ring)), hsq⟩⟩)
+      | inr hmp =>
+          have hsq : zAbs u.a * zAbs u.a ≤ d * (zAbs u.b * zAbs u.b) :=
+            nat_mul_le_cancel_right (zAbs u.a * zAbs u.a) (d * (zAbs u.b * zAbs u.b)) (c * c) hc2
+              (rw [(ring : d * (zAbs u.b * zAbs u.b) * (c * c) = d * ((c * zAbs u.b) * (c * zAbs u.b))),
+                   (ring : zAbs u.a * zAbs u.a * (c * c) = (c * zAbs u.a) * (c * zAbs u.a)),
+                   ← zAbs_scale c u.b, ← zAbs_scale c u.a]; And.right (And.right hmp));
+          Or.inr (Or.inr ⟨zLe_scale_cancel c u.a zZero hc (zEq_le_right (zScale c u.a) zZero (zScale c zZero) (And.left hmp) (show 0 + c * 0 = c * 0 + 0; ring)),
+                          ⟨zLe_scale_cancel c zZero u.b hc (zEq_le_left (zScale c zZero) zZero (zScale c u.b) (show c * 0 + 0 = 0 + c * 0; ring) (And.left (And.right hmp))), hsq⟩⟩))
+
+-- Order laws for qLe and qAbs
+
+theorem qLe_refl (d : Nat) (u : Quad) : qLe d u u :=
+  qNonneg_congr d qZero (qAdd u (qNeg u))
+    ⟨(show 0 + (u.a.n + u.a.p) = (u.a.p + u.a.n) + 0; ring),
+     (show 0 + (u.b.n + u.b.p) = (u.b.p + u.b.n) + 0; ring)⟩
+    (Or.inl ⟨rfl, rfl⟩)
+
+theorem qLe_congr (d : Nat) (u1 v1 u2 v2 : Quad) (h1 : qEq u1 u2) (h2 : qEq v1 v2) (hle : qLe d u1 v1) :
+    qLe d u2 v2 :=
+  qNonneg_congr d (qAdd v1 (qNeg u1)) (qAdd v2 (qNeg u2)) (qEq_add v1 v2 (qNeg u1) (qNeg u2) h2 (qEq_neg u1 u2 h1)) hle
+
+theorem qLe_trans (d : Nat) (u v w : Quad) (h1 : qLe d u v) (h2 : qLe d v w) : qLe d u w :=
+  qNonneg_congr d (qAdd (qAdd v (qNeg u)) (qAdd w (qNeg v))) (qAdd w (qNeg u))
+    ⟨(show ((v.a.p + u.a.n) + (w.a.p + v.a.n)) + (w.a.n + u.a.p)
+         = (w.a.p + u.a.n) + ((v.a.n + u.a.p) + (w.a.n + v.a.p)); ring),
+     (show ((v.b.p + u.b.n) + (w.b.p + v.b.n)) + (w.b.n + u.b.p)
+         = (w.b.p + u.b.n) + ((v.b.n + u.b.p) + (w.b.n + v.b.p)); ring)⟩
+    (qNonneg_add d (qAdd v (qNeg u)) (qAdd w (qNeg v)) h1 h2)
+
+theorem qLe_add (d : Nat) (u1 v1 u2 v2 : Quad) (h1 : qLe d u1 v1) (h2 : qLe d u2 v2) :
+    qLe d (qAdd u1 u2) (qAdd v1 v2) :=
+  qNonneg_congr d (qAdd (qAdd v1 (qNeg u1)) (qAdd v2 (qNeg u2))) (qAdd (qAdd v1 v2) (qNeg (qAdd u1 u2)))
+    ⟨(show ((v1.a.p + u1.a.n) + (v2.a.p + u2.a.n)) + ((v1.a.n + v2.a.n) + (u1.a.p + u2.a.p))
+         = ((v1.a.p + v2.a.p) + (u1.a.n + u2.a.n)) + ((v1.a.n + u1.a.p) + (v2.a.n + u2.a.p)); ring),
+     (show ((v1.b.p + u1.b.n) + (v2.b.p + u2.b.n)) + ((v1.b.n + v2.b.n) + (u1.b.p + u2.b.p))
+         = ((v1.b.p + v2.b.p) + (u1.b.n + u2.b.n)) + ((v1.b.n + u1.b.p) + (v2.b.n + u2.b.p)); ring)⟩
+    (qNonneg_add d (qAdd v1 (qNeg u1)) (qAdd v2 (qNeg u2)) h1 h2)
+
+theorem qLe_neg (d : Nat) (u v : Quad) (h : qLe d u v) : qLe d (qNeg v) (qNeg u) :=
+  qNonneg_congr d (qAdd v (qNeg u)) (qAdd (qNeg u) (qNeg (qNeg v)))
+    ⟨(show (v.a.p + u.a.n) + (u.a.p + v.a.n) = (u.a.n + v.a.p) + (v.a.n + u.a.p); ring),
+     (show (v.b.p + u.b.n) + (u.b.p + v.b.n) = (u.b.n + v.b.p) + (v.b.n + u.b.p); ring)⟩
+    h
+
+theorem qLe_scale (d c : Nat) (u v : Quad) (h : qLe d u v) : qLe d (qScale c u) (qScale c v) :=
+  qNonneg_congr d (qScale c (qAdd v (qNeg u))) (qAdd (qScale c v) (qNeg (qScale c u)))
+    ⟨(show c * (v.a.p + u.a.n) + (c * v.a.n + c * u.a.p) = (c * v.a.p + c * u.a.n) + c * (v.a.n + u.a.p); ring),
+     (show c * (v.b.p + u.b.n) + (c * v.b.n + c * u.b.p) = (c * v.b.p + c * u.b.n) + c * (v.b.n + u.b.p); ring)⟩
+    (qNonneg_scale d c (qAdd v (qNeg u)) h)
+
+theorem qLe_scale_cancel (d c : Nat) (u v : Quad) (hc : 1 ≤ c) (h : qLe d (qScale c u) (qScale c v)) :
+    qLe d u v :=
+  qNonneg_scale_cancel d c (qAdd v (qNeg u)) hc
+    (qNonneg_congr d (qAdd (qScale c v) (qNeg (qScale c u))) (qScale c (qAdd v (qNeg u)))
+      ⟨(show (c * v.a.p + c * u.a.n) + c * (v.a.n + u.a.p) = c * (v.a.p + u.a.n) + (c * v.a.n + c * u.a.p); ring),
+       (show (c * v.b.p + c * u.b.n) + c * (v.b.n + u.b.p) = c * (v.b.p + u.b.n) + (c * v.b.n + c * u.b.p); ring)⟩
+      h)
+
+-- Clean Bool-splitting helpers (no dependent match needed)
+
+theorem qAbs_bounds_aux (d : Nat) (u : Quad) (b : Bool) :
+    qNonnegBool d u = b →
+    qNonneg d (Lifted.cond b u (qNeg u)) ∧
+    qLe d (qNeg (Lifted.cond b u (qNeg u))) u ∧
+    qLe d u (Lifted.cond b u (qNeg u)) :=
+  induction b with
+  | true => fun hb =>
+      have hu : qNonneg d u := qNonnegBool_sound d u hb;
+      have hlo : qLe d (qNeg u) u :=
+        qNonneg_congr d (qAdd u u) (qAdd u (qNeg (qNeg u)))
+          ⟨(show (u.a.p + u.a.p) + (u.a.n + u.a.n) = (u.a.p + u.a.p) + (u.a.n + u.a.n); ring),
+           (show (u.b.p + u.b.p) + (u.b.n + u.b.n) = (u.b.p + u.b.p) + (u.b.n + u.b.n); ring)⟩
+          (qNonneg_add d u u hu hu);
+      ⟨hu, ⟨hlo, qLe_refl d u⟩⟩
+  | false => fun hb =>
+      have hnu : qNonneg d (qNeg u) := qNonnegBool_false_neg d u hb;
+      have hhi : qLe d u (qNeg u) := qNonneg_add d (qNeg u) (qNeg u) hnu hnu;
+      have hlo : qLe d (qNeg (qNeg u)) u :=
+        qLe_congr d u u (qNeg (qNeg u)) u
+          ⟨(show u.a.p + u.a.n = u.a.p + u.a.n; rfl), (show u.b.p + u.b.n = u.b.p + u.b.n; rfl)⟩
+          (qEq_refl u) (qLe_refl d u);
+      ⟨hnu, ⟨hlo, hhi⟩⟩
+
+theorem qAbs_bounds (d : Nat) (u : Quad) :
+    qNonneg d (qAbs d u) ∧ qLe d (qNeg (qAbs d u)) u ∧ qLe d u (qAbs d u) :=
+  qAbs_bounds_aux d u (qNonnegBool d u) rfl
+
+theorem qLe_abs_of_sym_bound_aux (d : Nat) (u M : Quad) (hlo : qLe d (qNeg M) u) (hhi : qLe d u M) (b : Bool) :
+    qLe d (Lifted.cond b u (qNeg u)) M :=
+  induction b with
+  | true => hhi
+  | false =>
+      qLe_congr d (qNeg u) (qNeg (qNeg M)) (qNeg u) M (qEq_refl (qNeg u))
+        ⟨(show M.a.p + M.a.n = M.a.p + M.a.n; rfl), (show M.b.p + M.b.n = M.b.p + M.b.n; rfl)⟩
+        (qLe_neg d (qNeg M) u hlo)
+
+theorem qLe_abs_of_sym_bound (d : Nat) (u M : Quad) (hlo : qLe d (qNeg M) u) (hhi : qLe d u M) :
+    qLe d (qAbs d u) M :=
+  qLe_abs_of_sym_bound_aux d u M hlo hhi (qNonnegBool d u)
+
+theorem qScale_abs_of_sym_bound_aux (d Dw : Nat) (u M : Quad)
+    (hlo : qLe d (qNeg M) (qScale Dw u)) (hhi : qLe d (qScale Dw u) M) (b : Bool) :
+    qLe d (qScale Dw (Lifted.cond b u (qNeg u))) M :=
+  induction b with
+  | true => hhi
+  | false =>
+      qLe_congr d (qNeg (qScale Dw u)) (qNeg (qNeg M)) (qScale Dw (qNeg u)) M
+        (qEq_refl _)
+        ⟨(show M.a.p + M.a.n = M.a.p + M.a.n; rfl), (show M.b.p + M.b.n = M.b.p + M.b.n; rfl)⟩
+        (qLe_neg d (qNeg M) (qScale Dw u) hlo)
+
+theorem qScale_le_of_nonneg (d k B : Nat) (u : Quad) (hk : k ≤ B) (hu : qNonneg d u) :
+    qLe d (qScale k u) (qScale B u) :=
+  induction Lifted.Nat.le_elim k B hk with
+  | intro m hm =>
+      qNonneg_congr d (qScale m u) (qAdd (qScale B u) (qNeg (qScale k u)))
+        ⟨(show m * u.a.p + (B * u.a.n + k * u.a.p) = (B * u.a.p + k * u.a.n) + m * u.a.n; rw [hm]; ring),
+         (show m * u.b.p + (B * u.b.n + k * u.b.p) = (B * u.b.p + k * u.b.n) + m * u.b.n; rw [hm]; ring)⟩
+        (qNonneg_scale d m u hu)
+
+theorem qMulZ_abs_bound (d : Nat) (z : Z) (B : Nat) (w : Quad)
+    (hlo : zLe (Z.mk 0 B) z) (hhi : zLe z (Z.mk B 0)) :
+    qLe d (qNeg (qScale B (qAbs d w))) (qMulZ z w) ∧
+    qLe d (qMulZ z w) (qScale B (qAbs d w)) :=
+  have hz_le : zAbs z ≤ B :=
+    have h1 : 1 * zAbs z ≤ B :=
+      zScale_abs_le 1 z B
+        (zEq_le_right (Z.mk 0 B) z (zScale 1 z) hlo (show z.p + 1 * z.n = 1 * z.p + z.n; ring))
+        (zEq_le_left (zScale 1 z) z (Z.mk B 0) (show 1 * z.p + z.n = z.p + 1 * z.n; ring) hhi);
+    rw [← (ring : 1 * zAbs z = zAbs z)]; h1;
+  have hwb := qAbs_bounds d w;
+  have hsc_le : qLe d (qScale (zAbs z) (qAbs d w)) (qScale B (qAbs d w)) :=
+    qScale_le_of_nonneg d (zAbs z) B (qAbs d w) hz_le (And.left hwb);
+  induction natDiff_cases z.p z.n with
+  | inl hp =>
+      have heq : qEq (qMulZ z w) (qScale (zAbs z) w) :=
+        ⟨(show (z.p * w.a.p + z.n * w.a.n) + zAbs z * w.a.n = zAbs z * w.a.p + (z.p * w.a.n + z.n * w.a.p); rw [hp]; ring),
+         (show (z.p * w.b.p + z.n * w.b.n) + zAbs z * w.b.n = zAbs z * w.b.p + (z.p * w.b.n + z.n * w.b.p); rw [hp]; ring)⟩;
+      have h1 : qLe d (qScale (zAbs z) (qNeg (qAbs d w))) (qScale (zAbs z) w) :=
+        qLe_scale d (zAbs z) (qNeg (qAbs d w)) w (And.left (And.right hwb));
+      have h2 : qLe d (qScale (zAbs z) w) (qScale (zAbs z) (qAbs d w)) :=
+        qLe_scale d (zAbs z) w (qAbs d w) (And.right (And.right hwb));
+      ⟨qLe_trans d (qNeg (qScale B (qAbs d w))) (qNeg (qScale (zAbs z) (qAbs d w))) (qMulZ z w)
+         (qLe_neg d (qScale (zAbs z) (qAbs d w)) (qScale B (qAbs d w)) hsc_le)
+         (qLe_congr d (qScale (zAbs z) (qNeg (qAbs d w))) (qScale (zAbs z) w)
+           (qNeg (qScale (zAbs z) (qAbs d w))) (qMulZ z w)
+           (qEq_refl (qNeg (qScale (zAbs z) (qAbs d w)))) (qEq_symm _ _ heq) h1),
+       qLe_trans d (qMulZ z w) (qScale (zAbs z) (qAbs d w)) (qScale B (qAbs d w))
+         (qLe_congr d (qScale (zAbs z) w) (qScale (zAbs z) (qAbs d w))
+           (qMulZ z w) (qScale (zAbs z) (qAbs d w))
+           (qEq_symm _ _ heq) (qEq_refl _) h2) hsc_le⟩
+  | inr hn =>
+      have heq : qEq (qMulZ z w) (qScale (zAbs z) (qNeg w)) :=
+        ⟨(show (z.p * w.a.p + z.n * w.a.n) + zAbs z * w.a.p = zAbs z * w.a.n + (z.p * w.a.n + z.n * w.a.p); rw [hn]; ring),
+         (show (z.p * w.b.p + z.n * w.b.n) + zAbs z * w.b.p = zAbs z * w.b.n + (z.p * w.b.n + z.n * w.b.p); rw [hn]; ring)⟩;
+      have h1 : qLe d (qNeg (qAbs d w)) (qNeg w) := qLe_neg d w (qAbs d w) (And.right (And.right hwb));
+      have h2 : qLe d (qNeg w) (qAbs d w) :=
+        qLe_congr d (qNeg w) (qNeg (qNeg (qAbs d w))) (qNeg w) (qAbs d w)
+          (qEq_refl (qNeg w))
+          ⟨(show (qAbs d w).a.p + (qAbs d w).a.n = (qAbs d w).a.p + (qAbs d w).a.n; rfl),
+           (show (qAbs d w).b.p + (qAbs d w).b.n = (qAbs d w).b.p + (qAbs d w).b.n; rfl)⟩
+          (qLe_neg d (qNeg (qAbs d w)) w (And.left (And.right hwb)));
+      have hs1 : qLe d (qScale (zAbs z) (qNeg (qAbs d w))) (qScale (zAbs z) (qNeg w)) :=
+        qLe_scale d (zAbs z) (qNeg (qAbs d w)) (qNeg w) h1;
+      have hs2 : qLe d (qScale (zAbs z) (qNeg w)) (qScale (zAbs z) (qAbs d w)) :=
+        qLe_scale d (zAbs z) (qNeg w) (qAbs d w) h2;
+      ⟨qLe_trans d (qNeg (qScale B (qAbs d w))) (qNeg (qScale (zAbs z) (qAbs d w))) (qMulZ z w)
+         (qLe_neg d (qScale (zAbs z) (qAbs d w)) (qScale B (qAbs d w)) hsc_le)
+         (qLe_congr d (qScale (zAbs z) (qNeg (qAbs d w))) (qScale (zAbs z) (qNeg w))
+           (qNeg (qScale (zAbs z) (qAbs d w))) (qMulZ z w)
+           (qEq_refl (qNeg (qScale (zAbs z) (qAbs d w)))) (qEq_symm _ _ heq) hs1),
+       qLe_trans d (qMulZ z w) (qScale (zAbs z) (qAbs d w)) (qScale B (qAbs d w))
+         (qLe_congr d (qScale (zAbs z) (qNeg w)) (qScale (zAbs z) (qAbs d w))
+           (qMulZ z w) (qScale (zAbs z) (qAbs d w))
+           (qEq_symm _ _ heq) (qEq_refl _) hs2) hsc_le⟩
+
+-- Quadratic-Integer Vectors, Weights, Affine Decompositions & Strong Duality
+
+inductive QuadVec : Type
+  | nil : QuadVec
+  | cons (q : Quad) (t : QuadVec) : QuadVec
+
+inductive QuadWeights : Type
+  | nil : QuadWeights
+  | cons (w : Quad) (t : QuadWeights) : QuadWeights
+
+def qVecAt (v : QuadVec) : Nat → Quad :=
+  induction v with
+  | nil => fun k => qZero
+  | cons q t ih => fun k => (induction k with | zero => q | succ j _ => ih j)
+
+def sameLenQuad (ws : QuadWeights) : Verts → Bool :=
+  induction ws with
+  | nil => fun V => (induction V with | nil => Bool.true | cons v Vt _ => Bool.false)
+  | cons w wt ih => fun V => (induction V with | nil => Bool.false | cons v Vt _ => ih Vt)
+
+def sumQuadW (ws : QuadWeights) : Quad :=
+  induction ws with
+  | nil => qZero
+  | cons w wt ih => qAdd w ih
+
+def l1QuadW (d : Nat) (ws : QuadWeights) : Quad :=
+  induction ws with
+  | nil => qZero
+  | cons w wt ih => qAdd (qAbs d w) ih
+
+def combQuadAt (ws : QuadWeights) : Verts → Nat → Quad :=
+  induction ws with
+  | nil => fun V k => qZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => qZero
+      | cons v Vt _ => qAdd (qMulZ (vecAt v k) w) (ih Vt k))
+
+def qDotFrom (y : Vec) : (Nat → Quad) → Nat → Quad :=
+  induction y with
+  | nil => fun f k => qZero
+  | cons a ys ih => fun f k => qAdd (qMulZ a (f k)) (ih f (Nat.succ k))
+
+def qDotZVec (y : Vec) : QuadVec → Quad :=
+  induction y with
+  | nil => fun v => qZero
+  | cons a ys ih => fun v =>
+      (induction v with
+      | nil => qZero
+      | cons b vs _ => qAdd (qMulZ a b) (ih vs))
+
+def qDotQuad (d : Nat) (u : QuadVec) : QuadVec → Quad :=
+  induction u with
+  | nil => fun v => qZero
+  | cons a us ih => fun v =>
+      (induction v with
+      | nil => qZero
+      | cons b vs _ => qAdd (qMul d a b) (ih vs))
+
+def wQuadDotFrom (y : Vec) (ws : QuadWeights) : Verts → Nat → Quad :=
+  induction ws with
+  | nil => fun V k => qZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => qZero
+      | cons v Vt _ => qAdd (qMulZ (dotFrom y (vecAt v) k) w) (ih Vt k))
+
+def IsQuadAffineDecomp (V : Verts) (x : QuadVec) (Dx : Nat) (ws : QuadWeights) (Dw : Nat) : Prop :=
+  sameLenQuad ws V = Bool.true ∧
+  (1 ≤ Dw) ∧
+  qEq (sumQuadW ws) (qOfNat Dw) ∧
+  (∀ (k : Nat), qEq (qScale Dw (qVecAt x k)) (qScale Dx (combQuadAt ws V k)))
+
+-- Bilinearity for qDotFrom
+
+theorem qDotFrom_congr (y : Vec) (f g : Nat → Quad) (h : ∀ (k : Nat), qEq (f k) (g k)) :
+    ∀ (j : Nat), qEq (qDotFrom y f j) (qDotFrom y g j) :=
+  induction y with
+  | nil => fun j => qEq_refl qZero
+  | cons a ys ih => fun j =>
+      qEq_add (qMulZ a (f j)) (qMulZ a (g j)) (qDotFrom ys f (Nat.succ j)) (qDotFrom ys g (Nat.succ j))
+        (qEq_mulZ_right a (f j) (g j) (h j)) (ih (Nat.succ j))
+
+theorem qDotFrom_scale (y : Vec) (c : Nat) (f : Nat → Quad) :
+    ∀ (j : Nat), qEq (qDotFrom y (fun (k : Nat) => qScale c (f k)) j) (qScale c (qDotFrom y f j)) :=
+  induction y with
+  | nil => fun j => ⟨(show 0 + c * 0 = c * 0 + 0; ring), (show 0 + c * 0 = c * 0 + 0; ring)⟩
+  | cons a ys ih => fun j =>
+      qEq_trans _ (qAdd (qScale c (qMulZ a (f j))) (qScale c (qDotFrom ys f (Nat.succ j)))) _
+        (qEq_add _ _ _ _ (qMulZ_qScale a c (f j)) (ih (Nat.succ j)))
+        (qEq_symm _ _ (qScale_qAdd c (qMulZ a (f j)) (qDotFrom ys f (Nat.succ j))))
+
+theorem qDotFrom_add (y : Vec) (f g : Nat → Quad) :
+    ∀ (j : Nat), qEq (qDotFrom y (fun (k : Nat) => qAdd (f k) (g k)) j) (qAdd (qDotFrom y f j) (qDotFrom y g j)) :=
+  induction y with
+  | nil => fun j => qEq_refl qZero
+  | cons a ys ih => fun j =>
+      qEq_trans _ (qAdd (qAdd (qMulZ a (f j)) (qMulZ a (g j))) (qAdd (qDotFrom ys f (Nat.succ j)) (qDotFrom ys g (Nat.succ j)))) _
+        (qEq_add _ _ _ _ (qMulZ_qAdd a (f j) (g j)) (ih (Nat.succ j)))
+        (qAdd_assoc_comm4 (qMulZ a (f j)) (qMulZ a (g j)) (qDotFrom ys f (Nat.succ j)) (qDotFrom ys g (Nat.succ j)))
+
+theorem qDotFrom_zero (y : Vec) : ∀ (j : Nat), qEq (qDotFrom y (fun (k : Nat) => qZero) j) qZero :=
+  induction y with
+  | nil => fun j => qEq_refl qZero
+  | cons a ys ih => fun j =>
+      qEq_trans _ (qAdd qZero qZero) qZero
+        (qEq_add _ qZero _ qZero
+          ⟨(show (a.p * 0 + a.n * 0) + 0 = 0 + (a.p * 0 + a.n * 0); ring),
+           (show (a.p * 0 + a.n * 0) + 0 = 0 + (a.p * 0 + a.n * 0); ring)⟩
+          (ih (Nat.succ j)))
+        (qEq_refl qZero)
+
+theorem zMul_assoc (a b c : Z) : zEq (zMul a (zMul b c)) (zMul (zMul a b) c) :=
+  show (a.p * (b.p * c.p + b.n * c.n) + a.n * (b.p * c.n + b.n * c.p))
+       + ((a.p * b.p + a.n * b.n) * c.n + (a.p * b.n + a.n * b.p) * c.p)
+     = ((a.p * b.p + a.n * b.n) * c.p + (a.p * b.n + a.n * b.p) * c.n)
+       + (a.p * (b.p * c.n + b.n * c.p) + a.n * (b.p * c.p + b.n * c.n));
+  ring
+
+theorem qDotFrom_mulZ_vec (y : Vec) (w : Quad) (f : Nat → Z) :
+    ∀ (j : Nat), qEq (qDotFrom y (fun (k : Nat) => qMulZ (f k) w) j) (qMulZ (dotFrom y f j) w) :=
+  induction y with
+  | nil => fun j =>
+      ⟨(show 0 + (0 * w.a.n + 0 * w.a.p) = (0 * w.a.p + 0 * w.a.n) + 0; ring),
+       (show 0 + (0 * w.b.n + 0 * w.b.p) = (0 * w.b.p + 0 * w.b.n) + 0; ring)⟩
+  | cons a ys ih => fun j =>
+      have h1 : qEq (qMulZ a (qMulZ (f j) w)) (qMulZ (zMul a (f j)) w) :=
+        ⟨zMul_assoc a (f j) w.a, zMul_assoc a (f j) w.b⟩;
+      qEq_trans _ (qAdd (qMulZ (zMul a (f j)) w) (qMulZ (dotFrom ys f (Nat.succ j)) w)) _
+        (qEq_add _ _ _ _ h1 (ih (Nat.succ j)))
+        ⟨zEq_symm _ _ (zMul_zAdd_left (zMul a (f j)) (dotFrom ys f (Nat.succ j)) w.a),
+         zEq_symm _ _ (zMul_zAdd_left (zMul a (f j)) (dotFrom ys f (Nat.succ j)) w.b)⟩
+
+theorem qDotFrom_combQuad (y : Vec) (ws : QuadWeights) :
+    ∀ (V : Verts) (j : Nat), qEq (qDotFrom y (combQuadAt ws V) j) (wQuadDotFrom y ws V j) :=
+  induction ws with
+  | nil => fun V j => qDotFrom_zero y j
+  | cons w wt ih => fun V j =>
+      (induction V with
+      | nil => qDotFrom_zero y j
+      | cons v Vt _ =>
+          qEq_trans _ (qAdd (qDotFrom y (fun (k : Nat) => qMulZ (vecAt v k) w) j) (qDotFrom y (combQuadAt wt Vt) j)) _
+            (qDotFrom_add y (fun (k : Nat) => qMulZ (vecAt v k) w) (combQuadAt wt Vt) j)
+            (qEq_add _ _ _ _ (qDotFrom_mulZ_vec y w (vecAt v) j) (ih Vt j)))
+
+theorem qDotFrom_shift (y : Vec) (f : Nat → Quad) :
+    ∀ (j : Nat), qDotFrom y (fun (k : Nat) => f (Nat.succ k)) j = qDotFrom y f (Nat.succ j) :=
+  induction y with
+  | nil => fun j => rfl
+  | cons a ys ih => fun j => congrArg (qAdd (qMulZ a (f (Nat.succ j)))) (ih (Nat.succ j))
+
+theorem qDotZVec_qEq_qDotFrom (y : Vec) :
+    ∀ (v : QuadVec), qEq (qDotZVec y v) (qDotFrom y (qVecAt v) 0) :=
+  induction y with
+  | nil => fun v => qEq_refl qZero
+  | cons a ys ih => fun v =>
+      (induction v with
+      | nil => qEq_symm _ qZero (qDotFrom_zero (Vec.cons a ys) 0)
+      | cons b vs _ =>
+          have hsh : qDotFrom ys (qVecAt vs) 0 = qDotFrom ys (qVecAt (QuadVec.cons b vs)) 1 :=
+            qDotFrom_shift ys (qVecAt (QuadVec.cons b vs)) 0;
+          show qEq (qAdd (qMulZ a b) (qDotZVec ys vs)) (qAdd (qMulZ a b) (qDotFrom ys (qVecAt (QuadVec.cons b vs)) 1));
+          rw [← hsh];
+          qEq_add (qMulZ a b) (qMulZ a b) (qDotZVec ys vs) (qDotFrom ys (qVecAt vs) 0)
+            (qEq_refl (qMulZ a b)) (ih vs))
+
+-- Dual bound over arbitrary Q[sqrt(d)] signed affine decompositions
+
+def checkVertsSym (y : Vec) (B : Nat) (V : Verts) : Bool :=
+  induction V with
+  | nil => Bool.true
+  | cons v Vt ih => Lifted.band (zInSymBound B (dotVec y v)) ih
+
+theorem wQuadDotFrom_bound (d : Nat) (y : Vec) (B : Nat) (ws : QuadWeights) :
+    ∀ (V : Verts), sameLenQuad ws V = Bool.true → checkVertsSym y B V = Bool.true →
+      qLe d (qNeg (qScale B (l1QuadW d ws))) (wQuadDotFrom y ws V 0) ∧
+      qLe d (wQuadDotFrom y ws V 0) (qScale B (l1QuadW d ws)) :=
+  induction ws with
+  | nil => fun V =>
+      (induction V with
+      | nil => fun hsl hcv =>
+          ⟨qLe_congr d qZero qZero (qNeg (qScale B qZero)) qZero
+             ⟨(show 0 + B * 0 = B * 0 + 0; ring), (show 0 + B * 0 = B * 0 + 0; ring)⟩
+             (qEq_refl qZero) (qLe_refl d qZero),
+           qLe_congr d qZero qZero qZero (qScale B qZero)
+             (qEq_refl qZero) ⟨(show 0 + B * 0 = B * 0 + 0; ring), (show 0 + B * 0 = B * 0 + 0; ring)⟩
+             (qLe_refl d qZero)⟩
+      | cons v Vt _ => fun hsl hcv => Lifted.ff_elim hsl)
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => fun hsl hcv => Lifted.ff_elim hsl
+      | cons v Vt _ => fun hsl hcv =>
+          have hp1 := Lifted.band_elim hcv;
+          have hp2 := Lifted.band_elim (And.left hp1);
+          have heqv : zEq (dotVec y v) (dotFrom y (vecAt v) 0) := dotVec_zEq_dotFrom y v;
+          have hlo_v : zLe (Z.mk 0 B) (dotFrom y (vecAt v) 0) := zEq_le_right (Z.mk 0 B) (dotVec y v) _ (And.left hp2) heqv;
+          have hhi_v : zLe (dotFrom y (vecAt v) 0) (Z.mk B 0) :=
+            zEq_le_left _ (dotVec y v) (Z.mk B 0) (zEq_symm _ _ heqv) (And.right hp2);
+          have hhead := qMulZ_abs_bound d (dotFrom y (vecAt v) 0) B w hlo_v hhi_v;
+          have htail := ih Vt hsl (And.right hp1);
+          have hneg_add : qEq (qAdd (qNeg (qScale B (qAbs d w))) (qNeg (qScale B (l1QuadW d wt))))
+                              (qNeg (qScale B (qAdd (qAbs d w) (l1QuadW d wt)))) :=
+            qEq_trans _ (qNeg (qAdd (qScale B (qAbs d w)) (qScale B (l1QuadW d wt)))) _
+              ⟨(show (B * (qAbs d w).a.n + B * (l1QuadW d wt).a.n) + (B * (qAbs d w).a.p + B * (l1QuadW d wt).a.p)
+                   = (B * (qAbs d w).a.n + B * (l1QuadW d wt).a.n) + (B * (qAbs d w).a.p + B * (l1QuadW d wt).a.p); rfl),
+               (show (B * (qAbs d w).b.n + B * (l1QuadW d wt).b.n) + (B * (qAbs d w).b.p + B * (l1QuadW d wt).b.p)
+                   = (B * (qAbs d w).b.n + B * (l1QuadW d wt).b.n) + (B * (qAbs d w).b.p + B * (l1QuadW d wt).b.p); rfl)⟩
+              (qEq_neg _ _ (qEq_symm _ _ (qScale_qAdd B (qAbs d w) (l1QuadW d wt))));
+          ⟨qLe_congr d _ _ _ _ hneg_add (qEq_refl _)
+             (qLe_add d _ _ _ _ (And.left hhead) (And.left htail)),
+           qLe_congr d _ _ _ _ (qEq_refl _) (qEq_symm _ _ (qScale_qAdd B (qAbs d w) (l1QuadW d wt)))
+             (qLe_add d _ _ _ _ (And.right hhead) (And.right htail))⟩)
+
+def checkQuadDual (d : Nat) (V : Verts) (x : QuadVec) (Dx : Nat) (y : Vec) (B : Nat) (R : Quad) (Q : Nat) : Bool :=
+  Lifted.band (Nat.ble 1 Dx)
+    (Lifted.band (Nat.ble 1 B)
+      (Lifted.band (checkVertsSym y B V)
+        (qLeBool d (qScale (B * Dx) R) (qScale Q (qAbs d (qDotZVec y x))))))
+
+theorem quad_dual_rom_sound (d : Nat) (V : Verts) (x : QuadVec) (Dx : Nat) (y : Vec) (B : Nat) (R : Quad) (Q : Nat)
+    (hdual : checkQuadDual d V x Dx y B R Q = Bool.true) :
+    ∀ (ws : QuadWeights) (Dw : Nat),
+      IsQuadAffineDecomp V x Dx ws Dw → qLe d (qScale Dw R) (qScale Q (l1QuadW d ws)) :=
+  have hp1 := Lifted.band_elim hdual;
+  have hp2 := Lifted.band_elim (And.right hp1);
+  have hp3 := Lifted.band_elim (And.right hp2);
+  have hBDx_pos : 1 ≤ B * Dx := nat_mul_pos B Dx (And.left hp2) (And.left hp1);
+  have hR_le : qLe d (qScale (B * Dx) R) (qScale Q (qAbs d (qDotZVec y x))) :=
+    qNonnegBool_sound d _ (And.right hp3);
+  fun ws Dw hdec =>
+    have hsl : sameLenQuad ws V = Bool.true := And.left hdec;
+    have hcomb : ∀ (k : Nat), qEq (qScale Dw (qVecAt x k)) (qScale Dx (combQuadAt ws V k)) :=
+      And.right (And.right (And.right hdec));
+    have heq_dot : qEq (qScale Dw (qDotZVec y x)) (qScale Dx (wQuadDotFrom y ws V 0)) :=
+      have h0 : qEq (qScale Dw (qDotZVec y x)) (qScale Dw (qDotFrom y (qVecAt x) 0)) :=
+        qEq_scale Dw _ _ (qDotZVec_qEq_qDotFrom y x);
+      have h1 : qEq (qScale Dw (qDotFrom y (qVecAt x) 0))
+                    (qDotFrom y (fun (k : Nat) => qScale Dw (qVecAt x k)) 0) :=
+        qEq_symm _ _ (qDotFrom_scale y Dw (qVecAt x) 0);
+      have h2 : qEq (qDotFrom y (fun (k : Nat) => qScale Dw (qVecAt x k)) 0)
+                    (qDotFrom y (fun (k : Nat) => qScale Dx (combQuadAt ws V k)) 0) :=
+        qDotFrom_congr y _ _ hcomb 0;
+      have h3 : qEq (qDotFrom y (fun (k : Nat) => qScale Dx (combQuadAt ws V k)) 0)
+                    (qScale Dx (qDotFrom y (combQuadAt ws V) 0)) :=
+        qDotFrom_scale y Dx (combQuadAt ws V) 0;
+      have h4 : qEq (qScale Dx (qDotFrom y (combQuadAt ws V) 0))
+                    (qScale Dx (wQuadDotFrom y ws V 0)) :=
+        qEq_scale Dx _ _ (qDotFrom_combQuad y ws V 0);
+      qEq_trans _ _ _ h0 (qEq_trans _ _ _ h1 (qEq_trans _ _ _ h2 (qEq_trans _ _ _ h3 h4)));
+    have hbd := wQuadDotFrom_bound d y B ws V hsl (And.left hp3);
+    have hlo_dx : qLe d (qNeg (qScale (B * Dx) (l1QuadW d ws))) (qScale Dw (qDotZVec y x)) :=
+      qLe_congr d (qScale Dx (qNeg (qScale B (l1QuadW d ws)))) (qScale Dx (wQuadDotFrom y ws V 0))
+        (qNeg (qScale (B * Dx) (l1QuadW d ws))) (qScale Dw (qDotZVec y x))
+        ⟨(show Dx * (B * (l1QuadW d ws).a.n) + (B * Dx) * (l1QuadW d ws).a.p
+             = (B * Dx) * (l1QuadW d ws).a.n + Dx * (B * (l1QuadW d ws).a.p); ring),
+         (show Dx * (B * (l1QuadW d ws).b.n) + (B * Dx) * (l1QuadW d ws).b.p
+             = (B * Dx) * (l1QuadW d ws).b.n + Dx * (B * (l1QuadW d ws).b.p); ring)⟩
+        (qEq_symm _ _ heq_dot)
+        (qLe_scale d Dx _ _ (And.left hbd));
+    have hhi_dx : qLe d (qScale Dw (qDotZVec y x)) (qScale (B * Dx) (l1QuadW d ws)) :=
+      qLe_congr d (qScale Dx (wQuadDotFrom y ws V 0)) (qScale Dx (qScale B (l1QuadW d ws)))
+        (qScale Dw (qDotZVec y x)) (qScale (B * Dx) (l1QuadW d ws))
+        (qEq_symm _ _ heq_dot)
+        ⟨(show Dx * (B * (l1QuadW d ws).a.p) + (B * Dx) * (l1QuadW d ws).a.n
+             = (B * Dx) * (l1QuadW d ws).a.p + Dx * (B * (l1QuadW d ws).a.n); ring),
+         (show Dx * (B * (l1QuadW d ws).b.p) + (B * Dx) * (l1QuadW d ws).b.n
+             = (B * Dx) * (l1QuadW d ws).b.p + Dx * (B * (l1QuadW d ws).b.n); ring)⟩
+        (qLe_scale d Dx _ _ (And.right hbd));
+    have habs_le : qLe d (qScale Dw (qAbs d (qDotZVec y x))) (qScale (B * Dx) (l1QuadW d ws)) :=
+      qScale_abs_of_sym_bound_aux d Dw (qDotZVec y x) (qScale (B * Dx) (l1QuadW d ws))
+        hlo_dx hhi_dx (qNonnegBool d (qDotZVec y x));
+    have hstep1 : qLe d (qScale (B * Dx) (qScale Dw R)) (qScale Q (qScale Dw (qAbs d (qDotZVec y x)))) :=
+      qLe_congr d (qScale Dw (qScale (B * Dx) R)) (qScale Dw (qScale Q (qAbs d (qDotZVec y x))))
+        (qScale (B * Dx) (qScale Dw R)) (qScale Q (qScale Dw (qAbs d (qDotZVec y x))))
+        (qScale_comm Dw (B * Dx) R) (qScale_comm Dw Q (qAbs d (qDotZVec y x)))
+        (qLe_scale d Dw _ _ hR_le);
+    have hstep2 : qLe d (qScale Q (qScale Dw (qAbs d (qDotZVec y x)))) (qScale (B * Dx) (qScale Q (l1QuadW d ws))) :=
+      qLe_congr d (qScale Q (qScale Dw (qAbs d (qDotZVec y x)))) (qScale Q (qScale (B * Dx) (l1QuadW d ws)))
+        (qScale Q (qScale Dw (qAbs d (qDotZVec y x)))) (qScale (B * Dx) (qScale Q (l1QuadW d ws)))
+        (qEq_refl _) (qScale_comm Q (B * Dx) (l1QuadW d ws))
+        (qLe_scale d Q _ _ habs_le);
+    qLe_scale_cancel d (B * Dx) (qScale Dw R) (qScale Q (l1QuadW d ws)) hBDx_pos
+      (qLe_trans d _ _ _ hstep1 hstep2)
+
+-- Fast QuadVec combination & primal checker
+
+def qVecIsZero (v : QuadVec) : Bool :=
+  induction v with
+  | nil => Bool.true
+  | cons q t ih => Lifted.band (qBeq q qZero) ih
+
+def qVecBeq (a : QuadVec) : QuadVec → Bool :=
+  induction a with
+  | nil => fun b => qVecIsZero b
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => Lifted.band (qBeq x qZero) (qVecIsZero xs)
+      | cons y ys _ => Lifted.band (qBeq x y) (ih ys))
+
+def qVecAdd (a : QuadVec) : QuadVec → QuadVec :=
+  induction a with
+  | nil => fun b => b
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => QuadVec.cons x xs
+      | cons y ys _ => QuadVec.cons (qAdd x y) (ih ys))
+
+def qVecScale (c : Nat) (v : QuadVec) : QuadVec :=
+  induction v with
+  | nil => QuadVec.nil
+  | cons x xs ih => QuadVec.cons (qScale c x) ih
+
+def qVecOfVecMulQ (v : Vec) (w : Quad) : QuadVec :=
+  induction v with
+  | nil => QuadVec.nil
+  | cons z zs ih => QuadVec.cons (qMulZ z w) ih
+
+def qVecComb (ws : QuadWeights) : Verts → QuadVec :=
+  induction ws with
+  | nil => fun V => QuadVec.nil
+  | cons w wt ih => fun V =>
+      (induction V with
+      | nil => QuadVec.nil
+      | cons v Vt _ => qVecAdd (qVecOfVecMulQ v w) (ih Vt))
+
+theorem qVecIsZero_sound (v : QuadVec) : qVecIsZero v = Bool.true → ∀ (k : Nat), qEq (qVecAt v k) qZero :=
+  induction v with
+  | nil => fun h k => qEq_refl qZero
+  | cons q t ih => fun h k =>
+      have hp := Lifted.band_elim h;
+      (induction k with
+      | zero => show qEq q qZero; qBeq_sound q qZero (And.left hp)
+      | succ j _ => show qEq (qVecAt t j) qZero; ih (And.right hp) j)
+
+theorem qVecBeq_sound (a : QuadVec) : ∀ (b : QuadVec), qVecBeq a b = Bool.true → ∀ (k : Nat), qEq (qVecAt a k) (qVecAt b k) :=
+  induction a with
+  | nil => fun b h k => qEq_symm (qVecAt b k) qZero (qVecIsZero_sound b h k)
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => fun h k =>
+          have hp := Lifted.band_elim h;
+          (induction k with
+          | zero => show qEq x qZero; qBeq_sound x qZero (And.left hp)
+          | succ j _ => show qEq (qVecAt xs j) qZero; qVecIsZero_sound xs (And.right hp) j)
+      | cons y ys _ => fun h k =>
+          have hp := Lifted.band_elim h;
+          (induction k with
+          | zero => show qEq x y; qBeq_sound x y (And.left hp)
+          | succ j _ => show qEq (qVecAt xs j) (qVecAt ys j); ih ys (And.right hp) j))
+
+theorem qVecAt_qVecScale (c : Nat) (v : QuadVec) :
+    ∀ (k : Nat), qEq (qVecAt (qVecScale c v) k) (qScale c (qVecAt v k)) :=
+  induction v with
+  | nil => fun k => ⟨(show 0 + c * 0 = c * 0 + 0; ring), (show 0 + c * 0 = c * 0 + 0; ring)⟩
+  | cons x xs ih => fun k =>
+      (induction k with
+      | zero => qEq_refl (qScale c x)
+      | succ j _ => ih j)
+
+theorem qVecAt_qVecOfVecMulQ (v : Vec) (w : Quad) :
+    ∀ (k : Nat), qEq (qVecAt (qVecOfVecMulQ v w) k) (qMulZ (vecAt v k) w) :=
+  induction v with
+  | nil => fun k =>
+      ⟨(show 0 + (0 * w.a.n + 0 * w.a.p) = (0 * w.a.p + 0 * w.a.n) + 0; ring),
+       (show 0 + (0 * w.b.n + 0 * w.b.p) = (0 * w.b.p + 0 * w.b.n) + 0; ring)⟩
+  | cons z zs ih => fun k =>
+      (induction k with
+      | zero => qEq_refl (qMulZ z w)
+      | succ j _ => ih j)
+
+theorem qVecAt_qVecAdd (a : QuadVec) :
+    ∀ (b : QuadVec) (k : Nat), qEq (qVecAt (qVecAdd a b) k) (qAdd (qVecAt a k) (qVecAt b k)) :=
+  induction a with
+  | nil => fun b k =>
+      ⟨(show (qVecAt b k).a.p + (0 + (qVecAt b k).a.n) = (0 + (qVecAt b k).a.p) + (qVecAt b k).a.n; ring),
+       (show (qVecAt b k).b.p + (0 + (qVecAt b k).b.n) = (0 + (qVecAt b k).b.p) + (qVecAt b k).b.n; ring)⟩
+  | cons x xs ih => fun b =>
+      (induction b with
+      | nil => fun k =>
+          ⟨(show (qVecAt (QuadVec.cons x xs) k).a.p + ((qVecAt (QuadVec.cons x xs) k).a.n + 0)
+               = ((qVecAt (QuadVec.cons x xs) k).a.p + 0) + (qVecAt (QuadVec.cons x xs) k).a.n; ring),
+           (show (qVecAt (QuadVec.cons x xs) k).b.p + ((qVecAt (QuadVec.cons x xs) k).b.n + 0)
+               = ((qVecAt (QuadVec.cons x xs) k).b.p + 0) + (qVecAt (QuadVec.cons x xs) k).b.n; ring)⟩
+      | cons y ys _ => fun k =>
+          (induction k with
+          | zero => qEq_refl (qAdd x y)
+          | succ j _ => ih ys j))
+
+theorem qVecAt_qVecComb (ws : QuadWeights) :
+    ∀ (V : Verts) (k : Nat), qEq (qVecAt (qVecComb ws V) k) (combQuadAt ws V k) :=
+  induction ws with
+  | nil => fun V k => qEq_refl qZero
+  | cons w wt ih => fun V k =>
+      (induction V with
+      | nil => qEq_refl qZero
+      | cons v Vt _ =>
+          qEq_trans _ (qAdd (qVecAt (qVecOfVecMulQ v w) k) (qVecAt (qVecComb wt Vt) k)) _
+            (qVecAt_qVecAdd (qVecOfVecMulQ v w) (qVecComb wt Vt) k)
+            (qEq_add _ _ _ _ (qVecAt_qVecOfVecMulQ v w k) (ih Vt k)))
+
+def checkQuadPrimal (d : Nat) (V : Verts) (x : QuadVec) (Dx : Nat) (ws : QuadWeights) (Dw : Nat) (R : Quad) (Q : Nat) : Bool :=
+  Lifted.band (sameLenQuad ws V)
+    (Lifted.band (Nat.ble 1 Dw)
+      (Lifted.band (qBeq (sumQuadW ws) (qOfNat Dw))
+        (Lifted.band (qVecBeq (qVecScale Dw x) (qVecScale Dx (qVecComb ws V)))
+          (qBeq (qScale Q (l1QuadW d ws)) (qScale Dw R)))))
+
+theorem quad_primal_sound (d : Nat) (V : Verts) (x : QuadVec) (Dx : Nat) (ws : QuadWeights) (Dw : Nat) (R : Quad) (Q : Nat)
+    (hprimal : checkQuadPrimal d V x Dx ws Dw R Q = Bool.true) :
+    IsQuadAffineDecomp V x Dx ws Dw ∧ qEq (qScale Q (l1QuadW d ws)) (qScale Dw R) :=
+  have hp1 := Lifted.band_elim hprimal;
+  have hp2 := Lifted.band_elim (And.right hp1);
+  have hp3 := Lifted.band_elim (And.right hp2);
+  have hp4 := Lifted.band_elim (And.right hp3);
+  have hcomb : ∀ (k : Nat), qEq (qScale Dw (qVecAt x k)) (qScale Dx (combQuadAt ws V k)) :=
+    fun k =>
+      qEq_trans _ (qVecAt (qVecScale Dw x) k) _
+        (qEq_symm _ _ (qVecAt_qVecScale Dw x k))
+        (qEq_trans _ (qVecAt (qVecScale Dx (qVecComb ws V)) k) _
+          (qVecBeq_sound (qVecScale Dw x) (qVecScale Dx (qVecComb ws V)) (And.left hp4) k)
+          (qEq_trans _ (qScale Dx (qVecAt (qVecComb ws V) k)) _
+            (qVecAt_qVecScale Dx (qVecComb ws V) k)
+            (qEq_scale Dx _ _ (qVecAt_qVecComb ws V k))));
+  ⟨⟨And.left hp1, ⟨And.left hp2, ⟨qBeq_sound (sumQuadW ws) (qOfNat Dw) (And.left hp3), hcomb⟩⟩⟩,
+   qBeq_sound (qScale Q (l1QuadW d ws)) (qScale Dw R) (And.right hp4)⟩
+
+theorem quad_strong_duality_rom_sound
+    (d : Nat) (V : Verts) (x : QuadVec) (Dx : Nat) (y : Vec) (B : Nat)
+    (ws0 : QuadWeights) (Dw0 : Nat) (R : Quad) (Q : Nat)
+    (hnorm : qBeq (qDotQuad d x x) (qOfNat (Dx * Dx)) = Bool.true)
+    (hdual : checkQuadDual d V x Dx y B R Q = Bool.true)
+    (hprimal : checkQuadPrimal d V x Dx ws0 Dw0 R Q = Bool.true) :
+    qEq (qDotQuad d x x) (qOfNat (Dx * Dx)) ∧
+    (∀ (ws : QuadWeights) (Dw : Nat),
+      IsQuadAffineDecomp V x Dx ws Dw → qLe d (qScale Dw R) (qScale Q (l1QuadW d ws))) ∧
+    (Exists (fun (ws : QuadWeights) => Exists (fun (Dw : Nat) =>
+      IsQuadAffineDecomp V x Dx ws Dw ∧ qEq (qScale Q (l1QuadW d ws)) (qScale Dw R)))) :=
+  ⟨qBeq_sound (qDotQuad d x x) (qOfNat (Dx * Dx)) hnorm,
+   ⟨quad_dual_rom_sound d V x Dx y B R Q hdual,
+    Exists.intro ws0 (Exists.intro Dw0 (quad_primal_sound d V x Dx ws0 Dw0 R Q hprimal))⟩⟩
+
+end MagicFarkas

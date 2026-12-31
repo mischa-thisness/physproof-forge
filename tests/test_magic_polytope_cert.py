@@ -10,20 +10,35 @@ import unittest
 from unittest import mock
 
 from campaigns.magic_polytope_cert import (
+    CCZ_SYMM_THEORY_FILES,
+    _deaccelerate_nat_ops_ndjson,
+    _elaborate_magic_cic0,
+    ccz_3q_orbits_and_sparse_primal,
     default_magic_certificate_specs,
     enumerate_stabilizer_vertices,
+    exact_quad_1q_specs,
     generate_magic_polytope_receipt,
     locate_noetheron_wasm,
+    pauli_index_to_label,
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
+    qutrit_strange_strong_duality_data,
+    render_ccz_attained_cic0_source,
+    render_ccz_lower_cic0_source,
 )
+from forge.cic0.elab import CicError, Elaborator
+from forge.cic0.export import export_closure
 from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
+    CCZ_ATTAINED_EXACT_CONE_SHA256,
+    CCZ_LOWER_EXACT_CONE_SHA256,
     KERNEL_AUTHORITY,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    assert_unconditional_cic0_theorem,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
+    validate_named_magic_state,
     validate_primal_rom_decomposition,
 )
 
@@ -75,6 +90,70 @@ def _valid_receipt() -> dict:
             {"id": "mutant_smuggled_axiom", "rejected": True},
         ],
     }
+
+
+def _tiny_unconditional_closures() -> tuple[str, str, str, str]:
+    """Tiny pure-CIC_0 closures (`PA`, dependent `∀ b, Dep b`, negation `Empty -> False`, implication `PA -> PB`)."""
+    src = """
+inductive False : Prop
+inductive Bit : Type | z : Bit | o : Bit
+inductive PA : Prop | mk : PA
+inductive PB : Prop | mk : PB
+inductive Dep (b : Bit) : Prop | mk : Dep b
+theorem thm_uncond : PA := PA.mk
+theorem thm_dep : ∀ (b : Bit), Dep b := fun b => Dep.mk
+theorem thm_neg : False → False := fun h => h
+theorem thm_impl : PA → PB := fun _ => PB.mk
+"""
+    el = Elaborator()
+    el.load(src)
+    return (
+        export_closure(el.env, ["thm_uncond"]),
+        export_closure(el.env, ["thm_dep"]),
+        export_closure(el.env, ["thm_neg"]),
+        export_closure(el.env, ["thm_impl"]),
+    )
+
+
+def _valid_ccz_receipt() -> dict:
+    rec = _valid_receipt()
+    rec["certificates"].extend([
+        {
+            "id": "magic_3q_ccz_rom_lower",
+            "decl": "MagicFarkas.cert_magic_3q_ccz_rom_lower",
+            "kind": "rom_lower_bound",
+            "tier": "zero_axiom",
+            "axioms": [],
+            "quots_used": [],
+            "opaques_used": [],
+            "kernel_wasm_ok": True,
+            "kernel_proves_target": True,
+            "kernel_changed_builtins": [],
+            "kernel_wasm_ms": 115.0,
+            "kernel_statement_and_type_cone_sha256": CCZ_LOWER_EXACT_CONE_SHA256,
+            "noetheron_wasm_ok": True,
+            "noetheron_flags": 0,
+            "noetheron_wasm_ms": 3.2,
+        },
+        {
+            "id": "magic_3q_ccz_rom_attained",
+            "decl": "MagicFarkas.cert_magic_3q_ccz_rom_attained",
+            "kind": "rom_attained",
+            "tier": "zero_axiom",
+            "axioms": [],
+            "quots_used": [],
+            "opaques_used": [],
+            "kernel_wasm_ok": True,
+            "kernel_proves_target": True,
+            "kernel_changed_builtins": [],
+            "kernel_wasm_ms": 140.0,
+            "kernel_statement_and_type_cone_sha256": CCZ_ATTAINED_EXACT_CONE_SHA256,
+            "noetheron_wasm_ok": True,
+            "noetheron_flags": 0,
+            "noetheron_wasm_ms": 3.8,
+        },
+    ])
+    return rec
 
 
 class TestMagicFarkasGuard(unittest.TestCase):
@@ -255,8 +334,125 @@ class TestMagicFarkasGuard(unittest.TestCase):
             self.assertEqual(len(line["coords"]), 3)
             self.assertEqual(len({tuple(pt) for pt in line["coords"]}), 3)
 
+    def _named_states(self) -> dict[str, dict]:
+        specs = {q["state"]: q["spec"] for q in exact_quad_1q_specs()}
+        specs["|CCZ>"] = ccz_3q_orbits_and_sparse_primal()
+        specs["|Strange>"] = qutrit_strange_strong_duality_data()["spec"]
+        return {
+            name: {k: spec[k] for k in ("vertices", "target_num", "target_den", "d") if k in spec}
+            for name, spec in specs.items()
+        }
+
+    def test_named_magic_states_pass(self) -> None:
+        # The guard counts the states from gates and the targets from amplitudes, the campaign from Pauli groups.
+        states = self._named_states()
+        for name, spec in states.items():
+            validate_named_magic_state(name, **spec)
+        self.assertEqual({name: len(spec["vertices"]) for name, spec in states.items()},
+                         {"|H>": 6, "|T>": 6, "|CCZ>": 1080, "|Strange>": 12})
+
+    def test_named_magic_state_rejects_wrong_vertices_only(self) -> None:
+        for name, spec in self._named_states().items():
+            verts = tuple(spec["vertices"])
+            flipped = (*verts[0][:-1], 1 - verts[0][-1])
+            for what, bad in (("missing", verts[1:]), ("twice", (*verts, verts[0])), ("no state", (flipped, *verts[1:]))):
+                with self.subTest(name=name, what=what), self.assertRaisesRegex(MagicFarkasGuardError, "each once"):
+                    validate_named_magic_state(name, **{**spec, "vertices": bad})
+
+    def test_named_magic_state_rejects_another_state_only(self) -> None:
+        states = self._named_states()
+        zero = tuple(int(set(pauli_index_to_label(i, 3)) <= {"I", "Z"}) for i in range(63))
+        for name, change in (
+            ("|CCZ>", {"target_num": zero, "target_den": 1}),  # |000>
+            ("|H>", {"target_num": ((0, 1), (0, 1), (0, 0))}),  # (X + Y)/sqrt(2)
+            ("|T>", {"d": 2}),
+            ("|Strange>", {"target_num": states["|Strange>"]["vertices"][0]}),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(MagicFarkasGuardError, "different state"):
+                validate_named_magic_state(name, **{**states[name], **change})
+
+
+    def test_unconditional_cic0_theorem_passes(self) -> None:
+        uncond_nd, dep_nd, neg_nd, _ = _tiny_unconditional_closures()
+        out = assert_unconditional_cic0_theorem(uncond_nd, "thm_uncond")
+        self.assertTrue(out["unconditional"])
+        out_pin = assert_unconditional_cic0_theorem(
+            uncond_nd,
+            "thm_uncond",
+            expected_cone_sha256=out["kernel_statement_and_type_cone_sha256"],
+        )
+        self.assertEqual(out_pin["kernel_statement_and_type_cone_sha256"], out["kernel_statement_and_type_cone_sha256"])
+        self.assertTrue(assert_unconditional_cic0_theorem(dep_nd, "thm_dep")["unconditional"])
+        self.assertTrue(assert_unconditional_cic0_theorem(neg_nd, "thm_neg")["unconditional"])
+
+    def test_unconditional_cic0_rejects_implication_only(self) -> None:
+        _, _, _, impl_nd = _tiny_unconditional_closures()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "conditional implication"):
+            assert_unconditional_cic0_theorem(impl_nd, "thm_impl")
+
+    def test_unconditional_cic0_rejects_cone_drift_only(self) -> None:
+        uncond_nd, _, _, _ = _tiny_unconditional_closures()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "drifted from pinned exact bound"):
+            assert_unconditional_cic0_theorem(uncond_nd, "thm_uncond", expected_cone_sha256="0" * 64)
+
+    def test_valid_ccz_receipt_passes(self) -> None:
+        validate_magic_cert_receipt(_valid_ccz_receipt())
+
+    def test_receipt_rejects_conditional_implication_as_bound(self) -> None:
+        rec = _valid_ccz_receipt()
+        rec["certificates"][1]["requires_lemma"] = "magic_3q_ccz_rom_lower_orbits"
+        with self.assertRaisesRegex(MagicFarkasGuardError, "conditional implication"):
+            validate_magic_cert_receipt(rec)
+        rec2 = _valid_ccz_receipt()
+        rec2["certificates"][1]["conditional"] = True
+        with self.assertRaisesRegex(MagicFarkasGuardError, "conditional implication"):
+            validate_magic_cert_receipt(rec2)
+
+    def test_receipt_rejects_ccz_cone_drift_only(self) -> None:
+        rec = _valid_ccz_receipt()
+        rec["certificates"][1]["kernel_statement_and_type_cone_sha256"] = "c" * 64
+        with self.assertRaisesRegex(MagicFarkasGuardError, "drifted from pinned exact bound"):
+            validate_magic_cert_receipt(rec)
+
 
 class TestMagicPolytopeCampaign(unittest.TestCase):
+    def test_ccz_unconditional_cic0_exact_cone_and_mutants_stdlib_only(self) -> None:
+        ccz = ccz_3q_orbits_and_sparse_primal()
+        el_low = _elaborate_magic_cic0(
+            render_ccz_lower_cic0_source("cert_magic_3q_ccz_rom_lower", ccz),
+            theory_files=CCZ_SYMM_THEORY_FILES,
+        )
+        el_att = _elaborate_magic_cic0(
+            render_ccz_attained_cic0_source("cert_magic_3q_ccz_rom_attained", ccz),
+            theory_files=CCZ_SYMM_THEORY_FILES,
+        )
+        low_nd = _deaccelerate_nat_ops_ndjson(
+            export_closure(el_low.env, ["MagicFarkas.cert_magic_3q_ccz_rom_lower"])
+        )
+        att_nd = _deaccelerate_nat_ops_ndjson(
+            export_closure(el_att.env, ["MagicFarkas.cert_magic_3q_ccz_rom_attained"])
+        )
+        low_pin = assert_unconditional_cic0_theorem(
+            low_nd,
+            "MagicFarkas.cert_magic_3q_ccz_rom_lower",
+            expected_cone_sha256=CCZ_LOWER_EXACT_CONE_SHA256,
+        )
+        att_pin = assert_unconditional_cic0_theorem(
+            att_nd,
+            "MagicFarkas.cert_magic_3q_ccz_rom_attained",
+            expected_cone_sha256=CCZ_ATTAINED_EXACT_CONE_SHA256,
+        )
+        self.assertTrue(low_pin["unconditional"])
+        self.assertTrue(att_pin["unconditional"])
+        # Tampered bound (9 -> 8) and non-symmetric dual are both rejected fail-closed.
+        bad_bound = {**ccz, "dual_bound_abs": 8}
+        bad_nonsym = {**ccz, "dual_y": (0, *ccz["dual_y"][1:])}
+        for bad_src in (
+            render_ccz_lower_cic0_source("mut_low_bad_bound", bad_bound),
+            render_ccz_lower_cic0_source("mut_low_nonsym", bad_nonsym),
+        ):
+            with self.assertRaises(CicError):
+                _elaborate_magic_cic0(bad_src, theory_files=CCZ_SYMM_THEORY_FILES)
     def test_stabilizer_vertex_enumeration_exact_counts(self) -> None:
         v1 = enumerate_stabilizer_vertices(1)
         v2 = enumerate_stabilizer_vertices(2)
@@ -289,7 +485,7 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.skipTest("Local noetheron.wasm is not available")
         _, kwasm = locate_kernel(None)  # a kernel that is there but fails its self-test is an error, not a skip
         with tempfile.TemporaryDirectory(prefix="pp-magic-e2e-") as td:
-            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS (< 1s total)
+            specs = default_magic_certificate_specs()[:3]  # 1q_T, 1q_H, 2q_CS; the exact certificates always come
             # Is the certificate right? The time budget would answer how busy this machine is, so it is lifted here;
             # test_rejects_... above checks that the guard enforces it.
             validate = partial(validate_magic_cert_receipt, max_wasm_ms=float("inf"))
@@ -301,17 +497,34 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
                     specs=specs,
                 )
             validate(receipt)
-            self.assertEqual(len(receipt["certificates"]), 4)
-            cert_ids = {c["id"] for c in receipt["certificates"]}
-            self.assertIn("magic_2q_cs_exact_rom", cert_ids)
+            proved = {c["id"]: (c["kind"], c["full_rom_exact_label"], c["full_rom_exact_proved"]) for c in receipt["certificates"][3:]}
+            self.assertEqual(proved, {
+                "magic_2q_cs_exact_rom": ("strong_duality_exact_rom", "11/5", True),
+                "magic_qutrit_strange_exact_rom": ("strong_duality_exact_rom", "3", True),
+                "magic_3q_ccz_rom_lower": ("rom_lower_bound", "23/9", False),
+                "magic_3q_ccz_rom_attained": ("rom_attained", "23/9", False),
+                "magic_1q_h_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(2)", True),
+                "magic_1q_t_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(3)", True),
+            })
+            by_id = {c["id"]: c for c in receipt["certificates"]}
+            self.assertLess(by_id["magic_3q_ccz_rom_lower"]["ndjson_raw_bytes"], 650_000)
+            self.assertEqual(
+                by_id["magic_3q_ccz_rom_lower"]["kernel_statement_and_type_cone_sha256"],
+                CCZ_LOWER_EXACT_CONE_SHA256,
+            )
+            self.assertEqual(
+                by_id["magic_3q_ccz_rom_attained"]["kernel_statement_and_type_cone_sha256"],
+                CCZ_ATTAINED_EXACT_CONE_SHA256,
+            )
             for cert in receipt["certificates"]:
                 self.assertTrue(cert["kernel_proves_target"], cert["id"])
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
+                self.assertEqual(cert["axioms"], [], cert["id"])
             sd_cert = next(c for c in receipt["certificates"] if c["id"] == "magic_2q_cs_exact_rom")
             self.assertEqual(sd_cert["primal_support_vertices"], 10)
             self.assertEqual(sd_cert["axioms"], [])
             self.assertEqual(sd_cert["noetheron_flags"], 0)
-            self.assertEqual(len(receipt["tamper_mutants"]), 5)
+            self.assertEqual(len(receipt["tamper_mutants"]), 8)
             self.assertTrue(all(m["rejected"] for m in receipt["tamper_mutants"]))
             self.assertEqual(receipt["primal_dual_cs_2q"]["support_vertices"], 10)
             pm_meas = receipt["peres_mermin_e3_benchmarks"]["measurements"]

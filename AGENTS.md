@@ -34,14 +34,15 @@ Layer 6.5 zero-trust off-kernel synthesis, exact `Q4.11` CROWN BaB certificate r
 
 ## 2. Repository Hygiene & Zero-PII Hard Stop
 - **Zero PII / Zero Secrets:** Never commit surnames, personal emails, local home paths, workstation hostnames, private/Tailscale IPs, or bearer/API tokens in code, docs, fixtures, or receipts.
+- **A GitHub Release Is Permanent:** Zenodo turns every published GitHub release of this repository, also a pre-release, into a public record with a DOI, and after 30 days a record goes only for a serious reason. So publish a release only for a version that Mischa wants archived. A plain tag or a draft release makes no record. `.zenodo.json` describes the record, and `docs_gate.py check` holds its author, title and licence to `CITATION.cff`.
 - **Maintain `CHANGELOG.md`:** Document notable guard, campaign, emitter, or documentation changes under `## [Unreleased]` (Keep a Changelog 1.1.0).
 - **Mutation Coverage:** Whenever adding a new fail-closed guard check in `guards/` or `campaigns/`, add both a positive + negative unit test in `tests/` and a corresponding single-guard weakening mutant in `guards/guard_mutation.py`.
 
 ## 3. Mandatory Verification Gate
 Run all three zero-dependency checks before finalizing any change:
 ```bash
-python -m unittest discover -s tests -v                         # Expect: 1,108 tests across 112 test files PASS
+python -m unittest discover -s tests -v                         # Expect: 1,402 tests across 125 test files PASS
 # The same tests, several files at a time (as in CI): python tools/run_tests.py
-python -m guards.guard_mutation --repo . --workers 4            # Expect: 346/346 killed (0 survived) across 66 modules
+python -m guards.guard_mutation --repo . --workers 4            # Expect: 522/522 killed (0 survived) across 77 modules
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
