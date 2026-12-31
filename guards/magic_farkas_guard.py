@@ -15,12 +15,26 @@ import functools
 import json
 from typing import Any, Callable, Mapping, Sequence
 
+from guards.ndjson_pin import NdjsonClosure, compute_ndjson_kernel_pin, parse_ndjson_lines
 from guards.pple_receipt import assert_zero_pii
 
 KERNEL_AUTHORITY = 0
 SCHEMA_MAGIC_FARKAS_RECEIPT = "physproof-magic-farkas-cert/v1"
 MAX_WASM_VERIFY_MS = 200.0
 MIN_TAMPER_MUTANTS = 3
+CCZ_LOWER_EXACT_CONE_SHA256 = (
+    "468cf9f774e6becc316d8a172b929c4f8eeb1faa4d4ee7ebc3274e039a81240b"
+)
+CCZ_ATTAINED_EXACT_CONE_SHA256 = (
+    "5f3a8a3fcb2029fc54bf7d8267f86bc230c17dbff6e9f86c5ec611b252d33e0a"
+)
+UNCONDITIONAL_BOUND_KINDS = frozenset({
+    "farkas_separation",
+    "strong_duality_exact_rom",
+    "quad_strong_duality_exact_rom",
+    "rom_lower_bound",
+    "rom_attained",
+})
 
 
 class MagicFarkasGuardError(ValueError):
@@ -275,6 +289,96 @@ def validate_named_magic_state(
         raise MagicFarkasGuardError(f"{name}: the target is a different state")
 
 
+def _expr_is_closed(exprs: Mapping[int, Mapping[str, Any]], root_eid: int) -> bool:
+    """Return True iff `root_eid` contains no free de Bruijn variable (every `bvar < binder_depth`)."""
+    seen: set[tuple[int, int]] = set()
+    stack: list[tuple[int, int]] = [(root_eid, 0)]
+    while stack:
+        eid, depth = stack.pop()
+        if (eid, depth) in seen:
+            continue
+        seen.add((eid, depth))
+        rec = exprs.get(eid)
+        if rec is None:
+            return False
+        if "bvar" in rec:
+            if int(rec["bvar"]) >= depth:
+                return False
+        elif "app" in rec:
+            stack.append((int(rec["app"]["fn"]), depth))
+            stack.append((int(rec["app"]["arg"]), depth))
+        elif "lam" in rec:
+            stack.append((int(rec["lam"]["type"]), depth))
+            stack.append((int(rec["lam"]["body"]), depth + 1))
+        elif "forallE" in rec:
+            stack.append((int(rec["forallE"]["type"]), depth))
+            stack.append((int(rec["forallE"]["body"]), depth + 1))
+        elif "letE" in rec:
+            stack.append((int(rec["letE"]["type"]), depth))
+            stack.append((int(rec["letE"]["value"]), depth))
+            stack.append((int(rec["letE"]["body"]), depth + 1))
+        elif "proj" in rec:
+            stack.append((int(rec["proj"]["struct"]), depth))
+        elif "mdata" in rec:
+            stack.append((int(rec["mdata"]["expr"]), depth))
+    return True
+
+
+def _strip_mdata(exprs: Mapping[int, Mapping[str, Any]], eid: int) -> int:
+    while "mdata" in exprs.get(eid, {}):
+        eid = int(exprs[eid]["mdata"]["expr"])
+    return eid
+
+
+def _is_false_const(closure: NdjsonClosure, eid: int) -> bool:
+    rec = closure.exprs.get(_strip_mdata(closure.exprs, eid), {})
+    if "const" not in rec:
+        return False
+    return closure.names.get(int(rec["const"]["name"])) == "False"
+
+
+def assert_unconditional_cic0_theorem(
+    ndjson_text: str,
+    decl: str,
+    *,
+    expected_cone_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Fail-closed check that `decl` is a zero-axiom unconditional theorem (not `P -> Q`) matching its cone pin."""
+    try:
+        cl = parse_ndjson_lines(ndjson_text.splitlines())
+    except Exception as exc:
+        raise MagicFarkasGuardError(f"closure parse failed for {decl}: {exc}") from exc
+
+    pin = compute_ndjson_kernel_pin(cl, decl, tier="zero_axiom")
+    if not pin.get("policy_ok"):
+        raise MagicFarkasGuardError(
+            f"{decl}: zero_axiom policy failed: {pin.get('policy_violations')}"
+        )
+
+    _, payload = cl.decls[decl]
+    ty_eid = _strip_mdata(cl.exprs, int(payload["type"]))
+    ty_rec = cl.exprs.get(ty_eid, {})
+    if "forallE" in ty_rec:
+        body_eid = int(ty_rec["forallE"]["body"])
+        if _expr_is_closed(cl.exprs, body_eid) and not _is_false_const(cl, body_eid):
+            raise MagicFarkasGuardError(
+                f"{decl} is a conditional implication (P -> Q), not an unconditional bound"
+            )
+
+    if expected_cone_sha256 is not None and pin["kernel_statement_and_type_cone_sha256"] != expected_cone_sha256:
+        raise MagicFarkasGuardError(
+            f"{decl} statement cone drifted from pinned exact bound: "
+            f"{pin['kernel_statement_and_type_cone_sha256']} != {expected_cone_sha256}"
+        )
+
+    return {
+        "decl": decl,
+        "unconditional": True,
+        "kernel_statement_sha256": pin["kernel_statement_sha256"],
+        "kernel_statement_and_type_cone_sha256": pin["kernel_statement_and_type_cone_sha256"],
+    }
+
+
 def validate_magic_cert_receipt(
     receipt: Mapping[str, Any],
     *,
@@ -324,6 +428,22 @@ def validate_magic_cert_receipt(
         if not (0.0 <= n_ms < max_wasm_ms):
             raise MagicFarkasGuardError(
                 f"{cid}: noetheron_wasm_ms={n_ms} exceeds < {max_wasm_ms} ms budget"
+            )
+        is_conditional = bool(cert.get("conditional")) or bool(cert.get("requires_lemma"))
+        if is_conditional and (
+            cert.get("kind") in UNCONDITIONAL_BOUND_KINDS or cert.get("full_rom_exact_proved") is True
+        ):
+            raise MagicFarkasGuardError(
+                f"{cid}: conditional implication cannot be labelled as an unconditional bound ({cert.get('kind')!r})"
+            )
+        pinned_cone = {
+            "magic_3q_ccz_rom_lower": CCZ_LOWER_EXACT_CONE_SHA256,
+            "magic_3q_ccz_rom_attained": CCZ_ATTAINED_EXACT_CONE_SHA256,
+        }.get(cid)
+        if pinned_cone is not None and cert.get("kernel_statement_and_type_cone_sha256") != pinned_cone:
+            raise MagicFarkasGuardError(
+                f"{cid}: statement cone hash drifted from pinned exact bound "
+                f"({cert.get('kernel_statement_and_type_cone_sha256')!r} != {pinned_cone!r})"
             )
 
     mutants = receipt.get("tamper_mutants")

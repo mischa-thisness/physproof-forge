@@ -45,10 +45,13 @@ from forge.nanoda_fastpath import (
 )
 from forge.ym_cic0_cert import _deaccelerate_nat_ops_ndjson
 from guards.magic_farkas_guard import (
+    CCZ_ATTAINED_EXACT_CONE_SHA256,
+    CCZ_LOWER_EXACT_CONE_SHA256,
     KERNEL_AUTHORITY,
     MAX_WASM_VERIFY_MS,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
+    assert_unconditional_cic0_theorem,
     validate_farkas_witness_spec,
     validate_magic_cert_receipt,
     validate_named_magic_state,
@@ -58,9 +61,9 @@ from guards.magic_farkas_guard import (
 REPO_ROOT = Path(__file__).resolve().parent.parent
 THEORY_DIR = REPO_ROOT / "forge" / "cic0" / "theory"
 THEORY_PATH = THEORY_DIR / "magic_farkas.cic0"
-BASE_THEORY_FILES = ("base.cic0", "algebra.cic0", "magic_farkas.cic0")
-QUAD_THEORY_FILES = (*BASE_THEORY_FILES, "magic_quad.cic0")
-CCZ_SYMM_THEORY_FILES = (*QUAD_THEORY_FILES, "magic_ccz_symm.cic0")
+BASE_THEORY_FILES = ("base.cic0", "magic_farkas.cic0")
+QUAD_THEORY_FILES = ("base.cic0", "algebra.cic0", "magic_farkas.cic0", "magic_quad.cic0")
+CCZ_SYMM_THEORY_FILES = ("base.cic0", "magic_farkas.cic0", "magic_ccz_symm.cic0")
 
 _NOETHERON_NODE_HARNESS = r"""
 const fs = require('fs');
@@ -838,20 +841,59 @@ def _render_ccz_orbits_and_target(sfx: str, ccz: Mapping[str, Any]) -> str:
     )
 
 
-def render_ccz_lower_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]) -> str:
-    """No signed decomposition of the target over the 1,080 listed vertices has an L1 norm below rom_num/rom_den."""
-    sfx = theorem_short_name
+def _fmt_dual_trit_fn(sfx: str, vec63: Sequence[int]) -> str:
+    """Format an O(1) 3-level P1-dispatch `P3 -> Trit` witness."""
+    trit = {-1: "Trit.neg", 0: "Trit.zero", 1: "Trit.pos"}
+    arr = [0] + list(vec63)
+    if len(arr) != 64 or any(v not in trit for v in arr):
+        raise ValueError("dual Trit witness requires 63 entries in {-1, 0, 1}")
+    ps = ("I", "X", "Y", "Z")
+
+    def row_c(a: int, b: int) -> str:
+        base = a * 16 + b * 4
+        return (
+            f"(induction c with | I => {trit[arr[base]]} | X => {trit[arr[base + 1]]} "
+            f"| Y => {trit[arr[base + 2]]} | Z => {trit[arr[base + 3]]})"
+        )
+
+    def row_b(a: int) -> str:
+        return "(induction b with " + " ".join(f"| {ps[b]} => {row_c(a, b)}" for b in range(4)) + ")"
+
+    body = "(induction a with " + " ".join(f"| {ps[a]} => {row_b(a)}" for a in range(4)) + ")"
+    return f"def dualH_{sfx} (p : P3) : Trit := induction p with | mk a b c => {body}\n"
+
+
+def _ccz_dual_params(ccz: Mapping[str, Any]) -> tuple[int, int, int, int, int, tuple[int, ...], int, int]:
+    """Return `(target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack)` for CCZ lower certs."""
     target_den, bound, rom_num = ccz["target_den"], ccz["dual_bound_abs"], ccz["rom_num"]
     subspaces = sum(len(orb["perms"]) for orb in ccz["orbits"])
+    dual_y = tuple(ccz["dual_y"])
+    scale = max(abs(v) for v in dual_y) if any(dual_y) else 1
+    if all(v % scale == 0 for v in dual_y):
+        half_y = tuple(v // scale for v in dual_y)
+    else:
+        scale, half_y = 1, dual_y
+    y0 = int(ccz["dual_y0"])
+    y0_p, y0_n = (y0, 0) if y0 >= 0 else (0, -y0)
+    lo_slack = max(0, (bound + y0_p - y0_n) // scale)
+    return target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack
+
+
+def render_ccz_lower_cic0_source(theorem_short_name: str, ccz: Mapping[str, Any]) -> str:
+    """No signed decomposition of the target over the 1,080 listed vertices has an L1 norm below rom_num/bound."""
+    sfx = theorem_short_name
+    target_den, bound, rom_num, subspaces, scale, half_y, y0, lo_slack = _ccz_dual_params(ccz)
     return (
         _render_ccz_orbits_and_target(sfx, ccz)
-        + f"def dual_{sfx} : Z64 := {_fmt_z64_from_63(ccz['dual_y'])}\n\n"
-        f"theorem {sfx} :\n"
+        + _fmt_dual_trit_fn(sfx, half_y)
+        + f"\ntheorem {sfx} :\n"
         f"    (countVerts7 (expandOrbits orbits_{sfx}) = 8 * {subspaces}) ∧\n"
         f"    (∀ (ws : SignedWeights) (Dw : Nat),\n"
         f"      IsSignedAffineDecomp7 (expandOrbits orbits_{sfx}) target_{sfx} {target_den} ws Dw →\n"
         f"      {rom_num} * Dw ≤ {bound} * l1SignedW ws) :=\n"
-        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dual_{sfx} {target_den} {_fmt_z(ccz['dual_y0'])} {bound} {rom_num} {subspaces} rfl rfl\n\n"
+        f"  rom7_lower_sound orbits_{sfx} target_{sfx} dualH_{sfx} "
+        f"{target_den} {scale} {_fmt_z(y0)} {bound} {lo_slack} {rom_num} {subspaces} "
+        f"rfl rfl rfl rfl rfl rfl rfl\n\n"
         "end MagicFarkas\n"
     )
 
@@ -1138,7 +1180,7 @@ def compile_and_verify_ccz_rom_cic0(
     kernel_wasm_path: Path | None = None,
     noetheron_wasm_path: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """RoM(|CCZ>) = 23/9 as two closures, lower bound and attainment, so that each stays within the time budget."""
+    """RoM(|CCZ>) = 23/9 as two unconditional closures: universal dual lower bound and primal attainment."""
     lower, attained = (
         _export_and_dual_verify_cic0(
             cert_id=cert_id,
@@ -1155,6 +1197,12 @@ def compile_and_verify_ccz_rom_cic0(
             ("magic_3q_ccz_rom_attained", render_ccz_attained_cic0_source, "rom_attained"),
         )
     )
+    for cert, pinned_cone in (
+        (lower, CCZ_LOWER_EXACT_CONE_SHA256),
+        (attained, CCZ_ATTAINED_EXACT_CONE_SHA256),
+    ):
+        nd_text = gzip.decompress((out_dir / cert["ndjson_gz_filename"]).read_bytes()).decode("utf-8")
+        assert_unconditional_cic0_theorem(nd_text, cert["decl"], expected_cone_sha256=pinned_cone)
     return lower, attained
 
 
@@ -1834,7 +1882,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         shutil.copy2(args.out_dir / "lab-magic.json", args.export_live_dir / "lab-magic.json")
 
     for c in receipt["certificates"]:
-        relation = "<=" if c["kind"] == "rom_attained" else "=" if c["full_rom_exact_proved"] else ">="
+        relation = (
+            "<="
+            if c["kind"] == "rom_attained"
+            else "="
+            if c["full_rom_exact_proved"]
+            else ">="
+        )
         print(
             f"[PASS] {c['id']:30s} | {c['n_qubits']}q ({c['full_vertex_count']:4d} verts -> {c['projected_vertex_count']:2d} proj) | "
             f"RoM{relation}{c['full_rom_lower_bound']:7s} | kernel.wasm={c['kernel_wasm_ms']:6.2f} ms ({c['kernel_decls']} decls, axioms={len(c['axioms'])}) | "

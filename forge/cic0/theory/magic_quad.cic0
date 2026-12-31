@@ -26,14 +26,6 @@ theorem band_false_elim {a b : Bool} : Lifted.band a b = Bool.false → (a = Boo
   | false => fun h => Or.inl rfl
   | true => fun h => Or.inr h
 
-theorem nat_lt_or_le (a : Nat) : ∀ (b : Nat), (a ≤ b) ∨ (Nat.succ b ≤ a) :=
-  induction a with
-  | zero => fun b => Or.inl rfl
-  | succ a' ih => fun b =>
-      (induction b with
-      | zero => Or.inr rfl
-      | succ b' _ => ih b')
-
 theorem nat_ble_false_to_lt (a : Nat) : ∀ (b : Nat), Nat.ble a b = Bool.false → Nat.succ b ≤ a :=
   induction a with
   | zero => fun b h => Lifted.ff_elim (Eq.symm h)
@@ -41,12 +33,6 @@ theorem nat_ble_false_to_lt (a : Nat) : ∀ (b : Nat), Nat.ble a b = Bool.false 
       (induction b with
       | zero => fun h => rfl
       | succ b' _ => fun h => ih b' h)
-
-theorem nat_le_of_lt (a b : Nat) (h : Nat.succ a ≤ b) : a ≤ b :=
-  induction Lifted.Nat.le_elim (Nat.succ a) b h with
-  | intro k hk =>
-      rw [hk, Lifted.Nat.succ_add a k, (ring : Nat.succ (a + k) = a + Nat.succ k)];
-      Lifted.Nat.le_add a (Nat.succ k)
 
 theorem nat_mul_le_mul (a b c d : Nat) (h1 : a ≤ b) (h2 : c ≤ d) : a * c ≤ b * d :=
   Lifted.Nat.le_trans (a * c) (a * d) (b * d)
@@ -69,18 +55,6 @@ theorem nat_sq_lt_cancel (a b : Nat) (h : Nat.succ (a * a) ≤ b * b) : Nat.succ
   induction nat_lt_or_le b a with
   | inl hle => False.elim (nat_not_lt_of_le (b * b) (a * a) (nat_mul_le_mul b a b a hle hle) h)
   | inr hlt => hlt
-
-theorem nat_add_eq_self_zero (a k : Nat) : a = a + k → k = 0 :=
-  induction k with
-  | zero => fun h => rfl
-  | succ k' _ => fun h =>
-      False.elim (Lifted.Nat.ne_add_succ a k' (Eq.trans h (ring : a + Nat.succ k' = Nat.succ (a + k'))))
-
-theorem nat_add_eq_zero (a b : Nat) : a + b = 0 → a = 0 ∧ b = 0 :=
-  induction a with
-  | zero => fun h => ⟨rfl, Eq.trans (Eq.symm (Lifted.Nat.zero_add b)) h⟩
-  | succ a' _ => fun h =>
-      False.elim (Lifted.Nat.zero_ne_succ (Eq.symm (Eq.trans (Eq.symm (Lifted.Nat.succ_add a' b)) h)))
 
 theorem nat_le_antisymm (a b : Nat) (h1 : a ≤ b) (h2 : b ≤ a) : a = b :=
   induction Lifted.Nat.le_elim a b h1 with
@@ -192,36 +166,6 @@ theorem quad_sum_pm_mp_le (d a1 b1 c e : Nat)
 
 -- Z helpers for zAbs and sign decomposition
 
-theorem zAbs_eq_of_pos (z : Z) (m : Nat) (h : z.p = z.n + m) : zAbs z = m :=
-  induction natDiff_cases z.p z.n with
-  | inl hp =>
-      Lifted.Nat.add_right_cancel (zAbs z) m z.n
-        (rw [(ring : zAbs z + z.n = z.n + zAbs z), (ring : m + z.n = z.n + m)];
-         Eq.trans (Eq.symm hp) h)
-  | inr hn =>
-      have hm0 : m + zAbs z = 0 :=
-        nat_add_eq_self_zero z.n (m + zAbs z)
-          (Eq.trans hn
-            (Eq.trans (congrArg (fun (x : Nat) => x + zAbs z) h)
-              (ring : z.n + m + zAbs z = z.n + (m + zAbs z))));
-      have hp := nat_add_eq_zero m (zAbs z) hm0;
-      Eq.trans (And.right hp) (Eq.symm (And.left hp))
-
-theorem zAbs_eq_of_neg (z : Z) (m : Nat) (h : z.n = z.p + m) : zAbs z = m :=
-  induction natDiff_cases z.p z.n with
-  | inr hn =>
-      Lifted.Nat.add_right_cancel (zAbs z) m z.p
-        (rw [(ring : zAbs z + z.p = z.p + zAbs z), (ring : m + z.p = z.p + m)];
-         Eq.trans (Eq.symm hn) h)
-  | inl hp =>
-      have hm0 : m + zAbs z = 0 :=
-        nat_add_eq_self_zero z.p (m + zAbs z)
-          (Eq.trans hp
-            (Eq.trans (congrArg (fun (x : Nat) => x + zAbs z) h)
-              (ring : z.p + m + zAbs z = z.p + (m + zAbs z))));
-      have hp2 := nat_add_eq_zero m (zAbs z) hm0;
-      Eq.trans (And.right hp2) (Eq.symm (And.left hp2))
-
 theorem zAbs_neg (z : Z) : zAbs (zNeg z) = zAbs z :=
   induction natDiff_cases z.p z.n with
   | inl hp => zAbs_eq_of_neg (zNeg z) (zAbs z) hp
@@ -235,19 +179,6 @@ theorem zAbs_scale (c : Nat) (z : Z) : zAbs (zScale c z) = c * zAbs z :=
   | inr hn =>
       zAbs_eq_of_neg (zScale c z) (c * zAbs z)
         (show c * z.n = c * z.p + c * zAbs z; rw [hn]; ring)
-
-theorem zEq_abs_eq (a b : Z) (h : zEq a b) : zAbs a = zAbs b :=
-  induction natDiff_cases a.p a.n with
-  | inl hap =>
-      have hbp : b.p = b.n + zAbs a :=
-        Lifted.Nat.add_right_cancel b.p (b.n + zAbs a) a.n
-          (Eq.trans (Eq.symm h) (rw [hap]; ring));
-      Eq.symm (zAbs_eq_of_pos b (zAbs a) hbp)
-  | inr han =>
-      have hbn : b.n = b.p + zAbs a :=
-        Lifted.Nat.add_right_cancel b.n (b.p + zAbs a) a.p
-          (Eq.trans (rw [(ring : b.n + a.p = a.p + b.n)]; h) (rw [han]; ring));
-      Eq.symm (zAbs_eq_of_neg b (zAbs a) hbn)
 
 theorem zSign_pos_repr (z : Z) (h : zLe zZero z) : zEq z (Z.mk (zAbs z) 0) :=
   induction Lifted.Nat.le_elim (0 + z.n) (z.p + 0) h with

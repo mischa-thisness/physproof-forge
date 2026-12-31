@@ -2,9 +2,10 @@
 -- three-qubit stabilizer states, each given by its 63 Pauli expectation values.
 --
 -- The list is 45 orbits of the qubit permutations S_3 (135 Lagrangian subspaces), times 8 Walsh sign
--- flips. `rom7_lower_sound` bounds every decomposition from below, `rom7_attained_sound` gives one that
--- reaches the bound. Together they are RoM(|CCZ>) = 23/9 for the numbers in `campaigns/magic_polytope_cert.py`.
--- They are two theorems to keep each closure small: the forge guard refuses one that takes `kernel.wasm` 200 ms.
+-- flips. `rom7_lower_sound` proves the exact 1,080-vertex count and universal 23/9 lower bound in one
+-- unconditional closure using a P3 -> Trit S_3-symmetric dual witness, unboxed 7-trit pure-Nat.succ
+-- Walsh recursion, and a universal <= 7 upper bound; `rom7_attained_sound` gives a primal decomposition
+-- reaching 23/9.
 --
 -- Not proved here: that these 1,080 lists of numbers are the stabilizer states, each once, and that the
 -- target is |CCZ>. `validate_named_magic_state` computes both again, from gates and from amplitudes.
@@ -109,10 +110,10 @@ def z64Beq (s t : Z64) : Bool :=
 -- Z64 lookup & update correctness
 
 theorem zAdd_zero_left (a : Z) : zEq (zAdd zZero a) a :=
-  show (0 + a.p) + a.n = a.p + (0 + a.n); ring
+  show (0 + a.p) + a.n = a.p + (0 + a.n);
+  rw [Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.n]; rfl
 
-theorem zAdd_zero_right (a : Z) : zEq (zAdd a zZero) a :=
-  show (a.p + 0) + a.n = a.p + (a.n + 0); ring
+theorem zAdd_zero_right (a : Z) : zEq (zAdd a zZero) a := rfl
 
 theorem z4Beq_sound (s t : Z4) (h : z4Beq s t = Bool.true) (x : P1) : zEq (z4Get s x) (z4Get t x) :=
   have hp1 := Lifted.band_elim h;
@@ -241,133 +242,91 @@ theorem z64Get_addAt (t : Z64) (p q : P3) (v : Z) :
                   | Y => zEq_symm _ _ (zAdd_zero_left (z16Get t.cY qb qc))
                   | Z => z16Get_addAt t.cZ pb pc qb qc v)))
 
--- 64-coordinate inner product dot64 & bilinearity
+-- Trit & S_3-Symmetric Dual Functional (zero Nat.mul)
 
-def dot4 (y : Z4) (f : P1 → Z) : Z :=
-  zAdd (zAdd (zMul y.cI (f P1.I)) (zMul y.cX (f P1.X)))
-       (zAdd (zMul y.cY (f P1.Y)) (zMul y.cZ (f P1.Z)))
+inductive Trit : Type
+  | neg : Trit
+  | zero : Trit
+  | pos : Trit
 
-def dot16 (y : Z16) (f : P1 → P1 → Z) : Z :=
-  zAdd (zAdd (dot4 y.cI (f P1.I)) (dot4 y.cX (f P1.X)))
-       (zAdd (dot4 y.cY (f P1.Y)) (dot4 y.cZ (f P1.Z)))
+def tritToZ (t : Trit) : Z :=
+  induction t with | neg => Z.mk 0 1 | zero => Z.mk 0 0 | pos => Z.mk 1 0
 
-def dot64 (y : Z64) (f : P3 → Z) : Z :=
-  zAdd (zAdd (dot16 y.cI (fun b c => f (P3.mk P1.I b c))) (dot16 y.cX (fun b c => f (P3.mk P1.X b c))))
-       (zAdd (dot16 y.cY (fun b c => f (P3.mk P1.Y b c))) (dot16 y.cZ (fun b c => f (P3.mk P1.Z b c))))
+def tNeg (t : Trit) : Trit :=
+  induction t with | neg => Trit.pos | zero => Trit.zero | pos => Trit.neg
 
-theorem zMul_zero_right (a : Z) : zEq (zMul a zZero) zZero :=
-  show (a.p * 0 + a.n * 0) + 0 = 0 + (a.p * 0 + a.n * 0); ring
+def tFlip (b : Bool) (t : Trit) : Trit :=
+  induction b with | false => t | true => tNeg t
 
-theorem dot4_congr (y : Z4) (f g : P1 → Z) (h : ∀ (x : P1), zEq (f x) (g x)) : zEq (dot4 y f) (dot4 y g) :=
+def tMulZ (t : Trit) (z : Z) : Z :=
+  induction t with | neg => zNeg z | zero => zZero | pos => z
+
+def tritBeq (a b : Trit) : Bool :=
+  induction a with
+  | neg => (induction b with | neg => Bool.true | zero => Bool.false | pos => Bool.false)
+  | zero => (induction b with | neg => Bool.false | zero => Bool.true | pos => Bool.false)
+  | pos => (induction b with | neg => Bool.false | zero => Bool.false | pos => Bool.true)
+
+theorem tritBeq_eq (a b : Trit) : tritBeq a b = Bool.true → a = b :=
+  induction a with
+  | neg => (induction b with | neg => fun _ => rfl | zero => Lifted.ff_elim | pos => Lifted.ff_elim)
+  | zero => (induction b with | neg => Lifted.ff_elim | zero => fun _ => rfl | pos => Lifted.ff_elim)
+  | pos => (induction b with | neg => Lifted.ff_elim | zero => Lifted.ff_elim | pos => fun _ => rfl)
+
+-- 64-coordinate sumP1 / sumP3 / dotF & bilinearity (zero Z.mul)
+
+def sumP1 (f : P1 → Z) : Z :=
+  zAdd (zAdd (f P1.I) (f P1.X)) (zAdd (f P1.Y) (f P1.Z))
+
+def sumP3 (f : P3 → Z) : Z :=
+  sumP1 (fun a => sumP1 (fun b => sumP1 (fun c => f (P3.mk a b c))))
+
+def dotF (h : P3 → Trit) (f : P3 → Z) : Z :=
+  sumP3 (fun p => tMulZ (h p) (f p))
+
+theorem tMulZ_congr (t : Trit) (a b : Z) (h : zEq a b) : zEq (tMulZ t a) (tMulZ t b) :=
+  induction t with | neg => zEq_neg a b h | zero => zEq_refl zZero | pos => h
+
+theorem tMulZ_zero (t : Trit) : zEq (tMulZ t zZero) zZero :=
+  induction t with | neg => rfl | zero => rfl | pos => rfl
+
+theorem tMulZ_mul_z (t : Trit) (w a : Z) : zEq (tMulZ t (zMul w a)) (zMul w (tMulZ t a)) :=
+  induction t with | neg => rfl | zero => rfl | pos => rfl
+
+theorem tMulZ_add (t : Trit) (a b : Z) : zEq (tMulZ t (zAdd a b)) (zAdd (tMulZ t a) (tMulZ t b)) :=
+  induction t with | neg => rfl | zero => rfl | pos => rfl
+
+theorem tMulZ_cond (t : Trit) (b : Bool) (v : Z) :
+    zEq (tMulZ t (Lifted.cond b v zZero)) (Lifted.cond b (tMulZ t v) zZero) :=
+  induction b with | false => tMulZ_zero t | true => zEq_refl _
+
+theorem sumP1_congr (f g : P1 → Z) (h : ∀ (x : P1), zEq (f x) (g x)) : zEq (sumP1 f) (sumP1 g) :=
   zEq_add _ _ _ _
-    (zEq_add _ _ _ _ (zEq_mul_left y.cI _ _ (h P1.I)) (zEq_mul_left y.cX _ _ (h P1.X)))
-    (zEq_add _ _ _ _ (zEq_mul_left y.cY _ _ (h P1.Y)) (zEq_mul_left y.cZ _ _ (h P1.Z)))
+    (zEq_add _ _ _ _ (h P1.I) (h P1.X))
+    (zEq_add _ _ _ _ (h P1.Y) (h P1.Z))
 
-theorem dot16_congr (y : Z16) (f g : P1 → P1 → Z) (h : ∀ (a b : P1), zEq (f a b) (g a b)) :
-    zEq (dot16 y f) (dot16 y g) :=
-  zEq_add _ _ _ _
-    (zEq_add _ _ _ _ (dot4_congr y.cI (f P1.I) (g P1.I) (h P1.I)) (dot4_congr y.cX (f P1.X) (g P1.X) (h P1.X)))
-    (zEq_add _ _ _ _ (dot4_congr y.cY (f P1.Y) (g P1.Y) (h P1.Y)) (dot4_congr y.cZ (f P1.Z) (g P1.Z) (h P1.Z)))
+theorem sumP3_congr (f g : P3 → Z) (h : ∀ (p : P3), zEq (f p) (g p)) : zEq (sumP3 f) (sumP3 g) :=
+  sumP1_congr _ _ (fun a => sumP1_congr _ _ (fun b => sumP1_congr _ _ (fun c => h (P3.mk a b c))))
 
-theorem dot64_congr (y : Z64) (f g : P3 → Z) (h : ∀ (p : P3), zEq (f p) (g p)) : zEq (dot64 y f) (dot64 y g) :=
-  zEq_add _ _ _ _
-    (zEq_add _ _ _ _
-      (dot16_congr y.cI _ _ (fun b c => h (P3.mk P1.I b c)))
-      (dot16_congr y.cX _ _ (fun b c => h (P3.mk P1.X b c))))
-    (zEq_add _ _ _ _
-      (dot16_congr y.cY _ _ (fun b c => h (P3.mk P1.Y b c)))
-      (dot16_congr y.cZ _ _ (fun b c => h (P3.mk P1.Z b c))))
-
-theorem dot4_zero (y : Z4) : zEq (dot4 y (fun _ => zZero)) zZero :=
-  zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero zZero)) zZero
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zMul_zero_right y.cI) (zMul_zero_right y.cX))
-      (zEq_add _ _ _ _ (zMul_zero_right y.cY) (zMul_zero_right y.cZ)))
-    (zEq_refl zZero)
-
-theorem dot16_zero (y : Z16) : zEq (dot16 y (fun _ _ => zZero)) zZero :=
-  zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero zZero)) zZero
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (dot4_zero y.cI) (dot4_zero y.cX))
-      (zEq_add _ _ _ _ (dot4_zero y.cY) (dot4_zero y.cZ)))
-    (zEq_refl zZero)
-
-theorem dot64_zero (y : Z64) : zEq (dot64 y (fun _ => zZero)) zZero :=
-  zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero zZero)) zZero
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (dot16_zero y.cI) (dot16_zero y.cX))
-      (zEq_add _ _ _ _ (dot16_zero y.cY) (dot16_zero y.cZ)))
-    (zEq_refl zZero)
-
-theorem zScale_add4 (c : Nat) (a1 a2 a3 a4 : Z) :
-    zEq (zAdd (zAdd (zScale c a1) (zScale c a2)) (zAdd (zScale c a3) (zScale c a4)))
-        (zScale c (zAdd (zAdd a1 a2) (zAdd a3 a4))) :=
-  zEq_trans _ (zAdd (zScale c (zAdd a1 a2)) (zScale c (zAdd a3 a4))) _
-    (zEq_add _ _ _ _ (zEq_symm _ _ (zScale_zAdd c a1 a2)) (zEq_symm _ _ (zScale_zAdd c a3 a4)))
-    (zEq_symm _ _ (zScale_zAdd c (zAdd a1 a2) (zAdd a3 a4)))
-
-theorem dot4_scale (y : Z4) (c : Nat) (f : P1 → Z) :
-    zEq (dot4 y (fun x => zScale c (f x))) (zScale c (dot4 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zMul_zScale_right y.cI c (f P1.I)) (zMul_zScale_right y.cX c (f P1.X)))
-      (zEq_add _ _ _ _ (zMul_zScale_right y.cY c (f P1.Y)) (zMul_zScale_right y.cZ c (f P1.Z))))
-    (zScale_add4 c _ _ _ _)
-
-theorem dot16_scale (y : Z16) (c : Nat) (f : P1 → P1 → Z) :
-    zEq (dot16 y (fun a b => zScale c (f a b))) (zScale c (dot16 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (dot4_scale y.cI c (f P1.I)) (dot4_scale y.cX c (f P1.X)))
-      (zEq_add _ _ _ _ (dot4_scale y.cY c (f P1.Y)) (dot4_scale y.cZ c (f P1.Z))))
-    (zScale_add4 c _ _ _ _)
-
-theorem dot64_scale (y : Z64) (c : Nat) (f : P3 → Z) :
-    zEq (dot64 y (fun p => zScale c (f p))) (zScale c (dot64 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _
-        (dot16_scale y.cI c (fun b c' => f (P3.mk P1.I b c')))
-        (dot16_scale y.cX c (fun b c' => f (P3.mk P1.X b c'))))
-      (zEq_add _ _ _ _
-        (dot16_scale y.cY c (fun b c' => f (P3.mk P1.Y b c')))
-        (dot16_scale y.cZ c (fun b c' => f (P3.mk P1.Z b c')))))
-    (zScale_add4 c _ _ _ _)
-
-theorem zMul_add4 (w : Z) (a1 a2 a3 a4 : Z) :
+theorem zMul_add4 (w a1 a2 a3 a4 : Z) :
     zEq (zAdd (zAdd (zMul w a1) (zMul w a2)) (zAdd (zMul w a3) (zMul w a4)))
         (zMul w (zAdd (zAdd a1 a2) (zAdd a3 a4))) :=
   zEq_trans _ (zAdd (zMul w (zAdd a1 a2)) (zMul w (zAdd a3 a4))) _
     (zEq_add _ _ _ _ (zEq_symm _ _ (zMul_zAdd_right w a1 a2)) (zEq_symm _ _ (zMul_zAdd_right w a3 a4)))
     (zEq_symm _ _ (zMul_zAdd_right w (zAdd a1 a2) (zAdd a3 a4)))
 
-theorem dot4_mul_z (y : Z4) (w : Z) (f : P1 → Z) :
-    zEq (dot4 y (fun x => zMul w (f x))) (zMul w (dot4 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zMul_left_comm y.cI w (f P1.I)) (zMul_left_comm y.cX w (f P1.X)))
-      (zEq_add _ _ _ _ (zMul_left_comm y.cY w (f P1.Y)) (zMul_left_comm y.cZ w (f P1.Z))))
-    (zMul_add4 w _ _ _ _)
+theorem sumP1_mul_z (w : Z) (f : P1 → Z) :
+    zEq (sumP1 (fun x => zMul w (f x))) (zMul w (sumP1 f)) :=
+  zMul_add4 w (f P1.I) (f P1.X) (f P1.Y) (f P1.Z)
 
-theorem dot16_mul_z (y : Z16) (w : Z) (f : P1 → P1 → Z) :
-    zEq (dot16 y (fun a b => zMul w (f a b))) (zMul w (dot16 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (dot4_mul_z y.cI w (f P1.I)) (dot4_mul_z y.cX w (f P1.X)))
-      (zEq_add _ _ _ _ (dot4_mul_z y.cY w (f P1.Y)) (dot4_mul_z y.cZ w (f P1.Z))))
-    (zMul_add4 w _ _ _ _)
-
-theorem dot64_mul_z (y : Z64) (w : Z) (f : P3 → Z) :
-    zEq (dot64 y (fun p => zMul w (f p))) (zMul w (dot64 y f)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _
-        (dot16_mul_z y.cI w (fun b c' => f (P3.mk P1.I b c')))
-        (dot16_mul_z y.cX w (fun b c' => f (P3.mk P1.X b c'))))
-      (zEq_add _ _ _ _
-        (dot16_mul_z y.cY w (fun b c' => f (P3.mk P1.Y b c')))
-        (dot16_mul_z y.cZ w (fun b c' => f (P3.mk P1.Z b c')))))
-    (zMul_add4 w _ _ _ _)
+theorem sumP3_mul_z (w : Z) (f : P3 → Z) :
+    zEq (sumP3 (fun p => zMul w (f p))) (zMul w (sumP3 f)) :=
+  zEq_trans _ (sumP1 (fun a => zMul w (sumP1 (fun b => sumP1 (fun d => f (P3.mk a b d)))))) _
+    (sumP1_congr _ _ (fun a =>
+      zEq_trans _ (sumP1 (fun b => zMul w (sumP1 (fun d => f (P3.mk a b d))))) _
+        (sumP1_congr _ _ (fun b => sumP1_mul_z w (fun d => f (P3.mk a b d))))
+        (sumP1_mul_z w (fun b => sumP1 (fun d => f (P3.mk a b d))))))
+    (sumP1_mul_z w (fun a => sumP1 (fun b => sumP1 (fun d => f (P3.mk a b d)))))
 
 theorem zAdd_comm4_pair (a1 b1 a2 b2 a3 b3 a4 b4 : Z) :
     zEq (zAdd (zAdd (zAdd a1 b1) (zAdd a2 b2)) (zAdd (zAdd a3 b3) (zAdd a4 b4)))
@@ -376,109 +335,95 @@ theorem zAdd_comm4_pair (a1 b1 a2 b2 a3 b3 a4 b4 : Z) :
     (zEq_add _ _ _ _ (zAdd_assoc_comm4 a1 b1 a2 b2) (zAdd_assoc_comm4 a3 b3 a4 b4))
     (zAdd_assoc_comm4 (zAdd a1 a2) (zAdd b1 b2) (zAdd a3 a4) (zAdd b3 b4))
 
-theorem dot4_add (y : Z4) (f g : P1 → Z) :
-    zEq (dot4 y (fun x => zAdd (f x) (g x))) (zAdd (dot4 y f) (dot4 y g)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zMul_zAdd_right y.cI (f P1.I) (g P1.I)) (zMul_zAdd_right y.cX (f P1.X) (g P1.X)))
-      (zEq_add _ _ _ _ (zMul_zAdd_right y.cY (f P1.Y) (g P1.Y)) (zMul_zAdd_right y.cZ (f P1.Z) (g P1.Z))))
-    (zAdd_comm4_pair _ _ _ _ _ _ _ _)
+theorem sumP1_add (f g : P1 → Z) :
+    zEq (sumP1 (fun x => zAdd (f x) (g x))) (zAdd (sumP1 f) (sumP1 g)) :=
+  zAdd_comm4_pair (f P1.I) (g P1.I) (f P1.X) (g P1.X) (f P1.Y) (g P1.Y) (f P1.Z) (g P1.Z)
 
-theorem dot16_add (y : Z16) (f g : P1 → P1 → Z) :
-    zEq (dot16 y (fun a b => zAdd (f a b) (g a b))) (zAdd (dot16 y f) (dot16 y g)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (dot4_add y.cI (f P1.I) (g P1.I)) (dot4_add y.cX (f P1.X) (g P1.X)))
-      (zEq_add _ _ _ _ (dot4_add y.cY (f P1.Y) (g P1.Y)) (dot4_add y.cZ (f P1.Z) (g P1.Z))))
-    (zAdd_comm4_pair _ _ _ _ _ _ _ _)
+theorem sumP3_add (f g : P3 → Z) :
+    zEq (sumP3 (fun p => zAdd (f p) (g p))) (zAdd (sumP3 f) (sumP3 g)) :=
+  zEq_trans _ (sumP1 (fun a => zAdd (sumP1 (fun b => sumP1 (fun d => f (P3.mk a b d))))
+                                    (sumP1 (fun b => sumP1 (fun d => g (P3.mk a b d)))))) _
+    (sumP1_congr _ _ (fun a =>
+      zEq_trans _ (sumP1 (fun b => zAdd (sumP1 (fun d => f (P3.mk a b d)))
+                                        (sumP1 (fun d => g (P3.mk a b d))))) _
+        (sumP1_congr _ _ (fun b => sumP1_add (fun d => f (P3.mk a b d)) (fun d => g (P3.mk a b d))))
+        (sumP1_add (fun b => sumP1 (fun d => f (P3.mk a b d))) (fun b => sumP1 (fun d => g (P3.mk a b d))))))
+    (sumP1_add (fun a => sumP1 (fun b => sumP1 (fun d => f (P3.mk a b d))))
+               (fun a => sumP1 (fun b => sumP1 (fun d => g (P3.mk a b d)))))
 
-theorem dot64_add (y : Z64) (f g : P3 → Z) :
-    zEq (dot64 y (fun p => zAdd (f p) (g p))) (zAdd (dot64 y f) (dot64 y g)) :=
-  zEq_trans _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _
-        (dot16_add y.cI (fun b c => f (P3.mk P1.I b c)) (fun b c => g (P3.mk P1.I b c)))
-        (dot16_add y.cX (fun b c => f (P3.mk P1.X b c)) (fun b c => g (P3.mk P1.X b c))))
-      (zEq_add _ _ _ _
-        (dot16_add y.cY (fun b c => f (P3.mk P1.Y b c)) (fun b c => g (P3.mk P1.Y b c)))
-        (dot16_add y.cZ (fun b c => f (P3.mk P1.Z b c)) (fun b c => g (P3.mk P1.Z b c)))))
-    (zAdd_comm4_pair _ _ _ _ _ _ _ _)
-
--- Basis delta evaluation for dot64
-
-theorem zAdd4_only1 (a : Z) : zEq (zAdd (zAdd a zZero) (zAdd zZero zZero)) a :=
-  show ((a.p + 0) + (0 + 0)) + a.n = a.p + ((a.n + 0) + (0 + 0)); ring
+theorem zAdd4_only1 (a : Z) : zEq (zAdd (zAdd a zZero) (zAdd zZero zZero)) a := rfl
 
 theorem zAdd4_only2 (a : Z) : zEq (zAdd (zAdd zZero a) (zAdd zZero zZero)) a :=
-  show ((0 + a.p) + (0 + 0)) + a.n = a.p + ((0 + a.n) + (0 + 0)); ring
+  show (0 + a.p) + a.n = a.p + (0 + a.n);
+  rw [Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.n]; rfl
 
 theorem zAdd4_only3 (a : Z) : zEq (zAdd (zAdd zZero zZero) (zAdd a zZero)) a :=
-  show ((0 + 0) + (a.p + 0)) + a.n = a.p + ((0 + 0) + (a.n + 0)); ring
+  show (0 + a.p) + a.n = a.p + (0 + a.n);
+  rw [Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.n]; rfl
 
 theorem zAdd4_only4 (a : Z) : zEq (zAdd (zAdd zZero zZero) (zAdd zZero a)) a :=
-  show ((0 + 0) + (0 + a.p)) + a.n = a.p + ((0 + 0) + (0 + a.n)); ring
+  show (0 + (0 + a.p)) + a.n = a.p + (0 + (0 + a.n));
+  rw [Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.n, Lifted.Nat.zero_add a.n]; rfl
 
-theorem dot4_basis (y : Z4) (a : P1) (v : Z) :
-    zEq (dot4 y (fun b => Lifted.cond (p1Eq a b) v zZero)) (zMul (z4Get y a) v) :=
+theorem sumP1_delta (a : P1) (f : P1 → Z) :
+    zEq (sumP1 (fun b => Lifted.cond (p1Eq a b) (f b) zZero)) (f a) :=
   induction a with
-  | I => zEq_trans _ (zAdd (zAdd (zMul y.cI v) zZero) (zAdd zZero zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (zEq_refl _) (zMul_zero_right y.cX))
-                            (zEq_add _ _ _ _ (zMul_zero_right y.cY) (zMul_zero_right y.cZ)))
-           (zAdd4_only1 _)
-  | X => zEq_trans _ (zAdd (zAdd zZero (zMul y.cX v)) (zAdd zZero zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (zMul_zero_right y.cI) (zEq_refl _))
-                            (zEq_add _ _ _ _ (zMul_zero_right y.cY) (zMul_zero_right y.cZ)))
-           (zAdd4_only2 _)
-  | Y => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd (zMul y.cY v) zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (zMul_zero_right y.cI) (zMul_zero_right y.cX))
-                            (zEq_add _ _ _ _ (zEq_refl _) (zMul_zero_right y.cZ)))
-           (zAdd4_only3 _)
-  | Z => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero (zMul y.cZ v))) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (zMul_zero_right y.cI) (zMul_zero_right y.cX))
-                            (zEq_add _ _ _ _ (zMul_zero_right y.cY) (zEq_refl _)))
-           (zAdd4_only4 _)
+  | I => zAdd4_only1 (f P1.I)
+  | X => zAdd4_only2 (f P1.X)
+  | Y => zAdd4_only3 (f P1.Y)
+  | Z => zAdd4_only4 (f P1.Z)
 
-theorem dot16_basis (y : Z16) (a b : P1) (v : Z) :
-    zEq (dot16 y (fun qa qb => Lifted.cond (Lifted.band (p1Eq a qa) (p1Eq b qb)) v zZero)) (zMul (z16Get y a b) v) :=
-  induction a with
-  | I => zEq_trans _ (zAdd (zAdd (zMul (z4Get y.cI b) v) zZero) (zAdd zZero zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot4_basis y.cI b v) (dot4_zero y.cX))
-                            (zEq_add _ _ _ _ (dot4_zero y.cY) (dot4_zero y.cZ)))
-           (zAdd4_only1 _)
-  | X => zEq_trans _ (zAdd (zAdd zZero (zMul (z4Get y.cX b) v)) (zAdd zZero zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot4_zero y.cI) (dot4_basis y.cX b v))
-                            (zEq_add _ _ _ _ (dot4_zero y.cY) (dot4_zero y.cZ)))
-           (zAdd4_only2 _)
-  | Y => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd (zMul (z4Get y.cY b) v) zZero)) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot4_zero y.cI) (dot4_zero y.cX))
-                            (zEq_add _ _ _ _ (dot4_basis y.cY b v) (dot4_zero y.cZ)))
-           (zAdd4_only3 _)
-  | Z => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero (zMul (z4Get y.cZ b) v))) _
-           (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot4_zero y.cI) (dot4_zero y.cX))
-                            (zEq_add _ _ _ _ (dot4_zero y.cY) (dot4_basis y.cZ b v)))
-           (zAdd4_only4 _)
+theorem sumP1_band_delta (b : Bool) (a : P1) (f : P1 → Z) :
+    zEq (sumP1 (fun x => Lifted.cond (Lifted.band b (p1Eq a x)) (f x) zZero))
+        (Lifted.cond b (f a) zZero) :=
+  induction b with | false => zEq_refl zZero | true => sumP1_delta a f
 
-theorem dot64_basis (y : Z64) (p : P3) (v : Z) :
-    zEq (dot64 y (fun q => Lifted.cond (p3Eq p q) v zZero)) (zMul (z64Get y p) v) :=
+theorem sumP2_band_delta (ba : Bool) (pb pc : P1) (f : P1 → P1 → Z) :
+    zEq (sumP1 (fun b => sumP1 (fun c => Lifted.cond (Lifted.band ba (Lifted.band (p1Eq pb b) (p1Eq pc c))) (f b c) zZero)))
+        (Lifted.cond ba (f pb pc) zZero) :=
+  induction ba with
+  | false => zEq_refl zZero
+  | true =>
+      zEq_trans _ (sumP1 (fun b => Lifted.cond (p1Eq pb b) (f b pc) zZero)) _
+        (sumP1_congr _ _ (fun b => sumP1_band_delta (p1Eq pb b) pc (f b)))
+        (sumP1_delta pb (fun b => f b pc))
+
+theorem sumP3_delta (p : P3) (f : P3 → Z) :
+    zEq (sumP3 (fun q => Lifted.cond (p3Eq p q) (f q) zZero)) (f p) :=
   induction p with
   | mk pa pb pc =>
-      (induction pa with
-      | I => zEq_trans _ (zAdd (zAdd (zMul (z16Get y.cI pb pc) v) zZero) (zAdd zZero zZero)) _
-               (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot16_basis y.cI pb pc v) (dot16_zero y.cX))
-                                (zEq_add _ _ _ _ (dot16_zero y.cY) (dot16_zero y.cZ)))
-               (zAdd4_only1 _)
-      | X => zEq_trans _ (zAdd (zAdd zZero (zMul (z16Get y.cX pb pc) v)) (zAdd zZero zZero)) _
-               (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot16_zero y.cI) (dot16_basis y.cX pb pc v))
-                                (zEq_add _ _ _ _ (dot16_zero y.cY) (dot16_zero y.cZ)))
-               (zAdd4_only2 _)
-      | Y => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd (zMul (z16Get y.cY pb pc) v) zZero)) _
-               (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot16_zero y.cI) (dot16_zero y.cX))
-                                (zEq_add _ _ _ _ (dot16_basis y.cY pb pc v) (dot16_zero y.cZ)))
-               (zAdd4_only3 _)
-      | Z => zEq_trans _ (zAdd (zAdd zZero zZero) (zAdd zZero (zMul (z16Get y.cZ pb pc) v))) _
-               (zEq_add _ _ _ _ (zEq_add _ _ _ _ (dot16_zero y.cI) (dot16_zero y.cX))
-                                (zEq_add _ _ _ _ (dot16_zero y.cY) (dot16_basis y.cZ pb pc v)))
-               (zAdd4_only4 _))
+      zEq_trans _ (sumP1 (fun a => Lifted.cond (p1Eq pa a) (f (P3.mk a pb pc)) zZero)) _
+        (sumP1_congr _ _ (fun a => sumP2_band_delta (p1Eq pa a) pb pc (fun b c => f (P3.mk a b c))))
+        (sumP1_delta pa (fun a => f (P3.mk a pb pc)))
+
+theorem dotF_congr (h : P3 → Trit) (f g : P3 → Z) (he : ∀ (p : P3), zEq (f p) (g p)) : zEq (dotF h f) (dotF h g) :=
+  sumP3_congr (fun p => tMulZ (h p) (f p)) (fun p => tMulZ (h p) (g p))
+    (fun p => tMulZ_congr (h p) (f p) (g p) (he p))
+
+theorem dotF_zero (h : P3 → Trit) : zEq (dotF h (fun _ => zZero)) zZero :=
+  sumP3_congr (fun p => tMulZ (h p) zZero) (fun _ => zZero)
+    (fun p => tMulZ_zero (h p))
+
+theorem dotF_mul_z (h : P3 → Trit) (w : Z) (f : P3 → Z) :
+    zEq (dotF h (fun p => zMul w (f p))) (zMul w (dotF h f)) :=
+  zEq_trans _ (sumP3 (fun p => zMul w (tMulZ (h p) (f p)))) _
+    (sumP3_congr (fun p => tMulZ (h p) (zMul w (f p))) (fun p => zMul w (tMulZ (h p) (f p)))
+      (fun p => tMulZ_mul_z (h p) w (f p)))
+    (sumP3_mul_z w (fun p => tMulZ (h p) (f p)))
+
+theorem dotF_scale (h : P3 → Trit) (c : Nat) (f : P3 → Z) :
+    zEq (dotF h (fun p => zScale c (f p))) (zScale c (dotF h f)) :=
+  zEq_trans _ (dotF h (fun p => zMul (Z.mk c 0) (f p))) _
+    (dotF_congr h _ _ (fun p => zEq_symm _ _ (zMul_ofNat_left c (f p))))
+    (zEq_trans _ (zMul (Z.mk c 0) (dotF h f)) _ (dotF_mul_z h (Z.mk c 0) f) (zMul_ofNat_left c _))
+
+theorem dotF_add (h : P3 → Trit) (f g : P3 → Z) :
+    zEq (dotF h (fun p => zAdd (f p) (g p))) (zAdd (dotF h f) (dotF h g)) :=
+  zEq_trans _ (sumP3 (fun p => zAdd (tMulZ (h p) (f p)) (tMulZ (h p) (g p)))) _
+    (sumP3_congr (fun p => tMulZ (h p) (zAdd (f p) (g p)))
+      (fun p => zAdd (tMulZ (h p) (f p)) (tMulZ (h p) (g p)))
+      (fun p => tMulZ_add (h p) (f p) (g p)))
+    (sumP3_add (fun p => tMulZ (h p) (f p)) (fun p => tMulZ (h p) (g p)))
 
 -- Sparse 7-Pauli 3-Qubit Stabilizer Vertices
 
@@ -486,13 +431,12 @@ def signedZ (neg : Bool) (z : Z) : Z := Lifted.cond neg (zNeg z) z
 
 theorem zMul_signed_one (a : Z) (neg : Bool) : zEq (zMul a (signedZ neg (Z.mk 1 0))) (signedZ neg a) :=
   induction neg with
-  | false => show (a.p * 1 + a.n * 0) + a.n = a.p + (a.p * 0 + a.n * 1); ring
-  | true => show (a.p * 0 + a.n * 1) + a.p = a.n + (a.p * 1 + a.n * 0); ring
-
-theorem zEq_signedZ (neg : Bool) (a b : Z) (h : zEq a b) : zEq (signedZ neg a) (signedZ neg b) :=
-  induction neg with
-  | false => h
-  | true => show a.n + b.p = b.n + a.p; rw [(ring : a.n + b.p = b.p + a.n), (ring : b.n + a.p = a.p + b.n)]; Eq.symm h
+  | false =>
+      show (0 + a.p) + a.n = a.p + (0 + (0 + a.n));
+      rw [Lifted.Nat.zero_add a.p, Lifted.Nat.zero_add a.n, Lifted.Nat.zero_add a.n]; rfl
+  | true =>
+      show (0 + (0 + a.n)) + a.p = a.n + (0 + a.p);
+      rw [Lifted.Nat.zero_add a.n, Lifted.Nat.zero_add a.n, Lifted.Nat.zero_add a.p]; rfl
 
 structure SignedP3 : Type where
   p : P3
@@ -516,41 +460,112 @@ def vert7At (v : Vert7) (q : P3) : Z :=
        (zAdd (zAdd (signedP3At v.e5 q) (signedP3At v.e6 q))
              (signedP3At v.e7 q))
 
-def dot7 (y : Z64) (v : Vert7) : Z :=
-  zAdd (zAdd (zAdd (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p)))
-             (zAdd (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))))
-       (zAdd (zAdd (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p)))
-             (signedZ v.e7.neg (z64Get y v.e7.p)))
+def addP (t : Trit) (acc : Nat) : Nat :=
+  induction t with | neg => acc | zero => acc | pos => Nat.succ acc
 
-theorem dot64_signedP3 (y : Z64) (e : SignedP3) :
-    zEq (dot64 y (signedP3At e)) (signedZ e.neg (z64Get y e.p)) :=
-  zEq_trans _ (zMul (z64Get y e.p) (signedZ e.neg (Z.mk 1 0))) _
-    (dot64_basis y e.p (signedZ e.neg (Z.mk 1 0)))
-    (zMul_signed_one (z64Get y e.p) e.neg)
+def addN (t : Trit) (acc : Nat) : Nat :=
+  induction t with | neg => Nat.succ acc | zero => acc | pos => acc
 
-theorem dot64_vert7 (y : Z64) (v : Vert7) : zEq (dot64 y (vert7At v)) (dot7 y v) :=
-  have h12 : zEq (dot64 y (fun q => zAdd (signedP3At v.e1 q) (signedP3At v.e2 q)))
-                 (zAdd (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p))) :=
-    zEq_trans _ _ _ (dot64_add y (signedP3At v.e1) (signedP3At v.e2))
-      (zEq_add _ _ _ _ (dot64_signedP3 y v.e1) (dot64_signedP3 y v.e2));
-  have h34 : zEq (dot64 y (fun q => zAdd (signedP3At v.e3 q) (signedP3At v.e4 q)))
-                 (zAdd (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))) :=
-    zEq_trans _ _ _ (dot64_add y (signedP3At v.e3) (signedP3At v.e4))
-      (zEq_add _ _ _ _ (dot64_signedP3 y v.e3) (dot64_signedP3 y v.e4));
-  have h56 : zEq (dot64 y (fun q => zAdd (signedP3At v.e5 q) (signedP3At v.e6 q)))
-                 (zAdd (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p))) :=
-    zEq_trans _ _ _ (dot64_add y (signedP3At v.e5) (signedP3At v.e6))
-      (zEq_add _ _ _ _ (dot64_signedP3 y v.e5) (dot64_signedP3 y v.e6));
-  have h14 : zEq (dot64 y (fun q => zAdd (zAdd (signedP3At v.e1 q) (signedP3At v.e2 q))
-                                         (zAdd (signedP3At v.e3 q) (signedP3At v.e4 q))))
-                 (zAdd (zAdd (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p)))
-                       (zAdd (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p)))) :=
-    zEq_trans _ _ _ (dot64_add y _ _) (zEq_add _ _ _ _ h12 h34);
-  have h57 : zEq (dot64 y (fun q => zAdd (zAdd (signedP3At v.e5 q) (signedP3At v.e6 q)) (signedP3At v.e7 q)))
-                 (zAdd (zAdd (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p)))
-                       (signedZ v.e7.neg (z64Get y v.e7.p))) :=
-    zEq_trans _ _ _ (dot64_add y _ _) (zEq_add _ _ _ _ h56 (dot64_signedP3 y v.e7));
-  zEq_trans _ _ _ (dot64_add y _ _) (zEq_add _ _ _ _ h14 h57)
+def tSum7 (t1 t2 t3 t4 t5 t6 t7 : Trit) : Z :=
+  Z.mk (addP t7 (addP t6 (addP t5 (addP t4 (addP t3 (addP t2 (addP t1 0)))))))
+       (addN t7 (addN t6 (addN t5 (addN t4 (addN t3 (addN t2 (addN t1 0)))))))
+
+def dotT7 (h : P3 → Trit) (v : Vert7) : Z :=
+  tSum7 (tFlip v.e1.neg (h v.e1.p)) (tFlip v.e2.neg (h v.e2.p))
+        (tFlip v.e3.neg (h v.e3.p)) (tFlip v.e4.neg (h v.e4.p))
+        (tFlip v.e5.neg (h v.e5.p)) (tFlip v.e6.neg (h v.e6.p))
+        (tFlip v.e7.neg (h v.e7.p))
+
+theorem tMulZ_signed_one (t : Trit) (neg : Bool) :
+    zEq (tMulZ t (signedZ neg (Z.mk 1 0))) (tritToZ (tFlip neg t)) :=
+  induction neg with
+  | false => (induction t with | neg => rfl | zero => rfl | pos => rfl)
+  | true => (induction t with | neg => rfl | zero => rfl | pos => rfl)
+
+theorem dotF_signedP3 (h : P3 → Trit) (e : SignedP3) :
+    zEq (dotF h (signedP3At e)) (tritToZ (tFlip e.neg (h e.p))) :=
+  zEq_trans _ (tMulZ (h e.p) (signedZ e.neg (Z.mk 1 0))) _
+    (zEq_trans _ (sumP3 (fun q => Lifted.cond (p3Eq e.p q) (tMulZ (h q) (signedZ e.neg (Z.mk 1 0))) zZero)) _
+      (sumP3_congr (fun q => tMulZ (h q) (Lifted.cond (p3Eq e.p q) (signedZ e.neg (Z.mk 1 0)) zZero))
+        (fun q => Lifted.cond (p3Eq e.p q) (tMulZ (h q) (signedZ e.neg (Z.mk 1 0))) zZero)
+        (fun q => tMulZ_cond (h q) (p3Eq e.p q) (signedZ e.neg (Z.mk 1 0))))
+      (sumP3_delta e.p (fun q => tMulZ (h q) (signedZ e.neg (Z.mk 1 0)))))
+    (tMulZ_signed_one (h e.p) e.neg)
+
+theorem dotF_add2 (h : P3 → Trit) (f g : P3 → Z) (a b : Z)
+    (hf : zEq (dotF h f) a) (hg : zEq (dotF h g) b) :
+    zEq (dotF h (fun q => zAdd (f q) (g q))) (zAdd a b) :=
+  zEq_trans _ (zAdd (dotF h f) (dotF h g)) _ (dotF_add h f g) (zEq_add _ _ _ _ hf hg)
+
+theorem addP_step (t : Trit) (a b : Nat) (h : a = b) : addP t a = b + (tritToZ t).p :=
+  rw [h]; induction t with | neg => rfl | zero => rfl | pos => rfl
+
+theorem addN_step (t : Trit) (a b : Nat) (h : a = b) : addN t a = b + (tritToZ t).n :=
+  rw [h]; induction t with | neg => rfl | zero => rfl | pos => rfl
+
+theorem nat_t7_tree (x1 x2 x3 x4 x5 x6 x7 : Nat) :
+    ((x1 + x2) + (x3 + x4)) + ((x5 + x6) + x7)
+  = ((((((0 + x1) + x2) + x3) + x4) + x5) + x6) + x7 :=
+  rw [Lifted.Nat.zero_add x1,
+      Lifted.Nat.add_assoc (x1 + x2) x3 x4,
+      Lifted.Nat.add_assoc ((x1 + x2) + (x3 + x4)) x5 x6,
+      Lifted.Nat.add_assoc ((x1 + x2) + (x3 + x4)) (x5 + x6) x7];
+  rfl
+
+theorem t7P_tree (t1 t2 t3 t4 t5 t6 t7 : Trit) :
+    (((tritToZ t1).p + (tritToZ t2).p) + ((tritToZ t3).p + (tritToZ t4).p))
+      + (((tritToZ t5).p + (tritToZ t6).p) + (tritToZ t7).p)
+  = addP t7 (addP t6 (addP t5 (addP t4 (addP t3 (addP t2 (addP t1 0)))))) :=
+  Eq.trans (nat_t7_tree (tritToZ t1).p (tritToZ t2).p (tritToZ t3).p (tritToZ t4).p (tritToZ t5).p (tritToZ t6).p (tritToZ t7).p)
+    (Eq.symm (addP_step t7 _ _ (addP_step t6 _ _ (addP_step t5 _ _ (addP_step t4 _ _
+      (addP_step t3 _ _ (addP_step t2 _ _ (addP_step t1 0 0 rfl))))))))
+
+theorem t7N_tree (t1 t2 t3 t4 t5 t6 t7 : Trit) :
+    (((tritToZ t1).n + (tritToZ t2).n) + ((tritToZ t3).n + (tritToZ t4).n))
+      + (((tritToZ t5).n + (tritToZ t6).n) + (tritToZ t7).n)
+  = addN t7 (addN t6 (addN t5 (addN t4 (addN t3 (addN t2 (addN t1 0)))))) :=
+  Eq.trans (nat_t7_tree (tritToZ t1).n (tritToZ t2).n (tritToZ t3).n (tritToZ t4).n (tritToZ t5).n (tritToZ t6).n (tritToZ t7).n)
+    (Eq.symm (addN_step t7 _ _ (addN_step t6 _ _ (addN_step t5 _ _ (addN_step t4 _ _
+      (addN_step t3 _ _ (addN_step t2 _ _ (addN_step t1 0 0 rfl))))))))
+
+theorem tSum7_tree_zEq (t1 t2 t3 t4 t5 t6 t7 : Trit) :
+    zEq (zAdd (zAdd (zAdd (tritToZ t1) (tritToZ t2)) (zAdd (tritToZ t3) (tritToZ t4)))
+              (zAdd (zAdd (tritToZ t5) (tritToZ t6)) (tritToZ t7)))
+        (tSum7 t1 t2 t3 t4 t5 t6 t7) :=
+  show ((((tritToZ t1).p + (tritToZ t2).p) + ((tritToZ t3).p + (tritToZ t4).p))
+         + (((tritToZ t5).p + (tritToZ t6).p) + (tritToZ t7).p))
+       + addN t7 (addN t6 (addN t5 (addN t4 (addN t3 (addN t2 (addN t1 0))))))
+     = addP t7 (addP t6 (addP t5 (addP t4 (addP t3 (addP t2 (addP t1 0))))))
+       + ((((tritToZ t1).n + (tritToZ t2).n) + ((tritToZ t3).n + (tritToZ t4).n))
+          + (((tritToZ t5).n + (tritToZ t6).n) + (tritToZ t7).n));
+  rw [t7P_tree t1 t2 t3 t4 t5 t6 t7, t7N_tree t1 t2 t3 t4 t5 t6 t7]; rfl
+
+theorem dotF_vert7 (h : P3 → Trit) (v : Vert7) : zEq (dotF h (vert7At v)) (dotT7 h v) :=
+  zEq_trans _ _ _
+    (dotF_add2 h _ _ _ _
+      (dotF_add2 h _ _ _ _
+        (dotF_add2 h _ _ _ _ (dotF_signedP3 h v.e1) (dotF_signedP3 h v.e2))
+        (dotF_add2 h _ _ _ _ (dotF_signedP3 h v.e3) (dotF_signedP3 h v.e4)))
+      (dotF_add2 h _ _ _ _
+        (dotF_add2 h _ _ _ _ (dotF_signedP3 h v.e5) (dotF_signedP3 h v.e6))
+        (dotF_signedP3 h v.e7)))
+    (tSum7_tree_zEq _ _ _ _ _ _ _)
+
+theorem addP_le_step (t : Trit) (a b : Nat) (h : a ≤ b) : addP t a ≤ Nat.succ b :=
+  induction t with
+  | neg => Lifted.Nat.le_trans a b (Nat.succ b) h (Lifted.Nat.le_add b 1)
+  | zero => Lifted.Nat.le_trans a b (Nat.succ b) h (Lifted.Nat.le_add b 1)
+  | pos => h
+
+theorem dotT7_le_7 (h : P3 → Trit) (v : Vert7) : zLe (dotT7 h v) (Z.mk 7 0) :=
+  have h7 := addP_le_step (tFlip v.e7.neg (h v.e7.p)) _ 6
+    (addP_le_step (tFlip v.e6.neg (h v.e6.p)) _ 5
+      (addP_le_step (tFlip v.e5.neg (h v.e5.p)) _ 4
+        (addP_le_step (tFlip v.e4.neg (h v.e4.p)) _ 3
+          (addP_le_step (tFlip v.e3.neg (h v.e3.p)) _ 2
+            (addP_le_step (tFlip v.e2.neg (h v.e2.p)) _ 1
+              (addP_le_step (tFlip v.e1.neg (h v.e1.p)) 0 0 (nat_le_refl 0)))))));
+  Lifted.Nat.le_trans _ 7 _ h7 (Lifted.Nat.le_add 7 _)
 
 -- Polytope Vertices List & Signed Affine Decomposition in 63D
 
@@ -574,151 +589,145 @@ def combSigned7At (ws : SignedWeights) : Verts7 → P3 → Z :=
       | nil => zZero
       | cons v Vt _ => zAdd (zMul w (vert7At v q)) (ih Vt q))
 
-def wSignedDot7 (y : Z64) (ws : SignedWeights) : Verts7 → Z :=
-  induction ws with
-  | nil => fun V => zZero
-  | cons w wt ih => fun V =>
-      (induction V with
-      | nil => zZero
-      | cons v Vt _ => zAdd (zMul w (dot7 y v)) (ih Vt))
-
-def wSignedDot7Affine (y : Z64) (y0 : Z) (ws : SignedWeights) : Verts7 → Z :=
-  induction ws with
-  | nil => fun V => zZero
-  | cons w wt ih => fun V =>
-      (induction V with
-      | nil => zZero
-      | cons v Vt _ => zAdd (zMul w (zAdd y0 (dot7 y v))) (ih Vt))
-
 def IsSignedAffineDecomp7 (V : Verts7) (x : Z64) (Dx : Nat) (ws : SignedWeights) (Dw : Nat) : Prop :=
   sameLenSigned7 ws V = Bool.true ∧
   (1 ≤ Dw) ∧
   zEq (sumSignedW ws) (Z.mk Dw 0) ∧
   (∀ (p : P3), zEq (zScale Dw (z64Get x p)) (zScale Dx (combSigned7At ws V p)))
 
-def AllAffineBound7 (y : Z64) (y0 : Z) (B : Nat) (V : Verts7) : Prop :=
+def AllLoT7 (h : P3 → Trit) (lo : Nat) (V : Verts7) : Prop :=
   induction V with
   | nil => True
-  | cons v Vt ih =>
-      (zLe (Z.mk 0 B) (zAdd y0 (dot7 y v)) ∧ zLe (zAdd y0 (dot7 y v)) (Z.mk B 0)) ∧ ih
+  | cons v Vt ih => zLe (Z.mk 0 lo) (dotT7 h v) ∧ ih
 
-theorem dot64_combSigned7 (y : Z64) (ws : SignedWeights) :
-    ∀ (V : Verts7), zEq (dot64 y (combSigned7At ws V)) (wSignedDot7 y ws V) :=
-  induction ws with
-  | nil => fun V => dot64_zero y
-  | cons w wt ih => fun V =>
-      (induction V with
-      | nil => dot64_zero y
-      | cons v Vt _ =>
-          zEq_trans _ (zAdd (dot64 y (fun q => zMul w (vert7At v q))) (dot64 y (combSigned7At wt Vt))) _
-            (dot64_add y (fun q => zMul w (vert7At v q)) (combSigned7At wt Vt))
-            (zEq_add _ _ _ _
-              (zEq_trans _ (zMul w (dot64 y (vert7At v))) _
-                (dot64_mul_z y w (vert7At v))
-                (zEq_mul_left w _ _ (dot64_vert7 y v)))
-              (ih Vt)))
+theorem zMul_abs_hi (w u : Z) (B : Nat)
+    (hlo : zLe (Z.mk 0 B) u) (hhi : zLe u (Z.mk B 0)) :
+    zLe (zMul w u) (Z.mk (zAbs w * B) 0) :=
+  induction natDiff_cases w.p w.n with
+  | inl hp =>
+      have heq : zEq (zMul w u) (zScale (zAbs w) u) :=
+        show (w.p * u.p + w.n * u.n) + zAbs w * u.n = zAbs w * u.p + (w.p * u.n + w.n * u.p);
+        rw [hp]; nat_zmul_diff w.n (zAbs w) u.p u.n;
+      zEq_le_left (zMul w u) (zScale (zAbs w) u) (Z.mk (zAbs w * B) 0)
+        heq (zLe_scale (zAbs w) u (Z.mk B 0) hhi)
+  | inr hn =>
+      have heq : zEq (zMul w u) (zScale (zAbs w) (zNeg u)) :=
+        show (w.p * u.p + w.n * u.n) + zAbs w * u.p = zAbs w * u.n + (w.p * u.n + w.n * u.p);
+        rw [hn, Lifted.Nat.add_comm (w.p * u.p) ((w.p + zAbs w) * u.n),
+            Lifted.Nat.add_comm (w.p * u.n) ((w.p + zAbs w) * u.p)];
+        nat_zmul_diff w.p (zAbs w) u.n u.p;
+      zEq_le_left (zMul w u) (zScale (zAbs w) (zNeg u)) (Z.mk (zAbs w * B) 0)
+        heq (zLe_scale (zAbs w) (zNeg u) (Z.mk B 0) (zLe_neg (Z.mk 0 B) u hlo))
 
-theorem wSignedDot7Affine_eq (y : Z64) (y0 : Z) (ws : SignedWeights) :
-    ∀ (V : Verts7), sameLenSigned7 ws V = Bool.true →
-      zEq (wSignedDot7Affine y y0 ws V) (zAdd (zMul (sumSignedW ws) y0) (wSignedDot7 y ws V)) :=
+theorem scale_shift_mul_hi (w s y0 : Z) (c B lo : Nat)
+    (hlo_c : y0.n + c * lo ≤ B + y0.p) (hhi_c : y0.p + c * 7 ≤ B + y0.n)
+    (hlo : zLe (Z.mk 0 lo) s) (hhi : zLe s (Z.mk 7 0)) :
+    zLe (zMul w (zAdd y0 (zScale c s))) (Z.mk (zAbs w * B) 0) :=
+  zMul_abs_hi w (zAdd y0 (zScale c s)) B
+    (zLe_trans (Z.mk 0 B) (zAdd y0 (Z.mk 0 (c * lo))) (zAdd y0 (zScale c s))
+      (show 0 + (y0.n + c * lo) ≤ y0.p + B; rw [Lifted.Nat.zero_add, Lifted.Nat.add_comm y0.p B]; hlo_c)
+      (zLe_add y0 y0 (Z.mk 0 (c * lo)) (zScale c s) (nat_le_refl _) (zLe_scale c (Z.mk 0 lo) s hlo)))
+    (zLe_trans (zAdd y0 (zScale c s)) (zAdd y0 (Z.mk (c * 7) 0)) (Z.mk B 0)
+      (zLe_add y0 y0 (zScale c s) (Z.mk (c * 7) 0) (nat_le_refl _) (zLe_scale c s (Z.mk 7 0) hhi))
+      (show y0.p + c * 7 ≤ B + y0.n; hhi_c))
+
+theorem comb_step_eq (y0 w sw d1 d2 d12 : Z) (c : Nat) (hd : zEq d12 (zAdd (zMul w d1) d2)) :
+    zEq (zAdd (zMul y0 (zAdd w sw)) (zScale c d12))
+        (zAdd (zMul w (zAdd y0 (zScale c d1))) (zAdd (zMul y0 sw) (zScale c d2))) :=
+  zEq_trans _ (zAdd (zAdd (zMul y0 w) (zMul y0 sw)) (zAdd (zScale c (zMul w d1)) (zScale c d2))) _
+    (zEq_add _ _ _ _ (zMul_zAdd_right y0 w sw)
+      (zEq_trans _ (zScale c (zAdd (zMul w d1) d2)) _ (zEq_scale c _ _ hd) (zScale_zAdd c _ _)))
+    (zEq_trans _ (zAdd (zAdd (zMul y0 w) (zScale c (zMul w d1))) (zAdd (zMul y0 sw) (zScale c d2))) _
+      (zAdd_assoc_comm4 _ _ _ _)
+      (zEq_add _ _ _ _
+        (zEq_trans _ (zAdd (zMul w y0) (zMul w (zScale c d1))) _
+          (zEq_add _ _ _ _ (zMul_comm y0 w) (zEq_symm _ _ (zMul_zScale_right w c d1)))
+          (zEq_symm _ _ (zMul_zAdd_right w y0 (zScale c d1))))
+        (zEq_refl _)))
+
+theorem comb_step_le (h : P3 → Trit) (c : Nat) (y0 : Z) (B : Nat)
+    (w : Z) (v : Vert7) (wt : SignedWeights) (Vt : Verts7)
+    (hw : zLe (zMul w (zAdd y0 (zScale c (dotT7 h v)))) (Z.mk (zAbs w * B) 0))
+    (ht : zLe (zAdd (zMul y0 (sumSignedW wt)) (zScale c (dotF h (combSigned7At wt Vt)))) (Z.mk (l1SignedW wt * B) 0)) :
+    zLe (zAdd (zMul y0 (zAdd w (sumSignedW wt))) (zScale c (dotF h (fun q => zAdd (zMul w (vert7At v q)) (combSigned7At wt Vt q)))))
+        (Z.mk ((zAbs w + l1SignedW wt) * B) 0) :=
+  have hdot := dotF_add2 h _ _ _ _
+    (zEq_trans _ (zMul w (dotF h (vert7At v))) _ (dotF_mul_z h w (vert7At v))
+      (zEq_mul_left w _ _ (dotF_vert7 h v)))
+    (zEq_refl (dotF h (combSigned7At wt Vt)));
+  zEq_le_left _ _ _
+    (comb_step_eq y0 w (sumSignedW wt) (dotT7 h v) (dotF h (combSigned7At wt Vt)) _ c hdot)
+    (rw [nat_add_mul (zAbs w) (l1SignedW wt) B];
+     zLe_add _ (Z.mk (zAbs w * B) 0) _ (Z.mk (l1SignedW wt * B) 0) hw ht)
+
+theorem comb_scaled_bound_hi (h : P3 → Trit) (c : Nat) (y0 : Z) (B lo : Nat)
+    (hlo_c : y0.n + c * lo ≤ B + y0.p) (hhi_c : y0.p + c * 7 ≤ B + y0.n)
+    (ws : SignedWeights) :
+    ∀ (V : Verts7), sameLenSigned7 ws V = Bool.true → AllLoT7 h lo V →
+      zLe (zAdd (zMul y0 (sumSignedW ws)) (zScale c (dotF h (combSigned7At ws V))))
+          (Z.mk (l1SignedW ws * B) 0) :=
   induction ws with
   | nil => fun V =>
       (induction V with
-      | nil => fun hsl => show 0 + ((0 * y0.n + 0 * y0.p) + 0) = ((0 * y0.p + 0 * y0.n) + 0) + 0; ring
-      | cons v Vt _ => fun hsl => Lifted.ff_elim hsl)
+      | nil => fun _ _ =>
+          zEq_le_left _ zZero (Z.mk (0 * B) 0)
+            (zEq_add _ _ _ _ (zEq_refl zZero) (zEq_scale c _ _ (dotF_zero h)))
+            (show 0 ≤ 0 * B; rw [Lifted.Nat.zero_mul B]; nat_le_refl 0)
+      | cons v Vt _ => fun hsl _ => Lifted.ff_elim hsl)
   | cons w wt ih => fun V =>
       (induction V with
-      | nil => fun hsl => Lifted.ff_elim hsl
-      | cons v Vt _ => fun hsl =>
-          have h1 := zEq_add _ _ _ _ (zMul_zAdd_right w y0 (dot7 y v)) (ih Vt hsl);
-          have h2 := zAdd_assoc_comm4 (zMul w y0) (zMul w (dot7 y v)) (zMul (sumSignedW wt) y0) (wSignedDot7 y wt Vt);
-          have h3 := zEq_add _ _ _ _ (zEq_symm _ _ (zMul_zAdd_left w (sumSignedW wt) y0)) (zEq_refl _);
-          zEq_trans _ _ _ h1 (zEq_trans _ _ _ h2 h3))
+      | nil => fun hsl _ => Lifted.ff_elim hsl
+      | cons v Vt _ => fun hsl hlo =>
+          comb_step_le h c y0 B w v wt Vt
+            (scale_shift_mul_hi w (dotT7 h v) y0 c B lo hlo_c hhi_c (And.left hlo) (dotT7_le_7 h v))
+            (ih Vt hsl (And.right hlo)))
 
-theorem wSignedDot7Affine_bound (y : Z64) (y0 : Z) (B : Nat) (ws : SignedWeights) :
-    ∀ (V : Verts7), sameLenSigned7 ws V = Bool.true → AllAffineBound7 y y0 B V →
-      zLe (Z.mk 0 (l1SignedW ws * B)) (wSignedDot7Affine y y0 ws V) ∧
-      zLe (wSignedDot7Affine y y0 ws V) (Z.mk (l1SignedW ws * B) 0) :=
-  induction ws with
-  | nil => fun V =>
-      (induction V with
-      | nil => fun hsl hcv =>
-          ⟨(show 0 + 0 ≤ 0 + 0 * B; rw [(ring : 0 * B = 0)]; nat_le_refl 0),
-           (show 0 + 0 ≤ 0 * B + 0; rw [(ring : 0 * B = 0)]; nat_le_refl 0)⟩
-      | cons v Vt _ => fun hsl hcv => Lifted.ff_elim hsl)
-  | cons w wt ih => fun V =>
-      (induction V with
-      | nil => fun hsl hcv => Lifted.ff_elim hsl
-      | cons v Vt _ => fun hsl hcv =>
-          have hhead := zMul_abs_bound w (zAdd y0 (dot7 y v)) B (And.left (And.left hcv)) (And.right (And.left hcv));
-          have htail := ih Vt hsl (And.right hcv);
-          have hlo := zEq_le_left (Z.mk 0 ((zAbs w + l1SignedW wt) * B))
-                        (zAdd (Z.mk 0 (zAbs w * B)) (Z.mk 0 (l1SignedW wt * B))) _
-                        (show 0 + (zAbs w * B + l1SignedW wt * B) = (0 + 0) + (zAbs w + l1SignedW wt) * B; ring)
-                        (zLe_add _ _ _ _ (And.left hhead) (And.left htail));
-          have hhi := zEq_le_right _ (zAdd (Z.mk (zAbs w * B) 0) (Z.mk (l1SignedW wt * B) 0))
-                        (Z.mk ((zAbs w + l1SignedW wt) * B) 0)
-                        (zLe_add _ _ _ _ (And.right hhead) (And.right htail))
-                        (show (zAbs w * B + l1SignedW wt * B) + 0 = (zAbs w + l1SignedW wt) * B + (0 + 0); ring);
-          ⟨hlo, hhi⟩)
+theorem affine_combine (y0 sw dx_s dw_s : Z) (Dx Dw c B P l1 : Nat)
+    (hDx : 1 ≤ Dx)
+    (hsum : zEq sw (Z.mk Dw 0))
+    (hdot : zEq (zScale Dw dx_s) (zScale Dx dw_s))
+    (hhi : zLe (zAdd (zMul y0 sw) (zScale c dw_s)) (Z.mk (l1 * B) 0))
+    (hgap : zLe (Z.mk (P * Dx) 0) (zAdd (zScale Dx y0) (zScale c dx_s))) :
+    P * Dw ≤ B * l1 :=
+  have heq_dot : zEq (zScale Dw (zScale c dx_s)) (zScale Dx (zScale c dw_s)) :=
+    zEq_trans _ (zScale c (zScale Dw dx_s)) _ (zScale_comm Dw c dx_s)
+      (zEq_trans _ (zScale c (zScale Dx dw_s)) _ (zEq_scale c _ _ hdot) (zScale_comm c Dx dw_s));
+  have heq_y0 : zEq (zScale Dw (zScale Dx y0)) (zScale Dx (zMul y0 sw)) :=
+    zEq_trans _ (zScale Dx (zScale Dw y0)) _ (zScale_comm Dw Dx y0)
+      (zEq_scale Dx _ _ (zEq_trans _ (zMul y0 (Z.mk Dw 0)) _
+        (zEq_symm _ _ (zMul_ofNat_right y0 Dw)) (zEq_mul_left y0 _ _ (zEq_symm _ _ hsum))));
+  have heq_aff : zEq (zScale Dw (zAdd (zScale Dx y0) (zScale c dx_s)))
+                     (zScale Dx (zAdd (zMul y0 sw) (zScale c dw_s))) :=
+    zEq_trans _ (zAdd (zScale Dw (zScale Dx y0)) (zScale Dw (zScale c dx_s))) _ (zScale_zAdd Dw _ _)
+      (zEq_trans _ (zAdd (zScale Dx (zMul y0 sw)) (zScale Dx (zScale c dw_s))) _
+        (zEq_add _ _ _ _ heq_y0 heq_dot) (zEq_symm _ _ (zScale_zAdd Dx _ _)));
+  have hboth : Dw * (P * Dx) ≤ Dx * (l1 * B) :=
+    zLe_trans (Z.mk (Dw * (P * Dx)) 0) _ (Z.mk (Dx * (l1 * B)) 0)
+      (zLe_scale Dw (Z.mk (P * Dx) 0) _ hgap)
+      (zEq_le_left _ _ _ heq_aff (zLe_scale Dx _ (Z.mk (l1 * B) 0) hhi));
+  nat_mul_le_cancel_right (P * Dw) (B * l1) Dx hDx
+    (rw [Lifted.Nat.mul_assoc P Dw Dx, nat_mul_left_comm P Dw Dx,
+         Lifted.Nat.mul_comm (B * l1) Dx, Lifted.Nat.mul_comm B l1];
+     hboth)
 
 theorem affine_dual_rom7_sound
-    (V : Verts7) (x y : Z64) (Dx : Nat) (y0 : Z) (B P Q : Nat)
-    (hDx : 1 ≤ Dx) (hB : 1 ≤ B)
-    (hverts : AllAffineBound7 y y0 B V)
-    (hgap : P * (B * Dx) ≤ Q * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) :
+    (V : Verts7) (x : Z64) (h : P3 → Trit) (Dx c : Nat) (y0 : Z) (B lo P : Nat)
+    (hDx : 1 ≤ Dx)
+    (hlo_c : y0.n + c * lo ≤ B + y0.p) (hhi_c : y0.p + c * 7 ≤ B + y0.n)
+    (hlo : AllLoT7 h lo V)
+    (hgap : zLe (Z.mk (P * Dx) 0) (zAdd (zScale Dx y0) (zScale c (dotF h (z64Get x))))) :
     ∀ (ws : SignedWeights) (Dw : Nat),
-      IsSignedAffineDecomp7 V x Dx ws Dw → P * Dw ≤ Q * l1SignedW ws :=
-  have hBDx_pos : 1 ≤ B * Dx := nat_mul_pos B Dx hB hDx;
+      IsSignedAffineDecomp7 V x Dx ws Dw → P * Dw ≤ B * l1SignedW ws :=
   fun ws Dw hdec =>
-    have hsl := And.left hdec;
-    have hsum := And.left (And.right (And.right hdec));
-    have hcomb := And.right (And.right (And.right hdec));
-    have heq_dot : zEq (zScale Dw (dot64 y (z64Get x))) (zScale Dx (wSignedDot7 y ws V)) :=
-      zEq_trans _ (dot64 y (fun p => zScale Dw (z64Get x p))) _
-        (zEq_symm _ _ (dot64_scale y Dw (z64Get x)))
-        (zEq_trans _ (dot64 y (fun p => zScale Dx (combSigned7At ws V p))) _
-          (dot64_congr y _ _ hcomb)
-          (zEq_trans _ (zScale Dx (dot64 y (combSigned7At ws V))) _
-            (dot64_scale y Dx (combSigned7At ws V))
-            (zEq_scale Dx _ _ (dot64_combSigned7 y ws V))));
-    have heq_y0 : zEq (zScale Dw (zScale Dx y0)) (zScale Dx (zMul (sumSignedW ws) y0)) :=
-      zEq_trans _ (zScale Dx (zScale Dw y0)) _ (zScale_comm Dw Dx y0)
-        (zEq_scale Dx _ _ (zEq_trans _ (zMul (Z.mk Dw 0) y0) _
-          (zEq_symm _ _ (zMul_ofNat_left Dw y0))
-          (zEq_mul_right _ _ y0 (zEq_symm _ _ hsum))));
-    have heq_aff : zEq (zScale Dw (zAdd (zScale Dx y0) (dot64 y (z64Get x))))
-                       (zScale Dx (wSignedDot7Affine y y0 ws V)) :=
-      zEq_trans _ (zAdd (zScale Dw (zScale Dx y0)) (zScale Dw (dot64 y (z64Get x)))) _
-        (zScale_zAdd Dw _ _)
-        (zEq_trans _ (zAdd (zScale Dx (zMul (sumSignedW ws) y0)) (zScale Dx (wSignedDot7 y ws V))) _
-          (zEq_add _ _ _ _ heq_y0 heq_dot)
-          (zEq_trans _ (zScale Dx (zAdd (zMul (sumSignedW ws) y0) (wSignedDot7 y ws V))) _
-            (zEq_symm _ _ (zScale_zAdd Dx _ _))
-            (zEq_scale Dx _ _ (zEq_symm _ _ (wSignedDot7Affine_eq y y0 ws V hsl)))));
-    have hbd := wSignedDot7Affine_bound y y0 B ws V hsl hverts;
-    have hlo_dx : zLe (Z.mk 0 (l1SignedW ws * (B * Dx))) (zScale Dw (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) :=
-      zEq_le_right _ (zScale Dx (wSignedDot7Affine y y0 ws V)) _
-        (zEq_le_left _ (zScale Dx (Z.mk 0 (l1SignedW ws * B))) _
-          (show 0 + Dx * (l1SignedW ws * B) = Dx * 0 + l1SignedW ws * (B * Dx); ring)
-          (zLe_scale Dx _ _ (And.left hbd)))
-        (zEq_symm _ _ heq_aff);
-    have hhi_dx : zLe (zScale Dw (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) (Z.mk (l1SignedW ws * (B * Dx)) 0) :=
-      zEq_le_left _ (zScale Dx (wSignedDot7Affine y y0 ws V)) _ heq_aff
-        (zEq_le_right _ (zScale Dx (Z.mk (l1SignedW ws * B) 0)) _
-          (zLe_scale Dx _ _ (And.right hbd))
-          (show Dx * (l1SignedW ws * B) + 0 = l1SignedW ws * (B * Dx) + Dx * 0; ring));
-    have habs_le := zScale_abs_le Dw _ (l1SignedW ws * (B * Dx)) hlo_dx hhi_dx;
-    have hstep1 : P * Dw * (B * Dx) ≤ Q * (Dw * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) :=
-      rw [(ring : P * Dw * (B * Dx) = Dw * (P * (B * Dx))),
-          (ring : Q * (Dw * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x))))
-                = Dw * (Q * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))))];
-      nat_mul_le_mul_left Dw _ _ hgap;
-    have hstep2 : Q * (Dw * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) ≤ Q * l1SignedW ws * (B * Dx) :=
-      rw [(ring : Q * l1SignedW ws * (B * Dx) = Q * (l1SignedW ws * (B * Dx)))];
-      nat_mul_le_mul_left Q _ _ habs_le;
-    nat_mul_le_cancel_right (P * Dw) (Q * l1SignedW ws) (B * Dx) hBDx_pos
-      (Lifted.Nat.le_trans _ _ _ hstep1 hstep2)
+    affine_combine y0 (sumSignedW ws) (dotF h (z64Get x)) (dotF h (combSigned7At ws V))
+      Dx Dw c B P (l1SignedW ws) hDx
+      (And.left (And.right (And.right hdec)))
+      (zEq_trans _ (dotF h (fun p => zScale Dw (z64Get x p))) _ (zEq_symm _ _ (dotF_scale h Dw (z64Get x)))
+        (zEq_trans _ (dotF h (fun p => zScale Dx (combSigned7At ws V p))) _
+          (dotF_congr h _ _ (And.right (And.right (And.right hdec))))
+          (dotF_scale h Dx (combSigned7At ws V))))
+      (comb_scaled_bound_hi h c y0 B lo hlo_c hhi_c ws V (And.left hdec) hlo)
+      hgap
 
 -- S_3 Symmetry Quotient & Walsh 8-Sign Expansion (45 Orbits -> 135 Lagrangians -> 1,080 Vertices)
 
@@ -746,86 +755,38 @@ def permVert7 (g : S3) (v : Vert7) : Vert7 :=
   Vert7.mk (permSignedP3 g v.e1) (permSignedP3 g v.e2) (permSignedP3 g v.e3)
            (permSignedP3 g v.e4) (permSignedP3 g v.e5) (permSignedP3 g v.e6) (permSignedP3 g v.e7)
 
-def checkYInv1 (y : Z64) (g : S3) (a b : P1) : Bool :=
-  Lifted.band (zBeq (z64Get y (permP3 g (P3.mk a b P1.I))) (z64Get y (P3.mk a b P1.I)))
-    (Lifted.band (zBeq (z64Get y (permP3 g (P3.mk a b P1.X))) (z64Get y (P3.mk a b P1.X)))
-      (Lifted.band (zBeq (z64Get y (permP3 g (P3.mk a b P1.Y))) (z64Get y (P3.mk a b P1.Y)))
-                   (zBeq (z64Get y (permP3 g (P3.mk a b P1.Z))) (z64Get y (P3.mk a b P1.Z)))))
+-- Decidable S_3 invariance on P3 -> Trit (checks both generators s01 and s12)
 
-def checkYInv2 (y : Z64) (g : S3) (a : P1) : Bool :=
-  Lifted.band (checkYInv1 y g a P1.I)
-    (Lifted.band (checkYInv1 y g a P1.X)
-      (Lifted.band (checkYInv1 y g a P1.Y) (checkYInv1 y g a P1.Z)))
+def checkP1 (f : P1 → Bool) : Bool :=
+  Lifted.band (Lifted.band (f P1.I) (f P1.X)) (Lifted.band (f P1.Y) (f P1.Z))
 
-def checkYInv64 (y : Z64) (g : S3) : Bool :=
-  Lifted.band (checkYInv2 y g P1.I)
-    (Lifted.band (checkYInv2 y g P1.X)
-      (Lifted.band (checkYInv2 y g P1.Y) (checkYInv2 y g P1.Z)))
+theorem checkP1_sound (f : P1 → Bool) (h : checkP1 f = Bool.true) (x : P1) : f x = Bool.true :=
+  have h1 := Lifted.band_elim h;
+  have h2 := Lifted.band_elim (And.left h1);
+  have h3 := Lifted.band_elim (And.right h1);
+  induction x with | I => And.left h2 | X => And.right h2 | Y => And.left h3 | Z => And.right h3
 
--- Two swaps are enough: they generate the other permutations.
-def checkYInvAll (y : Z64) : Bool :=
-  Lifted.band (checkYInv64 y S3.s01) (checkYInv64 y S3.s12)
+def checkS3Sym (h : P3 → Trit) : Bool :=
+  checkP1 (fun a => checkP1 (fun b => checkP1 (fun c =>
+    Lifted.band (tritBeq (h (P3.mk b a c)) (h (P3.mk a b c)))
+                (tritBeq (h (P3.mk a c b)) (h (P3.mk a b c))))))
 
-theorem checkYInv1_sound (y : Z64) (g : S3) (a b : P1) (h : checkYInv1 y g a b = Bool.true) (c : P1) :
-    zEq (z64Get y (permP3 g (P3.mk a b c))) (z64Get y (P3.mk a b c)) :=
-  have hp1 := Lifted.band_elim h;
-  have hp2 := Lifted.band_elim (And.right hp1);
-  have hp3 := Lifted.band_elim (And.right hp2);
-  induction c with
-  | I => zBeq_sound _ _ (And.left hp1)
-  | X => zBeq_sound _ _ (And.left hp2)
-  | Y => zBeq_sound _ _ (And.left hp3)
-  | Z => zBeq_sound _ _ (And.right hp3)
-
-theorem checkYInv2_sound (y : Z64) (g : S3) (a : P1) (h : checkYInv2 y g a = Bool.true) (b c : P1) :
-    zEq (z64Get y (permP3 g (P3.mk a b c))) (z64Get y (P3.mk a b c)) :=
-  have hp1 := Lifted.band_elim h;
-  have hp2 := Lifted.band_elim (And.right hp1);
-  have hp3 := Lifted.band_elim (And.right hp2);
-  induction b with
-  | I => checkYInv1_sound y g a P1.I (And.left hp1) c
-  | X => checkYInv1_sound y g a P1.X (And.left hp2) c
-  | Y => checkYInv1_sound y g a P1.Y (And.left hp3) c
-  | Z => checkYInv1_sound y g a P1.Z (And.right hp3) c
-
-theorem checkYInv64_sound (y : Z64) (g : S3) (h : checkYInv64 y g = Bool.true) (p : P3) :
-    zEq (z64Get y (permP3 g p)) (z64Get y p) :=
-  have hp1 := Lifted.band_elim h;
-  have hp2 := Lifted.band_elim (And.right hp1);
-  have hp3 := Lifted.band_elim (And.right hp2);
-  induction p with
-  | mk pa pb pc =>
-      (induction pa with
-      | I => checkYInv2_sound y g P1.I (And.left hp1) pb pc
-      | X => checkYInv2_sound y g P1.X (And.left hp2) pb pc
-      | Y => checkYInv2_sound y g P1.Y (And.left hp3) pb pc
-      | Z => checkYInv2_sound y g P1.Z (And.right hp3) pb pc)
-
-theorem checkYInvAll_sound (y : Z64) (h : checkYInvAll y = Bool.true) (g : S3) (p : P3) :
-    zEq (z64Get y (permP3 g p)) (z64Get y p) :=
-  have hp := Lifted.band_elim h;
-  have h01 : ∀ (q : P3), zEq (z64Get y (permP3 S3.s01 q)) (z64Get y q) := checkYInv64_sound y S3.s01 (And.left hp);
-  have h12 : ∀ (q : P3), zEq (z64Get y (permP3 S3.s12 q)) (z64Get y q) := checkYInv64_sound y S3.s12 (And.right hp);
-  induction g with
-  | id => zEq_refl (z64Get y p)
-  | s01 => h01 p
-  | s12 => h12 p
-  | s02 => zEq_trans _ _ _ (h01 (permP3 S3.s12 (permP3 S3.s01 p))) (zEq_trans _ _ _ (h12 (permP3 S3.s01 p)) (h01 p))
-  | c012 => zEq_trans _ _ _ (h12 (permP3 S3.s01 p)) (h01 p)
-  | c021 => zEq_trans _ _ _ (h01 (permP3 S3.s12 p)) (h12 p)
-
-theorem dot7_permVert7 (y : Z64) (h : checkYInvAll y = Bool.true) (g : S3) (v : Vert7) :
-    zEq (dot7 y (permVert7 g v)) (dot7 y v) :=
-  zEq_add _ _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zEq_signedZ v.e1.neg _ _ (checkYInvAll_sound y h g v.e1.p))
-                       (zEq_signedZ v.e2.neg _ _ (checkYInvAll_sound y h g v.e2.p)))
-      (zEq_add _ _ _ _ (zEq_signedZ v.e3.neg _ _ (checkYInvAll_sound y h g v.e3.p))
-                       (zEq_signedZ v.e4.neg _ _ (checkYInvAll_sound y h g v.e4.p))))
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (zEq_signedZ v.e5.neg _ _ (checkYInvAll_sound y h g v.e5.p))
-                       (zEq_signedZ v.e6.neg _ _ (checkYInvAll_sound y h g v.e6.p)))
-      (zEq_signedZ v.e7.neg _ _ (checkYInvAll_sound y h g v.e7.p)))
+theorem s3_inv_of_check (h : P3 → Trit) (hs : checkS3Sym h = Bool.true) :
+    ∀ (g : S3) (p : P3), h (permP3 g p) = h p :=
+  have h01 : ∀ (p : P3), h (permP3 S3.s01 p) = h p :=
+    fun p => induction p with | mk a b c =>
+      tritBeq_eq _ _ (And.left (Lifted.band_elim (checkP1_sound _ (checkP1_sound _ (checkP1_sound _ hs a) b) c)));
+  have h12 : ∀ (p : P3), h (permP3 S3.s12 p) = h p :=
+    fun p => induction p with | mk a b c =>
+      tritBeq_eq _ _ (And.right (Lifted.band_elim (checkP1_sound _ (checkP1_sound _ (checkP1_sound _ hs a) b) c)));
+  fun g p =>
+    induction g with
+    | id => rfl
+    | s01 => h01 p
+    | s12 => h12 p
+    | s02 => Eq.trans (h01 (permP3 S3.s12 (permP3 S3.s01 p))) (Eq.trans (h12 (permP3 S3.s01 p)) (h01 p))
+    | c012 => Eq.trans (h12 (permP3 S3.s01 p)) (h01 p)
+    | c021 => Eq.trans (h01 (permP3 S3.s12 p)) (h12 p)
 
 -- Walsh 8-sign flips
 
@@ -855,95 +816,136 @@ def expandLag (v : Vert7) (tail : Verts7) : Verts7 :=
   (Verts7.cons (walshVert7 Bool.false Bool.true Bool.true v)
   (Verts7.cons (walshVert7 Bool.true Bool.true Bool.true v) tail)))))))
 
-theorem signedZ_bxor (f neg : Bool) (z : Z) :
-    zEq (signedZ (bxor f neg) z) (signedZ f (signedZ neg z)) :=
+-- Unboxed 7-argument recursive 2-branch Walsh checker (zero T7 reboxing per Walsh leaf)
+
+def bindT (t : Trit) (k : Trit → Bool) : Bool :=
+  induction t with | neg => k Trit.neg | zero => k Trit.zero | pos => k Trit.pos
+
+def tritSumLo (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) : Bool :=
+  Nat.ble
+    (addN t7 (addN t6 (addN t5 (addN t4 (addN t3 (addN t2 (addN t1 0)))))))
+    (addP t7 (addP t6 (addP t5 (addP t4 (addP t3 (addP t2 (addP t1 lo)))))))
+
+def checkB0 (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) : Bool :=
+  Lifted.band (tritSumLo lo t1 t2 t3 t4 t5 t6 t7)
+              (tritSumLo lo (tNeg t1) t2 (tNeg t3) t4 (tNeg t5) t6 (tNeg t7))
+
+def checkB1 (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) : Bool :=
+  Lifted.band (checkB0 lo t1 t2 t3 t4 t5 t6 t7)
+              (checkB0 lo t1 (tNeg t2) (tNeg t3) t4 t5 (tNeg t6) (tNeg t7))
+
+def checkT7 (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) : Bool :=
+  Lifted.band (checkB1 lo t1 t2 t3 t4 t5 t6 t7)
+              (checkB1 lo t1 t2 t3 (tNeg t4) (tNeg t5) (tNeg t6) (tNeg t7))
+
+def checkLagLo (h : P3 → Trit) (lo : Nat) (v : Vert7) : Bool :=
+  induction v with
+  | mk e1 e2 e3 e4 e5 e6 e7 =>
+      bindT (tFlip e1.neg (h e1.p)) (fun t1 =>
+      bindT (tFlip e2.neg (h e2.p)) (fun t2 =>
+      bindT (tFlip e3.neg (h e3.p)) (fun t3 =>
+      bindT (tFlip e4.neg (h e4.p)) (fun t4 =>
+      bindT (tFlip e5.neg (h e5.p)) (fun t5 =>
+      bindT (tFlip e6.neg (h e6.p)) (fun t6 =>
+      bindT (tFlip e7.neg (h e7.p)) (fun t7 =>
+        checkT7 lo t1 t2 t3 t4 t5 t6 t7)))))))
+
+theorem bindT_elim (t : Trit) (k : Trit → Bool) : bindT t k = Bool.true → k t = Bool.true :=
+  induction t with | neg => fun h => h | zero => fun h => h | pos => fun h => h
+
+theorem tFlip_bxor (f g : Bool) (t : Trit) : tFlip (bxor f g) t = tFlip f (tFlip g t) :=
   induction f with
-  | false => zEq_refl (signedZ neg z)
-  | true =>
-      (induction neg with
-      | false => zEq_refl (zNeg z)
-      | true => show z.p + z.n = z.p + z.n; rfl)
+  | false => rfl
+  | true => (induction g with | false => rfl | true => (induction t with | neg => rfl | zero => rfl | pos => rfl))
 
-def walshSum7 (b0 b1 b2 : Bool) (a1 a2 a3 a4 a5 a6 a7 : Z) : Z :=
-  zAdd (zAdd (zAdd (signedZ b0 a1) (signedZ b1 a2))
-             (zAdd (signedZ (bxor b0 b1) a3) (signedZ b2 a4)))
-       (zAdd (zAdd (signedZ (bxor b0 b2) a5) (signedZ (bxor b1 b2) a6))
-             (signedZ (bxor (bxor b0 b1) b2) a7))
+theorem addP_shift (t : Trit) (lo a b : Nat) (h : a = lo + b) : addP t a = lo + addP t b :=
+  rw [h]; induction t with | neg => rfl | zero => rfl | pos => rfl
 
-theorem dot7_walshVert7 (y : Z64) (b0 b1 b2 : Bool) (v : Vert7) :
-    zEq (dot7 y (walshVert7 b0 b1 b2 v))
-        (walshSum7 b0 b1 b2
-          (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p))
-          (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))
-          (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p))
-          (signedZ v.e7.neg (z64Get y v.e7.p))) :=
-  zEq_add _ _ _ _
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (signedZ_bxor b0 v.e1.neg _) (signedZ_bxor b1 v.e2.neg _))
-      (zEq_add _ _ _ _ (signedZ_bxor (bxor b0 b1) v.e3.neg _) (signedZ_bxor b2 v.e4.neg _)))
-    (zEq_add _ _ _ _
-      (zEq_add _ _ _ _ (signedZ_bxor (bxor b0 b2) v.e5.neg _) (signedZ_bxor (bxor b1 b2) v.e6.neg _))
-      (signedZ_bxor (bxor (bxor b0 b1) b2) v.e7.neg _))
+theorem tritSumLo_sound (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit)
+    (h : tritSumLo lo t1 t2 t3 t4 t5 t6 t7 = Bool.true) :
+    zLe (Z.mk 0 lo) (tSum7 t1 t2 t3 t4 t5 t6 t7) :=
+  have hp_shift := addP_shift t7 lo _ _ (addP_shift t6 lo _ _ (addP_shift t5 lo _ _
+    (addP_shift t4 lo _ _ (addP_shift t3 lo _ _ (addP_shift t2 lo _ _ (addP_shift t1 lo lo 0 rfl))))));
+  show 0 + addN t7 (addN t6 (addN t5 (addN t4 (addN t3 (addN t2 (addN t1 0))))))
+     ≤ addP t7 (addP t6 (addP t5 (addP t4 (addP t3 (addP t2 (addP t1 0)))))) + lo;
+  rw [Lifted.Nat.zero_add, Lifted.Nat.add_comm _ lo, ← hp_shift];
+  h
 
-def checkWalshVals (y0 : Z) (B : Nat) (a1 a2 a3 a4 a5 a6 a7 : Z) : Bool :=
-  Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.false Bool.false Bool.false a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.true Bool.false Bool.false a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.false Bool.true Bool.false a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.true Bool.true Bool.false a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.false Bool.false Bool.true a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.true Bool.false Bool.true a1 a2 a3 a4 a5 a6 a7)))
-  (Lifted.band (zInSymBound B (zAdd y0 (walshSum7 Bool.false Bool.true Bool.true a1 a2 a3 a4 a5 a6 a7)))
-               (zInSymBound B (zAdd y0 (walshSum7 Bool.true Bool.true Bool.true a1 a2 a3 a4 a5 a6 a7)))))))))
-
-def checkLagWalsh (y : Z64) (y0 : Z) (B : Nat) (v : Vert7) : Bool :=
-  checkWalshVals y0 B
-    (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p))
-    (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))
-    (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p))
-    (signedZ v.e7.neg (z64Get y v.e7.p))
-
-theorem bound_transfer (y : Z64) (y0 : Z) (B : Nat) (hinv : checkYInvAll y = Bool.true)
-    (g : S3) (b0 b1 b2 : Bool) (v : Vert7)
-    (h : zInSymBound B (zAdd y0 (walshSum7 b0 b1 b2
-           (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p))
-           (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))
-           (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p))
-           (signedZ v.e7.neg (z64Get y v.e7.p)))) = Bool.true) :
-    zLe (Z.mk 0 B) (zAdd y0 (dot7 y (walshVert7 b0 b1 b2 (permVert7 g v)))) ∧
-    zLe (zAdd y0 (dot7 y (walshVert7 b0 b1 b2 (permVert7 g v)))) (Z.mk B 0) :=
+theorem checkB0_sound (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) (b0 : Bool)
+    (h : checkB0 lo t1 t2 t3 t4 t5 t6 t7 = Bool.true) :
+    zLe (Z.mk 0 lo) (tSum7 (tFlip b0 t1) t2 (tFlip b0 t3) t4 (tFlip b0 t5) t6 (tFlip b0 t7)) :=
   have hp := Lifted.band_elim h;
-  have heq_perm : zEq (dot7 y (walshVert7 b0 b1 b2 (permVert7 g v))) (dot7 y (walshVert7 b0 b1 b2 v)) :=
-    dot7_permVert7 y hinv g (walshVert7 b0 b1 b2 v);
-  have heq_all : zEq (zAdd y0 (dot7 y (walshVert7 b0 b1 b2 (permVert7 g v))))
-                     (zAdd y0 (walshSum7 b0 b1 b2
-                       (signedZ v.e1.neg (z64Get y v.e1.p)) (signedZ v.e2.neg (z64Get y v.e2.p))
-                       (signedZ v.e3.neg (z64Get y v.e3.p)) (signedZ v.e4.neg (z64Get y v.e4.p))
-                       (signedZ v.e5.neg (z64Get y v.e5.p)) (signedZ v.e6.neg (z64Get y v.e6.p))
-                       (signedZ v.e7.neg (z64Get y v.e7.p)))) :=
-    zEq_add y0 y0 _ _ (zEq_refl y0) (zEq_trans _ _ _ heq_perm (dot7_walshVert7 y b0 b1 b2 v));
-  ⟨zEq_le_right (Z.mk 0 B) _ _ (And.left hp) (zEq_symm _ _ heq_all),
-   zEq_le_left _ _ (Z.mk B 0) heq_all (And.right hp)⟩
+  induction b0 with
+  | false => tritSumLo_sound lo t1 t2 t3 t4 t5 t6 t7 (And.left hp)
+  | true => tritSumLo_sound lo (tNeg t1) t2 (tNeg t3) t4 (tNeg t5) t6 (tNeg t7) (And.right hp)
 
-theorem checkLagWalsh_perm_sound (y : Z64) (y0 : Z) (B : Nat) (hinv : checkYInvAll y = Bool.true)
+theorem checkB1_sound (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) (b0 b1 : Bool)
+    (h : checkB1 lo t1 t2 t3 t4 t5 t6 t7 = Bool.true) :
+    zLe (Z.mk 0 lo) (tSum7 (tFlip b0 t1) (tFlip b1 t2) (tFlip (bxor b0 b1) t3) t4
+                           (tFlip b0 t5) (tFlip b1 t6) (tFlip (bxor b0 b1) t7)) :=
+  have hp := Lifted.band_elim h;
+  rw [tFlip_bxor b0 b1 t3, tFlip_bxor b0 b1 t7];
+  induction b1 with
+  | false => checkB0_sound lo t1 t2 t3 t4 t5 t6 t7 b0 (And.left hp)
+  | true => checkB0_sound lo t1 (tNeg t2) (tNeg t3) t4 t5 (tNeg t6) (tNeg t7) b0 (And.right hp)
+
+theorem checkT7_sound (lo : Nat) (t1 t2 t3 t4 t5 t6 t7 : Trit) (b0 b1 b2 : Bool)
+    (h : checkT7 lo t1 t2 t3 t4 t5 t6 t7 = Bool.true) :
+    zLe (Z.mk 0 lo) (tSum7 (tFlip b0 t1) (tFlip b1 t2) (tFlip (bxor b0 b1) t3) (tFlip b2 t4)
+                           (tFlip (bxor b0 b2) t5) (tFlip (bxor b1 b2) t6) (tFlip (bxor (bxor b0 b1) b2) t7)) :=
+  have hp := Lifted.band_elim h;
+  rw [tFlip_bxor b0 b2 t5, tFlip_bxor b1 b2 t6, tFlip_bxor (bxor b0 b1) b2 t7];
+  induction b2 with
+  | false => checkB1_sound lo t1 t2 t3 t4 t5 t6 t7 b0 b1 (And.left hp)
+  | true => checkB1_sound lo t1 t2 t3 (tNeg t4) (tNeg t5) (tNeg t6) (tNeg t7) b0 b1 (And.right hp)
+
+theorem tFlip_walsh_perm (h : P3 → Trit) (hinv : ∀ (g : S3) (p : P3), h (permP3 g p) = h p)
+    (g : S3) (f : Bool) (e : SignedP3) :
+    tFlip (bxor f e.neg) (h (permP3 g e.p)) = tFlip f (tFlip e.neg (h e.p)) :=
+  Eq.trans (congrArg (tFlip (bxor f e.neg)) (hinv g e.p)) (tFlip_bxor f e.neg (h e.p))
+
+theorem bound_transfer_lo (h : P3 → Trit) (lo : Nat)
+    (hinv : ∀ (g : S3) (p : P3), h (permP3 g p) = h p)
+    (g : S3) (v : Vert7) :
+    checkLagLo h lo v = Bool.true →
+    ∀ (b0 b1 b2 : Bool), zLe (Z.mk 0 lo) (dotT7 h (walshVert7 b0 b1 b2 (permVert7 g v))) :=
+  induction v with
+  | mk e1 e2 e3 e4 e5 e6 e7 => fun hlag b0 b1 b2 =>
+      have h1 := bindT_elim _ _ hlag;
+      have h2 := bindT_elim _ _ h1;
+      have h3 := bindT_elim _ _ h2;
+      have h4 := bindT_elim _ _ h3;
+      have h5 := bindT_elim _ _ h4;
+      have h6 := bindT_elim _ _ h5;
+      have hok := bindT_elim _ _ h6;
+      have fp := tFlip_walsh_perm h hinv g;
+      show zLe (Z.mk 0 lo) (tSum7
+        (tFlip (bxor b0 e1.neg) (h (permP3 g e1.p)))
+        (tFlip (bxor b1 e2.neg) (h (permP3 g e2.p)))
+        (tFlip (bxor (bxor b0 b1) e3.neg) (h (permP3 g e3.p)))
+        (tFlip (bxor b2 e4.neg) (h (permP3 g e4.p)))
+        (tFlip (bxor (bxor b0 b2) e5.neg) (h (permP3 g e5.p)))
+        (tFlip (bxor (bxor b1 b2) e6.neg) (h (permP3 g e6.p)))
+        (tFlip (bxor (bxor (bxor b0 b1) b2) e7.neg) (h (permP3 g e7.p))));
+      rw [fp b0 e1, fp b1 e2, fp (bxor b0 b1) e3, fp b2 e4,
+          fp (bxor b0 b2) e5, fp (bxor b1 b2) e6, fp (bxor (bxor b0 b1) b2) e7];
+      checkT7_sound lo _ _ _ _ _ _ _ b0 b1 b2 hok
+
+theorem checkLagLo_perm_sound (h : P3 → Trit) (lo : Nat)
+    (hinv : ∀ (g : S3) (p : P3), h (permP3 g p) = h p)
     (g : S3) (v : Vert7) (tail : Verts7)
-    (hlag : checkLagWalsh y y0 B v = Bool.true)
-    (htail : AllAffineBound7 y y0 B tail) :
-    AllAffineBound7 y y0 B (expandLag (permVert7 g v) tail) :=
-  have h1 := Lifted.band_elim hlag;
-  have h2 := Lifted.band_elim (And.right h1);
-  have h3 := Lifted.band_elim (And.right h2);
-  have h4 := Lifted.band_elim (And.right h3);
-  have h5 := Lifted.band_elim (And.right h4);
-  have h6 := Lifted.band_elim (And.right h5);
-  have h7 := Lifted.band_elim (And.right h6);
-  ⟨bound_transfer y y0 B hinv g Bool.false Bool.false Bool.false v (And.left h1),
-  ⟨bound_transfer y y0 B hinv g Bool.true Bool.false Bool.false v (And.left h2),
-  ⟨bound_transfer y y0 B hinv g Bool.false Bool.true Bool.false v (And.left h3),
-  ⟨bound_transfer y y0 B hinv g Bool.true Bool.true Bool.false v (And.left h4),
-  ⟨bound_transfer y y0 B hinv g Bool.false Bool.false Bool.true v (And.left h5),
-  ⟨bound_transfer y y0 B hinv g Bool.true Bool.false Bool.true v (And.left h6),
-  ⟨bound_transfer y y0 B hinv g Bool.false Bool.true Bool.true v (And.left h7),
-  ⟨bound_transfer y y0 B hinv g Bool.true Bool.true Bool.true v (And.right h7),
+    (hlag : checkLagLo h lo v = Bool.true)
+    (htail : AllLoT7 h lo tail) :
+    AllLoT7 h lo (expandLag (permVert7 g v) tail) :=
+  have hb := bound_transfer_lo h lo hinv g v hlag;
+  ⟨hb Bool.false Bool.false Bool.false,
+  ⟨hb Bool.true Bool.false Bool.false,
+  ⟨hb Bool.false Bool.true Bool.false,
+  ⟨hb Bool.true Bool.true Bool.false,
+  ⟨hb Bool.false Bool.false Bool.true,
+  ⟨hb Bool.true Bool.false Bool.true,
+  ⟨hb Bool.false Bool.true Bool.true,
+  ⟨hb Bool.true Bool.true Bool.true,
    htail⟩⟩⟩⟩⟩⟩⟩⟩
 
 -- S_3 Orbit List -> Exact 1,080-Vertex Polytope Expansion
@@ -985,10 +987,6 @@ def countLagOrbits (os : OrbitList) : Nat :=
   | nil => 0
   | cons k rep t ih => orbitLagCount k + ih
 
-theorem countVerts7_expandLag (v : Vert7) (tail : Verts7) :
-    countVerts7 (expandLag v tail) = 8 + countVerts7 tail :=
-  Lifted.Nat.add_comm (countVerts7 tail) 8
-
 theorem countVerts7_expandOrbits (os : OrbitList) :
     countVerts7 (expandOrbits os) = 8 * countLagOrbits os :=
   induction os with
@@ -996,71 +994,43 @@ theorem countVerts7_expandOrbits (os : OrbitList) :
   | cons k rep t ih =>
       (induction k with
       | orb1 =>
-          Eq.trans (countVerts7_expandLag (permVert7 S3.id rep) (expandOrbits t))
-            (rw [ih]; show 8 + 8 * countLagOrbits t = 8 * (1 + countLagOrbits t); ring)
+          show countVerts7 (expandOrbits t) + 8 = 8 * (1 + countLagOrbits t);
+          rw [Lifted.Nat.add_comm 1 (countLagOrbits t)];
+          congrArg (fun n => n + 8) ih
       | orb3 g1 g2 =>
-          have h1 := countVerts7_expandLag (permVert7 g2 rep) (expandOrbits t);
-          have h2 := countVerts7_expandLag (permVert7 g1 rep) (expandLag (permVert7 g2 rep) (expandOrbits t));
-          have h3 := countVerts7_expandLag (permVert7 S3.id rep) (expandLag (permVert7 g1 rep) (expandLag (permVert7 g2 rep) (expandOrbits t)));
-          Eq.trans h3
-            (rw [h2, h1, ih];
-             show 8 + (8 + (8 + 8 * countLagOrbits t)) = 8 * (3 + countLagOrbits t);
-             rw [← Lifted.Nat.add_assoc 8 8 (8 + 8 * countLagOrbits t),
-                 ← Lifted.Nat.add_assoc 16 8 (8 * countLagOrbits t),
-                 Lifted.Nat.mul_add 8 3 (countLagOrbits t)];
-             rfl)
+          show countVerts7 (expandOrbits t) + 24 = 8 * (3 + countLagOrbits t);
+          rw [Lifted.Nat.add_comm 3 (countLagOrbits t)];
+          congrArg (fun n => n + 24) ih
       | orb6 =>
-          have h1 := countVerts7_expandLag (permVert7 S3.c021 rep) (expandOrbits t);
-          have h2 := countVerts7_expandLag (permVert7 S3.c012 rep) _;
-          have h3 := countVerts7_expandLag (permVert7 S3.s02 rep) _;
-          have h4 := countVerts7_expandLag (permVert7 S3.s12 rep) _;
-          have h5 := countVerts7_expandLag (permVert7 S3.s01 rep) _;
-          have h6 := countVerts7_expandLag (permVert7 S3.id rep) _;
-          Eq.trans h6
-            (rw [h5, h4, h3, h2, h1, ih];
-             show 8 + (8 + (8 + (8 + (8 + (8 + 8 * countLagOrbits t))))) = 8 * (6 + countLagOrbits t);
-             rw [← Lifted.Nat.add_assoc 8 8 (8 + (8 + (8 + (8 + 8 * countLagOrbits t)))),
-                 ← Lifted.Nat.add_assoc 16 8 (8 + (8 + (8 + 8 * countLagOrbits t))),
-                 ← Lifted.Nat.add_assoc 24 8 (8 + (8 + 8 * countLagOrbits t)),
-                 ← Lifted.Nat.add_assoc 32 8 (8 + 8 * countLagOrbits t),
-                 ← Lifted.Nat.add_assoc 40 8 (8 * countLagOrbits t),
-                 Lifted.Nat.mul_add 8 6 (countLagOrbits t)];
-             rfl))
+          show countVerts7 (expandOrbits t) + 48 = 8 * (6 + countLagOrbits t);
+          rw [Lifted.Nat.add_comm 6 (countLagOrbits t)];
+          congrArg (fun n => n + 48) ih)
 
-def checkOrbitReps (y : Z64) (y0 : Z) (B : Nat) (os : OrbitList) : Bool :=
+def checkOrbitRepsLo (h : P3 → Trit) (lo : Nat) (os : OrbitList) : Bool :=
   induction os with
   | nil => Bool.true
-  | cons k rep t ih => Lifted.band (checkLagWalsh y y0 B rep) ih
+  | cons k rep t ih => Lifted.band (checkLagLo h lo rep) ih
 
-theorem checkOrbitReps_sound (y : Z64) (y0 : Z) (B : Nat) (hinv : checkYInvAll y = Bool.true)
-    (os : OrbitList) : checkOrbitReps y y0 B os = Bool.true → AllAffineBound7 y y0 B (expandOrbits os) :=
+theorem checkOrbitRepsLo_sound (h : P3 → Trit) (lo : Nat)
+    (hinv : ∀ (g : S3) (p : P3), h (permP3 g p) = h p) (os : OrbitList) :
+    checkOrbitRepsLo h lo os = Bool.true → AllLoT7 h lo (expandOrbits os) :=
   induction os with
-  | nil => fun h => True.intro
-  | cons k rep t ih => fun h =>
-      have hp := Lifted.band_elim h;
+  | nil => fun _ => True.intro
+  | cons k rep t ih => fun hok =>
+      have hp := Lifted.band_elim hok;
       have htail := ih (And.right hp);
+      have step : ∀ (g : S3) (tl : Verts7), AllLoT7 h lo tl → AllLoT7 h lo (expandLag (permVert7 g rep) tl) :=
+        fun g tl htl => checkLagLo_perm_sound h lo hinv g rep tl (And.left hp) htl;
       (induction k with
-      | orb1 => checkLagWalsh_perm_sound y y0 B hinv S3.id rep _ (And.left hp) htail
-      | orb3 g1 g2 =>
-          checkLagWalsh_perm_sound y y0 B hinv S3.id rep _ (And.left hp)
-            (checkLagWalsh_perm_sound y y0 B hinv g1 rep _ (And.left hp)
-              (checkLagWalsh_perm_sound y y0 B hinv g2 rep _ (And.left hp) htail))
-      | orb6 =>
-          checkLagWalsh_perm_sound y y0 B hinv S3.id rep _ (And.left hp)
-            (checkLagWalsh_perm_sound y y0 B hinv S3.s01 rep _ (And.left hp)
-              (checkLagWalsh_perm_sound y y0 B hinv S3.s12 rep _ (And.left hp)
-                (checkLagWalsh_perm_sound y y0 B hinv S3.s02 rep _ (And.left hp)
-                  (checkLagWalsh_perm_sound y y0 B hinv S3.c012 rep _ (And.left hp)
-                    (checkLagWalsh_perm_sound y y0 B hinv S3.c021 rep _ (And.left hp) htail))))))
-
-def checkOrbitsAffineDual (os : OrbitList) (x y : Z64) (Dx : Nat) (y0 : Z) (B P : Nat) : Bool :=
-  Lifted.band (Nat.ble 1 Dx)
-    (Lifted.band (Nat.ble 1 B)
-      (Lifted.band (checkYInvAll y)
-        (Lifted.band (checkOrbitReps y y0 B os)
-          (Nat.ble (P * Dx) (zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x))))))))
+      | orb1 => step S3.id _ htail
+      | orb3 g1 g2 => step S3.id _ (step g1 _ (step g2 _ htail))
+      | orb6 => step S3.id _ (step S3.s01 _ (step S3.s12 _ (step S3.s02 _ (step S3.c012 _ (step S3.c021 _ htail))))))
 
 -- Sparse-to-Dense Primal Lift (One-Hot Construction + Triangle Inequality + Antisymmetry)
+
+theorem nat_diff_cancel_add (u v w k : Nat) : (u + (w + k)) + v = (u + (v + w)) + k :=
+  rw [Lifted.Nat.add_comm v w, ← Lifted.Nat.add_assoc u w k, ← Lifted.Nat.add_assoc u w v,
+      nat_add_right_comm (u + w) k v]; rfl
 
 theorem zAbs_add_le (a b : Z) : zAbs (zAdd a b) ≤ zAbs a + zAbs b :=
   induction natDiff_cases a.p a.n with
@@ -1071,7 +1041,8 @@ theorem zAbs_add_le (a b : Z) : zAbs (zAdd a b) ≤ zAbs a + zAbs b :=
           have hbp' : b.p = b.n + zAbs b := hbp;
           have heq : zAbs (zAdd a b) = zAbs a + zAbs b :=
             zAbs_eq_of_pos (zAdd a b) (zAbs a + zAbs b)
-              (show a.p + b.p = (a.n + b.n) + (zAbs a + zAbs b); rw [hap', hbp']; ring);
+              (show a.p + b.p = (a.n + b.n) + (zAbs a + zAbs b);
+               rw [hap', hbp', nat_add4_swap a.n (zAbs a) b.n (zAbs b)]; rfl);
           rw [heq]; nat_le_refl (zAbs a + zAbs b)
       | inr hbn =>
           have hbn' : b.n = b.p + zAbs b := hbn;
@@ -1081,16 +1052,20 @@ theorem zAbs_add_le (a b : Z) : zAbs (zAdd a b) ≤ zAbs a + zAbs b :=
               | intro k hk =>
                   have heq : zAbs (zAdd a b) = k :=
                     zAbs_eq_of_pos (zAdd a b) k
-                      (show a.p + b.p = (a.n + b.n) + k; rw [hap', hbn', hk]; ring);
-                  rw [heq, hk, (ring : zAbs b + k + zAbs b = k + (zAbs b + zAbs b))];
+                      (show a.p + b.p = (a.n + b.n) + k;
+                       rw [hap', hbn', hk]; nat_diff_cancel_add a.n b.p (zAbs b) k);
+                  rw [heq, hk, nat_add_right_comm (zAbs b) k (zAbs b), Lifted.Nat.add_comm (zAbs b + zAbs b) k];
                   Lifted.Nat.le_add k (zAbs b + zAbs b))
           | inr hlt =>
               (induction Lifted.Nat.le_elim (zAbs a) (zAbs b) (nat_le_of_lt (zAbs a) (zAbs b) hlt) with
               | intro k hk =>
                   have heq : zAbs (zAdd a b) = k :=
                     zAbs_eq_of_neg (zAdd a b) k
-                      (show a.n + b.n = (a.p + b.p) + k; rw [hap', hbn', hk]; ring);
-                  rw [heq, hk, (ring : zAbs a + (zAbs a + k) = k + (zAbs a + zAbs a))];
+                      (show a.n + b.n = (a.p + b.p) + k;
+                       rw [hap', hbn', hk, Lifted.Nat.add_comm a.n (b.p + (zAbs a + k)),
+                           Lifted.Nat.add_comm (a.n + zAbs a) b.p];
+                       nat_diff_cancel_add b.p a.n (zAbs a) k);
+                  rw [heq, hk, ← Lifted.Nat.add_assoc (zAbs a) (zAbs a) k, Lifted.Nat.add_comm (zAbs a + zAbs a) k];
                   Lifted.Nat.le_add k (zAbs a + zAbs a))))
   | inr han =>
       have han' : a.n = a.p + zAbs a := han;
@@ -1103,22 +1078,27 @@ theorem zAbs_add_le (a b : Z) : zAbs (zAdd a b) ≤ zAbs a + zAbs b :=
               | intro k hk =>
                   have heq : zAbs (zAdd a b) = k :=
                     zAbs_eq_of_neg (zAdd a b) k
-                      (show a.n + b.n = (a.p + b.p) + k; rw [han', hbp', hk]; ring);
-                  rw [heq, hk, (ring : zAbs b + k + zAbs b = k + (zAbs b + zAbs b))];
+                      (show a.n + b.n = (a.p + b.p) + k;
+                       rw [han', hbp', hk]; nat_diff_cancel_add a.p b.n (zAbs b) k);
+                  rw [heq, hk, nat_add_right_comm (zAbs b) k (zAbs b), Lifted.Nat.add_comm (zAbs b + zAbs b) k];
                   Lifted.Nat.le_add k (zAbs b + zAbs b))
           | inr hlt =>
               (induction Lifted.Nat.le_elim (zAbs a) (zAbs b) (nat_le_of_lt (zAbs a) (zAbs b) hlt) with
               | intro k hk =>
                   have heq : zAbs (zAdd a b) = k :=
                     zAbs_eq_of_pos (zAdd a b) k
-                      (show a.p + b.p = (a.n + b.n) + k; rw [han', hbp', hk]; ring);
-                  rw [heq, hk, (ring : zAbs a + (zAbs a + k) = k + (zAbs a + zAbs a))];
+                      (show a.p + b.p = (a.n + b.n) + k;
+                       rw [han', hbp', hk, Lifted.Nat.add_comm a.p (b.n + (zAbs a + k)),
+                           Lifted.Nat.add_comm (a.p + zAbs a) b.n];
+                       nat_diff_cancel_add b.n a.p (zAbs a) k);
+                  rw [heq, hk, ← Lifted.Nat.add_assoc (zAbs a) (zAbs a) k, Lifted.Nat.add_comm (zAbs a + zAbs a) k];
                   Lifted.Nat.le_add k (zAbs a + zAbs a)))
       | inr hbn =>
           have hbn' : b.n = b.p + zAbs b := hbn;
           have heq : zAbs (zAdd a b) = zAbs a + zAbs b :=
             zAbs_eq_of_neg (zAdd a b) (zAbs a + zAbs b)
-              (show a.n + b.n = (a.p + b.p) + (zAbs a + zAbs b); rw [han', hbn']; ring);
+              (show a.n + b.n = (a.p + b.p) + (zAbs a + zAbs b);
+               rw [han', hbn', nat_add4_swap a.p (zAbs a) b.p (zAbs b)]; rfl);
           rw [heq]; nat_le_refl (zAbs a + zAbs b))
 
 def InVerts7 (v : Vert7) (V : Verts7) : Prop :=
@@ -1143,7 +1123,8 @@ theorem zeroWeights7_props (V : Verts7) :
         Eq.trans (congrArg (fun x => 0 + x) (And.left (And.right (And.right ih)))) rfl,
         fun p => zEq_trans _ (zAdd zZero zZero) zZero
           (zEq_add _ _ _ _
-            (show (0 * (vert7At v p).p + 0 * (vert7At v p).n) + 0 = 0 + (0 * (vert7At v p).n + 0 * (vert7At v p).p); ring)
+            (show (0 * (vert7At v p).p + 0 * (vert7At v p).n) + 0 = 0 + (0 * (vert7At v p).n + 0 * (vert7At v p).p);
+             rw [Lifted.Nat.zero_mul (vert7At v p).p, Lifted.Nat.zero_mul (vert7At v p).n]; rfl)
             (ih_c p))
           (zEq_refl zZero)⟩⟩
 
@@ -1165,7 +1146,7 @@ theorem oneHot_exists (v : Vert7) (w : Z) (V : Verts7) :
             ⟨And.left hz,
              ⟨zEq_trans _ (zAdd w zZero) w (zEq_add _ _ _ _ (zEq_refl w) (And.left (And.right hz))) (zAdd_zero_right w),
               (show zAbs w + l1SignedW (zeroWeights7 Vt) ≤ zAbs w;
-               rw [And.left (And.right (And.right hz)), (ring : zAbs w + 0 = zAbs w)]; nat_le_refl (zAbs w)),
+               rw [And.left (And.right (And.right hz))]; nat_le_refl (zAbs w)),
               fun p =>
                 rw [heq];
                 zEq_trans _ (zAdd (zMul w (vert7At u p)) zZero) _
@@ -1183,7 +1164,8 @@ theorem oneHot_exists (v : Vert7) (w : Z) (V : Verts7) :
                   fun p =>
                     zEq_trans _ (zAdd zZero (zMul w (vert7At v p))) _
                       (zEq_add _ _ _ _
-                        (show (0 * (vert7At u p).p + 0 * (vert7At u p).n) + 0 = 0 + (0 * (vert7At u p).n + 0 * (vert7At u p).p); ring)
+                        (show (0 * (vert7At u p).p + 0 * (vert7At u p).n) + 0 = 0 + (0 * (vert7At u p).n + 0 * (vert7At u p).p);
+                         rw [Lifted.Nat.zero_mul (vert7At u p).p, Lifted.Nat.zero_mul (vert7At u p).n]; rfl)
                         (hwt_c p))
                       (zAdd_zero_left _)⟩⟩))
 
@@ -1222,7 +1204,7 @@ theorem addSignedW_props (w1 : SignedWeights) :
                   (zEq_add _ _ _ _ (zEq_refl (zAdd a b)) (And.left (And.right hr)))
                   (zAdd_assoc_comm4 a b (sumSignedW at1) (sumSignedW bt2)),
                 (show zAbs (zAdd a b) + l1SignedW (addSignedW at1 bt2) ≤ (zAbs a + l1SignedW at1) + (zAbs b + l1SignedW bt2);
-                 rw [(ring : (zAbs a + l1SignedW at1) + (zAbs b + l1SignedW bt2) = (zAbs a + zAbs b) + (l1SignedW at1 + l1SignedW bt2))];
+                 rw [nat_add4_swap (zAbs a) (l1SignedW at1) (zAbs b) (l1SignedW bt2)];
                  nat_le_add_le (zAbs (zAdd a b)) (zAbs a + zAbs b) (l1SignedW (addSignedW at1 bt2)) (l1SignedW at1 + l1SignedW bt2)
                    (zAbs_add_le a b) (And.left (And.right (And.right hr)))),
                 fun p =>
@@ -1387,7 +1369,7 @@ def accumSparse7 (os : OrbitList) (sp : SparseList7) : Z64 :=
 theorem zMul_signedP3At_aux (w : Z) (neg : Bool) (b : Bool) :
     zEq (Lifted.cond b (signedZ neg w) zZero) (zMul w (Lifted.cond b (signedZ neg (Z.mk 1 0)) zZero)) :=
   induction b with
-  | false => show 0 + (w.p * 0 + w.n * 0) = (w.p * 0 + w.n * 0) + 0; ring
+  | false => rfl
   | true => zEq_symm _ _ (zMul_signed_one w neg)
 
 theorem zMul_signedP3At (w : Z) (e : SignedP3) (q : P3) :
@@ -1400,6 +1382,17 @@ theorem z64Get_addSignedP3 (t : Z64) (w : Z) (e : SignedP3) (q : P3) :
     (z64Get_addAt t e.p q (signedZ e.neg w))
     (zEq_add _ _ _ _ (zMul_signedP3At w e q) (zEq_refl (z64Get t q)))
 
+theorem nat_assoc_7 (a1 a2 a3 a4 a5 a6 a7 r : Nat) :
+    a1 + (a2 + (a3 + (a4 + (a5 + (a6 + (a7 + r))))))
+  = (((a1 + a2) + (a3 + a4)) + ((a5 + a6) + a7)) + r :=
+  rw [Lifted.Nat.add_assoc ((a1 + a2) + (a3 + a4)) ((a5 + a6) + a7) r,
+      Lifted.Nat.add_assoc (a1 + a2) (a3 + a4) (((a5 + a6) + a7) + r),
+      Lifted.Nat.add_assoc a1 a2 ((a3 + a4) + (((a5 + a6) + a7) + r)),
+      Lifted.Nat.add_assoc a3 a4 (((a5 + a6) + a7) + r),
+      Lifted.Nat.add_assoc (a5 + a6) a7 r,
+      Lifted.Nat.add_assoc a5 a6 (a7 + r)];
+  rfl
+
 theorem zAdd_assoc_7 (a1 a2 a3 a4 a5 a6 a7 r : Z) :
     zEq (zAdd a1 (zAdd a2 (zAdd a3 (zAdd a4 (zAdd a5 (zAdd a6 (zAdd a7 r)))))))
         (zAdd (zAdd (zAdd (zAdd a1 a2) (zAdd a3 a4)) (zAdd (zAdd a5 a6) a7)) r) :=
@@ -1407,7 +1400,9 @@ theorem zAdd_assoc_7 (a1 a2 a3 a4 a5 a6 a7 r : Z) :
        + ((((a1.n + a2.n) + (a3.n + a4.n)) + ((a5.n + a6.n) + a7.n)) + r.n)
      = ((((a1.p + a2.p) + (a3.p + a4.p)) + ((a5.p + a6.p) + a7.p)) + r.p)
        + (a1.n + (a2.n + (a3.n + (a4.n + (a5.n + (a6.n + (a7.n + r.n)))))));
-  ring
+  rw [nat_assoc_7 a1.p a2.p a3.p a4.p a5.p a6.p a7.p r.p,
+      nat_assoc_7 a1.n a2.n a3.n a4.n a5.n a6.n a7.n r.n];
+  rfl
 
 theorem zMul_vert7At (w : Z) (v : Vert7) (q : P3) :
     zEq (zAdd (zAdd (zAdd (zMul w (signedP3At v.e1 q)) (zMul w (signedP3At v.e2 q)))
@@ -1494,23 +1489,21 @@ def checkSparsePrimal7 (os : OrbitList) (x : Z64) (Dx : Nat) (sp : SparseList7) 
           (Lifted.band (Nat.beq (l1Sparse7 sp) (P * k)) (Nat.beq Dw (Q * k))))))
 
 theorem rom7_lower_sound
-    (os : OrbitList) (x y : Z64) (Dx : Nat) (y0 : Z) (B P N : Nat)
+    (os : OrbitList) (x : Z64) (h : P3 → Trit)
+    (Dx c : Nat) (y0 : Z) (B lo P N : Nat)
     (hcount : Nat.beq (countLagOrbits os) N = Bool.true)
-    (hdual : checkOrbitsAffineDual os x y Dx y0 B P = Bool.true) :
+    (hDx : Nat.ble 1 Dx = Bool.true)
+    (hlo_c : Nat.ble (y0.n + c * lo) (B + y0.p) = Bool.true)
+    (hhi_c : Nat.ble (y0.p + c * 7) (B + y0.n) = Bool.true)
+    (hsym : checkS3Sym h = Bool.true)
+    (hlo : checkOrbitRepsLo h lo os = Bool.true)
+    (hgap : zBle (Z.mk (P * Dx) 0) (zAdd (zScale Dx y0) (zScale c (dotF h (z64Get x)))) = Bool.true) :
     (countVerts7 (expandOrbits os) = 8 * N) ∧
     (∀ (ws : SignedWeights) (Dw : Nat),
       IsSignedAffineDecomp7 (expandOrbits os) x Dx ws Dw → P * Dw ≤ B * l1SignedW ws) :=
-  have hd1 := Lifted.band_elim hdual;
-  have hd2 := Lifted.band_elim (And.right hd1);
-  have hd3 := Lifted.band_elim (And.right hd2);
-  have hd4 := Lifted.band_elim (And.right hd3);
-  have hall_verts : AllAffineBound7 y y0 B (expandOrbits os) :=
-    checkOrbitReps_sound y y0 B (And.left hd3) os (And.left hd4);
-  have hgap : P * (B * Dx) ≤ B * zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x))) :=
-    rw [(ring : P * (B * Dx) = B * (P * Dx))];
-    nat_mul_le_mul_left B (P * Dx) (zAbs (zAdd (zScale Dx y0) (dot64 y (z64Get x)))) (And.right hd4);
   ⟨rw [countVerts7_expandOrbits os, Lifted.Nat.beq_eq (countLagOrbits os) N hcount]; rfl,
-   affine_dual_rom7_sound (expandOrbits os) x y Dx y0 B P B (And.left hd1) (And.left hd2) hall_verts hgap⟩
+   affine_dual_rom7_sound (expandOrbits os) x h Dx c y0 B lo P hDx hlo_c hhi_c
+     (checkOrbitRepsLo_sound h lo (s3_inv_of_check h hsym) os hlo) hgap⟩
 
 -- `B * l1 ≤ P * Dw` is enough here: with `rom7_lower_sound` for the same orbits and target it is an equality.
 
@@ -1530,7 +1523,7 @@ theorem rom7_attained_sound
       z64Beq_sound (z64Scale Dw0 x) (z64Scale Dx (accumSparse7 os sp)) (And.left hp4) p;
   have hl1_sp : l1Sparse7 sp = P * k := Lifted.Nat.beq_eq (l1Sparse7 sp) (P * k) (And.left hp5);
   have hdw_eq : Dw0 = B * k := Lifted.Nat.beq_eq Dw0 (B * k) (And.right hp5);
-  have hl1_eq : B * l1Sparse7 sp = P * Dw0 := rw [hl1_sp, hdw_eq]; ring;
+  have hl1_eq : B * l1Sparse7 sp = P * Dw0 := rw [hl1_sp, hdw_eq]; nat_mul_left_comm B P k;
   induction sparse_to_dense_exists os sp (And.left hp2) with
   | intro ws0 hws0 =>
       have hws0_c : ∀ (p : P3), zEq (combSigned7At ws0 (expandOrbits os) p) (z64Get (accumSparse7 os sp) p) :=
