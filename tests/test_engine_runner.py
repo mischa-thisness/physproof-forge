@@ -29,9 +29,11 @@ from forge.engine_runner import (
     LocalThreeKernelVerifier,
     _extract_candidate_diagnostics,
     build_compiler_only_repair_prompt,
+    build_expected_compiler_only_repair_prompt,
     create_head_to_head_protocol,
     evaluate_head_to_head_comparison,
     exact_mcnemar_two_sided,
+    format_raw_compiler_diagnostics,
     get_open_benchmark_targets,
     locate_stock_lean_toolchain_bin,
     validate_head_to_head_protocol,
@@ -90,6 +92,8 @@ def _make_attempt(
     prompt_text: str | None = None,
     prompt_tokens: int = 20,
     completion_tokens: int = 10,
+    raw_diag: str = "EngineCand.lean:2:2: error: type mismatch",
+    axioms: list[str] | None = None,
 ):
     gates = {k: "pass" for k in REQUIRED_ATTEMPT_GATE_KEYS}
     gates["blind_3mode_audit"] = "skipped"
@@ -113,6 +117,10 @@ def _make_attempt(
         failure_reason="blind_audit_pending_under_kernel_only_rule" if solved else "stock_lean_failed:type_mismatch",
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
+        kernel_metrics={
+            "axioms": list(axioms) if axioms is not None else ([] if solved else ["propext"]),
+            "raw_compiler_diagnostics": raw_diag,
+        },
     )
 
 
@@ -177,21 +185,29 @@ class TestEngineRunner(unittest.TestCase):
         self.assertTrue(exact_mcnemar_two_sided(6, 0)["significant_at_alpha"])
         self.assertFalse(exact_mcnemar_two_sided(4, 0)["significant_at_alpha"])
 
-        # Verify automated compiler-only repair prompt builder
-        repair_p = build_compiler_only_repair_prompt(
-            f"Prove {t2.decl_name} cleanly (no propext).",
-            round_idx=2,
-            target_id=t2.target_id,
-            raw_compiler_diagnostics="EngineCand.lean:2:2: error: type mismatch",
-            previous_gate_verdicts={"stock_lean_v4_37": "fail"},
-            previous_axioms=["propext"],
-        )
-        self.assertIn(f"[AUTOMATED_COMPILER_REPAIR_ROUND=2 TARGET={t2.target_id}]", repair_p)
-        self.assertIn("RAW_KERNEL_DIAGNOSTICS:", repair_p)
-
         # Case 1: Single worker beats engine_loop (honest negative delta!)
         base1 = f"Prove {t1.decl_name} cleanly (no propext)."
         base2 = f"Prove {t2.decl_name} cleanly (no propext)."
+        loop_t2_r1 = _make_attempt(
+            t2,
+            arm="engine_loop",
+            round_idx=1,
+            attempt_idx=2,
+            solved=False,
+            prompt_text=base2 + "\n[SIM rules]",
+            raw_diag=format_raw_compiler_diagnostics(
+                stock_errors=["EngineCand.lean:2:2: error: type mismatch"],
+                stock_raw_output_tail="EngineCand.lean:2:2: error: type mismatch",
+            ),
+            axioms=["propext"],
+        )
+        exact_repair_p = build_expected_compiler_only_repair_prompt(
+            loop_t2_r1,
+            round1_prompt_text=loop_t2_r1["prompt_text"],
+            next_round_idx=2,
+        )
+        self.assertIn(f"[AUTOMATED_COMPILER_REPAIR_ROUND=2 TARGET={t2.target_id}]", exact_repair_p)
+        self.assertIn("RAW_KERNEL_DIAGNOSTICS:", exact_repair_p)
         loop_atts = [
             _make_attempt(
                 t1,
@@ -201,21 +217,14 @@ class TestEngineRunner(unittest.TestCase):
                 solved=True,
                 prompt_text=base1 + "\n[SIM rules]",
             ),
-            _make_attempt(
-                t2,
-                arm="engine_loop",
-                round_idx=1,
-                attempt_idx=2,
-                solved=False,
-                prompt_text=base2 + "\n[SIM rules]",
-            ),
+            loop_t2_r1,
             _make_attempt(
                 t2,
                 arm="engine_loop",
                 round_idx=2,
                 attempt_idx=3,
                 solved=False,
-                prompt_text=repair_p,
+                prompt_text=exact_repair_p,
             ),
         ]
         single_atts = [
@@ -232,6 +241,9 @@ class TestEngineRunner(unittest.TestCase):
         self.assertEqual(rep["verdict"], "single_worker_ahead")
         self.assertEqual(rep["paired_contingency"]["both_solved"], ["unseen_nat_add_zero"])
         self.assertEqual(rep["paired_contingency"]["single_worker_only"], ["unseen_nat_zero_add"])
+        self.assertEqual(rep["engine_loop"]["outcome_breakdown"]["compiler_or_gate_refused_attempts"], 2)
+        self.assertEqual(rep["engine_loop"]["outcome_breakdown"]["compiled_lacking_audit_attempts"], 1)
+        self.assertEqual(rep["engine_loop"]["outcome_breakdown"]["fully_promoted_attempts"], 0)
         st = rep["statistical_test"]
         self.assertEqual(st["method"], "paired_exact_mcnemar_two_sided")
         self.assertEqual(st["overall_solved"]["mcnemar_exact"]["b_engine_loop_only"], 0)
@@ -375,6 +387,65 @@ class TestEngineRunner(unittest.TestCase):
                 proto,
                 engine_loop_attempts=loop_ok,
                 single_worker_attempts=single_divergent,
+            )
+
+        # 7. Exact verbatim compiler-only repair check: appending even one extra hint line MUST fail closed
+        proto_repair = create_head_to_head_protocol(
+            protocol_id="r6-h2h-neg-repair",
+            model_id="Gemini Neon (XHigh)",
+            targets=[t1, t2],
+            total_token_budget=500,
+            max_attempts_per_target=3,
+            excluded_evolve_ids=["p5_symplectic_area_bilinear"],
+            required_prompt_substrings_by_tier={"zero_axiom": ["propext"]},
+            forbidden_prompt_substrings=["Strategy:"],
+            require_shared_round1_task_block=True,
+            compiler_only_repair=True,
+        )
+        t2_r1_fail = _make_attempt(t2, arm="engine_loop", round_idx=1, attempt_idx=2, solved=False)
+        exact_r2 = build_expected_compiler_only_repair_prompt(
+            t2_r1_fail,
+            round1_prompt_text=t2_r1_fail["prompt_text"],
+            next_round_idx=2,
+        )
+        loop_with_extra_hint = [
+            _make_attempt(t1, arm="engine_loop", round_idx=1, attempt_idx=1, solved=True),
+            t2_r1_fail,
+            _make_attempt(
+                t2,
+                arm="engine_loop",
+                round_idx=2,
+                attempt_idx=3,
+                solved=True,
+                prompt_text=exact_r2 + "\nExtra prose hint: try induction on n.\n",
+            ),
+        ]
+        with self.assertRaises(HeadToHeadFairnessError):
+            evaluate_head_to_head_comparison(
+                proto_repair,
+                engine_loop_attempts=loop_with_extra_hint,
+                single_worker_attempts=single_ok,
+            )
+
+        # 8. Non-contiguous round_idx (e.g., repeated round_idx=1) MUST fail closed (isolated from compiler_only_repair)
+        proto_no_repair = create_head_to_head_protocol(
+            protocol_id="r6-h2h-neg-round-idx",
+            model_id="Gemini Neon (XHigh)",
+            targets=[t1, t2],
+            total_token_budget=500,
+            max_attempts_per_target=3,
+            excluded_evolve_ids=["p5_symplectic_area_bilinear"],
+        )
+        loop_dup_round1 = [
+            _make_attempt(t1, arm="engine_loop", round_idx=1, attempt_idx=1, solved=True),
+            _make_attempt(t2, arm="engine_loop", round_idx=1, attempt_idx=2, solved=False),
+            _make_attempt(t2, arm="engine_loop", round_idx=1, attempt_idx=3, solved=True),
+        ]
+        with self.assertRaises(HeadToHeadFairnessError):
+            evaluate_head_to_head_comparison(
+                proto_no_repair,
+                engine_loop_attempts=loop_dup_round1,
+                single_worker_attempts=single_ok,
             )
 
     def test_real_local_three_kernel_cic0_episode_end_to_end(self) -> None:

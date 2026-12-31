@@ -1,7 +1,7 @@
 {
   "autonomous_rsi_default_enabled": false,
   "compiler_only_repair": true,
-  "created_utc": "2026-12-31T04:34:52Z",
+  "created_utc": "2026-12-31T04:56:56Z",
   "excluded_evolve_ids": [
     "analysis_am_gm_sqrt_bound",
     "analysis_exp_linear_lower",
@@ -58,8 +58,8 @@
   "max_attempts_per_target": 3,
   "model_canonical_id": "Gemini Neon (XHigh)",
   "model_id": "Gemini Neon (XHigh)",
-  "protocol_id": "r6-forge1-h2h-fair-v2",
-  "protocol_sha256": "db5f60bfe39154b5e2af2ed6bf5750b46c8368874445c28a63c5cfddd73d2b8a",
+  "protocol_id": "r6-forge1-h2h-fair-v2-exact",
+  "protocol_sha256": "7fcf6fec0781cbf918822827088ba12ca0aa8786130547e17ef3133ed4001aaf",
   "require_shared_round1_task_block": true,
   "required_prompt_substrings_by_tier": {
     "standard": [
