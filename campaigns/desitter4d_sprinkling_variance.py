@@ -36,6 +36,7 @@ import time
 from typing import Any, Iterable, Sequence
 
 from campaigns.colab_runner import normalize_sku
+from campaigns.paid_session import exit_on_sigterm
 from campaigns.r6_gpu_queue import (
     KERNEL_AUTHORITY,
     PRECISION_FP64,
@@ -2471,24 +2472,30 @@ def main():
     proj_cu = (proj_sec / 3600.0) * sku_rate
 
     n1m_done = int(state["levels"].get("N_1e6", {{}}).get("done_count", 0))
-    pilot_ok = (
-        state["oracle_crosscheck"]["passed"]
-        and state["filter_equivalence_check"]["passed"]
-        and max_abs_z_layers <= 3.5
-        and max_abs_z_unsmeared <= 3.5
-        and max_abs_z_smeared <= 3.5
-        and rel_err_smeared_anchor <= 0.15
-        and n1m_done >= 5
-        and proj_cu <= 250.0
-        and nonfinite_count == 0
-        and est_cu <= 10.0
-    )
+    check_flags = {{
+        "oracle_bit_exact": bool(state["oracle_crosscheck"]["passed"]),
+        "filter_equiv": bool(state["filter_equivalence_check"]["passed"]),
+        "chain6_calibration": bool(
+            max_abs_z_layers <= 3.5
+            and max_abs_z_unsmeared <= 3.5
+            and max_abs_z_smeared <= 3.5
+            and rel_err_smeared_anchor <= 0.15
+        ),
+        "throughput_n1e6": bool(n1m_done >= 5 and proj_cu <= 250.0),
+        "clean_and_budget": bool(nonfinite_count == 0 and est_cu <= 10.0),
+    }}
+    pilot_checks_passed = sum(1 for v in check_flags.values() if v)
+    pilot_ok = (pilot_checks_passed == len(check_flags))
 
     out_doc = {{
         "schema": "physproof-gpu5-desitter4d-variance/v1",
         "mode": CONFIG["mode"],
         "verdict": ("GO" if pilot_ok else "STOP") if CONFIG["mode"] == "pilot" else "COMPLETED",
         "pilot_go": bool(pilot_ok) if CONFIG["mode"] == "pilot" else None,
+        "pilot_checks_passed": int(pilot_checks_passed),
+        "pilot_checks_total": int(len(check_flags)),
+        "pilot_check_flags": check_flags,
+        "pilot_max_abs_z": float(max(max_abs_z_layers, max_abs_z_unsmeared, max_abs_z_smeared)),
         "epistemic_label": "computed, not proved",
         "kernel_authority": 0,
         "machine_type": dev_info["machine_type"],
@@ -2747,6 +2754,7 @@ def run_gpu5_via_queue(
 
 
 def main(argv: list[str] | None = None) -> int:
+    exit_on_sigterm()
     parser = argparse.ArgumentParser(
         description="GPU-5: 4D de Sitter Single-Set Variance & Smearing Scaling (for CHAIN-6)"
     )
