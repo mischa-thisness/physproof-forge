@@ -34,6 +34,7 @@ Layer 6.5 zero-trust off-kernel synthesis, exact `Q4.11` CROWN BaB certificate r
 
 ## 2. Repository Hygiene & Zero-PII Hard Stop
 - **Zero PII / Zero Secrets:** Never commit surnames, personal emails, local home paths, workstation hostnames, private/Tailscale IPs, or bearer/API tokens in code, docs, fixtures, or receipts.
+- **A GitHub Release Is Permanent:** Zenodo turns every published GitHub release of this repository, also a pre-release, into a public record with a DOI, and after 30 days a record goes only for a serious reason. So publish a release only for a version that Mischa wants archived. A plain tag or a draft release makes no record. `.zenodo.json` describes the record, and `docs_gate.py check` holds its author, title and licence to `CITATION.cff`.
 - **Maintain `CHANGELOG.md`:** Document notable guard, campaign, emitter, or documentation changes under `## [Unreleased]` (Keep a Changelog 1.1.0).
 - **Mutation Coverage:** Whenever adding a new fail-closed guard check in `guards/` or `campaigns/`, add both a positive + negative unit test in `tests/` and a corresponding single-guard weakening mutant in `guards/guard_mutation.py`.
 
