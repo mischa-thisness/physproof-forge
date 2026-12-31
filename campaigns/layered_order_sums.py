@@ -51,13 +51,18 @@ from campaigns.colab_runner import (
 from campaigns.fleet_arbiter import (
     PER_SLOT_RESERVE_FLOOR_CU,
     TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU,
+    SlotPoolState,
 )
 from campaigns.paid_session import PaidSession, exit_on_sigterm, render_vm_watchdog
 from campaigns.r6_gpu_queue import (
     PRECISION_FP64,
     PilotRegistration,
+    R6CheckpointState,
     R6GpuQueue,
     R6JobSpec,
+    R6SpendLedger,
+    canonical_r6_state_dir,
+    save_checkpoint_state,
 )
 from guards.pple_receipt import assert_zero_pii
 
@@ -2063,6 +2068,7 @@ def main():
             "projected_k6_full_int8_s": round(proj_int8_s, 1),
             "projected_k6_full_float64_s": round(proj_f64_s, 1),
         }}
+        out["projected_k6_full_int8_s"] = round(proj_int8_s, 1)
         out["verdict"] = "GO" if proj_int8_s <= 7200.0 else "STOP"
         print(f"PILOT DONE: verdict={{out['verdict']}}, proj_int8={{proj_int8_s:.1f}}s, proj_f64={{proj_f64_s:.1f}}s", flush=True)
 
@@ -2173,8 +2179,11 @@ GPU4_PILOT_REGISTRATION = PilotRegistration(
     ),
     stop_criterion=(
         "Any calibration mismatch, check-prime failure, int8-vs-float64 discrepancy, invalid "
-        "mod-64 histogram, or projected full (6,12,6) cost > 450 CU."
+        "mod-64 histogram, or projected full (6,12,6) runtime > 7200s (or cost > 450 CU)."
     ),
+    metric_name="projected_k6_full_int8_s",
+    comparison_op="<=",
+    threshold=7200.0,
     max_pilot_cu=GPU4_PILOT_MAX_CU,
 )
 
@@ -2182,15 +2191,20 @@ GPU4_PILOT_REGISTRATION = PilotRegistration(
 def run_gpu4_via_r6_queue(
     *,
     mode: str,
-    state_dir: Path,
+    state_dir: Path | None = None,
+    ledger: R6SpendLedger | None = None,
+    allow_test_ledger: bool = False,
     job_id: str | None = None,
     commit: str = "",
-    estimated_cu: float = 5.0,
+    estimated_cu: float = 4.0,
     ttl_minutes: int = 60,
     max_sessions: int = 1,
     batch_rows: int = 4096,
     live_telemetry: bool = True,
+    initial_checkpoint_path: Path | None = None,
     output_copy_path: Path | None = None,
+    runner: Callable[..., Any] | None = None,
+    slots: Sequence[SlotPoolState] | None = None,
 ) -> dict[str, Any]:
     """Submit and run a GPU-4 job strictly through `R6GpuQueue` (`U1->U2->U3`, `H100->A100` FP64)."""
     if mode not in ("pilot", "k6_pi", "sweep_n20"):
@@ -2198,7 +2212,30 @@ def run_gpu4_via_r6_queue(
     is_pilot = mode == "pilot"
     jid = job_id or f"gpu4-{mode}"
     worker_src = render_gpu4_colab_worker_script(mode=mode, batch_rows=batch_rows)
-    queue = R6GpuQueue(state_dir=state_dir, live_telemetry=live_telemetry)
+    queue = R6GpuQueue(
+        state_dir=state_dir if state_dir is not None else canonical_r6_state_dir(),
+        ledger=ledger,
+        allow_test_ledger=allow_test_ledger,
+        live_telemetry=live_telemetry,
+        runner=runner,
+    )
+    if initial_checkpoint_path is not None:
+        cp_dest = queue.checkpoint_path(jid)
+        if not cp_dest.is_file():
+            seed_payload = json.loads(Path(initial_checkpoint_path).read_text(encoding="utf-8"))
+            save_checkpoint_state(
+                cp_dest,
+                R6CheckpointState(
+                    job_id=jid,
+                    lane="GPU-4",
+                    status="CHECKPOINTED",
+                    sessions_completed=0,
+                    max_sessions=int(max_sessions),
+                    cumulative_units=0.0,
+                    cumulative_minutes=0.0,
+                    checkpoint_payload=seed_payload,
+                ),
+            )
     with tempfile.TemporaryDirectory(prefix="gpu4-r6-script-") as td:
         script_path = Path(td) / f"gpu4_{mode}.py"
         script_path.write_text(worker_src, encoding="utf-8", newline="\n")
@@ -2219,7 +2256,7 @@ def run_gpu4_via_r6_queue(
             epistemic_label=EPISTEMIC_LABEL,
             pilot_registration=GPU4_PILOT_REGISTRATION if is_pilot else None,
         )
-        receipt = queue.run_job_session(job, commit=commit)
+        receipt = queue.run_job_session(job, slots=slots, commit=commit)
     doc = receipt.to_dict()
     if output_copy_path is not None:
         output_copy_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2384,13 +2421,14 @@ def main(argv: list[str] | None = None) -> int:
 
     p_r6 = sub.add_parser("run-r6", help="Run GPU-4 job through R6GpuQueue (U1 first, H100->A100 FP64).")
     p_r6.add_argument("--mode", choices=("pilot", "k6_pi", "sweep_n20"), required=True)
-    p_r6.add_argument("--state-dir", required=True)
+    p_r6.add_argument("--state-dir", default=None)
     p_r6.add_argument("--job-id", default=None)
     p_r6.add_argument("--commit", default="")
-    p_r6.add_argument("--estimated-cu", type=float, default=5.0)
+    p_r6.add_argument("--estimated-cu", type=float, default=4.0)
     p_r6.add_argument("--ttl-minutes", type=int, default=60)
     p_r6.add_argument("--max-sessions", type=int, default=1)
     p_r6.add_argument("--batch-rows", type=int, default=4096)
+    p_r6.add_argument("--initial-checkpoint", default=None)
     p_r6.add_argument("--out", default=None)
     p_r6.add_argument("--no-stream", action="store_true")
 
@@ -2428,16 +2466,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "run-r6":
+        resolved_commit = args.commit.strip()
+        if not resolved_commit:
+            resolved_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=Path(__file__).resolve().parent.parent, text=True
+            ).strip()
         doc = run_gpu4_via_r6_queue(
             mode=args.mode,
-            state_dir=Path(args.state_dir),
+            state_dir=Path(args.state_dir) if args.state_dir else None,
             job_id=args.job_id,
-            commit=args.commit,
+            commit=resolved_commit,
             estimated_cu=args.estimated_cu,
             ttl_minutes=args.ttl_minutes,
             max_sessions=args.max_sessions,
             batch_rows=args.batch_rows,
             live_telemetry=not args.no_stream,
+            initial_checkpoint_path=Path(args.initial_checkpoint) if args.initial_checkpoint else None,
             output_copy_path=Path(args.out) if args.out else None,
         )
         print(

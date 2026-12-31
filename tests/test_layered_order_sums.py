@@ -10,6 +10,7 @@ from campaigns.layered_order_sums import (
     CRT_30BIT_PRIMES,
     CRT_30BIT_RECON_COUNT,
     EPISTEMIC_LABEL,
+    GPU4_PILOT_REGISTRATION,
     NTT_20BIT_PRIMES,
     NTT_20BIT_RECON_COUNT,
     OEIS_LABELLED_POSETS,
@@ -30,6 +31,7 @@ from campaigns.layered_order_sums import (
     validate_gpu4_sku,
     verify_mod64_histogram,
 )
+from campaigns.r6_gpu_queue import evaluate_pilot_quantitative_gate
 
 
 class TestLayeredOrderGuards(unittest.TestCase):
@@ -360,6 +362,27 @@ class TestLayeredOrderMathAndCrt(unittest.TestCase):
             # Zero PII / zero hardcoded account balances
             self.assertNotIn("/home/", src)
             self.assertNotIn("@gmail", src)
+            if mode == "pilot":
+                self.assertIn('out["projected_k6_full_int8_s"]', src)
+
+    def test_r6_v2_pilot_registration_quantitative_gate(self) -> None:
+        self.assertEqual(GPU4_PILOT_REGISTRATION.validate(), [])
+        self.assertEqual(GPU4_PILOT_REGISTRATION.metric_name, "projected_k6_full_int8_s")
+        self.assertEqual(GPU4_PILOT_REGISTRATION.comparison_op, "<=")
+        self.assertEqual(GPU4_PILOT_REGISTRATION.threshold, 7200.0)
+        passed_go, obs_go, _ = evaluate_pilot_quantitative_gate(
+            GPU4_PILOT_REGISTRATION, {"projected_k6_full_int8_s": 120.5, "verdict": "GO"}
+        )
+        self.assertTrue(passed_go)
+        self.assertEqual(obs_go, 120.5)
+        passed_slow, _, _ = evaluate_pilot_quantitative_gate(
+            GPU4_PILOT_REGISTRATION, {"projected_k6_full_int8_s": 7201.0, "verdict": "GO"}
+        )
+        self.assertFalse(passed_slow)
+        passed_missing, _, _ = evaluate_pilot_quantitative_gate(
+            GPU4_PILOT_REGISTRATION, {"verdict": "GO"}
+        )
+        self.assertFalse(passed_missing)
 
 
 if __name__ == "__main__":

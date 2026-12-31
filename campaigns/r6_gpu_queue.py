@@ -11,41 +11,66 @@ any legacy `campaigns/colab_runner.py` caps (`15/run`, `25/day`, `40/program`) o
   1. Dedicated Round-6 Caps (Fail-Closed):
        - `<= 6,200.0 CU` total Round-6 GPU cap across all lanes + reserve;
        - `<= 25.0 CU` per single session;
-       - `<= 90` minutes per single session (armed in-VM watchdog via `render_vm_watchdog`);
+       - `<= 90` minutes per single session (armed in-VM watchdog via `render_vm_watchdog`,
+         computed from the post-fallback preflight & allocated SKU);
        - `<= 900.0 CU` per UTC day;
        - Per-lane ceilings summing to `6,200.0 CU` (`GPU-1: 1800`, `GPU-2: 1200`, `GPU-3: 800`,
          `GPU-4: 600`, `GPU-5: 500`, `GPU-6: 500`, `GPU-7: 200`, `GPU-8: 50`, `reserve: 550`);
+         stopped-lane budget reallocation is forbidden (ceilings are ceilings; reserve draws
+         from the 550 CU reserve row require an explicit written `reserve_reason` recorded
+         in the receipt);
        - Strict preservation of `5,500.0 CU` reserves (`U1 >= 3,500`, `U2 >= 1,000`, `U3 >= 1,000`);
          unknown/unauthenticated balances fail closed.
-  2. Pilot-First Gate:
-       - Every pilot (`is_pilot=True`) MUST pre-register `question`, `go_criterion`, and
-         `stop_criterion` and stay `<= 10.0 CU` cumulative for that lane;
+  2. Single Canonical Ledger & Cross-Process Locking:
+       - Real rentals strictly use ONE canonical absolute ledger path outside all git repos
+         (`~/.cache/physproof-r6/r6_spend_ledger.json`); relative, in-repo, or alternate
+         paths fail closed (`allow_test_ledger=True` is permitted for offline tests only and
+         forbidden for real subprocess rentals);
+       - Cross-process OS file lock (`fcntl.flock`) around every read, preflight, reservation,
+         append, and settlement;
+       - Durable pre-`new` reservations persisted to disk BEFORE `PaidSession.new`, so
+         concurrent processes immediately see reserved CU and busy slots and a crashed process
+         keeps its units reserved until explicitly settled.
+  3. Quantitative Pilot-First Gate:
+       - Every pilot (`is_pilot=True`) MUST pre-register `question`, `go_criterion`,
+         `stop_criterion`, `metric_name`, `comparison_op` (`>=`, `>`, `<=`, `<`, `==`), and
+         numeric `threshold`, and stay `<= 10.0 CU` cumulative for that lane;
+       - The queue itself extracts `result[metric_name]` and evaluates the numeric comparison;
+         a worker returning `verdict == "GO"` without passing the metric evaluates to `STOP`;
        - Any long run (`not is_pilot` or `> 10.0 CU`) is blocked unless a validated pilot
-         receipt (`<= 10.0 CU`, `verdict == "GO"`) exists for that lane.
-  3. Account Priority, Concurrency & Hardware Precision Locks:
+         receipt (`<= 10.0 CU`, `verdict == "GO"` with passing quantitative metric) exists.
+  4. Account Priority, Concurrency & Hardware Precision Locks:
        - Account selection strictly prefers `U1 -> U2 -> U3`;
-       - Up to `3` concurrent GPU machines (`<= 1` per account);
+       - Up to `3` concurrent GPU machines (`<= 1` per account); any account with ANY
+         running machine (named or unnamed `[?]`, or unreadable listing) is treated as busy;
        - Retry/fallback GPU selection: `H100 -> A100` for `fp64` (`64-bit` strictly `A100`/`H100`
          only), and `H100 -> A100 -> G4 -> L4` for `fp32` (`G4`/`L4` allowed for `fp32` only).
-  4. `PaidSession`-Only Rental, Checkpoint/Resume, Idle Stop & Foreign Machine Safety:
-       - Rents strictly through `campaigns.paid_session.PaidSession`;
-       - Stops ONLY owned `exp-r6-*` machines; stops idle owned machines waiting for workers;
-       - Reports foreign/unnamed (`[?]`) machines without ever stopping them;
-       - Persists SHA-256-verified checkpoints so multi-session jobs cleanly resume next session.
-  5. Single Telemetry Stream & Structured Receipts:
-       - Strictly at most ONE telemetry stream per run, labelled only `U1`, `U2`, or `U3`;
-       - Structured per-job receipt (`commit`, `seed`, `input_hash`, `machine_type`, `minutes`,
-         `units`, `result`, `verdict`, `compute_pool`, `lane`) with `kernel_authority == 0`
-         and zero PII / zero balances.
+  5. Full Wall-Clock Accounting, Lossless Spend Booking & Balance-Delta Halt:
+       - Wall-clock timer starts BEFORE `new` and stops ONLY AFTER `stop` is confirmed;
+       - Timeouts, unnamed-machine failures, and unconfirmed stops are booked (unconfirmed
+         stops book the full reservation);
+       - If full receipt validation fails (e.g. worker output contains PII/local path), spent
+         units are ALWAYS booked first with a sanitized minimal receipt before raising;
+       - Post-session live balance delta is cross-checked against booked CU (without ever
+         persisting live balances), halting the queue fail-closed on unbooked balance drops.
+  6. Provenance, `PaidSession`-Only Rental, Checkpoint/Resume & Single Telemetry Stream:
+       - Paid runs refuse empty/placeholder commits and verify `input_hash` matches the actual
+         worker script/payload SHA-256;
+       - Rents strictly through `campaigns.paid_session.PaidSession`; stops ONLY owned
+         `exp-r6-*` machines; reports foreign/unnamed (`[?]`) machines untouched;
+       - Strictly at most ONE telemetry stream per run, labelled only `U1`, `U2`, or `U3`.
 """
 from __future__ import annotations
 
 import argparse
 import base64
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import contextlib
 import dataclasses
 from dataclasses import dataclass, field
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import math
@@ -58,6 +83,7 @@ import tempfile
 import threading
 import time
 from typing import Any, Callable, Iterable, Sequence
+import uuid
 
 from campaigns.colab_runner import (
     COLAB_SKUS,
@@ -65,8 +91,10 @@ from campaigns.colab_runner import (
     PROTECTED_SIBLING_SESSIONS,
     SESSION_NAME_RE,
     CircuitBreakerTrippedError,
+    LaneBError,
     SiblingSessionProtectionError,
     normalize_sku,
+    parse_colab_usage_output,
 )
 from campaigns.fleet_arbiter import (
     PER_SLOT_RESERVE_FLOOR_CU,
@@ -89,6 +117,8 @@ from campaigns.tri_ultra_swarm_runner import load_live_slot_states_from_bitflux
 from forge.autophysis_stream import ALLOWED_ROOMS
 from guards.pple_receipt import assert_zero_pii, find_pii_or_local_paths
 
+_REAL_SUBPROCESS_RUN = subprocess.run
+
 # ---------------------------------------------------------------------------
 # Dedicated Round-6 GPU Governance Constants (Fail-Closed)
 # ---------------------------------------------------------------------------
@@ -96,6 +126,7 @@ SCHEMA_R6_QUEUE_LEDGER = "physproof-r6-gpu-queue-ledger/v1"
 SCHEMA_R6_JOB_RECEIPT = "physproof-r6-gpu-job-receipt/v1"
 SCHEMA_R6_CHECKPOINT = "physproof-r6-gpu-checkpoint/v1"
 SCHEMA_R6_PILOT_REG = "physproof-r6-gpu-pilot-registration/v1"
+SCHEMA_R6_RESERVATION = "physproof-r6-gpu-reservation/v1"
 
 KERNEL_AUTHORITY: int = 0
 
@@ -104,6 +135,9 @@ R6_MAX_CU_PER_SESSION: float = 25.0
 R6_MAX_MINUTES_PER_SESSION: int = 90
 R6_MAX_CU_PER_DAY: float = 900.0
 R6_PILOT_MAX_CU: float = 10.0
+
+R6_BALANCE_DELTA_TOLERANCE_ABS_CU: float = 2.0
+R6_BALANCE_DELTA_TOLERANCE_REL: float = 0.25
 
 R6_MAX_CONCURRENT_GPUS: int = 3
 R6_MAX_GPUS_PER_ACCOUNT: int = 1
@@ -163,6 +197,7 @@ R6_SKU_TO_COLAB_FLAGS: dict[str, tuple[str, ...]] = {
 
 R6_SESSION_PREFIX: str = "exp-r6-"
 VALID_COMPUTE_POOL_LABELS: frozenset[str] = frozenset({"U1", "U2", "U3"})
+VALID_PILOT_COMPARISON_OPS: frozenset[str] = frozenset({">=", ">", "<=", "<", "=="})
 VALID_RECEIPT_VERDICTS: frozenset[str] = frozenset(
     {"GO", "STOP", "COMPLETED", "CHECKPOINTED", "FAILED", "ABORTED"}
 )
@@ -188,6 +223,9 @@ FORBIDDEN_RECEIPT_KEYS: frozenset[str] = frozenset(
         "signing_key",
     }
 )
+_FORBIDDEN_COMMIT_PLACEHOLDERS: frozenset[str] = frozenset(
+    {"", "uncommitted", "unknown", "none", "null", "n/a", "na", "tbd", "dirty"}
+)
 
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 _SAFE_SLUG_RE = re.compile(r"[^a-z0-9-]+")
@@ -195,6 +233,20 @@ _TRANSIENT_UNAVAILABLE_RE = re.compile(
     r"503|service\s+unavailable|capacity|no\s+backend|quota|cannot\s+assign|unavailable|exhausted",
     re.IGNORECASE,
 )
+
+# Per-path intra-process reentrant locks paired with OS `fcntl.flock` on `<ledger>.lock`.
+_LEDGER_THREAD_LOCKS_GUARD = threading.Lock()
+_LEDGER_THREAD_LOCKS: dict[str, threading.RLock] = {}
+_LEDGER_LOCK_DEPTH: dict[tuple[str, int], int] = {}
+
+
+def _get_ledger_thread_lock(resolved_key: str) -> threading.RLock:
+    with _LEDGER_THREAD_LOCKS_GUARD:
+        lk = _LEDGER_THREAD_LOCKS.get(resolved_key)
+        if lk is None:
+            lk = threading.RLock()
+            _LEDGER_THREAD_LOCKS[resolved_key] = lk
+        return lk
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +258,10 @@ class R6QueueError(RuntimeError):
 
 class R6BudgetExceededError(CircuitBreakerTrippedError):
     """Raised when a Round-6 total, daily, per-session, lane, or reserve budget cap trips."""
+
+
+class R6QueueHaltedError(CircuitBreakerTrippedError):
+    """Raised when the Round-6 queue halts fail-closed due to an unbooked balance drop."""
 
 
 class R6PilotRequiredError(CircuitBreakerTrippedError):
@@ -229,7 +285,60 @@ class R6CheckpointError(R6QueueError):
 
 
 class R6ReceiptValidationError(ValueError):
-    """Raised when a per-job receipt is incomplete, contains PII/balances, or claims proof."""
+    """Raised when a per-job receipt or provenance is incomplete, mismatched, or contains PII."""
+
+
+# ---------------------------------------------------------------------------
+# Canonical Out-of-Repo Paths & Path Enforcement (MUST FIX 1)
+# ---------------------------------------------------------------------------
+def canonical_r6_ledger_path() -> Path:
+    """Return the single canonical absolute Round-6 GPU spend ledger outside all repositories."""
+    return (Path.home() / ".cache" / "physproof-r6" / "r6_spend_ledger.json").resolve()
+
+
+def canonical_r6_state_dir() -> Path:
+    """Return the default absolute Round-6 GPU queue state directory outside all repositories."""
+    return (Path.home() / ".cache" / "physproof-r6" / "gpu_queue").resolve()
+
+
+def _is_inside_git_repo(path: Path) -> bool:
+    """Return True if `path` or any ancestor is a git repository or git worktree."""
+    try:
+        resolved = path.resolve()
+    except OSError:
+        return True
+    for parent in (resolved, *resolved.parents):
+        if (parent / ".git").exists():
+            return True
+    return False
+
+
+def validate_r6_ledger_path(
+    path: Path | None,
+    *,
+    allow_test_ledger: bool = False,
+    canonical_path: Path | None = None,
+) -> list[str]:
+    """Enforce that real rentals use strictly the single canonical absolute ledger outside repos."""
+    if not allow_test_ledger:
+        if path is None:
+            return ["r6_ledger_path_missing:in_memory_ledger_forbidden"]
+        p = Path(path)
+        errs: list[str] = []
+        if not p.is_absolute():
+            errs.append("r6_ledger_path_not_absolute")
+        if _is_inside_git_repo(p):
+            errs.append("r6_ledger_path_inside_git_repo")
+        expected = (canonical_path or canonical_r6_ledger_path()).resolve()
+        try:
+            resolved = p.resolve()
+        except OSError:
+            errs.append("r6_ledger_path_unresolvable")
+            return errs
+        if resolved != expected:
+            errs.append("r6_ledger_path_not_canonical")
+        return errs
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -304,6 +413,33 @@ def resolve_candidate_skus(
     if not seen:
         raise R6PrecisionLockError("No valid GPU SKU candidates remain", ["empty_gpu_candidates"])
     return tuple(seen)
+
+
+def compute_watchdog_ttl_seconds(
+    *,
+    ttl_minutes: int,
+    remaining_cu: float,
+    allocated_sku: str,
+) -> int:
+    """Compute the post-fallback in-VM watchdog TTL from remaining budget and allocated SKU."""
+    sku_key = normalize_sku(allocated_sku)
+    sku_spec = COLAB_SKUS.get(sku_key)
+    sku_rate = sku_spec.cu_per_hr if sku_spec is not None else COLAB_SKUS["h100"].cu_per_hr
+    max_cu_seconds = (
+        int(math.floor((max(0.0, float(remaining_cu)) / sku_rate) * 3600.0))
+        if sku_rate > 0
+        else 60
+    )
+    return min(max(1, int(ttl_minutes)) * 60, max(10, max_cu_seconds))
+
+
+def slot_has_any_running_machine(listing: SlotListing | None) -> bool:
+    """Return True if an account listing is unreadable or shows ANY running machine (named or `[?]`)."""
+    if listing is None:
+        return True
+    if listing.endpoints or listing.unnamed:
+        return True
+    return False
 
 
 def make_r6_session_name(
@@ -384,17 +520,37 @@ def _walk_forbidden_keys(obj: Any, path: str = "") -> list[str]:
     return found
 
 
+def sanitize_validation_errors(errs: Sequence[str]) -> list[str]:
+    """Strip any matched PII/path fragments from receipt validation error codes."""
+    sanitized: list[str] = []
+    for raw in errs:
+        text = str(raw or "")
+        if text.startswith("receipt_pii_detected:"):
+            m = re.search(r"\[([a-z0-9_]+)\]", text)
+            label = m.group(1) if m else "pii_redacted"
+            code = f"receipt_pii_detected:{label}"
+        else:
+            code = text.split(":", 1)[0] if find_pii_or_local_paths(text) else text
+        if find_pii_or_local_paths(code):
+            code = "validation_error_redacted"
+        sanitized.append(code)
+    return sanitized
+
+
 # ---------------------------------------------------------------------------
-# Dataclasses: Pilot Registration, Job Spec, Receipt, Telemetry & Checkpoint
+# Dataclasses: Pilot Registration, Job Spec, Receipt, Reservation, Balance Guard
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class PilotRegistration:
-    """Pre-registered pilot criteria written down before a lane's first GPU run."""
+    """Pre-registered quantitative pilot criteria written down before a lane's first GPU run."""
 
     lane: str
     question: str
     go_criterion: str
     stop_criterion: str
+    metric_name: str = ""
+    comparison_op: str = ""
+    threshold: float | None = None
     max_pilot_cu: float = R6_PILOT_MAX_CU
     schema: str = SCHEMA_R6_PILOT_REG
 
@@ -409,6 +565,14 @@ class PilotRegistration:
             errs.append("pilot_go_criterion_required")
         if not isinstance(self.stop_criterion, str) or not self.stop_criterion.strip():
             errs.append("pilot_stop_criterion_required")
+        if not isinstance(self.metric_name, str) or not self.metric_name.strip():
+            errs.append("pilot_metric_name_required")
+        elif self.metric_name.strip().lower() in FORBIDDEN_RECEIPT_KEYS:
+            errs.append(f"pilot_metric_name_forbidden:{self.metric_name!r}")
+        if not isinstance(self.comparison_op, str) or self.comparison_op not in VALID_PILOT_COMPARISON_OPS:
+            errs.append(f"pilot_comparison_op_invalid:{self.comparison_op!r}")
+        if not _is_finite_number(self.threshold):
+            errs.append(f"pilot_threshold_invalid:{self.threshold!r}")
         if not _is_finite_number(self.max_pilot_cu) or self.max_pilot_cu <= 0.0:
             errs.append(f"invalid_pilot_max_cu:{self.max_pilot_cu!r}")
         elif float(self.max_pilot_cu) > R6_PILOT_MAX_CU:
@@ -418,6 +582,47 @@ class PilotRegistration:
         if pii:
             errs.append(f"pilot_pii_detected:{pii[0]}")
         return errs
+
+
+def evaluate_pilot_quantitative_gate(
+    reg: PilotRegistration | None,
+    result: dict[str, Any],
+) -> tuple[bool, float | None, str]:
+    """Queue-side quantitative pilot evaluator.
+
+    NEVER trusts a worker's self-reported `verdict == "GO"` or `pilot_go == True`.
+    Extracts `result[reg.metric_name]` and evaluates `observed <op> threshold`.
+    Any missing, non-numeric, boolean, or failing metric returns `(False, ...)`, i.e. `STOP`.
+    """
+    if reg is None:
+        return False, None, "pilot_registration_missing"
+    reg_errs = reg.validate()
+    if reg_errs:
+        return False, None, f"invalid_pilot_registration:{';'.join(reg_errs)}"
+    if not isinstance(result, dict):
+        return False, None, "pilot_result_not_dict"
+    metric = reg.metric_name.strip()
+    if metric not in result:
+        return False, None, f"pilot_metric_missing:{metric}"
+    raw_val = result.get(metric)
+    if not _is_finite_number(raw_val):
+        return False, None, f"pilot_metric_non_numeric:{metric}"
+    observed = float(raw_val)
+    thresh = float(reg.threshold)  # type: ignore[arg-type]
+    op = reg.comparison_op
+    if op == ">=":
+        passed = observed >= thresh
+    elif op == ">":
+        passed = observed > thresh
+    elif op == "<=":
+        passed = observed <= thresh
+    elif op == "<":
+        passed = observed < thresh
+    elif op == "==":
+        passed = observed == thresh
+    else:
+        return False, observed, f"pilot_comparison_op_invalid:{op!r}"
+    return passed, observed, f"{metric}={observed} {op} {thresh} -> {'GO' if passed else 'STOP'}"
 
 
 @dataclass(frozen=True)
@@ -443,6 +648,57 @@ class R6JobSpec:
     remote_result_path: str = "/content/r6_result.json"
     pilot_registration: PilotRegistration | None = None
     allow_reserve_draw: bool = False
+    reserve_reason: str = ""
+
+
+def validate_r6_job_provenance(
+    job: R6JobSpec,
+    *,
+    commit: str | None = None,
+) -> tuple[str, str, str, list[str]]:
+    """Verify commit provenance and exact script/payload SHA-256 before any paid GPU run."""
+    errs: list[str] = []
+    resolved_commit = (commit if commit is not None else job.commit or "").strip()
+    if (
+        not resolved_commit
+        or resolved_commit.lower() in _FORBIDDEN_COMMIT_PLACEHOLDERS
+        or any(ch.isspace() for ch in resolved_commit)
+    ):
+        errs.append("empty_or_placeholder_commit")
+    elif find_pii_or_local_paths(resolved_commit):
+        errs.append("commit_pii_detected")
+
+    worker_source = ""
+    actual_hash = ""
+    if job.script_path:
+        p = Path(job.script_path)
+        if not p.is_file():
+            errs.append("worker_script_not_found")
+        else:
+            worker_source = p.read_text(encoding="utf-8")
+            actual_hash = compute_file_sha256(p)
+    else:
+        worker_source = (
+            "import json, os\n"
+            "open(os.environ['R6_RESULT_PATH'], 'w').write(json.dumps({'ok': True}))\n"
+        )
+        actual_hash = compute_canonical_sha256(
+            {
+                "job_id": job.job_id,
+                "lane": normalize_lane(job.lane),
+                "seed": int(job.seed),
+                "script_sha256": hashlib.sha256(worker_source.encode("utf-8")).hexdigest(),
+            }
+        )
+
+    if job.input_hash:
+        claimed = str(job.input_hash).strip().lower()
+        if not _SHA256_HEX_RE.match(claimed):
+            errs.append("invalid_input_hash_format")
+        elif actual_hash and claimed != actual_hash:
+            errs.append("input_hash_mismatch")
+
+    return resolved_commit, worker_source, actual_hash, errs
 
 
 @dataclass(frozen=True)
@@ -473,6 +729,12 @@ class R6JobReceipt:
     pilot_question: str = ""
     pilot_go_criterion: str = ""
     pilot_stop_criterion: str = ""
+    pilot_metric_name: str = ""
+    pilot_comparison_op: str = ""
+    pilot_threshold: float | None = None
+    pilot_observed_value: float | None = None
+    reserve_draw: bool = False
+    reserve_reason: str = ""
     schema: str = SCHEMA_R6_JOB_RECEIPT
 
     def to_dict(self) -> dict[str, Any]:
@@ -480,6 +742,8 @@ class R6JobReceipt:
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any]) -> R6JobReceipt:
+        raw_thresh = raw.get("pilot_threshold")
+        raw_obs = raw.get("pilot_observed_value")
         return cls(
             job_id=str(raw["job_id"]),
             session_index=int(raw["session_index"]),
@@ -505,8 +769,121 @@ class R6JobReceipt:
             pilot_question=str(raw.get("pilot_question", "")),
             pilot_go_criterion=str(raw.get("pilot_go_criterion", "")),
             pilot_stop_criterion=str(raw.get("pilot_stop_criterion", "")),
+            pilot_metric_name=str(raw.get("pilot_metric_name", "")),
+            pilot_comparison_op=str(raw.get("pilot_comparison_op", "")),
+            pilot_threshold=float(raw_thresh) if _is_finite_number(raw_thresh) else None,
+            pilot_observed_value=float(raw_obs) if _is_finite_number(raw_obs) else None,
+            reserve_draw=bool(raw.get("reserve_draw", False)),
+            reserve_reason=str(raw.get("reserve_reason", "")),
             schema=str(raw.get("schema", SCHEMA_R6_JOB_RECEIPT)),
         )
+
+
+@dataclass(frozen=True)
+class R6Reservation:
+    """Durable pre-`new` budget & slot reservation persisted on disk before starting any VM."""
+
+    reservation_id: str
+    job_id: str
+    session_index: int
+    utc_date: str
+    created_utc: str
+    lane: str
+    slot: str
+    compute_pool: str
+    reserved_cu: float
+    is_pilot: bool
+    session_name: str
+    pid: int
+    allow_reserve_draw: bool = False
+    reserve_reason: str = ""
+    schema: str = SCHEMA_R6_RESERVATION
+
+    def to_dict(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> R6Reservation:
+        slot_key = str(raw["slot"]).strip().lower()
+        return cls(
+            reservation_id=str(raw["reservation_id"]),
+            job_id=str(raw["job_id"]),
+            session_index=int(raw["session_index"]),
+            utc_date=str(raw["utc_date"]),
+            created_utc=str(raw["created_utc"]),
+            lane=normalize_lane(str(raw["lane"])),
+            slot=slot_key,
+            compute_pool=str(raw.get("compute_pool", SLOT_BADGE.get(slot_key, slot_key.upper()))),
+            reserved_cu=float(raw["reserved_cu"]),
+            is_pilot=bool(raw.get("is_pilot", False)),
+            session_name=str(raw["session_name"]),
+            pid=int(raw.get("pid", 0)),
+            allow_reserve_draw=bool(raw.get("allow_reserve_draw", False)),
+            reserve_reason=str(raw.get("reserve_reason", "")),
+            schema=str(raw.get("schema", SCHEMA_R6_RESERVATION)),
+        )
+
+
+@dataclass(frozen=True)
+class BalanceDeltaCheck:
+    """Zero-balance result of comparing post-session account balance drop against booked CU."""
+
+    checked: bool
+    halted: bool
+    compute_pool: str
+    booked_cu: float
+    balance_drop_cu: float
+    allowed_max_drop_cu: float
+    halt_reason: str = ""
+
+
+def evaluate_balance_delta_guard(
+    *,
+    booked_cu: float,
+    balance_before_cu: float | None,
+    balance_after_cu: float | None,
+    compute_pool: str,
+) -> BalanceDeltaCheck:
+    """Compare live account balance drop against booked CU without ever retaining raw balances."""
+    booked = round(max(0.0, float(booked_cu)), 6)
+    allowed = round(
+        booked + max(R6_BALANCE_DELTA_TOLERANCE_ABS_CU, booked * R6_BALANCE_DELTA_TOLERANCE_REL),
+        6,
+    )
+    if not (_is_finite_number(balance_before_cu) and _is_finite_number(balance_after_cu)):
+        return BalanceDeltaCheck(
+            checked=False,
+            halted=False,
+            compute_pool=compute_pool,
+            booked_cu=booked,
+            balance_drop_cu=0.0,
+            allowed_max_drop_cu=allowed,
+            halt_reason="",
+        )
+    drop = round(max(0.0, float(balance_before_cu) - float(balance_after_cu)), 6)  # type: ignore[arg-type]
+    if drop > allowed:
+        reason = (
+            f"balance_drop_exceeded_booked:pool={compute_pool}:"
+            f"drop={drop:.3f}>allowed={allowed:.3f}(booked={booked:.3f})"
+        )
+        return BalanceDeltaCheck(
+            checked=True,
+            halted=True,
+            compute_pool=compute_pool,
+            booked_cu=booked,
+            balance_drop_cu=drop,
+            allowed_max_drop_cu=allowed,
+            halt_reason=reason,
+        )
+    return BalanceDeltaCheck(
+        checked=True,
+        halted=False,
+        compute_pool=compute_pool,
+        booked_cu=booked,
+        balance_drop_cu=drop,
+        allowed_max_drop_cu=allowed,
+        halt_reason="",
+    )
 
 
 REQUIRED_RECEIPT_FIELDS: tuple[str, ...] = (
@@ -548,8 +925,13 @@ def validate_r6_receipt(receipt: R6JobReceipt | dict[str, Any]) -> list[str]:
         errs.append(f"invalid_receipt_lane:{doc.get('lane')!r}")
 
     commit = doc.get("commit")
-    if not isinstance(commit, str) or not commit.strip():
-        errs.append("empty_commit")
+    if (
+        not isinstance(commit, str)
+        or not commit.strip()
+        or commit.strip().lower() in _FORBIDDEN_COMMIT_PLACEHOLDERS
+        or any(ch.isspace() for ch in commit.strip())
+    ):
+        errs.append("empty_or_placeholder_commit")
 
     seed = doc.get("seed")
     if isinstance(seed, bool) or not isinstance(seed, int):
@@ -577,12 +959,37 @@ def validate_r6_receipt(receipt: R6JobReceipt | dict[str, Any]) -> list[str]:
     if not _is_finite_number(units) or float(units) < 0.0:
         errs.append(f"invalid_units:{units!r}")
 
-    if not isinstance(doc.get("result"), dict):
+    res_obj = doc.get("result")
+    if not isinstance(res_obj, dict):
         errs.append("result_must_be_dict")
 
     verdict = str(doc.get("verdict", ""))
     if verdict not in VALID_RECEIPT_VERDICTS:
         errs.append(f"invalid_verdict:{verdict!r}")
+
+    if doc.get("reserve_draw") is True:
+        r_reason = doc.get("reserve_reason", "")
+        if not isinstance(r_reason, str) or not r_reason.strip():
+            errs.append("reserve_draw_reason_required")
+
+    if doc.get("is_pilot") is True and verdict == "GO":
+        reg = PilotRegistration(
+            lane=lane,
+            question=str(doc.get("pilot_question", "")),
+            go_criterion=str(doc.get("pilot_go_criterion", "")),
+            stop_criterion=str(doc.get("pilot_stop_criterion", "")),
+            metric_name=str(doc.get("pilot_metric_name", "")),
+            comparison_op=str(doc.get("pilot_comparison_op", "")),
+            threshold=doc.get("pilot_threshold"),
+        )
+        passed, observed, detail = evaluate_pilot_quantitative_gate(
+            reg, res_obj if isinstance(res_obj, dict) else {}
+        )
+        if not passed:
+            errs.append(f"pilot_go_quantitative_gate_failed:{detail}")
+        elif _is_finite_number(doc.get("pilot_observed_value")) and observed is not None:
+            if float(doc["pilot_observed_value"]) != observed:
+                errs.append("pilot_observed_value_mismatch")
 
     streams = doc.get("telemetry_streams_opened", 1)
     if isinstance(streams, bool) or not isinstance(streams, int) or streams < 0 or streams > 1:
@@ -600,6 +1007,77 @@ def assert_valid_r6_receipt(receipt: R6JobReceipt | dict[str, Any]) -> None:
     errs = validate_r6_receipt(receipt)
     if errs:
         raise R6ReceiptValidationError(f"Invalid Round-6 GPU receipt: {'; '.join(errs)}")
+
+
+def build_minimal_spend_receipt(
+    *,
+    job: R6JobSpec,
+    session_index: int,
+    utc_date: str,
+    compute_pool: str,
+    commit: str,
+    input_hash: str,
+    machine_type: str,
+    precision: str,
+    minutes: float,
+    units: float,
+    session_name: str,
+    teardown_confirmed: bool,
+    telemetry_streams_opened: int,
+    validation_errors: Sequence[str],
+    extra_flags: dict[str, Any] | None = None,
+) -> R6JobReceipt:
+    """Construct a guaranteed zero-PII minimal spend receipt so spent units are NEVER lost."""
+    clean_codes = sanitize_validation_errors(validation_errors)
+    clean_reason = ""
+    if job.allow_reserve_draw:
+        raw_reason = (job.reserve_reason or "").strip()
+        if raw_reason and not find_pii_or_local_paths(raw_reason):
+            clean_reason = raw_reason
+        else:
+            clean_reason = "reserve_draw_reason_redacted"
+    result_body: dict[str, Any] = {}
+    if clean_codes:
+        result_body["receipt_validation_failed"] = True
+        result_body["validation_error_codes"] = clean_codes
+    if extra_flags:
+        for k, v in extra_flags.items():
+            if str(k).strip().lower() not in FORBIDDEN_RECEIPT_KEYS and not find_pii_or_local_paths(
+                json.dumps({k: v}, sort_keys=True)
+            ):
+                result_body[k] = v
+    safe_verdict = "ABORTED" if not teardown_confirmed else "FAILED"
+    safe_label = (
+        job.epistemic_label if job.epistemic_label in VALID_EPISTEMIC_LABELS else "computed_not_proved"
+    )
+    safe_streams = max(0, min(1, int(telemetry_streams_opened)))
+    minimal = R6JobReceipt(
+        job_id=job.job_id,
+        session_index=session_index,
+        utc_date=utc_date,
+        timestamp_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        lane=normalize_lane(job.lane),
+        compute_pool=compute_pool,
+        is_pilot=job.is_pilot,
+        commit=commit,
+        seed=int(job.seed),
+        input_hash=input_hash,
+        machine_type=normalize_sku(machine_type),
+        precision=str(precision).strip().lower(),
+        minutes=round(max(0.0, float(minutes)), 4),
+        units=round(max(0.0, float(units)), 6),
+        result=result_body,
+        verdict=safe_verdict,
+        session_name=session_name,
+        teardown_confirmed=bool(teardown_confirmed),
+        telemetry_streams_opened=safe_streams,
+        epistemic_label=safe_label,
+        kernel_authority=KERNEL_AUTHORITY,
+        reserve_draw=bool(job.allow_reserve_draw),
+        reserve_reason=clean_reason,
+    )
+    assert_valid_r6_receipt(minimal)
+    return minimal
 
 
 # ---------------------------------------------------------------------------
@@ -690,7 +1168,7 @@ class SingleTelemetryStreamGuard:
 class R6CheckpointState:
     job_id: str
     lane: str
-    status: str  # PENDING | RUNNING | CHECKPOINTED | COMPLETED | GO | STOP | FAILED | BLOCKED
+    status: str  # PENDING | RUNNING | CHECKPOINTED | COMPLETED | GO | STOP | FAILED | ABORTED
     sessions_completed: int = 0
     max_sessions: int = 1
     cumulative_units: float = 0.0
@@ -763,98 +1241,293 @@ def load_checkpoint_state(path: Path) -> R6CheckpointState:
 
 
 # ---------------------------------------------------------------------------
-# Append-Only Round-6 Spend Ledger
+# Cross-Process File-Locked Append-Only Round-6 Spend Ledger (MUST FIX 2)
 # ---------------------------------------------------------------------------
 class R6SpendLedger:
-    """Append-only Round-6 GPU CU spend & pilot-receipt ledger (zero balances, zero PII)."""
+    """Append-only, `fcntl.flock`-locked Round-6 GPU CU spend, reservation & pilot ledger.
+
+    Persists committed receipts (append-only), active pre-`new` reservations (so concurrent
+    processes and crash recovery always see reserved CU and busy slots), and fail-closed
+    queue halt state — strictly with zero PII and zero live account balances.
+    """
 
     def __init__(
         self,
         path: Path | None = None,
         receipts: Iterable[R6JobReceipt] = (),
+        reservations: Iterable[R6Reservation] = (),
     ) -> None:
-        self.path = path
+        self.path = Path(path) if path is not None else None
+        self._mem_lock = threading.RLock()
         self._receipts: list[R6JobReceipt] = []
+        self._reservations: list[R6Reservation] = []
+        self._halted: bool = False
+        self._halt_reason: str = ""
         for r in receipts:
             assert_valid_r6_receipt(r)
             self._receipts.append(r)
-        if path is not None and path.is_file():
-            self._receipts = self._read_receipts(path)
+        for res in reservations:
+            self._reservations.append(res)
+        if self.path is not None and self.path.is_file():
+            with self.locked():
+                self.reload_unlocked()
+
+    @classmethod
+    def open_canonical(cls) -> R6SpendLedger:
+        """Open the single canonical Round-6 GPU spend ledger outside all repositories."""
+        return cls(canonical_r6_ledger_path())
+
+    @contextlib.contextmanager
+    def locked(self) -> Iterator[None]:
+        """Acquire intra-process thread lock and cross-process OS `fcntl.flock` on `<ledger>.lock`."""
+        if self.path is None:
+            with self._mem_lock:
+                yield
+            return
+        resolved_key = str(self.path.resolve())
+        tlock = _get_ledger_thread_lock(resolved_key)
+        depth_key = (resolved_key, threading.get_ident())
+        with tlock:
+            depth = _LEDGER_LOCK_DEPTH.get(depth_key, 0)
+            if depth > 0:
+                _LEDGER_LOCK_DEPTH[depth_key] = depth + 1
+                try:
+                    yield
+                finally:
+                    _LEDGER_LOCK_DEPTH[depth_key] = depth
+                return
+            lock_path = self.path.parent / (self.path.name + ".lock")
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                _LEDGER_LOCK_DEPTH[depth_key] = 1
+                try:
+                    yield
+                finally:
+                    _LEDGER_LOCK_DEPTH.pop(depth_key, None)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     @staticmethod
-    def _read_receipts(path: Path) -> list[R6JobReceipt]:
+    def _read_ledger_doc(
+        path: Path,
+    ) -> tuple[list[R6JobReceipt], list[R6Reservation], bool, str]:
         doc = json.loads(path.read_text(encoding="utf-8"))
         if doc.get("schema") != SCHEMA_R6_QUEUE_LEDGER:
             raise ValueError(f"Unexpected R6 spend ledger schema: {doc.get('schema')!r}")
         raw_rows = doc.get("receipts", [])
         if not isinstance(raw_rows, list):
             raise ValueError("R6 spend ledger 'receipts' must be a list")
-        out: list[R6JobReceipt] = []
+        out_receipts: list[R6JobReceipt] = []
         for row in raw_rows:
             rec = R6JobReceipt.from_dict(row)
             assert_valid_r6_receipt(rec)
-            out.append(rec)
-        return out
+            out_receipts.append(rec)
+
+        raw_res = doc.get("reservations", [])
+        if not isinstance(raw_res, list):
+            raise ValueError("R6 spend ledger 'reservations' must be a list")
+        out_res = [R6Reservation.from_dict(r) for r in raw_res]
+
+        halted = bool(doc.get("halted", False))
+        halt_reason = str(doc.get("halt_reason", ""))
+        return out_receipts, out_res, halted, halt_reason
+
+    def reload_unlocked(self) -> None:
+        """Re-read on-disk ledger state; caller MUST hold `self.locked()`."""
+        if self.path is None or not self.path.is_file():
+            return
+        receipts, reservations, halted, halt_reason = self._read_ledger_doc(self.path)
+        self._receipts = receipts
+        self._reservations = reservations
+        self._halted = halted
+        self._halt_reason = halt_reason
+
+    def reload(self) -> None:
+        """Acquire OS file lock and re-read on-disk ledger state."""
+        with self.locked():
+            self.reload_unlocked()
+
+    def _merge_on_disk_unlocked(self) -> None:
+        if self.path is None or not self.path.is_file():
+            return
+        on_disk_rec, on_disk_res, on_disk_halted, on_disk_reason = self._read_ledger_doc(self.path)
+        known_json = [json.dumps(r.to_dict(), sort_keys=True) for r in self._receipts]
+        disk_json = [json.dumps(r.to_dict(), sort_keys=True) for r in on_disk_rec]
+        merged = merge_ledger_rows(disk_json, known_json)
+        self._receipts = [R6JobReceipt.from_dict(json.loads(s)) for s in merged]
+        # On-disk reservations & halt state are authoritative across processes
+        self._reservations = list(on_disk_res)
+        if on_disk_halted:
+            self._halted = True
+            self._halt_reason = on_disk_reason or self._halt_reason
 
     @property
     def receipts(self) -> tuple[R6JobReceipt, ...]:
         return tuple(self._receipts)
 
+    @property
+    def reservations(self) -> tuple[R6Reservation, ...]:
+        return tuple(self._reservations)
+
+    @property
+    def halted(self) -> bool:
+        return self._halted
+
+    @property
+    def halt_reason(self) -> str:
+        return self._halt_reason
+
     def total_cu_spent(self) -> float:
         return round(sum(r.units for r in self._receipts), 6)
+
+    def total_cu_reserved(self) -> float:
+        return round(sum(res.reserved_cu for res in self._reservations), 6)
 
     def day_cu_spent(self, utc_date: str | None = None) -> float:
         target = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         return round(sum(r.units for r in self._receipts if r.utc_date == target), 6)
 
+    def day_cu_reserved(self, utc_date: str | None = None) -> float:
+        target = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+        return round(sum(res.reserved_cu for res in self._reservations if res.utc_date == target), 6)
+
     def lane_cu_spent(self, lane: str) -> float:
         ln = normalize_lane(lane)
         return round(sum(r.units for r in self._receipts if r.lane == ln), 6)
+
+    def lane_cu_reserved(self, lane: str) -> float:
+        ln = normalize_lane(lane)
+        return round(sum(res.reserved_cu for res in self._reservations if res.lane == ln), 6)
 
     def lane_pilot_cu_spent(self, lane: str) -> float:
         ln = normalize_lane(lane)
         return round(sum(r.units for r in self._receipts if r.lane == ln and r.is_pilot), 6)
 
-    def reserve_cu_drawn(self) -> float:
+    def lane_pilot_cu_reserved(self, lane: str) -> float:
+        ln = normalize_lane(lane)
+        return round(
+            sum(res.reserved_cu for res in self._reservations if res.lane == ln and res.is_pilot),
+            6,
+        )
+
+    def slot_cu_reserved(self) -> dict[str, float]:
+        out: dict[str, float] = {}
+        for res in self._reservations:
+            out[res.slot] = round(out.get(res.slot, 0.0) + res.reserved_cu, 6)
+        return out
+
+    def reserved_slots(self) -> frozenset[str]:
+        return frozenset(res.slot for res in self._reservations)
+
+    def reserve_cu_drawn(self, *, include_reservations: bool = False) -> float:
         """Compute cumulative CU drawn from the `reserve` row across direct + overflow spend."""
         direct = self.lane_cu_spent(R6_RESERVE_LANE)
         overflow = sum(
             max(0.0, self.lane_cu_spent(ln) - R6_LANE_CEILINGS_CU[ln])
             for ln in R6_WORK_LANES
         )
-        return round(direct + overflow, 6)
+        if not include_reservations:
+            return round(direct + overflow, 6)
+        direct_all = direct + self.lane_cu_reserved(R6_RESERVE_LANE)
+        overflow_all = sum(
+            max(
+                0.0,
+                (self.lane_cu_spent(ln) + self.lane_cu_reserved(ln)) - R6_LANE_CEILINGS_CU[ln],
+            )
+            for ln in R6_WORK_LANES
+        )
+        return round(direct_all + overflow_all, 6)
 
     def has_passing_pilot(self, lane: str) -> bool:
-        """Return True strictly when a validated pilot receipt (`<= 10 CU`, `verdict == 'GO'`) exists."""
+        """Return True strictly when a validated quantitative GO pilot receipt (`<= 10 CU`) exists."""
         ln = normalize_lane(lane)
         if ln not in R6_WORK_LANES:
             return False
         if self.lane_pilot_cu_spent(ln) > R6_PILOT_MAX_CU:
             return False
         for r in self._receipts:
-            if (
-                r.lane == ln
-                and r.is_pilot
-                and r.verdict == "GO"
-                and r.units <= R6_PILOT_MAX_CU
-                and bool(r.pilot_question.strip())
-                and bool(r.pilot_go_criterion.strip())
-                and bool(r.pilot_stop_criterion.strip())
-            ):
+            if not (r.lane == ln and r.is_pilot and r.verdict == "GO" and r.units <= R6_PILOT_MAX_CU):
+                continue
+            reg = PilotRegistration(
+                lane=ln,
+                question=r.pilot_question,
+                go_criterion=r.pilot_go_criterion,
+                stop_criterion=r.pilot_stop_criterion,
+                metric_name=r.pilot_metric_name,
+                comparison_op=r.pilot_comparison_op,
+                threshold=r.pilot_threshold,
+            )
+            passed, _obs, _detail = evaluate_pilot_quantitative_gate(reg, r.result)
+            if passed:
                 return True
         return False
 
     def append(self, receipt: R6JobReceipt) -> None:
         assert_valid_r6_receipt(receipt)
+        with self.locked():
+            self._merge_on_disk_unlocked()
+            self._receipts.append(receipt)
+            self.save_unlocked()
+
+    def add_reservation_unlocked(self, reservation: R6Reservation) -> None:
+        """Persist a pre-`new` reservation to disk; caller MUST hold `self.locked()`."""
+        if not _is_finite_number(reservation.reserved_cu) or reservation.reserved_cu <= 0.0:
+            raise ValueError(f"Invalid reservation CU: {reservation.reserved_cu!r}")
         if self.path is not None and self.path.is_file():
-            on_disk = self._read_receipts(self.path)
-            known_json = [json.dumps(r.to_dict(), sort_keys=True) for r in self._receipts]
-            disk_json = [json.dumps(r.to_dict(), sort_keys=True) for r in on_disk]
-            merged = merge_ledger_rows(known_json, disk_json)
-            self._receipts = [R6JobReceipt.from_dict(json.loads(s)) for s in merged]
-        self._receipts.append(receipt)
-        if self.path is not None:
-            self.save()
+            self.reload_unlocked()
+        if any(r.reservation_id == reservation.reservation_id for r in self._reservations):
+            raise R6QueueError(f"Duplicate reservation id: {reservation.reservation_id!r}")
+        self._reservations.append(reservation)
+        self.save_unlocked()
+
+    def add_reservation(self, reservation: R6Reservation) -> None:
+        with self.locked():
+            self.add_reservation_unlocked(reservation)
+
+    def settle_reservation(
+        self,
+        reservation_id: str,
+        *,
+        receipt: R6JobReceipt,
+        halt_reason: str | None = None,
+    ) -> None:
+        """Atomically book `receipt` (and optional halt state) and remove `reservation_id`."""
+        assert_valid_r6_receipt(receipt)
+        with self.locked():
+            self._merge_on_disk_unlocked()
+            self._receipts.append(receipt)
+            self._reservations = [
+                r for r in self._reservations if r.reservation_id != reservation_id
+            ]
+            if halt_reason:
+                assert_zero_pii(halt_reason, context="r6_halt_reason")
+                self._halted = True
+                self._halt_reason = halt_reason
+            self.save_unlocked()
+
+    def cancel_unused_reservation(self, reservation_id: str) -> None:
+        """Release a reservation ONLY when `PaidSession.new` was never attempted (0 spend)."""
+        with self.locked():
+            if self.path is not None and self.path.is_file():
+                self.reload_unlocked()
+            self._reservations = [
+                r for r in self._reservations if r.reservation_id != reservation_id
+            ]
+            self.save_unlocked()
+
+    def halt(self, reason: str) -> None:
+        """Persist fail-closed queue halt state across all processes sharing this ledger."""
+        clean = str(reason or "").strip() or "queue_halted"
+        assert_zero_pii(clean, context="r6_halt_reason")
+        with self.locked():
+            if self.path is not None and self.path.is_file():
+                self.reload_unlocked()
+            self._halted = True
+            self._halt_reason = clean
+            self.save_unlocked()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -868,14 +1541,24 @@ class R6SpendLedger:
             "pilot_max_cu": R6_PILOT_MAX_CU,
             "lane_ceilings_cu": dict(R6_LANE_CEILINGS_CU),
             "total_cu_spent": self.total_cu_spent(),
+            "total_cu_reserved": self.total_cu_reserved(),
             "receipt_count": len(self._receipts),
+            "active_reservation_count": len(self._reservations),
+            "halted": self._halted,
+            "halt_reason": self._halt_reason,
             "receipts": [r.to_dict() for r in self._receipts],
+            "reservations": [res.to_dict() for res in self._reservations],
         }
 
-    def save(self) -> None:
+    def save_unlocked(self) -> None:
+        """Atomically persist ledger JSON; caller MUST hold `self.locked()`."""
         if self.path is None:
             return
-        payload = json.dumps(self.to_dict(), indent=2, sort_keys=True) + "\n"
+        doc = self.to_dict()
+        bad_keys = _walk_forbidden_keys(doc)
+        if bad_keys:
+            raise R6QueueError(f"Forbidden key in R6 spend ledger: {bad_keys[:3]}")
+        payload = json.dumps(doc, indent=2, sort_keys=True) + "\n"
         assert_zero_pii(payload, context="r6_spend_ledger")
         if self.path.is_file():
             prev = json.loads(self.path.read_text(encoding="utf-8"))
@@ -889,10 +1572,15 @@ class R6SpendLedger:
         tmp_path.write_text(payload, encoding="utf-8", newline="\n")
         os.replace(tmp_path, self.path)
 
+    def save(self) -> None:
+        with self.locked():
+            self.save_unlocked()
+
     def lane_summary(self) -> dict[str, dict[str, Any]]:
         return {
             ln: {
                 "spent_cu": self.lane_cu_spent(ln),
+                "reserved_cu": self.lane_cu_reserved(ln),
                 "ceiling_cu": R6_LANE_CEILINGS_CU[ln],
                 "pilot_cu": self.lane_pilot_cu_spent(ln),
                 "pilot_go": self.has_passing_pilot(ln),
@@ -915,6 +1603,7 @@ def select_r6_account_slot(
 
     Enforces:
       - Up to 3 concurrent GPU machines (`<= 1` per account);
+      - Any account with an active running machine (named or unnamed) is busy;
       - Total readable balance after `planned_cu` >= `5,500.0 CU` (`TRI_ULTRA_TOTAL_RESERVE_FLOOR_CU`);
       - Per-slot reserve floors: `U1 >= 3,500.0`, `U2 >= 1,000.0`, `U3 >= 1,000.0`;
       - Strict priority order `U1` first, then `U2`, then `U3` (never random or highest-balance).
@@ -926,16 +1615,19 @@ def select_r6_account_slot(
 
     busy = {s.strip().lower() for s in busy_slots if isinstance(s, str) and s.strip()}
     excluded = {s.strip().lower() for s in excluded_slots if isinstance(s, str) and s.strip()}
-    if len(busy) >= R6_MAX_CONCURRENT_GPUS:
-        violations.append(
-            f"max_concurrent_gpus_reached:{len(busy)}>={R6_MAX_CONCURRENT_GPUS}"
-        )
 
     slot_map: dict[str, SlotPoolState] = {}
     for st in slots:
         key = st.slot.strip().lower()
         if key in PER_SLOT_RESERVE_FLOOR_CU:
             slot_map[key] = st
+            if st.active_sessions:
+                busy.add(key)
+
+    if len(busy) >= R6_MAX_CONCURRENT_GPUS:
+        violations.append(
+            f"max_concurrent_gpus_reached:{len(busy)}>={R6_MAX_CONCURRENT_GPUS}"
+        )
 
     readable_balances: dict[str, float] = {
         k: float(st.balance_cu)
@@ -1002,9 +1694,10 @@ class R6PreflightVerdict:
     projected_total_cu: float
     reserves_preserved: bool
     pilot_verified: bool
+    remaining_budget_cu: float = 0.0
 
 
-def evaluate_r6_preflight(
+def _evaluate_r6_preflight_locked(
     *,
     job: R6JobSpec,
     slots: Iterable[SlotPoolState],
@@ -1018,9 +1711,24 @@ def evaluate_r6_preflight(
     inflight_lane_cu: float = 0.0,
     inflight_pilot_cu: float = 0.0,
     inflight_slot_cu: dict[str, float] | None = None,
+    allow_test_ledger: bool = False,
 ) -> R6PreflightVerdict:
-    """Evaluate every Round-6 cap, pilot gate, FP64 lock, reserve floor & U1-first slot selection."""
+    """Evaluate every Round-6 cap inside the ledger's OS lock after reload."""
     violations: list[str] = []
+
+    # 0a. Single canonical out-of-repo ledger path enforcement (MUST FIX 1)
+    violations.extend(
+        validate_r6_ledger_path(ledger.path, allow_test_ledger=allow_test_ledger)
+    )
+
+    # 0b. Fail-closed queue halt check (MUST FIX 4)
+    if ledger.halted:
+        violations.append(f"r6_queue_halted:{ledger.halt_reason or 'balance_discrepancy'}")
+
+    # 0c. Stopped-lane budget reallocation is forbidden (SHOULD FIX 7)
+    if any(str(s or "").strip() for s in stopped_lanes):
+        violations.append("stopped_lane_reallocation_forbidden")
+
     lane = normalize_lane(job.lane)
     if lane not in R6_WORK_LANES:
         violations.append(f"invalid_lane:{job.lane!r} (expected one of {R6_WORK_LANES})")
@@ -1063,9 +1771,21 @@ def evaluate_r6_preflight(
     if isinstance(job.max_sessions, bool) or not isinstance(job.max_sessions, int) or job.max_sessions < 1:
         violations.append(f"invalid_max_sessions:{job.max_sessions!r}")
 
-    # 4. Pilot-first gate (<= 10 CU pre-registered pilot; no long run without verdict == "GO")
-    lane_before = round((ledger.lane_cu_spent(lane) if lane in R6_WORK_LANES else 0.0) + max(0.0, float(inflight_lane_cu)), 6)
-    pilot_before = round((ledger.lane_pilot_cu_spent(lane) if lane in R6_WORK_LANES else 0.0) + max(0.0, float(inflight_pilot_cu)), 6)
+    # 4. Quantitative pilot-first gate (<= 10 CU pre-registered pilot; no long run without passing GO)
+    reserved_lane_cu = ledger.lane_cu_reserved(lane) if lane in R6_WORK_LANES else 0.0
+    reserved_pilot_cu = ledger.lane_pilot_cu_reserved(lane) if lane in R6_WORK_LANES else 0.0
+    lane_before = round(
+        (ledger.lane_cu_spent(lane) if lane in R6_WORK_LANES else 0.0)
+        + reserved_lane_cu
+        + max(0.0, float(inflight_lane_cu)),
+        6,
+    )
+    pilot_before = round(
+        (ledger.lane_pilot_cu_spent(lane) if lane in R6_WORK_LANES else 0.0)
+        + reserved_pilot_cu
+        + max(0.0, float(inflight_pilot_cu)),
+        6,
+    )
     pilot_verified = ledger.has_passing_pilot(lane) if lane in R6_WORK_LANES else False
 
     if job.is_pilot:
@@ -1092,10 +1812,18 @@ def evaluate_r6_preflight(
             f"pilot_go_receipt_required:{lane} (long run blocked without <= {R6_PILOT_MAX_CU:.1f} CU GO pilot)"
         )
 
-    # 5. Total (6,200 CU), Daily (900 CU/day), and Per-Lane ceilings
+    # 5. Total (6,200 CU), Daily (900 CU/day), and Per-Lane ceilings (committed + durable reservations)
     target_day = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-    total_before = round(ledger.total_cu_spent() + max(0.0, float(inflight_total_cu)), 6)
-    day_before = round(ledger.day_cu_spent(target_day) + max(0.0, float(inflight_day_cu)), 6)
+    total_before = round(
+        ledger.total_cu_spent() + ledger.total_cu_reserved() + max(0.0, float(inflight_total_cu)),
+        6,
+    )
+    day_before = round(
+        ledger.day_cu_spent(target_day)
+        + ledger.day_cu_reserved(target_day)
+        + max(0.0, float(inflight_day_cu)),
+        6,
+    )
     projected_total_cu = round(total_before + est_cu, 6)
     projected_day_cu = round(day_before + est_cu, 6)
     projected_lane_cu = round(lane_before + est_cu, 6)
@@ -1112,14 +1840,18 @@ def evaluate_r6_preflight(
     base_ceiling = R6_LANE_CEILINGS_CU.get(lane, 0.0)
     effective_lane_ceiling = base_ceiling
     if job.allow_reserve_draw and lane in R6_WORK_LANES:
-        reserve_rem = max(0.0, R6_LANE_CEILINGS_CU[R6_RESERVE_LANE] - ledger.reserve_cu_drawn())
-        stopped_norm = {normalize_lane(s) for s in stopped_lanes} - {lane, R6_RESERVE_LANE}
-        stopped_reclaim = sum(
-            max(0.0, R6_LANE_CEILINGS_CU[sl] - ledger.lane_cu_spent(sl))
-            for sl in stopped_norm
-            if sl in R6_WORK_LANES
-        )
-        effective_lane_ceiling = round(base_ceiling + reserve_rem + stopped_reclaim, 6)
+        reason_text = job.reserve_reason.strip() if isinstance(job.reserve_reason, str) else ""
+        if not reason_text:
+            violations.append("reserve_draw_reason_required")
+        elif find_pii_or_local_paths(reason_text):
+            violations.append("reserve_reason_pii_detected")
+        else:
+            reserve_rem = max(
+                0.0,
+                R6_LANE_CEILINGS_CU[R6_RESERVE_LANE]
+                - ledger.reserve_cu_drawn(include_reservations=True),
+            )
+            effective_lane_ceiling = round(base_ceiling + reserve_rem, 6)
 
     if lane in R6_WORK_LANES and projected_lane_cu > effective_lane_ceiling:
         violations.append(
@@ -1127,11 +1859,18 @@ def evaluate_r6_preflight(
         )
 
     # 6. Account priority selection (U1 -> U2 -> U3) & 5,500 CU / per-slot reserve floors
+    reserved_by_slot = ledger.slot_cu_reserved()
     inflight_by_slot = inflight_slot_cu or {}
+    combined_busy = set(busy_slots) | set(ledger.reserved_slots())
     adjusted_slots = [
         dataclasses.replace(
             st,
-            balance_cu=round(st.balance_cu - max(0.0, float(inflight_by_slot.get(st.slot.strip().lower(), 0.0))), 6),
+            balance_cu=round(
+                st.balance_cu
+                - max(0.0, float(reserved_by_slot.get(st.slot.strip().lower(), 0.0)))
+                - max(0.0, float(inflight_by_slot.get(st.slot.strip().lower(), 0.0))),
+                6,
+            ),
         )
         if st.authenticated and _is_finite_number(st.balance_cu)
         else st
@@ -1140,7 +1879,7 @@ def evaluate_r6_preflight(
     chosen_slot, slot_violations = select_r6_account_slot(
         slots=adjusted_slots,
         planned_cu=est_cu,
-        busy_slots=busy_slots,
+        busy_slots=combined_busy,
         excluded_slots=excluded_slots,
     )
     violations.extend(slot_violations)
@@ -1149,22 +1888,24 @@ def evaluate_r6_preflight(
         for v in slot_violations
     )
 
-    # 7. Clamp in-VM watchdog TTL so hardware burn never exceeds session CU budget
+    # 7. Clamp in-VM watchdog TTL so hardware burn never exceeds remaining session/daily/total/lane/pilot CU
     if candidate_skus:
         max_sku_rate = max(COLAB_SKUS[sk].cu_per_hr for sk in candidate_skus)
     else:
         max_sku_rate = COLAB_SKUS["h100"].cu_per_hr
-    remaining_cu = max(
-        0.0,
-        min(
-            est_cu,
-            R6_MAX_CU_PER_SESSION,
-            R6_MAX_CU_PER_DAY - day_before,
-            R6_TOTAL_CU_CAP - total_before,
-            effective_lane_ceiling - lane_before if lane in R6_WORK_LANES else 0.0,
-        ),
+    budget_bounds = [
+        est_cu,
+        R6_MAX_CU_PER_SESSION,
+        R6_MAX_CU_PER_DAY - day_before,
+        R6_TOTAL_CU_CAP - total_before,
+        effective_lane_ceiling - lane_before if lane in R6_WORK_LANES else 0.0,
+    ]
+    if job.is_pilot:
+        budget_bounds.append(R6_PILOT_MAX_CU - pilot_before)
+    remaining_cu = round(max(0.0, min(budget_bounds)), 6)
+    max_cu_seconds = (
+        int(math.floor((remaining_cu / max_sku_rate) * 3600.0)) if max_sku_rate > 0 else 60
     )
-    max_cu_seconds = int(math.floor((remaining_cu / max_sku_rate) * 3600.0)) if max_sku_rate > 0 else 60
     clamped_seconds = min(ttl_min * 60, max(10, max_cu_seconds))
     clamped_minutes = max(1, min(ttl_min, int(math.ceil(clamped_seconds / 60.0))))
 
@@ -1186,7 +1927,45 @@ def evaluate_r6_preflight(
         projected_total_cu=projected_total_cu,
         reserves_preserved=reserves_preserved,
         pilot_verified=pilot_verified,
+        remaining_budget_cu=remaining_cu,
     )
+
+
+def evaluate_r6_preflight(
+    *,
+    job: R6JobSpec,
+    slots: Iterable[SlotPoolState],
+    ledger: R6SpendLedger,
+    utc_date: str | None = None,
+    busy_slots: Iterable[str] = (),
+    excluded_slots: Iterable[str] = (),
+    stopped_lanes: Iterable[str] = (),
+    inflight_total_cu: float = 0.0,
+    inflight_day_cu: float = 0.0,
+    inflight_lane_cu: float = 0.0,
+    inflight_pilot_cu: float = 0.0,
+    inflight_slot_cu: dict[str, float] | None = None,
+    allow_test_ledger: bool = False,
+) -> R6PreflightVerdict:
+    """Lock & re-read the shared ledger, then evaluate every Round-6 cap, pilot gate & reserve floor."""
+    with ledger.locked():
+        if ledger.path is not None and ledger.path.is_file():
+            ledger.reload_unlocked()
+        return _evaluate_r6_preflight_locked(
+            job=job,
+            slots=slots,
+            ledger=ledger,
+            utc_date=utc_date,
+            busy_slots=busy_slots,
+            excluded_slots=excluded_slots,
+            stopped_lanes=stopped_lanes,
+            inflight_total_cu=inflight_total_cu,
+            inflight_day_cu=inflight_day_cu,
+            inflight_lane_cu=inflight_lane_cu,
+            inflight_pilot_cu=inflight_pilot_cu,
+            inflight_slot_cu=inflight_slot_cu,
+            allow_test_ledger=allow_test_ledger,
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1381,56 +2160,58 @@ def _extract_marked_json(stdout: str, prefix: str) -> dict[str, Any] | None:
 # Round-6 Multi-Session Checkpoint/Resume GPU Queue Orchestrator
 # ---------------------------------------------------------------------------
 class R6GpuQueue:
-    """Multi-session Round-6 GPU queue with PaidSession rental, checkpoint/resume & telemetry lock."""
+    """Multi-session Round-6 GPU queue with canonical ledger, OS locking, PaidSession & pilot gate."""
 
     def __init__(
         self,
         *,
-        state_dir: Path,
+        state_dir: Path | None = None,
         ledger: R6SpendLedger | None = None,
         runner: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
         live_telemetry: bool = True,
         stopped_lanes: Iterable[str] = (),
+        allow_test_ledger: bool = False,
+        balance_reader: Callable[[str], float | None] | None = None,
     ) -> None:
-        self.state_dir = Path(state_dir)
+        if any(str(s or "").strip() for s in stopped_lanes):
+            raise R6BudgetExceededError(
+                "Stopped-lane budget reallocation is forbidden for Round-6 GPU runs",
+                ["stopped_lane_reallocation_forbidden"],
+            )
+        self.runner = runner if runner is not None else subprocess.run
+        if allow_test_ledger and self.runner is _REAL_SUBPROCESS_RUN:
+            raise R6BudgetExceededError(
+                "allow_test_ledger=True is forbidden for real Colab rentals",
+                ["r6_test_ledger_forbidden_for_real_rental"],
+            )
+        self.allow_test_ledger = bool(allow_test_ledger)
+        self.state_dir = Path(state_dir) if state_dir is not None else canonical_r6_state_dir()
         self.checkpoints_dir = self.state_dir / "checkpoints"
         self.receipts_dir = self.state_dir / "receipts"
-        self.ledger = ledger or R6SpendLedger(self.state_dir / "r6_spend_ledger.json")
-        self.runner = runner or subprocess.run
+        self.ledger = ledger if ledger is not None else R6SpendLedger.open_canonical()
+        ledger_errs = validate_r6_ledger_path(
+            self.ledger.path, allow_test_ledger=self.allow_test_ledger
+        )
+        if ledger_errs:
+            raise R6BudgetExceededError(
+                f"Invalid Round-6 spend ledger path: {'; '.join(ledger_errs)}",
+                ledger_errs,
+            )
         self._clock = clock
         self.live_telemetry = bool(live_telemetry)
-        self.stopped_lanes: set[str] = {normalize_lane(s) for s in stopped_lanes}
+        self._balance_reader = balance_reader
         self.stream_guard = SingleTelemetryStreamGuard()
         self._lock = threading.Lock()
         self._busy_slots: set[str] = set()
-        self._inflight_total_cu: float = 0.0
-        self._inflight_day_cu: dict[str, float] = {}
-        self._inflight_lane_cu: dict[str, float] = {}
-        self._inflight_pilot_cu: dict[str, float] = {}
-        self._inflight_slot_cu: dict[str, float] = {}
         self._owned_sessions: dict[str, dict[str, PaidSession]] = {s: {} for s in R6_ACCOUNT_PRIORITY}
         self._pre_existing_sessions: dict[str, set[str]] = {s: set() for s in R6_ACCOUNT_PRIORITY}
         self._active_worker_sessions: set[str] = set()
         self._last_machine_reports: dict[str, SlotMachineReport] = {}
 
-    def _reserve_inflight_locked(self, *, slot_key: str, lane: str, utc_date: str, cu: float, is_pilot: bool) -> None:
-        self._busy_slots.add(slot_key)
-        self._inflight_total_cu = round(self._inflight_total_cu + cu, 6)
-        self._inflight_day_cu[utc_date] = round(self._inflight_day_cu.get(utc_date, 0.0) + cu, 6)
-        self._inflight_lane_cu[lane] = round(self._inflight_lane_cu.get(lane, 0.0) + cu, 6)
-        self._inflight_slot_cu[slot_key] = round(self._inflight_slot_cu.get(slot_key, 0.0) + cu, 6)
-        if is_pilot:
-            self._inflight_pilot_cu[lane] = round(self._inflight_pilot_cu.get(lane, 0.0) + cu, 6)
-
-    def _release_inflight_locked(self, *, slot_key: str, lane: str, utc_date: str, cu: float, is_pilot: bool) -> None:
-        self._busy_slots.discard(slot_key)
-        self._inflight_total_cu = round(max(0.0, self._inflight_total_cu - cu), 6)
-        self._inflight_day_cu[utc_date] = round(max(0.0, self._inflight_day_cu.get(utc_date, 0.0) - cu), 6)
-        self._inflight_lane_cu[lane] = round(max(0.0, self._inflight_lane_cu.get(lane, 0.0) - cu), 6)
-        self._inflight_slot_cu[slot_key] = round(max(0.0, self._inflight_slot_cu.get(slot_key, 0.0) - cu), 6)
-        if is_pilot:
-            self._inflight_pilot_cu[lane] = round(max(0.0, self._inflight_pilot_cu.get(lane, 0.0) - cu), 6)
+    @property
+    def _inflight_total_cu(self) -> float:
+        return self.ledger.total_cu_reserved()
 
     def checkpoint_path(self, job_id: str) -> Path:
         safe = _SAFE_SLUG_RE.sub("-", job_id.strip().lower()).strip("-") or "job"
@@ -1439,6 +2220,49 @@ class R6GpuQueue:
     def receipt_path(self, job_id: str, session_index: int) -> Path:
         safe = _SAFE_SLUG_RE.sub("-", job_id.strip().lower()).strip("-") or "job"
         return self.receipts_dir / f"{safe}_s{int(session_index):03d}.json"
+
+    def _read_slot_balance(self, slot_key: str) -> float | None:
+        """Read live CU balance for `slot_key` strictly in memory (never written to disk/repo)."""
+        if self._balance_reader is not None:
+            val = self._balance_reader(slot_key)
+            return float(val) if _is_finite_number(val) else None
+        try:
+            proc = self.runner(
+                ["bitflux-colab", "--slot", slot_key, "--no-stream", "usage"],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+                timeout=45,
+            )
+            if proc.returncode == 0 and (proc.stdout or "").strip():
+                return parse_colab_usage_output(proc.stdout)
+        except (subprocess.TimeoutExpired, OSError, LaneBError, ValueError, AssertionError):
+            pass
+        return None
+
+    def _detect_live_busy_slots(
+        self,
+        *,
+        excluded_slots: Iterable[str] = (),
+    ) -> set[str]:
+        """Treat any account with ANY running machine (named or `[?]`, or unreadable listing) as busy."""
+        excl = {s.strip().lower() for s in excluded_slots}
+        busy: set[str] = set()
+        for slot_key in R6_ACCOUNT_PRIORITY:
+            if slot_key in excl:
+                continue
+            probe = PaidSession(
+                slot=slot_key,
+                name=f"{R6_SESSION_PREFIX}busy-check-{slot_key}",
+                runner=self.runner,
+            )
+            listing = probe.listing()
+            if slot_has_any_running_machine(listing):
+                busy.add(slot_key)
+        return busy
 
     def enqueue(self, job: R6JobSpec) -> R6CheckpointState:
         """Register or load a job's durable checkpoint state before running."""
@@ -1485,20 +2309,6 @@ class R6GpuQueue:
                 runner=self.runner,
             )
 
-    def _resolve_worker_source_and_hash(self, job: R6JobSpec) -> tuple[str, str]:
-        if job.script_path:
-            p = Path(job.script_path)
-            if not p.is_file():
-                raise R6QueueError(f"Worker script not found for job {job.job_id!r}")
-            src = p.read_text(encoding="utf-8")
-            ihash = job.input_hash or compute_file_sha256(p)
-            return src, ihash
-        default_src = "import json, os\nopen(os.environ['R6_RESULT_PATH'], 'w').write(json.dumps({'ok': True}))\n"
-        ihash = job.input_hash or compute_canonical_sha256(
-            {"job_id": job.job_id, "lane": normalize_lane(job.lane), "seed": job.seed}
-        )
-        return default_src, ihash
-
     def _provision_with_retry_and_fallback(
         self,
         *,
@@ -1507,113 +2317,356 @@ class R6GpuQueue:
         verdict: R6PreflightVerdict,
         slots: Sequence[SlotPoolState],
         utc_date: str,
-    ) -> tuple[str, str, PaidSession, str, float]:
-        """Rent strictly through `PaidSession` with SKU fallback (`H100->A100` / `+G4->L4` for fp32)
+        resolved_commit: str,
+        input_hash: str,
+    ) -> tuple[
+        str,
+        str,
+        PaidSession,
+        str,
+        R6Reservation,
+        R6PreflightVerdict,
+        float,
+        float | None,
+        float,
+        float,
+    ]:
+        """Rent strictly through `PaidSession` with durable pre-`new` reservations, live busy-slot
+        detection, full wall-clock timing, SKU fallback (`H100->A100` / `+G4->L4` for fp32),
         and account failover (`U1 -> U2 -> U3`)."""
         excluded_slots: set[str] = set()
         attempts: list[str] = []
         lane = normalize_lane(job.lane)
+        prior_attempt_s = 0.0
+        prior_attempt_cu = 0.0
 
         while True:
-            with self._lock:
-                step_verdict = evaluate_r6_preflight(
+            live_busy = self._detect_live_busy_slots(excluded_slots=excluded_slots)
+            with self.ledger.locked():
+                if self.ledger.path is not None and self.ledger.path.is_file():
+                    self.ledger.reload_unlocked()
+                with self._lock:
+                    proc_busy = set(self._busy_slots)
+                step_verdict = _evaluate_r6_preflight_locked(
                     job=job,
                     slots=slots,
                     ledger=self.ledger,
                     utc_date=utc_date,
-                    busy_slots=self._busy_slots,
+                    busy_slots=proc_busy | live_busy,
                     excluded_slots=excluded_slots,
-                    stopped_lanes=self.stopped_lanes,
-                    inflight_total_cu=self._inflight_total_cu,
-                    inflight_day_cu=self._inflight_day_cu.get(utc_date, 0.0),
-                    inflight_lane_cu=self._inflight_lane_cu.get(lane, 0.0),
-                    inflight_pilot_cu=self._inflight_pilot_cu.get(lane, 0.0),
-                    inflight_slot_cu=dict(self._inflight_slot_cu),
+                    allow_test_ledger=self.allow_test_ledger,
                 )
                 if not step_verdict.ok or step_verdict.chosen_slot is None:
                     break
                 slot_key = step_verdict.chosen_slot
                 reserved_cu = step_verdict.planned_session_cu
-                self._reserve_inflight_locked(
-                    slot_key=slot_key,
-                    lane=lane,
+                session_name = make_r6_session_name(job.lane, slot_key, job.job_id, session_index)
+                reservation = R6Reservation(
+                    reservation_id=f"res-{uuid.uuid4().hex[:12]}",
+                    job_id=job.job_id,
+                    session_index=session_index,
                     utc_date=utc_date,
-                    cu=reserved_cu,
+                    created_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    lane=lane,
+                    slot=slot_key,
+                    compute_pool=SLOT_BADGE[slot_key],
+                    reserved_cu=reserved_cu,
                     is_pilot=job.is_pilot,
+                    session_name=session_name,
+                    pid=os.getpid(),
+                    allow_reserve_draw=job.allow_reserve_draw,
+                    reserve_reason=job.reserve_reason.strip() if job.allow_reserve_draw else "",
                 )
+                # Persist durable reservation BEFORE calling PaidSession / new (MUST FIX 2)
+                self.ledger.add_reservation_unlocked(reservation)
+                with self._lock:
+                    self._busy_slots.add(slot_key)
 
-            session_name = make_r6_session_name(job.lane, slot_key, job.job_id, session_index)
             session = PaidSession(slot=slot_key, name=session_name, runner=self.runner)
             try:
                 baseline = session.check_before_start()
             except NotSafeToStartError as exc:
+                self.ledger.cancel_unused_reservation(reservation.reservation_id)
                 with self._lock:
-                    self._release_inflight_locked(
-                        slot_key=slot_key,
-                        lane=lane,
-                        utc_date=utc_date,
-                        cu=reserved_cu,
-                        is_pilot=job.is_pilot,
-                    )
+                    self._busy_slots.discard(slot_key)
                 attempts.append(f"{slot_key}:check_failed:{type(exc).__name__}")
                 excluded_slots.add(slot_key)
                 continue
 
+            # Belt-and-suspenders MUST FIX 5 check immediately before `new`
+            if slot_has_any_running_machine(baseline):
+                self.ledger.cancel_unused_reservation(reservation.reservation_id)
+                with self._lock:
+                    self._busy_slots.discard(slot_key)
+                attempts.append(f"{slot_key}:busy_running_machine")
+                excluded_slots.add(slot_key)
+                continue
+
+            balance_before_cu = self._read_slot_balance(slot_key)
+            pool_label = SLOT_BADGE[slot_key]
             with self._lock:
                 self._pre_existing_sessions[slot_key].update(baseline.endpoints.keys())
                 self._owned_sessions[slot_key][session_name] = session
 
             allocated_sku = ""
+            winning_t0 = 0.0
+            slot_attempt_s = 0.0
+            slot_attempt_cu = 0.0
+            timed_out_and_settled = False
+            last_attempted_sku = step_verdict.candidate_skus[0]
+            last_attempt_t0 = 0.0
+
             try:
                 for cand_sku in step_verdict.candidate_skus:
+                    last_attempted_sku = cand_sku
                     flags = R6_SKU_TO_COLAB_FLAGS[cand_sku]
+                    attempt_t0 = self._clock()
+                    last_attempt_t0 = attempt_t0
                     try:
                         proc = session.new(flags)
                     except subprocess.TimeoutExpired:
-                        # Stop and check whether an unnamed machine was left behind; never ignore.
-                        session.stop_or_raise()
+                        stop_out = session.stop()
+                        attempt_t1 = self._clock()
+                        elapsed_s = max(0.0, attempt_t1 - attempt_t0)
+                        sku_rate = COLAB_SKUS[cand_sku].cu_per_hr
+                        wall_cu = round((elapsed_s / 3600.0) * sku_rate, 6)
+                        if not stop_out.confirmed:
+                            booked_cu = round(max(reserved_cu, wall_cu), 6)
+                            bal_after = self._read_slot_balance(slot_key)
+                            delta_chk = evaluate_balance_delta_guard(
+                                booked_cu=booked_cu,
+                                balance_before_cu=balance_before_cu,
+                                balance_after_cu=bal_after,
+                                compute_pool=pool_label,
+                            )
+                            if delta_chk.halted:
+                                booked_cu = round(max(booked_cu, delta_chk.balance_drop_cu), 6)
+                            rec = build_minimal_spend_receipt(
+                                job=job,
+                                session_index=session_index,
+                                utc_date=utc_date,
+                                compute_pool=pool_label,
+                                commit=resolved_commit,
+                                input_hash=input_hash,
+                                machine_type=cand_sku,
+                                precision=step_verdict.precision,
+                                minutes=round(elapsed_s / 60.0, 4),
+                                units=booked_cu,
+                                session_name=session_name,
+                                teardown_confirmed=False,
+                                telemetry_streams_opened=0,
+                                validation_errors=[],
+                                extra_flags={"provision_timeout": True, "unconfirmed_stop": True},
+                            )
+                            self.ledger.settle_reservation(
+                                reservation.reservation_id,
+                                receipt=rec,
+                                halt_reason=delta_chk.halt_reason if delta_chk.halted else None,
+                            )
+                            with self._lock:
+                                self._busy_slots.discard(slot_key)
+                            timed_out_and_settled = True
+                            raise MachineMayBeRunningError(session.warning(stop_out))
+
+                        # Timeout confirmed stopped: book the timed-out attempt's spend cleanly
+                        bal_after = self._read_slot_balance(slot_key)
+                        delta_chk = evaluate_balance_delta_guard(
+                            booked_cu=wall_cu,
+                            balance_before_cu=balance_before_cu,
+                            balance_after_cu=bal_after,
+                            compute_pool=pool_label,
+                        )
+                        booked_cu = (
+                            round(max(wall_cu, delta_chk.balance_drop_cu), 6)
+                            if delta_chk.halted
+                            else wall_cu
+                        )
+                        rec = build_minimal_spend_receipt(
+                            job=job,
+                            session_index=session_index,
+                            utc_date=utc_date,
+                            compute_pool=pool_label,
+                            commit=resolved_commit,
+                            input_hash=input_hash,
+                            machine_type=cand_sku,
+                            precision=step_verdict.precision,
+                            minutes=round(elapsed_s / 60.0, 4),
+                            units=booked_cu,
+                            session_name=session_name,
+                            teardown_confirmed=True,
+                            telemetry_streams_opened=0,
+                            validation_errors=[],
+                            extra_flags={"provision_timeout": True},
+                        )
+                        self.ledger.settle_reservation(
+                            reservation.reservation_id,
+                            receipt=rec,
+                            halt_reason=delta_chk.halt_reason if delta_chk.halted else None,
+                        )
+                        with self._lock:
+                            self._owned_sessions[slot_key].pop(session_name, None)
+                            self._busy_slots.discard(slot_key)
+                        timed_out_and_settled = True
+                        if delta_chk.halted:
+                            raise R6QueueHaltedError(delta_chk.halt_reason, [delta_chk.halt_reason])
                         attempts.append(f"{slot_key}:{cand_sku}:timeout")
-                        continue
+                        excluded_slots.add(slot_key)
+                        break
+
                     if proc.returncode == 0:
                         allocated_sku = cand_sku
+                        winning_t0 = attempt_t0
                         break
-                    session.stop_or_raise()
+
+                    stop_out = session.stop()
+                    attempt_t1 = self._clock()
+                    elapsed_s = max(0.0, attempt_t1 - attempt_t0)
+                    sku_rate = COLAB_SKUS[cand_sku].cu_per_hr
+                    wall_cu = round((elapsed_s / 3600.0) * sku_rate, 6)
+                    if not stop_out.confirmed:
+                        booked_cu = round(max(reserved_cu, wall_cu), 6)
+                        rec = build_minimal_spend_receipt(
+                            job=job,
+                            session_index=session_index,
+                            utc_date=utc_date,
+                            compute_pool=pool_label,
+                            commit=resolved_commit,
+                            input_hash=input_hash,
+                            machine_type=cand_sku,
+                            precision=step_verdict.precision,
+                            minutes=round(elapsed_s / 60.0, 4),
+                            units=booked_cu,
+                            session_name=session_name,
+                            teardown_confirmed=False,
+                            telemetry_streams_opened=0,
+                            validation_errors=[],
+                            extra_flags={"provision_failed": True, "unconfirmed_stop": True},
+                        )
+                        self.ledger.settle_reservation(reservation.reservation_id, receipt=rec)
+                        with self._lock:
+                            self._busy_slots.discard(slot_key)
+                        timed_out_and_settled = True
+                        raise MachineMayBeRunningError(session.warning(stop_out))
+
+                    slot_attempt_s += elapsed_s
+                    slot_attempt_cu = round(slot_attempt_cu + wall_cu, 6)
                     blob = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()
                     if _TRANSIENT_UNAVAILABLE_RE.search(blob):
                         attempts.append(f"{slot_key}:{cand_sku}:unavailable")
                         continue
+                    rec = build_minimal_spend_receipt(
+                        job=job,
+                        session_index=session_index,
+                        utc_date=utc_date,
+                        compute_pool=pool_label,
+                        commit=resolved_commit,
+                        input_hash=input_hash,
+                        machine_type=cand_sku,
+                        precision=step_verdict.precision,
+                        minutes=round(slot_attempt_s / 60.0, 4),
+                        units=slot_attempt_cu,
+                        session_name=session_name,
+                        teardown_confirmed=True,
+                        telemetry_streams_opened=0,
+                        validation_errors=[],
+                        extra_flags={"provision_exit_code": int(proc.returncode)},
+                    )
+                    self.ledger.settle_reservation(reservation.reservation_id, receipt=rec)
+                    with self._lock:
+                        self._owned_sessions[slot_key].pop(session_name, None)
+                        self._busy_slots.discard(slot_key)
+                    timed_out_and_settled = True
                     raise R6QueueError(
                         f"PaidSession.new failed on {slot_key.upper()} ({cand_sku}, rc={proc.returncode})"
                     )
             except BaseException:
-                try:
-                    if session.attempted:
-                        session.stop_or_raise()
-                finally:
-                    with self._lock:
-                        self._owned_sessions[slot_key].pop(session_name, None)
-                        self._release_inflight_locked(
-                            slot_key=slot_key,
-                            lane=lane,
-                            utc_date=utc_date,
-                            cu=reserved_cu,
-                            is_pilot=job.is_pilot,
+                if not timed_out_and_settled:
+                    stop_confirmed = True
+                    stop_msg = ""
+                    try:
+                        if session.attempted:
+                            stop_out = session.stop()
+                            stop_confirmed = stop_out.confirmed
+                            if not stop_confirmed:
+                                stop_msg = session.warning(stop_out)
+                    finally:
+                        attempt_t1 = self._clock()
+                        elapsed_s = max(0.0, attempt_t1 - last_attempt_t0) + slot_attempt_s
+                        sku_rate = COLAB_SKUS[last_attempted_sku].cu_per_hr
+                        wall_cu = round(
+                            (max(0.0, attempt_t1 - last_attempt_t0) / 3600.0) * sku_rate
+                            + slot_attempt_cu,
+                            6,
                         )
+                        booked_cu = (
+                            round(max(reserved_cu, wall_cu), 6) if not stop_confirmed else wall_cu
+                        )
+                        rec = build_minimal_spend_receipt(
+                            job=job,
+                            session_index=session_index,
+                            utc_date=utc_date,
+                            compute_pool=pool_label,
+                            commit=resolved_commit,
+                            input_hash=input_hash,
+                            machine_type=last_attempted_sku,
+                            precision=step_verdict.precision,
+                            minutes=round(elapsed_s / 60.0, 4),
+                            units=booked_cu,
+                            session_name=session_name,
+                            teardown_confirmed=stop_confirmed,
+                            telemetry_streams_opened=0,
+                            validation_errors=[],
+                            extra_flags={"provision_interrupted": True},
+                        )
+                        self.ledger.settle_reservation(reservation.reservation_id, receipt=rec)
+                        with self._lock:
+                            if stop_confirmed:
+                                self._owned_sessions[slot_key].pop(session_name, None)
+                            self._busy_slots.discard(slot_key)
+                    if stop_msg:
+                        print(stop_msg, file=sys.stderr, flush=True)
                 raise
 
             if allocated_sku:
-                return slot_key, allocated_sku, session, session_name, reserved_cu
-
-            with self._lock:
-                self._owned_sessions[slot_key].pop(session_name, None)
-                self._release_inflight_locked(
-                    slot_key=slot_key,
-                    lane=lane,
-                    utc_date=utc_date,
-                    cu=reserved_cu,
-                    is_pilot=job.is_pilot,
+                return (
+                    slot_key,
+                    allocated_sku,
+                    session,
+                    session_name,
+                    reservation,
+                    step_verdict,
+                    winning_t0,
+                    balance_before_cu,
+                    prior_attempt_s + slot_attempt_s,
+                    round(prior_attempt_cu + slot_attempt_cu, 6),
                 )
-            excluded_slots.add(slot_key)
+
+            if not timed_out_and_settled:
+                if slot_attempt_cu > 0.0:
+                    rec = build_minimal_spend_receipt(
+                        job=job,
+                        session_index=session_index,
+                        utc_date=utc_date,
+                        compute_pool=pool_label,
+                        commit=resolved_commit,
+                        input_hash=input_hash,
+                        machine_type=last_attempted_sku,
+                        precision=step_verdict.precision,
+                        minutes=round(slot_attempt_s / 60.0, 4),
+                        units=slot_attempt_cu,
+                        session_name=session_name,
+                        teardown_confirmed=True,
+                        telemetry_streams_opened=0,
+                        validation_errors=[],
+                        extra_flags={"provision_unavailable": True},
+                    )
+                    self.ledger.settle_reservation(reservation.reservation_id, receipt=rec)
+                else:
+                    self.ledger.cancel_unused_reservation(reservation.reservation_id)
+                with self._lock:
+                    self._owned_sessions[slot_key].pop(session_name, None)
+                    self._busy_slots.discard(slot_key)
+                excluded_slots.add(slot_key)
 
         raise R6QueueError(
             f"Unable to provision GPU for {job.job_id} ({job.precision}): {attempts or list(verdict.violations)}"
@@ -1630,7 +2683,19 @@ class R6GpuQueue:
         """Execute one bounded session of `job` with checkpoint resume, PaidSession teardown & receipt."""
         target_day = utc_date or dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         lane = normalize_lane(job.lane)
-        live_slots = list(slots) if slots is not None else load_live_slot_states_from_bitflux(runner=self.runner)
+
+        # SHOULD FIX 8: Verify commit provenance & exact script/payload SHA-256 before renting
+        resolved_commit, worker_source, input_hash, prov_errs = validate_r6_job_provenance(
+            job, commit=commit
+        )
+        if prov_errs:
+            raise R6ReceiptValidationError(
+                f"R6 paid run provenance rejected for {job.job_id}: {'; '.join(prov_errs)}"
+            )
+
+        live_slots = (
+            list(slots) if slots is not None else load_live_slot_states_from_bitflux(runner=self.runner)
+        )
         cp_state = self.enqueue(job)
         if cp_state.status in ("COMPLETED", "GO", "STOP"):
             raise R6QueueError(f"Job {job.job_id!r} already finished with status={cp_state.status!r}")
@@ -1640,47 +2705,90 @@ class R6GpuQueue:
             )
         session_index = cp_state.sessions_completed
 
-        with self._lock:
-            verdict = evaluate_r6_preflight(
+        live_busy = self._detect_live_busy_slots()
+        with self.ledger.locked():
+            if self.ledger.path is not None and self.ledger.path.is_file():
+                self.ledger.reload_unlocked()
+            with self._lock:
+                proc_busy = set(self._busy_slots)
+            verdict = _evaluate_r6_preflight_locked(
                 job=job,
                 slots=live_slots,
                 ledger=self.ledger,
                 utc_date=target_day,
-                busy_slots=self._busy_slots,
-                stopped_lanes=self.stopped_lanes,
-                inflight_total_cu=self._inflight_total_cu,
-                inflight_day_cu=self._inflight_day_cu.get(target_day, 0.0),
-                inflight_lane_cu=self._inflight_lane_cu.get(lane, 0.0),
-                inflight_pilot_cu=self._inflight_pilot_cu.get(lane, 0.0),
-                inflight_slot_cu=dict(self._inflight_slot_cu),
+                busy_slots=proc_busy | live_busy,
+                allow_test_ledger=self.allow_test_ledger,
             )
 
         if not verdict.ok:
             msg = f"R6 preflight blocked {job.job_id}: {'; '.join(verdict.violations)}"
-            if any("pilot_go_receipt_required" in v or "pilot_cu_cap_exceeded" in v or "pilot_registration" in v for v in verdict.violations):
+            if any("r6_queue_halted" in v for v in verdict.violations):
+                raise R6QueueHaltedError(msg, list(verdict.violations))
+            if any(
+                "pilot_go_receipt_required" in v
+                or "pilot_cu_cap_exceeded" in v
+                or "pilot_registration" in v
+                or "pilot_metric" in v
+                or "pilot_comparison" in v
+                or "pilot_threshold" in v
+                for v in verdict.violations
+            ):
                 raise R6PilotRequiredError(msg, list(verdict.violations))
-            if any("fp64_gpu_sku_forbidden" in v or "invalid_precision" in v or "unsupported_r6_gpu_sku" in v for v in verdict.violations):
+            if any(
+                "fp64_gpu_sku_forbidden" in v
+                or "invalid_precision" in v
+                or "unsupported_r6_gpu_sku" in v
+                for v in verdict.violations
+            ):
                 raise R6PrecisionLockError(msg, list(verdict.violations))
             raise R6BudgetExceededError(msg, list(verdict.violations))
 
-        worker_source, input_hash = self._resolve_worker_source_and_hash(job)
-        resolved_commit = (commit or job.commit or "").strip() or "uncommitted"
-
-        slot_key, allocated_sku, session, session_name, reserved_cu = self._provision_with_retry_and_fallback(
+        (
+            slot_key,
+            allocated_sku,
+            session,
+            session_name,
+            reservation,
+            winning_verdict,
+            session_t0,
+            balance_before_cu,
+            prior_attempt_s,
+            prior_attempt_cu,
+        ) = self._provision_with_retry_and_fallback(
             job=job,
             session_index=session_index,
             verdict=verdict,
             slots=live_slots,
             utc_date=target_day,
+            resolved_commit=resolved_commit,
+            input_hash=input_hash,
         )
         pool_label = SLOT_BADGE[slot_key]
+        reserved_cu = reservation.reserved_cu
 
-        t0 = self._clock()
+        # SHOULD FIX 9: Post-fallback watchdog timing from winning preflight & allocated SKU
+        final_ttl_seconds = compute_watchdog_ttl_seconds(
+            ttl_minutes=job.ttl_minutes,
+            remaining_cu=max(0.0, winning_verdict.remaining_budget_cu - prior_attempt_cu),
+            allocated_sku=allocated_sku,
+        )
+
         result_payload: dict[str, Any] = {}
         next_checkpoint_payload: dict[str, Any] | None = None
         run_verdict = "FAILED"
+        pilot_observed_val: float | None = None
         teardown_confirmed = False
         stop_warning = ""
+        delta_check = BalanceDeltaCheck(
+            checked=False,
+            halted=False,
+            compute_pool=pool_label,
+            booked_cu=0.0,
+            balance_drop_cu=0.0,
+            allowed_max_drop_cu=0.0,
+        )
+        receipt_validation_exc: R6ReceiptValidationError | None = None
+        booked_receipt: R6JobReceipt | None = None
 
         try:
             telem_spec = build_telemetry_spec(
@@ -1735,7 +2843,7 @@ class R6GpuQueue:
                     worker_source=worker_source,
                     allocated_sku=allocated_sku,
                     session_index=session_index,
-                    ttl_seconds=verdict.effective_ttl_seconds,
+                    ttl_seconds=final_ttl_seconds,
                     compute_pool=pool_label,
                 )
                 wrapper_file = work_dir / "r6_wrapper.py"
@@ -1758,7 +2866,7 @@ class R6GpuQueue:
                         "--target",
                         telem_spec.target_label,
                         "--timeout",
-                        str(verdict.effective_ttl_seconds),
+                        str(final_ttl_seconds),
                     ]
                 )
                 exec_proc = self.runner(
@@ -1770,7 +2878,7 @@ class R6GpuQueue:
                     encoding="utf-8",
                     errors="replace",
                     check=False,
-                    timeout=verdict.effective_ttl_seconds + 120,
+                    timeout=final_ttl_seconds + 120,
                 )
 
                 # Download result JSON (--no-stream so no second telemetry stream opens)
@@ -1841,28 +2949,25 @@ class R6GpuQueue:
                         **result_payload,
                         "exit_code": exec_proc.returncode,
                     }
+                elif job.is_pilot:
+                    raw_v = str(result_payload.get("verdict", "")).strip().upper()
+                    if result_payload.get("checkpoint_needed") is True or raw_v == "CHECKPOINTED":
+                        run_verdict = "CHECKPOINTED"
+                    else:
+                        # MUST FIX 6: Queue evaluates the quantitative pilot metric itself!
+                        pilot_passed, pilot_observed_val, _pilot_detail = (
+                            evaluate_pilot_quantitative_gate(job.pilot_registration, result_payload)
+                        )
+                        run_verdict = "GO" if pilot_passed else "STOP"
                 else:
                     raw_v = str(result_payload.get("verdict", "")).strip().upper()
                     if raw_v in VALID_RECEIPT_VERDICTS:
                         run_verdict = raw_v
                     elif result_payload.get("checkpoint_needed") is True:
                         run_verdict = "CHECKPOINTED"
-                    elif job.is_pilot:
-                        run_verdict = "GO" if result_payload.get("pilot_go") is True else "STOP"
                     else:
                         run_verdict = "COMPLETED"
         finally:
-            elapsed_s = max(0.0, self._clock() - t0)
-            minutes = round(elapsed_s / 60.0, 4)
-            sku_rate = COLAB_SKUS[allocated_sku].cu_per_hr
-            wall_units = round((elapsed_s / 3600.0) * sku_rate, 6)
-            rep_units = result_payload.get("units_override")
-            units = (
-                round(max(wall_units, float(rep_units)), 6)
-                if _is_finite_number(rep_units) and float(rep_units) >= 0.0
-                else wall_units
-            )
-
             with self._lock:
                 self._active_worker_sessions.discard(session_name)
                 owned_keys = tuple(self._owned_sessions[slot_key].keys())
@@ -1876,97 +2981,162 @@ class R6GpuQueue:
                 )
                 stop_outcome = session.stop()
                 teardown_confirmed = stop_outcome.confirmed
+                # MUST FIX 4: Stop wall-clock timer ONLY AFTER stop is confirmed/finished!
+                session_t1 = self._clock()
+                active_elapsed_s = max(0.0, session_t1 - session_t0)
+                total_elapsed_s = active_elapsed_s + prior_attempt_s
+                minutes = round(total_elapsed_s / 60.0, 4)
+                sku_rate = COLAB_SKUS[allocated_sku].cu_per_hr
+                wall_units = round((active_elapsed_s / 3600.0) * sku_rate + prior_attempt_cu, 6)
+                rep_units = result_payload.get("units_override")
+                units = (
+                    round(max(wall_units, float(rep_units)), 6)
+                    if _is_finite_number(rep_units) and float(rep_units) >= 0.0
+                    else wall_units
+                )
                 if not teardown_confirmed:
                     stop_warning = session.warning(stop_outcome)
                     print(stop_warning, file=sys.stderr, flush=True)
+                    # MUST FIX 4: Unconfirmed stop MUST book the FULL reservation!
+                    units = round(max(reserved_cu, units), 6)
                     if run_verdict in ("COMPLETED", "GO", "CHECKPOINTED"):
                         run_verdict = "ABORTED"
 
+                # MUST FIX 4: Post-session live balance-delta cross-check (balances never persisted)
+                balance_after_cu = self._read_slot_balance(slot_key)
+                delta_check = evaluate_balance_delta_guard(
+                    booked_cu=units,
+                    balance_before_cu=balance_before_cu,
+                    balance_after_cu=balance_after_cu,
+                    compute_pool=pool_label,
+                )
+                if delta_check.halted:
+                    units = round(max(units, delta_check.balance_drop_cu), 6)
+
                 reg = job.pilot_registration
-                # Remove any forbidden or transient keys from worker result before receipt validation
                 clean_result = {
                     k: v
                     for k, v in result_payload.items()
                     if str(k).strip().lower() not in FORBIDDEN_RECEIPT_KEYS and k != "units_override"
                 }
-                receipt = R6JobReceipt(
+                streams_opened = self.stream_guard.opened_count((job.job_id, session_index))
+                candidate_receipt = R6JobReceipt(
                     job_id=job.job_id,
                     session_index=session_index,
                     utc_date=target_day,
                     timestamp_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                    lane=normalize_lane(job.lane),
+                    lane=lane,
                     compute_pool=pool_label,
                     is_pilot=job.is_pilot,
                     commit=resolved_commit,
                     seed=int(job.seed),
                     input_hash=input_hash,
                     machine_type=allocated_sku,
-                    precision=verdict.precision,
+                    precision=winning_verdict.precision,
                     minutes=minutes,
                     units=units,
                     result=clean_result,
                     verdict=run_verdict,
                     session_name=session_name,
                     teardown_confirmed=teardown_confirmed,
-                    telemetry_streams_opened=self.stream_guard.opened_count((job.job_id, session_index)),
+                    telemetry_streams_opened=streams_opened,
                     epistemic_label=job.epistemic_label,
                     kernel_authority=KERNEL_AUTHORITY,
                     pilot_question=reg.question if reg else "",
                     pilot_go_criterion=reg.go_criterion if reg else "",
                     pilot_stop_criterion=reg.stop_criterion if reg else "",
+                    pilot_metric_name=reg.metric_name.strip() if reg else "",
+                    pilot_comparison_op=reg.comparison_op if reg else "",
+                    pilot_threshold=float(reg.threshold) if (reg and _is_finite_number(reg.threshold)) else None,
+                    pilot_observed_value=pilot_observed_val,
+                    reserve_draw=bool(job.allow_reserve_draw),
+                    reserve_reason=job.reserve_reason.strip() if job.allow_reserve_draw else "",
                 )
-                assert_valid_r6_receipt(receipt)
+                receipt_errs = validate_r6_receipt(candidate_receipt)
+                if not receipt_errs:
+                    booked_receipt = candidate_receipt
+                else:
+                    # MUST FIX 3: Always book spent units FIRST with a cleaned minimal receipt!
+                    booked_receipt = build_minimal_spend_receipt(
+                        job=job,
+                        session_index=session_index,
+                        utc_date=target_day,
+                        compute_pool=pool_label,
+                        commit=resolved_commit,
+                        input_hash=input_hash,
+                        machine_type=allocated_sku,
+                        precision=winning_verdict.precision,
+                        minutes=minutes,
+                        units=units,
+                        session_name=session_name,
+                        teardown_confirmed=teardown_confirmed,
+                        telemetry_streams_opened=streams_opened,
+                        validation_errors=receipt_errs,
+                    )
+                    receipt_validation_exc = R6ReceiptValidationError(
+                        "Invalid Round-6 GPU receipt (spend booked via minimal receipt): "
+                        + "; ".join(sanitize_validation_errors(receipt_errs))
+                    )
+
+                self.ledger.settle_reservation(
+                    reservation.reservation_id,
+                    receipt=booked_receipt,
+                    halt_reason=delta_check.halt_reason if delta_check.halted else None,
+                )
 
                 with self._lock:
-                    self.ledger.append(receipt)
                     rp = self.receipt_path(job.job_id, session_index)
                     rp.parent.mkdir(parents=True, exist_ok=True)
                     rp.write_text(
-                        json.dumps(receipt.to_dict(), indent=2, sort_keys=True) + "\n",
+                        json.dumps(booked_receipt.to_dict(), indent=2, sort_keys=True) + "\n",
                         encoding="utf-8",
                         newline="\n",
                     )
 
+                    effective_verdict = booked_receipt.verdict
                     new_sessions_completed = session_index + 1
-                    if run_verdict == "CHECKPOINTED" and new_sessions_completed < job.max_sessions:
+                    if effective_verdict == "CHECKPOINTED" and new_sessions_completed < job.max_sessions:
                         next_status = "CHECKPOINTED"
-                    elif run_verdict == "CHECKPOINTED":
+                    elif effective_verdict == "CHECKPOINTED":
                         next_status = "STOPPED"
                     else:
-                        next_status = run_verdict
+                        next_status = effective_verdict
+
+                    safe_cp_payload = cp_state.checkpoint_payload
+                    if next_checkpoint_payload is not None:
+                        cp_serialized = json.dumps(next_checkpoint_payload, sort_keys=True)
+                        if not find_pii_or_local_paths(cp_serialized) and not _walk_forbidden_keys(
+                            next_checkpoint_payload
+                        ):
+                            safe_cp_payload = next_checkpoint_payload
 
                     updated_cp = R6CheckpointState(
                         job_id=job.job_id,
-                        lane=normalize_lane(job.lane),
+                        lane=lane,
                         status=next_status,
                         sessions_completed=new_sessions_completed,
                         max_sessions=job.max_sessions,
-                        cumulative_units=round(cp_state.cumulative_units + units, 6),
-                        cumulative_minutes=round(cp_state.cumulative_minutes + minutes, 4),
+                        cumulative_units=round(cp_state.cumulative_units + booked_receipt.units, 6),
+                        cumulative_minutes=round(cp_state.cumulative_minutes + booked_receipt.minutes, 4),
                         last_slot=slot_key,
                         last_machine_type=allocated_sku,
-                        checkpoint_payload=(
-                            next_checkpoint_payload
-                            if next_checkpoint_payload is not None
-                            else cp_state.checkpoint_payload
-                        ),
+                        checkpoint_payload=safe_cp_payload,
                     )
                     save_checkpoint_state(self.checkpoint_path(job.job_id), updated_cp)
             finally:
                 with self._lock:
                     if teardown_confirmed:
                         self._owned_sessions[slot_key].pop(session_name, None)
-                    self._release_inflight_locked(
-                        slot_key=slot_key,
-                        lane=lane,
-                        utc_date=target_day,
-                        cu=reserved_cu,
-                        is_pilot=job.is_pilot,
-                    )
+                    self._busy_slots.discard(slot_key)
 
         if not teardown_confirmed:
             raise MachineMayBeRunningError(stop_warning)
-        return receipt
+        if delta_check.halted:
+            raise R6QueueHaltedError(delta_check.halt_reason, [delta_check.halt_reason])
+        if receipt_validation_exc is not None:
+            raise receipt_validation_exc
+        assert booked_receipt is not None
+        return booked_receipt
 
     def drain(
         self,
@@ -2054,35 +3224,53 @@ def main(argv: list[str] | None = None) -> int:
     p_pre.add_argument("--pilot-question", default="")
     p_pre.add_argument("--pilot-go", default="")
     p_pre.add_argument("--pilot-stop", default="")
+    p_pre.add_argument("--pilot-metric", default="")
+    p_pre.add_argument("--pilot-op", default="")
+    p_pre.add_argument("--pilot-threshold", type=float, default=None)
     p_pre.add_argument("--allow-reserve-draw", action="store_true")
+    p_pre.add_argument("--reserve-reason", default="")
     p_pre.add_argument("--ledger", default=None)
+    p_pre.add_argument("--allow-test-ledger", action="store_true")
     p_pre.add_argument("--u1-cu", type=float, default=None)
     p_pre.add_argument("--u2-cu", type=float, default=None)
     p_pre.add_argument("--u3-cu", type=float, default=None)
 
     p_insp = sub.add_parser("inspect-machines", help="Report running, foreign & unnamed machines")
-    p_insp.add_argument("--state-dir", default="out/r6_gpu_queue")
+    p_insp.add_argument("--state-dir", default=None)
+    p_insp.add_argument("--ledger", default=None)
+    p_insp.add_argument("--allow-test-ledger", action="store_true")
 
     p_sum = sub.add_parser("summary", help="Print zero-PII Round-6 lane spend & pilot summary")
-    p_sum.add_argument("--ledger", required=True)
+    p_sum.add_argument("--ledger", default=None)
+    p_sum.add_argument("--allow-test-ledger", action="store_true")
 
     args = parser.parse_args(argv)
     if args.cmd == "preflight":
-        ledger = R6SpendLedger(Path(args.ledger)) if args.ledger else R6SpendLedger()
+        ledger_path = Path(args.ledger) if args.ledger else canonical_r6_ledger_path()
+        ledger = R6SpendLedger(ledger_path)
         if args.u1_cu is not None and args.u2_cu is not None and args.u3_cu is not None:
             slots = [
                 SlotPoolState(slot="u1", authenticated=True, balance_cu=args.u1_cu),
                 SlotPoolState(slot="u2", authenticated=True, balance_cu=args.u2_cu),
                 SlotPoolState(slot="u3", authenticated=True, balance_cu=args.u3_cu),
             ]
+            live_busy: set[str] = set()
         else:
             slots = load_live_slot_states_from_bitflux()
+            live_busy = set()
+            for slot_key in R6_ACCOUNT_PRIORITY:
+                probe = PaidSession(slot=slot_key, name=f"{R6_SESSION_PREFIX}cli-probe-{slot_key}")
+                if slot_has_any_running_machine(probe.listing()):
+                    live_busy.add(slot_key)
         reg = (
             PilotRegistration(
                 lane=args.lane,
                 question=args.pilot_question,
                 go_criterion=args.pilot_go,
                 stop_criterion=args.pilot_stop,
+                metric_name=args.pilot_metric,
+                comparison_op=args.pilot_op,
+                threshold=args.pilot_threshold,
             )
             if args.is_pilot
             else None
@@ -2098,26 +3286,46 @@ def main(argv: list[str] | None = None) -> int:
             preferred_skus=tuple(args.sku),
             pilot_registration=reg,
             allow_reserve_draw=args.allow_reserve_draw,
+            reserve_reason=args.reserve_reason,
         )
-        verdict = evaluate_r6_preflight(job=job, slots=slots, ledger=ledger)
+        verdict = evaluate_r6_preflight(
+            job=job,
+            slots=slots,
+            ledger=ledger,
+            busy_slots=live_busy,
+            allow_test_ledger=bool(args.allow_test_ledger),
+        )
         out = dataclasses.asdict(verdict)
         assert_zero_pii(json.dumps(out, sort_keys=True), context="r6_preflight_cli")
         print(json.dumps(out, indent=2, sort_keys=True))
         return 0 if verdict.ok else 1
 
     if args.cmd == "inspect-machines":
-        queue = R6GpuQueue(state_dir=Path(args.state_dir))
+        st_dir = Path(args.state_dir) if args.state_dir else canonical_r6_state_dir()
+        ledger = R6SpendLedger(Path(args.ledger)) if args.ledger else R6SpendLedger.open_canonical()
+        queue = R6GpuQueue(
+            state_dir=st_dir,
+            ledger=ledger,
+            allow_test_ledger=bool(args.allow_test_ledger),
+        )
         reports = {k: dataclasses.asdict(v) for k, v in queue.inspect_all_slots().items()}
         assert_zero_pii(json.dumps(reports, sort_keys=True), context="r6_inspect_cli")
         print(json.dumps(reports, indent=2, sort_keys=True))
         return 0
 
     if args.cmd == "summary":
-        ledger = R6SpendLedger(Path(args.ledger))
+        ledger_path = Path(args.ledger) if args.ledger else canonical_r6_ledger_path()
+        errs = validate_r6_ledger_path(ledger_path, allow_test_ledger=bool(args.allow_test_ledger))
+        if errs:
+            raise R6BudgetExceededError(f"Invalid Round-6 ledger path: {'; '.join(errs)}", errs)
+        ledger = R6SpendLedger(ledger_path)
         doc = {
             "total_cu_spent": ledger.total_cu_spent(),
+            "total_cu_reserved": ledger.total_cu_reserved(),
             "total_cu_cap": R6_TOTAL_CU_CAP,
             "reserve_cu_drawn": ledger.reserve_cu_drawn(),
+            "halted": ledger.halted,
+            "halt_reason": ledger.halt_reason,
             "lanes": ledger.lane_summary(),
         }
         assert_zero_pii(json.dumps(doc, sort_keys=True), context="r6_summary_cli")
