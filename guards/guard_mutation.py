@@ -3291,6 +3291,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r6_gpu_queue.TestR6TelemetryReceiptsCheckpointsAndForeignSafety.test_negative_receipt_rejects_pii_balances_missing_fields_and_proved_claim",
         description="Disables zero-PII check on Round-6 per-job receipts in campaigns.r6_gpu_queue",
     ),
+    # --- campaigns/desitter4d_sprinkling_variance.py (GPU-5 FP64, pilot cap & oracle guards) ---
+    GuardMutant(
+        mutant_id="gpu5_fp64_precision_lock_disabled",
+        rel_path="campaigns/desitter4d_sprinkling_variance.py",
+        anchor="    if str(job.precision).strip().lower() != GPU5_REQUIRED_PRECISION:",
+        replacement="    if False and str(job.precision).strip().lower() != GPU5_REQUIRED_PRECISION:",
+        positive_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_positive_valid_gpu5_pilot_job_spec_and_go_verdict_accepted",
+        negative_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_negative_gpu5_job_spec_rejects_fp32_bad_sku_overcap_and_wrong_label",
+        description="Disables strict fp64 precision lock in campaigns.desitter4d_sprinkling_variance",
+    ),
+    GuardMutant(
+        mutant_id="gpu5_pilot_cu_cap_disabled",
+        rel_path="campaigns/desitter4d_sprinkling_variance.py",
+        anchor="    if job.is_pilot and job.estimated_cu_per_session > GPU5_PILOT_MAX_CU:",
+        replacement="    if False and job.is_pilot and job.estimated_cu_per_session > GPU5_PILOT_MAX_CU:",
+        positive_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_positive_valid_gpu5_pilot_job_spec_and_go_verdict_accepted",
+        negative_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_negative_gpu5_job_spec_rejects_fp32_bad_sku_overcap_and_wrong_label",
+        description="Disables <= 10.0 CU pilot cap guard in campaigns.desitter4d_sprinkling_variance",
+    ),
+    GuardMutant(
+        mutant_id="gpu5_pilot_oracle_int_diff_disabled",
+        rel_path="campaigns/desitter4d_sprinkling_variance.py",
+        anchor='        if int(oracle.get("max_int_diff", -1)) != 0:',
+        replacement='        if False and int(oracle.get("max_int_diff", -1)) != 0:',
+        positive_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_positive_valid_gpu5_pilot_job_spec_and_go_verdict_accepted",
+        negative_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_negative_pilot_go_stop_rejects_oracle_mismatch_calibration_breach_and_bad_gpu",
+        description="Disables bit-exact oracle integer diff == 0 gate in GPU-5 pilot GO/STOP evaluator",
+    ),
+    GuardMutant(
+        mutant_id="gpu5_pilot_epistemic_label_disabled",
+        rel_path="campaigns/desitter4d_sprinkling_variance.py",
+        anchor='    if pilot_payload.get("epistemic_label") != GPU5_EPISTEMIC_BANNER:',
+        replacement='    if False and pilot_payload.get("epistemic_label") != GPU5_EPISTEMIC_BANNER:',
+        positive_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_positive_valid_gpu5_pilot_job_spec_and_go_verdict_accepted",
+        negative_test="tests.test_desitter4d_sprinkling_variance.TestGpu5FailClosedGuardsAndFakeColabQueue.test_negative_pilot_go_stop_rejects_oracle_mismatch_calibration_breach_and_bad_gpu",
+        description="Disables 'computed, not proved' epistemic label gate in GPU-5 pilot GO/STOP evaluator",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
