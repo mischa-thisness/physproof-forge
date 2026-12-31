@@ -1,13 +1,14 @@
 /-
-Closed-loop safety of the shipped 4 -> 8 -> 1 Q4.11 CartPole integer controller (with Euclidean
-floor rounding and ±4 output clamp) on the idealised damped nonlinear discrete-time CartPole ZOH
-model (`h = 1/32 s`, polynomial sin/cos, constant upright inertia denominator), proved via
-`Lifted.safe_of_check` with zero Mathlib (`import Init`).
+Closed-loop safety of a bit-exact standalone copy of the shipped 4 -> 8 -> 1 Q4.11 CartPole
+integer controller (with Euclidean floor rounding and ±4 output clamp) on the idealised
+damped nonlinear discrete-time CartPole ZOH model (`h = 1/32 s`, semi-implicit Euler with
+Q20-quantized constants, cubic sin, quadratic cos, constant upright inertia denominator, and
+linear viscous damping), proved via `Lifted.safe_of_check` with zero Mathlib (`import Init`).
 
-Model limits (explicit): idealised discrete-time ZOH plant using cubic sin and quadratic cos
-approximations and constant upright inertia denominator; ideal Q20 quantized sensors
+Model limits (explicit): idealised discrete-time ZOH plant using cubic sin, quadratic cos,
+constant upright inertia denominator, and linear viscous damping; ideal Q20 quantized sensors
 (|x_j * 2^-20 - s_j| <= 2^-20); ideal motor; exact discrete time steps (h = 1/32 s); no
-inter-sample motion, delays, friction, rail stops, or unmodelled external forces.
+inter-sample motion, delays, dry/unmodelled friction, rail stops, or unmodelled external forces.
 -/
 import Init
 

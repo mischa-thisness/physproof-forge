@@ -317,7 +317,7 @@ def integer_runtime_error(net: Mapping[str, Any]) -> Fraction:
 
 
 def cartpole_integer_runtime_error(ctrl: MLP4Q411 | None = None) -> Fraction:
-    """Exact worst-case bound on |raw_integer / 2^20 - u_ideal(s)| for the shipped CartPole MLP.
+    """Exact rational triangle-inequality upper bound on |raw_integer / 2^20 - u_ideal(s)| for the shipped CartPole MLP.
 
     Covers Euclidean floor division (/ 2^20) on all 8 hidden neurons and the output layer, plus
     Q20 sensor quantization error |x_j / 2^20 - s_j| <= 2^-20. ReLU is 1-Lipschitz.
@@ -337,8 +337,8 @@ def cartpole_loop(
     """Closed loop of the shipped 4 -> 8 -> 1 Q4.11 CartPole controller on its published ellipsoid.
 
     Models the shipped controller's floor rounding and Q20 sensor quantization via a pre-clamp
-    disturbance ``|d_u| <= actuator_error`` (default 1/1024, over 32x the exact worst-case bound
-    ``65095823 / 2^41``), followed by the explicit two-ReLU output clamp
+    disturbance ``|d_u| <= actuator_error`` (default 1/1024, over 32x the proved triangle-inequality
+    upper bound ``65095823 / 2^41``), followed by the explicit two-ReLU output clamp
     ``clamp(v, 4) = 4 - relu(8 - relu(v + 4))`` matching ``CartPoleBytecode.cartpoleNet``.
     """
     spec = spec or load_certified_cartpole4d()[0]
