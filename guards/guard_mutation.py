@@ -3310,6 +3310,252 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_cartpole_lifted.TestLiftedLeanEmitter.test_emitter_rejects_invalid_system_dimensions_and_unknown_terms",
         description="Disables LiftedSystem dimension parity check in control.lifted_lean_emit.emit_sys_lean",
     ),
+    # --- guards/benchmark40_guard.py & forge/benchmark40.py (FORGE-3 40-goal hash-locked benchmark) ---
+    GuardMutant(
+        mutant_id="benchmark40_proof_stripped_flag_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='    if goal.get("proof_stripped") is not True:\n        raise ProofLeakageError(',
+        replacement='    if False and goal.get("proof_stripped") is not True:\n        raise ProofLeakageError(',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_proof_stripped_flag_false_rejected",
+        description="Disables proof_stripped == True check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_leaked_proof_body_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='    if body_tokens not in (["by", "sorry"], ["sorry"]):\n        raise ProofLeakageError(',
+        replacement='    if False and body_tokens not in (["by", "sorry"], ["sorry"]):\n        raise ProofLeakageError(',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_leaked_proof_body_and_hint_keys_rejected",
+        description="Disables proof-body tactic leakage check after ':=' in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_self_module_import_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor="        if source_module and imp_s == source_module:\n            raise ProofLeakageError(",
+        replacement="        if False and source_module and imp_s == source_module:\n            raise ProofLeakageError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_self_module_import_and_unsafe_context_rejected",
+        description="Disables self-module import leakage check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_escape_hatch_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor="    if _FORBIDDEN_ESCAPE_HATCH_RE.search(cleaned):\n        raise ProofLeakageError(",
+        replacement="    if False and _FORBIDDEN_ESCAPE_HATCH_RE.search(cleaned):\n        raise ProofLeakageError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_escape_hatch_and_vacuous_statement_rejected",
+        description="Disables forbidden escape-hatch check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_post_dec1_date_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor="        if not _ISO_DATE_RE.match(d_val) or d_val < MIN_COMMIT_DATE or d_val > MAX_COMMIT_DATE:\n            raise ManifestIntegrityError(",
+        replacement="        if False and (not _ISO_DATE_RE.match(d_val) or d_val < MIN_COMMIT_DATE or d_val > MAX_COMMIT_DATE):\n            raise ManifestIntegrityError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_pre_dec1_commit_date_and_bad_sha_rejected",
+        description="Disables post-2026-12-01 commit date window check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_existing_overlap_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='    if overlaps:\n        raise ManifestIntegrityError(\n            f"FORGE-3 benchmark overlaps existing benchmark ID(s): {sorted(set(overlaps))}."\n        )',
+        replacement='    if False and overlaps:\n        raise ManifestIntegrityError(\n            f"FORGE-3 benchmark overlaps existing benchmark ID(s): {sorted(set(overlaps))}."\n        )',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_existing_benchmark_overlap_rejected",
+        description="Disables existing-benchmark ID overlap check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_per_difficulty_tier_count_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor="        if len(items) != REQUIRED_PER_DIFFICULTY:\n            raise ManifestIntegrityError(",
+        replacement="        if False and len(items) != REQUIRED_PER_DIFFICULTY:\n            raise ManifestIntegrityError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_imbalanced_difficulty_tiers_rejected",
+        description="Disables exact 10-per-difficulty-tier balance check in guards.benchmark40_guard.assign_hash_locked_split",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_split_hash_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='        if str(g.get("split_hash", "")) != expected_hash:\n            raise ManifestIntegrityError(',
+        replacement='        if False and str(g.get("split_hash", "")) != expected_hash:\n            raise ManifestIntegrityError(',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_tampered_split_hash_rejected",
+        description="Disables deterministic SHA-256 split_hash parity check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_split_assignment_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='        if str(g.get("split", "")) != expected_split:\n            raise ManifestIntegrityError(',
+        replacement='        if False and str(g.get("split", "")) != expected_split:\n            raise ManifestIntegrityError(',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_tampered_split_assignment_rejected",
+        description="Disables hash-locked practice/held_out_test split assignment check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_manifest_sha256_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor="    if not _HEX64_RE.match(recorded_manifest_sha) or recorded_manifest_sha != recomputed_manifest_sha:\n        raise ManifestIntegrityError(",
+        replacement="    if False and (not _HEX64_RE.match(recorded_manifest_sha) or recorded_manifest_sha != recomputed_manifest_sha):\n        raise ManifestIntegrityError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_frozen_manifest_valid_and_deterministic_hash_split",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_tampered_manifest_sha256_rejected",
+        description="Disables manifest SHA-256 integrity check in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_held_out_id_leakage_guard_disabled",
+        rel_path="guards/benchmark40_guard.py",
+        anchor='        if re.search(rf"(?<![A-Za-z0-9_]){re.escape(hid)}(?![A-Za-z0-9_])", joined):\n            raise HeldOutSplitLeakageError(',
+        replacement='        if False and re.search(rf"(?<![A-Za-z0-9_]){re.escape(hid)}(?![A-Za-z0-9_])", joined):\n            raise HeldOutSplitLeakageError(',
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_guard_practice_cache_write_accepts_practice_payload",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_held_out_goal_id_blocked_from_sim_and_tuning_cache",
+        description="Disables HeldOutSplitLeakageError goal-ID firewall in guards.benchmark40_guard",
+    ),
+    GuardMutant(
+        mutant_id="benchmark40_held_out_accessor_ack_guard_disabled",
+        rel_path="forge/benchmark40.py",
+        anchor="    if sealed_eval_ack is not True:\n        raise HeldOutSplitLeakageError(",
+        replacement="    if False and sealed_eval_ack is not True:\n        raise HeldOutSplitLeakageError(",
+        positive_test="tests.test_forge3_benchmark40.TestForge3Benchmark40Positive.test_practice_accessor_and_sim_ledger_positive_workflow",
+        negative_test="tests.test_forge3_benchmark40.TestForge3Benchmark40NegativeControls.test_held_out_accessor_closed_without_ack",
+        description="Disables closed-by-default sealed_eval_ack lock in forge.benchmark40.get_held_out_test_goals",
+    ),
+    # --- campaigns/gpu8_sbi18d_calibration_repeat.py (GPU-8 18D affine_ensemble_5x calibration repeat) ---
+    GuardMutant(
+        mutant_id="gpu8_chi2_threshold_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        abs(chi2_thr - LOCKED_CHI2_THRESHOLD) > 1e-6\n"
+            "        or int(proto.get(\"df_resid\", -1)) != LOCKED_DF_RESID\n"
+            "        or abs(float(proto.get(\"chi2_quantile\", -1.0)) - LOCKED_CHI2_QUANTILE) > 1e-12\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        abs(chi2_thr - LOCKED_CHI2_THRESHOLD) > 1e-6\n"
+            "        or int(proto.get(\"df_resid\", -1)) != LOCKED_DF_RESID\n"
+            "        or abs(float(proto.get(\"chi2_quantile\", -1.0)) - LOCKED_CHI2_QUANTILE) > 1e-12\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_moved_chi2_threshold_rejected",
+        description="Disables immutable chi2_threshold=25.18817957197117 lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_fpr_alpha_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        abs(alpha - LOCKED_ID_FPR_ALPHA) > 1e-12\n"
+            "        or str(proto.get(\"rejection_operator\", \"\")) != LOCKED_REJECTION_OP\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        abs(alpha - LOCKED_ID_FPR_ALPHA) > 1e-12\n"
+            "        or str(proto.get(\"rejection_operator\", \"\")) != LOCKED_REJECTION_OP\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_moved_fpr_alpha_or_operator_rejected",
+        description="Disables immutable id_fpr_alpha=0.05 and '>' operator lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_hyperparams_and_min_trials_lock_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        primary_n < MIN_PRIMARY_TRIALS\n"
+            "        or primary_n != PRIMARY_N_TRIALS"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        primary_n < MIN_PRIMARY_TRIALS\n"
+            "        or primary_n != PRIMARY_N_TRIALS"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_altered_hyperparams_or_small_n_rejected",
+        description="Disables minimum trial count and immutable estimator hyperparameter lock in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_trial_seed_completeness_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor="    if len(trials) != expected_n_trials or observed_seeds != expected_seeds:",
+        replacement="    if False and (len(trials) != expected_n_trials or observed_seeds != expected_seeds):",
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_selective_trial_filtering_and_skipped_seeds_rejected",
+        description="Disables contiguous pre-registered trial seed completeness check in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_per_trial_relabeling_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor="        if not isinstance(reported_rejected, bool) or reported_rejected != expected_rejected:",
+        replacement="        if False and (not isinstance(reported_rejected, bool) or reported_rejected != expected_rejected):",
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_per_trial_threshold_relabeling_rejected",
+        description="Disables per-trial best_chi2 > chi2_threshold relabeling guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_replicate_completeness_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if not isinstance(replicates, list) or [\n"
+            "        r.get(\"replicate_id\") for r in replicates if isinstance(r, Mapping)\n"
+            "    ] != expected_rep_ids:"
+        ),
+        replacement=(
+            "    if False and (not isinstance(replicates, list) or [\n"
+            "        r.get(\"replicate_id\") for r in replicates if isinstance(r, Mapping)\n"
+            "    ] != expected_rep_ids):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_dropped_retraining_replicate_rejected",
+        description="Disables independent retraining replicate completeness guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_honest_verdict_fidelity_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "        if (\n"
+            "            stats.get(\"gate_passed\") is not expected_stats[\"gate_passed\"]\n"
+            "            or stats.get(\"calibration_verdict\") != expected_stats[\"calibration_verdict\"]\n"
+            "        ):"
+        ),
+        replacement=(
+            "        if False and (\n"
+            "            stats.get(\"gate_passed\") is not expected_stats[\"gate_passed\"]\n"
+            "            or stats.get(\"calibration_verdict\") != expected_stats[\"calibration_verdict\"]\n"
+            "        ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_dishonest_verdict_on_failing_fpr_rejected",
+        description="Disables honest gate_passed and calibration_verdict fidelity guard in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
+    GuardMutant(
+        mutant_id="gpu8_class_c_and_flavio_anchor_guard_disabled",
+        rel_path="campaigns/gpu8_sbi18d_calibration_repeat.py",
+        anchor=(
+            "    if (\n"
+            "        report.get(\"trust_tier\") != REQUIRED_CLASS_C_TRUST_TIER\n"
+            "        or report.get(\"epistemic_class\") != EPISTEMIC_CLASS_C_QUARANTINED\n"
+            "        or report.get(\"kernel_authority\") != KERNEL_AUTHORITY_FORGE\n"
+            "        or report.get(\"flavio_live_anchored\") is not True\n"
+            "        or int(report.get(\"flavio_anchored_obs\", -1)) != LOCKED_FLAVIO_ANCHORED_OBS\n"
+            "    ):"
+        ),
+        replacement=(
+            "    if False and (\n"
+            "        report.get(\"trust_tier\") != REQUIRED_CLASS_C_TRUST_TIER\n"
+            "        or report.get(\"epistemic_class\") != EPISTEMIC_CLASS_C_QUARANTINED\n"
+            "        or report.get(\"kernel_authority\") != KERNEL_AUTHORITY_FORGE\n"
+            "        or report.get(\"flavio_live_anchored\") is not True\n"
+            "        or int(report.get(\"flavio_anchored_obs\", -1)) != LOCKED_FLAVIO_ANCHORED_OBS\n"
+            "    ):"
+        ),
+        positive_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_honest_fail_and_pass_smoke_reports_both_accepted",
+        negative_test="tests.test_gpu8_sbi18d_calibration_repeat.TestGpu8CalibrationRepeat.test_class_c_quarantine_and_flavio_anchor_violations_rejected",
+        description="Disables Class-C quarantine and live flavio anchor check in campaigns.gpu8_sbi18d_calibration_repeat",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

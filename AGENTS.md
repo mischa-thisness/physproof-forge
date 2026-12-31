@@ -40,8 +40,8 @@ Layer 6.5 zero-trust off-kernel synthesis, exact `Q4.11` CROWN BaB certificate r
 ## 3. Mandatory Verification Gate
 Run all three zero-dependency checks before finalizing any change:
 ```bash
-python -m unittest discover -s tests -v                         # Expect: 1,114 tests across 112 test files PASS
+python -m unittest discover -s tests -v                         # Expect: 1,146 tests across 114 test files PASS
 # The same tests, several files at a time (as in CI): python tools/run_tests.py
-python -m guards.guard_mutation --repo . --workers 4            # Expect: 350/350 killed (0 survived) across 66 modules
+python -m guards.guard_mutation --repo . --workers 4            # Expect: 370/370 killed (0 survived) across 69 modules
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
