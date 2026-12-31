@@ -88,9 +88,11 @@ class TestLeanText(unittest.TestCase):
         weaker = text.replace("le (toCSemi.add a c) (toCSemi.add b c)", "le (toCSemi.add a c) (toCSemi.add a c)")
         self.assertNotEqual(weaker, text)
         self.assertIn("Lifted.OrdRing.add_le_add", self.compare_with_theory(weaker))
-        # The rational-number bridge repeats the same structures.
+        # The rational-number bridge and CartPole closed-loop proof repeat the same structures.
         rat = without_comments(lean_text("RatFalsifier"))
         self.assertEqual(self.compare_with_theory(rat[rat.index("structure CSemi") : rat.index("private def ratHalf")]), [])
+        cp = without_comments(lean_text("CartPoleClosedLoop"))
+        self.assertEqual(self.compare_with_theory(cp[cp.index("structure CSemi") : cp.index("def rpow")]), [])
 
     def test_the_lean_data_types_are_those_of_the_theory(self) -> None:
         text = without_comments(lean_text("RealLoops"))
@@ -102,7 +104,10 @@ class TestLeanText(unittest.TestCase):
             r"\bunsafe\s+(def|theorem)\b", r"^\s*prelude\b", r"\b(implemented_by|extern)\b", r"\bset_option\b",
         )
         files = sorted(LEAN_DIR.glob("*.lean"))
-        self.assertEqual([p.stem for p in files], ["CheckClosure", "ClosureReader", "OrdRing", "RatFalsifier", "RealFalsifier", "RealLoops"])
+        self.assertEqual(
+            [p.stem for p in files],
+            ["CartPoleClosedLoop", "CheckClosure", "ClosureReader", "OrdRing", "RatFalsifier", "RealFalsifier", "RealLoops"],
+        )
         for path in files:
             for pattern in forbidden:
                 self.assertIsNone(re.search(pattern, without_comments(path.read_text(encoding="utf-8")), re.M), (path.name, pattern))
