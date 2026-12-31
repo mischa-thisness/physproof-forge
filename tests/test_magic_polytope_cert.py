@@ -10,6 +10,9 @@ import unittest
 from unittest import mock
 
 from campaigns.magic_polytope_cert import (
+    CCZ_SYMM_THEORY_FILES,
+    _deaccelerate_nat_ops_ndjson,
+    _elaborate_magic_cic0,
     ccz_3q_orbits_and_sparse_primal,
     default_magic_certificate_specs,
     enumerate_stabilizer_vertices,
@@ -20,9 +23,14 @@ from campaigns.magic_polytope_cert import (
     primal_rom_decomposition_cs_2q,
     qutrit_hudson_strange_witness,
     qutrit_strange_strong_duality_data,
+    render_ccz_lower_cic0_source,
+    render_ccz_lower_orbits_cic0_source,
 )
+from forge.cic0.elab import CicError, Elaborator
+from forge.cic0.export import export_closure
 from forge.nanoda_fastpath import locate_kernel, resolve_default_kernel_wasm
 from guards.magic_farkas_guard import (
+    CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
     KERNEL_AUTHORITY,
     SCHEMA_MAGIC_FARKAS_RECEIPT,
     MagicFarkasGuardError,
@@ -30,6 +38,7 @@ from guards.magic_farkas_guard import (
     validate_magic_cert_receipt,
     validate_named_magic_state,
     validate_primal_rom_decomposition,
+    validate_split_implication_closures,
 )
 
 
@@ -80,6 +89,80 @@ def _valid_receipt() -> dict:
             {"id": "mutant_smuggled_axiom", "rejected": True},
         ],
     }
+
+
+def _tiny_split_closures() -> tuple[str, str, str, str]:
+    """Tiny pure-CIC_0 closures (`P`, `P -> Q`, mismatched `P'`, and dependent arrow) for fast guard tests."""
+    src = """
+inductive Bit : Type | z : Bit | o : Bit
+inductive PA : Prop | mk : PA
+inductive PB : Prop | mk : PB
+inductive Dep (b : Bit) : Prop | mk : Dep b
+theorem lem_ok : PA := PA.mk
+theorem lem_other : PB := PB.mk
+theorem main_ok : PA → PB := fun _ => PB.mk
+theorem main_dep : ∀ (b : Bit), Dep b := fun b => Dep.mk
+"""
+    el = Elaborator()
+    el.load(src)
+    return (
+        export_closure(el.env, ["lem_ok"]),
+        export_closure(el.env, ["main_ok"]),
+        export_closure(el.env, ["lem_other"]),
+        export_closure(el.env, ["main_dep"]),
+    )
+
+
+def _valid_split_receipt() -> dict:
+    rec = _valid_receipt()
+    orb_sha = "a" * 64
+    rec["certificates"].extend([
+        {
+            "id": "magic_3q_ccz_rom_lower_orbits",
+            "decl": "MagicFarkas.cert_magic_3q_ccz_rom_lower_orbits",
+            "tier": "zero_axiom",
+            "axioms": [],
+            "quots_used": [],
+            "opaques_used": [],
+            "kernel_wasm_ok": True,
+            "kernel_proves_target": True,
+            "kernel_changed_builtins": [],
+            "kernel_wasm_ms": 57.3,
+            "kernel_statement_and_type_cone_sha256": orb_sha,
+            "noetheron_wasm_ok": True,
+            "noetheron_flags": 0,
+            "noetheron_wasm_ms": 2.1,
+        },
+        {
+            "id": "magic_3q_ccz_rom_lower",
+            "decl": "MagicFarkas.cert_magic_3q_ccz_rom_lower",
+            "tier": "zero_axiom",
+            "axioms": [],
+            "quots_used": [],
+            "opaques_used": [],
+            "kernel_wasm_ok": True,
+            "kernel_proves_target": True,
+            "kernel_changed_builtins": [],
+            "kernel_wasm_ms": 59.6,
+            "kernel_statement_and_type_cone_sha256": "b" * 64,
+            "noetheron_wasm_ok": True,
+            "noetheron_flags": 0,
+            "noetheron_wasm_ms": 2.9,
+        },
+    ])
+    rec["primal_dual_ccz_3q"] = {
+        "lower_orbits_cert_id": "magic_3q_ccz_rom_lower_orbits",
+        "lower_bound_cert_id": "magic_3q_ccz_rom_lower",
+        "attained_cert_id": "magic_3q_ccz_rom_attained",
+        "split_linkage": {
+            "lemma_decl": "MagicFarkas.cert_magic_3q_ccz_rom_lower_orbits",
+            "main_decl": "MagicFarkas.cert_magic_3q_ccz_rom_lower",
+            "modus_ponens_valid": True,
+            "premise_cone_sha256": orb_sha,
+            "conclusion_cone_sha256": CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
+        },
+    }
+    return rec
 
 
 class TestMagicFarkasGuard(unittest.TestCase):
@@ -298,7 +381,92 @@ class TestMagicFarkasGuard(unittest.TestCase):
                 validate_named_magic_state(name, **{**states[name], **change})
 
 
+    def test_split_implication_valid_passes(self) -> None:
+        lem_ok, main_ok, _, _ = _tiny_split_closures()
+        out = validate_split_implication_closures(lem_ok, "lem_ok", main_ok, "main_ok")
+        self.assertTrue(out["modus_ponens_valid"])
+        out2 = validate_split_implication_closures(
+            lem_ok,
+            "lem_ok",
+            main_ok,
+            "main_ok",
+            expected_conclusion_cone_sha256=out["conclusion_cone_sha256"],
+        )
+        self.assertEqual(out2["conclusion_cone_sha256"], out["conclusion_cone_sha256"])
+
+    def test_split_implication_rejects_dependent_arrow_only(self) -> None:
+        lem_ok, _, _, main_dep = _tiny_split_closures()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "depends on its premise binder"):
+            validate_split_implication_closures(lem_ok, "lem_ok", main_dep, "main_dep")
+
+    def test_split_implication_rejects_premise_mismatch_only(self) -> None:
+        _, main_ok, lem_other, _ = _tiny_split_closures()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "does not match premise"):
+            validate_split_implication_closures(lem_other, "lem_other", main_ok, "main_ok")
+
+    def test_split_implication_rejects_conclusion_drift_only(self) -> None:
+        lem_ok, main_ok, _, _ = _tiny_split_closures()
+        with self.assertRaisesRegex(MagicFarkasGuardError, "drifted from pinned cone"):
+            validate_split_implication_closures(
+                lem_ok,
+                "lem_ok",
+                main_ok,
+                "main_ok",
+                expected_conclusion_cone_sha256="0" * 64,
+            )
+
+    def test_valid_split_receipt_passes(self) -> None:
+        validate_magic_cert_receipt(_valid_split_receipt())
+
+    def test_split_receipt_rejects_premise_cone_mismatch_only(self) -> None:
+        rec = _valid_split_receipt()
+        rec["primal_dual_ccz_3q"]["split_linkage"]["premise_cone_sha256"] = "c" * 64
+        with self.assertRaisesRegex(MagicFarkasGuardError, "premise cone hash mismatch"):
+            validate_magic_cert_receipt(rec)
+
+    def test_split_receipt_rejects_conclusion_cone_mismatch_only(self) -> None:
+        rec = _valid_split_receipt()
+        rec["primal_dual_ccz_3q"]["split_linkage"]["conclusion_cone_sha256"] = "d" * 64
+        with self.assertRaisesRegex(MagicFarkasGuardError, "conclusion cone hash mismatch"):
+            validate_magic_cert_receipt(rec)
+
+
 class TestMagicPolytopeCampaign(unittest.TestCase):
+    def test_ccz_split_cic0_exact_conclusion_and_mutants_stdlib_only(self) -> None:
+        ccz = ccz_3q_orbits_and_sparse_primal()
+        el_orb = _elaborate_magic_cic0(
+            render_ccz_lower_orbits_cic0_source("cert_magic_3q_ccz_rom_lower_orbits", ccz),
+            theory_files=CCZ_SYMM_THEORY_FILES,
+        )
+        el_low = _elaborate_magic_cic0(
+            render_ccz_lower_cic0_source("cert_magic_3q_ccz_rom_lower", ccz),
+            theory_files=CCZ_SYMM_THEORY_FILES,
+        )
+        orb_nd = _deaccelerate_nat_ops_ndjson(
+            export_closure(el_orb.env, ["MagicFarkas.cert_magic_3q_ccz_rom_lower_orbits"])
+        )
+        low_nd = _deaccelerate_nat_ops_ndjson(
+            export_closure(el_low.env, ["MagicFarkas.cert_magic_3q_ccz_rom_lower"])
+        )
+        link = validate_split_implication_closures(
+            orb_nd,
+            "MagicFarkas.cert_magic_3q_ccz_rom_lower_orbits",
+            low_nd,
+            "MagicFarkas.cert_magic_3q_ccz_rom_lower",
+            expected_conclusion_cone_sha256=CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
+        )
+        self.assertTrue(link["modus_ponens_valid"])
+        self.assertEqual(link["conclusion_cone_sha256"], CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256)
+        # Tampered bound (9 -> 8) is rejected by BOTH split lemmas; tampered non-symmetric dual is rejected by orbits lemma.
+        bad_bound = {**ccz, "dual_bound_abs": 8}
+        bad_nonsym = {**ccz, "dual_y": (0, *ccz["dual_y"][1:])}
+        for bad_src in (
+            render_ccz_lower_orbits_cic0_source("mut_orb_bad_bound", bad_bound),
+            render_ccz_lower_cic0_source("mut_low_bad_bound", bad_bound),
+            render_ccz_lower_orbits_cic0_source("mut_orb_nonsym", bad_nonsym),
+        ):
+            with self.assertRaises(CicError):
+                _elaborate_magic_cic0(bad_src, theory_files=CCZ_SYMM_THEORY_FILES)
     def test_stabilizer_vertex_enumeration_exact_counts(self) -> None:
         v1 = enumerate_stabilizer_vertices(1)
         v2 = enumerate_stabilizer_vertices(2)
@@ -347,11 +515,23 @@ class TestMagicPolytopeCampaign(unittest.TestCase):
             self.assertEqual(proved, {
                 "magic_2q_cs_exact_rom": ("strong_duality_exact_rom", "11/5", True),
                 "magic_qutrit_strange_exact_rom": ("strong_duality_exact_rom", "3", True),
+                "magic_3q_ccz_rom_lower_orbits": ("rom_lower_bound_orbits", "23/9", False),
                 "magic_3q_ccz_rom_lower": ("rom_lower_bound", "23/9", False),
                 "magic_3q_ccz_rom_attained": ("rom_attained", "23/9", False),
                 "magic_1q_h_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(2)", True),
                 "magic_1q_t_exact_rom": ("quad_strong_duality_exact_rom", "sqrt(3)", True),
             })
+            by_id = {c["id"]: c for c in receipt["certificates"]}
+            self.assertLess(by_id["magic_3q_ccz_rom_lower_orbits"]["ndjson_raw_bytes"], 350_000)
+            self.assertLess(by_id["magic_3q_ccz_rom_lower"]["ndjson_raw_bytes"], 550_000)
+            self.assertEqual(
+                receipt["primal_dual_ccz_3q"]["split_linkage"]["conclusion_cone_sha256"],
+                CCZ_LOWER_EXACT_CONCLUSION_CONE_SHA256,
+            )
+            self.assertEqual(
+                by_id["magic_3q_ccz_rom_attained"]["kernel_statement_and_type_cone_sha256"],
+                "5f3a8a3fcb2029fc54bf7d8267f86bc230c17dbff6e9f86c5ec611b252d33e0a",
+            )
             for cert in receipt["certificates"]:
                 self.assertTrue(cert["kernel_proves_target"], cert["id"])
                 self.assertEqual(cert["kernel_changed_builtins"], [], cert["id"])
