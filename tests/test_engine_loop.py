@@ -17,9 +17,13 @@ from campaigns.physproof_bench_arena import (
 from forge.engine_loop import (
     AUTONOMOUS_RSI_DEFAULT_ENABLED,
     KERNEL_AUTHORITY,
+    REQUIRED_ATTEMPT_GATE_KEYS,
     REQUIRED_ENGINE_AUDIT_MODES,
+    SCHEMA_ENGINE_ATTEMPT,
     SCHEMA_ENGINE_LOOP,
     SUB_NEON_OPEN_WEIGHTS_DISABLED,
+    AttemptReceiptError,
+    AttemptReceiptLog,
     AutonomousRsiDisabledError,
     CandidateSeed,
     EngineLoopConfig,
@@ -27,9 +31,12 @@ from forge.engine_loop import (
     ThreeKernelEvidence,
     assert_autonomous_rsi_allowed,
     assert_engine_model_allowed,
+    build_attempt_receipt,
     discover_frontier_targets,
     pin_target_cone,
     run_closed_loop_engine_episode,
+    scrub_local_paths,
+    validate_attempt_receipt,
     verify_three_kernel_promotion_gate,
 )
 from forge.falsifier_sim_hook import SpeculativeObligation
@@ -505,6 +512,137 @@ class TestEngineLoop(unittest.TestCase):
                 sim_ledger=ledger,
                 split_name="evolve",
             )
+
+    def test_positive_attempt_receipt_logging_jsonl_roundtrip_in_episode(self) -> None:
+        target = _make_sample_target()
+        good_code = f"{target.statement_code} := by\n  rfl"
+        bad_code = f"{target.statement_code} := by\n  sorry"
+
+        def gen(tgt, rnd, _sim_ctx):
+            if rnd == 1:
+                return [
+                    CandidateSeed(
+                        seed_id="r1_bad",
+                        candidate_code=bad_code,
+                        model_id="Gemini Neon (XHigh)",
+                        first_unjustified_step="placeholder sorry rejected by prefilter",
+                        prompt_text=f"Prove {tgt.decl_name} in round 1.",
+                        sampling_seed=101,
+                    )
+                ]
+            return [
+                CandidateSeed(
+                    seed_id="r2_good",
+                    candidate_code=good_code,
+                    model_id="Gemini Neon (XHigh)",
+                    first_unjustified_step="definitional equality via rfl",
+                    prompt_text=f"Repair {tgt.decl_name} in round 2 without sorry.",
+                    sampling_seed=202,
+                )
+            ]
+
+        def slean(_tgt, specs):
+            return {
+                "accepted_seed_ids": [specs[0].seed_id],
+                "median_seed_ms": 8.5,
+                "verdicts": [{"seed_id": specs[0].seed_id, "accepted": True, "elapsed_ms": 8.5, "errors": []}],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            log_path = Path(td) / "attempts.jsonl"
+            log = AttemptReceiptLog(jsonl_path=log_path)
+            receipt = run_closed_loop_engine_episode(
+                target,
+                config=EngineLoopConfig(max_rounds=3),
+                candidate_generator=gen,
+                three_kernel_evaluator=lambda t, _s: _valid_evidence(t),
+                slean_prober=slean,
+                attempt_log=log,
+                episode_id="ep-attempt-log-demo",
+            )
+            self.assertTrue(receipt["promoted"])
+            self.assertEqual(receipt["rounds_executed"], 2)
+            self.assertEqual(len(receipt["attempt_receipts"]), 2)
+            self.assertEqual(receipt["attempt_summary"]["total_attempts"], 2)
+            self.assertEqual(receipt["attempt_summary"]["promoted_attempts"], 1)
+            self.assertEqual(receipt["attempt_summary"]["failed_attempts"], 1)
+            self.assertGreater(receipt["attempt_summary"]["total_tokens"], 0)
+
+            loaded = AttemptReceiptLog.load_jsonl(log_path)
+            self.assertEqual(len(loaded), 2)
+            r1, r2 = loaded
+            self.assertEqual(r1["schema"], SCHEMA_ENGINE_ATTEMPT)
+            self.assertFalse(r1["promoted"])
+            self.assertEqual(r1["seed"], 101)
+            self.assertEqual(r1["gate_verdicts"]["prefilter_forbidden_tactics"], "fail")
+            self.assertIn("forbidden_tactic", r1["failure_reason"])
+            self.assertTrue(r2["promoted"])
+            self.assertEqual(r2["seed"], 202)
+            self.assertEqual(r2["failure_reason"], "")
+            for gk in REQUIRED_ATTEMPT_GATE_KEYS:
+                self.assertIn(gk, r2["gate_verdicts"])
+            self.assertEqual(
+                scrub_local_paths("/home/exampleuser/Projects/PhysProof/Foo.lean"),
+                "<local_home>/Projects/PhysProof/Foo.lean",
+            )
+
+    def test_negative_attempt_receipt_validation_fail_closed(self) -> None:
+        target = _make_sample_target()
+        code = f"{target.statement_code} := by\n  rfl"
+        all_pass = {k: "pass" for k in REQUIRED_ATTEMPT_GATE_KEYS}
+        base_ok = build_attempt_receipt(
+            episode_id="ep-neg-test",
+            target=target,
+            split_name="evolve",
+            round_idx=1,
+            attempt_idx=1,
+            seed_id="s1",
+            model_id="Gemini Neon (XHigh)",
+            seed=42,
+            prompt_text="Prove engine_demo_cic0 without axioms.",
+            candidate_code=code,
+            first_unjustified_step="check definitional rfl",
+            gate_verdicts=all_pass,
+            promoted=True,
+            failure_reason="",
+        )
+        validate_attempt_receipt(base_ok)
+
+        # 1. Tampered prompt_sha256 MUST fail closed
+        bad_prompt_sha = dict(base_ok, prompt_sha256="0" * 64)
+        with self.assertRaises(AttemptReceiptError):
+            validate_attempt_receipt(bad_prompt_sha)
+
+        # 2. Missing / blank / bool seed MUST fail closed
+        for bad_seed in ("", "   ", None, True):
+            with self.subTest(bad_seed=bad_seed):
+                with self.assertRaises(AttemptReceiptError):
+                    validate_attempt_receipt(dict(base_ok, seed=bad_seed))
+
+        # 3. Token sum mismatch MUST fail closed
+        bad_toks = dict(base_ok["tokens"], total_tokens=base_ok["tokens"]["total_tokens"] + 5)
+        with self.assertRaises(AttemptReceiptError):
+            validate_attempt_receipt(dict(base_ok, tokens=bad_toks))
+
+        # 4. Failed attempt with empty failure_reason MUST fail closed
+        bad_fail_reason = dict(base_ok, promoted=False, failure_reason="   ")
+        with self.assertRaises(AttemptReceiptError):
+            validate_attempt_receipt(bad_fail_reason)
+
+        # 5. Promoted=True with a failing promotion gate MUST fail closed
+        bad_gates = dict(all_pass, dual_kernel_cic0="fail")
+        with self.assertRaises(AttemptReceiptError):
+            validate_attempt_receipt(dict(base_ok, promoted=True, gate_verdicts=bad_gates))
+
+        # 6. PII / local home path leak MUST fail closed
+        pii_prompt = "Read /home/alice/secret/file.lean"
+        pii_rec = dict(
+            base_ok,
+            prompt_text=pii_prompt,
+            prompt_sha256=__import__("hashlib").sha256(pii_prompt.encode("utf-8")).hexdigest(),
+        )
+        with self.assertRaises(ValueError):
+            validate_attempt_receipt(pii_rec)
 
 
 if __name__ == "__main__":
