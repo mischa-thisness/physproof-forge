@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Structured Zero-PII Per-Attempt Logging, Local Verifier, Paired-McNemar Harness & Manual Open-4 Promotion (`forge/{engine_loop,engine_runner}.py`, `tests/test_{engine_loop,engine_runner}.py`, `guards/guard_mutation.py`, `docs/research/2026-12-30_forge1_open4_*` — 2026-12-30):**
+  - Added fail-closed `physproof-engine-attempt/v1` per-attempt receipt logging (`AttemptReceiptLog`, `build_attempt_receipt`, `validate_attempt_receipt`, `summarize_attempt_receipts`) to `forge/engine_loop.py`, recording target, prompt text and SHA-256, canonical model, explicit seed, prompt/completion/total tokens, stage and total wall time, all `9` gate verdicts, and exact failure reason for every attempt (`AUTONOMOUS_RSI_DEFAULT_ENABLED == False`, `KERNEL_AUTHORITY == 0`, pure stdlib `dependencies = []`).
+  - Added pure-stdlib `forge/engine_runner.py` with `LocalThreeKernelVerifier` (local stock Lean `v4.37.0` + built-in `leanexport` + `ndjson_pin` + `kernel_primitives` + unmodified `nanoda_lib 0.4.33` `kernel.wasm` — Lean and a second independent kernel — plus the structure/hash/flag checker `noetheron.wasm`, and shared-lock `lake lean` for `standard` targets), `exact_mcnemar_two_sided`, `build_compiler_only_repair_prompt`, and a fail-closed head-to-head comparison harness (`create_head_to_head_protocol`, `validate_head_to_head_protocol`, `evaluate_head_to_head_comparison`) checking `HeldOutLeakageError`, `protocol_sha256` drift, model parity, token/attempt budgets, prompt fairness rules, and paired exact McNemar statistics.
+  - Promoted all `4/4` previously open Wave-3 `zero_axiom` benchmark targets (`p5_symplectic_area_bilinear`, `p15_gram_diag_dom_nat`, `frontier_grid_cauchy_schwarz_2d_nat`, `frontier_causet_diamond_vol_nat`) manually through Lean and a second independent kernel (`nanoda_lib 0.4.33`), `noetheron.wasm`, and independent blind 3-mode `/lean-audit` (`17` logged attempts, `0.00 CU`), and compiled `3/3` Round-6 `CHAIN-3`/`CHAIN-6` helper lemmas (`12` logged attempts, `promoted = false`).
+  - Added `12` single-guard weakening mutants in `guards/guard_mutation.py` (`5` in `forge/engine_loop.py`, `7` in `forge/engine_runner.py`).
+
 ### Changed (speed of the demo tile, 29 December 2026)
 - **"What Not to Claim" (`README.md`, `llms.txt`):** the shared text no longer says that the SKY130 demo tile misses its 50 MHz target. By the tool's calculation, setup and hold are met at 50 MHz in all nine corners, and the figure for the slowest is 53.63 MHz. Up to 141 signals in the slow corners still change too slowly, and one net exceeds its fanout limit. The tile has not been made, and Lean proves nothing about its layout.
 
