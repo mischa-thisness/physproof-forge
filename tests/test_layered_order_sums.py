@@ -370,6 +370,8 @@ class TestLayeredOrderMathAndCrt(unittest.TestCase):
         self.assertEqual(GPU4_PILOT_REGISTRATION.metric_name, "projected_k6_full_int8_s")
         self.assertEqual(GPU4_PILOT_REGISTRATION.comparison_op, "<=")
         self.assertEqual(GPU4_PILOT_REGISTRATION.threshold, 7200.0)
+        self.assertEqual(GPU4_PILOT_REGISTRATION.prereg_path, "docs/research/2026-12-30_gpu4_fp64_pilot_prereg.md")
+        self.assertEqual(GPU4_PILOT_REGISTRATION.prereg_commit, "d99a7f3")
         passed_go, obs_go, _ = evaluate_pilot_quantitative_gate(
             GPU4_PILOT_REGISTRATION, {"projected_k6_full_int8_s": 120.5, "verdict": "GO"}
         )

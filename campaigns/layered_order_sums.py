@@ -2185,6 +2185,8 @@ GPU4_PILOT_REGISTRATION = PilotRegistration(
     comparison_op="<=",
     threshold=7200.0,
     max_pilot_cu=GPU4_PILOT_MAX_CU,
+    prereg_path="docs/research/2026-12-30_gpu4_fp64_pilot_prereg.md",
+    prereg_commit="d99a7f3",
 )
 
 
