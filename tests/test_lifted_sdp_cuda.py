@@ -110,6 +110,19 @@ class TestCudaFp64Guards(unittest.TestCase):
         with self.assertRaises(CudaFp64GuardError):
             assert_local_gpu_receipt_valid(bad_cert)
 
+    def test_committed_local_rtx5090_receipts_validate_zero_cu_and_zero_pii(self) -> None:
+        import json
+
+        for rel in (
+            "docs/research/2026-12-31_gpu2_local_rtx5090_pilot_receipt.json",
+            "docs/research/2026-12-31_gpu2_local_rtx5090_campaign_receipt.json",
+            "docs/research/2026-12-31_gpu2_local_rtx5090_linear_control_receipt.json",
+        ):
+            p = REPO_ROOT / rel
+            self.assertTrue(p.is_file(), f"Missing committed receipt {rel}")
+            rec = json.loads(p.read_text(encoding="utf-8"))
+            assert_local_gpu_receipt_valid(rec)
+
 
 class TestWarmStartMlp(unittest.TestCase):
     def test_warmstart_mlp_equilibrium_and_width(self) -> None:
