@@ -1371,3 +1371,201 @@ def train_mlp_controller(
     w2_q = [[_round_q411_int(v / sc) for v, sc in zip(row, scales)] for row in w2]
     b2_q = [0] * outputs
     return w1_q, b1_q, w2_q, b2_q
+
+
+def train_warmstart_mlp_controller(
+    step_fns: Sequence[Callable[[Sequence[float], Sequence[float]], Vec]],
+    p_mat: Mat,
+    level: float,
+    k_init: Sequence[Sequence[float]],
+    hidden: int,
+    *,
+    u_clamps: Sequence[float],
+    seed: int = 1,
+    steps: int = 400,
+    batch: int = 128,
+    lr: float = 0.008,
+    sharpness: float = 40.0,
+    perturb_scale: float = 0.20,
+) -> Tuple[List[List[int]], List[int], List[List[int]], List[int]]:
+    """Train an equilibrium-preserving (`b1=0, b2=0`) Q4.11 ReLU controller warm-started at `K_init`.
+
+    Initializes paired ReLU units `(w, -w)` so `pi_0(s) == K_init s` identically at step 0,
+    then optimizes worst-case nonlinear Lyapunov ratio across all `step_fns` corners with exact
+    finite-difference input sensitivities `dV/du`, keeping the best quantized Q4.11 checkpoint.
+    """
+    if hidden < 2 or hidden % 2 != 0:
+        raise ValueError(f"hidden must be an even integer >= 2, got {hidden}")
+    if not step_fns:
+        raise ValueError("step_fns must be non-empty")
+    n = len(p_mat)
+    outputs = len(k_init)
+    rng = random.Random(seed)
+    sampler = Sampler(p_mat, level, rng)
+
+    # Exact paired-ReLU warm start: ReLU(w.s) - ReLU(-w.s) == w.s.
+    n_pairs = hidden // 2
+    w1 = [[0.0] * n for _ in range(hidden)]
+    w2 = [[0.0] * hidden for _ in range(outputs)]
+    # Assign pairs across outputs (at least 1 pair per output if n_pairs >= outputs).
+    pair_owner = [p % outputs for p in range(n_pairs)]
+    counts = [sum(1 for ow in pair_owner if ow == j) for j in range(outputs)]
+    state_scales = [1.0 / math.sqrt(max(1e-12, p_mat[i][i])) for i in range(n)]
+    inv_state = [1.0 / max(1e-12, sc) for sc in state_scales]
+    for p_idx, j in enumerate(pair_owner):
+        cnt = max(1, counts[j])
+        k_row = [float(v) for v in k_init[j]]
+        kn = math.sqrt(sum(v * v for v in k_row)) or 1.0
+        # Split k_row across the pairs assigned to output j, plus small orthogonal diversity.
+        base_w = [v / cnt for v in k_row]
+        if cnt > 1:
+            pert = [rng.gauss(0.0, perturb_scale * kn / cnt) * (inv_state[i] / (sum(inv_state) / n)) for i in range(n)]
+            w_p = [bw + pt for bw, pt in zip(base_w, pert)]
+        else:
+            w_p = base_w
+        # Balance weight norms so both W1 and W2 sit cleanly inside Q4.11 range.
+        wn = math.sqrt(sum(v * v for v in w_p)) or 1.0
+        scale = math.sqrt(wn)
+        w_scaled = [v / scale for v in w_p]
+        i_pos = 2 * p_idx
+        i_neg = 2 * p_idx + 1
+        w1[i_pos] = list(w_scaled)
+        w1[i_neg] = [-v for v in w_scaled]
+        w2[j][i_pos] = scale
+        w2[j][i_neg] = -scale
+        # Correct any perturbation sum drift across pairs so step-0 matches K_init closely.
+    # Re-normalize per-output linear part to match K_init exactly at step 0.
+    for j in range(outputs):
+        cur_k = [sum(w2[j][h] * w1[h][i] * 0.5 for h in range(hidden)) for i in range(n)]
+        # Since pairs are symmetric (w1[2p+1] = -w1[2p], w2[2p+1] = -w2[2p]), linear map is sum_{p} w2[2p]*w1[2p].
+        diff = [float(k_init[j][i]) - cur_k[i] for i in range(n)]
+        first_p = next((p for p, ow in enumerate(pair_owner) if ow == j), 0)
+        sc = w2[j][2 * first_p] if abs(w2[j][2 * first_p]) > 1e-9 else 1.0
+        for i in range(n):
+            w1[2 * first_p][i] += diff[i] / sc
+            w1[2 * first_p + 1][i] -= diff[i] / sc
+
+    def _quantize(w1_f: Mat, w2_f: Mat) -> Tuple[List[List[int]], List[int], List[List[int]], List[int]]:
+        w2t = transpose(w2_f)
+        scales = [
+            math.sqrt(max(1e-12, math.hypot(*col)) / max(1e-12, math.hypot(*row)))
+            for row, col in zip(w1_f, w2t)
+        ]
+        # Clamp per-neuron scale so Q4.11 weights stay within [-15.9, 15.9].
+        w1_q: List[List[int]] = []
+        w2_q_cols: List[List[int]] = []
+        for idx_h, (row, col, sc) in enumerate(zip(w1_f, w2t, scales)):
+            max_r = max((abs(v) for v in row), default=0.0)
+            max_c = max((abs(v) for v in col), default=0.0)
+            if max_r * sc > 15.0:
+                sc = 15.0 / max_r
+            if max_c / max(sc, 1e-12) > 15.0:
+                sc = max_c / 15.0
+            w1_q.append([_round_q411_int(v * sc) for v in row])
+            w2_q_cols.append([_round_q411_int(v / max(sc, 1e-12)) for v in col])
+        w2_q = [[w2_q_cols[h][j] for h in range(hidden)] for j in range(outputs)]
+        return w1_q, [0] * hidden, w2_q, [0] * outputs
+
+    # Fixed deterministic evaluation bank on ellipsoid boundary.
+    eval_rng = random.Random(seed + 10007)
+    eval_sampler = Sampler(p_mat, level, eval_rng)
+    eval_pts = [eval_sampler(1.0) for _ in range(256)] + [eval_sampler(0.5) for _ in range(64)]
+
+    def _eval_quant(wq: Tuple[List[List[int]], List[int], List[List[int]], List[int]]) -> float:
+        w1q, _, w2q, _ = wq
+        worst = 0.0
+        inv_q = 1.0 / float(1 << 20)
+        for s in eval_pts:
+            h = [max(sum(wi * si for wi, si in zip(row, s)) * inv_q, 0.0) for row in w1q]
+            u = [sum(wi * hi for wi, hi in zip(row, h)) * inv_q for row in w2q]
+            u_eff = [max(-cl, min(cl, ui)) for ui, cl in zip(u, u_clamps)]
+            v0 = fdot(s, [fdot(row, s) for row in p_mat])
+            for sf in step_fns:
+                nxt = sf(s, u_eff)
+                v1 = fdot(nxt, [fdot(row, nxt) for row in p_mat])
+                r = v1 / max(1e-12, v0)
+                if r > worst:
+                    worst = r
+        return worst
+
+    best_q = _quantize(w1, w2)
+    best_worst = _eval_quant(best_q)
+
+    # Adam optimization on worst-case softmax Lyapunov ratio with exact FD input gradients.
+    m1_w1 = [[0.0] * n for _ in range(hidden)]
+    m2_w1 = [[0.0] * n for _ in range(hidden)]
+    m1_w2 = [[0.0] * hidden for _ in range(outputs)]
+    m2_w2 = [[0.0] * hidden for _ in range(outputs)]
+    du_eps = 1e-4
+
+    for t in range(1, steps + 1):
+        xs, hs, gus, ratios = [], [], [], []
+        for _ in range(batch):
+            s = sampler(1.0 if rng.random() < 0.7 else (rng.random() ** 0.25))
+            h = [max(fdot(row, s), 0.0) for row in w1]
+            u = [fdot(row, h) for row in w2]
+            u_eff = [max(-cl, min(cl, ui)) for ui, cl in zip(u, u_clamps)]
+            v0 = max(1e-12, fdot(s, [fdot(row, s) for row in p_mat]))
+            # Pick worst corner among step_fns at this state s.
+            worst_r = -1.0
+            worst_sf = step_fns[0]
+            for sf in step_fns:
+                nxt = sf(s, u_eff)
+                v1 = fdot(nxt, [fdot(row, nxt) for row in p_mat])
+                r = v1 / v0
+                if r > worst_r:
+                    worst_r = r
+                    worst_sf = sf
+            sat_pen = sum(max(0.0, abs(ui) - 0.92 * cl) ** 2 for ui, cl in zip(u, u_clamps))
+            ratios.append(worst_r + 2.0 * sat_pen)
+            gu: List[float] = []
+            for j in range(outputs):
+                cl = u_clamps[j]
+                up = list(u_eff)
+                um = list(u_eff)
+                up[j] = min(cl, u_eff[j] + du_eps)
+                um[j] = max(-cl, u_eff[j] - du_eps)
+                span = up[j] - um[j]
+                if span > 1e-9:
+                    np_s = worst_sf(s, up)
+                    nm_s = worst_sf(s, um)
+                    vp = fdot(np_s, [fdot(row, np_s) for row in p_mat])
+                    vm = fdot(nm_s, [fdot(row, nm_s) for row in p_mat])
+                    dv_du = (vp - vm) / (span * v0)
+                else:
+                    dv_du = 0.0
+                sat_g = 0.0
+                if abs(u[j]) > 0.92 * cl:
+                    sat_g = 4.0 * (abs(u[j]) - 0.92 * cl) * (1.0 if u[j] > 0.0 else -1.0)
+                gu.append(dv_du + sat_g)
+            xs.append(s)
+            hs.append(h)
+            gus.append(gu)
+        top = max(ratios)
+        beta = sharpness * (0.25 + 0.75 * t / max(1, steps))
+        soft = [math.exp(max(-60.0, beta * (r - top))) for r in ratios]
+        tot = sum(soft) or 1.0
+        gus = [[g * wt / tot for g in gu] for gu, wt in zip(gus, soft)]
+        gu_cols, h_cols, x_cols = transpose(gus), transpose(hs), transpose(xs)
+        g_w2 = [[fdot(gu, hc) for hc in h_cols] for gu in gu_cols]
+        w2t = transpose(w2)
+        ghs = [[fdot(col, gu) if h[j] > 0.0 else 0.0 for j, col in enumerate(w2t)] for gu, h in zip(gus, hs)]
+        gh_cols = transpose(ghs)
+        g_w1 = [[fdot(gh, xc) for xc in x_cols] for gh in gh_cols]
+
+        cur_lr = lr * 0.5 * (1.0 + math.cos(math.pi * t / max(1, steps))) + 1e-5
+        for mat, grad, m1, m2 in ((w1, g_w1, m1_w1, m2_w1), (w2, g_w2, m1_w2, m2_w2)):
+            for row, gr, a, b in zip(mat, grad, m1, m2):
+                for i, gi in enumerate(gr):
+                    a[i] = 0.9 * a[i] + 0.1 * gi
+                    b[i] = 0.99 * b[i] + 0.01 * gi * gi
+                    row[i] -= cur_lr * (a[i] / (1.0 - 0.9 ** t)) / (math.sqrt(b[i] / (1.0 - 0.99 ** t)) + 1e-8)
+
+        if t % max(1, steps // 4) == 0 or t == steps:
+            cand_q = _quantize(w1, w2)
+            cand_w = _eval_quant(cand_q)
+            if cand_w < best_worst:
+                best_worst = cand_w
+                best_q = cand_q
+
+    return best_q

@@ -607,13 +607,19 @@ def solve_batch(
     `backend`:
       - `"stdlib"`: pure-Python `control.lifted_sdp.solve` (always available, zero deps).
       - `"torch"`: vectorized FP64 PyTorch solver (strictly A100/H100 when on CUDA).
+      - `"cuda_ptx"`: pure-stdlib CUDA Driver API (`libcuda.so.1`) PTX 8.0 strict-FP64 solver.
       - `"auto"`: uses `"torch"` if available (on A100/H100 CUDA, else CPU FP64), else `"stdlib"`.
     """
     if not programs:
         return []
     mode = str(backend or "auto").strip().lower()
-    if mode not in ("auto", "stdlib", "torch"):
-        raise ValueError(f"Unknown backend {backend!r}; expected 'auto', 'stdlib', or 'torch'.")
+    if mode not in ("auto", "stdlib", "torch", "cuda_ptx"):
+        raise ValueError(f"Unknown backend {backend!r}; expected 'auto', 'stdlib', 'torch', or 'cuda_ptx'.")
+
+    if mode == "cuda_ptx":
+        from control.lifted_sdp_cuda import solve_batch_cuda_ptx
+
+        return solve_batch_cuda_ptx(programs, iterations=iterations, tolerance=tolerance)
 
     use_torch = False
     torch_mod = None
@@ -760,6 +766,7 @@ def prove_targets_batch(
     iterations: int = 60,
     keep: float = 1e-5,
     prune_cuts: Optional[Sequence[float]] = None,
+    min_prune_ratio: float = 0.3,
 ) -> List[Tuple[Optional[Proof], Optional[str]]]:
     """Prove multiple `(name, target, candidates)` inequalities in batched FP64 + exact rounding."""
     if not items:
@@ -790,9 +797,9 @@ def prove_targets_batch(
     sols = solve_batch([p[5] for p in pending], backend=backend, device=device, iterations=iterations)
 
     cuts = tuple(prune_cuts) if prune_cuts is not None else (keep * 100.0, keep * 10.0, keep)
-    is_seq_stdlib = str(backend or "auto").strip().lower() == "stdlib"
-    if is_seq_stdlib:
-        # On sequential CPU stdlib, stop at the first working pruning cut (same as lifted_search.py).
+    mode_norm = str(backend or "auto").strip().lower()
+    if mode_norm in ("stdlib", "cuda_ptx"):
+        # On sequential stdlib or single-stream CUDA PTX, stop at the first working pruning cut.
         for item_tuple, sol in zip(pending, sols):
             idx_item, name, target, terms, coords, prog, tau = item_tuple
             if not sol.t > 0:
@@ -807,8 +814,8 @@ def prove_targets_batch(
                     continue
                 seen_len.add(len(kept))
                 p2, tau2 = build_matrix_program_fast(system, region, target, facts, kept, coords)
-                s2 = solve_stdlib(p2, iterations=iterations)
-                if s2.t > 0.3 * sol.t:
+                s2 = solve_batch([p2], backend=mode_norm, device=device, iterations=iterations)[0]
+                if s2.t > min_prune_ratio * sol.t:
                     try:
                         proof = round_solution_to_proof(system, region, target, facts, kept, p2, tau2, s2, coords)
                         results[idx_item] = (proof, None)
@@ -858,7 +865,7 @@ def prove_targets_batch(
         # Prefer the sparsest pruned set (largest cut) retaining >= 30% of the full margin.
         candidates_pruned = sorted(pruned_by_item.get(p_i, ()), key=lambda row: -row[0])
         for _cut, kept, p2, tau2, s2 in candidates_pruned:
-            if s2.t > 0.3 * sol.t:
+            if s2.t > min_prune_ratio * sol.t:
                 try:
                     proof = round_solution_to_proof(system, region, target, facts, kept, p2, tau2, s2, coords)
                     results[idx_item] = (proof, None)
@@ -945,7 +952,7 @@ def find_certificate_fast(
             limit = registers(op.a)
             i = at(f"w{k}")
             base_terms = structural(limit)
-            if str(backend or "auto").strip().lower() == "stdlib":
+            if str(backend or "auto").strip().lower() in ("stdlib", "cuda_ptx"):
                 p_lo, lo_i = None, 0
                 for pad in pads:
                     v_lo = _round_down(lo - pad * (hi - lo))
@@ -1036,7 +1043,7 @@ def find_certificate_fast(
     if not system.eps:
         terms = [t for t in terms if system.one not in coordinates(candidate_form(system, facts, t))]
 
-    prune_cuts = (1e-1, 3e-2, 1e-2, 3e-3, 1e-3, 1e-4, 1e-5) if aggressive_prune else (1e-3, 1e-4, 1e-5)
+    prune_cuts = (1e-1, 1e-2, 1e-3, 1e-4) if aggressive_prune else (1e-3, 1e-4, 1e-5)
     main_res = prove_targets_batch(
         system,
         region,
@@ -1046,6 +1053,7 @@ def find_certificate_fast(
         device=device,
         iterations=iterations,
         prune_cuts=prune_cuts,
+        min_prune_ratio=0.05 if aggressive_prune else 0.3,
     )
     main_proof, main_err = main_res[0]
     if main_proof is None:
