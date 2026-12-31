@@ -33,6 +33,35 @@ endmodule
 """
 
 
+# The shared lines of `pp_mac61_unit` and the newer `pp_mac61_seq` in physproof_soc.v.
+TWO_MAC61_MODULES = """\
+module pp_mac61_unit ();
+    assign k1_m = (k1 & 64'h1FFFFFFFFFFFFFFF);
+    assign k2_m = (k2 & 64'h1FFFFFFFFFFFFFFF);
+    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);
+    assign k1_128 = {64'd0, k1_m};
+    assign k2_128 = {64'd0, k2_m};
+    assign msg_128 = {64'd0, msg_m};
+    assign prod = ((k1_128 * msg_128) + k2_128);
+    assign lo1 = {3'd0, prod[60:0]};
+    assign hi1 = prod[124:61];
+    assign s1 = (lo1 + hi1);
+    assign lo2 = (s1 & 64'h1FFFFFFFFFFFFFFF);
+    assign hi2 = (s1 >> 61);
+    assign s2 = (lo2 + hi2);
+    assign ge_p61 = (s2 >= 64'h1FFFFFFFFFFFFFFF);
+    assign tag_out = (ge_p61 ? (s2 - 64'h1FFFFFFFFFFFFFFF) : s2);
+    assign verify_ok = (tag_out == expected_tag);
+endmodule
+module pp_mac61_seq ();
+    assign k1_m = (k1 & 64'h1FFFFFFFFFFFFFFF);
+    assign k2_m = (k2 & 64'h1FFFFFFFFFFFFFFF);
+    assign msg_m = (msg & 64'h1FFFFFFFFFFFFFFF);
+    assign is_s1 = (step == 3'h1);
+endmodule
+"""
+
+
 class TestAnchors(unittest.TestCase):
     def test_multiplier_mutants_hit_only_their_own_module(self) -> None:
         specs = [s for s in fuzz.RTL_MUTATION_SPECS if s.module_name == "pp_ct_mul_ctrl"]
@@ -42,6 +71,16 @@ class TestAnchors(unittest.TestCase):
                 self.assertEqual(TWO_CONTROLLERS.count(spec.anchor), 1)
                 mutated = TWO_CONTROLLERS.replace(spec.anchor, spec.replacement)
                 self.assertNotEqual(mutated, TWO_CONTROLLERS)
+                self.assertTrue(mutated.endswith(other))
+
+    def test_mac61_unit_mutants_hit_only_pp_mac61_unit_not_seq(self) -> None:
+        specs = [s for s in fuzz.RTL_MUTATION_SPECS if s.module_name == "pp_mac61_unit"]
+        _, other = TWO_MAC61_MODULES.split("module pp_mac61_seq", 1)
+        for spec in specs:
+            with self.subTest(spec.mutant_id):
+                self.assertEqual(TWO_MAC61_MODULES.count(spec.anchor), 1)
+                mutated = TWO_MAC61_MODULES.replace(spec.anchor, spec.replacement)
+                self.assertNotEqual(mutated, TWO_MAC61_MODULES)
                 self.assertTrue(mutated.endswith(other))
 
 
