@@ -43,5 +43,8 @@ Run all three zero-dependency checks before finalizing any change:
 python -m unittest discover -s tests -v                         # Expect: 1,143 tests across 114 test files PASS
 # The same tests, several files at a time (as in CI): python tools/run_tests.py
 python -m guards.guard_mutation --repo . --workers 4            # Expect: 368/368 killed (0 survived) across 69 modules
+python -m unittest discover -s tests -v                         # Expect: 1,108 tests across 112 test files PASS
+# The same tests, several files at a time (as in CI): python tools/run_tests.py
+python -m guards.guard_mutation --repo . --workers 4            # Expect: 346/346 killed (0 survived) across 66 modules
 python -m guards.spdx_audit --repo . --check-pyproject --check-source
 ```
