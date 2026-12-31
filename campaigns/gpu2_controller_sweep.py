@@ -360,7 +360,8 @@ from control.lifted_certificate import (
     Certificate, LiftedSystem, check, circuit_facts, apply_step, main_target,
     sym, unit, above, below,
 )
-from control.lifted_sdp import solve as solve_cpu
+from control.lifted_sdp import cholesky, solve as solve_cpu, spd_inverse
+from control.lifted_train import linearise
 from control.lifted_sdp_batch import (
     Fp64HardwareViolationError,
     assert_fp64_dtype,
@@ -378,6 +379,7 @@ from control.lifted_harder import (
     CartPoleMassLengthRange,
     build_delayed_lyapunov_and_linear,
     cartpole4d_loop,
+    cartpole_exact_physics_step,
     cartpole_uncertain_mass_length_loop,
     eval_policy_on_ellipsoid,
     fit_best_linear_controller,
@@ -385,6 +387,7 @@ from control.lifted_harder import (
     load_plant_bundle,
     plant_step_float,
     quadrotor6d_uncertain_mass_length_loop,
+    solve_robust_lmi,
     train_mlp_controller,
 )
 
@@ -851,3 +854,490 @@ if __name__ == "__main__":
 '''
     src = header + body
     return src, hashlib.sha256(src.encode("utf-8")).hexdigest()
+
+
+def build_campaign_worker_source(repo_root: Path, phase: str = "p2_p3") -> Tuple[str, str]:
+    """Generate self-contained FP64 Colab worker for Priority (2)-(4) sweeps (`phase in {'p2_p3', 'p4'}`)."""
+    if phase not in ("p2_p3", "p4"):
+        raise ValueError(f"Unknown campaign phase {phase!r}; expected 'p2_p3' or 'p4'")
+    header, _ = _worker_bootstrap_header(repo_root)
+    if phase == "p2_p3":
+        body = '''
+def _try_cert(sys_obj, iters=70, aggressive=False):
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    try:
+        cert = find_certificate_fast(sys_obj, backend="torch", device="cuda", iterations=iters, aggressive_prune=aggressive)
+        torch.cuda.synchronize()
+        elapsed = round(time.perf_counter() - t0, 3)
+        if not check(sys_obj, cert):
+            return None, elapsed, "exact_check_failed"
+        return cert, elapsed, None
+    except Exception as exc:
+        torch.cuda.synchronize()
+        return None, round(time.perf_counter() - t0, 3), str(exc)[:180]
+
+def main():
+    t_start = time.perf_counter()
+    assert torch.cuda.is_available(), "CUDA required"
+    gpu_name = torch.cuda.get_device_name(0)
+    assert_fp64_gpu_allowed(gpu_name)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    print(f"[P2+P3 START] GPU={gpu_name}", flush=True)
+
+    certs = {}
+    summary = {"phase": "p2_p3", "gpu_name": gpu_name, "p2_measurement_error": {}, "p2_one_step_delay": {}, "p3_mass_length": {}}
+
+    # =========================================================================
+    # PRIORITY 2A: Measurement Error Sweep across ALL 6 Plants (Shipped vs Linear vs 16-ReLU)
+    # =========================================================================
+    plants_all = ("cartpole4d", "symplectic4d", "lindblad2q4d", "quadrotor6d", "plaquette4q8d", "quadrotor3d12d")
+    deltas = (F(1, 1024), F(1, 512), F(1, 256), F(1, 128), F(1, 64), F(1, 32))
+    for pname in plants_all:
+        bundle = load_plant_bundle(pname)
+        step_f = plant_step_float(pname, bundle["params"])
+        pf = [[float(v) for v in r] for r in bundle["p"]]
+        lin = fit_best_linear_controller(step_f, bundle["n"], bundle["m"], pf, float(bundle["c"]), [float(u) for u in bundle["u_clamps"]], quantize_q411=False)
+        rho_use = (61, 6) if pname == "quadrotor3d12d" else (31, 5)
+        act_err = F(1, 1024) if pname in ("cartpole4d", "plaquette4q8d", "quadrotor3d12d") else F(0)
+        eps_r = F(1, 16)
+
+        plant_me = {"linear_k_worst_ratio": lin["worst_ratio"], "shipped": {}, "linear": {}}
+        best_ship_delta, best_lin_delta = None, None
+        best_ship_pair, best_lin_pair = None, None
+
+        for d in deltas:
+            # Shipped neural controller
+            sy_s = harder_loop(
+                pname, controller_kind="shipped", sensor_error=d, actuator_error=act_err,
+                rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_shipped_{d.denominator}",
+            )
+            ce_s, ts_s, err_s = _try_cert(sy_s, iters=70)
+            plant_me["shipped"][str(d)] = {"certified": ce_s is not None, "dim": sy_s.dim, "time_s": ts_s, "error": err_s}
+            if ce_s is not None:
+                best_ship_delta, best_ship_pair = str(d), (sy_s, ce_s)
+
+            # Best linear controller
+            sy_l = harder_loop(
+                pname, controller_kind="linear", linear_k_q20=lin["k_q20"], sensor_error=d, actuator_error=act_err,
+                rho=rho_use, eps_ratio=eps_r, name=f"{pname}_me_linear_{d.denominator}",
+            )
+            ce_l, ts_l, err_l = _try_cert(sy_l, iters=70)
+            plant_me["linear"][str(d)] = {"certified": ce_l is not None, "dim": sy_l.dim, "time_s": ts_l, "error": err_l}
+            if ce_l is not None:
+                best_lin_delta, best_lin_pair = str(d), (sy_l, ce_l)
+            if ce_s is None and ce_l is None:
+                break
+
+        plant_me["max_certified_delta_shipped"] = best_ship_delta
+        plant_me["max_certified_delta_linear"] = best_lin_delta
+        summary["p2_measurement_error"][pname] = plant_me
+        if best_ship_pair is not None:
+            certs[f"p2_me_{pname}_shipped"] = {"system": ser_system(best_ship_pair[0]), "cert": ser_cert(best_ship_pair[1])}
+        if best_lin_pair is not None:
+            certs[f"p2_me_{pname}_linear"] = {"system": ser_system(best_lin_pair[0]), "cert": ser_cert(best_lin_pair[1])}
+        print(f"  [P2-ME] {pname:<16} shipped_max={best_ship_delta} | linear_max={best_lin_delta}", flush=True)
+
+    # =========================================================================
+    # PRIORITY 2B: 1-Step Delay (with & without measurement error) across ALL 6 Plants
+    # =========================================================================
+    for pname in plants_all:
+        info = build_delayed_lyapunov_and_linear(pname, delay_aware_linear=True, lqr_effort=0.25, lqr_rate=0.95)
+        bundle = load_plant_bundle(pname)
+        rho_d = (63, 6) if pname == "quadrotor3d12d" else (31, 5)
+        row_d = {
+            "shipped_delayed_spectral_radius": info["shipped_delayed_spectral_radius"],
+            "shipped_delay_unaware": {"certified": False, "note": "linearly_unstable_or_no_P"},
+            "linear_delay_aware": {},
+            "linear_delay_aware_plus_me": {},
+            "mlp16_delay_aware": {},
+            "mlp16_delay_aware_plus_me": {},
+        }
+        # 1. Shipped delay-unaware (if linearly stable under 1-step delay)
+        if info["p_shipped_aug"] is not None:
+            sy_sh = harder_loop(
+                pname, controller_kind="shipped", delay_one_step=True, delay_aware=False,
+                p_override=info["p_shipped_aug"], c_override=info["c_aug"],
+                rho=(63, 6), eps_ratio=F(1, 32), name=f"{pname}_delay1_shipped",
+            )
+            ce_sh, t_sh, e_sh = _try_cert(sy_sh, iters=70)
+            row_d["shipped_delay_unaware"] = {"certified": ce_sh is not None, "dim": sy_sh.dim, "time_s": t_sh, "error": e_sh}
+            if ce_sh is not None:
+                certs[f"p2_delay1_{pname}_shipped"] = {"system": ser_system(sy_sh), "cert": ser_cert(ce_sh)}
+
+        # 2. Best delay-aware linear controller (noiseless + with sensor error 1/1024)
+        sy_dl = harder_loop(
+            pname, controller_kind="linear", linear_k_q20=info["linear_fit"]["k_q20"],
+            delay_one_step=True, delay_aware=True, p_override=info["p_aug"], c_override=info["c_aug"],
+            rho=rho_d, eps_ratio=F(1, 64), name=f"{pname}_delay1_linear",
+        )
+        ce_dl, t_dl, e_dl = _try_cert(sy_dl, iters=70)
+        row_d["linear_delay_aware"] = {"certified": ce_dl is not None, "dim": sy_dl.dim, "time_s": t_dl, "error": e_dl, "worst_ratio": info["linear_fit"]["worst_ratio"]}
+        if ce_dl is not None:
+            certs[f"p2_delay1_{pname}_linear"] = {"system": ser_system(sy_dl), "cert": ser_cert(ce_dl)}
+
+        sy_dlm = harder_loop(
+            pname, controller_kind="linear", linear_k_q20=info["linear_fit"]["k_q20"],
+            delay_one_step=True, delay_aware=True, sensor_error=F(1, 1024),
+            p_override=info["p_aug"], c_override=info["c_aug"],
+            rho=rho_d, eps_ratio=F(1, 16), name=f"{pname}_delay1_me_linear",
+        )
+        ce_dlm, t_dlm, e_dlm = _try_cert(sy_dlm, iters=70)
+        row_d["linear_delay_aware_plus_me"] = {"certified": ce_dlm is not None, "dim": sy_dlm.dim, "time_s": t_dlm, "error": e_dlm}
+        if ce_dlm is not None:
+            certs[f"p2_delay1_me_{pname}_linear"] = {"system": ser_system(sy_dlm), "cert": ser_cert(ce_dlm)}
+
+        # 3. GPU-trained delay-aware 16-ReLU neural controller
+        w_da = train_mlp_torch_fp64(
+            pname, info["p_aug"], float(info["c_aug"]), 16,
+            u_clamps=[float(u) for u in bundle["u_clamps"]], with_bias=False,
+            seed=101, steps=1600, batch=512, effort=0.05, lr=0.015,
+            delay_one_step=True, delay_aware=True,
+        )
+        sy_dn = harder_loop(
+            pname, controller_kind="mlp", mlp_weights=w_da,
+            delay_one_step=True, delay_aware=True, p_override=info["p_aug"], c_override=info["c_aug"],
+            rho=rho_d, eps_ratio=F(1, 64), name=f"{pname}_delay1_mlp16",
+        )
+        ce_dn, t_dn, e_dn = _try_cert(sy_dn, iters=80, aggressive=True)
+        row_d["mlp16_delay_aware"] = {"certified": ce_dn is not None, "dim": sy_dn.dim, "time_s": t_dn, "error": e_dn}
+        if ce_dn is not None:
+            certs[f"p2_delay1_{pname}_mlp16"] = {"system": ser_system(sy_dn), "cert": ser_cert(ce_dn)}
+
+        sy_dnm = harder_loop(
+            pname, controller_kind="mlp", mlp_weights=w_da,
+            delay_one_step=True, delay_aware=True, sensor_error=F(1, 1024),
+            p_override=info["p_aug"], c_override=info["c_aug"],
+            rho=rho_d, eps_ratio=F(1, 16), name=f"{pname}_delay1_me_mlp16",
+        )
+        ce_dnm, t_dnm, e_dnm = _try_cert(sy_dnm, iters=80, aggressive=True)
+        row_d["mlp16_delay_aware_plus_me"] = {"certified": ce_dnm is not None, "dim": sy_dnm.dim, "time_s": t_dnm, "error": e_dnm}
+        if ce_dnm is not None:
+            certs[f"p2_delay1_me_{pname}_mlp16"] = {"system": ser_system(sy_dnm), "cert": ser_cert(ce_dnm)}
+
+        summary["p2_one_step_delay"][pname] = row_d
+        print(f"  [P2-DELAY] {pname:<16} ship_rho={info['shipped_delayed_spectral_radius']:.3f} ship={row_d['shipped_delay_unaware']['certified']} lin={row_d['linear_delay_aware']['certified']} lin+me={row_d['linear_delay_aware_plus_me']['certified']} mlp16={row_d['mlp16_delay_aware']['certified']} mlp16+me={row_d['mlp16_delay_aware_plus_me']['certified']}", flush=True)
+
+    # =========================================================================
+    # PRIORITY 3: Unknown Mass and Length Within a Range (CartPole & Quadrotor6D)
+    # =========================================================================
+    # 3A: CartPole uncertain (m_pole, length) +-5%, 10%, 15%, 20%, 25%, plus (M, m, l) +-10%
+    cp_ml_cases = [
+        ("pm05", CartPoleMassLengthRange(1.0, 1.0, 0.095, 0.105, 0.475, 0.525), (31, 5), 0.95),
+        ("pm10", CartPoleMassLengthRange(1.0, 1.0, 0.09, 0.11, 0.45, 0.55), (31, 5), 0.95),
+        ("pm15", CartPoleMassLengthRange(1.0, 1.0, 0.085, 0.115, 0.425, 0.575), (63, 6), 0.97),
+        ("pm20", CartPoleMassLengthRange(1.0, 1.0, 0.08, 0.12, 0.40, 0.60), (63, 6), 0.975),
+        ("pm25", CartPoleMassLengthRange(1.0, 1.0, 0.075, 0.125, 0.375, 0.625), (127, 7), 0.985),
+        ("all3_pm10", CartPoleMassLengthRange(0.9, 1.1, 0.09, 0.11, 0.45, 0.55), (63, 6), 0.965),
+    ]
+    summary["p3_mass_length"]["cartpole4d"] = {}
+    for tag, ml, rho_ml, rho_lmi in cp_ml_cases:
+        corners_phys = [
+            (mc, mp, lv)
+            for mc in sorted({ml.m_cart_lo, ml.m_cart_hi})
+            for mp in (ml.m_pole_lo, ml.m_pole_hi)
+            for lv in (ml.length_lo, ml.length_hi)
+        ]
+        corners_ab = [
+            linearise(lambda s, u, mc=mc, mp=mp, lv=lv: list(cartpole_exact_physics_step(s, u[0], m_cart=mc, m_pole=mp, length=lv)), 4, 1)
+            for mc, mp, lv in corners_phys
+        ]
+        res_lmi = solve_robust_lmi(corners_ab, rho=rho_lmi)
+        if res_lmi is None:
+            summary["p3_mass_length"]["cartpole4d"][tag] = {"lmi_feasible": False}
+            print(f"  [P3-CP] {tag}: LMI infeasible at rho={rho_lmi}", flush=True)
+            continue
+        p_rob, k_rob, t_lmi = res_lmi
+        inv_p = spd_inverse(cholesky(p_rob))
+        pk = [sum(inv_p[i][j] * k_rob[0][j] for j in range(4)) for i in range(4)]
+        lv_s = min((0.18 ** 2) / inv_p[2][2], (3.4 ** 2) / sum(k_rob[0][i] * pk[i] for i in range(4)))
+        p_int = [[int(round(v / lv_s * 4096)) for v in r] for r in p_rob]
+        p_int = [[(p_int[i][j] + p_int[j][i]) // 2 for j in range(4)] for i in range(4)]
+        k_q20 = [[int(round(v * (1 << 20))) for v in r] for r in k_rob]
+
+        # 1. Robust linear controller
+        sy_lin = cartpole_uncertain_mass_length_loop(
+            ml, controller_kind="linear", linear_k_q20=k_q20,
+            p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), use_clamp=False,
+            name=f"cartpole4d_ml_{tag}_linear",
+        )
+        ce_l, t_l, e_l = _try_cert(sy_lin, iters=70)
+        if ce_l is not None:
+            certs[f"p3_cp_ml_{tag}_linear"] = {"system": ser_system(sy_lin), "cert": ser_cert(ce_l)}
+
+        # 2. Shipped 8-ReLU controller on nominal P vs robust P
+        sy_sh = cartpole_uncertain_mass_length_loop(
+            ml, controller_kind="shipped", rho=rho_ml, eps_ratio=F(1, 64), use_clamp=False,
+            name=f"cartpole4d_ml_{tag}_shipped",
+        )
+        ce_sh, t_sh, e_sh = _try_cert(sy_sh, iters=70)
+        if ce_sh is not None:
+            certs[f"p3_cp_ml_{tag}_shipped"] = {"system": ser_system(sy_sh), "cert": ser_cert(ce_sh)}
+
+        # 3. Robust GPU-trained 16-ReLU neural controller trained on all corners
+        w_rob = train_mlp_torch_fp64(
+            "cartpole4d", p_int, 4096.0, 16, u_clamps=[4.0], with_bias=False,
+            seed=202, steps=1600, batch=512, effort=0.05, lr=0.015, ml_corners=corners_phys,
+        )
+        sy_nn = cartpole_uncertain_mass_length_loop(
+            ml, controller_kind="mlp", mlp_weights=w_rob,
+            p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), use_clamp=False,
+            name=f"cartpole4d_ml_{tag}_mlp16",
+        )
+        ce_n, t_n, e_n = _try_cert(sy_nn, iters=80, aggressive=True)
+        if ce_n is not None:
+            certs[f"p3_cp_ml_{tag}_mlp16"] = {"system": ser_system(sy_nn), "cert": ser_cert(ce_n)}
+
+        summary["p3_mass_length"]["cartpole4d"][tag] = {
+            "lmi_feasible": True,
+            "lmi_margin": round(t_lmi, 6),
+            "rho": f"{rho_ml[0]}/{2**rho_ml[1]}",
+            "linear": {"certified": ce_l is not None, "dim": sy_lin.dim, "time_s": t_l, "error": e_l},
+            "shipped": {"certified": ce_sh is not None, "dim": sy_sh.dim, "time_s": t_sh, "error": e_sh},
+            "mlp16": {"certified": ce_n is not None, "dim": sy_nn.dim, "time_s": t_n, "error": e_n},
+        }
+        print(f"  [P3-CP] {tag:<10} lin={ce_l is not None} ship={ce_sh is not None} mlp16={ce_n is not None}", flush=True)
+
+    # 3B: Quadrotor6D uncertain (mass, arm length) +-5%, 10%, 15%, 20%
+    q6_bundle = load_plant_bundle("quadrotor6d")
+    q6_pf = {k: float(v) for k, v in q6_bundle["params"].items()}
+    def q6_step_ml(s, u, dm=1.0, dl=1.0):
+        x, z, th, vx, vz, om = s
+        u1, u2 = u
+        th2 = th * th
+        sin = th - th2 * th * q6_pf["c_sin3"]
+        ver = th2 * q6_pf["c_cos2"]
+        gu1, gu2, cthg = q6_pf["g_u1"] / dm, q6_pf["g_u2"] / (dm * dl), q6_pf["c_th_g"] / dl
+        ax = -(sin * q6_pf["g"] + u1 * sin * gu1) - vx * q6_pf["b_x"]
+        az = (u1 - u1 * ver) * gu1 - ver * q6_pf["g"] - vz * q6_pf["b_z"]
+        aom = sin * cthg + u2 * gu2 - om * q6_pf["b_w"]
+        h = q6_pf["h"]
+        vx1, vz1, om1 = vx + ax*h, vz + az*h, om + aom*h
+        return [x + vx1*h, z + vz1*h, th + om1*h, vx1, vz1, om1]
+
+    summary["p3_mass_length"]["quadrotor6d"] = {}
+    for pct, rho_ml, rho_lmi in ((0.05, (31, 5), 0.95), (0.10, (31, 5), 0.95), (0.15, (63, 6), 0.965), (0.20, (63, 6), 0.975)):
+        tag = f"pm{int(pct*100):02d}"
+        corners_dm_dl = [(1.0 - pct, 1.0 - pct), (1.0 - pct, 1.0 + pct), (1.0 + pct, 1.0 - pct), (1.0 + pct, 1.0 + pct)]
+        corners_ab = [linearise(lambda s, u, dm=dm, dl=dl: q6_step_ml(s, u, dm, dl), 6, 2) for dm, dl in corners_dm_dl]
+        res_lmi = solve_robust_lmi(corners_ab, rho=rho_lmi)
+        if res_lmi is None:
+            summary["p3_mass_length"]["quadrotor6d"][tag] = {"lmi_feasible": False}
+            continue
+        p_rob, k_rob, t_lmi = res_lmi
+        inv_p = spd_inverse(cholesky(p_rob))
+        lv_s = (0.10 ** 2) / inv_p[2][2]
+        for o_i in range(2):
+            pk = [sum(inv_p[i][j] * k_rob[o_i][j] for j in range(6)) for i in range(6)]
+            lv_s = min(lv_s, (3.4 ** 2) / max(1e-12, sum(k_rob[o_i][i] * pk[i] for i in range(6))))
+        p_int = [[int(round(v / lv_s * 4096)) for v in r] for r in p_rob]
+        p_int = [[(p_int[i][j] + p_int[j][i]) // 2 for j in range(6)] for i in range(6)]
+        k_q20 = [[int(round(v * (1 << 20))) for v in r] for r in k_rob]
+
+        sy_lin = quadrotor6d_uncertain_mass_length_loop(
+            mass_rel_err=pct, length_rel_err=pct, controller_kind="linear", linear_k_q20=k_q20,
+            p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), name=f"quadrotor6d_ml_{tag}_linear",
+        )
+        ce_l, t_l, e_l = _try_cert(sy_lin, iters=70)
+        if ce_l is not None:
+            certs[f"p3_q6_ml_{tag}_linear"] = {"system": ser_system(sy_lin), "cert": ser_cert(ce_l)}
+
+        sy_sh = quadrotor6d_uncertain_mass_length_loop(
+            mass_rel_err=pct, length_rel_err=pct, controller_kind="shipped",
+            rho=rho_ml, eps_ratio=F(1, 64), name=f"quadrotor6d_ml_{tag}_shipped",
+        )
+        ce_sh, t_sh, e_sh = _try_cert(sy_sh, iters=70)
+        if ce_sh is not None:
+            certs[f"p3_q6_ml_{tag}_shipped"] = {"system": ser_system(sy_sh), "cert": ser_cert(ce_sh)}
+
+        w_rob = train_mlp_torch_fp64(
+            "quadrotor6d", p_int, 4096.0, 16, u_clamps=[4.0, 4.0], with_bias=False,
+            seed=303, steps=1600, batch=512, effort=0.05, lr=0.015, ml_corners=corners_dm_dl,
+        )
+        sy_nn = quadrotor6d_uncertain_mass_length_loop(
+            mass_rel_err=pct, length_rel_err=pct, controller_kind="mlp", mlp_weights=w_rob,
+            p_override=p_int, c_override=4096, rho=rho_ml, eps_ratio=F(1, 64), name=f"quadrotor6d_ml_{tag}_mlp16",
+        )
+        ce_n, t_n, e_n = _try_cert(sy_nn, iters=80, aggressive=True)
+        if ce_n is not None:
+            certs[f"p3_q6_ml_{tag}_mlp16"] = {"system": ser_system(sy_nn), "cert": ser_cert(ce_n)}
+
+        summary["p3_mass_length"]["quadrotor6d"][tag] = {
+            "lmi_feasible": True,
+            "lmi_margin": round(t_lmi, 6),
+            "rho": f"{rho_ml[0]}/{2**rho_ml[1]}",
+            "linear": {"certified": ce_l is not None, "dim": sy_lin.dim, "time_s": t_l, "error": e_l},
+            "shipped": {"certified": ce_sh is not None, "dim": sy_sh.dim, "time_s": t_sh, "error": e_sh},
+            "mlp16": {"certified": ce_n is not None, "dim": sy_nn.dim, "time_s": t_n, "error": e_n},
+        }
+        print(f"  [P3-Q6] {tag:<10} lin={ce_l is not None} ship={ce_sh is not None} mlp16={ce_n is not None}", flush=True)
+
+    summary["wall_s"] = round(time.perf_counter() - t_start, 2)
+    summary["certificate_keys"] = sorted(certs.keys())
+    summary["verdict"] = "COMPLETED"
+    Path(os.environ.get("R6_CHECKPOINT_PATH", "/content/r6_checkpoint.json")).write_text(
+        json.dumps({"certificates": certs}), encoding="utf-8"
+    )
+    Path(os.environ.get("R6_RESULT_PATH", "/content/r6_result.json")).write_text(
+        json.dumps(summary), encoding="utf-8"
+    )
+    print(f"[P2+P3 DONE] certs={len(certs)} wall_s={summary['wall_s']}", flush=True)
+
+if __name__ == "__main__":
+    main()
+'''
+    else:
+        body = '''
+def _try_cert(sys_obj, iters=80, aggressive=True):
+    torch.cuda.synchronize()
+    t0 = time.perf_counter()
+    try:
+        cert = find_certificate_fast(sys_obj, backend="torch", device="cuda", iterations=iters, aggressive_prune=aggressive)
+        torch.cuda.synchronize()
+        elapsed = round(time.perf_counter() - t0, 3)
+        if not check(sys_obj, cert):
+            return None, elapsed, "exact_check_failed"
+        return cert, elapsed, None
+    except Exception as exc:
+        torch.cuda.synchronize()
+        return None, round(time.perf_counter() - t0, 3), str(exc)[:180]
+
+def main():
+    t_start = time.perf_counter()
+    assert torch.cuda.is_available(), "CUDA required"
+    gpu_name = torch.cuda.get_device_name(0)
+    assert_fp64_gpu_allowed(gpu_name)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    print(f"[P4 START] GPU={gpu_name}", flush=True)
+
+    certs = {}
+    summary = {"phase": "p4", "gpu_name": gpu_name, "p4_larger_regions": {}, "p4_width_scaling": {}}
+
+    # =========================================================================
+    # PRIORITY 4A: Larger Genuinely Nonlinear Regions (Linear vs Clamped-Linear vs 16/32-ReLU)
+    # =========================================================================
+    region_sweeps = {
+        "cartpole4d": (F(1), F(2), F(3), F(4), F(6), F(8)),
+        "symplectic4d": (F(1), F(2), F(4), F(8), F(16)),
+        "lindblad2q4d": (F(1), F(2), F(4), F(8)),
+        "quadrotor6d": (F(1), F(2), F(4)),
+    }
+    for pname, levels in region_sweeps.items():
+        bundle = load_plant_bundle(pname)
+        step_f = plant_step_float(pname, bundle["params"])
+        pf = [[float(v) for v in r] for r in bundle["p"]]
+        u_cl = [float(u) for u in bundle["u_clamps"]]
+        summary["p4_larger_regions"][pname] = {}
+        for lv in levels:
+            ltag = f"x{int(lv)}"
+            c_lv = float(bundle["c"]) * float(lv)
+            # 1. Best unclamped linear controller (|K s| <= u_clamp)
+            lin_un = fit_best_linear_controller(step_f, bundle["n"], bundle["m"], pf, c_lv, u_cl, quantize_q411=False, allow_clamp_violation=False)
+            # 2. Best clamped linear controller (higher gain allowed, explicitly 2-ReLU clamped at +-4!)
+            lin_cl = fit_best_linear_controller(step_f, bundle["n"], bundle["m"], pf, c_lv, u_cl, quantize_q411=False, allow_clamp_violation=True)
+            # 3. GPU-trained 16-ReLU & 32-ReLU nonlinear controllers (with biases, explicitly clamped!)
+            w16 = train_mlp_torch_fp64(pname, bundle["p"], c_lv, 16, u_clamps=u_cl, with_bias=True, seed=401 + int(lv), steps=1800, batch=512, effort=0.01, lr=0.015)
+            w32 = train_mlp_torch_fp64(pname, bundle["p"], c_lv, 32, u_clamps=u_cl, with_bias=True, seed=501 + int(lv), steps=1800, batch=512, effort=0.01, lr=0.012)
+
+            def _mlp_diag(w):
+                def pol(s):
+                    h = [max(sum(wi/2**20 * si for wi, si in zip(row, s)) + bi/2**20, 0.0) for row, bi in zip(w[0], w[1])]
+                    return [sum(wi/2**20 * hi for wi, hi in zip(row, h)) + bi/2**20 for row, bi in zip(w[2], w[3])]
+                return eval_policy_on_ellipsoid(step_f, pf, c_lv, pol, u_cl, samples=500, seed=7)
+
+            d16, d32 = _mlp_diag(w16), _mlp_diag(w32)
+            rho_r = (63, 6) if lv >= 4 else (31, 5)
+            eps_r = F(1, 32) if lv >= 4 else F(1, 64)
+
+            sy_lu = harder_loop(pname, controller_kind="linear", linear_k_q20=lin_un["k_q20"], level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=False, name=f"{pname}_lv{int(lv)}_lin_unclamped")
+            ce_lu, t_lu, e_lu = _try_cert(sy_lu, iters=70, aggressive=False)
+            if ce_lu is not None:
+                certs[f"p4_reg_{pname}_{ltag}_lin_unclamped"] = {"system": ser_system(sy_lu), "cert": ser_cert(ce_lu)}
+
+            sy_lc = harder_loop(pname, controller_kind="linear", linear_k_q20=lin_cl["k_q20"], level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=True, name=f"{pname}_lv{int(lv)}_lin_clamped")
+            ce_lc, t_lc, e_lc = _try_cert(sy_lc, iters=70, aggressive=False)
+            if ce_lc is not None:
+                certs[f"p4_reg_{pname}_{ltag}_lin_clamped"] = {"system": ser_system(sy_lc), "cert": ser_cert(ce_lc)}
+
+            sy_16 = harder_loop(pname, controller_kind="mlp", mlp_weights=w16, level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=(d16["max_u_clamp_frac"] >= 0.95), name=f"{pname}_lv{int(lv)}_mlp16")
+            ce_16, t_16, e_16 = _try_cert(sy_16, iters=80, aggressive=True)
+            if ce_16 is not None:
+                certs[f"p4_reg_{pname}_{ltag}_mlp16"] = {"system": ser_system(sy_16), "cert": ser_cert(ce_16)}
+
+            sy_32 = harder_loop(pname, controller_kind="mlp", mlp_weights=w32, level=lv, rho=rho_r, eps_ratio=eps_r, use_clamp=(d32["max_u_clamp_frac"] >= 0.95), name=f"{pname}_lv{int(lv)}_mlp32")
+            ce_32, t_32, e_32 = _try_cert(sy_32, iters=80, aggressive=True)
+            if ce_32 is not None:
+                certs[f"p4_reg_{pname}_{ltag}_mlp32"] = {"system": ser_system(sy_32), "cert": ser_cert(ce_32)}
+
+            summary["p4_larger_regions"][pname][ltag] = {
+                "level_scale": int(lv),
+                "linear_unclamped": {"certified": ce_lu is not None, "dim": sy_lu.dim, "time_s": t_lu, "worst_ratio": lin_un["worst_ratio"], "max_u_frac": lin_un["max_u_clamp_frac"], "nonlin_frac": lin_un["max_nonlin_frac"], "error": e_lu},
+                "linear_clamped": {"certified": ce_lc is not None, "dim": sy_lc.dim, "time_s": t_lc, "worst_ratio": lin_cl["worst_ratio"], "max_u_frac": lin_cl["max_u_clamp_frac"], "nonlin_frac": lin_cl["max_nonlin_frac"], "error": e_lc},
+                "mlp16": {"certified": ce_16 is not None, "dim": sy_16.dim, "time_s": t_16, "worst_ratio": d16["worst_ratio"], "max_u_frac": d16["max_u_clamp_frac"], "nonlin_frac": d16["max_nonlin_frac"], "error": e_16},
+                "mlp32": {"certified": ce_32 is not None, "dim": sy_32.dim, "time_s": t_32, "worst_ratio": d32["worst_ratio"], "max_u_frac": d32["max_u_clamp_frac"], "nonlin_frac": d32["max_nonlin_frac"], "error": e_32},
+            }
+            print(f"  [P4-REG] {pname:<12} {ltag:<3} nl={lin_un['max_nonlin_frac']:.3f} lin_u={ce_lu is not None}({lin_un['worst_ratio']:.3f}) lin_c={ce_lc is not None}({lin_cl['worst_ratio']:.3f}) mlp16={ce_16 is not None}({d16['worst_ratio']:.3f}) mlp32={ce_32 is not None}({d32['worst_ratio']:.3f})", flush=True)
+            if ce_lu is None and ce_lc is None and ce_16 is None and ce_32 is None:
+                break
+
+    # =========================================================================
+    # PRIORITY 4B: Width Scaling (8, 16, 24, 32, 48, 64 ReLU) & Browser Kernel Cliff
+    # =========================================================================
+    # Sweep width on cartpole4d (4D) + symplectic4d (4D) + H=32 on quadrotor6d, plaquette4q8d, quadrotor3d12d!
+    width_jobs = [
+        ("cartpole4d", 8), ("cartpole4d", 16), ("cartpole4d", 24),
+        ("cartpole4d", 32), ("cartpole4d", 48), ("cartpole4d", 64),
+        ("symplectic4d", 32), ("symplectic4d", 48),
+        ("quadrotor6d", 32),
+        ("plaquette4q8d", 32),
+        ("quadrotor3d12d", 32),
+    ]
+    for pname, h_width in width_jobs:
+        key = f"{pname}_h{h_width}"
+        bundle = load_plant_bundle(pname)
+        u_cl = [float(u) for u in bundle["u_clamps"]]
+        t_tr0 = time.perf_counter()
+        w_h = train_mlp_torch_fp64(
+            pname, bundle["p"], float(bundle["c"]), h_width,
+            u_clamps=u_cl, with_bias=False, seed=700 + h_width,
+            steps=1800, batch=512, effort=0.04, lr=0.012,
+        )
+        t_tr = round(time.perf_counter() - t_tr0, 2)
+        rho_w = (61, 6) if pname == "quadrotor3d12d" else (31, 5)
+        eps_w = F(1, 100)
+        sy_w = harder_loop(
+            pname, controller_kind="mlp", mlp_weights=w_h,
+            rho=rho_w, eps_ratio=eps_w, use_clamp=False, name=key,
+        )
+        ce_w, t_w, e_w = _try_cert(sy_w, iters=80, aggressive=True)
+        # Approximate total candidate facts on main SDP: 2*H*(H-1) + 3*H + ops
+        approx_m = 2 * h_width * (h_width - 1) + 3 * h_width + len(sy_w.ops)
+        row_w = {
+            "plant": pname, "hidden": h_width, "dim": sy_w.dim, "approx_facts": approx_m,
+            "train_s": t_tr, "gpu_cert_s": t_w, "certified": ce_w is not None, "error": e_w,
+            "pruned_main_terms": len(ce_w.main.terms) if ce_w is not None else 0,
+            "main_b": ce_w.main.b if ce_w is not None else 0,
+            "main_w": ce_w.main.w if ce_w is not None else 0,
+        }
+        summary["p4_width_scaling"][key] = row_w
+        if ce_w is not None:
+            certs[f"p4_width_{key}"] = {"system": ser_system(sy_w), "cert": ser_cert(ce_w)}
+        print(f"  [P4-WIDTH] {key:<20} dim={sy_w.dim:2d} m~{approx_m:4d} cert={ce_w is not None} gpu_s={t_w:.2f}s main_terms={row_w['pruned_main_terms']} err={e_w}", flush=True)
+
+    summary["wall_s"] = round(time.perf_counter() - t_start, 2)
+    summary["certificate_keys"] = sorted(certs.keys())
+    summary["verdict"] = "COMPLETED"
+    Path(os.environ.get("R6_CHECKPOINT_PATH", "/content/r6_checkpoint.json")).write_text(
+        json.dumps({"certificates": certs}), encoding="utf-8"
+    )
+    Path(os.environ.get("R6_RESULT_PATH", "/content/r6_result.json")).write_text(
+        json.dumps(summary), encoding="utf-8"
+    )
+    print(f"[P4 DONE] certs={len(certs)} wall_s={summary['wall_s']}", flush=True)
+
+if __name__ == "__main__":
+    main()
+'''
+    src = header + body
+    return src, hashlib.sha256(src.encode("utf-8")).hexdigest()
+

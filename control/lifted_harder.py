@@ -352,6 +352,99 @@ def discrete_lyapunov_matrix(a_cl: Mat, q_diag: Sequence[float], rate: float = 0
     return p
 
 
+def solve_robust_lmi(
+    corners_ab: Sequence[Tuple[Mat, Mat]],
+    *,
+    rho: float = 0.96,
+    q_max_bound: float = 200.0,
+    iterations: int = 80,
+) -> Optional[Tuple[Mat, Mat, float]]:
+    """Solve simultaneous quadratic stability LMI across polytopic corners `(A_j, B_j)`.
+
+    Finds symmetric `Q >= I` (`Q <= q_max_bound * I`) and `Y` such that for every corner `j`:
+        `[[rho * Q, (A_j Q + B_j Y)^T], [A_j Q + B_j Y, Q]] > 0`,
+    returning `(P = Q^-1, K = Y Q^-1, margin_t)` guaranteeing `(A_j + B_j K)^T P (A_j + B_j K) < rho P`
+    simultaneously at every corner (and throughout their convex hull).
+    """
+    from control.lifted_sdp import MatrixProgram, solve as solve_sdp
+
+    if not corners_ab:
+        raise ValueError("corners_ab must be non-empty")
+    n = len(corners_ab[0][0])
+    m = len(corners_ab[0][1][0])
+    nc = len(corners_ab)
+    dim = 2 * n + 2 * n * nc
+    prog = MatrixProgram(dim)
+    e = [prog.vector([1.0 if j == i else 0.0 for j in range(dim)]) for i in range(dim)]
+
+    def mat_to_terms(mat: Mat) -> List[Tuple[float, int, int]]:
+        terms: List[Tuple[float, int, int]] = []
+        for i in range(dim):
+            if mat[i][i]:
+                terms.append((mat[i][i], e[i], e[i]))
+            for j in range(i + 1, dim):
+                if mat[i][j]:
+                    terms.append((2.0 * mat[i][j], e[i], e[j]))
+        return terms
+
+    t_mat = [[0.0] * dim for _ in range(dim)]
+    for i in range(n):
+        t_mat[i][i] = -1.0
+        t_mat[n + i][n + i] = float(q_max_bound)
+    prog.target = mat_to_terms(t_mat)
+
+    q_pairs = [(i, j) for i in range(n) for j in range(i, n)]
+    for pi, pj in q_pairs:
+        mat = [[0.0] * dim for _ in range(dim)]
+        mat[pi][pj] += 1.0
+        if pi != pj:
+            mat[pj][pi] += 1.0
+        mat[n + pi][n + pj] -= 1.0
+        if pi != pj:
+            mat[n + pj][n + pi] -= 1.0
+        e_ij = [[1.0 if (r == pi and c == pj) or (r == pj and c == pi) else 0.0 for c in range(n)] for r in range(n)]
+        for ci, (a_j, _b_j) in enumerate(corners_ab):
+            off = 2 * n + 2 * n * ci
+            ae = matmul(a_j, e_ij)
+            for r in range(n):
+                for c in range(n):
+                    mat[off + r][off + c] += rho * e_ij[r][c]
+                    mat[off + n + r][off + n + c] += e_ij[r][c]
+                    mat[off + n + r][off + c] += ae[r][c]
+                    mat[off + c][off + n + r] += ae[r][c]
+        prog.add_fact(mat_to_terms([[-v for v in row] for row in mat]), inequality=False)
+
+    y_pairs = [(r, c) for r in range(m) for c in range(n)]
+    for yr, yc in y_pairs:
+        mat = [[0.0] * dim for _ in range(dim)]
+        e_rc = [[1.0 if (r == yr and c == yc) else 0.0 for c in range(n)] for r in range(m)]
+        for ci, (_a_j, b_j) in enumerate(corners_ab):
+            off = 2 * n + 2 * n * ci
+            be = matmul(b_j, e_rc)
+            for r in range(n):
+                for c in range(n):
+                    mat[off + n + r][off + c] += be[r][c]
+                    mat[off + c][off + n + r] += be[r][c]
+        prog.add_fact(mat_to_terms([[-v for v in row] for row in mat]), inequality=False)
+
+    sol = solve_sdp(prog, iterations=iterations)
+    if not sol.t > 0:
+        return None
+    vals = [x / nm for x, nm in zip(sol.x, prog.norms)]
+    q_mat = [[0.0] * n for _ in range(n)]
+    for idx_q, (pi, pj) in enumerate(q_pairs):
+        q_mat[pi][pj] = q_mat[pj][pi] = vals[idx_q]
+    y_mat = [[0.0] * n for _ in range(m)]
+    for idx_y, (yr, yc) in enumerate(y_pairs):
+        y_mat[yr][yc] = vals[len(q_pairs) + idx_y]
+    low_q = cholesky(q_mat)
+    if low_q is None:
+        return None
+    p_mat = spd_inverse(low_q)
+    k_mat = matmul(y_mat, p_mat)
+    return p_mat, k_mat, sol.t
+
+
 def lqr_gain(a: Mat, b: Mat, state_size: Sequence[float], effort: float, rate: float) -> Tuple[Mat, Mat]:
     """Return `(P, K)` for discrete-time LQR on `(A, B) / sqrt(rate)` with `u = K s`."""
     n, m = len(a), len(b[0])
@@ -998,6 +1091,8 @@ def quadrotor6d_uncertain_mass_length_loop(
     eps_ratio: Fraction = Fraction(1, 64),
     actuator_error: Fraction = Fraction(0),
     sensor_error: Fraction = Fraction(0),
+    p_override: Optional[Sequence[Sequence[int]]] = None,
+    c_override: Optional[int] = None,
     linear_k_q20: Optional[Sequence[Sequence[int]]] = None,
     mlp_weights: Optional[Tuple[Sequence[Sequence[int]], Sequence[int], Sequence[Sequence[int]], Sequence[int]]] = None,
     name: str = "quadrotor6d_uncertain_ml",
@@ -1061,8 +1156,9 @@ def quadrotor6d_uncertain_mass_length_loop(
     vx1, vz1, om1 = vx + ax * h, vz + az * h, om + aom * h
     out = [x + vx1 * h, z + vz1 * h, th + om1 * h, vx1, vz1, om1]
 
-    p_mat = bundle["p"]
-    level_c = int(Fraction(bundle["c"]) * level)
+    p_mat = [[int(v) for v in r] for r in (p_override if p_override is not None else bundle["p"])]
+    base_c = int(c_override if c_override is not None else bundle["c"])
+    level_c = int(Fraction(base_c) * level)
     eps_val = int(Fraction(level_c) * eps_ratio)
     safe = bounded_state(c, p_mat, level_c, {})
     for j, (ui, cl) in enumerate(zip(u, bundle["u_clamps"])):
