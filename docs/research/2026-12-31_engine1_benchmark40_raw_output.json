@@ -1,0 +1,5875 @@
+{
+  "aborted_run_disclosure": {
+    "all_attempts_published_unconditionally": true,
+    "baseline_aborted_attempts": 0,
+    "discarded_or_rerolled_attempts": 0,
+    "engine_aborted_attempts": 0,
+    "total_aborted_attempts": 0
+  },
+  "autonomous_rsi_default_enabled": false,
+  "baseline": {
+    "aborted_attempts": 0,
+    "arm_id": "baseline",
+    "by_difficulty": {
+      "easy": {
+        "attempts": 7,
+        "cold_r1": 4,
+        "solved": 4,
+        "total": 5,
+        "total_tokens": 18408
+      },
+      "frontier": {
+        "attempts": 15,
+        "cold_r1": 0,
+        "solved": 0,
+        "total": 5,
+        "total_tokens": 102531
+      },
+      "hard": {
+        "attempts": 11,
+        "cold_r1": 2,
+        "solved": 2,
+        "total": 5,
+        "total_tokens": 70929
+      },
+      "medium": {
+        "attempts": 10,
+        "cold_r1": 2,
+        "solved": 3,
+        "total": 5,
+        "total_tokens": 31215
+      }
+    },
+    "by_tier": {
+      "standard": {
+        "attempts": 43,
+        "cold_r1": 8,
+        "solved": 9,
+        "total": 20,
+        "total_tokens": 223083
+      }
+    },
+    "cold_r1_count": 8,
+    "cold_r1_rate": 0.4,
+    "completion_tokens": 196011,
+    "mean_tokens_per_goal": 11154.15,
+    "median_tokens_per_goal": 8542.0,
+    "per_goal": {
+      "f3_e02_busy_beaver_evaln_dom": {
+        "aborted_attempts": 0,
+        "area": "Foundations/AlgorithmicInfo",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 201,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e02_busy_beaver_evaln_dom",
+        "last_failure_reason": "",
+        "prompt_tokens": 388,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 589,
+        "wall_time_ms": 791.67
+      },
+      "f3_e03_random_sat_first_moment": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Complexity",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 13219,
+        "difficulty": "easy",
+        "first_solved_round": null,
+        "goal_id": "f3_e03_random_sat_first_moment",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 1566,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 14785,
+        "wall_time_ms": 21013.2
+      },
+      "f3_e04_position_integral_window": {
+        "aborted_attempts": 0,
+        "area": "Foundations/InformationTheory",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 450,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e04_position_integral_window",
+        "last_failure_reason": "",
+        "prompt_tokens": 402,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 852,
+        "wall_time_ms": 822.62
+      },
+      "f3_e08_symplectic_form_skew": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 238,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e08_symplectic_form_skew",
+        "last_failure_reason": "",
+        "prompt_tokens": 408,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 646,
+        "wall_time_ms": 777.46
+      },
+      "f3_e09_raychaudhuri_area_pos": {
+        "aborted_attempts": 0,
+        "area": "Physics/Gravity",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 1082,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e09_raychaudhuri_area_pos",
+        "last_failure_reason": "",
+        "prompt_tokens": 454,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1536,
+        "wall_time_ms": 930.59
+      },
+      "f3_f01_su2_wigner9j_orthogonality": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 21955,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f01_su2_wigner9j_orthogonality",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2163,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 24118,
+        "wall_time_ms": 23836.62
+      },
+      "f3_f02_su2_recoupling6j_spin_half": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 4754,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f02_su2_recoupling6j_spin_half",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 1910,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 6664,
+        "wall_time_ms": 27773.55
+      },
+      "f3_f03_triangle_free_graph_count": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Pregeometry",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 41886,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f03_triangle_free_graph_count",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2132,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 44018,
+        "wall_time_ms": 86537.63
+      },
+      "f3_f06_no_finite_attractor_irrational": {
+        "aborted_attempts": 0,
+        "area": "NumberTheory/Pi",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 11887,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f06_no_finite_attractor_irrational",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2081,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 13968,
+        "wall_time_ms": 18495.86
+      },
+      "f3_f09_finite_hoeffding_mgf": {
+        "aborted_attempts": 0,
+        "area": "Physics/Quantum",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 11403,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f09_finite_hoeffding_mgf",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2360,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 13763,
+        "wall_time_ms": 28602.93
+      },
+      "f3_h01_su2_character_orthogonality": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 8470,
+        "difficulty": "hard",
+        "first_solved_round": null,
+        "goal_id": "f3_h01_su2_character_orthogonality",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 1950,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 10420,
+        "wall_time_ms": 23492.14
+      },
+      "f3_h03_landauer_pigeonhole_nat": {
+        "aborted_attempts": 0,
+        "area": "Foundations/InformationThermodynamics",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 616,
+        "difficulty": "hard",
+        "first_solved_round": 1,
+        "goal_id": "f3_h03_landauer_pigeonhole_nat",
+        "last_failure_reason": "",
+        "prompt_tokens": 329,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 945,
+        "wall_time_ms": 120.05
+      },
+      "f3_h05_three_layer_orders_entropy": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Pregeometry",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 28383,
+        "difficulty": "hard",
+        "first_solved_round": null,
+        "goal_id": "f3_h05_three_layer_orders_entropy",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 1973,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 30356,
+        "wall_time_ms": 49097.46
+      },
+      "f3_h08_discrete_translation_noether": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 25157,
+        "difficulty": "hard",
+        "first_solved_round": null,
+        "goal_id": "f3_h08_discrete_translation_noether",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2247,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 27404,
+        "wall_time_ms": 29490.97
+      },
+      "f3_h09_fms_higgs_covariance_expansion": {
+        "aborted_attempts": 0,
+        "area": "Physics/GUT",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 1260,
+        "difficulty": "hard",
+        "first_solved_round": 1,
+        "goal_id": "f3_h09_fms_higgs_covariance_expansion",
+        "last_failure_reason": "",
+        "prompt_tokens": 544,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1804,
+        "wall_time_ms": 1012.63
+      },
+      "f3_m02_random_access_sqrt_expansion": {
+        "aborted_attempts": 0,
+        "area": "Foundations/ItFromBit",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 863,
+        "difficulty": "medium",
+        "first_solved_round": 1,
+        "goal_id": "f3_m02_random_access_sqrt_expansion",
+        "last_failure_reason": "",
+        "prompt_tokens": 323,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1186,
+        "wall_time_ms": 751.61
+      },
+      "f3_m07_discrete_noether_needs_range": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 12959,
+        "difficulty": "medium",
+        "first_solved_round": null,
+        "goal_id": "f3_m07_discrete_noether_needs_range",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 2177,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 15136,
+        "wall_time_ms": 5186.27
+      },
+      "f3_m08_bkt_rg_hyperbola_invariant": {
+        "aborted_attempts": 0,
+        "area": "Physics/CondensedMatter",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 1971,
+        "difficulty": "medium",
+        "first_solved_round": 2,
+        "goal_id": "f3_m08_bkt_rg_hyperbola_invariant",
+        "last_failure_reason": "",
+        "prompt_tokens": 1205,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 3176,
+        "wall_time_ms": 1619.68
+      },
+      "f3_m09_local_cptp_preserves_sep": {
+        "aborted_attempts": 0,
+        "area": "Physics/Gravity",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 8806,
+        "difficulty": "medium",
+        "first_solved_round": null,
+        "goal_id": "f3_m09_local_cptp_preserves_sep",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 1986,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 10792,
+        "wall_time_ms": 14193.38
+      },
+      "f3_m10_unitary_purity_invariant": {
+        "aborted_attempts": 0,
+        "area": "Physics/Quantum",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 451,
+        "difficulty": "medium",
+        "first_solved_round": 1,
+        "goal_id": "f3_m10_unitary_purity_invariant",
+        "last_failure_reason": "",
+        "prompt_tokens": 474,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 925,
+        "wall_time_ms": 949.42
+      }
+    },
+    "prompt_tokens": 27072,
+    "solve_rate": 0.45,
+    "solved_count": 9,
+    "total_attempts": 43,
+    "total_goals": 20,
+    "total_tokens": 223083,
+    "total_wall_time_ms": 335495.74
+  },
+  "baseline_arm_config": {
+    "arm_id": "baseline",
+    "compiled_search": false,
+    "config_sha256": "4b0c0bf0013acb55259fb5e45e32239c6e02954e0220e4b8d5c73581a9aa0088",
+    "counterexample_first": false,
+    "lessons": false,
+    "lessons_zero_axiom_only": false,
+    "schema": "physproof-engine1-benchmark40-config/v1",
+    "search_expand_defs": false,
+    "search_max_depth": 3,
+    "search_top_k": 12
+  },
+  "cold_r1_contingency": {
+    "baseline_only": [
+      "f3_e04_position_integral_window",
+      "f3_m10_unitary_purity_invariant",
+      "f3_h09_fms_higgs_covariance_expansion"
+    ],
+    "both_solved": [
+      "f3_e02_busy_beaver_evaln_dom",
+      "f3_e08_symplectic_form_skew",
+      "f3_e09_raychaudhuri_area_pos",
+      "f3_m02_random_access_sqrt_expansion",
+      "f3_h03_landauer_pigeonhole_nat"
+    ],
+    "delta": -1,
+    "engine_only": [
+      "f3_e03_random_sat_first_moment",
+      "f3_h05_three_layer_orders_entropy"
+    ],
+    "neither_solved": [
+      "f3_m07_discrete_noether_needs_range",
+      "f3_m08_bkt_rg_hyperbola_invariant",
+      "f3_m09_local_cptp_preserves_sep",
+      "f3_h01_su2_character_orthogonality",
+      "f3_h08_discrete_translation_noether",
+      "f3_f01_su2_wigner9j_orthogonality",
+      "f3_f02_su2_recoupling6j_spin_half",
+      "f3_f03_triangle_free_graph_count",
+      "f3_f06_no_finite_attractor_irrational",
+      "f3_f09_finite_hoeffding_mgf"
+    ]
+  },
+  "efficiency": {
+    "attempt_ratio_engine_over_baseline": 0.9535,
+    "paired_attempt_diff_wilcoxon": {
+      "mean_diff": -0.1,
+      "median_diff": 0.0,
+      "n_nonzero": 8,
+      "w_minus": 22.0,
+      "w_plus": 14.0
+    },
+    "paired_token_diff_wilcoxon": {
+      "mean_diff": -2214.1,
+      "median_diff": 864.0,
+      "n_nonzero": 20,
+      "w_minus": 98.0,
+      "w_plus": 112.0
+    },
+    "token_ratio_engine_over_baseline": 0.8015
+  },
+  "engine": {
+    "aborted_attempts": 0,
+    "arm_id": "compiled_search_2hop_z0lessons",
+    "by_difficulty": {
+      "easy": {
+        "attempts": 6,
+        "cold_r1": 4,
+        "solved": 5,
+        "total": 5,
+        "total_tokens": 10250
+      },
+      "frontier": {
+        "attempts": 15,
+        "cold_r1": 0,
+        "solved": 1,
+        "total": 5,
+        "total_tokens": 103162
+      },
+      "hard": {
+        "attempts": 9,
+        "cold_r1": 2,
+        "solved": 4,
+        "total": 5,
+        "total_tokens": 33889
+      },
+      "medium": {
+        "attempts": 11,
+        "cold_r1": 1,
+        "solved": 3,
+        "total": 5,
+        "total_tokens": 31500
+      }
+    },
+    "by_tier": {
+      "standard": {
+        "attempts": 41,
+        "cold_r1": 7,
+        "solved": 13,
+        "total": 20,
+        "total_tokens": 178801
+      }
+    },
+    "cold_r1_count": 7,
+    "cold_r1_rate": 0.35,
+    "completion_tokens": 118987,
+    "mean_tokens_per_goal": 8940.05,
+    "median_tokens_per_goal": 5160.0,
+    "per_goal": {
+      "f3_e02_busy_beaver_evaln_dom": {
+        "aborted_attempts": 0,
+        "area": "Foundations/AlgorithmicInfo",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 182,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e02_busy_beaver_evaln_dom",
+        "last_failure_reason": "",
+        "prompt_tokens": 1239,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1421,
+        "wall_time_ms": 944.0
+      },
+      "f3_e03_random_sat_first_moment": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Complexity",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 110,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e03_random_sat_first_moment",
+        "last_failure_reason": "",
+        "prompt_tokens": 920,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1030,
+        "wall_time_ms": 667.36
+      },
+      "f3_e04_position_integral_window": {
+        "aborted_attempts": 0,
+        "area": "Foundations/InformationTheory",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 929,
+        "difficulty": "easy",
+        "first_solved_round": 2,
+        "goal_id": "f3_e04_position_integral_window",
+        "last_failure_reason": "",
+        "prompt_tokens": 2839,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 3768,
+        "wall_time_ms": 1818.63
+      },
+      "f3_e08_symplectic_form_skew": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 195,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e08_symplectic_form_skew",
+        "last_failure_reason": "",
+        "prompt_tokens": 1404,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1599,
+        "wall_time_ms": 869.29
+      },
+      "f3_e09_raychaudhuri_area_pos": {
+        "aborted_attempts": 0,
+        "area": "Physics/Gravity",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 1051,
+        "difficulty": "easy",
+        "first_solved_round": 1,
+        "goal_id": "f3_e09_raychaudhuri_area_pos",
+        "last_failure_reason": "",
+        "prompt_tokens": 1381,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 2432,
+        "wall_time_ms": 1024.85
+      },
+      "f3_f01_su2_wigner9j_orthogonality": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 12766,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f01_su2_wigner9j_orthogonality",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 5536,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 18302,
+        "wall_time_ms": 14008.02
+      },
+      "f3_f02_su2_recoupling6j_spin_half": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 1008,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f02_su2_recoupling6j_spin_half",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 5473,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 6481,
+        "wall_time_ms": 3910.61
+      },
+      "f3_f03_triangle_free_graph_count": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Pregeometry",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 45553,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f03_triangle_free_graph_count",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 3811,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 49364,
+        "wall_time_ms": 21641.05
+      },
+      "f3_f06_no_finite_attractor_irrational": {
+        "aborted_attempts": 0,
+        "area": "NumberTheory/Pi",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 11724,
+        "difficulty": "frontier",
+        "first_solved_round": 3,
+        "goal_id": "f3_f06_no_finite_attractor_irrational",
+        "last_failure_reason": "",
+        "prompt_tokens": 4995,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 16719,
+        "wall_time_ms": 6138.97
+      },
+      "f3_f09_finite_hoeffding_mgf": {
+        "aborted_attempts": 0,
+        "area": "Physics/Quantum",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 8410,
+        "difficulty": "frontier",
+        "first_solved_round": null,
+        "goal_id": "f3_f09_finite_hoeffding_mgf",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 3886,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 12296,
+        "wall_time_ms": 12923.91
+      },
+      "f3_h01_su2_character_orthogonality": {
+        "aborted_attempts": 0,
+        "area": "Algebra/LieGroup",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 14756,
+        "difficulty": "hard",
+        "first_solved_round": null,
+        "goal_id": "f3_h01_su2_character_orthogonality",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 4165,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 18921,
+        "wall_time_ms": 28378.98
+      },
+      "f3_h03_landauer_pigeonhole_nat": {
+        "aborted_attempts": 0,
+        "area": "Foundations/InformationThermodynamics",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 599,
+        "difficulty": "hard",
+        "first_solved_round": 1,
+        "goal_id": "f3_h03_landauer_pigeonhole_nat",
+        "last_failure_reason": "",
+        "prompt_tokens": 396,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 995,
+        "wall_time_ms": 130.52
+      },
+      "f3_h05_three_layer_orders_entropy": {
+        "aborted_attempts": 0,
+        "area": "Foundations/Pregeometry",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 1062,
+        "difficulty": "hard",
+        "first_solved_round": 1,
+        "goal_id": "f3_h05_three_layer_orders_entropy",
+        "last_failure_reason": "",
+        "prompt_tokens": 1220,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 2282,
+        "wall_time_ms": 1091.7
+      },
+      "f3_h08_discrete_translation_noether": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 3154,
+        "difficulty": "hard",
+        "first_solved_round": 2,
+        "goal_id": "f3_h08_discrete_translation_noether",
+        "last_failure_reason": "",
+        "prompt_tokens": 3508,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 6662,
+        "wall_time_ms": 12469.82
+      },
+      "f3_h09_fms_higgs_covariance_expansion": {
+        "aborted_attempts": 0,
+        "area": "Physics/GUT",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 1926,
+        "difficulty": "hard",
+        "first_solved_round": 2,
+        "goal_id": "f3_h09_fms_higgs_covariance_expansion",
+        "last_failure_reason": "",
+        "prompt_tokens": 3103,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 5029,
+        "wall_time_ms": 1817.42
+      },
+      "f3_m02_random_access_sqrt_expansion": {
+        "aborted_attempts": 0,
+        "area": "Foundations/ItFromBit",
+        "attempts": 1,
+        "cold_round1_solved": true,
+        "completion_tokens": 1069,
+        "difficulty": "medium",
+        "first_solved_round": 1,
+        "goal_id": "f3_m02_random_access_sqrt_expansion",
+        "last_failure_reason": "",
+        "prompt_tokens": 605,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 1674,
+        "wall_time_ms": 834.8
+      },
+      "f3_m07_discrete_noether_needs_range": {
+        "aborted_attempts": 0,
+        "area": "Physics/Classical",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 1702,
+        "difficulty": "medium",
+        "first_solved_round": 2,
+        "goal_id": "f3_m07_discrete_noether_needs_range",
+        "last_failure_reason": "",
+        "prompt_tokens": 3589,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 5291,
+        "wall_time_ms": 2517.38
+      },
+      "f3_m08_bkt_rg_hyperbola_invariant": {
+        "aborted_attempts": 0,
+        "area": "Physics/CondensedMatter",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 2178,
+        "difficulty": "medium",
+        "first_solved_round": null,
+        "goal_id": "f3_m08_bkt_rg_hyperbola_invariant",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 4108,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 6286,
+        "wall_time_ms": 2612.64
+      },
+      "f3_m09_local_cptp_preserves_sep": {
+        "aborted_attempts": 0,
+        "area": "Physics/Gravity",
+        "attempts": 3,
+        "cold_round1_solved": false,
+        "completion_tokens": 9721,
+        "difficulty": "medium",
+        "first_solved_round": null,
+        "goal_id": "f3_m09_local_cptp_preserves_sep",
+        "last_failure_reason": "lean_rc_1",
+        "prompt_tokens": 4834,
+        "solved": false,
+        "tier": "standard",
+        "total_tokens": 14555,
+        "wall_time_ms": 4888.94
+      },
+      "f3_m10_unitary_purity_invariant": {
+        "aborted_attempts": 0,
+        "area": "Physics/Quantum",
+        "attempts": 2,
+        "cold_round1_solved": false,
+        "completion_tokens": 892,
+        "difficulty": "medium",
+        "first_solved_round": 2,
+        "goal_id": "f3_m10_unitary_purity_invariant",
+        "last_failure_reason": "",
+        "prompt_tokens": 2802,
+        "solved": true,
+        "tier": "standard",
+        "total_tokens": 3694,
+        "wall_time_ms": 2442.09
+      }
+    },
+    "prompt_tokens": 59814,
+    "solve_rate": 0.65,
+    "solved_count": 13,
+    "total_attempts": 41,
+    "total_goals": 20,
+    "total_tokens": 178801,
+    "total_wall_time_ms": 121130.98
+  },
+  "engine_arm_config": {
+    "arm_id": "compiled_search_2hop_z0lessons",
+    "compiled_search": true,
+    "config_sha256": "dc51f975eeb04357a7896a8f54d5e9bb644756fb155a794bf1ee5c5269f3585c",
+    "counterexample_first": false,
+    "lessons": false,
+    "lessons_zero_axiom_only": true,
+    "schema": "physproof-engine1-benchmark40-config/v1",
+    "search_expand_defs": true,
+    "search_max_depth": 3,
+    "search_top_k": 16
+  },
+  "engine_arm_id": "compiled_search_2hop_z0lessons",
+  "final_contingency": {
+    "baseline_only": [
+      "f3_m08_bkt_rg_hyperbola_invariant"
+    ],
+    "both_solved": [
+      "f3_e02_busy_beaver_evaln_dom",
+      "f3_e04_position_integral_window",
+      "f3_e08_symplectic_form_skew",
+      "f3_e09_raychaudhuri_area_pos",
+      "f3_m02_random_access_sqrt_expansion",
+      "f3_m10_unitary_purity_invariant",
+      "f3_h03_landauer_pigeonhole_nat",
+      "f3_h09_fms_higgs_covariance_expansion"
+    ],
+    "delta": 4,
+    "engine_only": [
+      "f3_e03_random_sat_first_moment",
+      "f3_m07_discrete_noether_needs_range",
+      "f3_h05_three_layer_orders_entropy",
+      "f3_h08_discrete_translation_noether",
+      "f3_f06_no_finite_attractor_irrational"
+    ],
+    "neither_solved": [
+      "f3_m09_local_cptp_preserves_sep",
+      "f3_h01_su2_character_orthogonality",
+      "f3_f01_su2_wigner9j_orthogonality",
+      "f3_f02_su2_recoupling6j_spin_half",
+      "f3_f03_triangle_free_graph_count",
+      "f3_f09_finite_hoeffding_mgf"
+    ]
+  },
+  "frozen_stage_b_arm_id": "compiled_search_2hop_z0lessons",
+  "frozen_stage_b_config_sha256": "dc51f975eeb04357a7896a8f54d5e9bb644756fb155a794bf1ee5c5269f3585c",
+  "generated_utc": "2027-01-01T09:42:02Z",
+  "heldout_split_sha256": "376f746dd3cbcd09ab3bfd7d76b7777fd182547b34932ced3eb4ef393ed506e7",
+  "heldout_tier_note": "All 20 held_out_test goals in the hash-locked manifest have tier='standard' (0 zero_axiom goals); lessons_zero_axiom_only=true triggered 0/20 times, so Stage B evaluated 2-hop compiled_search (top_k=16, max_depth=3, expand_defs=true) against baseline.",
+  "isolation_audit": {
+    "baseline_subagents": 13,
+    "engine_subagents": 12,
+    "rounds": [
+      {
+        "entries": [
+          {
+            "arm": "baseline",
+            "batch": 1,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e02_busy_beaver_evaln_dom",
+              "f3_m02_random_access_sqrt_expansion",
+              "f3_h01_su2_character_orthogonality",
+              "f3_f01_su2_wigner9j_orthogonality"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 2,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e03_random_sat_first_moment",
+              "f3_m07_discrete_noether_needs_range",
+              "f3_h03_landauer_pigeonhole_nat",
+              "f3_f02_su2_recoupling6j_spin_half"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 3,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e04_position_integral_window",
+              "f3_m08_bkt_rg_hyperbola_invariant",
+              "f3_h05_three_layer_orders_entropy",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 4,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e08_symplectic_form_skew",
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_h08_discrete_translation_noether",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 5,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e09_raychaudhuri_area_pos",
+              "f3_m10_unitary_purity_invariant",
+              "f3_h09_fms_higgs_covariance_expansion",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 1,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e02_busy_beaver_evaln_dom",
+              "f3_m02_random_access_sqrt_expansion",
+              "f3_h01_su2_character_orthogonality",
+              "f3_f01_su2_wigner9j_orthogonality"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 2,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e03_random_sat_first_moment",
+              "f3_m07_discrete_noether_needs_range",
+              "f3_h03_landauer_pigeonhole_nat",
+              "f3_f02_su2_recoupling6j_spin_half"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 3,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e04_position_integral_window",
+              "f3_m08_bkt_rg_hyperbola_invariant",
+              "f3_h05_three_layer_orders_entropy",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 4,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e08_symplectic_form_skew",
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_h08_discrete_translation_noether",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 5,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e09_raychaudhuri_area_pos",
+              "f3_m10_unitary_purity_invariant",
+              "f3_h09_fms_higgs_covariance_expansion",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          }
+        ],
+        "isolation_violations": 0,
+        "round": 1,
+        "total_subagents": 10
+      },
+      {
+        "entries": [
+          {
+            "arm": "baseline",
+            "batch": 1,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_e03_random_sat_first_moment",
+              "f3_h01_su2_character_orthogonality",
+              "f3_f02_su2_recoupling6j_spin_half"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 2,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m07_discrete_noether_needs_range",
+              "f3_h05_three_layer_orders_entropy",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 3,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m08_bkt_rg_hyperbola_invariant",
+              "f3_h08_discrete_translation_noether",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 4,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_f01_su2_wigner9j_orthogonality",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 1,
+            "expected_goal_count": 4,
+            "extracted_goal_count": 4,
+            "goals": [
+              "f3_e04_position_integral_window",
+              "f3_m10_unitary_purity_invariant",
+              "f3_f01_su2_wigner9j_orthogonality",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 2,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m07_discrete_noether_needs_range",
+              "f3_h01_su2_character_orthogonality",
+              "f3_f02_su2_recoupling6j_spin_half"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 3,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m08_bkt_rg_hyperbola_invariant",
+              "f3_h08_discrete_translation_noether",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 4,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_h09_fms_higgs_covariance_expansion",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          }
+        ],
+        "isolation_violations": 0,
+        "round": 2,
+        "total_subagents": 8
+      },
+      {
+        "entries": [
+          {
+            "arm": "baseline",
+            "batch": 1,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_e03_random_sat_first_moment",
+              "f3_h05_three_layer_orders_entropy",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 2,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m07_discrete_noether_needs_range",
+              "f3_h08_discrete_translation_noether",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 3,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_f01_su2_wigner9j_orthogonality",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "baseline",
+            "batch": 4,
+            "expected_goal_count": 2,
+            "extracted_goal_count": 2,
+            "goals": [
+              "f3_h01_su2_character_orthogonality",
+              "f3_f02_su2_recoupling6j_spin_half"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 1,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m08_bkt_rg_hyperbola_invariant",
+              "f3_f01_su2_wigner9j_orthogonality",
+              "f3_f06_no_finite_attractor_irrational"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 2,
+            "expected_goal_count": 3,
+            "extracted_goal_count": 3,
+            "goals": [
+              "f3_m09_local_cptp_preserves_sep",
+              "f3_f02_su2_recoupling6j_spin_half",
+              "f3_f09_finite_hoeffding_mgf"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          },
+          {
+            "arm": "frozen",
+            "batch": 3,
+            "expected_goal_count": 2,
+            "extracted_goal_count": 2,
+            "goals": [
+              "f3_h01_su2_character_orthogonality",
+              "f3_f03_triangle_free_graph_count"
+            ],
+            "missing_goals": [],
+            "ok": true,
+            "tool_call_count": 2,
+            "tools_used": [
+              "read_file",
+              "send_message"
+            ],
+            "violations": []
+          }
+        ],
+        "isolation_violations": 0,
+        "round": 3,
+        "total_subagents": 7
+      }
+    ],
+    "total_candidates_extracted": 84,
+    "total_isolation_violations": 0,
+    "total_subagents": 25,
+    "total_tool_calls": 50
+  },
+  "kernel_authority": 0,
+  "manifest_sha256": "217995625affc18635f81d5501c26c412cb444fb8ef17db404f53e8839c28571",
+  "max_rounds": 3,
+  "model_canonical_id": "Gemini Neon (XHigh)",
+  "n_paired": 20,
+  "outcome": {
+    "cold_r1_mcnemar": {
+      "alpha": 0.05,
+      "b_engine_loop_only": 2,
+      "c_single_worker_only": 3,
+      "discordant_pairs": 5,
+      "p_value_two_sided": 1.0,
+      "significant_at_alpha": false,
+      "test": "paired_exact_mcnemar_two_sided"
+    },
+    "final_mcnemar": {
+      "alpha": 0.05,
+      "b_engine_loop_only": 5,
+      "c_single_worker_only": 1,
+      "discordant_pairs": 6,
+      "p_value_two_sided": 0.21875,
+      "significant_at_alpha": false,
+      "test": "paired_exact_mcnemar_two_sided"
+    },
+    "plain_interpretation": "Engine had more wins than baseline, but the difference is not statistically significant (p >= 0.05) and can be chance; do NOT claim a win.",
+    "verdict_code": "INCONCLUSIVE_NO_SIGNIFICANT_GAIN"
+  },
+  "per_attempt_records": [
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/AlgorithmicInfo",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "cfd3038f35538f47e9dcb8f7814ddd68e8e1a2af0d1ec1c9b6c1121f6167f1f2",
+      "difficulty": "easy",
+      "elapsed_ms": 791.67,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3a1fd1ceb8ad151c5bbdf5860d6bcad57c9178d8cefec653c88dca311bb97c20",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "c202abdbe9f60e12c9dbc1f437f5feb601ac7fb192291e90026a5a7b6694fa3d",
+      "target_id": "f3_e02_busy_beaver_evaln_dom",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 201,
+        "prompt_tokens": 388,
+        "total_tokens": 589
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Complexity",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "7c8dc31566c9eb55bc7702c2e6c2e12213bedf0b5910accdeb4693b2df8e847b",
+      "difficulty": "easy",
+      "elapsed_ms": 897.42,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "21f0c3878d279f98a4ce0ebbcdc44c66cc4c78f3444fa5844c01ab227a7ff61a",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "0ef4f8e19bf4bbdd8ccfaca2514214ccfef6dde6d92f207cf25cd45bd1a0e2ad",
+      "target_id": "f3_e03_random_sat_first_moment",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2698,
+        "prompt_tokens": 320,
+        "total_tokens": 3018
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/InformationTheory",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "c3bead5ef9b6b4248fc56b110d07c27a44207f66ae6a5197004d86f72eabf743",
+      "difficulty": "easy",
+      "elapsed_ms": 822.62,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "deb4fe85074a9bb30b3c27215c77dfad39c84663bf8128cb48d49250e0106920",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "63fe5d724e380e3c091dfc6603e2fc77a5ae9ec71c2b4ce23c7bcac9a2bc0691",
+      "target_id": "f3_e04_position_integral_window",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 450,
+        "prompt_tokens": 402,
+        "total_tokens": 852
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "832ef0f394b8ee0f8cb65817650a167573998e55fb6b264cb7f8e32e7e5d45f4",
+      "difficulty": "easy",
+      "elapsed_ms": 777.46,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "fac115c82cd96db86159edbb3558ca087d7f6435e1ca8631499c40ca505d458e",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "ef57d8b8cb3c54d1f935acb92a6c3aee9ae098a1a28cea4615ffdb01c1aee584",
+      "target_id": "f3_e08_symplectic_form_skew",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 238,
+        "prompt_tokens": 408,
+        "total_tokens": 646
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "c9ab1b7ea5f7dc3e93109bf987f8bcd042c1b038b556165c89d6d972a8a62ea0",
+      "difficulty": "easy",
+      "elapsed_ms": 930.59,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "e5a77240031beaf8c0783809bea6c78f78ca19cb8974128e406e744cb2406bdd",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "55bdf3b28f12c9868ea47049af1fcebada72c2b85fba0d69f8563cbc631dbcd7",
+      "target_id": "f3_e09_raychaudhuri_area_pos",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1082,
+        "prompt_tokens": 454,
+        "total_tokens": 1536
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/ItFromBit",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "4d41640ddd9568694314091595c463f2634725de68674b9183334cf7c1bf0929",
+      "difficulty": "medium",
+      "elapsed_ms": 751.61,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3c08de5f0959bd53264141adf809965eaee37e0492670b99c009c82d7659ac13",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "40b5af49ab143487d43f891bafbdcd4345b87bf3ae4695c7b4cfd3ec1097b2f1",
+      "target_id": "f3_m02_random_access_sqrt_expansion",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 863,
+        "prompt_tokens": 323,
+        "total_tokens": 1186
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "b21c0f404bd01b799a5d2c01d474cf6623068510aab84672c45077bf687602aa",
+      "difficulty": "medium",
+      "elapsed_ms": 1741.7,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "ac762f6836248f581206326fb1f005f8216fd4d6a70c899814dc4df6fcfa274f",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "target_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4776,
+        "prompt_tokens": 421,
+        "total_tokens": 5197
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/CondensedMatter",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "8135084144e61bb425305e99cf21f7deb45471dd075d05dcefbe58178ff47b79",
+      "difficulty": "medium",
+      "elapsed_ms": 655.29,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "166c029d121666b1de6531cc530ba890463e6134c828ae43cf2bcaadee594186",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "target_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 495,
+        "prompt_tokens": 485,
+        "total_tokens": 980
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "28425bfee0297f39da569bfe1df89829671c6060b21ad743a9f14f1f091eca23",
+      "difficulty": "medium",
+      "elapsed_ms": 733.7,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "cbb13b5397ce92ac2630a5e01fe2f1f38b142cb4d6e59df84f8e33a74304b14e",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2847,
+        "prompt_tokens": 432,
+        "total_tokens": 3279
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "7fef5f63f0adac3bfa4c664fdf59b8cfd798a9f37eb049a5045f74d53374da94",
+      "difficulty": "medium",
+      "elapsed_ms": 949.42,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3a9dde7bc8195bee2a31a8b83ade398633fa682417d3c9b15b181b5b0298576f",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "d7ee97ca2fdfd7f688607bacce592ac1dea5f855498b8b4ddfe098600e7cd8c0",
+      "target_id": "f3_m10_unitary_purity_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 451,
+        "prompt_tokens": 474,
+        "total_tokens": 925
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "3d1ddf2a3e78fd938b276c54d2949675e5c47e0b8266e15ef87186eb23b40aca",
+      "difficulty": "hard",
+      "elapsed_ms": 1097.07,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "8c81d14435031b20c533f071a731385f7af636d2310fa9dd6388caafe33f45b0",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1060,
+        "prompt_tokens": 356,
+        "total_tokens": 1416
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/InformationThermodynamics",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "f126ec77abced7a409c9be9b7cd0e7df22dc3089364148c50bcf9ce64b254886",
+      "difficulty": "hard",
+      "elapsed_ms": 120.05,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "8d43bd7f08619baf31ade8d0ecefd227698951a04a95480145341612feaf830f",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "7ed70a67599d3d7b7fa6a3e786a6b90f89c47f21cdd7dfd23649d37fd440230a",
+      "target_id": "f3_h03_landauer_pigeonhole_nat",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 616,
+        "prompt_tokens": 329,
+        "total_tokens": 945
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "e1a71643eff23af8d7462f51bf80bbc05f6e0de3d11448ad10fd50179a2cef8b",
+      "difficulty": "hard",
+      "elapsed_ms": 6590.5,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "5f3f7345c6100668ea3e8405098534293f3d2b0dd156a91e038cb27ab8b45ca0",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "833b8708bb13977acf3662dff65f22c822bd605d569280e72d1caccfff60e667",
+      "target_id": "f3_h05_three_layer_orders_entropy",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 6984,
+        "prompt_tokens": 358,
+        "total_tokens": 7342
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "0a654b7c8f901b8e01aecd8fe7227a3e38aaf635ed2a8a6d3b8cd704ad4ea197",
+      "difficulty": "hard",
+      "elapsed_ms": 11436.66,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3315584793778a2e3871ea090a98926f1e8c84ee6f32d7bf5abb2f88e3eec920",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "target_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 6138,
+        "prompt_tokens": 446,
+        "total_tokens": 6584
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/GUT",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "483604bf16516c5204d3bd22b573f1ab3a0f877f76c8a5a9efc072c06ba2405c",
+      "difficulty": "hard",
+      "elapsed_ms": 1012.63,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "2265ffe8485ead816be0eae39b7940420887e756ccf2584bea9348e8b12887fe",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "4cc1a3ecef1529c372aa546b354b5941982b01921e5d4a35cdfab552dd602499",
+      "target_id": "f3_h09_fms_higgs_covariance_expansion",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1260,
+        "prompt_tokens": 544,
+        "total_tokens": 1804
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "1ffd9ed48d88f3f8880c728b2d1d5235f753213ce261eea5cce7e821ab15d02b",
+      "difficulty": "frontier",
+      "elapsed_ms": 20460.45,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "23837b59b5e3565ba68e01a591626c27bd9ff7a34b08a270386909cd35feff9f",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4403,
+        "prompt_tokens": 428,
+        "total_tokens": 4831
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "1f612e58927a0629992656321a70df2035047af67b082055258988e9fdee28f5",
+      "difficulty": "frontier",
+      "elapsed_ms": 1144.01,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "dada569613a1c5d4329cc366ddc2f81b6d1ecaadec135018650299cddcee3a76",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 377,
+        "prompt_tokens": 434,
+        "total_tokens": 811
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "bbdc9ffe0129bcd31db22af62254efba4011094720742d4c8e91f5df5ed4e0aa",
+      "difficulty": "frontier",
+      "elapsed_ms": 29210.82,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "53d492f953ed7f59aaa6697ca62c5da7296d91e92302af495cc0045984a6faa6",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 13823,
+        "prompt_tokens": 411,
+        "total_tokens": 14234
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "29cd7026310bfec12c1a4428405aa7f4197ac9fec2529486710bc4d455e15125",
+      "difficulty": "frontier",
+      "elapsed_ms": 3227.55,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "960676c48bd9246882e6c3f3d43f42ff1c16200d05fd78313a8dfee23302e614",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4457,
+        "prompt_tokens": 474,
+        "total_tokens": 4931
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "f133da0f206c98d27290b28e0a5430abb041de814c520104381245b48bd466eb",
+      "difficulty": "frontier",
+      "elapsed_ms": 2718.63,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "cf5591ee7308c4b3c263acf7f9fd0dc71b6a4fd4eff246480623257fb5bb220e",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3602,
+        "prompt_tokens": 495,
+        "total_tokens": 4097
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Complexity",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "d58de3d863fe0f4b8679ef198dfe52d8435b770fcd53d191a4ddd3b7f0f7ca4d",
+      "difficulty": "easy",
+      "elapsed_ms": 19255.78,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "40b8fee5229f6f72ad153073d6445805c0bdc3601fe7495a84e7b254a9c46743",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "0ef4f8e19bf4bbdd8ccfaca2514214ccfef6dde6d92f207cf25cd45bd1a0e2ad",
+      "target_id": "f3_e03_random_sat_first_moment",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2121,
+        "prompt_tokens": 499,
+        "total_tokens": 2620
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "15697fa5b0566fe9909b8100f1cfb36c34e97a11de19e3710b2f9f9a2d33c72c",
+      "difficulty": "medium",
+      "elapsed_ms": 2031.44,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "13981831a51b29a9577201021a87f037e04c0a7fb1aeeeaa1e3b66b4965cb99f",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "target_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4506,
+        "prompt_tokens": 881,
+        "total_tokens": 5387
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/CondensedMatter",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "7c2d783bb5ffb87803215d21a24f589edc5522cd745e3fa728cb53f1b32c939f",
+      "difficulty": "medium",
+      "elapsed_ms": 964.39,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "4a776df70ee7d51487e49538754e16098cdc7d05c73e62f788f2f9170448df10",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "target_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1476,
+        "prompt_tokens": 720,
+        "total_tokens": 2196
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "48105fc6b2ddbd4b6066d66c00c36268d4c371c045cb61ef75fc339491701784",
+      "difficulty": "medium",
+      "elapsed_ms": 11273.14,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "669b04c0157964086f4663f26129b8b5a006df3700dc123389cde34d60618395",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2504,
+        "prompt_tokens": 676,
+        "total_tokens": 3180
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "abf25e21ffc7d4daa5e80bfd1396440315dbe157092e8fc8df60a152d9e05805",
+      "difficulty": "hard",
+      "elapsed_ms": 20554.52,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "49bf212094fe07d4a713af407b206ef4f873fc18b7c148fbc87226b5503f3f77",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 6454,
+        "prompt_tokens": 787,
+        "total_tokens": 7241
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "e31b746d876ada060550d88134830743a5e6d0c1d00ee3fe1ff9abe88f045fa1",
+      "difficulty": "hard",
+      "elapsed_ms": 27396.87,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "fcc6fd56488be3d2ced13a724274661dfd77aa1ab5ceab4cec29a8301f67ce3c",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "833b8708bb13977acf3662dff65f22c822bd605d569280e72d1caccfff60e667",
+      "target_id": "f3_h05_three_layer_orders_entropy",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 13594,
+        "prompt_tokens": 824,
+        "total_tokens": 14418
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "ca20539c0afc56e43d74e1ab6ca8c09edb988c48d86d0d4a4d19dd9617802a26",
+      "difficulty": "hard",
+      "elapsed_ms": 15380.26,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "c6ad9c66b90f73a71311326117dddffd63252323b891234ccde2a7c410a7965b",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "target_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 12913,
+        "prompt_tokens": 914,
+        "total_tokens": 13827
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "deb2f98a059ca3e1c500b609984a847c32192e42af8fc963b46f7824cbc8e429",
+      "difficulty": "frontier",
+      "elapsed_ms": 1847.07,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "8881e05244618fb508d89c8de36100333b264949bfce2987b3255f4727ef9c58",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 8453,
+        "prompt_tokens": 852,
+        "total_tokens": 9305
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "e71e9f9f726196c630be84bbab344a7b59ab456a406217f493d2b02a4cfd0c94",
+      "difficulty": "frontier",
+      "elapsed_ms": 20813.12,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "b4a303b7f15fbd6a3f97cae0ec3f295a2613e3ccc1ed5c9ff79c969d5f25c081",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2605,
+        "prompt_tokens": 619,
+        "total_tokens": 3224
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "6454d764be99969f1f646eafc061998557122deca1fab272e454dcf33f642780",
+      "difficulty": "frontier",
+      "elapsed_ms": 25388.4,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1f8d2c922b8ed49f8933c84995482f272e221858da75dc0cbed8e89406601533",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 14067,
+        "prompt_tokens": 861,
+        "total_tokens": 14928
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "cc2a09fe4891e691f8e7951bef43873c68c73372889efbe516aa39c7cebf592b",
+      "difficulty": "frontier",
+      "elapsed_ms": 12763.99,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1bbf06a8f630084f5e85dd0c3009461727d1ed22d07a49286c42672858036843",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3889,
+        "prompt_tokens": 694,
+        "total_tokens": 4583
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "7bda66fc2f4073f16091f8b555002bc7859b0fc565fd354aaae41d57a48e7f61",
+      "difficulty": "frontier",
+      "elapsed_ms": 24260.86,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "d83439f47a9d146b25c8ff3de72ac41e78ffcf266caef2295fbc3682042676eb",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 5083,
+        "prompt_tokens": 897,
+        "total_tokens": 5980
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Complexity",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "7c2537c4de5255926bbf2063ce60e355efa11e85b01df73ea9f7b4d652e13dd7",
+      "difficulty": "easy",
+      "elapsed_ms": 860.0,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "9c4fb218a6a3f54ed9c8445a8a51271643d936f2596a48e93ed3ff77730470e2",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "0ef4f8e19bf4bbdd8ccfaca2514214ccfef6dde6d92f207cf25cd45bd1a0e2ad",
+      "target_id": "f3_e03_random_sat_first_moment",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 8400,
+        "prompt_tokens": 747,
+        "total_tokens": 9147
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "69ae25ddbf49762649b74072c540663bc74b3cc64e2505ff5552119bb0066046",
+      "difficulty": "medium",
+      "elapsed_ms": 1413.13,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "e89178ec940ab2aa2913de1e12c28d71504fcf7629150eb4173845c8f3506c70",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "target_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3677,
+        "prompt_tokens": 875,
+        "total_tokens": 4552
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "b02348671ac133fdcd98f92cfc0cf9b3fd2d80fed90c02070d863f8240d03fd8",
+      "difficulty": "medium",
+      "elapsed_ms": 2186.54,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "b8900a096e79d3c460837b54624607788ba5285f37cfc7714db551e48ebe825b",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3455,
+        "prompt_tokens": 878,
+        "total_tokens": 4333
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "fe6bd1307b7c195889a48cc4f90221d21f27f67ce0a722501a30ebe667392866",
+      "difficulty": "hard",
+      "elapsed_ms": 1840.55,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "7d42a931c79f538593b514cd3eefd5bc55ee2ae4c6680d9f81b2f5cbeec6c000",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 956,
+        "prompt_tokens": 807,
+        "total_tokens": 1763
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "ad65299a645706bfb5156884dc0948624f64dab45f7f3f51f4a76109d146bb14",
+      "difficulty": "hard",
+      "elapsed_ms": 15110.09,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "db0951cb58ec3cd1135c22ccc8d9a1e2efbce846354ab3252f505c0f67964c02",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "833b8708bb13977acf3662dff65f22c822bd605d569280e72d1caccfff60e667",
+      "target_id": "f3_h05_three_layer_orders_entropy",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 7805,
+        "prompt_tokens": 791,
+        "total_tokens": 8596
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "c148dfd253cb91a803de041182b032c889fce6d1c7e5d011cede99515fc8fa90",
+      "difficulty": "hard",
+      "elapsed_ms": 2674.05,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1401ab58a85108b04e6f59761cf32139cca9dacdbb29c268384462cd804fad96",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "target_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 6106,
+        "prompt_tokens": 887,
+        "total_tokens": 6993
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "5d807cd0db7746eb10fa40b50f2355a865de8ff94070683d16729a073f9dccdc",
+      "difficulty": "frontier",
+      "elapsed_ms": 1529.1,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "7b0da5b9dc364dd16700a6bb18352d48a5edf58b5f9243df9b3aaa942cd6e39f",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 9099,
+        "prompt_tokens": 883,
+        "total_tokens": 9982
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "4761e11d2277012955595f3fff35409bf108149a134f4f5ca35bccb533fe3383",
+      "difficulty": "frontier",
+      "elapsed_ms": 5816.42,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "fb9216cdef98a1e7172d7f67b89f5c0ab488ede41e907ca9df74bd5aafe82deb",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1772,
+        "prompt_tokens": 857,
+        "total_tokens": 2629
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "baseline",
+      "axioms": [],
+      "candidate_sha256": "d723a9ec7e09cf13ceac3d475f8c25e6122233535c601123cf8b4010b8745f48",
+      "difficulty": "frontier",
+      "elapsed_ms": 31938.41,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "f86dee117bb2eed5022579f604badefc5d983942db92bdc7894b9343fab116c9",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 13996,
+        "prompt_tokens": 860,
+        "total_tokens": 14856
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "5fe51e77ed3da81220d73101f9db96ba190cfe9c06e7fbe33c735bd5ed07d85d",
+      "difficulty": "frontier",
+      "elapsed_ms": 2504.32,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "4b00cc2f4d67acd28765e761bad1cac08edefb5b30eea38f94fe7c8ce8c1f150",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3541,
+        "prompt_tokens": 913,
+        "total_tokens": 4454
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "baseline",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "3ba9d69416a634c5177a5269aa932402d4b1c6ad5b406e6a097363d136c4004b",
+      "difficulty": "frontier",
+      "elapsed_ms": 1623.44,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "f885c2e90f611286bf484515488dace7b444d1041a64801d586d917db56c990e",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2718,
+        "prompt_tokens": 968,
+        "total_tokens": 3686
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/AlgorithmicInfo",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "871867d951fe23f8e4986fc4d8ad0f236772b08da0398fa6e839ceceb946fa18",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Foundations.AlgorithmicInfo.KolmogorovUncomputable",
+          "PhysProof.Foundations.Computability.BlindSpot",
+          "PhysProof.Foundations.Computability.CounterUniversality.RecursiveEnumeration",
+          "PhysProof.Foundations.ComputableAnalysis.EncodedGaussianMatrix",
+          "PhysProof.Targets.SpectralGapUndecidability"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 37,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 944.0,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "14d7ba7d0027f642f1ec2e0f3a73be60c6e1806c904a79d7989828395d2cff41",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "c202abdbe9f60e12c9dbc1f437f5feb601ac7fb192291e90026a5a7b6694fa3d",
+      "target_id": "f3_e02_busy_beaver_evaln_dom",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 182,
+        "prompt_tokens": 1239,
+        "total_tokens": 1421
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Complexity",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "31b8ced447ae8cf3fef64c437778c1ab205399c38fb26a2024f6062fcd183f08",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 13,
+        "hit_modules": [
+          "PhysProof.Foundations.Complexity.RandomSAT"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 3,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 667.36,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "b4829a3621c210204d0bc63ca5a97d96e9f1c5ff3c44bfcd1d599637b33b47c6",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "0ef4f8e19bf4bbdd8ccfaca2514214ccfef6dde6d92f207cf25cd45bd1a0e2ad",
+      "target_id": "f3_e03_random_sat_first_moment",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 110,
+        "prompt_tokens": 920,
+        "total_tokens": 1030
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/InformationTheory",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "d5633e2247be9cf0100149aea995cc6b8dcaebde1ce5238defbd2594c46f80ad",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+          "Mathlib.MeasureTheory.Function.L1Space.Integrable",
+          "Mathlib.MeasureTheory.Integral.IntervalIntegral.Basic",
+          "Mathlib.MeasureTheory.Measure.Lebesgue.Basic"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 886.19,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "57a5c23198615f41bd6b96f439e8905b83e50997da42eb2e61ef089c86afd3ec",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "63fe5d724e380e3c091dfc6603e2fc77a5ae9ec71c2b4ce23c7bcac9a2bc0691",
+      "target_id": "f3_e04_position_integral_window",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 388,
+        "prompt_tokens": 1220,
+        "total_tokens": 1608
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "e74fa8a6a585fa0045846fca975bda76ccb89e15ec3d4c83630c14957370f31e",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.InnerProductSpace.PiL2",
+          "PhysProof.Physics.Classical.Hamiltonian",
+          "PhysProof.Physics.Classical.Lagrangian"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 11,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 869.29,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "298163e28ba30e79665145f441f668505b730fc579fa3a89457bfccf0554bb67",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "ef57d8b8cb3c54d1f935acb92a6c3aee9ae098a1a28cea4615ffdb01c1aee584",
+      "target_id": "f3_e08_symplectic_form_skew",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 195,
+        "prompt_tokens": 1404,
+        "total_tokens": 1599
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "f90ca7636580e53877a31a38eb4eac54b9f4a4742351d7d56d400b1e70ab7f2b",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Inv",
+          "Mathlib.Analysis.Calculus.MeanValue",
+          "Mathlib.Analysis.SpecialFunctions.Pow.Deriv",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv",
+          "Mathlib.MeasureTheory.Integral.IntervalIntegral.FundThmCalculus",
+          "PhysProof.Physics.Gravity.CovariantEntropyBound"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 11,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 1024.85,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "fbe4c825f61881389235b8a801e6338f41588f6131616e453230c573d2ab95e8",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "55bdf3b28f12c9868ea47049af1fcebada72c2b85fba0d69f8563cbc631dbcd7",
+      "target_id": "f3_e09_raychaudhuri_area_pos",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1051,
+        "prompt_tokens": 1381,
+        "total_tokens": 2432
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/ItFromBit",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "05797de9b6ac01ac773a820efb0087cd4470a9a03e0b33bce25d457803842897",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 3,
+        "hit_modules": [
+          "PhysProof.Foundations.ItFromBit.AnswerLimit",
+          "PhysProof.Foundations.ItFromBit.YesNoQuestions"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 3,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 834.8,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "828fac838029f18ea7c7dfd299bee081ab459eedeed34f880fac11a8bd84a020",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "40b5af49ab143487d43f891bafbdcd4345b87bf3ae4695c7b4cfd3ec1097b2f1",
+      "target_id": "f3_m02_random_access_sqrt_expansion",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1069,
+        "prompt_tokens": 605,
+        "total_tokens": 1674
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "bd64792eb6044b180008424eb650b6a83886be592b7a72693a550c8a63a54c15",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Abs",
+          "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether",
+          "PhysProof.Physics.Classical.DiscreteMechanics.Variational"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1073.75,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "4c5f4c3455c4bfa66a4cda2246c7f45a336205214b110fa042de9723555cd207",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "target_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 812,
+        "prompt_tokens": 1571,
+        "total_tokens": 2383
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/CondensedMatter",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "63c81536c92b3befe3480da6acaaf7df9048da7e4426d3089406b07f2703e96d",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Add",
+          "Mathlib.Analysis.Calculus.Deriv.Inv",
+          "Mathlib.Analysis.Calculus.Deriv.Mul",
+          "Mathlib.Analysis.Calculus.Deriv.Pow",
+          "Mathlib.Analysis.Calculus.MeanValue",
+          "Mathlib.Analysis.SpecialFunctions.ExpDeriv",
+          "Mathlib.Topology.Order.IntermediateValue"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 13,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 719.6,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "003eb4e593ab1c57283fb0fefcaacc9a40fa9914b84767f004a150e5bebb3a5f",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "target_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 497,
+        "prompt_tokens": 1212,
+        "total_tokens": 1709
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "971a6b0c7e34b28c13f9ba4be4bc88834803110f15fa1500c9da058c97afbd82",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Physics.Gravity.NewtonianEntanglement",
+          "PhysProof.Physics.Quantum.ClassicalMediator",
+          "PhysProof.QuantumInfo.Entanglement"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1547.2,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "158922cf71d72ec347ba23b7c7314fef819fe40e7baf34daa1cd09adf5700809",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2504,
+        "prompt_tokens": 1303,
+        "total_tokens": 3807
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "284991e1aebed2ac2788079bb363222fddc77a03e53b3d48493f333be925cd78",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Data.Matrix.Basic",
+          "Mathlib.LinearAlgebra.Matrix.Trace",
+          "Mathlib.LinearAlgebra.UnitaryGroup"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 13,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1041.01,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "73173dee4d1e56bae63067e68f34c4eb9bd81e9df62e8037ac7b7241261059dd",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "d7ee97ca2fdfd7f688607bacce592ac1dea5f855498b8b4ddfe098600e7cd8c0",
+      "target_id": "f3_m10_unitary_purity_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 455,
+        "prompt_tokens": 1178,
+        "total_tokens": 1633
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "b651acb14a43029ac8bc1299e3a526026dee4b15c7a2e72179f752aba0d02493",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2CharacterSphere",
+          "PhysProof.Algebra.LieGroup.SU2Haar",
+          "PhysProof.Algebra.LieGroup.SU2HaarOrthogonality",
+          "PhysProof.Algebra.LieGroup.SU2PolynomialUnitarity"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 11,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 7418.66,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "da8a45c7b30076f52b3ccf26fa7fe2f36fc8cdf9e9f7cf185bb7a6360f2d6342",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1739,
+        "prompt_tokens": 1094,
+        "total_tokens": 2833
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/InformationThermodynamics",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "866a48972cbfce092af734b93ede47fad01ca3e5d33c463472d21c57fd254724",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 0,
+        "hit_modules": [],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 0,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 130.52,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "8d430a98c95dcec809fbd8989fbfb7a2c46f050c84768f3c2e7452377cb5e02d",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "7ed70a67599d3d7b7fa6a3e786a6b90f89c47f21cdd7dfd23649d37fd440230a",
+      "target_id": "f3_h03_landauer_pigeonhole_nat",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 599,
+        "prompt_tokens": 396,
+        "total_tokens": 995
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "18c1526f973920d8877f3d949a3056f4e93ef12ce883e9be400856a995a73187",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Base",
+          "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersCount",
+          "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersRatio",
+          "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersSharp",
+          "PhysProof.Foundations.Pregeometry.ThreeLayerOrdersUpper"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 1091.7,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "bb6e1a0ca8623fcf23413b067f0c5319acd06072bb62153a531a584727ec8462",
+      "rc": 0,
+      "round_idx": 1,
+      "statement_header_sha256": "833b8708bb13977acf3662dff65f22c822bd605d569280e72d1caccfff60e667",
+      "target_id": "f3_h05_three_layer_orders_entropy",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1062,
+        "prompt_tokens": 1220,
+        "total_tokens": 2282
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "38ed6e1bd8ca85ea9587303835259d4151378b0e25c806b49935bdca2ddc8914",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv",
+          "PhysProof.Physics.Classical.DiscreteMechanics.Variational",
+          "PhysProof.Physics.Classical.Symplectic.Basic"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 8268.33,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "39f965748cf228e4c5ebc88fe359b39ee0506377091c0d48a582ef9ae3d5ff3f",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "target_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2372,
+        "prompt_tokens": 1528,
+        "total_tokens": 3900
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/GUT",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "62101e5b3a1a9abe878ae81f4ab55a2cec47b1ff6867a6f7cb958a55ef6edb90",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Probability.Moments.Covariance",
+          "PhysProof.Physics.QFT.Constructive.HaarPointExpectation",
+          "PhysProof.Physics.QFT.Constructive.WilsonGibbsMeasure"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 12,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 869.04,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3200b20a04354737703dc64acef0f5255217ee419246b0ffe5dfe7ff4b844834",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "4cc1a3ecef1529c372aa546b354b5941982b01921e5d4a35cdfab552dd602499",
+      "target_id": "f3_h09_fms_higgs_covariance_expansion",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 831,
+        "prompt_tokens": 1381,
+        "total_tokens": 2212
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "7fbc0073b22fae50582efd2ae7f9a5237ce2af0504d5d1754692bd1f1b098387",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Wigner6j",
+          "PhysProof.Foundations.Pregeometry.BarrettCraneRecoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 5,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1775.68,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1a34def95246463158aa21319000b672b36a6ab1b7fc62b6ed645e7399e9d7eb",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 5627,
+        "prompt_tokens": 1542,
+        "total_tokens": 7169
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "2d63478448f7d2a3332b59abb83e9c67352b06a15587a1ee7d455c20b0bf1f76",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Irreps",
+          "PhysProof.Algebra.LieGroup.SU2Racah6j",
+          "PhysProof.Algebra.LieGroup.SU2Recoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 9,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1227.55,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3ef42fd7d4734fbd45db5bd9a3d1c282e977307432a25e19ca9d6905b565deaa",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 344,
+        "prompt_tokens": 1521,
+        "total_tokens": 1865
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "7cb597bc76d853ee9e63e7c102eb53743526fc06fcfb807fdbe675e92a0c4604",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Combinatorics.SimpleGraph.Extremal.Turan",
+          "Mathlib.Combinatorics.SimpleGraph.Triangle.Removal",
+          "PhysProof.Foundations.Pregeometry.PartialOrderCount"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 0.0,
+      "errors": [
+        "statement_pin_violation:Unauthorized top-level declaration/command smuggled after pinned theorem body"
+      ],
+      "failure_reason": "prefilter_failed:statement_pin_violation:Unauthorized top-level declaration/command smuggled after pinned theorem body",
+      "gate_verdicts": {
+        "axiom_tier_check": "skipped",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "fail",
+        "stock_lean_v4_37": "skipped"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "5b58c94ca396f8235be3101457e17489e1918bf963e0d160458cf404494bf5a8",
+      "rc": -1,
+      "round_idx": 1,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 15611,
+        "prompt_tokens": 1201,
+        "total_tokens": 16812
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "de068e6df3c02e02df37e0292713980ecd878fc8c8926163e41113b0818b1db1",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv",
+          "Mathlib.Analysis.SpecificLimits.Normed",
+          "Mathlib.NumberTheory.Real.Irrational"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 2199.36,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "6005be326964c13851359c0d19c8c85215286cbcd28dc16aaae2ba42d1a862e9",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3575,
+        "prompt_tokens": 1353,
+        "total_tokens": 4928
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "1109e83488ee26fd296c7fdbe43dcbd5598fa281d72cfbd1b054cf175a94b444",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Matrix.PosDef",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+          "PhysProof.Physics.Quantum.Pauli"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 12,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 6527.17,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1622ba37f5565fd65c85ce9aabe2460e71aaf0b86cac84e99cab8d851bf35a83",
+      "rc": 1,
+      "round_idx": 1,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3160,
+        "prompt_tokens": 1101,
+        "total_tokens": 4261
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/InformationTheory",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "cdf8703dd666120eef01dc9fbf166a51480b726602cfa3cfe2dd8d7f830aca8d",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Basic",
+          "Mathlib.MeasureTheory.Function.L1Space.Integrable",
+          "Mathlib.MeasureTheory.Integral.IntervalIntegral.Basic",
+          "Mathlib.MeasureTheory.Measure.Lebesgue.Basic"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "easy",
+      "elapsed_ms": 932.44,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "50251e6f99438e6d0a2be9c51ee662ce90d23963568d2d4ac6de870dcaa7919d",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "63fe5d724e380e3c091dfc6603e2fc77a5ae9ec71c2b4ce23c7bcac9a2bc0691",
+      "target_id": "f3_e04_position_integral_window",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 541,
+        "prompt_tokens": 1619,
+        "total_tokens": 2160
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "bf4293b1a1f02ec5b3f94a12297ad486fece1985a6925a92635c7fef8a0a3d6e",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Abs",
+          "PhysProof.Physics.Classical.DiscreteMechanics.DiscreteNoether",
+          "PhysProof.Physics.Classical.DiscreteMechanics.Variational"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1443.63,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "b2540f03f78d4704f896ed545d1f6cc5c507f02fa67afd4c0c4b24c736d7487f",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "235427fe1a9b054d13372085899178c90459d864a9cdf00ce256e7a8cfac6118",
+      "target_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 890,
+        "prompt_tokens": 2018,
+        "total_tokens": 2908
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/CondensedMatter",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "39e5c81fad300276b98c770ade92dee506ffffcaa4f3db9f35e97f249c7665a4",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Add",
+          "Mathlib.Analysis.Calculus.Deriv.Inv",
+          "Mathlib.Analysis.Calculus.Deriv.Mul",
+          "Mathlib.Analysis.Calculus.Deriv.Pow",
+          "Mathlib.Analysis.Calculus.MeanValue",
+          "Mathlib.Analysis.SpecialFunctions.ExpDeriv",
+          "Mathlib.Topology.Order.IntermediateValue"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 13,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 922.19,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "9305d6ba4d9ec61acd3d3b1ac8dd2129c81251d1f9f079c9ac97ed552d55e991",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "target_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 545,
+        "prompt_tokens": 1449,
+        "total_tokens": 1994
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "7e4814461b65e0311dfe38e7094bbb8cc070a4c920228388efeb72c929893a55",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Physics.Gravity.NewtonianEntanglement",
+          "PhysProof.Physics.Quantum.ClassicalMediator",
+          "PhysProof.QuantumInfo.Entanglement"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 2233.39,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "d80de5b9fe814bfcfc62e8add23ae2bfdf3f5fe17f1654276091a8ede6bc9034",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4761,
+        "prompt_tokens": 1773,
+        "total_tokens": 6534
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "4aaa902284a5da70895b187103f87b32cc98a69991229894248231205c7ffb5a",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Data.Matrix.Basic",
+          "Mathlib.LinearAlgebra.Matrix.Trace",
+          "Mathlib.LinearAlgebra.UnitaryGroup"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 13,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1401.08,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "043cddc6d3aa8df85baf787e8197de8865a60147ff17bfd9e74305ffe831b8e8",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "d7ee97ca2fdfd7f688607bacce592ac1dea5f855498b8b4ddfe098600e7cd8c0",
+      "target_id": "f3_m10_unitary_purity_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 437,
+        "prompt_tokens": 1624,
+        "total_tokens": 2061
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "b2c1898d9771f7203d316b97ee4953e0037bbb6cc25a83b2deafef34687424c1",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2CharacterSphere",
+          "PhysProof.Algebra.LieGroup.SU2Haar",
+          "PhysProof.Algebra.LieGroup.SU2HaarOrthogonality",
+          "PhysProof.Algebra.LieGroup.SU2PolynomialUnitarity"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 11,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 11084.81,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "4265f1be4d1ac563336b78ee20b980cef65a09e2ba3c91f57926e1ddbd3a0d21",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 11448,
+        "prompt_tokens": 1552,
+        "total_tokens": 13000
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Classical",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "26367a78230eb26a1bf8434347560a70b96c915827ccee4f6f58bb454450ce18",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Deriv",
+          "PhysProof.Physics.Classical.DiscreteMechanics.Variational",
+          "PhysProof.Physics.Classical.Symplectic.Basic"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 4201.49,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "15e6a0d785f2eda61ec3647f652caf3711403f86bda3f07c260f72bd37b639cd",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "b45d94aa943589d4e9cb77788a435aa5e669f0e7d6450b67913c923048aec662",
+      "target_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 782,
+        "prompt_tokens": 1980,
+        "total_tokens": 2762
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/GUT",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "97840603cf98b5ef5889654fd44fffe8c042a3ec0f44d5f8ee831c8e4e0d2227",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Probability.Moments.Covariance",
+          "PhysProof.Physics.QFT.Constructive.HaarPointExpectation",
+          "PhysProof.Physics.QFT.Constructive.WilsonGibbsMeasure"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 12,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 948.38,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "35badae5631919b4d850f5467b927e5941b88c9a48787364e688e7353cddd64f",
+      "rc": 0,
+      "round_idx": 2,
+      "statement_header_sha256": "4cc1a3ecef1529c372aa546b354b5941982b01921e5d4a35cdfab552dd602499",
+      "target_id": "f3_h09_fms_higgs_covariance_expansion",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1095,
+        "prompt_tokens": 1722,
+        "total_tokens": 2817
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "838ff67dd7d50099a7e9a41801f0db23b214332c49c98c8139d97f9c26918a94",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Wigner6j",
+          "PhysProof.Foundations.Pregeometry.BarrettCraneRecoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 5,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1214.34,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "7df43fe0d3c5ab8ba062d96e81fbefbfd11f2dfb73b88c798be20462424df3e0",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2649,
+        "prompt_tokens": 1990,
+        "total_tokens": 4639
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "f817db8918fa39a5c187b63d7f90830fa21cf89149a96de014a933629de613f9",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Irreps",
+          "PhysProof.Algebra.LieGroup.SU2Racah6j",
+          "PhysProof.Algebra.LieGroup.SU2Recoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 9,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1270.78,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "844205832b8a195110d0887e60507e1d3225fb5c550fa35a908435c75b5ddd23",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 275,
+        "prompt_tokens": 1984,
+        "total_tokens": 2259
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "399b02ff77c7f32041c8a98866c846b86aa870e27a837c3604727c7c64560c80",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Combinatorics.SimpleGraph.Extremal.Turan",
+          "Mathlib.Combinatorics.SimpleGraph.Triangle.Removal",
+          "PhysProof.Foundations.Pregeometry.PartialOrderCount"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 0.0,
+      "errors": [
+        "statement_pin_violation:Unauthorized top-level declaration/command smuggled after pinned theorem body"
+      ],
+      "failure_reason": "prefilter_failed:statement_pin_violation:Unauthorized top-level declaration/command smuggled after pinned theorem body",
+      "gate_verdicts": {
+        "axiom_tier_check": "skipped",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "fail",
+        "stock_lean_v4_37": "skipped"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "adacd2e133bbec4bc577c7c22db8a7e3992498b9220782f09c4038b737006d08",
+      "rc": -1,
+      "round_idx": 2,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 14507,
+        "prompt_tokens": 1305,
+        "total_tokens": 15812
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "90450e207328bb725f1752f6524522d9d0209441390a59f2381f1e8199407eeb",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv",
+          "Mathlib.Analysis.SpecificLimits.Normed",
+          "Mathlib.NumberTheory.Real.Irrational"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1881.69,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "b3752e6a1f18c7af2f8a50cd818d62046958e9367701be904bd9680965902ece",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4446,
+        "prompt_tokens": 1806,
+        "total_tokens": 6252
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "941105d03ce574789115cb15185d3911a382b999ed4fab54811c25ff03f99996",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Matrix.PosDef",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+          "PhysProof.Physics.Quantum.Pauli"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 12,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1834.55,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "9adef01455ae4ea576ab5e898a45773cfb71f427c35307460469db9dd6e1be0b",
+      "rc": 1,
+      "round_idx": 2,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2778,
+        "prompt_tokens": 1510,
+        "total_tokens": 4288
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/CondensedMatter",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "5ec4f527565893d78863a693948813fcb9f2b05604ad1549182527765fef92f5",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Calculus.Deriv.Add",
+          "Mathlib.Analysis.Calculus.Deriv.Inv",
+          "Mathlib.Analysis.Calculus.Deriv.Mul",
+          "Mathlib.Analysis.Calculus.Deriv.Pow",
+          "Mathlib.Analysis.Calculus.MeanValue",
+          "Mathlib.Analysis.SpecialFunctions.ExpDeriv",
+          "Mathlib.Topology.Order.IntermediateValue"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 13,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 970.85,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "715e6329ad9c85014b2f9b5e8166200f969beee458c25a35c22935094d94b82e",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "aefb788bf1f95e47e8ae0726d506f2753311341c83cee70143d82f757e3781ed",
+      "target_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1136,
+        "prompt_tokens": 1447,
+        "total_tokens": 2583
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Gravity",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "53c19a0279431871f43cb1dbf87ec021b0cc90bc650dc645565a49a83926725c",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Physics.Gravity.NewtonianEntanglement",
+          "PhysProof.Physics.Quantum.ClassicalMediator",
+          "PhysProof.QuantumInfo.Entanglement"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "medium",
+      "elapsed_ms": 1108.35,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "a8ab0098fee5db3418ba44914f7b0dae4636d18ce7dd278ea39e03e2f3c4d08b",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "e18502ce22f48e9380a3fe34404b7dfd5d46ce2e3086104e4d5fbb22693626db",
+      "target_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2456,
+        "prompt_tokens": 1758,
+        "total_tokens": 4214
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "1b71fc314545032aa6fe06a9d6b8ae701a46d39593d286696027527efd0f2639",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2CharacterSphere",
+          "PhysProof.Algebra.LieGroup.SU2Haar",
+          "PhysProof.Algebra.LieGroup.SU2HaarOrthogonality",
+          "PhysProof.Algebra.LieGroup.SU2PolynomialUnitarity"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 11,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "hard",
+      "elapsed_ms": 9875.51,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "2878906f84c9126c084b1076486d7af3c02276a32c75522d0fd8584c470a3308",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "5144c8a496d308e4186e8f5a05b1a3e60b71d46e59ee02f84dcc5cce9ebc5bc9",
+      "target_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 1569,
+        "prompt_tokens": 1519,
+        "total_tokens": 3088
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "70018bec8a0b117d02861911139e4d0ade3c534b7148b1bc805106e26c4e757a",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Wigner6j",
+          "PhysProof.Foundations.Pregeometry.BarrettCraneRecoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 5,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 11018.0,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "94a573bc79bcd4a816df9b491b493174f9bbcb92e5dca86b09a0ff236245487a",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "e4abeed5011fd10854b6e32a76d8cdb49118eede9940dd99a8578695e948a6ab",
+      "target_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 4490,
+        "prompt_tokens": 2004,
+        "total_tokens": 6494
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Algebra/LieGroup",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "e09b0c65940a2b5aa5b8d4fafc9bf42ecafb5c45f5bbbdcab550e23e1546319d",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "PhysProof.Algebra.LieGroup.SU2Irreps",
+          "PhysProof.Algebra.LieGroup.SU2Racah6j",
+          "PhysProof.Algebra.LieGroup.SU2Recoupling"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 9,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 1412.28,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "3b88a865e3b582f27a1491067f4988d55c12113c8f974ba16d6f4ce1f80b52da",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "d771fc5121a2fa2f9acfb99ca5c2d46826001fc83ac84f044d85bd3047f89581",
+      "target_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 389,
+        "prompt_tokens": 1968,
+        "total_tokens": 2357
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Foundations/Pregeometry",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [],
+      "candidate_sha256": "09fb975623d68febcfa8575e1c3cbd0cff8369c0f939cb7dd88d3dcdebae9100",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Combinatorics.SimpleGraph.Extremal.Turan",
+          "Mathlib.Combinatorics.SimpleGraph.Triangle.Removal",
+          "PhysProof.Foundations.Pregeometry.PartialOrderCount"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 8,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 21641.05,
+      "errors": [
+        "lean_rc_1"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "35bd6ef12c69959e0608dae6eb20a26eec985802357c664452a02a0d1798d23b",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "c83a9ee9a89c4b05ca6c56961682c44c128e83cf04db11d5d874f78bfab9dcc3",
+      "target_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 15435,
+        "prompt_tokens": 1305,
+        "total_tokens": 16740
+      },
+      "verified": false
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "NumberTheory/Pi",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext"
+      ],
+      "candidate_sha256": "fdebf1aa1f09102672a372a778e33bd68206338faa6846b9b43f7ed40524920d",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.SpecialFunctions.Log.Deriv",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.ArctanDeriv",
+          "Mathlib.Analysis.SpecificLimits.Normed",
+          "Mathlib.NumberTheory.Real.Irrational"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 6,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 2057.92,
+      "errors": [],
+      "failure_reason": "",
+      "gate_verdicts": {
+        "axiom_tier_check": "pass",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "pass"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "1080b6bb28d6449468353bd89f9ef9abec5bd95a2497b51d2d9a45fd38445c9d",
+      "rc": 0,
+      "round_idx": 3,
+      "statement_header_sha256": "3de8b5e41fde4287d85225d2959791bf358b2ec1fd3c4c5360536d1990746ede",
+      "target_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 3703,
+        "prompt_tokens": 1836,
+        "total_tokens": 5539
+      },
+      "verified": true
+    },
+    {
+      "abort_reason": "",
+      "aborted": false,
+      "area": "Physics/Quantum",
+      "arm_id": "compiled_search_2hop_z0lessons",
+      "axioms": [
+        "Classical.choice",
+        "Quot.sound",
+        "propext",
+        "sorryAx"
+      ],
+      "candidate_sha256": "4cfadef411966a1e0ed26f015a78e51b95060ef0902e2d89d2f1d1b0c86445a7",
+      "compiled_search_meta": {
+        "expand_defs": true,
+        "hit_count": 16,
+        "hit_modules": [
+          "Mathlib.Analysis.Matrix.PosDef",
+          "Mathlib.Analysis.SpecialFunctions.Trigonometric.Basic",
+          "PhysProof.Physics.Quantum.Pauli"
+        ],
+        "proof_bodies_stripped": true,
+        "scanned_module_count": 12,
+        "source_file_excluded": true,
+        "source_module_excluded": true
+      },
+      "difficulty": "frontier",
+      "elapsed_ms": 4562.19,
+      "errors": [
+        "lean_rc_1",
+        "disallowed_axioms:['sorryAx']",
+        "sorryAx_detected"
+      ],
+      "failure_reason": "lean_rc_1",
+      "gate_verdicts": {
+        "axiom_tier_check": "fail",
+        "prefilter_forbidden_tokens": "pass",
+        "prefilter_imports_and_context": "pass",
+        "prefilter_statement_pin": "pass",
+        "stock_lean_v4_37": "fail"
+      },
+      "model_canonical_id": "Gemini Neon (XHigh)",
+      "prompt_sha256": "7909c724fb9a311651980af8c9713856d44e0c3bced71654094fd57b8eb365e8",
+      "rc": 1,
+      "round_idx": 3,
+      "statement_header_sha256": "84c042924c30938abcc84f29c8ad7456373564b43ffb6daa70f29e4aaeea9f6c",
+      "target_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard",
+      "tokens": {
+        "accounting_mode": "deterministic_utf8_div4_estimate",
+        "completion_tokens": 2472,
+        "prompt_tokens": 1275,
+        "total_tokens": 3747
+      },
+      "verified": false
+    }
+  ],
+  "per_goal_pairs": [
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 589,
+      "difficulty": "easy",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 1421,
+      "goal_id": "f3_e02_busy_beaver_evaln_dom",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 14785,
+      "difficulty": "easy",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 1030,
+      "goal_id": "f3_e03_random_sat_first_moment",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 852,
+      "difficulty": "easy",
+      "engine_attempts": 2,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 3768,
+      "goal_id": "f3_e04_position_integral_window",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 646,
+      "difficulty": "easy",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 1599,
+      "goal_id": "f3_e08_symplectic_form_skew",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 1536,
+      "difficulty": "easy",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 2432,
+      "goal_id": "f3_e09_raychaudhuri_area_pos",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 1186,
+      "difficulty": "medium",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 1674,
+      "goal_id": "f3_m02_random_access_sqrt_expansion",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 15136,
+      "difficulty": "medium",
+      "engine_attempts": 2,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 5291,
+      "goal_id": "f3_m07_discrete_noether_needs_range",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 2,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 3176,
+      "difficulty": "medium",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 6286,
+      "goal_id": "f3_m08_bkt_rg_hyperbola_invariant",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 10792,
+      "difficulty": "medium",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 14555,
+      "goal_id": "f3_m09_local_cptp_preserves_sep",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 925,
+      "difficulty": "medium",
+      "engine_attempts": 2,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 3694,
+      "goal_id": "f3_m10_unitary_purity_invariant",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 10420,
+      "difficulty": "hard",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 18921,
+      "goal_id": "f3_h01_su2_character_orthogonality",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 945,
+      "difficulty": "hard",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 995,
+      "goal_id": "f3_h03_landauer_pigeonhole_nat",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 30356,
+      "difficulty": "hard",
+      "engine_attempts": 1,
+      "engine_cold_r1": true,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 2282,
+      "goal_id": "f3_h05_three_layer_orders_entropy",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 27404,
+      "difficulty": "hard",
+      "engine_attempts": 2,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 6662,
+      "goal_id": "f3_h08_discrete_translation_noether",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 1,
+      "baseline_cold_r1": true,
+      "baseline_last_failure": "",
+      "baseline_solved": true,
+      "baseline_tokens": 1804,
+      "difficulty": "hard",
+      "engine_attempts": 2,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 5029,
+      "goal_id": "f3_h09_fms_higgs_covariance_expansion",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 24118,
+      "difficulty": "frontier",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 18302,
+      "goal_id": "f3_f01_su2_wigner9j_orthogonality",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 6664,
+      "difficulty": "frontier",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 6481,
+      "goal_id": "f3_f02_su2_recoupling6j_spin_half",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 44018,
+      "difficulty": "frontier",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 49364,
+      "goal_id": "f3_f03_triangle_free_graph_count",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 13968,
+      "difficulty": "frontier",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "",
+      "engine_solved": true,
+      "engine_tokens": 16719,
+      "goal_id": "f3_f06_no_finite_attractor_irrational",
+      "tier": "standard"
+    },
+    {
+      "baseline_attempts": 3,
+      "baseline_cold_r1": false,
+      "baseline_last_failure": "lean_rc_1",
+      "baseline_solved": false,
+      "baseline_tokens": 13763,
+      "difficulty": "frontier",
+      "engine_attempts": 3,
+      "engine_cold_r1": false,
+      "engine_last_failure": "lean_rc_1",
+      "engine_solved": false,
+      "engine_tokens": 12296,
+      "goal_id": "f3_f09_finite_hoeffding_mgf",
+      "tier": "standard"
+    }
+  ],
+  "practice_split_sha256": "18e021f367c740d7f2c8edcfd6d6f019ae118ed45ca54356912e962c49a83a60",
+  "protocol_id": "r7-engine1-benchmark40-heldout-v1",
+  "schema": "physproof-engine1-benchmark40-comparison/v1",
+  "split": "held_out_test",
+  "stage_a_frozen_commit_sha": "b55d4672ac33f238d8f41419b0d6ad4bfdcd3b68",
+  "stage_b_limits": {
+    "alpha": 0.05,
+    "lean_timeout_s": 90,
+    "max_rounds": 3,
+    "token_budget_per_goal": 120000,
+    "total_token_budget": 1200000
+  },
+  "stub_verification": {
+    "max_ms": 1580.41,
+    "median_ms": 710.08,
+    "passed": 20,
+    "results": [
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "easy",
+        "elapsed_ms": 993.26,
+        "full_decl_name": "PhysProof.BusyBeaver.exists_evaln_isSome_of_dom",
+        "goal_id": "f3_e02_busy_beaver_evaln_dom",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "easy",
+        "elapsed_ms": 563.22,
+        "full_decl_name": "PhysProof.RandomSAT.fm_satProb_real_le",
+        "goal_id": "f3_e03_random_sat_first_moment",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "easy",
+        "elapsed_ms": 694.88,
+        "full_decl_name": "PhysProof.InformationTheory.PositionFromBits.integral_window",
+        "goal_id": "f3_e04_position_integral_window",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "easy",
+        "elapsed_ms": 1000.46,
+        "full_decl_name": "PhysProof.Symplectic.canonicalSymplecticForm_skew",
+        "goal_id": "f3_e08_symplectic_form_skew",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "easy",
+        "elapsed_ms": 899.53,
+        "full_decl_name": "PhysProof.Physics.Gravity.RaychaudhuriFocusing.area_pos_of_deriv_eq_mul",
+        "goal_id": "f3_e09_raychaudhuri_area_pos",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "medium",
+        "elapsed_ms": 697.64,
+        "full_decl_name": "PhysProof.ItFromBit.le_sqrt_expansion",
+        "goal_id": "f3_m02_random_access_sqrt_expansion",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "medium",
+        "elapsed_ms": 685.52,
+        "full_decl_name": "PhysProof.DiscreteMechanics.discrete_noether_telescoping_needs_range",
+        "goal_id": "f3_m07_discrete_noether_needs_range",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "medium",
+        "elapsed_ms": 627.69,
+        "full_decl_name": "PhysProof.Physics.CondensedMatter.BKTUniversalJump.kt_rg_hyperbola_invariant",
+        "goal_id": "f3_m08_bkt_rg_hyperbola_invariant",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "medium",
+        "elapsed_ms": 731.47,
+        "full_decl_name": "PhysProof.Gravity.GravitationalEntanglementLimits.local_cptp_prod_mem_productCone",
+        "goal_id": "f3_m09_local_cptp_preserves_sep",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "medium",
+        "elapsed_ms": 1194.15,
+        "full_decl_name": "PhysProof.Physics.Quantum.FiniteRecurrenceVersusShift.unitary_purity_invariant",
+        "goal_id": "f3_m10_unitary_purity_invariant",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "hard",
+        "elapsed_ms": 1580.41,
+        "full_decl_name": "PhysProof.SU2Haar.integral_su2Character_mul_star",
+        "goal_id": "f3_h01_su2_character_orthogonality",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "sorryAx"
+        ],
+        "difficulty": "hard",
+        "elapsed_ms": 83.97,
+        "full_decl_name": "PhysProof.InformationThermodynamics.LandauerErasureCert.pigeonhole_nat",
+        "goal_id": "f3_h03_landauer_pigeonhole_nat",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "hard",
+        "elapsed_ms": 590.63,
+        "full_decl_name": "PhysProof.Pregeometry.ThreeLayer.le_logb_threeLayerCount",
+        "goal_id": "f3_h05_three_layer_orders_entropy",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "hard",
+        "elapsed_ms": 764.21,
+        "full_decl_name": "PhysProof.DiscreteMechanics.discrete_translation_momentum_conservation",
+        "goal_id": "f3_h08_discrete_translation_noether",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "hard",
+        "elapsed_ms": 722.52,
+        "full_decl_name": "PhysProof.FmsMechanism.fmsHiggsComposite_covariance_expansion",
+        "goal_id": "f3_h09_fms_higgs_covariance_expansion",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "frontier",
+        "elapsed_ms": 1050.6,
+        "full_decl_name": "PhysProof.SU2Wigner9j.wigner9j_orthogonality_cols",
+        "goal_id": "f3_f01_su2_wigner9j_orthogonality",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "frontier",
+        "elapsed_ms": 1027.11,
+        "full_decl_name": "PhysProof.SU2RecouplingSpinHalf.recoupling6j_one_minus_minus",
+        "goal_id": "f3_f02_su2_recoupling6j_spin_half",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "frontier",
+        "elapsed_ms": 626.15,
+        "full_decl_name": "PhysProof.Pregeometry.KleitmanRothschild.logb_triangleFreeCount_eventually_le",
+        "goal_id": "f3_f03_triangle_free_graph_count",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "frontier",
+        "elapsed_ms": 627.74,
+        "full_decl_name": "PhysProof.NumberTheory.Pi.HypothesisABarrier.not_tendsto_finite_attractor_pow_mul_irrational",
+        "goal_id": "f3_f06_no_finite_attractor_irrational",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      },
+      {
+        "axioms": [
+          "Classical.choice",
+          "Quot.sound",
+          "propext",
+          "sorryAx"
+        ],
+        "difficulty": "frontier",
+        "elapsed_ms": 641.19,
+        "full_decl_name": "PhysProof.Quantum.Contextuality.StabilizerPolytope.finite_hoeffding_mgf",
+        "goal_id": "f3_f09_finite_hoeffding_mgf",
+        "ok": true,
+        "rc": 0,
+        "tier": "standard"
+      }
+    ],
+    "split": "held_out_test",
+    "total": 20,
+    "total_ms": 15802.35
+  },
+  "sub_neon_open_weights_disabled": true,
+  "trust_tier": "class_c_empirical_unverified_by_kernel"
+}
