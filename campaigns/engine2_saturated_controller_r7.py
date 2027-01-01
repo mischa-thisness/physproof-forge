@@ -2500,7 +2500,7 @@ def independent_rollout_verification(
     relu_max_step_excess = -1e9
     for idx_s, s0 in enumerate(init_states):
         s = list(s0)
-        # Check every step for the first 250 states (incl. all 2n axes) and 1-step + full rollout for all 2000!
+        # Check step 0->1 contraction on every initial state, plus horizon-step (first 250) / 80-step convergence to V <= eps!
         steps_run = horizon if idx_s < 250 else 80
         v0 = _quad(p_nn, s)
         s1 = _independent_plant_step(spec.name, s, ctrl_nn.eval_cmd_float(s))
