@@ -17,14 +17,23 @@ from campaigns.metal_smt_silicon_fuzz import (
     REQUIRED_YOSYS_SYNTH_EQUIV_MODULES,
     RTL_MUTATION_SPECS,
     SCHEMA_METAL_FUZZ_RECEIPT,
+    YOSYS_BLACKBOXES,
+    YOSYS_VERDICT_ERROR,
+    YOSYS_VERDICT_PROVED_EQUIV,
+    YOSYS_VERDICT_UNDECIDED,
+    YOSYS_VERDICT_UNPROVEN,
     MetalFuzzGuardError,
     assert_execute_flag_gate,
     assert_forged_lrat_mutants_killed,
     assert_gcp_credit_and_spot_guard,
     assert_rtl_mutation_floor,
+    assert_yosys_verdicts_honest,
     assert_zero_soundness_disagreements,
     assemble_verified_receipt,
     build_pple_v1_artifact_for_receipt,
+    build_yosys_equiv_script,
+    classify_rtl_fault_outcome,
+    classify_yosys_equiv_result,
     render_metal_smt_fuzz_driver_rs,
     render_rtl_fault_runner_py,
     validate_metal_fuzz_receipt,
@@ -512,6 +521,283 @@ class TestMetalSmtSiliconFuzzGuards(unittest.TestCase):
             tar_p.write_bytes(b"tar")
             with self.assertRaises(MetalFuzzGuardError):
                 m.run_colab_campaign(tarball_path=tar_p, slot="u9", queries=1_000_000)
+
+    def test_tt_um_physproof_guard_uses_no_blackbox_async2sync_recipe(self) -> None:
+        self.assertEqual(YOSYS_BLACKBOXES["tt_um_physproof_guard"], ())
+        self.assertEqual(YOSYS_BLACKBOXES["pp_landauer_counter"], ("pp_popcount8",))
+        self.assertEqual(YOSYS_BLACKBOXES["pp_pmp_firewall"], ("pp_pmp_entry",))
+        self.assertEqual(YOSYS_BLACKBOXES["pp_pmp_firewall8"], ("pp_pmp_entry",))
+
+        script = build_yosys_equiv_script(Path("gold.v"), Path("gate.v"), "tt_um_physproof_guard")
+        self.assertNotIn("blackbox ", script)
+        self.assertEqual(script.count("proc; flatten; opt; async2sync; opt; "), 2)
+        self.assertIn(
+            "equiv_make gold gate equiv; prep -top equiv; equiv_struct; "
+            "equiv_simple -undef; equiv_induct -undef -seq 4; equiv_status -assert",
+            script,
+        )
+
+        # Other 10 modules must keep their existing recipes untouched (no async2sync / equiv_induct)
+        for mod in REQUIRED_YOSYS_SELF_CHECK_MODULES:
+            if mod == "tt_um_physproof_guard":
+                continue
+            other = build_yosys_equiv_script(Path("gold.v"), Path("gate.v"), mod)
+            self.assertNotIn("async2sync", other, msg=mod)
+            self.assertNotIn("equiv_induct", other, msg=mod)
+            self.assertIn("equiv_struct; equiv_simple -undef; equiv_status -assert", other, msg=mod)
+
+        # Rendered runner executes the exact same recipe for tt_um_physproof_guard
+        py_src = render_rtl_fault_runner_py()
+        runner: dict[str, object] = {"__name__": "rendered_runner_tt_recipe"}
+        exec(compile(py_src, "rendered_runner_tt_recipe", "exec"), runner)
+        self.assertEqual(runner["BLACKBOXES"]["tt_um_physproof_guard"], [])
+        captured: list[list[str]] = []
+
+        def fake_run(cmd: list[str], timeout: int = 60) -> tuple[int, str, float]:
+            captured.append(cmd)
+            return 0, "Found 145 $equiv cells in equiv:\n  Of those cells 145 are proven and 0 are unproven.\nEquivalence successfully proven!", 10.0
+
+        runner["run_cmd"] = fake_run
+        res = runner["yosys_check_equiv_not_proven"](Path("gold.v"), Path("gate.v"), "tt_um_physproof_guard")
+        self.assertTrue(res["proved_equiv"])
+        self.assertFalse(res["equiv_not_proven"])
+        self.assertEqual(res["yosys_verdict"], YOSYS_VERDICT_PROVED_EQUIV)
+        self.assertEqual(res["proven_cells"], 145)
+        self.assertEqual(res["unproven_cells"], 0)
+        self.assertEqual(len(captured), 1)
+        rendered_ys = captured[0][-1]
+        self.assertEqual(rendered_ys, script)
+
+    def test_self_check_skip_fails_closed(self) -> None:
+        base = _sample_valid_receipt()
+
+        # Explicit top-level self-check skip flag must fail closed
+        bad_skip_top = copy.deepcopy(base)
+        bad_skip_top["rtl_mutation"]["yosys_self_equiv_skipped"] = True
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_skip_top)
+
+        # Explicit top-level yosys_self_equiv_ok=False must fail closed
+        bad_ok_false = copy.deepcopy(base)
+        bad_ok_false["rtl_mutation"]["yosys_self_equiv_ok"] = False
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_ok_false)
+
+        # Skipping or failing tt_um_physproof_guard self-check must fail closed
+        bad_skip_mod = copy.deepcopy(base)
+        bad_skip_mod["rtl_mutation"]["yosys_self_equiv_modules"]["tt_um_physproof_guard"]["skipped"] = True
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_skip_mod)
+
+        bad_verdict_mod = copy.deepcopy(base)
+        bad_verdict_mod["rtl_mutation"]["yosys_self_equiv_modules"]["tt_um_physproof_guard"]["yosys_verdict"] = YOSYS_VERDICT_UNPROVEN
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_verdict_mod)
+
+        bad_omit_mod = copy.deepcopy(base)
+        del bad_omit_mod["rtl_mutation"]["yosys_self_equiv_modules"]["tt_um_physproof_guard"]
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_omit_mod)
+
+    def _sample_receipt_with_per_mutant_rows(self, *, timeout_count: int = 0) -> dict:
+        base = _sample_valid_receipt()
+        tested = base["rtl_mutation"]["mutants_tested"]
+        killed = base["rtl_mutation"]["killed"]
+        rows = []
+        for idx in range(tested):
+            is_sim_killed = idx < killed
+            is_timeout = idx < timeout_count
+            rows.append(
+                {
+                    "mutant_id": f"m_{idx:02d}",
+                    "killed": is_sim_killed,
+                    "sim_killed": is_sim_killed,
+                    "solver_counterexample": False,
+                    "caught_source": "iverilog_tb" if is_sim_killed else "none",
+                    "yosys_verdict": YOSYS_VERDICT_UNDECIDED if is_timeout else YOSYS_VERDICT_UNPROVEN,
+                    "yosys_equiv_not_proven": not is_timeout,
+                    "yosys_rc": 124 if is_timeout else 1,
+                }
+            )
+        base["rtl_mutation"]["yosys_equiv_not_proven"] = tested - timeout_count
+        base["rtl_mutation"]["yosys_undecided"] = timeout_count
+        base["rtl_mutation"]["yosys_unproven_counted_as_caught"] = False
+        base["rtl_mutation"]["yosys_self_equiv_skipped"] = False
+        base["rtl_mutation"]["results"] = rows
+        return base
+
+    def test_yosys_verdicts_honest_passes_valid_rows(self) -> None:
+        # All faults unproven: passes both row honesty validator and strict campaign floor
+        clean = self._sample_receipt_with_per_mutant_rows(timeout_count=0)
+        assert_yosys_verdicts_honest(clean["rtl_mutation"])
+        assert_rtl_mutation_floor(clean, min_kill_rate=0.90)
+
+        # Honest timeout row ('undecided'): accepted by honesty validator, REFUSED by strict floor
+        with_timeout = self._sample_receipt_with_per_mutant_rows(timeout_count=1)
+        assert_yosys_verdicts_honest(with_timeout["rtl_mutation"])
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(with_timeout, min_kill_rate=0.90)
+
+        # All rows timed out ('undecided'): accepted by honesty validator, REFUSED by strict floor
+        all_timeouts = self._sample_receipt_with_per_mutant_rows(
+            timeout_count=clean["rtl_mutation"]["mutants_tested"]
+        )
+        assert_yosys_verdicts_honest(all_timeouts["rtl_mutation"])
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(all_timeouts, min_kill_rate=0.90)
+
+        # Pure classifier unit checks (positive contract)
+        unp = classify_yosys_equiv_result(
+            1, "Found 145 $equiv cells in equiv:\n  Of those cells 2 are proven and 143 are unproven.\nERROR: Found 143 unproven"
+        )
+        self.assertEqual(unp["yosys_verdict"], YOSYS_VERDICT_UNPROVEN)
+        self.assertTrue(unp["equiv_not_proven"])
+        self.assertFalse(unp["caught_by_yosys_alone"])
+        self.assertEqual(unp["proven_cells"], 2)
+        self.assertEqual(unp["unproven_cells"], 143)
+
+        to = classify_yosys_equiv_result(124, "TIMEOUT: exceeded 120s")
+        self.assertEqual(to["yosys_verdict"], YOSYS_VERDICT_UNDECIDED)
+        self.assertTrue(to["undecided"])
+        self.assertFalse(to["equiv_not_proven"])
+        self.assertFalse(to["caught_by_yosys_alone"])
+
+        out_unp_no_ce = classify_rtl_fault_outcome(yosys_verdict=YOSYS_VERDICT_UNPROVEN, sim_counterexample=False)
+        self.assertFalse(out_unp_no_ce["caught"])
+        self.assertEqual(out_unp_no_ce["outcome"], "unproven_no_counterexample")
+
+        out_to_no_ce = classify_rtl_fault_outcome(yosys_verdict=YOSYS_VERDICT_UNDECIDED, sim_counterexample=False)
+        self.assertFalse(out_to_no_ce["caught"])
+        self.assertEqual(out_to_no_ce["outcome"], "undecided")
+
+        out_sim = classify_rtl_fault_outcome(yosys_verdict=YOSYS_VERDICT_UNDECIDED, sim_counterexample=True)
+        self.assertTrue(out_sim["caught"])
+        self.assertEqual(out_sim["outcome"], "caught_counterexample")
+
+        out_solver = classify_rtl_fault_outcome(
+            yosys_verdict=YOSYS_VERDICT_UNPROVEN, sim_counterexample=False, solver_counterexample=True
+        )
+        self.assertTrue(out_solver["caught"])
+        self.assertEqual(out_solver["outcome"], "caught_counterexample")
+
+    def test_yosys_undecided_rejected_by_rtl_mutation_floor(self) -> None:
+        # Single timeout row must not count toward strict unproven floor
+        one_to = self._sample_receipt_with_per_mutant_rows(timeout_count=1)
+        assert_yosys_verdicts_honest(one_to["rtl_mutation"])
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(one_to, min_kill_rate=0.90)
+
+        # Every equivalence check timed out must be refused by strict floor
+        tested = one_to["rtl_mutation"]["mutants_tested"]
+        all_to = self._sample_receipt_with_per_mutant_rows(timeout_count=tested)
+        assert_yosys_verdicts_honest(all_to["rtl_mutation"])
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(all_to, min_kill_rate=0.90)
+
+        # Summary-only receipts (without per-mutant rows) with undecided timeouts must also be refused
+        summary_one = _sample_valid_receipt()
+        summary_one["rtl_mutation"]["yosys_equiv_not_proven"] = tested - 1
+        summary_one["rtl_mutation"]["yosys_undecided"] = 1
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(summary_one, min_kill_rate=0.90)
+
+        summary_all = _sample_valid_receipt()
+        summary_all["rtl_mutation"]["yosys_equiv_not_proven"] = 0
+        summary_all["rtl_mutation"]["yosys_undecided"] = tested
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(summary_all, min_kill_rate=0.90)
+
+        # Inconsistent negative or over-counted yosys_undecided must be refused
+        bad_neg = _sample_valid_receipt()
+        bad_neg["rtl_mutation"]["yosys_undecided"] = -1
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_neg, min_kill_rate=0.90)
+
+        bad_over = _sample_valid_receipt()
+        bad_over["rtl_mutation"]["yosys_undecided"] = 1
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_over, min_kill_rate=0.90)
+
+    def test_yosys_unproven_as_caught_fails_closed(self) -> None:
+        base = self._sample_receipt_with_per_mutant_rows(timeout_count=0)
+
+        # Marking a mutant killed with sim_killed=False and no solver counterexample must fail closed
+        bad_no_ce = copy.deepcopy(base)
+        bad_no_ce["rtl_mutation"]["results"][1]["killed"] = True
+        bad_no_ce["rtl_mutation"]["results"][1]["sim_killed"] = False
+        bad_no_ce["rtl_mutation"]["results"][1]["solver_counterexample"] = False
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_no_ce)
+
+        # Explicitly attributing a catch to yosys_unproven must fail closed
+        bad_src = copy.deepcopy(base)
+        bad_src["rtl_mutation"]["results"][1]["caught_source"] = "yosys_unproven"
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_src)
+
+        # Top-level yosys_unproven_counted_as_caught flag must fail closed
+        bad_flag = copy.deepcopy(base)
+        bad_flag["rtl_mutation"]["yosys_unproven_counted_as_caught"] = True
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_flag)
+
+        # Dropped mutant row must fail closed
+        bad_drop = copy.deepcopy(base)
+        bad_drop["rtl_mutation"]["results"].pop()
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_drop)
+
+    def test_yosys_timeout_classified_undecided_fails_closed(self) -> None:
+        base_to = self._sample_receipt_with_per_mutant_rows(timeout_count=1)
+        base_clean = self._sample_receipt_with_per_mutant_rows(timeout_count=0)
+
+        # Timeout row mislabeled as yosys_equiv_not_proven=True must fail closed in row-level validator
+        bad_to_unp = copy.deepcopy(base_to)
+        bad_to_unp["rtl_mutation"]["results"][0]["yosys_equiv_not_proven"] = True
+        bad_to_unp["rtl_mutation"]["yosys_equiv_not_proven"] += 1
+        bad_to_unp["rtl_mutation"]["yosys_undecided"] -= 1
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_to_unp)
+
+        # Timeout (rc=124) disguised as unproven to sneak past strict floor must fail closed
+        bad_to_sneak = copy.deepcopy(base_to)
+        bad_to_sneak["rtl_mutation"]["results"][0]["yosys_verdict"] = YOSYS_VERDICT_UNPROVEN
+        bad_to_sneak["rtl_mutation"]["results"][0]["yosys_equiv_not_proven"] = True
+        bad_to_sneak["rtl_mutation"]["yosys_equiv_not_proven"] = bad_to_sneak["rtl_mutation"]["mutants_tested"]
+        del bad_to_sneak["rtl_mutation"]["yosys_undecided"]
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_to_sneak)
+
+        # Timeout row mislabeled with yosys_verdict='unproven' must fail closed in honesty validator
+        bad_to_verdict = copy.deepcopy(base_to)
+        bad_to_verdict["rtl_mutation"]["results"][0]["yosys_verdict"] = YOSYS_VERDICT_UNPROVEN
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_yosys_verdicts_honest(bad_to_verdict["rtl_mutation"])
+
+        # Error row mislabeled as yosys_equiv_not_proven=True must fail closed
+        bad_err_unp = copy.deepcopy(base_clean)
+        bad_err_unp["rtl_mutation"]["results"][1]["yosys_verdict"] = YOSYS_VERDICT_ERROR
+        bad_err_unp["rtl_mutation"]["results"][1]["yosys_equiv_not_proven"] = True
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_err_unp)
+
+        # Planted fault classified proved_equiv must fail closed
+        bad_pe = copy.deepcopy(base_clean)
+        bad_pe["rtl_mutation"]["results"][2]["yosys_verdict"] = YOSYS_VERDICT_PROVED_EQUIV
+        with self.assertRaises(MetalFuzzGuardError):
+            assert_rtl_mutation_floor(bad_pe)
+
+        # Rendered runner classifies rc=124 as 'undecided', NOT 'unproven'
+        py_src = render_rtl_fault_runner_py()
+        runner: dict[str, object] = {"__name__": "rendered_runner_timeout"}
+        exec(compile(py_src, "rendered_runner_timeout", "exec"), runner)
+        runner["run_cmd"] = lambda cmd, timeout=60: (124, "TIMEOUT: 120s", 120000.0)
+        res = runner["yosys_check_equiv_not_proven"](Path("g.v"), Path("m.v"), "pp_mac61_unit")
+        self.assertEqual(res["yosys_verdict"], YOSYS_VERDICT_UNDECIDED)
+        self.assertTrue(res["undecided"])
+        self.assertFalse(res["equiv_not_proven"])
+        self.assertFalse(res["caught_by_yosys_alone"])
+        self.assertEqual(classify_yosys_equiv_result(1, "ERROR: syntax error")["yosys_verdict"], YOSYS_VERDICT_ERROR)
 
 
 if __name__ == "__main__":

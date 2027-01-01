@@ -113,6 +113,34 @@ REQUIRED_YOSYS_SYNTH_EQUIV_MODULES: tuple[str, ...] = (
     "pp_pmp_firewall8",
 )
 
+YOSYS_VERDICT_PROVED_EQUIV: str = "proved_equiv"
+YOSYS_VERDICT_UNPROVEN: str = "unproven"
+YOSYS_VERDICT_UNDECIDED: str = "undecided"
+YOSYS_VERDICT_ERROR: str = "error"
+ALLOWED_YOSYS_VERDICTS: frozenset[str] = frozenset(
+    {
+        YOSYS_VERDICT_PROVED_EQUIV,
+        YOSYS_VERDICT_UNPROVEN,
+        YOSYS_VERDICT_UNDECIDED,
+        YOSYS_VERDICT_ERROR,
+    }
+)
+
+YOSYS_BLACKBOXES: dict[str, tuple[str, ...]] = {
+    "pp_vault_gate": (),
+    "pp_pmp_lock_byte": (),
+    "pp_custom0_dec": (),
+    "pp_ct_mul_ctrl": (),
+    "pp_popcount8": (),
+    "pp_landauer_counter": ("pp_popcount8",),
+    "pp_pmp_entry": (),
+    "pp_pmp_firewall": ("pp_pmp_entry",),
+    "pp_pmp_firewall8": ("pp_pmp_entry",),
+    "pp_mac61_unit": (),
+    "pp_mac61_seq": (),
+    "tt_um_physproof_guard": (),
+}
+
 COLAB_FALLBACK_SLOT: str = "u3"
 COLAB_FALLBACK_SESSION_NAME: str = "exp-metal-fuzz-u3"
 COLAB_FALLBACK_TTL_MINUTES: int = 60
@@ -298,6 +326,173 @@ def assert_forged_lrat_mutants_killed(
             )
 
 
+def build_yosys_equiv_script(gold_path: Path, mut_path: Path, mod: str) -> str:
+    """Build the exact Yosys equivalence script for module `mod`.
+
+    Only `tt_um_physproof_guard` uses the flattened no-blackbox `async2sync` +
+    `-seq 4` induction recipe; the other 10 mutated modules preserve their
+    existing combinational/compositional recipes intact.
+    """
+    bbs = YOSYS_BLACKBOXES.get(mod, ())
+    if mod == "tt_um_physproof_guard":
+        side_prep = "proc; flatten; opt; async2sync; opt; "
+        copy_bb = ""
+        prove_cmd = "equiv_struct; equiv_simple -undef; equiv_induct -undef -seq 4; equiv_status -assert"
+    else:
+        bb_cmd = "".join(f"blackbox {b}; " for b in bbs)
+        side_prep = f"{bb_cmd}proc; opt; "
+        copy_bb = "".join(f"design -copy-from gold -as {b} ={b}; " for b in bbs)
+        prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
+    return (
+        f"read_verilog {gold_path.as_posix()}; hierarchy -check -top {mod}; {side_prep}design -stash gold; "
+        f"read_verilog {mut_path.as_posix()}; hierarchy -check -top {mod}; {side_prep}design -stash gate; "
+        f"design -copy-from gold -as gold {mod}; design -copy-from gate -as gate {mod}; {copy_bb}"
+        f"equiv_make gold gate equiv; prep -top equiv; {prove_cmd}"
+    )
+
+
+def classify_yosys_equiv_result(rc: int, out: str) -> dict[str, Any]:
+    """Classify a Yosys `equiv_status -assert` result without conflating unproven or timeout with caught."""
+    proven_cells: int | None = None
+    unproven_cells: int | None = None
+    m_pair = re.search(r"Of those cells\s+(\d+)\s+are proven and\s+(\d+)\s+are unproven", out)
+    if m_pair:
+        proven_cells = int(m_pair.group(1))
+        unproven_cells = int(m_pair.group(2))
+    else:
+        m_unp = re.search(r"Found\s+(\d+)\s+unproven", out)
+        if m_unp:
+            unproven_cells = int(m_unp.group(1))
+
+    is_timeout = rc == 124
+    proved_equiv = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
+    has_unproven_witness = ("Found " in out and "unproven" in out) or ("Equivalence check failed" in out)
+    unproven = (rc != 0) and (not is_timeout) and (not proved_equiv) and has_unproven_witness
+
+    if is_timeout:
+        verdict = YOSYS_VERDICT_UNDECIDED
+    elif proved_equiv:
+        verdict = YOSYS_VERDICT_PROVED_EQUIV
+    elif unproven:
+        verdict = YOSYS_VERDICT_UNPROVEN
+    else:
+        verdict = YOSYS_VERDICT_ERROR
+
+    return {
+        "yosys_verdict": verdict,
+        "equiv_not_proven": verdict == YOSYS_VERDICT_UNPROVEN,
+        "proved_equiv": verdict == YOSYS_VERDICT_PROVED_EQUIV,
+        "undecided": verdict == YOSYS_VERDICT_UNDECIDED,
+        "caught_by_yosys_alone": False,
+        "proven_cells": proven_cells,
+        "unproven_cells": unproven_cells,
+        "rc": rc,
+    }
+
+
+def classify_rtl_fault_outcome(
+    *,
+    yosys_verdict: str,
+    sim_counterexample: bool,
+    solver_counterexample: bool = False,
+) -> dict[str, Any]:
+    """Classify one RTL fault: 'caught' requires a concrete simulation or solver counterexample.
+
+    Yosys 'unproven' emits no counterexample and therefore NEVER marks a fault caught;
+    a Yosys timeout stays 'undecided' and NEVER marks a fault caught or unproven.
+    """
+    if yosys_verdict not in ALLOWED_YOSYS_VERDICTS:
+        raise MetalFuzzGuardError(f"Unknown yosys_verdict={yosys_verdict!r}")
+    has_counterexample = bool(sim_counterexample) or bool(solver_counterexample)
+    if has_counterexample:
+        outcome = "caught_counterexample"
+    elif yosys_verdict == YOSYS_VERDICT_UNDECIDED:
+        outcome = "undecided"
+    elif yosys_verdict == YOSYS_VERDICT_UNPROVEN:
+        outcome = "unproven_no_counterexample"
+    elif yosys_verdict == YOSYS_VERDICT_PROVED_EQUIV:
+        outcome = "not_caught_proved_equiv"
+    else:
+        outcome = "error"
+    return {
+        "yosys_verdict": yosys_verdict,
+        "caught": has_counterexample,
+        "has_counterexample": has_counterexample,
+        "outcome": outcome,
+    }
+
+
+def assert_yosys_verdicts_honest(rtl: dict[str, Any]) -> None:
+    """Fail closed if Yosys 'unproven' is counted as caught or timeouts are misclassified."""
+    if rtl.get("yosys_unproven_counted_as_caught") is True:
+        raise MetalFuzzGuardError(
+            "Yosys 'unproven' cannot be counted as caught without a simulation or solver counterexample"
+        )
+    results = rtl.get("results")
+    if results is None:
+        return
+    if not isinstance(results, list):
+        raise MetalFuzzGuardError("rtl_mutation.results must be a list when present")
+    tested = int(rtl.get("mutants_tested", -1))
+    if len(results) != tested:
+        raise MetalFuzzGuardError(
+            f"RTL mutant list length mismatch: len(results)={len(results)} != mutants_tested={tested}"
+        )
+
+    unproven_rows = 0
+    undecided_rows = 0
+    caught_rows = 0
+    for row in results:
+        if not isinstance(row, dict):
+            raise MetalFuzzGuardError("Invalid non-dict entry in rtl_mutation.results")
+        mid = str(row.get("mutant_id") or "<unknown>")
+        verdict = row.get("yosys_verdict")
+        if verdict is not None and verdict not in ALLOWED_YOSYS_VERDICTS:
+            raise MetalFuzzGuardError(f"Unknown yosys_verdict={verdict!r} for mutant {mid!r}")
+        is_timeout = (verdict == YOSYS_VERDICT_UNDECIDED) or (row.get("yosys_rc") == 124)
+        if is_timeout and (verdict not in (None, YOSYS_VERDICT_UNDECIDED) or row.get("yosys_equiv_not_proven") is True):
+            raise MetalFuzzGuardError(
+                f"Yosys timeout on {mid!r} must be classified 'undecided', never 'unproven' or 'caught'"
+            )
+        if verdict not in (None, YOSYS_VERDICT_UNPROVEN) and row.get("yosys_equiv_not_proven") is True:
+            raise MetalFuzzGuardError(
+                f"Fault {mid!r} has yosys_verdict={verdict!r} inconsistent with yosys_equiv_not_proven=True"
+            )
+        if verdict == YOSYS_VERDICT_PROVED_EQUIV:
+            raise MetalFuzzGuardError(
+                f"Planted RTL fault {mid!r} was classified proved_equiv by Yosys"
+            )
+        if row.get("caught_source") in ("yosys_unproven", "yosys_timeout", "yosys_undecided"):
+            raise MetalFuzzGuardError(
+                f"Fault {mid!r} cannot be marked caught via {row.get('caught_source')!r} without a counterexample"
+            )
+        has_sim_ce = row.get("sim_killed") if "sim_killed" in row else row.get("killed")
+        has_solver_ce = bool(row.get("solver_counterexample", False))
+        if row.get("killed") is True and not (bool(has_sim_ce) or has_solver_ce):
+            raise MetalFuzzGuardError(
+                f"Fault {mid!r} marked killed without a simulation or solver counterexample"
+            )
+        if row.get("yosys_equiv_not_proven") is True:
+            unproven_rows += 1
+        if is_timeout:
+            undecided_rows += 1
+        if row.get("killed") is True:
+            caught_rows += 1
+
+    if caught_rows != int(rtl.get("killed", -1)):
+        raise MetalFuzzGuardError(
+            f"Per-mutant counterexample catch count {caught_rows} != rtl_mutation.killed={rtl.get('killed')!r}"
+        )
+    if unproven_rows != int(rtl.get("yosys_equiv_not_proven", -1)):
+        raise MetalFuzzGuardError(
+            f"Per-mutant yosys_equiv_not_proven count {unproven_rows} != aggregate {rtl.get('yosys_equiv_not_proven')!r}"
+        )
+    if "yosys_undecided" in rtl and undecided_rows != int(rtl.get("yosys_undecided", -1)):
+        raise MetalFuzzGuardError(
+            f"Per-mutant yosys_undecided count {undecided_rows} != aggregate {rtl.get('yosys_undecided')!r}"
+        )
+
+
 def assert_rtl_mutation_floor(
     receipt: dict[str, Any],
     *,
@@ -317,6 +512,10 @@ def assert_rtl_mutation_floor(
         )
     if rtl.get("yosys_baseline_ok") is not True:
         raise MetalFuzzGuardError("Yosys baseline synthesis/equivalence verification did not pass")
+    if rtl.get("yosys_self_equiv_skipped") is True:
+        raise MetalFuzzGuardError("Yosys unchanged-circuit self-check cannot be skipped")
+    if "yosys_self_equiv_ok" in rtl and rtl.get("yosys_self_equiv_ok") is not True:
+        raise MetalFuzzGuardError("Yosys unchanged-circuit self-check reported yosys_self_equiv_ok != True")
 
     self_equiv = rtl.get("yosys_self_equiv_modules")
     if not isinstance(self_equiv, dict):
@@ -327,11 +526,13 @@ def assert_rtl_mutation_floor(
         entry = self_equiv.get(req_mod)
         if (
             not isinstance(entry, dict)
+            or entry.get("skipped") is True
             or entry.get("proved_equiv") is not True
             or entry.get("equiv_not_proven") is not False
+            or ("yosys_verdict" in entry and entry.get("yosys_verdict") != YOSYS_VERDICT_PROVED_EQUIV)
         ):
             raise MetalFuzzGuardError(
-                f"Yosys unchanged-circuit self-check missing or failed for {req_mod!r}: {entry!r}"
+                f"Yosys unchanged-circuit self-check missing, skipped, or failed for {req_mod!r}: {entry!r}"
             )
 
     tested = int(rtl.get("mutants_tested", -1))
@@ -339,6 +540,7 @@ def assert_rtl_mutation_floor(
     survived = int(rtl.get("survived", -1))
     build_errors = int(rtl.get("build_errors", -1))
     yosys_equiv_not_proven = int(rtl.get("yosys_equiv_not_proven", -1))
+    yosys_undecided = int(rtl.get("yosys_undecided", 0))
     kill_rate = float(rtl.get("kill_rate", -1.0))
 
     if tested < MIN_RTL_MUTANTS:
@@ -354,10 +556,17 @@ def assert_rtl_mutation_floor(
             f"Inconsistent RTL mutant accounting: killed={killed}, survived={survived}, "
             f"build_errors={build_errors}, tested={tested}"
         )
+    if yosys_undecided < 0 or yosys_equiv_not_proven < 0 or (yosys_equiv_not_proven + yosys_undecided) > tested:
+        raise MetalFuzzGuardError(
+            f"Inconsistent Yosys verdict accounting: unproven={yosys_equiv_not_proven}, "
+            f"undecided={yosys_undecided}, tested={tested}"
+        )
     if yosys_equiv_not_proven != tested:
         raise MetalFuzzGuardError(
-            f"Yosys equivalence check incomplete (not flagged as unproven): {yosys_equiv_not_proven}/{tested}"
+            f"Yosys equivalence check incomplete (not flagged as unproven): "
+            f"{yosys_equiv_not_proven}/{tested} (undecided={yosys_undecided})"
         )
+    assert_yosys_verdicts_honest(rtl)
     expected_rate = killed / tested
     if not math.isfinite(kill_rate) or abs(kill_rate - expected_rate) > 1e-4:
         raise MetalFuzzGuardError(
@@ -2739,6 +2948,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -2748,6 +2958,7 @@ from typing import Any
 MUTANTS: list[dict[str, Any]] = json.loads({mutants_json!r})
 SELF_CHECK_MODULES: list[str] = json.loads({self_check_mods_json!r})
 SYNTH_EQUIV_MODULES: list[str] = json.loads({synth_equiv_mods_json!r})
+YOSYS_CMD: list[str] = shlex.split(os.environ.get("PHYSPROOF_YOSYS_CMD", "yosys")) or ["yosys"]
 
 BLACKBOXES: dict[str, list[str]] = {{
     "pp_vault_gate": [],
@@ -2761,7 +2972,7 @@ BLACKBOXES: dict[str, list[str]] = {{
     "pp_pmp_firewall8": ["pp_pmp_entry"],
     "pp_mac61_unit": [],
     "pp_mac61_seq": [],
-    "tt_um_physproof_guard": ["pp_vault_gate", "pp_pmp_lock_byte", "pp_mac61_seq"],
+    "tt_um_physproof_guard": [],
 }}
 
 
@@ -2790,38 +3001,62 @@ def run_cmd(cmd: list[str], timeout: int = 60) -> tuple[int, str, float]:
 
 def yosys_check_equiv_not_proven(gold_path: Path, mut_path: Path, mod: str) -> dict[str, Any]:
     bbs = BLACKBOXES.get(mod, [])
-    bb_cmd = "".join(f"blackbox {{b}}; " for b in bbs)
-    copy_bb = "".join(f"design -copy-from gold -as {{b}} ={{b}}; " for b in bbs)
     if mod == "tt_um_physproof_guard":
-        prove_cmd = "equiv_struct; equiv_induct; equiv_simple -seq 2 -undef; equiv_status -assert"
-    elif mod == "pp_mac61_unit":
-        # For 64x64 multiplier datapath, check structural + bounded SAT (120s timeout);
-        # an unproven equiv cell can mean a real difference or a multiplier that Yosys cannot solve.
-        prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
+        # Flattened no-blackbox async2sync + 4-step induction recipe for tt_um_physproof_guard ONLY.
+        side_prep = "proc; flatten; opt; async2sync; opt; "
+        copy_bb = ""
+        prove_cmd = "equiv_struct; equiv_simple -undef; equiv_induct -undef -seq 4; equiv_status -assert"
     else:
+        bb_cmd = "".join(f"blackbox {{b}}; " for b in bbs)
+        side_prep = f"{{bb_cmd}}proc; opt; "
+        copy_bb = "".join(f"design -copy-from gold -as {{b}} ={{b}}; " for b in bbs)
         prove_cmd = "equiv_struct; equiv_simple -undef; equiv_status -assert"
 
     ys = (
-        f"read_verilog {{gold_path.as_posix()}}; hierarchy -check -top {{mod}}; {{bb_cmd}}proc; opt; design -stash gold; "
-        f"read_verilog {{mut_path.as_posix()}}; hierarchy -check -top {{mod}}; {{bb_cmd}}proc; opt; design -stash gate; "
+        f"read_verilog {{gold_path.as_posix()}}; hierarchy -check -top {{mod}}; {{side_prep}}design -stash gold; "
+        f"read_verilog {{mut_path.as_posix()}}; hierarchy -check -top {{mod}}; {{side_prep}}design -stash gate; "
         f"design -copy-from gold -as gold {{mod}}; design -copy-from gate -as gate {{mod}}; {{copy_bb}}"
         f"equiv_make gold gate equiv; prep -top equiv; {{prove_cmd}}"
     )
-    rc, out, dt_ms = run_cmd(["yosys", "-p", ys], timeout=120)
-    # Fail closed on timeouts (rc == 124) or Yosys errors: require explicit equiv_status output!
+    rc, out, dt_ms = run_cmd([*YOSYS_CMD, "-p", ys], timeout=120)
+    proven_cells: int | None = None
+    unproven_cells: int | None = None
+    m_pair = re.search(r"Of those cells\\s+(\\d+)\\s+are proven and\\s+(\\d+)\\s+are unproven", out)
+    if m_pair:
+        proven_cells = int(m_pair.group(1))
+        unproven_cells = int(m_pair.group(2))
+    else:
+        m_unp = re.search(r"Found\\s+(\\d+)\\s+unproven", out)
+        if m_unp:
+            unproven_cells = int(m_unp.group(1))
+    # Fail closed on timeouts (rc == 124 -> 'undecided') or Yosys errors: require explicit equiv_status output!
+    is_timeout = rc == 124
     proved_equiv = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
     has_unproven_witness = ("Found " in out and "unproven" in out) or ("Equivalence check failed" in out)
-    # "Unproven" does not mean "different": Yosys gives no counterexample here.
-    not_proven = (rc != 0) and (rc != 124) and (not proved_equiv) and has_unproven_witness
+    # "Unproven" is NOT "different" and NOT "caught": Yosys gives no counterexample here.
+    not_proven = (rc != 0) and (not is_timeout) and (not proved_equiv) and has_unproven_witness
+    if is_timeout:
+        yosys_verdict = "undecided"
+    elif proved_equiv:
+        yosys_verdict = "proved_equiv"
+    elif not_proven:
+        yosys_verdict = "unproven"
+    else:
+        yosys_verdict = "error"
     return {{
+        "yosys_verdict": yosys_verdict,
         "equiv_not_proven": not_proven,
         "proved_equiv": proved_equiv,
+        "undecided": is_timeout,
+        "caught_by_yosys_alone": False,
+        "proven_cells": proven_cells,
+        "unproven_cells": unproven_cells,
         "rc": rc,
         "elapsed_ms": dt_ms,
         "note": (
-            "equiv_not_proven"
+            "unproven"
             if not_proven
-            else ("proved_equiv" if proved_equiv else ("timeout" if rc == 124 else scrub_paths(out[-180:])))
+            else ("proved_equiv" if proved_equiv else ("undecided" if is_timeout else scrub_paths(out[-180:])))
         ),
     }}
 
@@ -2848,7 +3083,7 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
             sj = Path(tf.name)
         try:
             ys = f"read_verilog {{rtl_path.as_posix()}}; synth -top {{mod}}; tee -q -o {{sj.as_posix()}} stat -json"
-            rc, out, dt_ms = run_cmd(["yosys", "-q", "-p", ys], timeout=90)
+            rc, out, dt_ms = run_cmd([*YOSYS_CMD, "-q", "-p", ys], timeout=90)
             if rc != 0 or not sj.is_file():
                 all_ok = False
                 synth_mods[mod] = {{"ok": False, "elapsed_ms": dt_ms}}
@@ -2865,14 +3100,19 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
             sj.unlink(missing_ok=True)
 
     # 2. Verify unchanged-circuit miter self-equivalence (gold vs gold via exact mutant checker)
-    #    across ALL 11 mutated modules, explicitly including pp_mac61_unit and pp_pmp_entry.
+    #    across ALL 11 mutated modules, explicitly including pp_mac61_unit, pp_pmp_entry, and tt_um_physproof_guard.
     self_equiv_ok = True
     self_equiv_mods: dict[str, Any] = {{}}
     for mod in SELF_CHECK_MODULES:
         res = yosys_check_equiv_not_proven(rtl_path, rtl_path, mod)
         self_equiv_mods[mod] = {{
+            "yosys_verdict": res["yosys_verdict"],
             "proved_equiv": bool(res["proved_equiv"]),
             "equiv_not_proven": bool(res["equiv_not_proven"]),
+            "undecided": bool(res["undecided"]),
+            "proven_cells": res["proven_cells"],
+            "unproven_cells": res["unproven_cells"],
+            "skipped": False,
             "rc": int(res["rc"]),
             "elapsed_ms": float(res["elapsed_ms"]),
         }}
@@ -2893,7 +3133,7 @@ def run_yosys_baseline(rtl_path: Path) -> dict[str, Any]:
             f"design -copy-from gold -as gold {{mod}}; design -copy-from gate -as gate {{mod}}; {{copy_bb}}"
             f"equiv_make gold gate equiv; prep -top equiv; equiv_struct; equiv_simple -undef; equiv_status -assert"
         )
-        rc, out, dt_ms = run_cmd(["yosys", "-p", ys], timeout=60)
+        rc, out, dt_ms = run_cmd([*YOSYS_CMD, "-p", ys], timeout=60)
         ok_mod = (rc == 0) and ("Equivalence successfully proven" in out or "Found 0 unproven" in out)
         synth_equiv_mods[mod] = {{"proved_equiv": ok_mod, "rc": rc, "elapsed_ms": dt_ms}}
         if not ok_mod:
@@ -3090,10 +3330,18 @@ def evaluate_mutant(rtl_text: str, gold_path: Path, tb_path: Path, spec: dict[st
             "description": spec["description"],
             "status": "killed" if killed else "survived",
             "killed": killed,
+            "sim_killed": killed,
+            "solver_counterexample": False,
+            "caught_source": "iverilog_tb" if killed else "none",
             "sim_rc": rc_s,
             "compile_ms": dt_c,
             "sim_ms": dt_s,
+            "yosys_verdict": ys_res["yosys_verdict"],
             "yosys_equiv_not_proven": not_proven_ok,
+            "yosys_undecided": bool(ys_res["undecided"]),
+            "yosys_rc": ys_res["rc"],
+            "yosys_proven_cells": ys_res["proven_cells"],
+            "yosys_unproven_cells": ys_res["unproven_cells"],
             "yosys_ms": ys_res["elapsed_ms"],
             "first_tb_failure": first_fail[:180],
             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
@@ -3115,7 +3363,7 @@ def main() -> int:
 
     # Tool versions
     _, iv_ver, _ = run_cmd(["iverilog", "-V"])
-    _, ys_ver, _ = run_cmd(["yosys", "-V"])
+    _, ys_ver, _ = run_cmd([*YOSYS_CMD, "-V"])
 
     # Baseline iverilog + vvp
     with tempfile.TemporaryDirectory(prefix="rtl-base-") as td:
@@ -3149,13 +3397,16 @@ def main() -> int:
     survived = sum(1 for r in results if r["status"] == "survived")
     build_errors = sum(1 for r in results if r["status"] == "build_error")
     yosys_equiv_not_proven = sum(1 for r in results if r["yosys_equiv_not_proven"])
+    yosys_undecided = sum(1 for r in results if r.get("yosys_verdict") == "undecided")
     tested = len(results)
     kill_rate = round(killed / tested, 6) if tested else 0.0
 
     by_subsystem: dict[str, dict[str, Any]] = {{}}
     for r in results:
         sub = r["subsystem"]
-        ent = by_subsystem.setdefault(sub, {{"tested": 0, "killed": 0, "survived": 0, "yosys_equiv_not_proven": 0}})
+        ent = by_subsystem.setdefault(
+            sub, {{"tested": 0, "killed": 0, "survived": 0, "yosys_equiv_not_proven": 0, "yosys_undecided": 0}}
+        )
         ent["tested"] += 1
         if r["status"] == "killed":
             ent["killed"] += 1
@@ -3163,6 +3414,8 @@ def main() -> int:
             ent["survived"] += 1
         if r["yosys_equiv_not_proven"]:
             ent["yosys_equiv_not_proven"] += 1
+        if r.get("yosys_verdict") == "undecided":
+            ent["yosys_undecided"] += 1
     for ent in by_subsystem.values():
         ent["kill_rate"] = round(ent["killed"] / ent["tested"], 6) if ent["tested"] else 0.0
 
@@ -3178,6 +3431,7 @@ def main() -> int:
             "line_hint": r["line_hint"],
             "security_class": r["security_class"],
             "description": r.get("description", ""),
+            "yosys_verdict": r.get("yosys_verdict", "error"),
             "yosys_equiv_not_proven": r["yosys_equiv_not_proven"],
         }}
         for r in results
@@ -3192,6 +3446,8 @@ def main() -> int:
         "baseline_sim_ms": round(dt_c + dt_s, 2),
         "yosys_baseline_ok": bool(yosys_base["ok"]),
         "yosys_self_equiv_ok": bool(yosys_base["self_equiv_ok"]),
+        "yosys_self_equiv_skipped": False,
+        "yosys_unproven_counted_as_caught": False,
         "yosys_synth_equiv_ok": bool(yosys_base["synth_equiv_ok"]),
         "yosys_synth_modules": yosys_base["modules"],
         "yosys_self_equiv_modules": yosys_base["self_equiv_modules"],
@@ -3208,6 +3464,7 @@ def main() -> int:
         "build_errors": build_errors,
         "kill_rate": kill_rate,
         "yosys_equiv_not_proven": yosys_equiv_not_proven,
+        "yosys_undecided": yosys_undecided,
         "yosys_equiv_not_proven_rate": round(yosys_equiv_not_proven / tested, 6) if tested else 0.0,
         "workers": workers,
         "mean_mutant_ms": mean_ms,

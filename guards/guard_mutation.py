@@ -5087,6 +5087,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_gw250114_disjoint_area.TestGpu6Gw250114DisjointArea.test_weighted_mixture_matches_duplication_without_inflating_pairs",
         description="Allows unnormalized mixture weights (sum != 1) in compute_weighted_mixture_area_stats",
     ),
+    # --- campaigns/metal_smt_silicon_fuzz.py (CHIP-1 top-level self-check & unproven/timeout guards) ---
+    GuardMutant(
+        mutant_id="metal_fuzz_yosys_self_check_skip_guard_disabled",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor='    if rtl.get("yosys_self_equiv_skipped") is True:',
+        replacement='    if False and rtl.get("yosys_self_equiv_skipped") is True:',
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_passes_honest_receipt",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_self_check_skip_fails_closed",
+        description="Allows skipping unchanged-circuit Yosys self-checks in assert_rtl_mutation_floor",
+    ),
+    GuardMutant(
+        mutant_id="metal_fuzz_yosys_unproven_as_caught_guard_disabled",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor='        if row.get("killed") is True and not (bool(has_sim_ce) or has_solver_ce):',
+        replacement='        if False and row.get("killed") is True and not (bool(has_sim_ce) or has_solver_ce):',
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_verdicts_honest_passes_valid_rows",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_unproven_as_caught_fails_closed",
+        description="Allows Yosys unproven faults without a simulation or solver counterexample to count as caught",
+    ),
+    GuardMutant(
+        mutant_id="metal_fuzz_yosys_timeout_undecided_guard_disabled",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor='        if is_timeout and (verdict not in (None, YOSYS_VERDICT_UNDECIDED) or row.get("yosys_equiv_not_proven") is True):',
+        replacement='        if False and is_timeout and (verdict not in (None, YOSYS_VERDICT_UNDECIDED) or row.get("yosys_equiv_not_proven") is True):',
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_verdicts_honest_passes_valid_rows",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_timeout_classified_undecided_fails_closed",
+        description="Allows Yosys timeout (rc=124) to be mislabeled as unproven instead of undecided",
+    ),
+    GuardMutant(
+        mutant_id="metal_fuzz_yosys_undecided_counts_toward_floor",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor="    if yosys_equiv_not_proven != tested:",
+        replacement="    if (yosys_equiv_not_proven + yosys_undecided) != tested:",
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_passes_honest_receipt",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_undecided_rejected_by_rtl_mutation_floor",
+        description="Allows undecided/timed-out Yosys equivalence checks to count toward the strict unproven floor in assert_rtl_mutation_floor",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
