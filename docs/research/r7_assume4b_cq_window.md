@@ -1,9 +1,10 @@
 # Round 7 Lane `ASSUME-4b`: Classical-Quantum Gravity Experimental Window & Noise-Floor Recomputation
 
-- **status:** `PRE_REGISTERED`
+- **status:** `COMPLETE` (pre-registered at commit `afc5e71cc36d9b08b64070eccb29faebe27bc8c1` prior to writing or executing `campaigns/cq_gravity_window.py`)
 - **Lane:** `ASSUME-4b` (Wave 2, Candidate D companion to Lean lane `ASSUME-4a` and master-table lane `ASSUME-6`)
 - **Repository / Branch:** `physproof-forge` / `gemini/r7-assume-4b`
-- **Pre-Registration Date:** `2027-01-01` (committed and pushed to `origin` and `zima` strictly before writing or running `campaigns/cq_gravity_window.py`)
+- **Pre-Registration Commit SHA:** `afc5e71cc36d9b08b64070eccb29faebe27bc8c1` (`2027-01-01`, pushed to `origin` and `zima` before computation)
+- **Deterministic Receipt Raw Output SHA-256:** `a30b8cdf0901ee7792977267b07e2c3f11d9c821826e6607729247bf6a416320`
 - **Epistemic Boundary:** `evidence_class: "C"`, `epistemic_status: "computed_not_proved"`, `kernel_authority: 0`, `compute_units_used: 0.0` (pure Python `>= 3.10` standard library only, `pyproject.toml` `dependencies = []`, local CPU only; zero Colab, zero cloud, zero GPU). Every formal kernel proof lives in `PhysProof` (`OppenheimDecoherenceTradeoff.lean`, `ContinuousClassicalQuantumTradeoff.lean`) and is strictly separated from these off-kernel numerical recomputations.
 
 ---
@@ -171,3 +172,171 @@ We will vary and report sensitivity across:
 2. `python3 -m guards.guard_mutation --repo . --workers 4` — 100% killed, `0` survived (including all 8 new mutants).
 3. `python3 -m guards.spdx_audit --repo . --check-pyproject --check-source` — PASS (`dependencies = []`).
 4. Run `python3 -m campaigns.cq_gravity_window --json` to verify deterministic JSON receipt + SHA-256 stability across repeated invocations, then record verbatim results in this document (updating status to `COMPLETE`) and in the lane state file.
+
+---
+
+## 6. Executed Computation Results (`campaigns/cq_gravity_window.py`)
+
+- **Command:** `python3 -m campaigns.cq_gravity_window` (and `--json`)
+- **Deterministic Receipt Schema:** `physproof-r7-cq-gravity-window-v1`
+- **Raw Output SHA-256:** `a30b8cdf0901ee7792977267b07e2c3f11d9c821826e6607729247bf6a416320` (verified identical across repeated CLI and unit-test runs)
+- **Dual-Formula Independent Parity:** `119/119` checks PASSED, maximum relative difference `1.482e-14` (`<< 1e-10` pre-registered threshold)
+- **Synthetic Controls:** `all_controls_passed = True` (`planted_signal_fom_1e_14` $\to$ `excluded` on both `V2` and `V3`; `pure_noise_fom_1e14` $\to$ `survives_window_open` on both; `differential_only_quiet` $\to$ `conditionally_excluded_if_differential_valid` on both)
+
+### 6.1 Independent 46-Experiment Table I Audit (`arXiv:2403.08912v1` vs *Phys. Rev. Research* 6, 033076 (2024))
+
+- **Dataset composition:** `46` total experiments = `41` modern direct Earth absolute force/acceleration sensors (`is_direct_earth = True`) + `4` differential / phase-shift / off-Earth sensors (`Asenbaum '17`, `Biedermann '15`, `Armano '18`, `Hamilton '15`) + `1` historical Cavendish 1798 baseline.
+- **Recomputation parity across all 46 PRR rows:** `0/46` rows exceed the `2%` FOM audit threshold between exact $(\sqrt{S_F}/m)^2 N$ and printed $\mathrm{FOM}_{D_2}$ (all differences are strictly 3-significant-figure table rounding).
+- **Independent molar-mass audit of $N = n_{\text{nuc}} (m / M_{\text{mol}}) N_A$:**
+  - In published *Phys. Rev. Research* 6, 033076 (2024), `45/46` rows agree with the independent molar calculation within `2%`. The sole exception is the historical `Cavendish 1798` baseline row, where `N = 1.00e26` represents Oppenheim et al.'s order-of-magnitude $1\,\text{kg}$ nucleon benchmark rather than $2.906 \times 10^{24}$ Pb nuclei.
+  - Comparing `arXiv:2403.08912v1` against published *Phys. Rev. Research* 6, 033076 (2024), exactly one row changed: `Monteiro '20` ($\text{SiO}_2$, $m = 9.42 \times 10^{-13}\,\text{kg}$), updated from $N = 2.27 \times 10^{14}$, $\mathrm{FOM}_{D_2} = 1.97 \times 10^2\,\text{m}^2\text{s}^{-3}$ (rank 15 in arXiv v1) to $N = 2.84 \times 10^{13}$, $\mathrm{FOM}_{D_2} = 2.46 \times 10^1\,\text{m}^2\text{s}^{-3}$ (rank 11 in published PRR, matching the independent molar count $2.833 \times 10^{13}$ within `0.24%` and exact recomputed $\mathrm{FOM}_{D_2} = 24.67\,\text{m}^2\text{s}^{-3}$).
+
+#### Top 15 Experiments Ranked by Exact Recomputed $\mathrm{FOM}_{D_2}$ (PRR 6, 033076 Edition)
+
+| Rank | Experiment | Platform | Material | $m$ [kg] | $N$ | $\sqrt{S_F}$ [$\text{N}/\sqrt{\text{Hz}}$] | Exact $\sqrt{S_a}$ [$\text{m s}^{-2}/\sqrt{\text{Hz}}$] | Exact $\mathrm{FOM}_{D_2}$ [$\text{m}^2\text{s}^{-3}$] | Printed PRR $\mathrm{FOM}_{D_2}$ | Direct Earth? |
+|---:|---|---|---|---:|---:|---:|---:|---:|---:|:---:|
+| 1 | `Asenbaum '17` | Atom interfer. | Rb | `1.44e-19` | `1.00e+06` | `7.08e-28` | `4.92e-09` | `2.417e-11` | `2.41e-11` | No (diff.) |
+| 2 | `Biedermann '15` | Atom interfer. | Cs | `2.21e-17` | `1.00e+08` | `9.09e-25` | `4.11e-08` | `1.692e-07` | `1.70e-07` | No (diff.) |
+| 3 | `Armano '18` | Massive (L1) | Au | `1.93e+00` | `5.89e+24` | `3.35e-15` | `1.74e-15` | `1.775e-05` | `1.78e-05` | No (diff.+L1) |
+| 4 | **`Gisler '22`** | Nanowire | $\text{Si}_3\text{N}_4$ | `9.30e-15` | `2.79e+11` | `9.60e-21` | `1.03e-06` | **`2.973e-01`** | `2.98e-01` | **Yes** |
+| 5 | `Seis '22` | Membrane | $\text{Si}_3\text{N}_4$ | `1.50e-11` | `4.51e+14` | `6.50e-19` | `4.33e-08` | `8.469e-01` | `8.46e-01` | Yes |
+| 6 | `Martynov '16` | Massive (LIGO) | $\text{SiO}_2$ | `4.00e+01` | `1.20e+27` | `1.57e-12` | `3.92e-14` | `1.849e+00` | `1.85e+00` | Yes |
+| 7 | `Fogliano '21` | Nanowire | SiC | `1.60e-14` | `4.82e+11` | `4.00e-20` | `2.50e-06` | `3.012e+00` | `3.01e+00` | Yes |
+| 8 | `Fuchs '24` | Magnetic lev. | $\text{Nd}_2\text{Fe}_{14}\text{B}$ | `4.00e-07` | `3.79e+18` | `5.00e-16` | `1.25e-09` | `5.922e+00` | `5.92e+00` | Yes |
+| 9 | `Hamilton '15` | Atom interfer. | Cs | `4.41e-18` | `2.00e+07` | `2.60e-21` | `5.90e-04` | `6.952e+00` | `6.93e+00` | No (diff.) |
+| 10 | `Mamin '01` | Nanobeam | Si | `6.85e-13` | `1.47e+13` | `8.20e-19` | `1.20e-06` | `2.107e+01` | `2.11e+01` | Yes |
+| 11 | `Monteiro '20` | Optical lev. | $\text{SiO}_2$ | `9.42e-13` | `2.84e+13` | `8.78e-19` | `9.32e-07` | `2.467e+01` | `2.46e+01` | Yes |
+| 12 | `Timberlake '23` | Magnetic lev. | $\text{Nd}_2\text{Fe}_{14}\text{B}$ | `2.30e-08` | `2.18e+17` | `3.40e-16` | `1.48e-08` | `4.764e+01` | `4.76e+01` | Yes |
+| 13 | `Liang '22` | Optical lev. | $\text{SiO}_2$ | `4.68e-18` | `1.41e+08` | `4.34e-21` | `9.27e-04` | `1.213e+02` | `1.21e+02` | Yes |
+| 14 | `Maiwald '09` | Trapped ion | $\text{Mg}^+$ | `4.04e-26` | `1.00e+00` | `4.60e-25` | `1.14e+01` | `1.296e+02` | `1.30e+02` | Yes |
+| 15 | `Norte '16` | Membrane | $\text{Si}_3\text{N}_4$ | `2.30e-11` | `6.91e+14` | `1.00e-17` | `4.35e-07` | `1.306e+02` | `1.31e+02` | Yes |
+| 46 | `Cavendish 1798` | Massive | Pb | `1.00e+00` | `1.00e+26` | `1.00e-06` | `1.00e-06` | `1.000e+14` | `1.00e+14` | Baseline |
+
+Direct Earth improvement over Cavendish (`Gisler '22` vs `1e14`): `14.53` decades (`3.36e14x`, matching Janse's ~15 orders of magnitude). Differential LISA Pathfinder (`Armano '18`) improves by `18.75` decades; differential Rb atom interferometry (`Asenbaum '17`) improves by `24.62` decades.
+
+---
+
+### 6.2 Model-by-Model Exclusion & Surviving Window Summary
+
+| Model ID | Model Version & Coupling | Cavendish Gap [dec] | Direct Earth (`Gisler '22`) Upper / Lower / Gap [dec] | All incl. Diff. (`Asenbaum '17`) Upper / Gap [dec] | Closure $\mathrm{FOM}_{D_2}$ [$\text{m}^2\text{s}^{-3}$] | Classification |
+|---|---|---:|---|---|---:|---|
+| `V1a` | Ultra-local continuous, $\Phi$-independent ($D_2$) | $-\infty$ | Divergent $\int_{\mathbb{R}^3} d^3x'\,D_2$ | Divergent | n/a | **`excluded`** |
+| `V1b` | Ultra-local continuous, Earth $\Phi_b$ dominated ($D_2$, `Nat. Commun.` Eq. (44)) | `-31.65` | `6.67e-56` / `1.00e-9` (**`-46.18` dec**) | `5.43e-66` (**`-56.27` dec**) | `4.45e+45` | **`excluded`** |
+| `V2_published_scale` | Ultra-local discrete jump ($(l_P^3/m_P) D_2$, Janse Eq. (1)/(4), `Nat. Commun.` Eq. (46) scale) | `+24.00` | `2.97e-16` / `1.00e-25` (**`+9.47` dec**) | `2.42e-26` (**`-0.62` dec**, `4.15x` below) | `1.00e-10` | **`conditionally_excluded_if_differential_valid`** |
+| `V2_exact_si_nucleon` | Ultra-local discrete jump (exact SI $m_N = m_p$, $r_N = 1\,\text{fm}$) | `+26.13` | `3.99e-14` / `1.00e-25` (**`+11.60` dec**) | `3.24e-24` (**`+1.51` dec**) | `7.45e-13` | **`survives_window_open`** |
+| `V3_published_scale` | Non-local continuous Diósi–Penrose / Laplacian ($l_P^2 D_2$, Janse Eq. (2)/(5), `Nat. Commun.` Eq. (47) scale) | `+26.00` | `2.97e-24` / `1.00e-35` (**`+11.47` dec**) | `2.42e-34` (**`+1.38` dec**, `24.1x` above) | `1.00e-12` | **`survives_window_open`** |
+| `V3_exact_si_1fm` | Non-local continuous (exact SI $r_N = 1\,\text{fm}$, CODATA $G^2$, exact Eq. (47) RHS `1e-34`) | `+23.35` | `6.67e-26` / `1.00e-34` (**`+8.82` dec**) | `5.43e-36` (**`-1.27` dec**; re-opens to `+0.90` dec at Rb $r_N=5.29\,\text{fm}$) | `4.45e-10` | **`conditionally_excluded_if_differential_valid`** |
+| `V4a` | Matter-localized continuous ($D_2 \propto -\Delta \Phi(x)\delta(x-y)$, `Nat. Commun.` Eq. (121)) | n/a | Outside $V_b$-dominated Eq. (44); scales like mass-weighted `V2` | n/a | n/a | **`model_outside_fom_scope`** |
+| `V4b` | Relativistic / Lorentz-covariant 3+1 path-integral CQ gravity (`1811.03116`, `2302.07283`) | n/a | Relativistic constraints & gauge-fixing alter low-energy diffusion | n/a | n/a | **`model_outside_fom_scope`** |
+| `V4c` | Discrete-jump Newtonian GPSL with stable vacuum (`arXiv:2502.04996`) | n/a | Avoids vacuum field noise & long-range continuous back-reaction | n/a | n/a | **`model_outside_fom_scope`** |
+| `V4d` | Galilei-covariant Markovian two-oscillator heating floor (`arXiv:2501.13030` / `ASSUME-6` `F3`) | n/a | Osmium $\Gamma_G = 0.6285\,\text{mHz}$ at $0.1\,\text{mHz}$ needs $Q = 2.08 \times 10^{10}$ at $10\,\text{mK}, r=0.01$ (`2.08e4x` above demo $Q \sim 10^6$) | n/a | n/a | **`model_outside_fom_scope`** |
+
+**Honest takeaway on what is excluded vs what survives:**
+- **Clearly excluded (`V1a`, `V1b`):** Ultra-local continuous Newtonian diffusion without $\Phi_b$ suppression diverges immediately (`V1a`), and Earth-$\Phi_b$-dominated ultra-local continuous diffusion (`V1b`) is excluded by `46.2` decades under direct Earth `Gisler '22` (`31.6` decades already at Cavendish under `Nat. Commun.` Eq. (44), or `31.2` decades at `Gisler '22` under `arXiv:2203.01982v1`).
+- **Survives under every direct Earth measurement (`V2`, `V3`):** Under conservative direct Earth acceleration measurements (`Gisler '22`, $\mathrm{FOM}_{D_2} = 0.297\,\text{m}^2\text{s}^{-3}$), **both** the ultra-local discrete jump model (`V2`, `+9.47` decades open on the published scale, `+10.30` to `+12.35` decades in exact SI) and the non-local continuous Laplacian/Diósi–Penrose model (`V3`, `+11.47` decades open on the published scale, `+8.82` to `+11.36` decades in exact SI) **survive**.
+- **Differential atom-interferometry (`Asenbaum '17`) crossing is sensitive to BOTH applicability caveats AND nuclear/smearing regularization:** On the published Janse/Oppenheim scale, `Asenbaum '17` (`2.42e-11`) crosses `V2` (`1e-10`) by `0.62` decades (`4.15x`) while leaving `V3` (`1e-12`) open by `1.38` decades (`24.1x`). However, replacing $r_N = 1\,\text{fm}$ by Rb's physical nuclear radius $r_N = 1.2 A^{1/3}\,\text{fm} = 5.29\,\text{fm}$ (or using $m_N = m_p$) re-opens **both** `V2` (`+2.47` decades at Rb $r_N$, `+1.51` decades at $m_p, 1\,\text{fm}$) and `V3` (`+1.90` decades vs `1e-35`, `+0.90` decades vs exact RHS `1e-34`) even if `Asenbaum '17` is accepted at face value.
+- **Models outside single-body `FOM_D2` (`V4a`–`V4d`) remain unexcluded** by Table I force-noise bounds alone.
+
+---
+
+### 6.3 Free-Choice Sensitivity Sweeps (Smearing Scale $r_N$, Per-Material Nuclei, & Updated Coherence Lower Bounds)
+
+#### Smearing / Nuclear Radius Sweep ($r_N$)
+
+| Smearing Scale $r_N$ | `V1b` (`Gisler '22`) [dec] | `V2` `Gisler` ($\bar{m}_N$) [dec] | `V2` `Asenbaum` ($\bar{m}_N$) [dec] | `V2` `Asenbaum` ($m_p$) [dec] | `V3` `Gisler` (vs `1e-35`) [dec] | `V3` `Asenbaum` (vs `1e-35`) [dec] | `V3` `Asenbaum` (vs `1e-34` exact RHS) [dec] |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `1.00 fm` (Oppenheim baseline) | `-46.18` | `+10.30` | `-0.42` | `+1.51` | `+9.82` | `-0.27` | `-1.27` |
+| `3.26 fm` ($\text{Si}_3\text{N}_4$ $1.2 A^{1/3}\,\text{fm}$) | `-44.12` | `+12.35` | `+1.63` | `+3.56` | `+11.36` | `+1.27` | `+0.27` |
+| `5.29 fm` (Rb $1.2 A^{1/3}\,\text{fm}$) | `-43.28` | `+13.20` | `+2.47` | `+4.40` | `+11.99` | `+1.90` | `+0.90` |
+| `10.0 fm` | `-42.18` | `+14.30` | `+3.58` | `+5.51` | `+12.82` | `+2.73` | `+1.73` |
+| `1.00 pm` (`1e-12 m`) | `-34.18` | `+22.30` | `+11.58` | `+13.51` | `+18.82` | `+8.73` | `+7.73` |
+| `0.10 nm` (`1e-10 m`, atomic) | `-26.18` | `+30.30` | `+19.58` | `+21.51` | `+24.82` | `+14.73` | `+13.73` |
+| `100 nm` (`1e-7 m`, CSL scale) | `-14.18` | `+42.30` | `+31.58` | `+33.51` | `+33.82` | `+23.73` | `+22.73` |
+
+*(Every 10× increase in $r_N$ widens `V1b` and `V2` by exactly `4.0` decades and `V3` by exactly `3.0` decades; even at the 100 nm CSL scale, `V1b` remains excluded by `-14.18` decades.)*
+
+#### Updated Matter-Wave Coherence Lower Bounds (Published Upper-Bound Scale)
+
+| Coherence Benchmark | Mass $M_\lambda$ [kg] | $\lambda$ [$\text{s}^{-1}$] | CoM Superposition? | `V2` Lower Bound $M_\lambda/\lambda$ [kg s] | Factor vs `Gerlich '11` | `V2` Direct (`Gisler '22`) Open [dec] | `V2` Diff. (`Asenbaum '17`) [dec] | `V3` Lower Bounds (Whole / $N$-Eq.(47) / Incoh. Nuclei) [$\text{kg}^2\text{s m}^{-1}$] |
+|---|---:|---:|:---:|---:|---:|---:|---:|---|
+| `Gerlich '11` (`Nat. Commun.`) | `1.00e-24` | `10.0` | Yes | `1.00e-25` | `1.00x` | `+9.47` | `-0.62` | `1.00e-37` / `1.00e-34` / `1.00e-37` |
+| `Gerlich '11` (`arXiv:2203.01982v1`) | `1.00e-24` | `10.0` | Yes | `1.00e-25` | `1.00x` | `+9.47` | `-0.62` | `1.00e-40` / `1.00e-40` / `1.00e-34` |
+| `Fein '19` (>25 kDa, Arndt) | `4.15e-23` | `133.0` | Yes | `3.12e-25` | `3.12x` | `+8.98` | `-1.11` | `5.18e-39` / `1.04e-35` / `6.48e-36` |
+| **`Pedalino '25`** (172 kDa Na, Arndt, `2507.21211`) | `2.86e-22` | `81.4` | **Yes** | **`3.51e-24`** | **`35.09x`** | **`+7.93`** | **`-2.16`** | `2.51e-37` / `1.87e-33` / `1.34e-34` |
+| `Bild '23` (16 $\mu$g HBAR, Chu, `2211.00449`) | `1.60e-08` | `1.00e6` | **No** (acoustic mode) | `1.60e-14`* | `1.6e11x`* | `-1.73`* | `-11.82`* | n/a (not orthogonal CoM displacement) |
+
+*\*`Bild '23` is an internal acoustic-mode superposition whose displacement is sub-nuclear, so it does **not** satisfy the orthogonal-mass-density assumption of `Nat. Commun.` Eq. (43); it is shown strictly for transparency with `center_of_mass_superposition = False`. Among valid spatial center-of-mass matter-wave interferometers, `Pedalino '25` (`arXiv:2507.21211`) tightens the `V2` lower bound by `35.1x` (`1.55` decades), narrowing the direct-Earth `Gisler '22` window from `9.47` to `7.93` decades.*
+
+---
+
+### 6.4 Thermal Noise Floors, Target Closure Noise Floors, and Collaborations Measuring Them
+
+Recomputing `Janse24` Eq. (6) ($\mathrm{FOM}_{D_2}^{\text{th}} = 4 N k_B T \omega_0 / (m Q) = 8\pi k_B T f_0 / (\bar{m}_N Q)$):
+- **`Gisler '22` ($\text{Si}_3\text{N}_4$ string, ETH Zurich — Eichler / Degen, `arXiv:2112.03730`):** At $T = 46\,\text{mK}$, $f_0 = 1.41\,\text{MHz}$, $Q = 2.41 \times 10^9$, thermal force noise is $\sqrt{S_F^{\text{th}}} = 9.32\,\text{zN}/\sqrt{\text{Hz}}$ and $\mathrm{FOM}_{D_2}^{\text{th}} = 0.280\,\text{m}^2\text{s}^{-3}$ vs measured $0.297\,\text{m}^2\text{s}^{-3}$ (ratio `1.061`, confirming thermal limitation).
+- **`Timberlake '23` (levitated NdFeB cylinder, Southampton — Ulbricht, `arXiv:2310.03880`):** At $f_0 = 42.4\,\text{Hz}$, $Q = 1.0 \times 10^7$, thermal $\mathrm{FOM}_{D_2}^{\text{th}} = 6.14 \times 10^{-2}\,\text{m}^2\text{s}^{-3}$ at $4.4\,\text{K}$ (`776x` below measured `47.6`, matching Janse Fig. 1's diamond) and $1.39 \times 10^{-4}\,\text{m}^2\text{s}^{-3}$ at $10\,\text{mK}$.
+- **`Fuchs '24` (Meissner-levitated magnet + SQUID, Leiden — Oosterkamp / Hensen & Southampton — Ulbricht, `arXiv:2303.03545`):** At $f_0 = 26.7\,\text{Hz}$, $T \le 100\,\text{mK}$, $Q \sim 10^6$, thermal $\mathrm{FOM}_{D_2}^{\text{th}} \sim 8.78 \times 10^{-3}\,\text{m}^2\text{s}^{-3}$ (`~675x` below measured `5.92`, showing large vibration-isolation headroom).
+- **LISA Requirement (ESA/NASA LISA Consortium, `arXiv:2402.07571`):** Residual acceleration requirement $\sim 3\,\text{fm s}^{-2}/\sqrt{\text{Hz}}$ on a $1.93\,\text{kg}$ Au-Pt test mass gives $\mathrm{FOM}_{D_2} \approx 5.30 \times 10^{-5}\,\text{m}^2\text{s}^{-3}$ (still carrying the differential + heliocentric off-Earth $\Phi_b$ caveats).
+
+#### Measured Noise Floors Required to Close the Remaining Window (Published Scale, `Gerlich '11` Baseline)
+
+| Platform & Experimental Collaborations | Direct Earth? | Current $\mathrm{FOM}_{D_2}$ [$\text{m}^2\text{s}^{-3}$] | Current $\sqrt{S_a}$ [$\text{m s}^{-2}/\sqrt{\text{Hz}}$] | Target $\sqrt{S_a}$ to Close `V2` (`1e-10`) | Target $\sqrt{S_a}$ to Close `V3` (`1e-12`) | Amplitude Factor Needed (`V2` / `V3`) | Required $Q$ at $T=10\,\text{mK}, f_0=1\,\text{Hz}$ (`V2`) |
+|---|:---:|---:|---:|---:|---:|---:|---:|
+| Soft-clamped $\text{Si}_3\text{N}_4$ nanowire (ETH Zurich: Eichler / Degen, `2112.03730`) | Yes | `2.97e-01` | `1.03e-06` | `1.89e-11` | `1.89e-12` | `5.45e4x` / `5.45e5x` | `1.04e12` |
+| Ultracoherent $\text{Si}_3\text{N}_4$ membrane (NBI Copenhagen: Schliesser, `2107.05552`) | Yes | `8.47e-01` | `4.33e-08` | `4.71e-13` | `4.71e-14` | `9.20e4x` / `9.20e5x` | `1.04e12` |
+| Meissner mag-lev + SQUID (Leiden: Oosterkamp / Hensen; Southampton: Ulbricht, `2303.03545`, `2310.03880`; Vienna/WMI: Aspelmeyer/Gross/Huebl, `2211.06289`) | Yes | `5.92e+00` | `1.25e-09` | `5.14e-15` | `5.14e-16` | `2.43e5x` / `2.43e6x` | `3.29e11` |
+| Massive suspended mirror (LIGO Scientific Collaboration, `Phys. Rev. D 93, 112004`) | Yes | `1.85e+00` | `3.92e-14` | `2.89e-19` | `2.89e-20` | `1.36e5x` / `1.36e6x` | `1.04e12` |
+| Millimeter Au torsion balance (Vienna: Aspelmeyer, `Nature 591, 225`; resonant/cross-corr proposals: Angeli et al. `2501.13030`, Kryhin & Sudhir `2309.09105`) | Yes | `1.15e+04` | `4.16e-09` | `3.87e-16` | `3.87e-17` | `1.07e7x` / `1.07e8x` | `1.06e11` |
+| Space drag-free Au-Pt test masses (ESA LISA Pathfinder / LISA Consortium, `2402.07571`) | No (diff.+L1) | `1.77e-05` | `1.74e-15` | `4.12e-18` | `4.12e-19` | `4.21e2x` / `4.21e3x` | `1.06e11` |
+| Long-baseline cold-atom interferometry (Stanford: Kasevich, `PRL 118, 183602`; Fermilab: MAGIS-100 `2104.02835`) | No (diff.) | `2.42e-11` | `4.92e-09` | `1.00e-08` (met) | `1.00e-09` | `0.49x` / `4.92x` | n/a (free-fall) |
+
+*Joint squeeze path:* Combining the `35.1x` (`1.55`-decade) `V2` lower-bound upgrade already measured by the Vienna Arndt group (`Pedalino '25`, `arXiv:2507.21211`, 172 kDa Na) with next-generation direct-Earth cryogenic levitated heavy-element resonators (e.g., Au or superconducting Pb-Sn/NdFeB at $T \sim 10\,\text{mK}$, $f_0 \sim 0.1$–$1\,\text{Hz}$, $Q \sim 10^{10}$–$10^{11}$, measured by Leiden/Southampton/Vienna/WMI) OR a $10^7\,\text{Da}$–$10^9\,\text{Da}$ nanoparticle matter-wave interferometer closing the bottom by another `4`–`6` decades reduces the required single-sided direct-Earth acceleration improvement from `~5e4x` to `~10^2`–$10^3\times$ in amplitude.
+
+---
+
+### 6.5 Cross-Checks Against `ASSUME-4a` (Lean) and `ASSUME-6` (Master Table)
+
+1. **`ASSUME-4a` (`ContinuousClassicalQuantumTradeoff.lean` & `OppenheimDecoherenceTradeoff.lean`):**
+   - **Generator normalization difference:** `OppenheimDecoherenceTradeoff.lean` (and `Nat. Commun.` Eq. (23)/(69)) defines $D_2^{\text{Opp}}$ as half the second moment ($\mathbb{E}[J(t)J(t')] = 2 D_2^{\text{Opp}} \delta(t-t')$), yielding $\|D_1\|^2 \le 2 D_2^{\text{Opp}} D_0$ (factor `1/2`). `ASSUME-4a` (`ContinuousClassicalQuantumTradeoff.lean`) defines $D_2^{\text{4a}}$ directly as the Fokker–Planck covariance growth rate $+\frac{1}{2} D_2^{\text{4a}} \partial^2\rho$ ($D_2^{\text{4a}} = 2 D_2^{\text{Opp}}$), yielding $\|D_1\|^2 / 4 \le D_2^{\text{4a}} D_0$ (factor `1/4`).
+   - **Exact invariant physical constant `1/8`:** Because physical branch decoherence rate is $\Gamma = \frac{1}{2} (\Delta\ell)^\dagger D_0 (\Delta\ell)$, both normalizations yield the identical two-mass Newtonian inequality proved in `ASSUME-4a`:
+     $$\frac{\Delta a^2}{8} \le \left(\frac{D_2^{\text{4a}}}{m_2^2}\right)\Gamma = \left(\frac{2 D_2^{\text{Opp}}}{m_2^2}\right)\Gamma,$$
+     matching `Nat. Commun.` Eq. (35) ($d\sigma_{\pi_\Phi}^2 / dt \ge |\langle m(x)\rangle|^2 / (8\lambda)$). Verified numerically across 3 physical two-mass geometries (`Westphal '21`-scale $90\,\text{mg}$ Au, `Fuchs '24`-scale $0.43\,\text{mg}$ magnet, and $10^{-14}\,\text{kg}$ mesoscopic QGEM): exact saturation ratio `1.000000000000` for `saturatingTwoMassGenerator` and exact violation ratio `0.500000000000` for `subthresholdTwoMassGenerator`.
+2. **`ASSUME-6` (`campaigns/extra_assumptions.py`, Candidate D):**
+   - Exact parity (`rel_diff = 0.0`) verified on all five shared Candidate D scalars: `Gisler '22` (`0.297290 m^2 s^-3`), `Armano '18` (`1.77456e-5`), `Asenbaum '17` (`2.41736e-11`), direct Earth improvement over Cavendish (`14.5268` decades), and `172 kDa Na` mass (`2.85613e-22 kg`). No discrepancy with `ASSUME-6` Candidate D's `"fails at question 3"` verdict; `ASSUME-4b` supplies the full 46-row audit, PRR `Monteiro '20` update, exact-SI vs published-scale sensitivity, and thermal closure roadmap.
+
+---
+
+## 7. Verbatim Verification Gate Output (Prior to Commit 2)
+
+```text
+=== GATE 1: FULL TEST SUITE ===
+python3 tools/run_tests.py --workers 4
+ok   test_cq_gravity_window.py: 20 tests, 0.3 s
+1441 tests in 127 files, 0 files failed
+
+=== GATE 2: FULL GUARD MUTATION ===
+python3 -m guards.guard_mutation --repo . --workers 4
+  [KILLED                      ] cq_window_dual_formula_parity_guard_disabled (306 ms)
+  [KILLED                      ] cq_window_direct_vs_differential_quarantine_guard_disabled (310 ms)
+  [KILLED                      ] cq_window_window_ordering_guard_disabled (383 ms)
+  [KILLED                      ] cq_window_epistemic_class_c_guard_disabled (436 ms)
+  [KILLED                      ] cq_window_prereg_link_guard_disabled (435 ms)
+  [KILLED                      ] cq_window_receipt_sha256_integrity_guard_disabled (366 ms)
+  [KILLED                      ] cq_window_assume4a_constant_guard_disabled (403 ms)
+  [KILLED                      ] cq_window_positive_physical_inputs_guard_disabled (332 ms)
+GUARD MUTATION SUMMARY: 547/547 killed (survived=0, errors=0, elapsed=315997 ms)
+
+=== GATE 3: SPDX AUDIT ===
+python3 -m guards.spdx_audit --repo . --check-pyproject --check-source
+G0-SPDX AUDIT PASSED (pyproject=OK(deps=[]), source=264py).
+
+=== GATE 4: DETERMINISTIC RECEIPT ===
+python3 -m campaigns.cq_gravity_window
+ASSUME-4b Classical-Quantum Gravity Window Receipt (physproof-r7-cq-gravity-window-v1)
+  Epistemic: class=C, status=computed_not_proved, kernel_authority=0, CU=0.00
+  Pre-registration: docs/research/r7_assume4b_cq_window.md @ afc5e71cc36d
+  Raw Output SHA-256: a30b8cdf0901ee7792977267b07e2c3f11d9c821826e6607729247bf6a416320
+  Table I: 46 experiments (41 direct Earth modern, 4 differential/off-Earth, 1 Cavendish baseline)
+  Best direct Earth: Gisler '22 | Best overall (incl. diff): Asenbaum '17
+  Dual-formula checks: 119 passed (max rel_diff = 1.482e-14)
+```
+
