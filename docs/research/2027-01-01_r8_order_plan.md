@@ -4,7 +4,7 @@
 - **Repository / Branch:** `physproof-forge`, branch `gemini/r8-order-1a`
 - **Date Pre-Registered:** `2027-01-01` (committed prior to any model training or sealed-exam evaluation)
 - **Training World Generator:** [`campaigns/r8_order_worlds_train.py`](../../campaigns/r8_order_worlds_train.py) (pure Python `>= 3.10` standard library at module top level, `pyproject.toml` `dependencies = []`, lazy-imported vectorized `numpy`/`torch` fast paths verified against pure-Python reference, on-the-fly seeded generation with zero massive disk dumps)
-- **Pre-Training Seal Status:** **LOCKED PENDING WORKER-B HASHES** — no model training (`order-2`, `order-3`) or exam scoring may begin until the two `PENDING_WORKER_B_SHA256` fields in Section 6 are filled and committed.
+- **Pre-Training Seal Status:** **SEALED** (`gemini/r8-order-1b @ 0600efe11a4c4a129ce571113c6a185bf46fb102`, `docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:02:22Z`; bundle SHA-256 `03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8`). All Section 6.2 hashes are locked prior to any model training (`order-2`, `order-3`) or exam evaluation.
 - **Compute Policy:** Local GPU / CPU execution under cooperative lock (`0.00 CU` cloud spend unless explicitly authorized by the lead; zero rented machines started by workers; clean-room implementation with zero external copyleft causal-set code).
 - **Epistemic Boundary (`KERNEL_AUTHORITY == 0`):** Every numerical result, accuracy curve, dimension error, short-rule score, or adversarial fake produced under this plan is strictly **`computed, not proved`** (`epistemic_label == "computed_not_proved"`). Finite-sample empirical classification or regression on causal orders does **not** constitute a formal Lean 4 proof of the causal-set *Hauptvermutung* or general manifold reconstruction.
 
@@ -67,7 +67,7 @@ Every generator, baseline, neural pipeline, and evaluation harness enforces five
 1. **Trap 1 — Strict Equal-$N$ & Matched Pair-Fraction (`assert_trap1_matched_comparison`):** Every spacetime-vs.-non-spacetime comparison holds vertex count $N$ strictly identical, and every fake training family supports `matched=True` calibrating its population parameter so $|\overline{f_2}^{\text{space}} - \overline{f_2}^{\text{fake}}| \le 0.015$.
 2. **Trap 2 — Uniform Label Shuffling & Zero Metadata Leak (`to_model_input`, `assert_model_input_stripped`, `validate_no_order_leak`):** Every order passed to any model is uniformly vertex-permuted via Fisher–Yates over $\{0, \dots, N-1\}$ and stripped to a `ModelInputOrder(n_elements, adj)` containing zero coordinates, times, or generator metadata. Batch index-order leakage is rejected fail-closed whenever Pearson correlation between row index and causal rank (`indeg - outdeg`) or topological depth exceeds chance ($|Z_{\text{signed}}| > 4.0$ or chi-squared excess $> 5.0$).
 3. **Trap 3 — No Smooth-Density Fakes (`assert_valid_family_label`):** Uneven smooth sprinkling density in flat Minkowski space is conformally equivalent to a curved spacetime metric and is **never** labeled as a non-spacetime fake (`label = 0`).
-4. **Trap 4 — Twin-Generator & Shuffled-Label Fingerprint Controls (Pass Mark `O5`):** Models are tested on (a) an independent twin implementation of the exact same mathematical spacetime distribution (`PENDING_WORKER_B_SHA256`) and (b) randomly permuted training labels. Both must end at 50% with 95% CI covering 50%.
+4. **Trap 4 — Twin-Generator & Shuffled-Label Fingerprint Controls (Pass Mark `O5`):** Models are tested on (a) an independent twin implementation of the exact same mathematical spacetime distribution (`trap4_twin_generators.py`, SHA-256 `0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3`) and (b) randomly permuted training labels. Both must end at 50% with 95% CI covering 50%.
 5. **Trap 5 — Strict Partial Order Integrity (`assert_valid_strict_poset`):** Every generated, perturbed, permuted, and adversarially searched matrix is verified to be binary, square, irreflexive ($\operatorname{diag}(A) = 0$), antisymmetric ($A \land A^T = 0$), and transitive ($(A^2 > 0) \le A$).
 
 ---
@@ -140,12 +140,16 @@ All data generation uses `derive_world_seed` under domain `ORDER_SEED_DOMAIN = "
 | **Bootstrap CI resampling (`O1`, `O5`)** | `bootstrap_seed = 20270199`, `B = 10,000` resamples | Hierarchical resampling over exam families & orders |
 | **Adversarial search (`ORDER-4`)** | `adv_seeds = (20270401, 20270402, 20270403)` | Independent search restarts |
 
-### 6.2 Sealed Holdout Hash Lock (Must Be Filled Before Any Training Starts)
+### 6.2 Sealed Holdout Hash Lock (Locked Prior to Training)
+
+- **Seal Manifest Commit:** `gemini/r8-order-1b @ 0600efe11a4c4a129ce571113c6a185bf46fb102` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:02:22Z`)
 
 | Artifact | Owner | Expected SHA-256 |
 | :--- | :--- | :--- |
-| Sealed exam generator & manifest | `order-1b` | `PENDING_WORKER_B_SHA256` |
-| Trap-4 twin-generator control | `order-1b` | `PENDING_WORKER_B_SHA256` |
+| Sealed exam generator (`r8_order_exam_worlds.py`) | `order-1b` | `658a0e59d2b2460fa959fcda258b5cd2b8d20ae6821809c521ada2af054d2a32` |
+| Independent Trap-4 twin generator (`trap4_twin_generators.py`) | `order-1b` | `0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3` |
+| Sealed exam test suite (`test_r8_order_exam_worlds.py`) | `order-1b` | `263a60f1ebf92dbd257b5c4dc6de75de1b3e140abcebfd9bd4e24691b31f04da` |
+| Sealed bundle (manifest rollup) | `order-1b` | `03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8` |
 
 ---
 
