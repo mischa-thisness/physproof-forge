@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+The first version in the permanent archive on Zenodo. This section covers everything since 0.1.0, because the release 0.2.0 (16 December 2026) has no section of its own.
+
 ### Changed (permanent archive, 31 December 2026)
 - **Author ORCID iD (`CITATION.cff`, `.zenodo.json`):** added ORCID iD `0009-0007-6862-8864` (`https://orcid.org/0009-0007-6862-8864`) for the permanent Zenodo archive metadata.
 
@@ -514,5 +518,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `control/emit_lean_shards.py`: Balanced pure-Lean shard emitter (`Spec.lean`, `Shard00..ShardK.lean`, `Assembly.lean`, `Theorem.lean`) and compact Canvas2D R2 replay exporter (`duffing-cert.json`).
 - `control/verify_cert.py` & `tests/test_q411_crown.py`: Standalone verifier and zero-dependency stdlib unit tests covering Lean `Int.ediv` parity, `Aff2` soundness, and tree sharding.
 
-[Unreleased]: https://github.com/mischa-thisness/physproof-forge/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/mischa-thisness/physproof-forge/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/mischa-thisness/physproof-forge/compare/v0.2.0...v0.3.0
 [0.1.0]: https://github.com/mischa-thisness/physproof-forge/commits/v0.2.0
