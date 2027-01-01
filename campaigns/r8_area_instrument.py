@@ -567,12 +567,12 @@ def evaluate_a2_area_break(
     max_upper_slope_drop: float = A2_MAX_UPPER_SLOPE_DROP,
     min_terminal_slope_ratio: float = A2_MIN_TERMINAL_SLOPE_RATIO,
 ) -> dict[str, Any]:
-    """Pre-registered A2 verdict evaluator ("breaks the area rule").
+    """Pre-registered A2 verdict evaluator ("growth seen up to size L").
 
     Fits S(L) / L^(d-1) = c_area + c_grow * g(L) [+ c_sub / L] over >= 3
     strictly nested size ranges R_1 < R_2 < R_3 AND checks against bounded
     area-law saturation models plus disjoint upper-half slope stability.
-    Declares `"breaks the area rule"` ONLY IF ALL hold:
+    Declares `f"growth seen up to size {max_L}"` ONLY IF ALL hold:
       1. `growth_exponent_pre_registered` is True (no in-sample tuning of g(L));
       2. At least 3 strictly nested size ranges exist, each with dof >= 2, and
          the two-sided 99.9% Student-t CI of c_grow strictly excludes 0 (> 0)
@@ -588,7 +588,12 @@ def evaluate_a2_area_break(
          outperforms all bounded saturation nulls (polynomial 1/L^2, rational
          1/(L+L_0), exponential e^(-L/xi), gapped crossover, inverse power L^-p,
          and 1/ln L) with delta_BIC >= `min_delta_bic` (2.0) and lower RSS.
-    Otherwise declares `f"no break seen up to size {max_L}"`.
+    Otherwise declares `f"no growth above area seen up to size {max_L}"`.
+
+    Finite-size wording rule (2027-01-01 amendment): a gapped chain with tiny
+    gap 1e-4 (which obeys the area law asymptotically) looks like growth on
+    L = 8..128, so finite numerical runs NEVER declare bare "breaks the area
+    rule" — only a formal Lean theorem proves an asymptotic break.
     """
     if len(sizes) != len(entropies) or len(sizes) < 6:
         raise ValueError("Need at least 6 matched (size, entropy) points for A2 evaluation")
@@ -764,8 +769,12 @@ def evaluate_a2_area_break(
     all_ci_pass = len(valid_reports) >= A2_MIN_NESTED_RANGES and all(
         r["ci_excludes_zero_positive"] for r in valid_reports
     )
-    breaks = (len(failure_reasons) == 0) and all_ci_pass and doubling_ok
-    verdict = "breaks the area rule" if breaks else f"no break seen up to size {max_L_label}"
+    growth_seen = (len(failure_reasons) == 0) and all_ci_pass and doubling_ok
+    verdict = (
+        f"growth seen up to size {max_L_label}"
+        if growth_seen
+        else f"no growth above area seen up to size {max_L_label}"
+    )
     return {
         "criterion": "A2",
         "epistemic_label": EPISTEMIC_LABEL,
@@ -788,7 +797,8 @@ def evaluate_a2_area_break(
         "growing_model_rss": rss_grow,
         "delta_bic_vs_bounded_null": delta_bic,
         "all_ci_exclude_zero": all_ci_pass,
-        "breaks_area_rule": breaks,
+        "growth_seen": growth_seen,
+        "breaks_area_rule": growth_seen,
         "verdict": verdict,
         "failure_reasons": failure_reasons,
     }
@@ -846,6 +856,11 @@ def evaluate_a3_largest_found(
       5. Feasible optima agreeing within 5% where ANY parameter or UV ratio sits
          within `boundary_tol` of a bound return `"boundary_limited"` (`verified=False`);
       6. Interior feasible optima passing all checks return `"largest found"` (`verified=True`).
+
+    Note (2027-01-01 plan amendment): in 1D, scaling any trial coupling shape up
+    to the coupling/UV cap increases entropy, so A3 terminates as
+    `"boundary_limited"`; the primary A3 deliverable sweeps the coupling cap at
+    0.5x, 1x, and 2x crossed with the spectral-gap ladder alongside this audit.
     """
     failure_reasons: list[str] = []
     boundary_hits: list[str] = []
@@ -2927,7 +2942,11 @@ def fermion_entropy_from_corr(
 
 
 def fermion_entropy_from_corr_mpmath(c_mat: Sequence[Sequence[Any]], *, dps: int = 50) -> Any:
-    """Arbitrary-precision mpmath free-fermion entanglement entropy via mp.eigh."""
+    """Arbitrary-precision mpmath free-fermion entanglement entropy via mp.eigh.
+
+    Use `dps >= 70` for inhomogeneous rainbow chains (AREA-2 Family 2), where
+    IEEE-754 float64 fails at h = 0.5, L = 64 (2027-01-01 plan amendment).
+    """
     import mpmath as mp
 
     with mp.workdps(dps):

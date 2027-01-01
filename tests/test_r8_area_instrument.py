@@ -145,12 +145,26 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
             L * (0.5 * math.log(L) + 1.2 + 1e-4 * math.sin(L)) for L in sizes
         ]
         res = r8.evaluate_a2_area_break(sizes, entropies, dimension=2)
+        self.assertTrue(res["growth_seen"])
         self.assertTrue(res["breaks_area_rule"])
-        self.assertEqual(res["verdict"], "breaks the area rule")
+        self.assertEqual(res["verdict"], "growth seen up to size 64")
+        self.assertNotIn("breaks the area rule", res["verdict"])
         self.assertTrue(res["all_ci_exclude_zero"])
         self.assertTrue(res["doubling_ok"])
         self.assertLess(res["doubling_rel_change"], 0.01)
         self.assertGreaterEqual(res["delta_bic_vs_bounded_null"], 2.0)
+
+    def test_a2_tiny_gap_1e4_chain_uses_finite_size_growth_wording(self) -> None:
+        # A gapped chain with tiny gap 1e-4 (xi ~ 1e4, asymptotically area-law) looks
+        # like growth on L = 8..128 -> verdict MUST say "growth seen up to size 128",
+        # NEVER bare "breaks the area rule" (2027-01-01 Amendment 3).
+        L128 = [8, 12, 16, 20, 24, 32, 48, 64, 96, 128]
+        xi = 1.0e4
+        ents = [(1.0 / 3.0) * math.log(L * xi / math.hypot(L, xi)) for L in L128]
+        res = r8.evaluate_a2_area_break(L128, ents, dimension=1)
+        self.assertTrue(res["growth_seen"])
+        self.assertEqual(res["verdict"], "growth seen up to size 128")
+        self.assertNotIn("breaks the area rule", res["verdict"])
 
     def test_a2_passes_on_all_planned_table4_grids_and_true_growth_laws(self) -> None:
         # Verify EVERY planned AREA-2 grid in docs/research/2027-01-01_r8_area_plan.md
@@ -206,7 +220,7 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
 
     def test_a2_rejects_all_critic_bounded_area_law_counterexamples(self) -> None:
         # Every single bounded area-law curve approaching sigma from below MUST return
-        # "no break seen up to size L" (CRITICAL-1 regression suite)!
+        # "no growth above area seen up to size L" (CRITICAL-1 regression suite)!
         L32 = [4, 6, 8, 10, 12, 16, 20, 24, 28, 32]
         L64 = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
         L256 = [8, 16, 24, 32, 48, 64, 96, 128, 192, 256]
@@ -229,7 +243,7 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
                 res["breaks_area_rule"],
                 msg=f"CRITICAL-1 false-YES on {label}: {res}",
             )
-            self.assertEqual(res["verdict"], f"no break seen up to size {grid[-1]}")
+            self.assertEqual(res["verdict"], f"no growth above area seen up to size {grid[-1]}")
 
     def test_a2_rejects_bounded_null_only_curve_for_bic_mutant(self) -> None:
         # Crafted specifically so 99.9% CIs pass, doubling < 10%, AND upper/lower slope
@@ -280,7 +294,7 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertGreaterEqual(res["terminal_slope_ratio"], r8.A2_MIN_TERMINAL_SLOPE_RATIO)
         self.assertGreaterEqual(res["doubling_rel_change"], 0.10)
         self.assertFalse(res["breaks_area_rule"])
-        self.assertEqual(res["verdict"], "no break seen up to size 64")
+        self.assertEqual(res["verdict"], "no growth above area seen up to size 64")
 
     # --- A3 Positive Controls, Boundary-Hit, Key Parity, Feasibility & Audit Guards ---
 
@@ -472,6 +486,36 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         }
         res_exp = r8.evaluate_a4_share_fades(good_exp, decay_law="exponential")
         self.assertTrue(res_exp["fades"], msg=f"Unexpected failure: {res_exp['failure_reasons']}")
+
+    def test_a4_positive_controls_run2_refined_spacings_half_third_quarter(self) -> None:
+        # 2027-01-01 Amendment 1: Run-2 refined spacings a = 1/2, 1/3, 1/4 over d_phys in [1, 12]
+        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
+        run2_power = {
+            "a=1/2": {
+                "spacing": 0.5,
+                "distances": dists,
+                "eta": [0.00554 * (d ** -2.00) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00554, "eta_2w": 0.00555}],
+                "box_length": 64.0,
+            },
+            "a=1/3": {
+                "spacing": 1.0 / 3.0,
+                "distances": dists,
+                "eta": [0.00553 * (d ** -1.99) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00553, "eta_2w": 0.00554}],
+                "box_length": 64.0,
+            },
+            "a=1/4": {
+                "spacing": 0.25,
+                "distances": dists,
+                "eta": [0.00552 * (d ** -2.00) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00552, "eta_2w": 0.00553}],
+                "box_length": 64.0,
+            },
+        }
+        res_r2 = r8.evaluate_a4_share_fades(run2_power, decay_law="power_law")
+        self.assertTrue(res_r2["fades"], msg=f"Unexpected Run-2 failure: {res_r2['failure_reasons']}")
+        self.assertEqual(res_r2["verdict"], "fades")
 
     def test_a4_rejects_non_saturated_3d_fermi_surface_thickness_growth(self) -> None:
         # Simulates a 3D Fermi surface: fixed-w slice looks decaying, but doubling w -> 2w
@@ -912,7 +956,7 @@ class TestR8AreaSciPy3DBoson(unittest.TestCase):
         )
         self.assertAlmostEqual(c_sym["entropy"], c_full["entropy"], places=11)
 
-        # Real 3D massless boson cubes + real 2D gapped boson boxes MUST return "no break seen"!
+        # Real 3D massless boson cubes + real 2D gapped boson boxes MUST return "no growth above area seen"!
         L_3d = [3, 4, 5, 6, 8, 10, 12]
         S_3d = [
             r8.boson_box_entropy(
@@ -922,7 +966,7 @@ class TestR8AreaSciPy3DBoson(unittest.TestCase):
         ]
         res_3d = r8.evaluate_a2_area_break(L_3d, S_3d, dimension=3)
         self.assertFalse(res_3d["breaks_area_rule"])
-        self.assertEqual(res_3d["verdict"], "no break seen up to size 12")
+        self.assertEqual(res_3d["verdict"], "no growth above area seen up to size 12")
 
         x2, p2 = r8.boson_nd_infinite_correlators(2, 16, mass=0.5)
         L_2d = [4, 6, 8, 10, 12, 14, 16]
@@ -932,7 +976,7 @@ class TestR8AreaSciPy3DBoson(unittest.TestCase):
         ]
         res_2d = r8.evaluate_a2_area_break(L_2d, S_2d, dimension=2)
         self.assertFalse(res_2d["breaks_area_rule"])
-        self.assertEqual(res_2d["verdict"], "no break seen up to size 16")
+        self.assertEqual(res_2d["verdict"], "no growth above area seen up to size 16")
 
 
 @unittest.skipUnless(HAS_NUMPY and HAS_MPMATH, "numpy+mpmath required for 50-digit cliff probe")
