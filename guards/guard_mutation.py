@@ -5424,6 +5424,43 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_map6_layered_order_sums_n24.TestMap6PilotAndReceiptGuards.test_receipt_rejects_pii_leak",
         description="Disables zero-PII scrub guard in MAP-6 receipt validator",
     ),
+    # --- campaigns/r8_order_worlds_train.py ---
+    GuardMutant(
+        mutant_id="r8_order_trap5_transitivity_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor="            if (masks[j] & ~mi) != 0:",
+        replacement="            if False and (masks[j] & ~mi) != 0:",
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap5_strict_poset_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap5_strict_poset_rejects_broken_orders",
+        description="Disables Trap 5 transitivity check in assert_valid_strict_poset",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_trap2_order_leak_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor="    if fail_closed and leak_detected:",
+        replacement="    if False and fail_closed and leak_detected:",
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap2_shuffle_and_no_leak_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap2_unshuffled_and_metadata_leak_rejected",
+        description="Disables Trap 2 causal-rank/depth index-order leak rejection in validate_no_order_leak",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_trap1_f2_match_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor="    if delta_f2 > max_mean_f2_diff:",
+        replacement="    if False and delta_f2 > max_mean_f2_diff:",
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_matched_comparison_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_unmatched_size_or_f2_rejected",
+        description="Disables Trap 1 pair-fraction matching tolerance guard in assert_trap1_matched_comparison",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_trap3_smooth_density_fake_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor="    if smooth_density_only and label == 0:",
+        replacement="    if False and smooth_density_only and label == 0:",
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap3_family_labels_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap3_smooth_density_flat_fake_rejected",
+        description="Disables Trap 3 smooth-density-flat fake rejection in assert_valid_family_label",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
