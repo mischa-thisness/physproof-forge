@@ -794,6 +794,31 @@ def evaluate_a2_area_break(
     }
 
 
+def _audit_a3_param_bound(
+    method_name: str,
+    param_label: str,
+    val: Any,
+    lo_raw: Any,
+    hi_raw: Any,
+    boundary_tol: float,
+    failure_reasons: list[str],
+    m_hits: list[str],
+) -> None:
+    """Audit one A3 parameter against [lo, hi]: infeasible -> constraint_violated, boundary -> m_hits."""
+    lo, hi = float(lo_raw), float(hi_raw)
+    fv = float(val)
+    if (not math.isfinite(lo)) or (not math.isfinite(hi)) or lo > hi:
+        failure_reasons.append(f"method_{method_name}_constraint_violated(invalid_bounds_{param_label})")
+        return
+    span = max(abs(hi - lo), 1e-12)
+    if (not math.isfinite(fv)) or fv < lo - boundary_tol * span or fv > hi + boundary_tol * span:
+        failure_reasons.append(
+            f"method_{method_name}_constraint_violated({param_label}={fv:g} outside [{lo:g},{hi:g}])"
+        )
+    elif fv <= lo + boundary_tol * span or fv >= hi - boundary_tol * span:
+        m_hits.append(f"{method_name}:{param_label}={fv:g} in [{lo:g},{hi:g}]")
+
+
 def evaluate_a3_largest_found(
     method_results: Mapping[str, Mapping[str, Any]],
     *,
@@ -803,17 +828,24 @@ def evaluate_a3_largest_found(
     bounds: Mapping[str, tuple[float, float]] | Sequence[tuple[float, float]] | None = None,
     boundary_tol: float = A3_DEFAULT_BOUNDARY_TOL,
     min_distinct_starts: int = 5,
+    require_boundary_audit: bool = True,
 ) -> dict[str, Any]:
     """Pre-registered A3 verdict evaluator ("largest found" vs "boundary_limited").
 
-    Enforces Round 7 ENGINE-2 boundary-hit discipline alongside the A3 pass mark:
+    Enforces Round 7 ENGINE-2 boundary-hit discipline fail-closed alongside A3:
       1. >= 3 distinct search methods, each run from >= 50 non-degenerate starts;
-      2. All winning optima pass FP64/mpmath precision guards (`precision_safe != False`);
-      3. Method maxima agree within 5% relative spread ((max - min) / max <= 0.05);
-      4. Boundary-hit detection: if ANY winning parameter lies within `boundary_tol`
-         of a box/UV/bandwidth bound (or `boundary_active=True` / `uv_cap_ratio >= 1 - boundary_tol`),
-         returns verdict `"boundary_limited"` (`verified = False`) instead of
-         unqualified `"largest found"`.
+      2. When `require_boundary_audit=True` (default), EVERY method MUST supply
+         `bounds`, `best_params`, `uv_cap_ratio`, explicit `precision_safe=True`,
+         and start-diversity evidence (`values` or `start_points`) — missing
+         metadata fails closed as `"unconfirmed_search"`;
+      3. Exact key/length parity between `best_params` and `bounds` (missing or
+         extra parameter keys fail closed as `"unconfirmed_search"`);
+      4. Strictly infeasible solutions (`fv < lo - tol*span`, `fv > hi + tol*span`,
+         or `uv_cap_ratio > 1 + tol`) fail closed as `"unconfirmed_search"` with
+         reason `"constraint_violated"` (NEVER `"boundary_limited"`);
+      5. Feasible optima agreeing within 5% where ANY parameter or UV ratio sits
+         within `boundary_tol` of a bound return `"boundary_limited"` (`verified=False`);
+      6. Interior feasible optima passing all checks return `"largest found"` (`verified=True`).
     """
     failure_reasons: list[str] = []
     boundary_hits: list[str] = []
@@ -823,7 +855,9 @@ def evaluate_a3_largest_found(
     summaries: dict[str, dict[str, Any]] = {}
     bests: list[float] = []
     for name, rec in sorted(method_results.items()):
-        if "values" in rec and rec["values"] is not None:
+        has_values = "values" in rec and rec["values"] is not None
+        has_start_points = "start_points" in rec and rec["start_points"] is not None
+        if has_values:
             vals = [float(v) for v in rec["values"]]
             n_starts = len(vals)
             best = max(vals) if vals else float("nan")
@@ -836,7 +870,7 @@ def evaluate_a3_largest_found(
             n_starts = int(rec.get("n_starts", 0))
             best = float(rec.get("best_value", float("nan")))
 
-        if "start_points" in rec and rec["start_points"] is not None:
+        if has_start_points:
             pts = [tuple(round(float(x), 12) for x in pt) for pt in rec["start_points"]]
             if len(set(pts)) < min(min_distinct_starts, len(pts)):
                 failure_reasons.append(f"method_{name}_duplicate_start_points")
@@ -848,42 +882,73 @@ def evaluate_a3_largest_found(
         else:
             bests.append(best)
 
-        if rec.get("precision_safe") is False:
+        b_params = rec.get("best_params")
+        m_bounds = rec.get("bounds", bounds)
+        uv_ratio = rec.get("uv_cap_ratio")
+        prec_safe = rec.get("precision_safe")
+
+        if require_boundary_audit:
+            if not (has_values or has_start_points):
+                failure_reasons.append(f"method_{name}_missing_start_diversity_record")
+            if m_bounds is None:
+                failure_reasons.append(f"method_{name}_missing_bounds")
+            if b_params is None:
+                failure_reasons.append(f"method_{name}_missing_best_params")
+            if uv_ratio is None or not math.isfinite(float(uv_ratio)):
+                failure_reasons.append(f"method_{name}_missing_or_nonfinite_uv_cap_ratio")
+            if prec_safe is not True:
+                failure_reasons.append(f"method_{name}_precision_safe_not_explicitly_true")
+        elif prec_safe is False:
             failure_reasons.append(f"method_{name}_precision_guard_failed")
 
-        # Boundary-hit detection (box bounds, explicit boundary_active, or UV spectrum cap)
+        # Feasibility & boundary-hit detection (box bounds, explicit boundary_active, UV cap)
         m_hits: list[str] = []
         if bool(rec.get("boundary_active", False)):
             m_hits.append(f"{name}:boundary_active")
-        uv_ratio = rec.get("uv_cap_ratio")
-        if uv_ratio is not None and float(uv_ratio) >= 1.0 - boundary_tol:
-            m_hits.append(f"{name}:uv_cap_ratio={float(uv_ratio):.6f}")
+        if uv_ratio is not None and math.isfinite(float(uv_ratio)):
+            uv_f = float(uv_ratio)
+            if uv_f < 0.0 or uv_f > 1.0 + boundary_tol:
+                failure_reasons.append(f"method_{name}_constraint_violated(uv_cap_ratio={uv_f:.6f})")
+            elif uv_f >= 1.0 - boundary_tol:
+                m_hits.append(f"{name}:uv_cap_ratio={uv_f:.6f}")
 
-        b_params = rec.get("best_params")
-        m_bounds = rec.get("bounds", bounds)
         if b_params is not None and m_bounds is not None:
             if isinstance(b_params, Mapping) and isinstance(m_bounds, Mapping):
-                for k, val in b_params.items():
-                    if k in m_bounds:
-                        lo, hi = float(m_bounds[k][0]), float(m_bounds[k][1])
-                        span = max(abs(hi - lo), 1e-12)
-                        fv = float(val)
-                        if fv <= lo + boundary_tol * span or fv >= hi - boundary_tol * span:
-                            m_hits.append(f"{name}:{k}={fv:g} in [{lo:g},{hi:g}]")
-            elif isinstance(b_params, Sequence) and isinstance(m_bounds, Sequence):
-                for idx, (val, bnd) in enumerate(zip(b_params, m_bounds)):
-                    lo, hi = float(bnd[0]), float(bnd[1])
-                    span = max(abs(hi - lo), 1e-12)
-                    fv = float(val)
-                    if fv <= lo + boundary_tol * span or fv >= hi - boundary_tol * span:
-                        m_hits.append(f"{name}:p[{idx}]={fv:g} in [{lo:g},{hi:g}]")
+                if set(b_params.keys()) != set(m_bounds.keys()):
+                    failure_reasons.append(
+                        f"method_{name}_param_bounds_key_mismatch(params={sorted(b_params.keys())},bounds={sorted(m_bounds.keys())})"
+                    )
+                else:
+                    for k, val in b_params.items():
+                        _audit_a3_param_bound(
+                            name, str(k), val, m_bounds[k][0], m_bounds[k][1],
+                            boundary_tol, failure_reasons, m_hits,
+                        )
+            elif (
+                isinstance(b_params, Sequence)
+                and not isinstance(b_params, (str, bytes))
+                and isinstance(m_bounds, Sequence)
+                and not isinstance(m_bounds, (str, bytes))
+            ):
+                if len(b_params) != len(m_bounds):
+                    failure_reasons.append(
+                        f"method_{name}_param_bounds_length_mismatch({len(b_params)}!={len(m_bounds)})"
+                    )
+                else:
+                    for idx, (val, bnd) in enumerate(zip(b_params, m_bounds)):
+                        _audit_a3_param_bound(
+                            name, f"p[{idx}]", val, bnd[0], bnd[1],
+                            boundary_tol, failure_reasons, m_hits,
+                        )
+            else:
+                failure_reasons.append(f"method_{name}_param_bounds_type_mismatch")
         boundary_hits.extend(m_hits)
 
         summaries[name] = {
             "n_starts": n_starts,
             "best_value": best,
             "boundary_hits": m_hits,
-            "precision_safe": rec.get("precision_safe", True),
+            "precision_safe": bool(prec_safe is True),
         }
 
     if len(bests) >= 2:
@@ -1415,37 +1480,106 @@ def reflection_parity_matrix_1d(length: int) -> Any:
     return u
 
 
+def _max_imag_part(obj: Any) -> float:
+    """Return max |imag| over a numpy array or nested Python sequence (stdlib-safe)."""
+    if hasattr(obj, "imag") and hasattr(obj, "shape"):
+        import numpy as np
+
+        if not np.iscomplexobj(obj):
+            return 0.0
+        return float(np.max(np.abs(obj.imag))) if obj.size else 0.0
+    if isinstance(obj, complex):
+        return abs(obj.imag)
+    if isinstance(obj, (int, float)):
+        return 0.0
+    if isinstance(obj, (list, tuple)):
+        return max((_max_imag_part(x) for x in obj), default=0.0)
+    return abs(complex(obj).imag)
+
+
+def _validate_real_even_kernel(kernel_table: Any, *, context: str) -> None:
+    """Pure-stdlib fail-closed guard rejecting complex (odd-in-r / Hermitian) kernels."""
+    max_imag = _max_imag_part(kernel_table)
+    if max_imag > 1e-14:
+        raise ValueError(
+            f"{context} requires a real even-in-r correlator table (got max |imag|="
+            f"{max_imag:.3e}); use assemble_full_matrix_from_signed_kernel "
+            "for complex Hermitian or odd-in-r correlators."
+        )
+
+
 def _ensure_real_even_kernel(kernel_table: Any, *, context: str) -> Any:
     """Fail closed if a complex-valued correlator is passed to a real-even |r| assembler."""
     import numpy as np
 
     raw = np.asarray(kernel_table)
-    if np.iscomplexobj(raw) and float(np.max(np.abs(raw.imag))) > 1e-14:
-        raise ValueError(
-            f"{context} requires a real even-in-r correlator table (got max |imag|="
-            f"{float(np.max(np.abs(raw.imag))):.3e}); use assemble_full_matrix_from_signed_kernel "
-            "for complex Hermitian or odd-in-r correlators."
-        )
+    _validate_real_even_kernel(raw, context=context)
     return np.asarray(raw.real, dtype=np.float64)
+
+
+def _nested_seq_shape(obj: Any) -> tuple[int, ...]:
+    """Infer rectangular shape of nested Python lists/tuples (stdlib fallback)."""
+    if isinstance(obj, (list, tuple)):
+        if not obj:
+            return (0,)
+        return (len(obj),) + _nested_seq_shape(obj[0])
+    return ()
+
+
+def _nested_seq_get(obj: Any, idx: Sequence[int]) -> Any:
+    cur = obj
+    for i in idx:
+        cur = cur[i]
+    return cur
 
 
 def _check_axis_permutation_symmetry(kernel_table: Any, *, tol: float = 1e-12) -> bool:
     """Return True iff the d-D correlator table is invariant under all adjacent axis swaps."""
-    import numpy as np
+    if hasattr(kernel_table, "ndim") and hasattr(kernel_table, "shape"):
+        import numpy as np
 
-    arr = np.asarray(kernel_table)
-    dim = arr.ndim
+        arr = np.asarray(kernel_table)
+        dim = arr.ndim
+        if dim <= 1:
+            return True
+        n_min = min(arr.shape)
+        sl = (slice(0, n_min),) * dim
+        sub = arr[sl]
+        scale = max(1.0, float(np.max(np.abs(sub)))) if sub.size else 1.0
+        for mu in range(dim - 1):
+            swapped = np.swapaxes(sub, mu, mu + 1)
+            if float(np.max(np.abs(sub - swapped))) > tol * scale:
+                return False
+        return True
+
+    shape = _nested_seq_shape(kernel_table)
+    dim = len(shape)
     if dim <= 1:
         return True
-    n_min = min(arr.shape)
-    sl = (slice(0, n_min),) * dim
-    sub = arr[sl]
-    scale = max(1.0, float(np.max(np.abs(sub))))
+    n_min = min(shape)
+    if n_min == 0:
+        return True
+    coords = list(itertools.product(range(n_min), repeat=dim))
+    scale = max(1.0, max(abs(complex(_nested_seq_get(kernel_table, c))) for c in coords))
     for mu in range(dim - 1):
-        swapped = np.swapaxes(sub, mu, mu + 1)
-        if float(np.max(np.abs(sub - swapped))) > tol * scale:
-            return False
+        for c in coords:
+            sw = c[:mu] + (c[mu + 1], c[mu]) + c[mu + 2 :]
+            if abs(complex(_nested_seq_get(kernel_table, c)) - complex(_nested_seq_get(kernel_table, sw))) > tol * scale:
+                return False
     return True
+
+
+def _assert_axis_permutation_symmetry(
+    *tables: Any,
+    context: str,
+    tol: float = 1e-12,
+) -> None:
+    """Fail closed if any correlator table is not invariant under axis swaps."""
+    if not all(_check_axis_permutation_symmetry(t, tol=tol) for t in tables):
+        raise ValueError(
+            f"Anisotropic {context} correlator cannot use use_axis_degeneracy=True; "
+            "set use_axis_degeneracy=False."
+        )
 
 
 def assemble_full_matrix_from_kernel(kernel_table: Any, sites: Sequence[tuple[int, ...]]) -> Any:
@@ -1598,7 +1732,7 @@ def assemble_ball_parity_blocks(
         orbits_map.setdefault(canon(pt), []).append(pt)
     orbit_reps = sorted(orbits_map.keys())
 
-    arr = np.asarray(kernel_table, dtype=np.float64)
+    arr = _ensure_real_even_kernel(kernel_table, context="assemble_ball_parity_blocks")
     blocks: list[tuple[tuple[int, ...], Any]] = []
     for parities in itertools.product((1, -1), repeat=dim):
         # An orbit rep survives in parity sector p iff every fixed coordinate (c == two_c - c) has p_mu == +1
@@ -2211,11 +2345,7 @@ def boson_box_entropy(
 
     is_cube = all(L == dims[0] for L in dims)
     if is_cube and use_axis_degeneracy:
-        if not (_check_axis_permutation_symmetry(x_tab) and _check_axis_permutation_symmetry(p_tab)):
-            raise ValueError(
-                "Anisotropic bosonic correlator (X or P) cannot use use_axis_degeneracy=True; "
-                "set use_axis_degeneracy=False."
-            )
+        _assert_axis_permutation_symmetry(x_tab, p_tab, context="bosonic")
         sectors = _cube_parity_classes(dim)
     else:
         sectors = [(par, 1) for par in itertools.product((1, -1), repeat=dim)]
@@ -2338,18 +2468,46 @@ def _effective_1d_couplings_for_kperp(
     an effective 1D mass-squared shift plus 1D step couplings J_eff(r_1) for r_1 >= 1:
       omega^2(k_1; k_perp) = m_eff^2 + sum_{r_1 >= 1} 2 J_eff(r_1) (1 - cos(r_1 k_1)).
     """
-    m2_eff = mass * mass
-    c1d: dict[int, float] = {}
+    # Fail-closed orthorhombic reflection-symmetry check:
+    # Factoring cos(k_1 delta_1 + k_perp . delta_perp) -> cos(k_1 |delta_1|) * prod cos(k_mu |delta_mu|)
+    # requires equal inversion-paired coupling weight across every single-axis sign flip of delta.
+    norm_weights: dict[tuple[int, ...], float] = {}
     for delta, coeff in couplings.items():
         if len(delta) != dim:
             raise ValueError(f"Coupling offset {delta} has wrong dimension for {dim}D")
+        d_tup = tuple(int(s) for s in delta)
+        neg_tup = tuple(-s for s in d_tup)
+        canon_tup = d_tup if d_tup >= neg_tup else neg_tup
+        norm_weights[canon_tup] = norm_weights.get(canon_tup, 0.0) + float(coeff)
+
+    def _sym_weight(vec: tuple[int, ...]) -> float:
+        neg = tuple(-s for s in vec)
+        return norm_weights.get(vec if vec >= neg else neg, 0.0)
+
+    for d_tup, w_ref in norm_weights.items():
+        if abs(w_ref) <= 1e-15:
+            continue
+        for axis in range(dim):
+            if d_tup[axis] == 0:
+                continue
+            flipped = d_tup[:axis] + (-d_tup[axis],) + d_tup[axis + 1 :]
+            w_flip = _sym_weight(flipped)
+            if abs(w_flip - w_ref) > 1e-12 * max(1.0, abs(w_ref)):
+                raise ValueError(
+                    f"Non-reflection-symmetric (sheared) coupling offset {d_tup} (weight={w_ref:g}) "
+                    f"does not match axis-flipped partner {flipped} (weight={w_flip:g}); "
+                    "route sheared couplings to boson_finite_periodic_correlators."
+                )
+
+    m2_eff = mass * mass
+    c1d: dict[int, float] = {}
+    for delta, coeff in couplings.items():
         c = float(coeff)
         r1 = abs(int(delta[0]))
         perp_steps = [abs(int(delta[mu])) for mu in range(1, dim)]
         if r1 == 0 and all(s == 0 for s in perp_steps):
             m2_eff += c
             continue
-        # Product over transverse axes: average over +/- signs along each axis gives cos(k_mu * r_mu)
         cos_perp = 1.0
         for s_mu, k_mu in zip(perp_steps, k_perp):
             if s_mu != 0:
@@ -2357,7 +2515,6 @@ def _effective_1d_couplings_for_kperp(
         if r1 == 0:
             m2_eff += c * 2.0 * (1.0 - cos_perp)
         else:
-            # 2 c (1 - cos(r1 k1) cos_perp) = 2 c (1 - cos_perp) + 2 (c cos_perp) (1 - cos(r1 k1))
             m2_eff += 2.0 * c * (1.0 - cos_perp)
             c1d[r1] = c1d.get(r1, 0.0) + c * cos_perp
     if m2_eff <= 0.0 and not c1d:
@@ -2982,11 +3139,7 @@ def fermion_box_entropy(
 
     is_cube = all(L == dims[0] for L in dims)
     if is_cube and use_axis_degeneracy:
-        if not _check_axis_permutation_symmetry(corr_table):
-            raise ValueError(
-                "Anisotropic fermionic correlator cannot use use_axis_degeneracy=True; "
-                "set use_axis_degeneracy=False."
-            )
+        _assert_axis_permutation_symmetry(corr_table, context="fermionic")
         sectors = _cube_parity_classes(dim)
     else:
         sectors = [(par, 1) for par in itertools.product((1, -1), repeat=dim)]

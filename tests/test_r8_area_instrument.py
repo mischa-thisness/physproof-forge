@@ -282,109 +282,138 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertFalse(res["breaks_area_rule"])
         self.assertEqual(res["verdict"], "no break seen up to size 64")
 
-    # --- A3 Positive Controls, Boundary-Hit & Degeneracy Guards ---
+    # --- A3 Positive Controls, Boundary-Hit, Key Parity, Feasibility & Audit Guards ---
+
+    def _make_valid_a3_methods(self) -> tuple[dict[str, tuple[float, float]], dict[str, dict[str, object]]]:
+        bounds = {"J1": (-4.0, 4.0), "J2": (-4.0, 4.0), "J3": (-4.0, 4.0)}
+        methods = {
+            "gradient": {
+                "values": [0.35 + 0.0012 * i for i in range(50)],
+                "best_params": {"J1": 1.2, "J2": -0.35, "J3": 0.12},
+                "uv_cap_ratio": 0.72,
+                "precision_safe": True,
+            },
+            "evolutionary": {
+                "values": [0.36 + 0.0012 * i for i in range(50)],
+                "best_params": {"J1": 1.22, "J2": -0.34, "J3": 0.11},
+                "uv_cap_ratio": 0.74,
+                "precision_safe": True,
+            },
+            "random_multistart": {
+                "values": [0.34 + 0.0012 * i for i in range(50)],
+                "best_params": {"J1": 1.18, "J2": -0.36, "J3": 0.13},
+                "uv_cap_ratio": 0.71,
+                "precision_safe": True,
+            },
+        }
+        return bounds, methods
 
     def test_a3_positive_control_three_methods(self) -> None:
-        bounds = {"J1": (-4.0, 4.0), "J2": (-4.0, 4.0), "J3": (-4.0, 4.0)}
-        res = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {
-                    "n_starts": 50,
-                    "best_value": 0.412,
-                    "best_params": {"J1": 1.2, "J2": -0.35, "J3": 0.12},
-                    "uv_cap_ratio": 0.72,
-                    "precision_safe": True,
-                },
-                "evolutionary": {
-                    "n_starts": 60,
-                    "best_value": 0.420,
-                    "best_params": {"J1": 1.22, "J2": -0.34, "J3": 0.11},
-                    "uv_cap_ratio": 0.74,
-                    "precision_safe": True,
-                },
-                "random_multistart": {
-                    "n_starts": 50,
-                    "best_value": 0.405,
-                    "best_params": {"J1": 1.18, "J2": -0.36, "J3": 0.13},
-                    "uv_cap_ratio": 0.71,
-                    "precision_safe": True,
-                },
-            },
-            bounds=bounds,
-        )
-        self.assertTrue(res["verified"])
+        bounds, methods = self._make_valid_a3_methods()
+        res = r8.evaluate_a3_largest_found(methods, bounds=bounds)
+        self.assertTrue(res["verified"], msg=f"Unexpected failure: {res['failure_reasons']}")
         self.assertFalse(res["boundary_limited"])
         self.assertEqual(res["verdict"], "largest found")
         self.assertLessEqual(res["rel_spread"], 0.05)
 
     def test_a3_rejects_fewer_than_50_starts(self) -> None:
-        res = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.412},
-                "evolutionary": {"n_starts": 49, "best_value": 0.415},
-                "random_multistart": {"n_starts": 50, "best_value": 0.410},
-            }
-        )
+        bounds, methods = self._make_valid_a3_methods()
+        methods["evolutionary"]["values"] = [0.36 + 0.0012 * i for i in range(49)]
+        res = r8.evaluate_a3_largest_found(methods, bounds=bounds)
         self.assertFalse(res["verified"])
         self.assertEqual(res["verdict"], "unconfirmed_search")
 
     def test_a3_flags_boundary_limited_on_box_or_uv_cap(self) -> None:
-        # All 3 methods agree tightly with 50 starts, but optimum hits box bound J1 = 4.0 -> boundary_limited!
-        bounds = {"J1": (-4.0, 4.0), "J2": (-4.0, 4.0)}
-        res_box = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.88, "best_params": {"J1": 4.0, "J2": 0.1}},
-                "evolutionary": {"n_starts": 50, "best_value": 0.89, "best_params": {"J1": 3.999, "J2": 0.1}},
-                "random_multistart": {"n_starts": 50, "best_value": 0.87, "best_params": {"J1": 3.998, "J2": 0.1}},
-            },
-            bounds=bounds,
-        )
+        # All 3 methods pass every audit check & agree tightly, but optimum sits on J1 = 4.0 -> boundary_limited!
+        bounds, methods = self._make_valid_a3_methods()
+        methods["gradient"]["best_params"] = {"J1": 4.0, "J2": 0.1, "J3": 0.0}
+        methods["evolutionary"]["best_params"] = {"J1": 3.999, "J2": 0.1, "J3": 0.0}
+        methods["random_multistart"]["best_params"] = {"J1": 3.998, "J2": 0.1, "J3": 0.0}
+        res_box = r8.evaluate_a3_largest_found(methods, bounds=bounds)
         self.assertFalse(res_box["verified"])
         self.assertTrue(res_box["boundary_limited"])
         self.assertEqual(res_box["verdict"], "boundary_limited")
 
-        # Optimum hits UV spectrum cap (uv_cap_ratio = 0.9995) -> boundary_limited!
-        res_uv = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.88, "uv_cap_ratio": 0.9995},
-                "evolutionary": {"n_starts": 50, "best_value": 0.89, "uv_cap_ratio": 0.9998},
-                "random_multistart": {"n_starts": 50, "best_value": 0.87, "uv_cap_ratio": 0.9992},
-            }
-        )
+        # Optimum sits on UV spectrum cap (uv_cap_ratio = 0.9995, feasible <= 1.0 + tol) -> boundary_limited!
+        bounds2, methods2 = self._make_valid_a3_methods()
+        methods2["gradient"]["uv_cap_ratio"] = 0.9995
+        methods2["evolutionary"]["uv_cap_ratio"] = 0.9998
+        methods2["random_multistart"]["uv_cap_ratio"] = 0.9992
+        res_uv = r8.evaluate_a3_largest_found(methods2, bounds=bounds2)
         self.assertFalse(res_uv["verified"])
         self.assertTrue(res_uv["boundary_limited"])
         self.assertEqual(res_uv["verdict"], "boundary_limited")
 
+    def test_a3_rejects_omitted_boundary_audit_metadata(self) -> None:
+        # Omitting bounds / best_params / uv_cap_ratio / precision_safe / start diversity MUST fail closed!
+        res_bare = r8.evaluate_a3_largest_found(
+            {
+                "gradient": {"n_starts": 50, "best_value": 0.41},
+                "evolutionary": {"n_starts": 50, "best_value": 0.41},
+                "random_multistart": {"n_starts": 50, "best_value": 0.41},
+            }
+        )
+        self.assertFalse(res_bare["verified"])
+        self.assertEqual(res_bare["verdict"], "unconfirmed_search")
+        self.assertTrue(any("missing_bounds" in r for r in res_bare["failure_reasons"]))
+
+        # Omitting ONLY uv_cap_ratio on one method still fails closed
+        bounds, methods = self._make_valid_a3_methods()
+        del methods["gradient"]["uv_cap_ratio"]
+        res_no_uv = r8.evaluate_a3_largest_found(methods, bounds=bounds)
+        self.assertFalse(res_no_uv["verified"])
+        self.assertEqual(res_no_uv["verdict"], "unconfirmed_search")
+
+    def test_a3_rejects_param_bounds_key_mismatch(self) -> None:
+        # Typo "j1" instead of "J1" MUST fail closed (never silently skip the bound check!)
+        bounds, methods = self._make_valid_a3_methods()
+        methods["gradient"]["best_params"] = {"j1": 4.0, "J2": -0.35, "J3": 0.12}
+        res = r8.evaluate_a3_largest_found(methods, bounds=bounds)
+        self.assertFalse(res["verified"])
+        self.assertEqual(res["verdict"], "unconfirmed_search")
+        self.assertTrue(any("param_bounds_key_mismatch" in r for r in res["failure_reasons"]))
+
+        # Sequence length mismatch MUST also fail closed!
+        seq_bounds = [(-4.0, 4.0), (-4.0, 4.0), (-4.0, 4.0)]
+        _, seq_methods = self._make_valid_a3_methods()
+        for m in seq_methods.values():
+            m["best_params"] = [1.2, -0.35, 0.12]
+        seq_methods["gradient"]["best_params"] = [1.2, -0.35]
+        res_seq = r8.evaluate_a3_largest_found(seq_methods, bounds=seq_bounds)
+        self.assertFalse(res_seq["verified"])
+        self.assertEqual(res_seq["verdict"], "unconfirmed_search")
+        self.assertTrue(any("param_bounds_length_mismatch" in r for r in res_seq["failure_reasons"]))
+
+    def test_a3_rejects_strictly_infeasible_solution_as_constraint_violated(self) -> None:
+        # Parameter strictly outside box bound (J1 = 4.5 > 4.0) MUST be unconfirmed_search / constraint_violated,
+        # NOT boundary_limited!
+        bounds, methods = self._make_valid_a3_methods()
+        methods["gradient"]["best_params"] = {"J1": 4.5, "J2": -0.35, "J3": 0.12}
+        res_box = r8.evaluate_a3_largest_found(methods, bounds=bounds)
+        self.assertFalse(res_box["verified"])
+        self.assertEqual(res_box["verdict"], "unconfirmed_search")
+        self.assertTrue(any("constraint_violated" in r for r in res_box["failure_reasons"]))
+
+        # uv_cap_ratio = 1.05 > 1.0 + tol MUST also be unconfirmed_search / constraint_violated!
+        bounds2, methods2 = self._make_valid_a3_methods()
+        methods2["gradient"]["uv_cap_ratio"] = 1.05
+        res_uv = r8.evaluate_a3_largest_found(methods2, bounds=bounds2)
+        self.assertFalse(res_uv["verified"])
+        self.assertEqual(res_uv["verdict"], "unconfirmed_search")
+        self.assertTrue(any("constraint_violated" in r for r in res_uv["failure_reasons"]))
+
     def test_a3_rejects_degenerate_starts_precision_fail_and_spread(self) -> None:
-        # 50 identical starts (zero diversity) -> rejected
-        degen = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"values": [0.41] * 50},
-                "evolutionary": {"values": [0.41 + 1e-4 * i for i in range(50)]},
-                "random_multistart": {"values": [0.40 + 2e-4 * i for i in range(50)]},
-            }
-        )
-        self.assertFalse(degen["verified"])
+        bounds, methods = self._make_valid_a3_methods()
+        methods["gradient"]["values"] = [0.41] * 50
+        self.assertFalse(r8.evaluate_a3_largest_found(methods, bounds=bounds)["verified"])
 
-        # Precision failure on one method -> rejected
-        bad_prec = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.41, "precision_safe": False},
-                "evolutionary": {"n_starts": 50, "best_value": 0.41, "precision_safe": True},
-                "random_multistart": {"n_starts": 50, "best_value": 0.41, "precision_safe": True},
-            }
-        )
-        self.assertFalse(bad_prec["verified"])
+        bounds2, methods2 = self._make_valid_a3_methods()
+        methods2["gradient"]["precision_safe"] = False
+        self.assertFalse(r8.evaluate_a3_largest_found(methods2, bounds=bounds2)["verified"])
 
-        # Spread > 5% or < 3 methods -> rejected
-        bad_spread = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.50},
-                "evolutionary": {"n_starts": 50, "best_value": 0.42},
-                "random_multistart": {"n_starts": 50, "best_value": 0.49},
-            }
-        )
-        self.assertFalse(bad_spread["verified"])
+        bounds3, methods3 = self._make_valid_a3_methods()
+        methods3["evolutionary"]["values"] = [0.20 + 0.001 * i for i in range(50)]
+        self.assertFalse(r8.evaluate_a3_largest_found(methods3, bounds=bounds3)["verified"])
 
     # --- A4 Positive Controls & Critic Loophole Negative Controls ---
 
@@ -581,6 +610,37 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertAlmostEqual(r8.gioev_klich_2d_square_box_coeff("tight_binding", mu=-1.0), 4.0 / 9.0, places=14)
         self.assertAlmostEqual(r8.gioev_klich_2d_square_box_coeff("circular", k_f=1.5), 1.0 / math.pi, places=14)
 
+    def test_axis_anisotropy_guard_stdlib_positive_control(self) -> None:
+        iso_2d = [[1.0, 0.4, 0.1], [0.4, 0.2, 0.05], [0.1, 0.05, 0.02]]
+        r8._assert_axis_permutation_symmetry(iso_2d, iso_2d, context="bosonic")
+
+    def test_axis_anisotropy_guard_stdlib_rejects_anisotropic(self) -> None:
+        aniso_2d = [[1.0, 0.4, 0.1], [0.8, 0.2, 0.05], [0.3, 0.05, 0.02]]
+        with self.assertRaises(ValueError):
+            r8._assert_axis_permutation_symmetry(aniso_2d, context="bosonic")
+
+    def test_complex_kernel_guard_stdlib_positive_control(self) -> None:
+        r8._validate_real_even_kernel([[0.5, 0.2], [0.2, 0.1]], context="test_real")
+
+    def test_complex_kernel_guard_stdlib_rejects_complex(self) -> None:
+        with self.assertRaises(ValueError):
+            r8._validate_real_even_kernel([0.5 + 0.0j, 0.2j, -0.2j], context="test_complex")
+
+    def test_effective_1d_couplings_stdlib_positive_symmetric(self) -> None:
+        sym = {(1, 0): 1.0, (0, 1): 1.0, (1, 1): 0.4, (1, -1): 0.4}
+        eff_m, c1d = r8._effective_1d_couplings_for_kperp(2, 0.7, sym, [0.5])
+        expected_m2 = 0.49 + 2.0 * 1.0 * (1.0 - math.cos(0.5)) + 4.0 * 0.4 * (1.0 - math.cos(0.5))
+        self.assertAlmostEqual(eff_m * eff_m, expected_m2, places=12)
+        self.assertAlmostEqual(c1d[1], 1.0 + 0.8 * math.cos(0.5), places=12)
+
+    def test_effective_1d_couplings_stdlib_rejects_sheared(self) -> None:
+        with self.assertRaises(ValueError):
+            r8._effective_1d_couplings_for_kperp(2, 0.7, {(1, 0): 1.0, (0, 1): 1.0, (1, 1): 0.4}, [0.5])
+        with self.assertRaises(ValueError):
+            r8._effective_1d_couplings_for_kperp(
+                3, 0.7, {(1, 0, 0): 1.0, (0, 1, 0): 1.0, (0, 0, 1): 1.0, (0, 1, 1): 0.3}, [0.2, 0.4]
+            )
+
 
 @unittest.skipUnless(HAS_NUMPY, "numpy required for matrix parity and numerical checks")
 class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
@@ -648,12 +708,16 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
         m_real = r8.assemble_full_matrix_from_kernel(c1, r8.box_sites((4,)))
         self.assertEqual(m_real.shape, (4, 4))
 
-        # Negative control: complex Hermitian odd-in-r kernel MUST raise ValueError in |r| assemblers
+        # Negative control: complex Hermitian odd-in-r kernel MUST raise ValueError in ALL real-even |r| assemblers
         c_cplx = np.array([0.5 + 0.0j, 0.2j, 0.0 + 0.0j, -0.2j], dtype=np.complex128)
         with self.assertRaises(ValueError):
             r8.assemble_full_matrix_from_kernel(c_cplx, r8.box_sites((3,)))
         with self.assertRaises(ValueError):
             r8.assemble_box_parity_block(c_cplx, (3,), (1,))
+        c_cplx_2d = np.zeros((5, 5), dtype=np.complex128)
+        c_cplx_2d[0, 1] = 0.1j
+        with self.assertRaises(ValueError):
+            r8.assemble_ball_parity_blocks(c_cplx_2d, 2, 1.5)
 
         # Signed assembler preserves full complex Hermiticity AND supports 2-band spinor/Chern tables!
         m_signed = r8.assemble_full_matrix_from_signed_kernel(c_cplx, r8.box_sites((3,)))
@@ -748,10 +812,34 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
         s_sep = r8.boson_slab_entropy_per_cell(2, w, mass=0.7, transverse_sizes=(n_y,), couplings=couplings)
         self.assertAlmostEqual(s_sep["entropy_per_transverse_cell"], s_full_per_cell, places=8)
 
+        # 2D boson slab with reflection-symmetric diagonal couplings {(1,1): 0.4, (1,-1): 0.4}
+        # matches full periodic lattice to 8+ digits!
+        sym_diag = {(1, 0): 1.0, (0, 1): 1.0, (1, 1): 0.4, (1, -1): 0.4}
+        corrs_d = r8.boson_finite_periodic_correlators((n_x, n_y), mass=0.7, couplings=sym_diag)
+        xd_mat = np.zeros((len(slab_sites), len(slab_sites)), dtype=np.float64)
+        pd_mat = np.zeros_like(xd_mat)
+        for i, (xi, yi) in enumerate(slab_sites):
+            for j, (xj, yj) in enumerate(slab_sites):
+                xd_mat[i, j] = corrs_d["X"][(xi - xj) % n_x, (yi - yj) % n_y]
+                pd_mat[i, j] = corrs_d["P"][(xi - xj) % n_x, (yi - yj) % n_y]
+        sd_full = r8.boson_entropy_from_xp(xd_mat, pd_mat)[0] / n_y
+        sd_sep = r8.boson_slab_entropy_per_cell(2, w, mass=0.7, transverse_sizes=(n_y,), couplings=sym_diag)
+        self.assertAlmostEqual(sd_sep["entropy_per_transverse_cell"], sd_full, places=8)
+
         # Fermion infinite slab splits panels at Fermi-surface cusp k_c = arccos((-2 - mu)/2)
         f_slab = r8.fermion_slab_entropy_per_cell(2, 6, mu=-1.0, n_quad=32)
         self.assertGreater(len(f_slab["panel_edges"]), 2)
         self.assertGreater(f_slab["entropy_per_surface_cell"], 0.0)
+
+    def test_slab_multistep_rejects_sheared_non_reflection_symmetric_couplings(self) -> None:
+        # Sheared coupling {(1,0): 1.0, (0,1): 1.0, (1,1): 0.4} (missing (1,-1)) MUST fail closed!
+        sheared = {(1, 0): 1.0, (0, 1): 1.0, (1, 1): 0.4}
+        with self.assertRaises(ValueError):
+            r8.boson_slab_entropy_per_cell(2, 4, mass=0.7, transverse_sizes=(6,), couplings=sheared)
+        # 3D sheared transverse coupling {(0,1,1): 0.3} (missing (0,1,-1)) MUST also fail closed!
+        sheared_3d = {(1, 0, 0): 1.0, (0, 1, 0): 1.0, (0, 0, 1): 1.0, (0, 1, 1): 0.3}
+        with self.assertRaises(ValueError):
+            r8.boson_slab_entropy_per_cell(3, 4, mass=0.7, transverse_sizes=(4, 4), couplings=sheared_3d)
 
     def test_mutual_information_1d_and_slab_cancellation_guard(self) -> None:
         # Short separation passes cleanly
