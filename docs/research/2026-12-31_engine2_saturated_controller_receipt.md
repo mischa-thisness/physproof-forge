@@ -113,3 +113,23 @@ All mandatory verification checks pass:
 2. **Search Exhaustiveness Scope:** On `di2d_sat`, `invpend2d_sat`, `ti3d_sat`, and `cartpole4d_sat`, `TIES_OR_LOSES` means *no ReLU controller among the `64` tested under a quadratic Lyapunov certificate beat the best tested linear controller by `>= 1.25x`*; it does **not** prove no nonlinear controller or non-quadratic Lyapunov function could beat linear on those four plants. Conversely, on `amb2d_sat`, the ReLU win is proved against all `394` tested linear gains numerically **and** strictly past the `< 1.000` algebraic Jury fixed-point ceiling for every locally stabilizing linear feedback (which holds for the exact discrete-time `amb2d_sat` equations regardless of Lyapunov function shape).
 3. **Actuator Saturation Activity on the Winning Plant:** On `amb2d_sat`, the certified `alpha_in = 1.235346` ReLU win occurs strictly inside the linear actuator regime (`saturation_fraction = 0.0` for `|u| <= 256`, even though the 2-ReLU clamp is explicitly present and unrestricted in the verified circuit). Active hard saturation was certified on `di2d_sat` (`65.25%`), `ti3d_sat` (`46.10%`), and `invpend2d_sat` (`6.00%`), where linear controllers tied ReLU.
 4. **No Kernel or Theory Modifications:** Zero changes were made to `control/lifted_certificate.py`, `forge/cic0/theory/`, `THEORY_PIN`, `nanoda_lib 0.4.33`, or Lean `v4.37.0`. Every floating-point SDP search and rollout diagnostic remains strictly `computed_not_proved` (`KERNEL_AUTHORITY == 0`).
+
+---
+
+## 7. Added in Review (1 January 2027)
+
+The review repeated the numbers with its own short programs. The winning controller holds. Two things were missing above.
+
+1. **A size limit inside the search.** The program stops every search at a fixed radius (`alpha_caps` in `run_engine2_campaign`): `3.5` for `di2d_sat`, `0.96` for `invpend2d_sat`, `1.58` for `amb2d_sat`, `2.5` for `ti3d_sat` and `2.8` for `cartpole4d_sat`. Neither the plan nor this receipt said so. On `di2d_sat` both controllers ended at that limit (`3.4936`), so their tie said nothing. Repeated with higher limits, both again reach the same radius:
+
+   | Limit | Best linear | Best ReLU |
+   |---:|---:|---:|
+   | `3.5` | `3.493623` | `3.493623` |
+   | `5` | `3.599657` | `3.599657` |
+   | `8` | `4.093141` | `4.093141` |
+   | `16` | `4.126371` | `4.126371` |
+
+   The tie stays. The radii `3.4936` above are what the search found below its limit, not the best possible. On the other four plants the certified radii lie below the limits.
+2. **What `1.965x` compares with.** It is the ratio to the best of the `394` linear controllers that this search tested (`0.6287`). A separate search over gains and ellipsoids, checked on a grid and without a certificate, finds a linear controller with a radius of about `0.69`. Against that one the ratio is about `1.79x`, still above the threshold of `1.25x` set in the plan.
+
+**The winning controller, calculated again.** For `amb2d_sat` the speed drops out of the next step, so the worst case needs only one variable. On `40,001` exact grid points no state leaves the ellipsoid, and the largest control value is `127.1`, half of what the actuator allows.

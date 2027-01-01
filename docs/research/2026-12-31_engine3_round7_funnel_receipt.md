@@ -21,7 +21,7 @@
 | Project-event rows | `333` | Across `64` distinct project lane labels |
 | Control-statement rows (`controls_counted_apart == true`) | `8` | Strictly separated across `4` control lane labels (`333 + 8 == 341`) |
 | `drafted` | `67` | Draft claims logged after initial machine checks |
-| `stopped_by_machine` | `0` | Zero rows logged; early machine-check failures were repaired before logging |
+| `stopped_by_machine` | not logged (`0` rows) | Not a measured zero. Failures of the first machine check were repaired before anyone wrote a row, so their number is unknown |
 | `sent_back_by_critic` | `5` | Pre-pin blind-critic rejections (`12` explicit `Q1`–`Q7` tags, `0` untagged) |
 | `critic_passed_before_pin` | `19` | `16` `critic_ok` (`13` `critic_ok` + `3` `critics_ok`) + `3` `critic_ok_backtrans_rename` |
 | `pinned` | `49` | Statements fixed prior to proving |

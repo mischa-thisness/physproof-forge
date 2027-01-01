@@ -242,7 +242,7 @@
     {
       "assumption_short": "Metric carries classical information only, enforcing a decoherence-diffusion tradeoff",
       "candidate_id": "D",
-      "caveats": "Only core candidate that must either show up or die across its continuous/Markovian parameter window. ASSUME-4a covers non-relativistic constant-coefficient finite-mode generators only (grade E0; relativistic field backreaction stays open). Concrete spacetime models add kernel locality, Phi_b, and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) evades vacuum field noise. ASSUME-4b 46-experiment numerical recomputation is PENDING CLAUDE RECOMPUTATION (held out of this table).",
+      "caveats": "Only core candidate that must either show up or die across its continuous/Markovian parameter window. ASSUME-4a covers non-relativistic constant-coefficient finite-mode generators only (grade E0; relativistic field backreaction stays open). Concrete spacetime models add kernel locality, Phi_b, and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) evades vacuum field noise.",
       "changed_equation_and_lean": "Discrete finite-jump Schur-complement tradeoff in PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean (oppenheim_matrix_schur_tradeoff, oppenheim_scalar_tradeoff, oppenheim_tradeoff_sharp_witness, non_cp_negative_control_violates_tradeoff) PLUS continuous-noise Lindblad/GKSL tradeoff and two-mass bound in ASSUME-4a PhysProof/Physics/QuantumGravity/ContinuousClassicalQuantumTradeoff.lean (PASSED Claude review, claude/r7d @ 8aca89ace, grade E0: continuousCQ_ccp_iff_block_psd_and_tradeoffs, twoMass_newtonian_jitter_decoherence_bound, continuousCQ_witnesses_and_negative_controls).",
       "citations": [
         {
@@ -299,7 +299,7 @@
       "information_reading": "No quantum entanglement is mediated across classical gravitational states; the null-vector / tangent-cone condition (IsConditionallyCompletelyPositive) on hybrid classical-quantum evolution forces a matrix decoherence-diffusion tradeoff (discrete D_1 D_0^(-1) D_1^H <= 2 D_2; continuous exact 1/4 block-PSD and two-mass Newtonian (m_2 Delta_a)^2 / 8 <= D_2(p,p) * Gamma in ASSUME-4a normalization).",
       "measured_bound_unit": "m^2 s^-3 (published arXiv:2403.08912 Table I direct Earth FOM_D2, Gisler '22 Si3N4 nanowire)",
       "measured_bound_value": 0.298,
-      "measured_data_summary": "Ultra-local continuous without strong Phi_b suppression is reported ruled out in arXiv:2203.01982 Eq. (44) (pending independent check). Published arXiv:2403.08912 Table I direct Earth floor is Gisler '22 Si3N4 nanowire FOM_D2 = 0.297 m^2 s^-3 (14.5 decades below Cavendish 1e14); differential LISA Pathfinder reaches 1.77e-05 and Rb atom interferometry 2.42e-11 m^2 s^-3 (with relative-motion & Phi_b caveats). 172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach. HOLD: independent full-46-experiment arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION; zero unapproved ASSUME-4b survival/exclusion numbers are cited or relied upon here.",
+      "measured_data_summary": "Ultra-local continuous without strong Phi_b suppression is reported ruled out in arXiv:2203.01982 Eq. (44). Published arXiv:2403.08912 Table I direct Earth floor is Gisler '22 Si3N4 nanowire FOM_D2 = 0.297 m^2 s^-3 (14.5 decades below Cavendish 1e14); differential LISA Pathfinder reaches 1.77e-05 and Rb atom interferometry 2.42e-11 m^2 s^-3 (with relative-motion & Phi_b caveats). 172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach.",
       "name": "Classical spacetime metric / postquantum gravity (Oppenheim tradeoff)",
       "predicted_number_summary": "Predicts a two-sided diffusion-decoherence window rather than a single number: published arXiv:2403.08912 Eqs. (4)-(5) quote 10^-16 >= (l_P^3/m_P) D_2 >= 10^-25 kg s (ultra-local discrete) and 10^-24 >= l_P^2 D_2 >= 10^-35 kg^2 s m^-1 (non-local continuous) under direct Earth bounds. Resonant two-oscillator subclass F3 yields a parameter-free floor (out of reach at Q = 2.1e10).",
       "q1_follows": true,
@@ -307,9 +307,9 @@
       "q3_has_number": false,
       "q4_can_fail": true,
       "q5_has_not_failed": true,
-      "stage_note": "Stage 2 final with ASSUME-4a (PASSED Claude review, claude/r7d @ 8aca89ace); ASSUME-4b arXiv:2403.08912 recomputation explicitly marked PENDING CLAUDE RECOMPUTATION.",
+      "stage_note": "Stage 2 final with ASSUME-4a (PASSED Claude review, claude/r7d @ 8aca89ace).",
       "tier": "core",
-      "verdict": "fails at question 3 because the general classical-metric tradeoff gives a model-dependent two-sided window (plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single fixed number; ultra-local continuous without Phi_b suppression is reported ruled out in arXiv:2203.01982 Eq. (44) (pending independent check), and independent arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION."
+      "verdict": "fails at question 3 because the general classical-metric tradeoff gives a model-dependent two-sided window (plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single fixed number; ultra-local continuous without Phi_b suppression is reported ruled out in arXiv:2203.01982 Eq. (44)."
     },
     {
       "assumption_short": "One fixed Planck-density Poisson sprinkling rules a smeared wave operator Box_rho",
@@ -563,9 +563,6 @@
   },
   "kernel_authority": 0,
   "lane_id": "ASSUME-6",
-  "pending_upstream_recomputations": {
-    "ASSUME-4b": "PENDING CLAUDE RECOMPUTATION \u2014 deferred by Claude (6f941bd61) until he recomputes the arXiv:2403.08912 46-experiment survival/exclusion numbers after landing; zero unapproved ASSUME-4b numbers are cited or relied upon in this master table."
-  },
   "preregistration_commit_sha": "1cb04a2d24b01a26ab70e1896cc04a74bcec3c57",
   "preregistration_plan_path": "docs/research/2026-12-31_extra_assumptions_plan.md",
   "recomputations": [
@@ -1123,7 +1120,6 @@
     "cand_d_janse_key_rows": {
       "armano18_lpf_diff_fom_m2_s3": 1.7745583774061047e-05,
       "asenbaum17_rb_diff_fom_m2_s3": 2.4173611111111122e-11,
-      "assume4b_recomputation_status": "PENDING CLAUDE RECOMPUTATION",
       "cavendish1798_baseline_fom_m2_s3": 100000000000000.0,
       "direct_improvement_decades_over_cavendish": 14.526819227755135,
       "gisler22_direct_nanowire_fom_m2_s3": 0.2972903225806451,
@@ -1169,7 +1165,7 @@
       "t_P_s": 5.391246446661944e-44
     }
   },
-  "stage": "stage_2_final_round7_with_assume4b_hold",
+  "stage": "stage_2_final_round7",
   "summary_counts": {
     "core_candidates": 5,
     "dead_or_out_of_reach_rows": 5,

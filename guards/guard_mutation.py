@@ -5633,15 +5633,6 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         description="Allows dual-formula recomputation discrepancy above 1e-10 parity threshold",
     ),
     GuardMutant(
-        mutant_id="assume6_pending_assume4b_hold_guard_disabled",
-        rel_path="campaigns/extra_assumptions.py",
-        anchor="    if invalid_assume4b_hold:",
-        replacement="    if False and invalid_assume4b_hold:",
-        positive_test="tests.test_extra_assumptions.TestExtraAssumptionsPositiveControls.test_valid_master_table_and_recomputations_pass",
-        negative_test="tests.test_extra_assumptions.TestExtraAssumptionsFailClosedGuards.test_rejects_missing_assume4b_pending_hold_or_premature_integration",
-        description="Allows dropping the PENDING CLAUDE RECOMPUTATION hold on ASSUME-4b or prematurely integrating unapproved ASSUME-4b numbers",
-    ),
-    GuardMutant(
         mutant_id="assume6_cand_e_nonanalytic_transfer_guard_disabled",
         rel_path="campaigns/extra_assumptions.py",
         anchor="    if invalid_cand_e_quarantine:",

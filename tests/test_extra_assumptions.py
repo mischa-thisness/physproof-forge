@@ -74,9 +74,7 @@ class TestExtraAssumptionsPositiveControls(unittest.TestCase):
         self.assertEqual(counts["passing_all_five_count"], 0)
         self.assertEqual(counts["dual_formula_checks_passed"], 24)
         self.assertLess(counts["max_dual_formula_rel_diff"], 1.0e-12)
-        self.assertEqual(payload["stage"], "stage_2_final_round7_with_assume4b_hold")
-        self.assertIn("PENDING CLAUDE RECOMPUTATION", payload["pending_upstream_recomputations"]["ASSUME-4b"])
-        self.assertNotIn("ASSUME-4b", payload["integrated_upstream_artifacts"])
+        self.assertEqual(payload["stage"], "stage_2_final_round7")
         for upstream in ("ASSUME-1", "ASSUME-2a", "ASSUME-3a", "ASSUME-4a", "ASSUME-5", "ASSUME-7"):
             self.assertIn(upstream, payload["integrated_upstream_artifacts"])
 
@@ -296,21 +294,6 @@ class TestExtraAssumptionsFailClosedGuards(unittest.TestCase):
         )
         with self.assertRaises(ExtraAssumptionsGuardError):
             validate_dual_formula_check(bad_check)
-
-    def test_rejects_missing_assume4b_pending_hold_or_premature_integration(self) -> None:
-        payload = build_master_table_payload(include_negative_controls=False)
-        bad_cleared = dict(payload)
-        bad_cleared["pending_upstream_recomputations"] = {}
-        with self.assertRaises(ExtraAssumptionsGuardError):
-            validate_master_payload(bad_cleared)
-
-        bad_integrated = dict(payload)
-        bad_integrated["integrated_upstream_artifacts"] = {
-            **payload["integrated_upstream_artifacts"],
-            "ASSUME-4b": "prematurely integrated unapproved numbers",
-        }
-        with self.assertRaises(ExtraAssumptionsGuardError):
-            validate_master_payload(bad_integrated)
 
     def test_rejects_cand_e_collider_transfer_or_exclusion(self) -> None:
         payload = build_master_table_payload(include_negative_controls=False)

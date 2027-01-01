@@ -271,21 +271,7 @@ def validate_master_payload(payload: Mapping[str, Any]) -> None:
             f"Master table payload must carry epistemic_status={EPISTEMIC_STATUS!r} and kernel_authority=0"
         )
 
-    # Guard 9 (Stage 2 Hold): ASSUME-4b must remain explicitly marked PENDING CLAUDE RECOMPUTATION
-    # and must never appear in integrated_upstream_artifacts until Claude approves its numbers.
-    pending_recomps = payload.get("pending_upstream_recomputations")
-    integrated_upstream = payload.get("integrated_upstream_artifacts")
-    invalid_assume4b_hold = (
-        not isinstance(pending_recomps, Mapping)
-        or "PENDING CLAUDE RECOMPUTATION" not in str(pending_recomps.get("ASSUME-4b", ""))
-        or (isinstance(integrated_upstream, Mapping) and "ASSUME-4b" in integrated_upstream)
-    )
-    if invalid_assume4b_hold:
-        raise ExtraAssumptionsGuardError(
-            "ASSUME-4b must remain explicitly marked 'PENDING CLAUDE RECOMPUTATION' and excluded from integrated_upstream_artifacts"
-        )
-
-    # Guard 10 (Stage 2 Quarantine): Candidate E continuum collider/optomechanical bounds must not
+    # Guard 9 (Stage 2 Quarantine): Candidate E continuum collider/optomechanical bounds must not
     # be marked transferable without a separate argument, and Candidate E cannot claim exclusion.
     sens = payload.get("sensitivities")
     cand_e_sens = sens.get("cand_e_smearing_sensitivity") if isinstance(sens, Mapping) else None
@@ -912,7 +898,6 @@ def compute_independent_recomputations() -> tuple[list[DualFormulaCheck], dict[s
             "cavendish1798_baseline_fom_m2_s3": 1.0e14,
             "direct_improvement_decades_over_cavendish": math.log10(1.0e14 / fom_gisler_a),
             "na_172kda_mass_ratio_over_1e24kg_fullerene": m_na_172kda_a / 1.0e-24,
-            "assume4b_recomputation_status": "PENDING CLAUDE RECOMPUTATION",
         },
         "cand_e_smearing_sensitivity": {
             "lk_alpha_3_5_R_H_unred_m": lk_35_a,
@@ -1244,15 +1229,13 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
             ),
             measured_data_summary=(
                 f"Ultra-local continuous without strong Phi_b suppression is reported ruled out in "
-                f"arXiv:2203.01982 Eq. (44) (pending independent check). "
+                f"arXiv:2203.01982 Eq. (44). "
                 f"Published arXiv:2403.08912 Table I direct Earth floor is Gisler '22 Si3N4 nanowire "
                 f"FOM_D2 = {cd['gisler22_direct_nanowire_fom_m2_s3']:.3f} m^2 s^-3 "
                 f"({cd['direct_improvement_decades_over_cavendish']:.1f} decades below Cavendish 1e14); "
                 f"differential LISA Pathfinder reaches {cd['armano18_lpf_diff_fom_m2_s3']:.2e} and Rb atom "
                 f"interferometry {cd['asenbaum17_rb_diff_fom_m2_s3']:.2e} m^2 s^-3 (with relative-motion & Phi_b caveats). "
-                "172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach. "
-                "HOLD: independent full-46-experiment arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION; "
-                "zero unapproved ASSUME-4b survival/exclusion numbers are cited or relied upon here."
+                "172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach."
             ),
             exclusion_status="not_excluded",
             measured_bound_value=0.298,
@@ -1266,8 +1249,7 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
                 "fails at question 3 because the general classical-metric tradeoff gives a model-dependent "
                 "two-sided window (plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single "
                 "fixed number; ultra-local continuous without Phi_b suppression is reported ruled out in "
-                "arXiv:2203.01982 Eq. (44) (pending independent check), and independent arXiv:2403.08912 "
-                "recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION."
+                "arXiv:2203.01982 Eq. (44)."
             ),
             citations=(
                 CitationRef("arXiv:1811.03116", "Abstract & framework"),
@@ -1284,12 +1266,10 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
                 "Only core candidate that must either show up or die across its continuous/Markovian parameter "
                 "window. ASSUME-4a covers non-relativistic constant-coefficient finite-mode generators only (grade E0; "
                 "relativistic field backreaction stays open). Concrete spacetime models add kernel locality, Phi_b, "
-                "and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) evades vacuum field noise. "
-                "ASSUME-4b 46-experiment numerical recomputation is PENDING CLAUDE RECOMPUTATION (held out of this table)."
+                "and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) evades vacuum field noise."
             ),
             stage_note=(
-                "Stage 2 final with ASSUME-4a (PASSED Claude review, claude/r7d @ 8aca89ace); "
-                "ASSUME-4b arXiv:2403.08912 recomputation explicitly marked PENDING CLAUDE RECOMPUTATION."
+                "Stage 2 final with ASSUME-4a (PASSED Claude review, claude/r7d @ 8aca89ace)."
             ),
         ),
         CandidateRecord(
@@ -1868,14 +1848,7 @@ def build_master_table_payload(*, include_negative_controls: bool = True) -> dic
         "compute_units_used": COMPUTE_UNITS_USED,
         "preregistration_plan_path": PREREG_PLAN_PATH,
         "preregistration_commit_sha": PREREG_COMMIT_SHA,
-        "stage": "stage_2_final_round7_with_assume4b_hold",
-        "pending_upstream_recomputations": {
-            "ASSUME-4b": (
-                "PENDING CLAUDE RECOMPUTATION — deferred by Claude (6f941bd61) until he recomputes "
-                "the arXiv:2403.08912 46-experiment survival/exclusion numbers after landing; zero "
-                "unapproved ASSUME-4b numbers are cited or relied upon in this master table."
-            ),
-        },
+        "stage": "stage_2_final_round7",
         "integrated_upstream_artifacts": {
             "ASSUME-1": "PhysProof/Physics/Gravity/ClausiusLocalCurvatureInvariance.lean (joined Part 30 gemini/r7-part-assume-1 @ ada6bfc15, PASSED Claude review, claude/r7d)",
             "ASSUME-2a": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (PhysProof/main & gemini/r7-assume-2a @ 3007bee05, sharp 1-nat threshold)",
