@@ -5424,6 +5424,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_map6_layered_order_sums_n24.TestMap6PilotAndReceiptGuards.test_receipt_rejects_pii_leak",
         description="Disables zero-PII scrub guard in MAP-6 receipt validator",
     ),
+    # --- campaigns/r8_order_baselines.py ---
+    GuardMutant(
+        mutant_id="r8_order_perm_invariance_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if max_abs_diff >= tol:",
+        replacement="    if False and max_abs_diff >= tol:",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_permutation_invariance_positive_control",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_permutation_invariance_rejects_non_invariant_extractor",
+        description="Disables max_abs_diff >= tol permutation-invariance guard in Round 8 ORDER baselines",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_split_leakage_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if overlap:\n        sample = sorted(repr(x) for x in list(overlap)[:5])",
+        replacement="    if False and overlap:\n        sample = sorted(repr(x) for x in list(overlap)[:5])",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_split_disjointness_positive_control",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_split_disjointness_rejects_overlap_leakage",
+        description="Disables train/test split overlap leakage guard in Round 8 ORDER baselines",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_shuffled_label_chance_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if lo_f > chance_level or hi_f < chance_level:",
+        replacement="    if False and (lo_f > chance_level or hi_f < chance_level):",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_shuffled_label_control_passes_honest_model",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_shuffled_label_control_rejects_leaky_model",
+        description="Disables Wilson 95% CI chance-coverage guard in Round 8 ORDER shuffled-label control",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
