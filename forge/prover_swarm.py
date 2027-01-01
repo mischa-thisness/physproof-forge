@@ -285,16 +285,29 @@ _DECL_START_RE = re.compile(
     r"^\s*(?:(?:noncomputable|private|protected)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)",
     re.MULTILINE,
 )
+_LEAN_HASH_CMD_NAMES = (
+    r"eval|check(?:_failure|_tactic(?:_failure)?|_simp)?|print|reduce|"
+    r"guard(?:_msgs|_expr)?|synth(?:_instance)?|lint(?:_all|_mathlib)?|"
+    r"where|help|exit|align(?:_import)?|noalign|test(?:_simproc)?|mi|"
+    r"version|time|count_heartbeats|explode|min_imports|minimize_imports|"
+    r"import_bump|loogle|moogle|find(?:_home)?|whatis|whnf|elab|delab|conv|"
+    r"simp|dsimp|norm_num|show_term|adaptation_note|deprecated_module|"
+    r"discr_tree(?:_simp)?_key|"
+    r"assert_not_(?:exists|imported|has_instance)|assert_instance|"
+    r"ratchet_[a-z0-9_]+|verify_[a-z0-9_]+"
+)
 _TOPLEVEL_EXTRA_CMD_RE = re.compile(
     r"(?m)^(?:(?:noncomputable|private|protected|local|scoped)\s+)*"
     r"(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"constant|variable|universe|namespace|section|end|open|import|attribute|"
-    r"macro|notation|elab|syntax|example|mutual|set_option|#)\b"
+    r"macro|notation|elab|syntax|example|mutual|set_option)\b"
     # Lean also accepts commands that are indented, on the same line, or after an attribute, a doc comment or a literal.
     r"|(?<![^\W\d])(?<![.«])(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"variable|universe|namespace|section|end|import|attribute|macro|macro_rules|notation|elab|elab_rules|"
     r"syntax|declare_syntax_cat|infix[lr]?|prefix|postfix|initialize|simproc|deriving|export|include|omit|"
-    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b)|#[a-z]{2,})(?![\w'])"
+    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b))(?![\w'])"
+    # Reject explicit Lean/Mathlib `#` commands while allowing Mathlib `Finset.card` notation (`#s`, `#bad`, `#(s.filter ...)`).
+    + r"|(?<![.«])#(?:" + _LEAN_HASH_CMD_NAMES + r")(?![\w'])"
 )
 
 
@@ -1549,16 +1562,28 @@ DECL_START_RE = re.compile(
     r"^\s*(?:(?:noncomputable|private|protected)\s+)*(?:theorem|lemma)\s+([A-Za-z0-9_'.]+)",
     re.MULTILINE,
 )
+LEAN_HASH_CMD_NAMES = (
+    r"eval|check(?:_failure|_tactic(?:_failure)?|_simp)?|print|reduce|"
+    r"guard(?:_msgs|_expr)?|synth(?:_instance)?|lint(?:_all|_mathlib)?|"
+    r"where|help|exit|align(?:_import)?|noalign|test(?:_simproc)?|mi|"
+    r"version|time|count_heartbeats|explode|min_imports|minimize_imports|"
+    r"import_bump|loogle|moogle|find(?:_home)?|whatis|whnf|elab|delab|conv|"
+    r"simp|dsimp|norm_num|show_term|adaptation_note|deprecated_module|"
+    r"discr_tree(?:_simp)?_key|"
+    r"assert_not_(?:exists|imported|has_instance)|assert_instance|"
+    r"ratchet_[a-z0-9_]+|verify_[a-z0-9_]+"
+)
 TOPLEVEL_EXTRA_CMD_RE = re.compile(
     r"(?m)^(?:(?:noncomputable|private|protected|local|scoped)\s+)*"
     r"(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"constant|variable|universe|namespace|section|end|open|import|attribute|"
-    r"macro|notation|elab|syntax|example|mutual|set_option|#)\b"
+    r"macro|notation|elab|syntax|example|mutual|set_option)\b"
     # Lean also accepts commands that are indented, on the same line, or after an attribute, a doc comment or a literal.
     r"|(?<![^\W\d])(?<![.«])(?:theorem|lemma|def|abbrev|structure|inductive|class|instance|axiom|opaque|"
     r"variable|universe|namespace|section|end|import|attribute|macro|macro_rules|notation|elab|elab_rules|"
     r"syntax|declare_syntax_cat|infix[lr]?|prefix|postfix|initialize|simproc|deriving|export|include|omit|"
-    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b)|#[a-z]{2,})(?![\w'])"
+    r"alias|example|mutual|(?:open|set_option)(?![^\n]*\bin\b))(?![\w'])"
+    + r"|(?<![.«])#(?:" + LEAN_HASH_CMD_NAMES + r")(?![\w'])"
 )
 FORBIDDEN_PATTERNS = (
     ("sorry", re.compile(r"\bsorry\b")),

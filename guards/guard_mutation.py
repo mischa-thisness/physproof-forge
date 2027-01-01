@@ -5424,6 +5424,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_map6_layered_order_sums_n24.TestMap6PilotAndReceiptGuards.test_receipt_rejects_pii_leak",
         description="Disables zero-PII scrub guard in MAP-6 receipt validator",
     ),
+    # --- Round 8 TEACH: forge/prover_swarm.py & campaigns/r8_teach_baselines.py ---
+    GuardMutant(
+        mutant_id="prover_swarm_hash_cmd_prefilter_disabled",
+        rel_path="forge/prover_swarm.py",
+        anchor='    + r"|(?<![.«])#(?:" + _LEAN_HASH_CMD_NAMES + r")(?![\\w\'])"',
+        replacement='    + r""  # mutant disabled Lean hash-command rejection',
+        positive_test="tests.test_r8_teach_baselines.TestProverSwarmHashFix.test_finset_card_hash_notation_accepted",
+        negative_test="tests.test_r8_teach_baselines.TestProverSwarmHashFix.test_lean_hash_commands_strictly_rejected",
+        description="Disables Lean #eval/#print/#check hash-command guard in _TOPLEVEL_EXTRA_CMD_RE while keeping Finset.card #bad/#s accepted",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_test_split_leakage_guard_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor="        if split in FORBIDDEN_CALIBRATION_SPLITS or split not in allowed_splits:",
+        replacement="        if False and (split in FORBIDDEN_CALIBRATION_SPLITS or split not in allowed_splits):",
+        positive_test="tests.test_r8_teach_baselines.TestAntiLeakageAndAbstention.test_practice_calibration_accepted",
+        negative_test="tests.test_r8_teach_baselines.TestAntiLeakageAndAbstention.test_exam_and_test_split_leakage_rejected",
+        description="Disables fail-closed exam/test split leakage firewall during Round 8 TEACH calibration",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_abstention_gate_bypass_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor="        should_show = len(reasons) == 0 and len(raw_ranked) > 0",
+        replacement="        should_show = len(raw_ranked) > 0  # mutant bypassed abstention thresholds",
+        positive_test="tests.test_r8_teach_baselines.TestAntiLeakageAndAbstention.test_abstention_gate_passes_high_confidence_physproof_goal",
+        negative_test="tests.test_r8_teach_baselines.TestAntiLeakageAndAbstention.test_abstention_gate_abstains_on_mathlib_and_low_conf_goals",
+        description="Disables AbstentionGate feature-threshold checks so low-confidence and pure-Mathlib goals are never abstained",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
