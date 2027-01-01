@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
-"""Round 8 TEACH-1: Module-by-Module Lean 4.37.0 Premise & `have`-Step Extractor.
+"""Round 8 TEACH-1: Module-by-Module Lean 4.37.0 Premise, Def & `have`-Step Extractor.
 
 Extracts deterministic premise-selection training datasets from prebuilt Lean 4
-(`leanprover/lean4:v4.37.0`) `.olean` / `.olean.private` files across `PhysProof`,
-`TauCeti`, and `Mathlib`, strictly module-by-module at `.exported` import level
-inside a `MemoryMax=12G` / `MemorySwapMax=0` cgroup scope (preventing whole-library
-24 GB OOMs).
+(`leanprover/lean4:v4.37.0`) `.olean` / `.olean.private` files across `PhysProof`
+(excluding `PhysProof.Validation.*`, including `PhysProof.ThirdParty.*`), `TauCeti`,
+and `Mathlib`, strictly module-by-module at `.exported` import level inside a
+`MemoryMax=12G` / `MemorySwapMax=0` cgroup scope (preventing whole-library 24 GB OOMs).
 
 Architecture & Non-Negotiable Invariants:
   - Pure Python >= 3.10 standard library (`pyproject.toml` dependencies == `[]`).
   - Zero kernel authority (`KERNEL_AUTHORITY == 0`, Class C off-kernel data
     extraction pipeline; `EPISTEMIC_LABEL == "computed_not_proved"`).
   - Autonomous RSI remains off by default (`AUTONOMOUS_RSI_DEFAULT_ENABLED == False`).
-  - Snapshot cut fixed at `PhysProof` commit `1ab3fce0f79c294402562f657bef16579d23e6bf`.
-    Training records from any post-snapshot commit are rejected fail-closed.
+  - Snapshot cut fixed at `PhysProof` commit `1ab3fce0f79c294402562f657bef16579d23e6bf`
+    with pinned `lake-manifest.json` SHA-256 locking `TauCeti` and `mathlib`.
   - Prebuilt `.olean` caches are read-only; extracted datasets stay strictly local
     under `~/.cache/physproof-r8/teach-data/` and are never committed.
-  - Auto-generated Lean constants (`._proof_`, `.eq_<n>`, `.match_<n>`, `.recOn`,
-    `.casesOn`, `.brecOn`, `.noConfusion`, `.below`, `_private`, `.mk.injEq`,
-    compiler `aux`) are looked through recursively and NEVER emitted as answers.
-  - Fixed ubiquitous-lemma filter drops the 29 pre-registered core kernel/logic
-    primitives PLUS every constant appearing in strictly `> 5%` of snapshot theorems.
+  - Declarations referencing `sorryAx` (directly or through looked-through helpers)
+    and `Prop`-valued typeclass `instance` declarations are excluded from queries
+    and target answers.
+  - `isPropType` uses a separate `>= 256` binder telescope budget independent of
+    definition-unfolding fuel so theorems/haves with `>= 10` binders are never dropped.
+  - Every theorem record emits baseline-parity fields (`statement`, `constants`,
+    `module_imports`) alongside `type_graph`, and `defs.jsonl` exports non-`Prop`
+    `def`/`abbrev`/`structure`/`inductive`/`class` signatures + `rhs_constants`.
+  - Auto-generated Lean constants are looked through recursively and NEVER emitted
+    as target answers; the fixed ubiquitous-lemma filter drops the 29 core primitives
+    plus every constant appearing in strictly `> 5%` of the unified multi-library
+    snapshot (`ubiquitous_filter.json` SHA-256 locked).
   - Dataset files are chunked to `<= 8 MiB` with per-chunk SHA-256 manifests and
     fail-closed reassembly verification for Colab transfer.
 """
@@ -28,11 +35,12 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 import hashlib
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import subprocess
@@ -49,10 +57,17 @@ from guards.pple_receipt import assert_zero_pii
 SCHEMA_VERSION = "physproof-r8-teach-extract/v1"
 CHUNKS_MANIFEST_SCHEMA = "physproof-r8-teach-chunks/v1"
 EXTRACTION_STATE_SCHEMA = "physproof-r8-teach-state/v1"
+UBIQUITOUS_FILTER_SCHEMA = "physproof-r8-teach-ubiquitous-filter/v1"
+PROVENANCE_SCHEMA = "physproof-r8-teach-olean-provenance/v1"
 
 SNAPSHOT_COMMIT = "1ab3fce0f79c294402562f657bef16579d23e6bf"
 SNAPSHOT_COMMIT_ISO = "2027-01-01T11:42:34-08:00"
 SNAPSHOT_COMMIT_UNIX_TS = 1798832554
+SNAPSHOT_LAKE_MANIFEST_SHA256 = (
+    "de01a3a34c36d3d9f083bfb0d469223c3ad5c9575bc095d72bac31216c4c7126"
+)
+SNAPSHOT_TAUCETI_REV = "5eceea9073037a033fd61c84f586d182422eb7f2"
+SNAPSHOT_MATHLIB_REV = "b19a33db3379b26e9dd8e640ee93c4f0548fca0a"
 
 KERNEL_AUTHORITY = 0
 EPISTEMIC_LABEL = "computed_not_proved"
@@ -64,9 +79,10 @@ DEFAULT_MEMORY_MAX = f"{DEFAULT_MEMORY_MAX_GIB}G"
 DEFAULT_MEMORY_SWAP_MAX = "0"
 DEFAULT_MAX_EXPR_NODES = 1024
 DEFAULT_MAX_HAVE_STEPS_PER_THEOREM = 128
-UBIQUITOUS_DOC_FREQ_THRESHOLD = 0.05  # > 5% of all theorems in snapshot
+UBIQUITOUS_DOC_FREQ_THRESHOLD = 0.05  # > 5% of all theorems in unified snapshot
 
 ALLOWED_LIBRARIES: frozenset[str] = frozenset({"PhysProof", "TauCeti", "Mathlib"})
+EXCLUDED_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation",)
 
 CORE_UBIQUITOUS_PRIMITIVES: frozenset[str] = frozenset(
     {
@@ -135,6 +151,9 @@ EXPR_EDGE_TYPES: frozenset[str] = frozenset(
 )
 
 ALLOWED_HAVE_KINDS: frozenset[str] = frozenset({"letE", "app_lam", "letFun"})
+ALLOWED_DEF_KINDS: frozenset[str] = frozenset(
+    {"def", "abbrev", "structure", "inductive", "class", "opaque"}
+)
 
 # Exact component-level auto-generated rules (mirrored verbatim in Lean script).
 _AUTOGEN_EXACT_COMPONENTS: frozenset[str] = frozenset(
@@ -179,6 +198,8 @@ _AUTOGEN_PREFIXES: tuple[str, ...] = (
     "_simp_",
     "_elided",
     "_match_",
+    "_sizeOf_",
+    "_flat_ctor",
 )
 
 _AUTOGEN_COMPONENT_RES: tuple[re.Pattern[str], ...] = (
@@ -189,6 +210,7 @@ _AUTOGEN_COMPONENT_RES: tuple[re.Pattern[str], ...] = (
 
 _MEMORY_MAX_RE = re.compile(r"^(\d+)([KMGTP]?)$", re.IGNORECASE)
 _COMMIT_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 # ---------------------------------------------------------------------------
@@ -202,8 +224,28 @@ class AutogenLeakageError(TeachExtractError):
     """Raised if a Lean auto-generated constant leaks into emitted answers."""
 
 
+class SorryAxLeakageError(TeachExtractError):
+    """Raised if a `sorryAx`-tainted theorem or proof answer leaks into dataset."""
+
+
+class ExcludedModuleError(TeachExtractError):
+    """Raised if a disallowed module (e.g. `PhysProof.Validation.*`) is supplied."""
+
+
 class SnapshotLeakageError(TeachExtractError):
     """Raised if training data references a missing or post-snapshot commit."""
+
+
+class ProvenanceError(TeachExtractError):
+    """Raised if `.olean` build provenance or `lake-manifest.json` lock fails."""
+
+
+class SplitLeakageError(TeachExtractError):
+    """Raised if train and validation splits share any Lean module."""
+
+
+class T3ContaminationError(TeachExtractError):
+    """Raised if G2/G3 additions overlap T3 eval goals, modules, lanes, or hashes."""
 
 
 class MemoryScopeViolationError(TeachExtractError):
@@ -215,11 +257,42 @@ class ChunkIntegrityError(TeachExtractError):
 
 
 class ExprGraphValidationError(TeachExtractError):
-    """Raised if a serialized Lean Expr graph or have-step record is malformed."""
+    """Raised if a serialized Lean Expr graph, def record, or have-step is malformed."""
 
 
 # ---------------------------------------------------------------------------
-# Auto-Generated Constant Detection & Pure-Python Look-Through Reference
+# Unified Module Allowlist (`PhysProof.Validation.*` excluded; `ThirdParty.*` included)
+# ---------------------------------------------------------------------------
+def is_module_allowed(module_name: str) -> bool:
+    """Return True iff `module_name` is permitted by the unified Round-8 TEACH allowlist.
+
+    Excludes `PhysProof.Validation` and `PhysProof.Validation.*` everywhere,
+    while keeping `PhysProof.ThirdParty.*`, other `PhysProof.*`, `TauCeti.*`,
+    and `Mathlib.*` included consistently across TEACH-1/2/3/5.
+    """
+    if not isinstance(module_name, str):
+        return False
+    m = module_name.strip()
+    if not m:
+        return False
+    for pref in EXCLUDED_MODULE_PREFIXES:
+        if m == pref or m.startswith(pref + "."):
+            return False
+    head = m.split(".", 1)[0]
+    return head in ALLOWED_LIBRARIES
+
+
+def assert_module_allowed(module_name: str, *, context: str = "module") -> None:
+    """Fail-closed guard enforcing the unified TEACH module allowlist."""
+    if not is_module_allowed(module_name):
+        raise ExcludedModuleError(
+            f"{context}: module {module_name!r} is excluded by unified TEACH allowlist "
+            f"(PhysProof.Validation.* excluded; allowed roots: {sorted(ALLOWED_LIBRARIES)})"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Auto-Generated Constant Detection, `sorryAx` Guard & Look-Through Reference
 # ---------------------------------------------------------------------------
 def is_auto_generated_constant(name: str) -> bool:
     """Return True iff `name` is a Lean auto-generated or private auxiliary constant.
@@ -261,6 +334,22 @@ def assert_no_autogen_leakage(
         )
 
 
+def assert_no_sorry_ax(
+    answers: Sequence[str],
+    *,
+    uses_sorry_ax: bool = False,
+    context: str = "theorem_record",
+) -> None:
+    """Fail-closed guard: reject any record or answer list tainted by `sorryAx`."""
+    has_sorry = bool(uses_sorry_ax) or any(
+        c == "sorryAx" or c.endswith(".sorryAx") for c in answers
+    )
+    if has_sorry:
+        raise SorryAxLeakageError(
+            f"sorryAx leakage rejected in {context} (sorried theorems are excluded from TEACH training/T1)"
+        )
+
+
 def resolve_premises_with_lookthrough(
     direct_refs: Sequence[str],
     aux_used_map: Mapping[str, Sequence[str]],
@@ -272,8 +361,8 @@ def resolve_premises_with_lookthrough(
     """Pure-Python reference look-through resolver matching the Lean extractor.
 
     Recursively expands any auto-generated constant via `aux_used_map` (with
-    cycle detection and bounded step budget) and never emits auto-generated
-    constants as target answers.
+    cycle detection and bounded step budget), rejects `sorryAx` contamination,
+    and never emits auto-generated constants as target answers.
 
     Returns `(resolved_sorted_answers, looked_through_sorted_autogen)`.
     """
@@ -287,6 +376,10 @@ def resolve_premises_with_lookthrough(
         const = queue.pop()
         if not const or const == self_name or const in visited:
             continue
+        if const == "sorryAx" or const.endswith(".sorryAx"):
+            raise SorryAxLeakageError(
+                f"sorryAx reached via look-through in {self_name or 'anon'}"
+            )
         visited.add(const)
         steps += 1
         if is_auto_generated_constant(const):
@@ -300,11 +393,12 @@ def resolve_premises_with_lookthrough(
 
     out_answers = sorted(resolved)
     assert_no_autogen_leakage(out_answers, context=f"lookthrough({self_name or 'anon'})")
+    assert_no_sorry_ax(out_answers, context=f"lookthrough({self_name or 'anon'})")
     return out_answers, sorted(looked_through)
 
 
 # ---------------------------------------------------------------------------
-# Fixed Ubiquitous-Lemma Filter
+# Fixed Unified Multi-Library Ubiquitous-Lemma Filter
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class UbiquitousFilterSpec:
@@ -313,23 +407,31 @@ class UbiquitousFilterSpec:
     total_theorems: int
     min_theorems_for_freq_filter: int
     freq_filter_applied: bool
+    libraries_included: tuple[str, ...]
     freq_dropped: tuple[str, ...]
     dropped_all: tuple[str, ...]
     top_doc_freqs: tuple[tuple[str, int], ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "schema": UBIQUITOUS_FILTER_SCHEMA,
             "core_primitives": list(self.core_primitives),
             "core_primitives_count": len(self.core_primitives),
             "doc_freq_threshold": self.doc_freq_threshold,
             "total_theorems": self.total_theorems,
             "min_theorems_for_freq_filter": self.min_theorems_for_freq_filter,
             "freq_filter_applied": self.freq_filter_applied,
+            "libraries_included": list(self.libraries_included),
             "freq_dropped": list(self.freq_dropped),
             "freq_dropped_count": len(self.freq_dropped),
             "total_dropped_count": len(self.dropped_all),
+            "dropped_all": list(self.dropped_all),
             "top_doc_freqs": [{"name": n, "doc_freq": c} for n, c in self.top_doc_freqs],
         }
+
+    def canonical_sha256(self) -> str:
+        payload = json.dumps(self.to_dict(), sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return sha256_bytes(payload)
 
 
 def compute_ubiquitous_filter(
@@ -338,12 +440,14 @@ def compute_ubiquitous_filter(
     doc_freq_threshold: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
     min_theorems_for_freq_filter: int = 1,
 ) -> UbiquitousFilterSpec:
-    """Compute the deterministic ubiquitous-lemma filter from a theorem snapshot.
+    """Compute the deterministic ubiquitous-lemma filter ONCE over a unified snapshot.
 
     Drops:
       1. Every constant in `CORE_UBIQUITOUS_PRIMITIVES`, AND
       2. Every constant appearing in strictly `> doc_freq_threshold` (default `> 5%`)
-         of all theorems in `theorem_records` (when `len(theorem_records) >= min_theorems_for_freq_filter`).
+         of all theorems in `theorem_records` (across all included libraries:
+         `PhysProof + TauCeti + Mathlib`) when
+         `len(theorem_records) >= min_theorems_for_freq_filter`.
     """
     if not (0.0 < doc_freq_threshold <= 1.0):
         raise TeachExtractError(
@@ -351,12 +455,19 @@ def compute_ubiquitous_filter(
         )
     total = len(theorem_records)
     counts: Counter[str] = Counter()
+    libs: set[str] = set()
     for rec in theorem_records:
         raw_used = rec.get("used_theorems_raw", rec.get("used_theorems", ()))
-        assert_no_autogen_leakage(
+        name = str(rec.get("name", "unknown"))
+        assert_no_autogen_leakage(raw_used, context=f"ubiquitous_scan:{name}")
+        assert_no_sorry_ax(
             raw_used,
-            context=f"ubiquitous_scan:{rec.get('name', 'unknown')}",
+            uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
+            context=f"ubiquitous_scan:{name}",
         )
+        lib = rec.get("library") or classify_module_library(str(rec.get("module", "")))
+        if lib:
+            libs.add(str(lib))
         for c in set(raw_used):
             if c not in CORE_UBIQUITOUS_PRIMITIVES:
                 counts[c] += 1
@@ -370,19 +481,45 @@ def compute_ubiquitous_filter(
         freq_dropped = []
 
     dropped_all = sorted(CORE_UBIQUITOUS_PRIMITIVES | set(freq_dropped))
-    top_df = tuple(
-        sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:25]
-    )
+    top_df = tuple(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:25])
     return UbiquitousFilterSpec(
         core_primitives=tuple(sorted(CORE_UBIQUITOUS_PRIMITIVES)),
         doc_freq_threshold=doc_freq_threshold,
         total_theorems=total,
         min_theorems_for_freq_filter=min_theorems_for_freq_filter,
         freq_filter_applied=freq_applied,
+        libraries_included=tuple(sorted(libs)),
         freq_dropped=tuple(freq_dropped),
         dropped_all=tuple(dropped_all),
         top_doc_freqs=top_df,
     )
+
+
+def save_ubiquitous_filter(spec: UbiquitousFilterSpec, out_path: Path) -> str:
+    """Write canonical `ubiquitous_filter.json` and return its exact SHA-256."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(spec.to_dict(), sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
+    out_path.write_bytes(raw)
+    return sha256_bytes(raw)
+
+
+def load_ubiquitous_filter(path: Path, *, expected_sha256: str | None = None) -> tuple[dict[str, Any], str]:
+    """Load and verify a frozen `ubiquitous_filter.json` file."""
+    if not path.is_file():
+        raise TeachExtractError(f"ubiquitous filter file not found: {path.name}")
+    raw = path.read_bytes()
+    actual_sha = sha256_bytes(raw)
+    if expected_sha256 is not None and actual_sha != expected_sha256.lower():
+        raise TeachExtractError(
+            f"ubiquitous_filter.json SHA-256 mismatch ({actual_sha} != {expected_sha256})"
+        )
+    data = json.loads(raw.decode("utf-8"))
+    if data.get("schema") != UBIQUITOUS_FILTER_SCHEMA:
+        raise TeachExtractError(f"unexpected ubiquitous filter schema: {data.get('schema')!r}")
+    core = set(data.get("core_primitives", ()))
+    if not CORE_UBIQUITOUS_PRIMITIVES.issubset(core):
+        raise TeachExtractError("loaded ubiquitous filter missing core primitives")
+    return data, actual_sha
 
 
 def apply_ubiquitous_filter(
@@ -391,14 +528,46 @@ def apply_ubiquitous_filter(
     *,
     context: str = "filtered_answers",
 ) -> list[str]:
-    """Filter ubiquitous lemmas and enforce zero auto-generated leakage."""
+    """Filter ubiquitous lemmas and enforce zero auto-generated / sorryAx leakage."""
     assert_no_autogen_leakage(answers, context=context)
+    assert_no_sorry_ax(answers, context=context)
     return sorted({c for c in answers if c not in dropped_set})
 
 
 # ---------------------------------------------------------------------------
-# Structured Lean `Expr` Graph & `have`-Step Validation + Name-Hidden Ablation
+# Structured Lean `Expr` Graph, Global Bijective Anonymization, Defs & Haves
 # ---------------------------------------------------------------------------
+def extract_constants_from_expr_graph(graph: Mapping[str, Any]) -> list[str]:
+    """Deterministically collect all sorted unique constant names in an `Expr` graph."""
+    validate_expr_graph(graph, context="extract_constants")
+    found: set[str] = set()
+    for node in graph["nodes"]:
+        kind = node["kind"]
+        if kind == "const":
+            found.add(str(node["name"]))
+        elif kind == "proj":
+            found.add(str(node["type_name"]))
+    return sorted(found)
+
+
+def compute_normalized_type_graph_hash(graph: Mapping[str, Any]) -> str:
+    """Compute a deterministic SHA-256 hash over canonicalized `type_graph` JSON."""
+    validate_expr_graph(graph, context="type_graph_hash")
+    canonical = json.dumps(
+        {
+            "root": graph["root"],
+            "node_count": graph["node_count"],
+            "edge_count": graph["edge_count"],
+            "truncated": bool(graph.get("truncated", False)),
+            "nodes": graph["nodes"],
+            "edges": graph["edges"],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return sha256_bytes(canonical)
+
+
 def validate_expr_graph(graph: Mapping[str, Any], *, context: str = "expr_graph") -> None:
     """Validate deterministic typed-edge Lean `Expr` graph structure."""
     if not isinstance(graph, Mapping):
@@ -465,30 +634,93 @@ def validate_expr_graph(graph: Mapping[str, Any], *, context: str = "expr_graph"
             raise ExprGraphValidationError(f"{context}: edge {eidx} unsupported edge type {etype!r}")
 
 
-def anonymize_expr_graph(graph: Mapping[str, Any]) -> dict[str, Any]:
-    """Strip all constant/type identifiers for the all-names-hidden ablation.
+def build_global_anonymization_map(
+    graphs: Sequence[Mapping[str, Any]],
+    *,
+    seed: int = 20270101,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build deterministic shuffled global bijective maps `(const_map, lit_map)` across a corpus.
 
-    Preserves exact graph topology, edge types, de Bruijn indices, sort levels,
-    binder info, and equality of repeated constants inside the graph by assigning
-    deterministic local anonymous tokens `C0`, `C1`, ... in preorder appearance.
+    Shuffling removes alphabetical / module-prefix ordering leaks from anonymous IDs
+    (`C_00000`, `C_00001`, ... and `L_00000`, `L_00001`, ...) for matched from-scratch
+    training on the all-names-hidden ablation (M2).
+    """
+    consts: set[str] = set()
+    lits: set[str] = set()
+    for g in graphs:
+        validate_expr_graph(g, context="build_global_anonymization_map")
+        for node in g["nodes"]:
+            k = node["kind"]
+            if k == "const":
+                consts.add(str(node["name"]))
+            elif k == "proj":
+                consts.add(str(node["type_name"]))
+            elif k == "fvar" and "name" in node:
+                consts.add(str(node["name"]))
+            elif k == "lit":
+                lits.add(f"{node.get('lit_kind', 'unk')}:{node.get('value', '')}")
+
+    rng = random.Random(seed)
+    c_list = sorted(consts)
+    l_list = sorted(lits)
+    rng.shuffle(c_list)
+    rng.shuffle(l_list)
+    const_map = {raw: f"C_{i:06d}" for i, raw in enumerate(c_list)}
+    lit_map = {raw: f"L_{i:06d}" for i, raw in enumerate(l_list)}
+    return const_map, lit_map
+
+
+def anonymize_expr_graph(
+    graph: Mapping[str, Any],
+    *,
+    const_map: dict[str, str] | None = None,
+    lit_map: dict[str, str] | None = None,
+    allow_extend: bool = True,
+) -> dict[str, Any]:
+    """Strip all constant, projection-type, fvar, literal, and binder identifiers.
+
+    Accepts an optional global bijective `const_map` (and `lit_map`) so a matched
+    from-scratch model can be trained and evaluated on globally consistent anonymous
+    tokens (matching `teach-2`). When `const_map` is omitted, creates a deterministic
+    local per-graph mapping. If `allow_extend=False`, unseen tokens map to `C_UNK` /
+    `L_UNK` without mutating the frozen map.
     """
     validate_expr_graph(graph, context="anonymize_expr_graph")
-    name_map: dict[str, str] = {}
+    cmap: dict[str, str] = const_map if const_map is not None else {}
+    lmap: dict[str, str] = lit_map if lit_map is not None else {}
 
-    def anon(raw: str) -> str:
-        if raw not in name_map:
-            name_map[raw] = f"C{len(name_map)}"
-        return name_map[raw]
+    def anon_const(raw: str) -> str:
+        if raw in cmap:
+            return cmap[raw]
+        if not allow_extend:
+            return "C_UNK"
+        tok = f"C_{len(cmap):06d}"
+        cmap[raw] = tok
+        return tok
+
+    def anon_lit(lit_kind: str, raw_val: str) -> str:
+        key = f"{lit_kind}:{raw_val}"
+        if key in lmap:
+            return lmap[key]
+        if not allow_extend:
+            return "L_UNK"
+        tok = f"L_{len(lmap):06d}"
+        lmap[key] = tok
+        return tok
 
     new_nodes: list[dict[str, Any]] = []
     for node in graph["nodes"]:
         copy = dict(node)
-        if copy["kind"] == "const":
-            copy["name"] = anon(copy["name"])
-        elif copy["kind"] == "proj":
-            copy["type_name"] = anon(copy["type_name"])
-        elif copy["kind"] == "fvar" and "name" in copy:
-            copy["name"] = anon(str(copy["name"]))
+        copy.pop("binder_name", None)
+        kind = copy["kind"]
+        if kind == "const":
+            copy["name"] = anon_const(str(copy["name"]))
+        elif kind == "proj":
+            copy["type_name"] = anon_const(str(copy["type_name"]))
+        elif kind == "fvar" and "name" in copy:
+            copy["name"] = anon_const(str(copy["name"]))
+        elif kind == "lit":
+            copy["value"] = anon_lit(str(copy.get("lit_kind", "unk")), str(copy.get("value", "")))
         new_nodes.append(copy)
 
     return {
@@ -500,6 +732,39 @@ def anonymize_expr_graph(graph: Mapping[str, Any]) -> dict[str, Any]:
         "nodes": new_nodes,
         "edges": [list(e) for e in graph["edges"]],
     }
+
+
+def validate_def_record(rec: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate and canonicalize a non-`Prop` definition/type signature record (`defs.jsonl`)."""
+    if not isinstance(rec, Mapping):
+        raise ExprGraphValidationError("def record must be a mapping")
+    name = rec.get("name")
+    mod = rec.get("module")
+    kind = rec.get("kind")
+    stmt = rec.get("statement")
+    if not isinstance(name, str) or not name.strip():
+        raise ExprGraphValidationError("def record missing name")
+    if is_auto_generated_constant(name):
+        raise AutogenLeakageError(f"auto-generated def leaked into defs.jsonl: {name!r}")
+    if not isinstance(mod, str) or not mod.strip():
+        raise ExprGraphValidationError("def record missing module")
+    assert_module_allowed(mod, context=f"def:{name}")
+    if kind not in ALLOWED_DEF_KINDS:
+        raise ExprGraphValidationError(f"def {name} invalid kind={kind!r}")
+    if not isinstance(stmt, str) or not stmt.strip():
+        raise ExprGraphValidationError(f"def {name} missing statement")
+    consts = rec.get("constants")
+    rhs = rec.get("rhs_constants")
+    if not isinstance(consts, list) or not all(isinstance(x, str) for x in consts):
+        raise ExprGraphValidationError(f"def {name} constants must be list[str]")
+    if not isinstance(rhs, list) or not all(isinstance(x, str) for x in rhs):
+        raise ExprGraphValidationError(f"def {name} rhs_constants must be list[str]")
+    out = dict(rec)
+    out.pop("record_type", None)
+    out["library"] = rec.get("library") or classify_module_library(mod)
+    out["constants"] = sorted(set(consts))
+    out["rhs_constants"] = sorted(set(rhs))
+    return out
 
 
 def validate_have_step(
@@ -518,6 +783,7 @@ def validate_have_step(
         raise ExprGraphValidationError("have_step missing parent_theorem")
     if not isinstance(mod, str) or not mod.strip():
         raise ExprGraphValidationError("have_step missing module")
+    assert_module_allowed(mod, context=f"have_step:{parent}")
     if isinstance(step_idx, bool) or not isinstance(step_idx, int) or step_idx < 0:
         raise ExprGraphValidationError(f"have_step invalid step_index={step_idx!r}")
     if have_kind not in ALLOWED_HAVE_KINDS:
@@ -545,6 +811,11 @@ def validate_have_step(
     if not isinstance(raw_used, list) or not all(isinstance(x, str) for x in raw_used):
         raise ExprGraphValidationError("have_step used_theorems_in_have_proof must be a list[str]")
     assert_no_autogen_leakage(raw_used, context=f"have_step:{parent}[{step_idx}]")
+    assert_no_sorry_ax(
+        raw_used,
+        uses_sorry_ax=bool(step.get("uses_sorry_ax", False)),
+        context=f"have_step:{parent}[{step_idx}]",
+    )
 
     used_filtered = (
         apply_ubiquitous_filter(raw_used, dropped_ubiquitous, context=f"have_step:{parent}[{step_idx}]")
@@ -553,12 +824,72 @@ def validate_have_step(
     )
 
     out = dict(step)
+    out["library"] = step.get("library") or classify_module_library(mod)
+    out["constants"] = sorted(set(step.get("constants") or extract_constants_from_expr_graph(goal_graph)))
     out["used_theorems_in_have_proof"] = used_filtered
     return out
 
 
 # ---------------------------------------------------------------------------
-# Snapshot Provenance Guard (Reject Post-Snapshot Training Leakage)
+# Fail-Closed Disjointness Guards (C1 & M3)
+# ---------------------------------------------------------------------------
+def assert_disjoint_modules(
+    train_records: Sequence[Mapping[str, Any]],
+    val_records: Sequence[Mapping[str, Any]],
+    *,
+    context: str = "train_val_split",
+) -> None:
+    """Fail-closed guard: enforce module-grouped splits so sibling theorems & haves never cross."""
+    train_mods = {str(r.get("module", "")).strip() for r in train_records if r.get("module")}
+    val_mods = {str(r.get("module", "")).strip() for r in val_records if r.get("module")}
+    overlap = sorted(train_mods & val_mods)
+    if overlap:
+        raise SplitLeakageError(
+            f"{context}: train/val split leaks {len(overlap)} shared module(s): {overlap[:8]}"
+        )
+
+
+def assert_disjoint_from_t3_eval(
+    extra_records: Sequence[Mapping[str, Any]],
+    t3_eval_manifest: Mapping[str, Any],
+    *,
+    context: str = "g2_g3_extra_records",
+) -> None:
+    """Fail-closed guard: block any G2/G3 record overlapping T3 eval goals, modules, lanes, or hashes."""
+    eval_goals = {str(x).strip() for x in t3_eval_manifest.get("goal_names", ()) if str(x).strip()}
+    eval_modules = {str(x).strip() for x in t3_eval_manifest.get("modules", ()) if str(x).strip()}
+    eval_lanes = {str(x).strip().lower() for x in t3_eval_manifest.get("donating_lanes", ()) if str(x).strip()}
+    eval_hashes = {str(x).strip().lower() for x in t3_eval_manifest.get("type_graph_hashes", ()) if str(x).strip()}
+
+    violations: list[str] = []
+    for idx, rec in enumerate(extra_records):
+        rname = str(rec.get("name") or rec.get("parent_theorem") or f"rec_{idx}").strip()
+        rmod = str(rec.get("module", "")).strip()
+        rlane = str(rec.get("source_lane") or rec.get("lane") or "").strip().lower()
+
+        if rname in eval_goals:
+            violations.append(f"goal_name:{rname}")
+        if rmod and rmod in eval_modules:
+            violations.append(f"module:{rmod} ({rname})")
+        if rlane and rlane in eval_lanes:
+            violations.append(f"donating_lane:{rlane} ({rname})")
+
+        rhash = str(rec.get("type_graph_sha256", "")).strip().lower()
+        if not rhash:
+            graph = rec.get("type_graph") or rec.get("have_goal_type_expr")
+            if isinstance(graph, Mapping) and graph.get("nodes"):
+                rhash = compute_normalized_type_graph_hash(graph)
+        if rhash and rhash in eval_hashes:
+            violations.append(f"type_graph_hash:{rhash[:16]} ({rname})")
+
+    if violations:
+        raise T3ContaminationError(
+            f"{context}: T3 contamination detected ({len(violations)} overlap(s)): {violations[:8]}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# Snapshot & `.olean` Provenance Guards (C6)
 # ---------------------------------------------------------------------------
 def validate_snapshot_commit(
     commit_hash: str,
@@ -567,13 +898,7 @@ def validate_snapshot_commit(
     commit_unix_ts: int | None = None,
     physproof_repo: Path | None = None,
 ) -> str:
-    """Fail-closed guard: reject missing, mismatched, or post-snapshot commits.
-
-    Training data MUST come strictly from `expected_snapshot` (or an ancestor
-    explicitly checked when `physproof_repo` is given and `commit_hash == expected_snapshot`).
-    Any commit strictly newer than `SNAPSHOT_COMMIT_UNIX_TS` or not equal to
-    `expected_snapshot` raises `SnapshotLeakageError`.
-    """
+    """Fail-closed guard: reject missing, mismatched, or post-snapshot commits."""
     if not isinstance(commit_hash, str):
         raise SnapshotLeakageError("snapshot commit must be a 40-char lowercase hex string")
     cleaned = commit_hash.strip().lower()
@@ -605,8 +930,109 @@ def validate_snapshot_commit(
     return cleaned
 
 
+def verify_olean_provenance(
+    physproof_repo: Path,
+    base_lake_dir: Path,
+    *,
+    expected_commit: str = SNAPSHOT_COMMIT,
+    expected_lake_manifest_sha256: str = SNAPSHOT_LAKE_MANIFEST_SHA256,
+    sample_modules: Sequence[str] = (),
+    require_olean_not_older_than_source: bool = False,
+) -> dict[str, Any]:
+    """Fail-closed `.olean` build provenance audit locking PhysProof + TauCeti + Mathlib.
+
+    Verifies:
+      1. `physproof_repo` contains `expected_commit` (`1ab3fce0f79c294402562f657bef16579d23e6bf`)
+         and `HEAD` equals `expected_commit` (or `git show <expected_commit>:lake-manifest.json`
+         matches `lake-manifest.json` on disk).
+      2. `lake-manifest.json` SHA-256 matches `expected_lake_manifest_sha256`
+         (pinning `TauCeti` and `mathlib` exact git revisions).
+      3. Prebuilt `.olean` directories exist under `base_lake_dir` with non-zero `.olean`s,
+         and records mtime bounds + any stale-vs-source modules (raising `ProvenanceError`
+         if `require_olean_not_older_than_source=True` and any checked `.olean` is stale or missing).
+    """
+    physproof_repo = physproof_repo.resolve()
+    base_lake_dir = base_lake_dir.resolve()
+    if not physproof_repo.is_dir():
+        raise ProvenanceError("physproof_repo directory does not exist")
+    if not base_lake_dir.is_dir():
+        raise ProvenanceError("base_lake_dir directory does not exist")
+
+    head_proc = subprocess.run(
+        ["git", "-C", str(physproof_repo), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if head_proc.returncode != 0:
+        raise ProvenanceError(f"failed to resolve git HEAD in physproof_repo: {head_proc.stderr.strip()}")
+    head_commit = head_proc.stdout.strip().lower()
+    validate_snapshot_commit(head_commit, expected_snapshot=expected_commit, physproof_repo=physproof_repo)
+
+    manifest_path = physproof_repo / "lake-manifest.json"
+    if not manifest_path.is_file():
+        raise ProvenanceError("lake-manifest.json missing in physproof_repo")
+    manifest_sha = sha256_file(manifest_path)
+    if manifest_sha != expected_lake_manifest_sha256.lower():
+        raise ProvenanceError(
+            f"lake-manifest.json SHA-256 mismatch ({manifest_sha} != {expected_lake_manifest_sha256})"
+        )
+
+    manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    pkg_revs: dict[str, str] = {}
+    for pkg in manifest_data.get("packages", []):
+        if isinstance(pkg, Mapping) and pkg.get("name") and pkg.get("rev"):
+            pkg_revs[str(pkg["name"])] = str(pkg["rev"])
+
+    olean_root = base_lake_dir / "build" / "lib" / "lean" / "PhysProof"
+    if not olean_root.is_dir():
+        raise ProvenanceError("PhysProof prebuilt .olean directory missing under base_lake_dir")
+
+    oleans = sorted(olean_root.rglob("*.olean"))
+    if not oleans:
+        raise ProvenanceError("no .olean files found under base_lake_dir/build/lib/lean/PhysProof")
+
+    mtimes = [p.stat().st_mtime for p in oleans]
+    stale_modules: list[str] = []
+    missing_oleans: list[str] = []
+    checked_modules = list(sample_modules)
+    for mod in checked_modules:
+        if classify_module_library(mod) != "PhysProof":
+            continue
+        rel_parts = mod.split(".")
+        src_p = physproof_repo.joinpath(*rel_parts).with_suffix(".lean")
+        ol_p = base_lake_dir.joinpath("build", "lib", "lean", *rel_parts).with_suffix(".olean")
+        if not ol_p.is_file():
+            missing_oleans.append(mod)
+        elif src_p.is_file() and ol_p.stat().st_mtime + 1.0 < src_p.stat().st_mtime:
+            stale_modules.append(mod)
+
+    if missing_oleans:
+        raise ProvenanceError(f"missing .olean files for modules: {missing_oleans[:8]}")
+    if require_olean_not_older_than_source and stale_modules:
+        raise ProvenanceError(
+            f".olean files older than source .lean files for modules: {stale_modules[:8]}"
+        )
+
+    provenance = {
+        "schema": PROVENANCE_SCHEMA,
+        "physproof_commit": head_commit,
+        "lake_manifest_sha256": manifest_sha,
+        "tauceti_rev": pkg_revs.get("TauCeti", ""),
+        "mathlib_rev": pkg_revs.get("mathlib", ""),
+        "physproof_olean_count": len(oleans),
+        "oldest_olean_mtime_unix": int(min(mtimes)),
+        "newest_olean_mtime_unix": int(max(mtimes)),
+        "checked_sample_modules": len(checked_modules),
+        "stale_sample_modules_count": len(stale_modules),
+        "stale_sample_modules": sorted(stale_modules)[:25],
+    }
+    assert_zero_pii(json.dumps(provenance, sort_keys=True), context="olean_provenance")
+    return provenance
+
+
 # ---------------------------------------------------------------------------
-# Memory-Scope Command Builder & Fail-Closed Guard
+# Memory-Scope Command Builder & Fail-Closed Guard (with Shell Comment Stripping)
 # ---------------------------------------------------------------------------
 def _parse_memory_limit_bytes(val: str) -> int:
     m = _MEMORY_MAX_RE.match(val.strip())
@@ -616,6 +1042,38 @@ def _parse_memory_limit_bytes(val: str) -> int:
     unit = m.group(2).upper()
     scale = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3, "T": 1024**4, "P": 1024**5}[unit]
     return num * scale
+
+
+def _strip_shell_comments(script_text: str) -> str:
+    """Remove `# ...` shell comments outside single/double quotes before token inspection."""
+    cleaned_lines: list[str] = []
+    for line in script_text.splitlines():
+        in_single = False
+        in_double = False
+        escaped = False
+        buf: list[str] = []
+        for ch in line:
+            if escaped:
+                buf.append(ch)
+                escaped = False
+                continue
+            if ch == "\\" and not in_single:
+                buf.append(ch)
+                escaped = True
+                continue
+            if ch == "'" and not in_double:
+                in_single = not in_single
+                buf.append(ch)
+                continue
+            if ch == '"' and not in_single:
+                in_double = not in_double
+                buf.append(ch)
+                continue
+            if ch == "#" and not in_single and not in_double:
+                break
+            buf.append(ch)
+        cleaned_lines.append("".join(buf))
+    return "\n".join(cleaned_lines)
 
 
 def validate_memory_scoped_command(
@@ -628,8 +1086,8 @@ def validate_memory_scoped_command(
     Accepts either:
       1. Direct `systemd-run --user --scope -p MemoryMax=<N>G -p MemorySwapMax=0 ...`, or
       2. A wrapper script (such as `~/.cache/physproof-r8/run-heavy.sh`) whose
-         executable text explicitly invokes `systemd-run --user --scope` with
-         `MemoryMax=<N>G` (<= `max_memory_gib`) and `MemorySwapMax=0`.
+         non-comment executable text explicitly invokes `systemd-run --user --scope`
+         with `MemoryMax=<N>G` (<= `max_memory_gib`) and `MemorySwapMax=0`.
     """
     if not argv or len(argv) < 2:
         raise MemoryScopeViolationError("extraction command is empty or missing target executable")
@@ -667,7 +1125,8 @@ def validate_memory_scoped_command(
     wrapper_path = Path(cmd0)
     if wrapper_path.is_file():
         script_text = wrapper_path.read_text(encoding="utf-8", errors="replace")
-        if _check_systemd_tokens(script_text.split()):
+        uncommented_text = _strip_shell_comments(script_text)
+        if _check_systemd_tokens(uncommented_text.split()):
             return
         raise MemoryScopeViolationError(
             f"wrapper script {wrapper_path.name!r} does not enforce systemd-run --scope "
@@ -699,6 +1158,8 @@ def build_scoped_extract_command(
         raise MemoryScopeViolationError(
             f"refusing large batch of {len(modules)} modules in one Lean process (max 8; use module-by-module)"
         )
+    for m in modules:
+        assert_module_allowed(str(m), context="build_scoped_extract_command")
 
     inner: list[str] = [
         str(lean_bin),
@@ -763,7 +1224,8 @@ private def isAutoGenComponent (comp : String) : Bool :=
           comp.startsWith "_boxed" || comp.startsWith "_rarg" ||
           comp.startsWith "_lambda_" || comp.startsWith "_closed_" ||
           comp.startsWith "_unsafe_rec" || comp.startsWith "_simp_" ||
-          comp.startsWith "_elided" || comp.startsWith "_match_" then
+          comp.startsWith "_elided" || comp.startsWith "_match_" ||
+          comp.startsWith "_sizeOf_" || comp.startsWith "_flat_ctor" then
     true
   else if comp == "eq_def" || comp == "eq_unfold" then
     true
@@ -783,6 +1245,11 @@ private def isAutoGeneratedName (n : Name) : Bool :=
   if s.isEmpty then true
   else (s.splitOn ".").any isAutoGenComponent
 
+private def lastComponent (n : Name) : String :=
+  match (n.toString.splitOn ".").reverse with
+  | h :: _ => h
+  | [] => ""
+
 private def binderInfoStr : BinderInfo → String
   | .default => "default"
   | .implicit => "implicit"
@@ -800,6 +1267,7 @@ structure GraphState where
   nodes : Array Json := #[]
   edges : Array Json := #[]
   closedMemo : Std.HashMap Expr Nat := {}
+  consts : NameSet := {}
   truncated : Bool := false
   maxNodes : Nat := 1024
 
@@ -822,7 +1290,6 @@ private partial def serializeExprAux (e0 : Expr) : StateM GraphState Nat := do
     return idx
 
   let idx := st.nodes.size
-  -- Reserve slot first so preorder DFS node IDs are strictly contiguous 0..N-1
   modify fun s => { s with nodes := s.nodes.push Json.null }
   let nodeJson : Json ← match e with
     | .bvar bIdx =>
@@ -840,6 +1307,7 @@ private partial def serializeExprAux (e0 : Expr) : StateM GraphState Nat := do
         ("id", toJson idx), ("kind", Json.str "sort"), ("level", Json.str (levelSummary lvl))
       ]
     | .const c _ =>
+      modify fun s => { s with consts := s.consts.insert c }
       pure <| Json.mkObj [
         ("id", toJson idx), ("kind", Json.str "const"), ("name", Json.str c.toString)
       ]
@@ -889,6 +1357,7 @@ private partial def serializeExprAux (e0 : Expr) : StateM GraphState Nat := do
         ("non_dep", Json.bool nonDep)
       ]
     | .proj typeName pIdx structExpr =>
+      modify fun s => { s with consts := s.consts.insert typeName }
       let sId ← serializeExprAux structExpr
       pushEdge idx sId "proj_struct"
       pure <| Json.mkObj [
@@ -896,7 +1365,6 @@ private partial def serializeExprAux (e0 : Expr) : StateM GraphState Nat := do
         ("type_name", Json.str typeName.toString), ("idx", toJson pIdx)
       ]
     | .mdata _ inner =>
-      -- unreachable due to consumeMData
       let innerId ← serializeExprAux inner
       return innerId
 
@@ -906,9 +1374,9 @@ private partial def serializeExprAux (e0 : Expr) : StateM GraphState Nat := do
     { s with nodes := nodes', closedMemo := memo' }
   return idx
 
-private def serializeExprGraph (e : Expr) (maxNodes : Nat := 1024) : Json :=
+private def serializeExprGraphWithConsts (e : Expr) (maxNodes : Nat := 1024) : Json × Array String :=
   let (_, st) := (serializeExprAux e).run { maxNodes := maxNodes }
-  Json.mkObj [
+  let gJson := Json.mkObj [
     ("root", toJson (0 : Nat)),
     ("node_count", toJson st.nodes.size),
     ("edge_count", toJson st.edges.size),
@@ -916,6 +1384,110 @@ private def serializeExprGraph (e : Expr) (maxNodes : Nat := 1024) : Json :=
     ("nodes", Json.arr st.nodes),
     ("edges", Json.arr st.edges)
   ]
+  let constArr := (st.consts.toList.map Name.toString).toArray.qsort (· < ·)
+  (gJson, constArr)
+
+private def serializeExprGraph (e : Expr) (maxNodes : Nat := 1024) : Json :=
+  (serializeExprGraphWithConsts e maxNodes).1
+
+private def cleanBinderName (bn : Name) (depth : Nat) : String :=
+  if bn.isAnonymous || bn.hasMacroScopes then
+    s!"x{depth}"
+  else
+    bn.toString
+
+private def wrapParens (need : Bool) (s : String) : String :=
+  if need then s!"({s})" else s
+
+private partial def prettyExprAux (binders : Array String) (e0 : Expr) (prec : Nat) (depth : Nat) : String :=
+  if depth == 0 then "_"
+  else
+    let e := e0.consumeMData
+    match e with
+    | .bvar idx =>
+      if idx < binders.size then binders[binders.size - 1 - idx]! else s!"#{idx}"
+    | .fvar fv => fv.name.toString
+    | .mvar _ => "?_"
+    | .sort .zero => "Prop"
+    | .sort (.succ .zero) => "Type"
+    | .sort (.succ u) => s!"Type {u}"
+    | .sort u => s!"Sort {u}"
+    | .const c _ => c.toString
+    | .lit (.natVal n) => toString n
+    | .lit (.strVal s) => reprStr s
+    | .proj _ idx s =>
+      s!"{prettyExprAux binders s 2 (depth - 1)}.{idx}"
+    | .forallE bn dom body bi =>
+      if !body.hasLooseBVar 0 then
+        let lhs := prettyExprAux binders dom 1 (depth - 1)
+        let rhs := prettyExprAux (binders.push "_") body 0 (depth - 1)
+        wrapParens (prec > 0) s!"{lhs} → {rhs}"
+      else
+        let bName := cleanBinderName bn binders.size
+        let domStr := prettyExprAux binders dom 0 (depth - 1)
+        let bodyStr := prettyExprAux (binders.push bName) body 0 (depth - 1)
+        let binderTxt := match bi with
+          | .implicit => s!"\{{bName} : {domStr}}"
+          | .strictImplicit => s!"⦃{bName} : {domStr}⦄"
+          | .instImplicit => s!"[{domStr}]"
+          | .default => s!"({bName} : {domStr})"
+        wrapParens (prec > 0) s!"∀ {binderTxt}, {bodyStr}"
+    | .lam bn dom body _ =>
+      let bName := cleanBinderName bn binders.size
+      let domStr := prettyExprAux binders dom 0 (depth - 1)
+      let bodyStr := prettyExprAux (binders.push bName) body 0 (depth - 1)
+      wrapParens (prec > 0) s!"fun ({bName} : {domStr}) => {bodyStr}"
+    | .letE bn ty val body _ =>
+      let bName := cleanBinderName bn binders.size
+      let tyStr := prettyExprAux binders ty 0 (depth - 1)
+      let valStr := prettyExprAux binders val 0 (depth - 1)
+      let bodyStr := prettyExprAux (binders.push bName) body 0 (depth - 1)
+      wrapParens (prec > 0) s!"let {bName} : {tyStr} := {valStr}; {bodyStr}"
+    | .app _ _ =>
+      let head := e.getAppFn.consumeMData
+      let args := e.getAppArgs
+      match head with
+      | .const c _ =>
+        if c == ``Eq && args.size == 3 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[1]! 1 (depth - 1)} = {prettyExprAux binders args[2]! 1 (depth - 1)}"
+        else if c == ``Ne && args.size == 3 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[1]! 1 (depth - 1)} ≠ {prettyExprAux binders args[2]! 1 (depth - 1)}"
+        else if c == ``Not && args.size == 1 then
+          wrapParens (prec > 1) s!"¬{prettyExprAux binders args[0]! 2 (depth - 1)}"
+        else if c == ``And && args.size == 2 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[0]! 1 (depth - 1)} ∧ {prettyExprAux binders args[1]! 1 (depth - 1)}"
+        else if c == ``Or && args.size == 2 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[0]! 1 (depth - 1)} ∨ {prettyExprAux binders args[1]! 1 (depth - 1)}"
+        else if c == ``Iff && args.size == 2 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[0]! 1 (depth - 1)} ↔ {prettyExprAux binders args[1]! 1 (depth - 1)}"
+        else if c == ``LE.le && args.size == 4 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[2]! 1 (depth - 1)} ≤ {prettyExprAux binders args[3]! 1 (depth - 1)}"
+        else if c == ``LT.lt && args.size == 4 then
+          wrapParens (prec > 0) s!"{prettyExprAux binders args[2]! 1 (depth - 1)} < {prettyExprAux binders args[3]! 1 (depth - 1)}"
+        else if c == ``HAdd.hAdd && args.size == 6 then
+          wrapParens (prec > 1) s!"{prettyExprAux binders args[4]! 2 (depth - 1)} + {prettyExprAux binders args[5]! 2 (depth - 1)}"
+        else if c == ``HSub.hSub && args.size == 6 then
+          wrapParens (prec > 1) s!"{prettyExprAux binders args[4]! 2 (depth - 1)} - {prettyExprAux binders args[5]! 2 (depth - 1)}"
+        else if c == ``HMul.hMul && args.size == 6 then
+          wrapParens (prec > 1) s!"{prettyExprAux binders args[4]! 2 (depth - 1)} * {prettyExprAux binders args[5]! 2 (depth - 1)}"
+        else if c == ``OfNat.ofNat && args.size >= 2 then
+          prettyExprAux binders args[1]! prec (depth - 1)
+        else
+          let renderedArgs := args.toList.take 12 |>.map (fun a => prettyExprAux binders a 2 (depth - 1))
+          let joined := String.intercalate " " (c.toString :: renderedArgs)
+          wrapParens (prec > 1) joined
+      | _ =>
+        let hStr := prettyExprAux binders head 2 (depth - 1)
+        let renderedArgs := args.toList.take 8 |>.map (fun a => prettyExprAux binders a 2 (depth - 1))
+        wrapParens (prec > 1) (String.intercalate " " (hStr :: renderedArgs))
+    | .mdata _ inner => prettyExprAux binders inner prec depth
+
+private def prettyExprCompact (e : Expr) (maxChars : Nat := 1500) : String :=
+  let raw := prettyExprAux #[] e 0 40
+  if raw.length > maxChars then
+    (raw.take maxChars).toString ++ " ..."
+  else
+    raw
 
 private def lookupConst (modConstants : Std.HashMap Name ConstantInfo) (env : Environment)
     (c : Name) : Option ConstantInfo :=
@@ -947,7 +1519,7 @@ private def typeAppliedReturnsProp (ty : Expr) (numArgs : Nat) : Bool := Id.run 
 private def typeEndsInProp (ty : Expr) : Bool := Id.run do
   let mut cur := ty.consumeMData
   let mut steps : Nat := 0
-  while steps < 64 do
+  while steps < 256 do
     steps := steps + 1
     match cur with
     | .forallE _ _ body _ => cur := body.consumeMData
@@ -956,17 +1528,32 @@ private def typeEndsInProp (ty : Expr) : Bool := Id.run do
     | _ => return false
   return false
 
+private def typeResultHeadConst (ty : Expr) : Option Name := Id.run do
+  let mut cur := ty.consumeMData
+  let mut steps : Nat := 0
+  while steps < 256 do
+    steps := steps + 1
+    match cur with
+    | .forallE _ _ body _ => cur := body.consumeMData
+    | .letE _ _ _ body _ => cur := body.consumeMData
+    | _ => break
+  match cur.getAppFn.consumeMData with
+  | .const c _ => return some c
+  | _ => return none
+
+-- M1 FIX: Syntactic `.forallE` / `.letE` telescopes decrement `binderFuel` (256),
+-- NEVER `unfoldFuel` (12), so theorems/haves with >= 10 binders are never dropped.
 private partial def isPropType (modConstants : Std.HashMap Name ConstantInfo)
     (env : Environment) (localCtx : Array (Name × Expr × Bool))
-    (ty0 : Expr) (fuel : Nat := 10) : Bool :=
-  if fuel == 0 then false
+    (ty0 : Expr) (unfoldFuel : Nat := 12) (binderFuel : Nat := 256) : Bool :=
+  if unfoldFuel == 0 || binderFuel == 0 then false
   else
     let e := ty0.consumeMData
     match e with
     | .forallE bn dom body _ =>
-      isPropType modConstants env (localCtx.push (bn, dom, false)) body (fuel - 1)
+      isPropType modConstants env (localCtx.push (bn, dom, false)) body unfoldFuel (binderFuel - 1)
     | .letE bn dom _ body _ =>
-      isPropType modConstants env (localCtx.push (bn, dom, false)) body (fuel - 1)
+      isPropType modConstants env (localCtx.push (bn, dom, false)) body unfoldFuel (binderFuel - 1)
     | .sort _ => false
     | .lit _ => false
     | .lam _ _ _ _ => false
@@ -978,13 +1565,13 @@ private partial def isPropType (modConstants : Std.HashMap Name ConstantInfo)
         if isKnownPropHead c then
           true
         else if c == ``id && args.size >= 2 then
-          isPropType modConstants env localCtx args[1]! (fuel - 1)
+          isPropType modConstants env localCtx args[1]! (unfoldFuel - 1) binderFuel
         else if c == ``ite && args.size >= 4 then
-          isPropType modConstants env localCtx args[3]! (fuel - 1)
+          isPropType modConstants env localCtx args[3]! (unfoldFuel - 1) binderFuel
         else if c == ``dite && args.size >= 4 then
           match args[3]!.consumeMData with
           | .lam bn dom body _ =>
-            isPropType modConstants env (localCtx.push (bn, dom, false)) body (fuel - 1)
+            isPropType modConstants env (localCtx.push (bn, dom, false)) body (unfoldFuel - 1) binderFuel
           | _ => false
         else
           match lookupConst modConstants env c with
@@ -995,7 +1582,6 @@ private partial def isPropType (modConstants : Std.HashMap Name ConstantInfo)
               match ci with
               | .defnInfo d =>
                 if typeEndsInProp d.value then
-                  -- Unfold Prop-returning abbrev/predicate definition applied to args
                   Id.run do
                     let mut v := d.value.consumeMData
                     let mut r := args.size
@@ -1010,7 +1596,7 @@ private partial def isPropType (modConstants : Std.HashMap Name ConstantInfo)
                         r := r - 1
                       | _ => ok := false
                     if ok && r == 0 then
-                      return isPropType modConstants env localCtx v (fuel - 1)
+                      return isPropType modConstants env localCtx v (unfoldFuel - 1) binderFuel
                     else
                       return false
                 else
@@ -1030,33 +1616,57 @@ private def isPropReturningLam (modConstants : Std.HashMap Name ConstantInfo)
   let mut cur := e0.consumeMData
   let mut ctx := localCtx
   let mut steps : Nat := 0
-  while steps < 32 do
+  while steps < 256 do
     steps := steps + 1
     match cur with
     | .lam bn dom body _ =>
       ctx := ctx.push (bn, dom, false)
       cur := body.consumeMData
     | _ => break
-  return isPropType modConstants env ctx cur 8
+  return isPropType modConstants env ctx cur 8 256
+
+private def isTypeclassInstance (classNames instanceNames : NameSet) (c : Name) (ty : Expr) : Bool :=
+  if instanceNames.contains c then
+    true
+  else if (lastComponent c).startsWith "inst" then
+    true
+  else
+    match typeResultHeadConst ty with
+    | some head => classNames.contains head
+    | none => false
 
 private def isPremiseCandidate (modConstants : Std.HashMap Name ConstantInfo)
-    (env : Environment) (c : Name) : Bool :=
-  match lookupConst modConstants env c with
-  | some (.thmInfo _) => true
-  | some (.axiomInfo a) => isPropType modConstants env #[] a.type
-  | some (.defnInfo d) => isPropType modConstants env #[] d.type
-  | _ => false
+    (env : Environment) (classNames instanceNames : NameSet) (c : Name) : Bool :=
+  if c == ``sorryAx then
+    false
+  else if instanceNames.contains c then
+    false
+  else
+    match lookupConst modConstants env c with
+    | some (.thmInfo info) =>
+      !isTypeclassInstance classNames instanceNames c info.type
+    | some (.axiomInfo a) =>
+      isPropType modConstants env #[] a.type && !isTypeclassInstance classNames instanceNames c a.type
+    | some (.defnInfo d) =>
+      isPropType modConstants env #[] d.type && !isTypeclassInstance classNames instanceNames c d.type
+    | _ => false
 
+-- Returns `(usedTheorems, lookedThroughAutogen, usesSorryAx)`
 private def resolveUsedTheorems (modConstants : Std.HashMap Name ConstantInfo)
-    (env : Environment) (selfName : Name) (e : Expr) : Array String × Array String := Id.run do
+    (env : Environment) (classNames instanceNames : NameSet)
+    (selfName : Name) (e : Expr) : Array String × Array String × Bool := Id.run do
   let mut queue : Array Name := e.getUsedConstants
   let mut visited : NameSet := {}
   let mut used : NameSet := {}
   let mut looked : NameSet := {}
+  let mut hasSorry : Bool := false
   let mut steps : Nat := 0
   while !queue.isEmpty && steps < 4096 do
     let c := queue.back!
     queue := queue.pop
+    if c == ``sorryAx then
+      hasSorry := true
+      continue
     if visited.contains c || c == selfName then
       continue
     visited := visited.insert c
@@ -1066,21 +1676,23 @@ private def resolveUsedTheorems (modConstants : Std.HashMap Name ConstantInfo)
       if let some ci := lookupConst modConstants env c then
         if let some val := ci.value? then
           for u in val.getUsedConstants do
-            if !visited.contains u then
+            if u == ``sorryAx then
+              hasSorry := true
+            else if !visited.contains u then
               queue := queue.push u
     else
-      if isPremiseCandidate modConstants env c then
+      if isPremiseCandidate modConstants env classNames instanceNames c then
         used := used.insert c
   let usedArr := (used.toList.map Name.toString).toArray.qsort (· < ·)
   let lookedArr := (looked.toList.map Name.toString).toArray.qsort (· < ·)
-  return (usedArr, lookedArr)
+  return (usedArr, lookedArr, hasSorry)
 
 private def isSigDomProof (sigIsPropVar : Array Bool) (modConstants : Std.HashMap Name ConstantInfo)
     (env : Environment) (dom0 : Expr) : Bool := Id.run do
   let mut cur := dom0.consumeMData
   let mut depth : Nat := 0
   let mut steps : Nat := 0
-  while steps < 32 do
+  while steps < 256 do
     steps := steps + 1
     match cur with
     | .forallE _ _ body _ =>
@@ -1099,7 +1711,7 @@ private def isSigDomProof (sigIsPropVar : Array Bool) (modConstants : Std.HashMa
         return sigIsPropVar[sigIsPropVar.size - 1 - sIdx]!
     return false
   | _ =>
-    return isPropType modConstants env #[] cur 6
+    return isPropType modConstants env #[] cur 6 256
 
 private def proofArgMask (modConstants : Std.HashMap Name ConstantInfo) (env : Environment)
     (localCtx : Array (Name × Expr × Bool)) (head : Expr) (args : Array Expr) : Array Bool := Id.run do
@@ -1124,13 +1736,12 @@ private def proofArgMask (modConstants : Std.HashMap Name ConstantInfo) (env : E
         if domC == Expr.sort .zero then
           true
         else if isTypeParam then
-          isPropType modConstants env localCtx args[i]! 6
+          isPropType modConstants env localCtx args[i]! 6 256
         else
-          -- Check motive : ... -> Sort u instantiated to a Prop-returning lambda
           let recDomEndsInSort : Bool := Id.run do
             let mut d := domC
             let mut k : Nat := 0
-            while k < 16 do
+            while k < 32 do
               k := k + 1
               match d with
               | .forallE _ _ b _ => d := b.consumeMData
@@ -1158,6 +1769,8 @@ structure HaveStepRecord where
   localCtxSize : Nat
   localHyps : Array Json
   goalGraph : Json
+  goalConsts : Array String
+  goalStatement : String
   usedTheorems : Array String
 
 private def buildLocalHypsJson (localCtx : Array (Name × Expr × Bool))
@@ -1187,7 +1800,8 @@ structure HaveWalkState where
   maxWalkSteps : Nat := 4096
 
 private partial def collectHaveStepsAux (modConstants : Std.HashMap Name ConstantInfo)
-    (env : Environment) (selfName : Name) (maxNodes maxHaves : Nat)
+    (env : Environment) (classNames instanceNames : NameSet)
+    (selfName : Name) (maxNodes maxHaves : Nat)
     (localCtx : Array (Name × Expr × Bool)) (e0 : Expr) (depth : Nat) :
     StateM HaveWalkState Unit := do
   let st ← get
@@ -1201,51 +1815,59 @@ private partial def collectHaveStepsAux (modConstants : Std.HashMap Name Constan
   match e with
   | .lam bn ty body _ =>
     let p := isPropType modConstants env localCtx ty
-    collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+    collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
       (localCtx.push (bn, ty, p)) body (depth - 1)
   | .letE bn ty val body _ =>
     let p := isPropType modConstants env localCtx ty
     if p then
-      let (usedThms, _) := resolveUsedTheorems modConstants env selfName val
-      let stNow ← get
-      let recItem : HaveStepRecord := {
-        stepIndex := stNow.steps.size
-        haveKind := "letE"
-        localCtxSize := localCtx.size
-        localHyps := buildLocalHypsJson localCtx maxHypNodes 12
-        goalGraph := serializeExprGraph ty maxNodes
-        usedTheorems := usedThms
-      }
-      modify fun s => { s with steps := s.steps.push recItem }
-      collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+      let (usedThms, _, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames selfName val
+      if !hasSorry then
+        let (gJson, gConsts) := serializeExprGraphWithConsts ty maxNodes
+        let stNow ← get
+        let recItem : HaveStepRecord := {
+          stepIndex := stNow.steps.size
+          haveKind := "letE"
+          localCtxSize := localCtx.size
+          localHyps := buildLocalHypsJson localCtx maxHypNodes 12
+          goalGraph := gJson
+          goalConsts := gConsts
+          goalStatement := prettyExprCompact ty 800
+          usedTheorems := usedThms
+        }
+        modify fun s => { s with steps := s.steps.push recItem }
+      collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
         localCtx val (depth - 1)
-      collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+      collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
         (localCtx.push (bn, ty, true)) body (depth - 1)
     else
-      collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+      collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
         (localCtx.push (bn, ty, false)) body (depth - 1)
   | .app fn arg =>
     match fn.consumeMData with
     | .lam bn ty body _ =>
       let p := isPropType modConstants env localCtx ty
       if p then
-        let (usedThms, _) := resolveUsedTheorems modConstants env selfName arg
-        let stNow ← get
-        let recItem : HaveStepRecord := {
-          stepIndex := stNow.steps.size
-          haveKind := "app_lam"
-          localCtxSize := localCtx.size
-          localHyps := buildLocalHypsJson localCtx maxHypNodes 12
-          goalGraph := serializeExprGraph ty maxNodes
-          usedTheorems := usedThms
-        }
-        modify fun s => { s with steps := s.steps.push recItem }
-        collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+        let (usedThms, _, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames selfName arg
+        if !hasSorry then
+          let (gJson, gConsts) := serializeExprGraphWithConsts ty maxNodes
+          let stNow ← get
+          let recItem : HaveStepRecord := {
+            stepIndex := stNow.steps.size
+            haveKind := "app_lam"
+            localCtxSize := localCtx.size
+            localHyps := buildLocalHypsJson localCtx maxHypNodes 12
+            goalGraph := gJson
+            goalConsts := gConsts
+            goalStatement := prettyExprCompact ty 800
+            usedTheorems := usedThms
+          }
+          modify fun s => { s with steps := s.steps.push recItem }
+        collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
           localCtx arg (depth - 1)
-        collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+        collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
           (localCtx.push (bn, ty, true)) body (depth - 1)
       else
-        collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+        collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
           (localCtx.push (bn, ty, false)) body (depth - 1)
     | _ =>
       let head := e.getAppFn.consumeMData
@@ -1256,23 +1878,27 @@ private partial def collectHaveStepsAux (modConstants : Std.HashMap Name Constan
           let p := isPropType modConstants env localCtx ty
           if p then
             let val := args[2]!
-            let (usedThms, _) := resolveUsedTheorems modConstants env selfName val
-            let stNow ← get
-            let recItem : HaveStepRecord := {
-              stepIndex := stNow.steps.size
-              haveKind := "letFun"
-              localCtxSize := localCtx.size
-              localHyps := buildLocalHypsJson localCtx maxHypNodes 12
-              goalGraph := serializeExprGraph ty maxNodes
-              usedTheorems := usedThms
-            }
-            modify fun s => { s with steps := s.steps.push recItem }
-            collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+            let (usedThms, _, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames selfName val
+            if !hasSorry then
+              let (gJson, gConsts) := serializeExprGraphWithConsts ty maxNodes
+              let stNow ← get
+              let recItem : HaveStepRecord := {
+                stepIndex := stNow.steps.size
+                haveKind := "letFun"
+                localCtxSize := localCtx.size
+                localHyps := buildLocalHypsJson localCtx maxHypNodes 12
+                goalGraph := gJson
+                goalConsts := gConsts
+                goalStatement := prettyExprCompact ty 800
+                usedTheorems := usedThms
+              }
+              modify fun s => { s with steps := s.steps.push recItem }
+            collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
               localCtx val (depth - 1)
-            collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+            collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
               (localCtx.push (bn, ty, true)) body (depth - 1)
           else
-            collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+            collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
               (localCtx.push (bn, ty, false)) body (depth - 1)
         | _ => pure ()
       else
@@ -1280,15 +1906,23 @@ private partial def collectHaveStepsAux (modConstants : Std.HashMap Name Constan
         for i in [:args.size] do
           let sCur ← get
           if mask[i]! && sCur.steps.size < maxHaves && sCur.walkCount < sCur.maxWalkSteps then
-            collectHaveStepsAux modConstants env selfName maxNodes maxHaves
+            collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves
               localCtx args[i]! (depth - 1)
   | _ => pure ()
 
 private def collectHaveSteps (modConstants : Std.HashMap Name ConstantInfo)
-    (env : Environment) (selfName : Name) (maxNodes maxHaves : Nat)
+    (env : Environment) (classNames instanceNames : NameSet)
+    (selfName : Name) (maxNodes maxHaves : Nat)
     (val : Expr) : Array HaveStepRecord :=
-  let (_, st) := (collectHaveStepsAux modConstants env selfName maxNodes maxHaves #[] val 192).run {}
+  let (_, st) := (collectHaveStepsAux modConstants env classNames instanceNames selfName maxNodes maxHaves #[] val 192).run {}
   st.steps
+
+private def nonAutoConstsOfExpr (selfName : Name) (e : Expr) : Array String := Id.run do
+  let mut acc : NameSet := {}
+  for c in e.getUsedConstants do
+    if c != selfName && !isAutoGeneratedName c then
+      acc := acc.insert c
+  return (acc.toList.map Name.toString).toArray.qsort (· < ·)
 
 private def readVmHwmKb : IO Nat := do
   try
@@ -1302,7 +1936,38 @@ private def readVmHwmKb : IO Nat := do
   catch _ =>
     return 0
 
-private def extractOneModule (modNameStr : String) (extractHaves : Bool)
+private unsafe def collectClassesAndInstances (env : Environment)
+    (parts : Array (ModuleData × CompactedRegion)) : NameSet × NameSet := Id.run do
+  let mut classes : NameSet := {}
+  let mut instances : NameSet := {}
+  let scanMd (md : ModuleData) (cls insts : NameSet) : NameSet × NameSet := Id.run do
+    let mut cSet := cls
+    let mut iSet := insts
+    for (extName, arr) in md.entries do
+      if extName == `Lean.classExtension then
+        for entry in arr do
+          let ce : Lean.ClassEntry := unsafeCast entry
+          cSet := cSet.insert ce.name
+      else if extName == `Lean.Meta.instanceExtension then
+        for entry in arr do
+          let se : Lean.ScopedEnvExtension.Entry Lean.Meta.InstanceEntry := unsafeCast entry
+          let ie := match se with
+            | .global e => e
+            | .scoped _ e => e
+          if let some gn := ie.globalName? then
+            iSet := iSet.insert gn
+    return (cSet, iSet)
+  for md in env.header.moduleData do
+    let (c', i') := scanMd md classes instances
+    classes := c'
+    instances := i'
+  for (md, _) in parts do
+    let (c', i') := scanMd md classes instances
+    classes := c'
+    instances := i'
+  return (classes, instances)
+
+private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
     (maxNodes maxHaves : Nat) (hOut : IO.FS.Handle) : IO Unit := do
   let t0 ← IO.monoMsNow
   let modName := modNameStr.toName
@@ -1319,8 +1984,18 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
     throw <| IO.userError s!"readModuleDataParts returned empty for {modNameStr}"
   else
     let (mod0, _) := parts[0]
-    let (_, s) ← importModulesCore mod0.imports (globalLevel := .exported) |>.run
-    let env ← finalizeImport s mod0.imports {} 0 false false (level := .exported) (isModule := true)
+    let directImportsArr := (mod0.imports.map (fun imp => imp.module.toString)).qsort (· < ·)
+    let directImportsJson := Json.arr (directImportsArr.map Json.str)
+    let env ←
+      try
+        let (_, s) ← importModulesCore mod0.imports (globalLevel := .exported) |>.run
+        finalizeImport s mod0.imports {} 0 false false (level := .exported) (isModule := true)
+      catch _ =>
+        -- Non-`module` files importing non-`module` dependencies require private level;
+        -- still isolated single-module inside MemoryMax=12G cgroup scope.
+        let (_, s) ← importModulesCore mod0.imports (globalLevel := .private) |>.run
+        finalizeImport s mod0.imports {} 0 false false (level := .private) (isModule := false)
+    let (classNames, instanceNames) := collectClassesAndInstances env parts
     let mut modConstants : Std.HashMap Name ConstantInfo := {}
     for partPair in parts do
       let partMod := partPair.1
@@ -1329,29 +2004,34 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
 
     let sortedEntries := modConstants.toList.toArray.qsort (fun a b => a.1.toString < b.1.toString)
     let mut thmCount : Nat := 0
+    let mut defCount : Nat := 0
     let mut haveCount : Nat := 0
+    let mut skippedSorry : Nat := 0
+    let mut skippedInstances : Nat := 0
 
     for (name, ci) in sortedEntries do
       if isAutoGeneratedName name then
         continue
-      let (declKind?, ty, val?) : Option String × Expr × Option Expr :=
-        match ci with
-        | .thmInfo info => (some "thm", info.type, some info.value)
-        | .defnInfo info =>
-          if isPropType modConstants env #[] info.type then
-            (some "defn_prop", info.type, some info.value)
-          else
-            (none, info.type, none)
-        | _ => (none, ci.type, none)
-      match declKind?, val? with
-      | some declKind, some val =>
-        let typeGraph := serializeExprGraph ty maxNodes
-        let (usedThms, lookedAuto) := resolveUsedTheorems modConstants env name val
+      match ci with
+      | .thmInfo info =>
+        if isTypeclassInstance classNames instanceNames name info.type then
+          skippedInstances := skippedInstances + 1
+          continue
+        let (usedThms, lookedAuto, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames name info.value
+        if hasSorry then
+          skippedSorry := skippedSorry + 1
+          continue
+        let (typeGraph, typeConsts) := serializeExprGraphWithConsts info.type maxNodes
+        let stmtStr := prettyExprCompact info.type 1500
         let recJson := Json.mkObj [
           ("record_type", Json.str "theorem"),
           ("module", Json.str modNameStr),
           ("name", Json.str name.toString),
-          ("decl_kind", Json.str declKind),
+          ("decl_kind", Json.str "thm"),
+          ("is_instance", Json.bool false),
+          ("statement", Json.str stmtStr),
+          ("constants", Json.arr (typeConsts.map Json.str)),
+          ("module_imports", directImportsJson),
           ("type_graph", typeGraph),
           ("used_theorems_raw", Json.arr (usedThms.map Json.str)),
           ("looked_through_autogen", Json.arr (lookedAuto.map Json.str))
@@ -1359,8 +2039,8 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
         hOut.putStrLn (Json.compress recJson)
         thmCount := thmCount + 1
 
-        if extractHaves && declKind == "thm" then
-          let steps := collectHaveSteps modConstants env name maxNodes maxHaves val
+        if extractHaves then
+          let steps := collectHaveSteps modConstants env classNames instanceNames name maxNodes maxHaves info.value
           for st in steps do
             let hJson := Json.mkObj [
               ("record_type", Json.str "have_step"),
@@ -1368,6 +2048,8 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
               ("parent_theorem", Json.str name.toString),
               ("step_index", toJson st.stepIndex),
               ("have_kind", Json.str st.haveKind),
+              ("statement", Json.str st.goalStatement),
+              ("constants", Json.arr (st.goalConsts.map Json.str)),
               ("local_ctx_binders_count", toJson st.localCtxSize),
               ("local_hyps_exprs", Json.arr st.localHyps),
               ("have_goal_type_expr", st.goalGraph),
@@ -1375,7 +2057,98 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
             ]
             hOut.putStrLn (Json.compress hJson)
             haveCount := haveCount + 1
-      | _, _ => pure ()
+
+      | .defnInfo info =>
+        if isTypeclassInstance classNames instanceNames name info.type then
+          skippedInstances := skippedInstances + 1
+          continue
+        if isPropType modConstants env #[] info.type then
+          let (usedThms, lookedAuto, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames name info.value
+          if hasSorry then
+            skippedSorry := skippedSorry + 1
+            continue
+          let (typeGraph, typeConsts) := serializeExprGraphWithConsts info.type maxNodes
+          let stmtStr := prettyExprCompact info.type 1500
+          let recJson := Json.mkObj [
+            ("record_type", Json.str "theorem"),
+            ("module", Json.str modNameStr),
+            ("name", Json.str name.toString),
+            ("decl_kind", Json.str "defn_prop"),
+            ("is_instance", Json.bool false),
+            ("statement", Json.str stmtStr),
+            ("constants", Json.arr (typeConsts.map Json.str)),
+            ("module_imports", directImportsJson),
+            ("type_graph", typeGraph),
+            ("used_theorems_raw", Json.arr (usedThms.map Json.str)),
+            ("looked_through_autogen", Json.arr (lookedAuto.map Json.str))
+          ]
+          hOut.putStrLn (Json.compress recJson)
+          thmCount := thmCount + 1
+        else
+          let dKind := match info.hints with
+            | .abbrev => "abbrev"
+            | _ => "def"
+          let typeConsts := nonAutoConstsOfExpr name info.type
+          let rhsConsts := nonAutoConstsOfExpr name info.value
+          let stmtStr := prettyExprCompact info.type 1500
+          let dJson := Json.mkObj [
+            ("record_type", Json.str "def"),
+            ("module", Json.str modNameStr),
+            ("name", Json.str name.toString),
+            ("kind", Json.str dKind),
+            ("statement", Json.str stmtStr),
+            ("constants", Json.arr (typeConsts.map Json.str)),
+            ("rhs_constants", Json.arr (rhsConsts.map Json.str)),
+            ("module_imports", directImportsJson)
+          ]
+          hOut.putStrLn (Json.compress dJson)
+          defCount := defCount + 1
+
+      | .inductInfo info =>
+        let dKind :=
+          if classNames.contains name then "class"
+          else if info.ctors.length == 1 then "structure"
+          else "inductive"
+        let typeConsts := nonAutoConstsOfExpr name info.type
+        let mut rhsSet : NameSet := {}
+        for ctorName in info.ctors do
+          if let some ctorCi := lookupConst modConstants env ctorName then
+            for u in ctorCi.type.getUsedConstants do
+              if u != name && !isAutoGeneratedName u then
+                rhsSet := rhsSet.insert u
+        let rhsConsts := (rhsSet.toList.map Name.toString).toArray.qsort (· < ·)
+        let stmtStr := prettyExprCompact info.type 1500
+        let dJson := Json.mkObj [
+          ("record_type", Json.str "def"),
+          ("module", Json.str modNameStr),
+          ("name", Json.str name.toString),
+          ("kind", Json.str dKind),
+          ("statement", Json.str stmtStr),
+          ("constants", Json.arr (typeConsts.map Json.str)),
+          ("rhs_constants", Json.arr (rhsConsts.map Json.str)),
+          ("module_imports", directImportsJson)
+        ]
+        hOut.putStrLn (Json.compress dJson)
+        defCount := defCount + 1
+
+      | .opaqueInfo info =>
+        let typeConsts := nonAutoConstsOfExpr name info.type
+        let rhsConsts := nonAutoConstsOfExpr name info.value
+        let stmtStr := prettyExprCompact info.type 1500
+        let dJson := Json.mkObj [
+          ("record_type", Json.str "def"),
+          ("module", Json.str modNameStr),
+          ("name", Json.str name.toString),
+          ("kind", Json.str "opaque"),
+          ("statement", Json.str stmtStr),
+          ("constants", Json.arr (typeConsts.map Json.str)),
+          ("rhs_constants", Json.arr (rhsConsts.map Json.str)),
+          ("module_imports", directImportsJson)
+        ]
+        hOut.putStrLn (Json.compress dJson)
+        defCount := defCount + 1
+
+      | _ => pure ()
 
     let elapsedMs := (← IO.monoMsNow) - t0
     let vmHwmKb ← readVmHwmKb
@@ -1384,9 +2157,13 @@ private def extractOneModule (modNameStr : String) (extractHaves : Bool)
       ("module", Json.str modNameStr),
       ("olean_parts", toJson parts.size),
       ("imported_modules", toJson env.header.moduleNames.size),
+      ("direct_imports", directImportsJson),
       ("module_constants", toJson modConstants.size),
       ("extracted_theorems", toJson thmCount),
+      ("extracted_defs", toJson defCount),
       ("extracted_have_steps", toJson haveCount),
+      ("skipped_sorry_theorems", toJson skippedSorry),
+      ("skipped_instances", toJson skippedInstances),
       ("elapsed_ms", toJson elapsedMs),
       ("vm_hwm_kb", toJson vmHwmKb)
     ]
@@ -1491,7 +2268,10 @@ def discover_modules_in_cache(
     base_lake_dir: Path,
     libraries: Sequence[str] = ("PhysProof", "TauCeti", "Mathlib"),
 ) -> list[str]:
-    """Enumerate sorted module names for requested libraries from read-only `.olean` trees."""
+    """Enumerate sorted allowed module names from read-only `.olean` trees.
+
+    Automatically excludes `PhysProof.Validation.*` and includes `PhysProof.ThirdParty.*`.
+    """
     for lib in libraries:
         if lib not in ALLOWED_LIBRARIES:
             raise TeachExtractError(f"unsupported library {lib!r}; expected subset of {sorted(ALLOWED_LIBRARIES)}")
@@ -1511,7 +2291,7 @@ def discover_modules_in_cache(
         for olean in sorted(root.rglob("*.olean")):
             rel = olean.relative_to(root.parent).with_suffix("")
             mod = ".".join(rel.parts)
-            if mod.startswith(f"{lib}.") or mod == lib:
+            if (mod.startswith(f"{lib}.") or mod == lib) and is_module_allowed(mod):
                 found.add(mod)
     return sorted(found)
 
@@ -1547,6 +2327,7 @@ def extract_single_module_live(
     timeout_s: int = 300,
 ) -> dict[str, Any]:
     """Run the embedded Lean 4.37.0 extractor on one module inside a memory-capped scope."""
+    assert_module_allowed(module_name, context="extract_single_module_live")
     if extract_haves is None:
         extract_haves = classify_module_library(module_name) == "PhysProof"
 
@@ -1599,11 +2380,11 @@ def extract_single_module_live(
                 "stderr_tail": combined[-1200:],
             }
 
-        # Atomic move into final per-module output path
         shutil.copyfile(tmp_out, out_jsonl)
 
     # Parse & validate extracted lines immediately (fail-closed)
     theorems = 0
+    defs = 0
     haves = 0
     summary: dict[str, Any] = {}
     with out_jsonl.open("r", encoding="utf-8") as fh:
@@ -1619,7 +2400,14 @@ def extract_single_module_live(
                     obj["used_theorems_raw"],
                     context=f"{module_name}:{obj['name']}",
                 )
+                assert_no_sorry_ax(
+                    obj["used_theorems_raw"],
+                    context=f"{module_name}:{obj['name']}",
+                )
                 theorems += 1
+            elif rtype == "def":
+                validate_def_record(obj)
+                defs += 1
             elif rtype == "have_step":
                 validate_have_step(obj)
                 haves += 1
@@ -1634,7 +2422,10 @@ def extract_single_module_live(
         "out_file": out_jsonl.name,
         "out_sha256": sha256_file(out_jsonl),
         "theorems": theorems,
+        "defs": defs,
         "have_steps": haves,
+        "skipped_sorry_theorems": summary.get("skipped_sorry_theorems", 0),
+        "skipped_instances": summary.get("skipped_instances", 0),
         "wall_ms": wall_ms,
         "lean_elapsed_ms": summary.get("elapsed_ms", 0),
         "vm_hwm_kb": summary.get("vm_hwm_kb", 0),
@@ -1652,12 +2443,21 @@ def extract_modules_resumable(
     run_heavy_script: Path | None = None,
     lean_bin: Path | None = None,
     extract_haves_for_physproof: bool = True,
+    extract_haves_all: bool = False,
+    extract_haves_modules: frozenset[str] | set[str] | None = None,
     max_nodes: int = DEFAULT_MAX_EXPR_NODES,
     max_haves: int = DEFAULT_MAX_HAVE_STEPS_PER_THEOREM,
     timeout_s: int = 300,
 ) -> dict[str, Any]:
-    """Resumable module-by-module extraction driver with per-module checkpoints."""
+    """Resumable module-by-module extraction driver with per-module checkpoints.
+
+    Supports extracting `have` steps for `PhysProof`, for a pre-reserved held-out
+    `Mathlib` reservoir (`extract_haves_modules`), or for all libraries (`extract_haves_all`).
+    """
     validate_snapshot_commit(snapshot_commit)
+    for mod in modules:
+        assert_module_allowed(mod, context="extract_modules_resumable")
+
     out_dir.mkdir(parents=True, exist_ok=True)
     mods_dir = out_dir / "per_module"
     mods_dir.mkdir(parents=True, exist_ok=True)
@@ -1680,16 +2480,25 @@ def extract_modules_resumable(
     for mod in modules:
         safe_name = mod.replace(".", "__") + ".jsonl"
         mod_file = mods_dir / safe_name
+        want_haves = (
+            extract_haves_all
+            or (extract_haves_modules is not None and mod in extract_haves_modules)
+            or (extract_haves_for_physproof and classify_module_library(mod) == "PhysProof")
+        )
         prev = state["completed"].get(mod)
-        if prev and mod_file.is_file() and sha256_file(mod_file) == prev.get("out_sha256"):
+        if (
+            prev
+            and mod_file.is_file()
+            and sha256_file(mod_file) == prev.get("out_sha256")
+            and bool(prev.get("extract_haves", False)) == bool(want_haves)
+        ):
             continue
 
-        extract_haves = extract_haves_for_physproof and classify_module_library(mod) == "PhysProof"
         res = extract_single_module_live(
             mod,
             base_lake_dir=base_lake_dir,
             out_jsonl=mod_file,
-            extract_haves=extract_haves,
+            extract_haves=want_haves,
             max_nodes=max_nodes,
             max_haves=max_haves,
             run_heavy_script=run_heavy_script,
@@ -1714,21 +2523,23 @@ def package_dataset(
     raw_have_records: Sequence[Mapping[str, Any]],
     *,
     out_dir: Path,
+    raw_def_records: Sequence[Mapping[str, Any]] = (),
     snapshot_commit: str = SNAPSHOT_COMMIT,
     snapshot_commit_unix_ts: int = SNAPSHOT_COMMIT_UNIX_TS,
     failed_modules: Sequence[str] = (),
     doc_freq_threshold: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
     min_theorems_for_freq_filter: int = 1,
+    frozen_ubiquitous_filter_path: Path | None = None,
+    provenance: Mapping[str, Any] | None = None,
     max_chunk_bytes: int = MAX_CHUNK_BYTES,
 ) -> dict[str, Any]:
-    """Package validated theorems and `have` steps into canonical JSONL + chunks."""
+    """Package validated theorems, defs, and `have` steps into canonical JSONL + chunks."""
     clean_commit = validate_snapshot_commit(
         snapshot_commit,
         commit_unix_ts=snapshot_commit_unix_ts,
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Validate each record's commit pin & structure before computing frequencies
     checked_thms: list[dict[str, Any]] = []
     modules_seen: set[str] = set()
     for raw in raw_theorem_records:
@@ -1738,25 +2549,46 @@ def package_dataset(
             rec_commit,
             commit_unix_ts=rec.get("source_commit_unix_ts"),
         )
-        name = rec.get("name", "")
+        name = str(rec.get("name", ""))
         if is_auto_generated_constant(name):
             raise AutogenLeakageError(f"auto-generated theorem declaration emitted as query: {name!r}")
+        if rec.get("is_instance") is True:
+            raise TeachExtractError(f"typeclass instance leaked into theorem records: {name!r}")
+        mod = str(rec["module"])
+        assert_module_allowed(mod, context=f"theorem:{name}")
         validate_expr_graph(rec["type_graph"], context=f"theorem:{name}")
         raw_used = list(rec.get("used_theorems_raw", rec.get("used_theorems", [])))
         assert_no_autogen_leakage(raw_used, context=f"theorem:{name}")
-        mod = str(rec["module"])
+        assert_no_sorry_ax(
+            raw_used,
+            uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
+            context=f"theorem:{name}",
+        )
         modules_seen.add(mod)
         rec["library"] = rec.get("library") or classify_module_library(mod)
         rec["source_commit"] = clean_commit
         rec["used_theorems_raw"] = sorted(set(raw_used))
+        rec["constants"] = sorted(
+            set(rec.get("constants") or extract_constants_from_expr_graph(rec["type_graph"]))
+        )
+        rec["statement"] = str(rec.get("statement") or name)
+        rec["module_imports"] = sorted(set(str(x) for x in rec.get("module_imports", ())))
         checked_thms.append(rec)
 
-    ubiq = compute_ubiquitous_filter(
-        checked_thms,
-        doc_freq_threshold=doc_freq_threshold,
-        min_theorems_for_freq_filter=min_theorems_for_freq_filter,
-    )
-    dropped_set = frozenset(ubiq.dropped_all)
+    ubiq_path = out_dir / "ubiquitous_filter.json"
+    if frozen_ubiquitous_filter_path is not None:
+        ubiq_dict, ubiq_sha = load_ubiquitous_filter(frozen_ubiquitous_filter_path)
+        dropped_set = frozenset(ubiq_dict.get("dropped_all", ()))
+        shutil.copyfile(frozen_ubiquitous_filter_path, ubiq_path)
+    else:
+        ubiq_spec = compute_ubiquitous_filter(
+            checked_thms,
+            doc_freq_threshold=doc_freq_threshold,
+            min_theorems_for_freq_filter=min_theorems_for_freq_filter,
+        )
+        ubiq_dict = ubiq_spec.to_dict()
+        ubiq_sha = save_ubiquitous_filter(ubiq_spec, ubiq_path)
+        dropped_set = frozenset(ubiq_spec.dropped_all)
 
     final_thms: list[dict[str, Any]] = []
     for rec in checked_thms:
@@ -1771,7 +2603,11 @@ def package_dataset(
                 "module": rec["module"],
                 "name": rec["name"],
                 "decl_kind": rec.get("decl_kind", "thm"),
+                "is_instance": False,
                 "source_commit": clean_commit,
+                "statement": rec["statement"],
+                "constants": rec["constants"],
+                "module_imports": rec["module_imports"],
                 "type_graph": rec["type_graph"],
                 "used_theorems": filtered,
                 "used_theorems_unfiltered_count": len(rec["used_theorems_raw"]),
@@ -1779,6 +2615,21 @@ def package_dataset(
             }
         )
     final_thms.sort(key=lambda r: (r["library"], r["module"], r["name"]))
+
+    final_defs: list[dict[str, Any]] = []
+    for raw_d in raw_def_records:
+        rec_d = dict(raw_d)
+        rec_commit = rec_d.get("source_commit", clean_commit)
+        validate_snapshot_commit(
+            rec_commit,
+            commit_unix_ts=rec_d.get("source_commit_unix_ts"),
+        )
+        vd = validate_def_record(rec_d)
+        vd["source_commit"] = clean_commit
+        vd["module_imports"] = sorted(set(str(x) for x in vd.get("module_imports", ())))
+        modules_seen.add(str(vd["module"]))
+        final_defs.append(vd)
+    final_defs.sort(key=lambda r: (r["library"], r["module"], r["name"]))
 
     final_haves: list[dict[str, Any]] = []
     for raw_h in raw_have_records:
@@ -1796,33 +2647,38 @@ def package_dataset(
     final_haves.sort(key=lambda r: (r["module"], r["parent_theorem"], int(r["step_index"])))
 
     thms_path = out_dir / "theorems.jsonl"
+    defs_path = out_dir / "defs.jsonl"
     haves_path = out_dir / "have_steps.jsonl"
     thms_bytes = "".join(
         json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in final_thms
+    ).encode("utf-8")
+    defs_bytes = "".join(
+        json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in final_defs
     ).encode("utf-8")
     haves_bytes = "".join(
         json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in final_haves
     ).encode("utf-8")
     thms_path.write_bytes(thms_bytes)
+    defs_path.write_bytes(defs_bytes)
     haves_path.write_bytes(haves_bytes)
 
     thms_sha = sha256_bytes(thms_bytes)
+    defs_sha = sha256_bytes(defs_bytes)
     haves_sha = sha256_bytes(haves_bytes)
     canonical_sha = sha256_bytes(
-        f"{SCHEMA_VERSION}\n{clean_commit}\ntheorems.jsonl:{thms_sha}\nhave_steps.jsonl:{haves_sha}\n".encode("utf-8")
+        (
+            f"{SCHEMA_VERSION}\n{clean_commit}\n"
+            f"theorems.jsonl:{thms_sha}\n"
+            f"defs.jsonl:{defs_sha}\n"
+            f"have_steps.jsonl:{haves_sha}\n"
+            f"ubiquitous_filter.json:{ubiq_sha}\n"
+        ).encode("utf-8")
     )
 
     chunks_dir = out_dir / "chunks"
-    thms_chunks = chunk_file(
-        thms_path,
-        chunks_dir / "theorems",
-        max_chunk_bytes=max_chunk_bytes,
-    )
-    haves_chunks = chunk_file(
-        haves_path,
-        chunks_dir / "have_steps",
-        max_chunk_bytes=max_chunk_bytes,
-    )
+    thms_chunks = chunk_file(thms_path, chunks_dir / "theorems", max_chunk_bytes=max_chunk_bytes)
+    defs_chunks = chunk_file(defs_path, chunks_dir / "defs", max_chunk_bytes=max_chunk_bytes)
+    haves_chunks = chunk_file(haves_path, chunks_dir / "have_steps", max_chunk_bytes=max_chunk_bytes)
 
     metadata: dict[str, Any] = {
         "schema": SCHEMA_VERSION,
@@ -1832,25 +2688,35 @@ def package_dataset(
         "physproof_snapshot_commit": clean_commit,
         "physproof_snapshot_commit_iso": SNAPSHOT_COMMIT_ISO,
         "physproof_snapshot_commit_unix_ts": SNAPSHOT_COMMIT_UNIX_TS,
+        "lake_manifest_sha256": SNAPSHOT_LAKE_MANIFEST_SHA256,
+        "excluded_module_prefixes": list(EXCLUDED_MODULE_PREFIXES),
+        "thirdparty_included": True,
         "total_modules": len(modules_seen),
         "failed_modules_count": len(failed_modules),
         "failed_modules": sorted(str(m) for m in failed_modules),
         "total_theorems": len(final_thms),
+        "total_defs": len(final_defs),
         "total_have_steps": len(final_haves),
         "have_steps_with_premises": sum(
             1 for h in final_haves if len(h["used_theorems_in_have_proof"]) > 0
         ),
         "libraries": dict(sorted(Counter(r["library"] for r in final_thms).items())),
-        "ubiquitous_filter": ubiq.to_dict(),
+        "ubiquitous_filter": ubiq_dict,
+        "ubiquitous_filter_sha256": ubiq_sha,
         "theorems_jsonl_bytes": len(thms_bytes),
         "theorems_jsonl_sha256": thms_sha,
+        "defs_jsonl_bytes": len(defs_bytes),
+        "defs_jsonl_sha256": defs_sha,
         "have_steps_jsonl_bytes": len(haves_bytes),
         "have_steps_jsonl_sha256": haves_sha,
         "canonical_dataset_sha256": canonical_sha,
         "max_chunk_bytes": max_chunk_bytes,
         "theorems_chunk_count": thms_chunks["chunk_count"],
+        "defs_chunk_count": defs_chunks["chunk_count"],
         "have_steps_chunk_count": haves_chunks["chunk_count"],
     }
+    if provenance is not None:
+        metadata["olean_provenance"] = dict(provenance)
 
     validate_dataset_metadata(metadata)
     meta_path = out_dir / "dataset_metadata.json"
@@ -1889,6 +2755,9 @@ def validate_dataset_metadata(metadata: Mapping[str, Any]) -> None:
         raise TeachExtractError(
             f"ubiquitous_filter doc_freq_threshold must be {UBIQUITOUS_DOC_FREQ_THRESHOLD}"
         )
+    uf_sha = str(metadata.get("ubiquitous_filter_sha256", ""))
+    if not _SHA256_HEX_RE.match(uf_sha):
+        raise TeachExtractError(f"invalid ubiquitous_filter_sha256: {uf_sha!r}")
 
     max_cb = metadata.get("max_chunk_bytes")
     if isinstance(max_cb, bool) or not isinstance(max_cb, int) or max_cb <= 0 or max_cb > MAX_CHUNK_BYTES:
@@ -1900,14 +2769,17 @@ def validate_dataset_metadata(metadata: Mapping[str, Any]) -> None:
     assert_zero_pii(serialized, context="r8_teach_dataset_metadata")
 
 
-def load_per_module_records(out_dir: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
-    """Collect raw theorem & `have`-step records from completed per-module JSONL files."""
+def load_per_module_records(
+    out_dir: Path,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """Collect raw theorem, def & `have`-step records from completed per-module JSONLs."""
     state_path = out_dir / "extraction_state.json"
     if not state_path.is_file():
         raise TeachExtractError(f"missing extraction_state.json in {out_dir.name}")
     state = json.loads(state_path.read_text(encoding="utf-8"))
     mods_dir = out_dir / "per_module"
     theorems: list[dict[str, Any]] = []
+    defs: list[dict[str, Any]] = []
     haves: list[dict[str, Any]] = []
     for mod, info in sorted(state.get("completed", {}).items()):
         p = mods_dir / info["out_file"]
@@ -1922,10 +2794,12 @@ def load_per_module_records(out_dir: Path) -> tuple[list[dict[str, Any]], list[d
                 rtype = obj.get("record_type")
                 if rtype == "theorem":
                     theorems.append(obj)
+                elif rtype == "def":
+                    defs.append(obj)
                 elif rtype == "have_step":
                     haves.append(obj)
     failed = sorted(state.get("failed", {}).keys())
-    return theorems, haves, failed
+    return theorems, defs, haves, failed
 
 
 # ---------------------------------------------------------------------------
@@ -1948,7 +2822,6 @@ def chunk_file(
         raise ChunkIntegrityError(f"source file not found: {source_path.name}")
 
     chunks_dir.mkdir(parents=True, exist_ok=True)
-    # Remove any stale chunk files before writing fresh deterministic chunks
     for old in chunks_dir.glob("chunk_*.part"):
         old.unlink()
 
@@ -1977,7 +2850,6 @@ def chunk_file(
             )
             idx += 1
 
-    # Handle 0-byte empty file cleanly (e.g., Mathlib run with 0 PhysProof have_steps)
     if not chunk_entries:
         cname = "chunk_00000.part"
         (chunks_dir / cname).write_bytes(b"")
@@ -2104,41 +2976,61 @@ def _default_run_heavy() -> Path | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Round 8 TEACH-1 module-by-module Lean 4.37.0 premise & have-step extractor"
+        description="Round 8 TEACH-1 module-by-module Lean 4.37.0 premise, def & have-step extractor"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_ext = sub.add_parser("extract", help="Extract theorems & have-steps module-by-module and package")
+    p_ext = sub.add_parser("extract", help="Extract theorems, defs & have-steps module-by-module and package")
     p_ext.add_argument("--module", action="append", default=[], help="Target Lean module name (repeatable)")
     p_ext.add_argument(
         "--libraries",
         nargs="+",
         default=None,
         choices=sorted(ALLOWED_LIBRARIES),
-        help="Discover all modules for listed libraries when --module is omitted",
+        help="Discover all allowed modules for listed libraries when --module is omitted",
     )
     p_ext.add_argument("--limit", type=int, default=0, help="Optional cap on number of modules")
     p_ext.add_argument("--base-lake", type=Path, default=_default_base_lake())
+    p_ext.add_argument("--physproof-repo", type=Path, default=None, help="Optional PhysProof checkout for provenance lock")
     p_ext.add_argument("--out-dir", type=Path, default=_default_out_dir())
     p_ext.add_argument("--run-heavy", type=Path, default=_default_run_heavy())
     p_ext.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
+    p_ext.add_argument("--extract-haves-all", action="store_true", help="Extract have-steps for Mathlib/TauCeti too")
     p_ext.add_argument("--max-nodes", type=int, default=DEFAULT_MAX_EXPR_NODES)
     p_ext.add_argument("--max-haves", type=int, default=DEFAULT_MAX_HAVE_STEPS_PER_THEOREM)
     p_ext.add_argument("--min-theorems-freq", type=int, default=100)
+    p_ext.add_argument("--ubiquitous-filter-json", type=Path, default=None)
     p_ext.add_argument("--timeout-s", type=int, default=300)
     p_ext.add_argument("--no-package", action="store_true")
 
     p_pkg = sub.add_parser("package", help="Package completed per-module JSONLs into canonical dataset + chunks")
     p_pkg.add_argument("--out-dir", type=Path, default=_default_out_dir())
+    p_pkg.add_argument("--physproof-repo", type=Path, default=None)
+    p_pkg.add_argument("--base-lake", type=Path, default=_default_base_lake())
     p_pkg.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
     p_pkg.add_argument("--min-theorems-freq", type=int, default=100)
+    p_pkg.add_argument("--ubiquitous-filter-json", type=Path, default=None)
     p_pkg.add_argument("--max-chunk-bytes", type=int, default=MAX_CHUNK_BYTES)
+
+    p_prov = sub.add_parser("verify-provenance", help="Verify PhysProof commit + lake-manifest.json + base-lake .oleans")
+    p_prov.add_argument("--physproof-repo", type=Path, required=True)
+    p_prov.add_argument("--base-lake", type=Path, default=_default_base_lake())
+    p_prov.add_argument("--require-fresh", action="store_true")
 
     p_ver = sub.add_parser("verify-chunks", help="Verify and reassemble <=8 MiB dataset chunks")
     p_ver.add_argument("--chunks-dir", type=Path, required=True)
     p_ver.add_argument("--out-file", type=Path, required=True)
 
     args = parser.parse_args(argv)
+
+    if args.cmd == "verify-provenance":
+        prov = verify_olean_provenance(
+            args.physproof_repo,
+            args.base_lake,
+            require_olean_not_older_than_source=args.require_fresh,
+        )
+        print(json.dumps(prov, indent=2))
+        return 0
 
     if args.cmd == "extract":
         modules: list[str] = list(args.module)
@@ -2147,12 +3039,21 @@ def main(argv: list[str] | None = None) -> int:
             modules = discover_modules_in_cache(args.base_lake, libs)
         if args.limit > 0:
             modules = modules[: args.limit]
+        prov: dict[str, Any] | None = None
+        if args.physproof_repo is not None:
+            prov = verify_olean_provenance(
+                args.physproof_repo,
+                args.base_lake,
+                expected_commit=args.snapshot_commit,
+                sample_modules=modules[:50],
+            )
         state = extract_modules_resumable(
             modules,
             base_lake_dir=args.base_lake,
             out_dir=args.out_dir,
             snapshot_commit=args.snapshot_commit,
             run_heavy_script=args.run_heavy,
+            extract_haves_all=args.extract_haves_all,
             max_nodes=args.max_nodes,
             max_haves=args.max_haves,
             timeout_s=args.timeout_s,
@@ -2168,27 +3069,40 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         if not args.no_package:
-            thms, haves, failed = load_per_module_records(args.out_dir)
+            thms, defs, haves, failed = load_per_module_records(args.out_dir)
             meta = package_dataset(
                 thms,
                 haves,
+                raw_def_records=defs,
                 out_dir=args.out_dir,
                 snapshot_commit=args.snapshot_commit,
                 failed_modules=failed,
                 min_theorems_for_freq_filter=args.min_theorems_freq,
+                frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
+                provenance=prov,
             )
             print(json.dumps(meta, indent=2))
         return 0 if not state["failed"] else 1
 
     if args.cmd == "package":
-        thms, haves, failed = load_per_module_records(args.out_dir)
+        prov = None
+        if args.physproof_repo is not None:
+            prov = verify_olean_provenance(
+                args.physproof_repo,
+                args.base_lake,
+                expected_commit=args.snapshot_commit,
+            )
+        thms, defs, haves, failed = load_per_module_records(args.out_dir)
         meta = package_dataset(
             thms,
             haves,
+            raw_def_records=defs,
             out_dir=args.out_dir,
             snapshot_commit=args.snapshot_commit,
             failed_modules=failed,
             min_theorems_for_freq_filter=args.min_theorems_freq,
+            frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
+            provenance=prov,
             max_chunk_bytes=args.max_chunk_bytes,
         )
         print(json.dumps(meta, indent=2))

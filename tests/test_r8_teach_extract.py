@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 
@@ -18,7 +20,7 @@ def _make_sample_expr_graph() -> dict:
         "edge_count": 10,
         "truncated": False,
         "nodes": [
-            {"id": 0, "kind": "forallE", "binder_info": "default"},
+            {"id": 0, "kind": "forallE", "binder_info": "default", "binder_name": "secret_var"},
             {"id": 1, "kind": "const", "name": "Nat"},
             {"id": 2, "kind": "letE", "non_dep": True},
             {"id": 3, "kind": "sort", "level": "Prop"},
@@ -131,21 +133,37 @@ class TestAutoGenLookThrough(unittest.TestCase):
         with self.assertRaises(te.AutogenLeakageError):
             te.assert_no_autogen_leakage(["Prod.mk.injEq"])
 
+    def test_sorry_ax_guard_positive_control(self) -> None:
+        te.assert_no_sorry_ax(["List.length_append", "Real.sq_sqrt"], uses_sorry_ax=False)
 
-class TestUbiquitousFilter(unittest.TestCase):
+    def test_sorry_ax_guard_rejects_direct_and_lookthrough_sorry_ax(self) -> None:
+        with self.assertRaises(te.SorryAxLeakageError):
+            te.assert_no_sorry_ax(["List.length_append", "sorryAx"])
+        with self.assertRaises(te.SorryAxLeakageError):
+            te.assert_no_sorry_ax(["List.length_append"], uses_sorry_ax=True)
+        with self.assertRaises(te.SorryAxLeakageError):
+            te.resolve_premises_with_lookthrough(
+                ["Mod.foo._proof_1"],
+                {"Mod.foo._proof_1": ["sorryAx", "List.length_append"]},
+                self_name="Mod.foo",
+            )
+
+
+class TestUbiquitousFilterAndAllowlist(unittest.TestCase):
     def test_core_primitives_and_five_percent_cutoff(self) -> None:
-        # 20 theorems -> > 5% means doc_freq >= 2 (2/20 = 10% > 5%), while 1/20 = 5% is NOT strictly > 5%.
         records = []
         for i in range(20):
             used = ["Eq.symm", "congrArg", "propext", f"Unique.thm_{i}"]
             if i < 2:
                 used.append("TooCommon.lemma")  # 2/20 = 10% > 5% -> dropped
             if i == 0:
-                used.append("BoundaryFivePct.lemma")  # 1/20 = 5.0% -> kept (strictly > 5%)
+                used.append("BoundaryFivePct.lemma")  # 1/20 = 5.0% -> kept
+            lib = "PhysProof" if i < 10 else ("TauCeti" if i < 15 else "Mathlib")
             records.append(
                 {
-                    "module": "PhysProof.Demo",
-                    "name": f"PhysProof.Demo.t{i}",
+                    "library": lib,
+                    "module": f"{lib}.Demo",
+                    "name": f"{lib}.Demo.t{i}",
                     "type_graph": _make_simple_const_graph(),
                     "used_theorems_raw": used,
                 }
@@ -153,13 +171,51 @@ class TestUbiquitousFilter(unittest.TestCase):
 
         spec = te.compute_ubiquitous_filter(records, doc_freq_threshold=0.05, min_theorems_for_freq_filter=1)
         self.assertTrue(spec.freq_filter_applied)
+        self.assertEqual(spec.libraries_included, ("Mathlib", "PhysProof", "TauCeti"))
         self.assertEqual(spec.freq_dropped, ("TooCommon.lemma",))
         self.assertIn("Eq.symm", spec.dropped_all)
         self.assertIn("propext", spec.dropped_all)
         self.assertNotIn("BoundaryFivePct.lemma", spec.dropped_all)
 
+        with tempfile.TemporaryDirectory() as td:
+            uf_path = Path(td) / "ubiquitous_filter.json"
+            sha = te.save_ubiquitous_filter(spec, uf_path)
+            loaded, loaded_sha = te.load_ubiquitous_filter(uf_path, expected_sha256=sha)
+            self.assertEqual(loaded_sha, sha)
+            self.assertEqual(loaded["freq_dropped"], ["TooCommon.lemma"])
+
         filtered0 = te.apply_ubiquitous_filter(records[0]["used_theorems_raw"], set(spec.dropped_all))
         self.assertEqual(filtered0, ["BoundaryFivePct.lemma", "Unique.thm_0"])
+
+    def test_module_allowlist_excludes_validation_includes_thirdparty(self) -> None:
+        self.assertTrue(te.is_module_allowed("PhysProof.Foundations.BennettReversibility"))
+        self.assertTrue(te.is_module_allowed("PhysProof.ThirdParty.DeepMind.AQFTDHR.LatticeAlgebra"))
+        self.assertTrue(te.is_module_allowed("TauCeti.Physics.Basic"))
+        self.assertTrue(te.is_module_allowed("Mathlib.Data.Nat.Basic"))
+        self.assertFalse(te.is_module_allowed("PhysProof.Validation"))
+        self.assertFalse(te.is_module_allowed("PhysProof.Validation.RootGates"))
+        self.assertFalse(te.is_module_allowed("OtherLib.Foo"))
+
+        with self.assertRaises(te.ExcludedModuleError):
+            te.assert_module_allowed("PhysProof.Validation.RootGates")
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            p_root = base / "build" / "lib" / "lean" / "PhysProof"
+            (p_root / "Validation").mkdir(parents=True)
+            (p_root / "ThirdParty" / "DeepMind").mkdir(parents=True)
+            (p_root / "Foundations").mkdir(parents=True)
+            (p_root / "Validation" / "RootGates.olean").write_bytes(b"")
+            (p_root / "ThirdParty" / "DeepMind" / "LatticeAlgebra.olean").write_bytes(b"")
+            (p_root / "Foundations" / "BennettReversibility.olean").write_bytes(b"")
+            mods = te.discover_modules_in_cache(base, libraries=("PhysProof",))
+            self.assertEqual(
+                mods,
+                [
+                    "PhysProof.Foundations.BennettReversibility",
+                    "PhysProof.ThirdParty.DeepMind.LatticeAlgebra",
+                ],
+            )
 
 
 class TestExprGraphAndHaveSteps(unittest.TestCase):
@@ -169,16 +225,29 @@ class TestExprGraphAndHaveSteps(unittest.TestCase):
         anon = te.anonymize_expr_graph(g)
         te.validate_expr_graph(anon)
         self.assertTrue(anon["names_hidden"])
-        # Node 1 and Node 10 both had "Nat" -> must receive the same anonymous token C0.
-        self.assertEqual(anon["nodes"][1]["name"], "C0")
-        self.assertEqual(anon["nodes"][10]["name"], "C0")
-        # Node 7 ("Prod") and Node 8 proj type_name ("Prod") -> same token C1.
-        self.assertEqual(anon["nodes"][7]["name"], "C1")
-        self.assertEqual(anon["nodes"][8]["type_name"], "C1")
-        # Original names must not appear anywhere in anonymized graph.
+        # Node 1 and Node 10 both had "Nat" -> same anonymous token
+        self.assertEqual(anon["nodes"][1]["name"], anon["nodes"][10]["name"])
+        # Node 7 ("Prod") and Node 8 proj type_name ("Prod") -> same anonymous token
+        self.assertEqual(anon["nodes"][7]["name"], anon["nodes"][8]["type_name"])
+        # Binder name stripped and literal value anonymized
+        self.assertNotIn("binder_name", anon["nodes"][0])
+        self.assertTrue(anon["nodes"][4]["value"].startswith("L_"))
         dumped = json.dumps(anon)
         self.assertNotIn('"Nat"', dumped)
         self.assertNotIn('"Prod"', dumped)
+        self.assertNotIn("secret_var", dumped)
+        self.assertNotIn('"3"', dumped)
+
+    def test_global_bijective_anonymization_consistent_across_graphs(self) -> None:
+        g1 = _make_sample_expr_graph()
+        g2 = _make_simple_const_graph("Nat")
+        g3 = _make_simple_const_graph("Unseen.Const")
+        cmap, lmap = te.build_global_anonymization_map([g1, g2], seed=20270101)
+        a1 = te.anonymize_expr_graph(g1, const_map=cmap, lit_map=lmap, allow_extend=False)
+        a2 = te.anonymize_expr_graph(g2, const_map=cmap, lit_map=lmap, allow_extend=False)
+        a3 = te.anonymize_expr_graph(g3, const_map=cmap, lit_map=lmap, allow_extend=False)
+        self.assertEqual(a1["nodes"][1]["name"], a2["nodes"][0]["name"])
+        self.assertEqual(a3["nodes"][0]["name"], "C_UNK")
 
     def test_expr_graph_rejects_bad_edge_or_kind(self) -> None:
         bad_edge = _make_sample_expr_graph()
@@ -207,11 +276,146 @@ class TestExprGraphAndHaveSteps(unittest.TestCase):
         }
         cleaned = te.validate_have_step(step, dropped_ubiquitous=te.CORE_UBIQUITOUS_PRIMITIVES)
         self.assertEqual(cleaned["used_theorems_in_have_proof"], ["List.length_finRange", "List.length_map"])
+        self.assertEqual(cleaned["constants"], ["Nat", "Prod"])
 
         bad_step = dict(step)
         bad_step["used_theorems_in_have_proof"] = ["List.length_map", "Foo._proof_3"]
         with self.assertRaises(te.AutogenLeakageError):
             te.validate_have_step(bad_step)
+
+    def test_lean_extractor_source_has_binder_fuel_and_sorry_instance_filters(self) -> None:
+        src = te.LEAN_EXTRACTOR_SOURCE
+        self.assertIn("(unfoldFuel : Nat := 12) (binderFuel : Nat := 256)", src)
+        self.assertIn("body unfoldFuel (binderFuel - 1)", src)
+        self.assertIn("isTypeclassInstance", src)
+        self.assertIn("skipped_sorry_theorems", src)
+        self.assertIn("record_type\", Json.str \"def\"", src)
+
+
+class TestDisjointnessAndProvenanceGuards(unittest.TestCase):
+    def test_disjoint_modules_positive_control(self) -> None:
+        train = [{"module": "PhysProof.A", "name": "PhysProof.A.t1"}]
+        val = [{"module": "PhysProof.B", "name": "PhysProof.B.t2"}]
+        te.assert_disjoint_modules(train, val)
+
+    def test_disjoint_modules_rejects_shared_module_leakage(self) -> None:
+        train = [{"module": "PhysProof.A", "name": "PhysProof.A.t1"}]
+        val = [{"module": "PhysProof.A", "parent_theorem": "PhysProof.A.t1", "step_index": 0}]
+        with self.assertRaises(te.SplitLeakageError):
+            te.assert_disjoint_modules(train, val)
+
+    def test_disjoint_from_t3_eval_positive_control(self) -> None:
+        eval_manifest = {
+            "goal_names": ["PhysProof.Exam.g1"],
+            "modules": ["PhysProof.ExamMod"],
+            "donating_lanes": ["order-5", "area-5"],
+            "type_graph_hashes": [te.compute_normalized_type_graph_hash(_make_simple_const_graph("ExamTarget"))],
+        }
+        extras = [
+            {
+                "name": "PhysProof.Other.t1",
+                "module": "PhysProof.Other",
+                "source_lane": "teach-extra",
+                "type_graph": _make_simple_const_graph("OtherTarget"),
+            }
+        ]
+        te.assert_disjoint_from_t3_eval(extras, eval_manifest)
+
+    def test_disjoint_from_t3_eval_rejects_all_overlap_vectors(self) -> None:
+        eval_graph = _make_simple_const_graph("ExamTarget")
+        eval_manifest = {
+            "goal_names": ["PhysProof.Exam.g1"],
+            "modules": ["PhysProof.ExamMod"],
+            "donating_lanes": ["order-5"],
+            "type_graph_hashes": [te.compute_normalized_type_graph_hash(eval_graph)],
+        }
+        # 1. goal name overlap
+        with self.assertRaises(te.T3ContaminationError):
+            te.assert_disjoint_from_t3_eval([{"name": "PhysProof.Exam.g1", "module": "PhysProof.Safe"}], eval_manifest)
+        # 2. module overlap
+        with self.assertRaises(te.T3ContaminationError):
+            te.assert_disjoint_from_t3_eval([{"name": "PhysProof.ExamMod.sib", "module": "PhysProof.ExamMod"}], eval_manifest)
+        # 3. donating lane overlap
+        with self.assertRaises(te.T3ContaminationError):
+            te.assert_disjoint_from_t3_eval(
+                [{"name": "PhysProof.Safe.t", "module": "PhysProof.Safe", "source_lane": "ORDER-5"}],
+                eval_manifest,
+            )
+        # 4. normalized type_graph hash overlap
+        with self.assertRaises(te.T3ContaminationError):
+            te.assert_disjoint_from_t3_eval(
+                [{"name": "PhysProof.Safe.dup", "module": "PhysProof.Safe", "type_graph": eval_graph}],
+                eval_manifest,
+            )
+
+    def test_verify_olean_provenance_positive_and_negative_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "PhysProof"
+            lake = root / "base-lake"
+            repo.mkdir()
+            (repo / "PhysProof").mkdir()
+            src_lean = repo / "PhysProof" / "Demo.lean"
+            src_lean.write_text("theorem demo : True := trivial\n", encoding="utf-8")
+            manifest = repo / "lake-manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "packages": [
+                            {"name": "TauCeti", "rev": te.SNAPSHOT_TAUCETI_REV},
+                            {"name": "mathlib", "rev": te.SNAPSHOT_MATHLIB_REV},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            m_sha = te.sha256_file(manifest)
+
+            git_env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+                           GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "snap"], check=True, env=git_env)
+            commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+            ol = lake / "build" / "lib" / "lean" / "PhysProof" / "Demo.olean"
+            ol.parent.mkdir(parents=True)
+            ol.write_bytes(b"olean-placeholder")
+
+            prov = te.verify_olean_provenance(
+                repo,
+                lake,
+                expected_commit=commit,
+                expected_lake_manifest_sha256=m_sha,
+                sample_modules=["PhysProof.Demo"],
+                require_olean_not_older_than_source=True,
+            )
+            self.assertEqual(prov["physproof_commit"], commit)
+            self.assertEqual(prov["lake_manifest_sha256"], m_sha)
+            self.assertEqual(prov["tauceti_rev"], te.SNAPSHOT_TAUCETI_REV)
+
+            # Wrong manifest sha -> fail-closed
+            with self.assertRaises(te.ProvenanceError):
+                te.verify_olean_provenance(
+                    repo,
+                    lake,
+                    expected_commit=commit,
+                    expected_lake_manifest_sha256="0" * 64,
+                )
+
+            # Stale olean older than source -> fail-closed when required
+            os.utime(ol, (1000, 1000))
+            with self.assertRaises(te.ProvenanceError):
+                te.verify_olean_provenance(
+                    repo,
+                    lake,
+                    expected_commit=commit,
+                    expected_lake_manifest_sha256=m_sha,
+                    sample_modules=["PhysProof.Demo"],
+                    require_olean_not_older_than_source=True,
+                )
 
 
 class TestSnapshotAndMemoryScopeGuards(unittest.TestCase):
@@ -247,7 +451,7 @@ class TestSnapshotAndMemoryScopeGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             wrapper = Path(td) / "run-heavy.sh"
             wrapper.write_text(
-                "#!/usr/bin/env bash\nexec systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 -- \"$@\"\n",
+                "#!/usr/bin/env bash\n# comment line\nexec systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 -- \"$@\"\n",
                 encoding="utf-8",
             )
             argv_w = te.build_scoped_extract_command(
@@ -298,6 +502,18 @@ class TestSnapshotAndMemoryScopeGuards(unittest.TestCase):
                 modules=[f"PhysProof.M{i}" for i in range(9)],
             )
 
+    def test_wrapper_script_commented_out_memory_max_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            spoof = Path(td) / "spoof.sh"
+            spoof.write_text(
+                "#!/usr/bin/env bash\n"
+                "# systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0 -- \"$@\"\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(te.MemoryScopeViolationError):
+                te.validate_memory_scoped_command([str(spoof), "lean", "--run", "script.lean"])
+
 
 class TestChunkingAndDatasetPackaging(unittest.TestCase):
     def test_chunk_positive_control(self) -> None:
@@ -328,7 +544,6 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             chunks_dir = root / "chunks"
             te.chunk_file(src, chunks_dir, max_chunk_bytes=2048)
 
-            # Corrupt 1 byte in chunk 1 -> must fail on per-chunk SHA-256 and leave no partial output
             c1 = chunks_dir / "chunk_00001.part"
             corrupted = bytearray(c1.read_bytes())
             corrupted[0] ^= 0xFF
@@ -361,9 +576,22 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
                     "module": "PhysProof.Foundations.BennettReversibility",
                     "name": "PhysProof.Foundations.BennettReversibility.runPermList_append",
                     "decl_kind": "thm",
+                    "statement": "∀ {α : Type}, runPermList (L₁ ++ L₂) s = runPermList L₂ (runPermList L₁ s)",
+                    "module_imports": ["Mathlib.Data.List.FinRange"],
                     "type_graph": _make_sample_expr_graph(),
                     "used_theorems_raw": ["List.foldl_append", "Eq.refl"],
                     "looked_through_autogen": ["PhysProof.Foo._proof_1"],
+                }
+            ]
+            defs = [
+                {
+                    "module": "PhysProof.Foundations.BennettReversibility",
+                    "name": "PhysProof.Foundations.BennettReversibility.runPermList",
+                    "kind": "def",
+                    "statement": "List (Equiv.Perm α) → α → α",
+                    "constants": ["Equiv.Perm", "List"],
+                    "rhs_constants": ["List.foldl"],
+                    "module_imports": ["Mathlib.Data.List.FinRange"],
                 }
             ]
             haves = [
@@ -381,6 +609,7 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             meta = te.package_dataset(
                 thms,
                 haves,
+                raw_def_records=defs,
                 out_dir=out_dir,
                 snapshot_commit=te.SNAPSHOT_COMMIT,
                 min_theorems_for_freq_filter=100,
@@ -388,18 +617,38 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             )
             te.validate_dataset_metadata(meta)
             self.assertEqual(meta["total_theorems"], 1)
+            self.assertEqual(meta["total_defs"], 1)
             self.assertEqual(meta["total_have_steps"], 1)
             self.assertEqual(meta["physproof_snapshot_commit"], te.SNAPSHOT_COMMIT)
+            self.assertTrue((out_dir / "defs.jsonl").is_file())
+            self.assertTrue((out_dir / "ubiquitous_filter.json").is_file())
 
-            # Verify reassembly of packaged theorem chunks
-            rebuilt_thms = Path(td) / "rebuilt_theorems.jsonl"
-            res = te.verify_and_reassemble_chunks(out_dir / "chunks" / "theorems", rebuilt_thms)
-            self.assertEqual(res["reassembled_sha256"], meta["theorems_jsonl_sha256"])
+            # Verify emitted theorem has baseline-parity fields
+            emitted = json.loads((out_dir / "theorems.jsonl").read_text(encoding="utf-8").strip())
+            self.assertEqual(emitted["constants"], ["Nat", "Prod"])
+            self.assertEqual(emitted["module_imports"], ["Mathlib.Data.List.FinRange"])
+            self.assertIn("runPermList", emitted["statement"])
+
+            # Verify reassembly of packaged theorem & def chunks
+            for kind in ("theorems", "defs", "have_steps"):
+                rebuilt = Path(td) / f"rebuilt_{kind}.jsonl"
+                res = te.verify_and_reassemble_chunks(out_dir / "chunks" / kind, rebuilt)
+                self.assertEqual(res["reassembled_sha256"], meta[f"{kind}_jsonl_sha256"])
 
             # Negative control: reject post-snapshot record
             bad_thms = [dict(thms[0], source_commit="f" * 40)]
             with self.assertRaises(te.SnapshotLeakageError):
                 te.package_dataset(bad_thms, [], out_dir=Path(td) / "bad_snap")
+
+            # Negative control: reject PhysProof.Validation.*
+            bad_val = [dict(thms[0], module="PhysProof.Validation.RootGates")]
+            with self.assertRaises(te.ExcludedModuleError):
+                te.package_dataset(bad_val, [], out_dir=Path(td) / "bad_val")
+
+            # Negative control: reject sorryAx
+            bad_sorry = [dict(thms[0], used_theorems_raw=["sorryAx"])]
+            with self.assertRaises(te.SorryAxLeakageError):
+                te.package_dataset(bad_sorry, [], out_dir=Path(td) / "bad_sorry")
 
             # Negative control: reject metadata with nonzero kernel_authority or PII
             bad_meta_auth = dict(meta, kernel_authority=1)

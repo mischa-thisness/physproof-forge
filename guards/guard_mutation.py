@@ -5470,6 +5470,42 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_extract.TestChunkingAndDatasetPackaging.test_chunk_roundtrip_and_corruption_rejection",
         description="Disables per-chunk SHA-256 integrity verification in TEACH-1 reassembler",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_sorry_ax_guard_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    if has_sorry:\n        raise SorryAxLeakageError(",
+        replacement="    if False and has_sorry:\n        raise SorryAxLeakageError(",
+        positive_test="tests.test_r8_teach_extract.TestAutoGenLookThrough.test_sorry_ax_guard_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestAutoGenLookThrough.test_sorry_ax_guard_rejects_direct_and_lookthrough_sorry_ax",
+        description="Disables fail-closed sorryAx leakage guard in TEACH-1 extractor",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_disjoint_modules_guard_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    overlap = sorted(train_mods & val_mods)\n    if overlap:",
+        replacement="    overlap = sorted(train_mods & val_mods)\n    if False and overlap:",
+        positive_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_disjoint_modules_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_disjoint_modules_rejects_shared_module_leakage",
+        description="Disables module-grouped train/val split disjointness guard in TEACH-1",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_t3_disjoint_guard_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    if violations:\n        raise T3ContaminationError(",
+        replacement="    if False and violations:\n        raise T3ContaminationError(",
+        positive_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_disjoint_from_t3_eval_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_disjoint_from_t3_eval_rejects_all_overlap_vectors",
+        description="Disables T3 eval-set contamination firewall in TEACH-1",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_shell_comment_strip_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="        uncommented_text = _strip_shell_comments(script_text)",
+        replacement="        uncommented_text = script_text  # mutant disabled shell comment stripping",
+        positive_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_memory_scoped_command_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_wrapper_script_commented_out_memory_max_rejected",
+        description="Disables shell comment stripping in TEACH-1 wrapper MemoryMax guard",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
