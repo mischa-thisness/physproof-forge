@@ -5,7 +5,7 @@
 - **Pre-Registered Plan:** [`docs/research/2026-12-31_map6_layered_order_sums_plan.md`](2026-12-31_map6_layered_order_sums_plan.md) (committed and pushed standalone at **`b22fa7ff76006b5bd91688871a363c60941c16b6`** prior to writing campaign code or running any `n > 20` GPU computation)
 - **Implementation:** [`campaigns/map6_layered_order_sums_n24.py`](../../campaigns/map6_layered_order_sums_n24.py) (pure Python `>= 3.10` stdlib top level, `pyproject.toml` `dependencies = []`, `libcuda.so.1` PTX 8.0 JIT via `ctypes` with exact `int32` cyclotomic Sum-Over-Subsets kernels + 7-prime 30-bit Barrett modular arithmetic, zero floating-point operations in modular sums, zero `nvcc`, zero `torch`, `gcc -O3` host orbit helper staged inside `tempfile.mkdtemp()`)
 - **Raw Machine-Readable Output:** [`docs/research/2026-12-31_map6_layered_order_sums_raw_output.json`](2026-12-31_map6_layered_order_sums_raw_output.json) (`301,210` bytes, SHA-256 `48bee0265c0ba8e9eded943905b27da6afbbd805e50d8a5ac5df3af80a0a4002`)
-- **Hardware, Runtime & Cloud Cost:** Local `NVIDIA GeForce RTX 5090 Laptop GPU` (`compute_cap = 12.0`, `24 GiB` VRAM, `25.05–40.46 GiB` host RAM free at launch, cooperative `/tmp/physproof-r7-gpu.lock` flock), **`0.00 CU`** cloud spend (zero Colab, zero rented machines, zero Google Cloud)
+- **Hardware, Runtime & Cloud Cost:** Local `NVIDIA GeForce RTX 5090 Laptop GPU` (`compute_cap = 12.0`, `24 GiB` VRAM, `40.46 GiB` host RAM free at final-run launch, cooperative `/tmp/physproof-r7-gpu.lock` flock), **`0.00 CU`** cloud spend (zero Colab, zero rented machines, zero Google Cloud)
   - Stage 1 baseline (`n = 3..20`, all `615` unique triples at $\pi, \pi/2, \pi/4$): `4.65 s`
   - Tier `n = 21` (all 3 couplings, `100` new unique triples): `10.52 s`
   - Tier `n = 22` (all 3 couplings, `110` new unique triples): `44.83 s`
@@ -50,7 +50,7 @@ Using exact $O(b \cdot 2^b)$ cyclotomic `int32` Sum-Over-Subsets (SOS) kernels o
 | **Gate 1 (7-Prime 30-Bit CRT)** | `5` reconstruction primes ($M_5 = 1.427245 \times 10^{45} > 31.9999 \cdot 2 \cdot 2^{144}$) + `2` independent check primes (`1073740697`, `1073740649`) on all `1,078` unique triples | **PASS** — `0` check-prime or magnitude-bound violations |
 | **Gate 2 (Orbit-Weight Checksums)** | Exact modular weight checksum $\sum w \equiv 2^{(a-1)b} \pmod{p_m}$ across all `7/7` primes on every GPU `(a, b)` group (up to `1,110,232,084` orbits for `(7, 10, 7)`) | **PASS** — `100%` exact across all groups & primes |
 | **Gate 3 (Mod-8 & Binomial Inversion)** | Divisibility by 4, $c_r \ge 0$, $\sum c_r = 2^{b(a+c)}$, and $\mathbb{Z}[x]/(x^8-1)$ binomial inversion $c_r^{\text{full}} \ge 0$, $\sum c_r^{\text{full}} = (2^a-1)^b(2^c-1)^b$ for all `946` triples (`n <= 23`) + scalar $\pi$ inversion for `n = 24` | **PASS** — `0` violations |
-| **Gate 4 (CPU Oracle `n = 3..12`)** | Independent pure-Python CPU oracle (zero shared C/PTX/SOS/CRT code) across all `125` unique triples (`n = 3..12`, all 8 mod-8 bins) | **PASS** — `max_cpu_oracle_diff = 0` (`0.47 s`) |
+| **Gate 4 (CPU Oracle `n = 3..12`)** | Independent pure-Python CPU oracle (zero shared C/PTX/SOS/CRT code) across all `125` unique triples (`n = 3..12`, all 8 mod-8 bins) | **PASS** — `max_cpu_oracle_diff = 0` |
 | **Gate 5 (Round-6 Parity `n = 3..20` + `k=6`)** | Bit-exact parity on all `18` sizes (`288` mod-8 bins, `180` coupling values across `full` & `layered`) vs `2026-12-31_gpu4_local_rtx5090_k6_and_n20_summary.json`, PLUS exact `(6, 12, 6)` $\theta = \pi$ match (`-23,996,650,312,442,801,767,162,718,208`), PLUS exact `n = 1..11` `L3_full` parity vs `2026-12-30_gpu4_layered_order_sums_cpu_summary.json` | **PASS** — `max_r6_parity_diff = 0`, `k6_r6_parity_verified = True` |
 | **Gate 6 (Dual-Engine GPU Parity)** | Fast cyclotomic SOS + row-signature weighting vs independent direct $O(2^{2b})$ matrix GPU kernel (zero SOS) across `7` primes × `7` roots on `(4,12,4)` (`9,473` orbs: `0.025 s` vs `33.765 s`, **`1,329×`** speedup), `(5,10,5)` (`2,000` orbs), `(6,8,6)` (`2,000` orbs), `(6,9,6)` (`500` orbs), `(6,10,6)` (`500` orbs) | **PASS** — `max_dual_engine_diff = 0` |
 | **Gate 7 (Receipt, Tests, Mutants & SPDX)** | `kernel_authority == 0`, `epistemic_label == "computed_not_proved"`, `cloud_cu_spent == 0.0`, `wall_time_s = 1542.83 <= 2700.0`, `assert_zero_pii`, `23/23` MAP-6 unit tests, `14/14` `map6_*` guard mutants + `576/576` full guard mutation suite (`survived=0, errors=0`), `spdx_audit` (`deps=[]`) | **PASS** |
@@ -105,7 +105,7 @@ To contextualize the finite-$n$ Kleitman–Rothschild layer crossover, we report
 |---:|---:|---:|---:|---:|---:|---:|---:|
 | `6` | `0.497317` | `0.139535` | `0.021467` | `0.592129` | `0.839879` | `0.50530` | `0.40516` |
 | `10` | `0.680716` | `0.181843` | `0.039927` | `0.418432` | `1.626827` | `0.18099` | `0.81700` |
-| `11` | `0.690436` | `0.162498` | `0.031178` | `0.422576` | `1.633873` | `0.13019` | `0.86908` |
+| `11` | `0.690435` | `0.162498` | `0.031178` | `0.422576` | `1.633873` | `0.13019` | `0.86908` |
 | `16` | `0.579293` | `0.051472` | `0.003364` | `0.523362` | `1.106869` | — *(not computed past n=11)* | — |
 | `17` | `0.540042` | `0.037582` | `0.001884` | `0.550929` | **`0.980238`** | — | — |
 | `20` | `0.420379` | `0.013161` | `0.000284` | `0.635655` | `0.661331` | — | — |
@@ -121,7 +121,7 @@ To contextualize the finite-$n$ Kleitman–Rothschild layer crossover, we report
 ## 5. What Was Not Run & Explicit Limitations
 
 1. **Computed, not proved (`kernel_authority == 0`):** Every total, ratio, and verdict here is a finite-size computation outside the Lean kernel.
-2. **Not run (`not_run_budget_cap`):** `n = 24` at $\theta = \pi/2$ and $\theta = \pi/4$ was intentionally skipped under the pre-registered `<= 45 min` wall-clock cap because its saturated pilot projected `2,694.34 s` (`44.91 min`) on top of the `381 s` already spent on `n = 3..23` (`> 90%` of the remaining `2,319.73 s` budget). `n = 24` at $\theta = \pi$ completed in full (`1,161.91 s`).
+2. **Not run (`not_run_budget_cap`):** `n = 24` at $\theta = \pi/2$ and $\theta = \pi/4$ was intentionally skipped under the pre-registered `<= 45 min` wall-clock cap because its saturated pilot projected `2,694.34 s` (`44.91 min`) on top of the `380.27 s` already spent on `n = 3..23` (`> 90%` threshold `2,087.76 s`, exceeding the entire `2,319.73 s` remaining budget). `n = 24` at $\theta = \pi$ completed in full (`1,161.91 s`).
 3. **Couplings restricted to $\theta \in \{0, \pi/4, \pi/2, 3\pi/4, \pi\}$:** Our mod-8 cyclotomic SOS reduction covers 8th roots of unity only (unlike Round 6's 33-coupling 64-point NTT for $n \le 20$).
 4. **Canonical `Q_k(n)` vs general height-$k$ posets:** The $n = 12 \dots 24$ combinatorial table counts canonical adjacent-layer orders $Q_k(n)$ and `fullThreeLayerFinset(n)` (`L3_full`), not all labelled height-$k$ posets with skip relations (whose full enumeration stops at $n = 11$ in our local census).
 5. **No external critique:** All definitions match `PhysProof/Foundations/Pregeometry/FullThreeLayerOscillatingSum4D.lean` and `CanonicalKQuasiLayerLinkSum.lean`; no external paper or calculation is critiqued.

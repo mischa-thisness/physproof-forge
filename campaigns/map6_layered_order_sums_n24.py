@@ -20,7 +20,7 @@ Exact mathematical foundation (matching `PhysProof/Foundations/Pregeometry/FullT
      invert uniquely to exact non-negative mod-8 action histograms c_0..c_7, and perform exact
      Z[x]/(x^8 - 1) binomial inversion (`layeredOrdersFinset` -> `fullThreeLayerFinset`).
   4. Independent cross-checks: pure-Python CPU oracle (n = 3..12), Round-6 exact parity
-     (n = 3..20), dual-engine direct-matrix reference (zero SOS / zero signature weighting),
+     (n = 3..20), dual-engine direct-matrix reference (zero SOS),
      and per-group modular orbit-weight checksums sum(w) == 2^((a-1)*b) (mod p_m).
 
 Every numerical output is strictly labelled "computed, not proved" (`kernel_authority == 0`).
@@ -3631,7 +3631,7 @@ class Map6CudaEngine:
         return self._reconstruct_group(a, b, c_sorted, raw, pi_only=pi_only), meta
 
     # ------------------------------------------------------------------
-    # Independent Direct-Matrix Reference Engine (Zero SOS, Zero sig-max!)
+    # Independent Direct-Matrix Reference Engine (Zero SOS)
     # ------------------------------------------------------------------
     def run_direct_matrix_reference(
         self,
