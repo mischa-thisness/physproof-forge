@@ -556,10 +556,15 @@ def assert_rtl_mutation_floor(
             f"Inconsistent RTL mutant accounting: killed={killed}, survived={survived}, "
             f"build_errors={build_errors}, tested={tested}"
         )
-    if yosys_undecided < 0 or yosys_equiv_not_proven < 0 or (yosys_equiv_not_proven + yosys_undecided) != tested:
+    if yosys_undecided < 0 or yosys_equiv_not_proven < 0 or (yosys_equiv_not_proven + yosys_undecided) > tested:
         raise MetalFuzzGuardError(
-            f"Yosys equivalence check incomplete: unproven={yosys_equiv_not_proven}, "
+            f"Inconsistent Yosys verdict accounting: unproven={yosys_equiv_not_proven}, "
             f"undecided={yosys_undecided}, tested={tested}"
+        )
+    if yosys_equiv_not_proven != tested:
+        raise MetalFuzzGuardError(
+            f"Yosys equivalence check incomplete (not flagged as unproven): "
+            f"{yosys_equiv_not_proven}/{tested} (undecided={yosys_undecided})"
         )
     assert_yosys_verdicts_honest(rtl)
     expected_rate = killed / tested

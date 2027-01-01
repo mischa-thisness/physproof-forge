@@ -5115,6 +5115,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_timeout_classified_undecided_fails_closed",
         description="Allows Yosys timeout (rc=124) to be mislabeled as unproven instead of undecided",
     ),
+    GuardMutant(
+        mutant_id="metal_fuzz_yosys_undecided_counts_toward_floor",
+        rel_path="campaigns/metal_smt_silicon_fuzz.py",
+        anchor="    if yosys_equiv_not_proven != tested:",
+        replacement="    if (yosys_equiv_not_proven + yosys_undecided) != tested:",
+        positive_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_rtl_mutation_floor_passes_honest_receipt",
+        negative_test="tests.test_metal_smt_silicon_fuzz.TestMetalSmtSiliconFuzzGuards.test_yosys_undecided_rejected_by_rtl_mutation_floor",
+        description="Allows undecided/timed-out Yosys equivalence checks to count toward the strict unproven floor in assert_rtl_mutation_floor",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
