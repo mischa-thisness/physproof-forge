@@ -719,10 +719,12 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
         lo_mu = l_out_f.mean(dim=1, keepdim=True, dtype=torch.float64).to(dtype=torch.float32)
         li_mu = l_in_f.mean(dim=1, keepdim=True, dtype=torch.float64).to(dtype=torch.float32)
 
-        out_z = (out_f - out_mu) * sqrt_n
-        in_z = (in_f - in_mu) * sqrt_n
-        lo_z = (l_out_f - lo_mu) * sqrt_n
-        li_z = (l_in_f - li_mu) * sqrt_n
+        # asinh() stays strictly linear for O(1) degree fluctuations (e.g. bayes_2layer_hetero)
+        # while smoothly compressing sqrt(N) macroscopic cone spread across N=128..2560.
+        out_z = torch.asinh((out_f - out_mu) * sqrt_n)
+        in_z = torch.asinh((in_f - in_mu) * sqrt_n)
+        lo_z = torch.asinh((l_out_f - lo_mu) * sqrt_n)
+        li_z = torch.asinh((l_in_f - li_mu) * sqrt_n)
 
         # Non-maximal / non-minimal centered degree fluctuations (isolates bulk & 2-layer dispersion)
         has_out = (out_deg > 0.5).to(dtype=torch.float32)
@@ -731,8 +733,10 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
         n_has_in = has_in.sum(dim=1, keepdim=True, dtype=torch.float64).clamp(min=1.0)
         out_pos_mu = ((out_f * has_out).sum(dim=1, keepdim=True, dtype=torch.float64) / n_has_out).to(dtype=torch.float32)
         in_pos_mu = ((in_f * has_in).sum(dim=1, keepdim=True, dtype=torch.float64) / n_has_in).to(dtype=torch.float32)
-        out_pos_z = has_out * (out_f - out_pos_mu) * sqrt_n
-        in_pos_z = has_in * (in_f - in_pos_mu) * sqrt_n
+        out_pos_z_raw = has_out * (out_f - out_pos_mu) * sqrt_n
+        in_pos_z_raw = has_in * (in_f - in_pos_mu) * sqrt_n
+        out_pos_z = torch.asinh(out_pos_z_raw)
+        in_pos_z = torch.asinh(in_pos_z_raw)
 
         two_out_f = two_hop_out / denom2
         two_in_f = two_hop_in / denom2
@@ -780,26 +784,33 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             dim=-1,
         )  # [B, N, 26]
 
-        # 8 high-precision per-graph scalar moments computed in FP64 (strictly from A & L)
+        # Strictly N-invariant intensive observables (f2, f3) for PeriodicScalarEncoder [B, 2];
+        # N-dependent observables (f_link, dispersion, Fano, log N) stay strictly smooth (ZERO Fourier harmonics!).
         f2 = (2.0 * out_deg.sum(dim=1, dtype=torch.float64) / float(max(n_pts * (n_pts - 1), 1)))
         f_link = (2.0 * link_out.sum(dim=1, dtype=torch.float64) / float(max(n_pts * (n_pts - 1), 1)))
         f3 = (6.0 * mid_chains.sum(dim=1, dtype=torch.float64) / float(max(n_pts * (n_pts - 1) * max(n_pts - 2, 1), 1)))
         # Exact Fano/dispersion moments on non-maximal out-degrees & non-minimal in-degrees
-        out_pos_var = ((out_pos_z.to(torch.float64) ** 2) * has_out.to(torch.float64)).sum(dim=1) / n_has_out.squeeze(1)
-        in_pos_var = ((in_pos_z.to(torch.float64) ** 2) * has_in.to(torch.float64)).sum(dim=1) / n_has_in.squeeze(1)
-        out_pos_std = torch.sqrt(out_pos_var + 1e-12)
-        in_pos_std = torch.sqrt(in_pos_var + 1e-12)
-        # Expected binomial reference variance for f2-matched dispersion excess
+        out_pos_var = ((out_pos_z_raw.to(torch.float64) ** 2) * has_out.to(torch.float64)).sum(dim=1) / n_has_out.squeeze(1)
+        in_pos_var = ((in_pos_z_raw.to(torch.float64) ** 2) * has_in.to(torch.float64)).sum(dim=1) / n_has_in.squeeze(1)
+        out_pos_std = torch.log1p(torch.sqrt(out_pos_var + 1e-12))
+        in_pos_std = torch.log1p(torch.sqrt(in_pos_var + 1e-12))
+        # Expected binomial reference variance for f2-matched dispersion excess (log1p-stabilized across N)
         out_pos_p = out_pos_mu.squeeze(1).to(torch.float64).clamp(1e-6, 1.0 - 1e-6)
         in_pos_p = in_pos_mu.squeeze(1).to(torch.float64).clamp(1e-6, 1.0 - 1e-6)
-        out_fano = out_pos_var / (out_pos_p * (1.0 - out_pos_p) + 1e-6)
-        in_fano = in_pos_var / (in_pos_p * (1.0 - in_pos_p) + 1e-6)
+        out_fano = torch.log1p(out_pos_var / (out_pos_p * (1.0 - out_pos_p) + 1e-6))
+        in_fano = torch.log1p(in_pos_var / (in_pos_p * (1.0 - in_pos_p) + 1e-6))
         log_n_g = torch.full((bsz,), log_n_val, dtype=torch.float64, device=A.device)
 
-        raw_moments = torch.stack(
-            (f2, f_link, f3, out_pos_std, in_pos_std, out_fano, in_fano, log_n_g),
+        intensive_moments = torch.stack((f2, f3), dim=-1).to(dtype=torch.float32)  # [B, 2]
+        smooth_moments = torch.stack(
+            (f_link, out_pos_std, in_pos_std, out_fano, in_fano),
             dim=-1,
-        ).to(dtype=torch.float32)  # [B, 8]
+        ).to(dtype=torch.float32)  # [B, 5]
+        smooth_with_size = torch.cat(
+            (smooth_moments, log_n_g.unsqueeze(-1).to(dtype=torch.float32)),
+            dim=-1,
+        )  # [B, 6]
+        raw_moments = torch.cat((intensive_moments, smooth_moments), dim=-1)  # [B, 7]
 
         return {
             "A": A,
@@ -821,6 +832,9 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             "out_pos_z": out_pos_z,
             "in_pos_z": in_pos_z,
             "node_x": node_x,
+            "intensive_moments": intensive_moments,
+            "smooth_moments": smooth_moments,
+            "smooth_with_size": smooth_with_size,
             "raw_moments": raw_moments,
         }
 
@@ -895,14 +909,31 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             return torch.cat((x, s, c), dim=-1)
 
     class MultiTaskOrderHead(nn.Module):
-        """Multi-task prediction head with strictly continuous dim_pred and multi-scale moment skip."""
+        """Multi-task prediction head with strictly continuous dim_pred and intensive moment skip.
 
-        def __init__(self, in_dim: int, moment_dim: int, hidden_dim: int = 256, dropout: float = 0.05) -> None:
+        Only strictly scale-intensive observables (``periodic_dim``) pass through
+        ``PeriodicScalarEncoder``; optional ``smooth_scalars`` (such as smooth unencoded
+        ``log(N)/log(2048)`` or global motif vectors) bypass Fourier harmonics completely so
+        extrapolation to unseen sizes ``N`` never suffers periodic bias aliasing.
+        """
+
+        def __init__(
+            self,
+            in_dim: int,
+            moment_dim: int,
+            *,
+            smooth_dim: int = 0,
+            num_freqs: int = 4,
+            hidden_dim: int = 256,
+            dropout: float = 0.05,
+        ) -> None:
             super().__init__()
-            self.moment_enc = PeriodicScalarEncoder(moment_dim, num_freqs=6)
+            self.moment_dim = int(moment_dim)
+            self.smooth_dim = int(smooth_dim)
+            self.moment_enc = PeriodicScalarEncoder(moment_dim, num_freqs=num_freqs)
             m_enc_dim = self.moment_enc.out_dim
             self.mlp = nn.Sequential(
-                nn.Linear(in_dim + m_enc_dim, hidden_dim),
+                nn.Linear(in_dim + m_enc_dim + self.smooth_dim, hidden_dim),
                 nn.LayerNorm(hidden_dim),
                 nn.GELU(),
                 nn.Dropout(dropout),
@@ -914,16 +945,21 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             self.spacetime_head = nn.Linear(mid, 1)
             self.dim_head = nn.Linear(mid, 1)
             self.curv_head = nn.Linear(mid, 1)
-            # Clean un-LayerNormed linear skip from multi-scale periodic moments preserves 1e-3 resolution
+            # Clean un-LayerNormed linear skip strictly on N-invariant intensive periodic moments (f2, f3)
             self.moment_skip = nn.Linear(m_enc_dim, 3)
             # Initialize continuous dim_pred near midpoint 3.5 of {2, 3, 4, 5}
             nn.init.constant_(self.dim_head.bias, 3.5)
             nn.init.zeros_(self.moment_skip.bias)
             nn.init.normal_(self.moment_skip.weight, mean=0.0, std=0.02)
 
-        def forward(self, pooled: Any, moments: Any) -> dict[str, Any]:
+        def forward(self, pooled: Any, moments: Any, smooth_scalars: Any | None = None) -> dict[str, Any]:
             m_feat = self.moment_enc(moments)
-            z = self.mlp(torch.cat((pooled, m_feat), dim=-1))
+            parts = [pooled, m_feat]
+            if self.smooth_dim > 0:
+                if smooth_scalars is None:
+                    raise OrderModelGuardError("MultiTaskOrderHead expected smooth_scalars when smooth_dim > 0")
+                parts.append(smooth_scalars)
+            z = self.mlp(torch.cat(parts, dim=-1))
             skip = self.moment_skip(m_feat)
             spacetime_logit = self.spacetime_head(z).squeeze(-1) + skip[:, 0]
             dim_pred = self.dim_head(z).squeeze(-1) + skip[:, 1]
@@ -993,7 +1029,9 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
                 [DualCausalMPNNLayer(hidden_dim, num_layers, dropout=dropout) for _ in range(num_layers)]
             )
             self.readout = SymmetricMultiStatReadout(hidden_dim, num_heads=readout_heads)
-            self.head = MultiTaskOrderHead(self.readout.out_dim, moment_dim=8, hidden_dim=256, dropout=dropout)
+            self.head = MultiTaskOrderHead(
+                self.readout.out_dim, moment_dim=2, smooth_dim=6, hidden_dim=256, dropout=dropout
+            )
 
         def forward(self, adj: Any) -> dict[str, Any]:
             A = _normalize_adj_input(adj)
@@ -1010,11 +1048,21 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
                 h = layer(h, A_fut, A_past, L_fut, L_past)
 
             pooled = self.readout(h)
-            return self.head(pooled, base["raw_moments"])
+            return self.head(pooled, base["intensive_moments"], base["smooth_with_size"])
 
     # -----------------------------------------------------------------------
     # Architecture 2: CausalRelationTransformer (Relation-Biased Attention)
     # -----------------------------------------------------------------------
+    def _interval_bucket_offset(A2_mat: Any) -> Any:
+        """Pure on-device uint8 mapping of interval size I >= 1 to {0..5} (zero H2D copies)."""
+        return (
+            (A2_mat >= 1.5).to(torch.uint8)
+            + (A2_mat >= 2.5).to(torch.uint8)
+            + (A2_mat >= 3.5).to(torch.uint8)
+            + (A2_mat >= 7.5).to(torch.uint8)
+            + (A2_mat >= 31.5).to(torch.uint8)
+        )
+
     def _compute_relation_buckets(A_bool: Any, L_bool: Any, A2: Any) -> Any:
         """Compute strictly equivariant 16-way causal relation & interval-size bucket matrix [B, N, N] uint8.
 
@@ -1034,40 +1082,114 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
         AT_bool = A_bool.transpose(1, 2)
         LT_bool = L_bool.transpose(1, 2)
 
-        # Future non-link interval buckets (4..9)
         fnl = A_bool & ~L_bool
-        rel = torch.where(fnl & (A2 < 1.5), torch.tensor(4, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(fnl & (A2 >= 1.5) & (A2 < 2.5), torch.tensor(5, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(fnl & (A2 >= 2.5) & (A2 < 3.5), torch.tensor(6, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(fnl & (A2 >= 3.5) & (A2 < 7.5), torch.tensor(7, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(fnl & (A2 >= 7.5) & (A2 < 31.5), torch.tensor(8, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(fnl & (A2 >= 31.5), torch.tensor(9, dtype=torch.uint8, device=dev), rel)
-
-        # Past non-link interval buckets (10..15)
         pnl = AT_bool & ~LT_bool
-        rel = torch.where(pnl & (A2_t < 1.5), torch.tensor(10, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(pnl & (A2_t >= 1.5) & (A2_t < 2.5), torch.tensor(11, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(pnl & (A2_t >= 2.5) & (A2_t < 3.5), torch.tensor(12, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(pnl & (A2_t >= 3.5) & (A2_t < 7.5), torch.tensor(13, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(pnl & (A2_t >= 7.5) & (A2_t < 31.5), torch.tensor(14, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(pnl & (A2_t >= 31.5), torch.tensor(15, dtype=torch.uint8, device=dev), rel)
-
-        # Links (2, 3) and self diagonal (0)
-        rel = torch.where(L_bool, torch.tensor(2, dtype=torch.uint8, device=dev), rel)
-        rel = torch.where(LT_bool, torch.tensor(3, dtype=torch.uint8, device=dev), rel)
-        diag_idx = torch.arange(n_pts, device=dev)
-        rel[:, diag_idx, diag_idx] = 0
+        rel = torch.where(fnl, (4 + _interval_bucket_offset(A2)).to(torch.uint8), rel)
+        rel = torch.where(pnl, (10 + _interval_bucket_offset(A2_t)).to(torch.uint8), rel)
+        rel.masked_fill_(L_bool, 2)
+        rel.masked_fill_(LT_bool, 3)
+        rel.diagonal(dim1=1, dim2=2).zero_()
         return rel
 
+    class _ZeroAtomicBucketMassReduce(torch.autograd.Function):
+        """2-stage split-column bucket-mass reduction + coalesced gather backward (zero hot atomics).
+
+        Splits the key axis ``N`` into disjoint blocks of width ``<= 32`` before scattering into
+        per-block histograms ``[B, H, Qc, G, 16]`` and summing over ``G`` in FP64 — cutting CUDA
+        atomic contention on the dominant spacelike bucket by ``> 32x`` with zero ``one_hot``
+        expansion and zero non-contiguous transpose copies. Saves ONLY the 1-byte ``uint8``
+        ``rel_c`` tensor; backward is a single coalesced ``torch.gather``.
+        """
+
+        @staticmethod
+        def forward(ctx: Any, attn_d: Any, rel_c: Any) -> Any:
+            ctx.save_for_backward(rel_c)
+            bsz, num_heads, qc_len, n_pts = attn_d.shape
+            col_blk = 32
+            n_grp = (n_pts + col_blk - 1) // col_blk
+            pad = n_grp * col_blk - n_pts
+            # Sub-chunk along Q inside forward so ephemeral [B, H, q_sub, G, 16] stays <= 16 MB
+            q_step = 256 if qc_len > 256 else qc_len
+            parts: list[Any] = []
+            for qs in range(0, qc_len, q_step):
+                qe = min(qc_len, qs + q_step)
+                a_sub = attn_d[:, :, qs:qe, :].contiguous()
+                r_sub = rel_c[:, qs:qe, :].to(dtype=torch.long)
+                if pad > 0:
+                    a_sub = F.pad(a_sub, (0, pad))
+                    r_sub = F.pad(r_sub, (0, pad))
+                sub_q = qe - qs
+                a_g = a_sub.view(bsz, num_heads, sub_q, n_grp, col_blk)
+                r_g = r_sub.view(bsz, 1, sub_q, n_grp, col_blk).expand(bsz, num_heads, sub_q, n_grp, col_blk)
+                tmp = torch.zeros(
+                    (bsz, num_heads, sub_q, n_grp, NUM_RELATION_BUCKETS),
+                    dtype=attn_d.dtype,
+                    device=attn_d.device,
+                )
+                tmp.scatter_add_(-1, r_g, a_g)
+                parts.append(tmp.sum(dim=-2, dtype=torch.float64).to(dtype=attn_d.dtype))
+            return torch.cat(parts, dim=2) if len(parts) > 1 else parts[0]
+
+        @staticmethod
+        def backward(ctx: Any, grad_out: Any) -> tuple[Any, None]:
+            (rel_c,) = ctx.saved_tensors
+            bsz, num_heads, qc_len, _ = grad_out.shape
+            n_pts = int(rel_c.shape[-1])
+            idx = rel_c.to(dtype=torch.long).unsqueeze(1).expand(bsz, num_heads, qc_len, n_pts)
+            grad_attn = torch.gather(grad_out.contiguous(), -1, idx)
+            return grad_attn, None
+
+    class _ZeroAtomicRelBiasLookup(torch.autograd.Function):
+        """Read-only relation bias lookup in forward + 2-stage split-block reduction in backward.
+
+        Eliminates 1M-thread CUDA ``index_put_`` atomic contention on ``rel_bias[1, h]``
+        (spacelike pairs) during backward by reducing in disjoint 64-element blocks (<= 8 MB
+        ephemeral scratch) and summing blocks in FP64.
+        """
+
+        @staticmethod
+        def forward(ctx: Any, rel_bias: Any, rel_c: Any) -> Any:
+            ctx.save_for_backward(rel_c)
+            return rel_bias[rel_c.to(dtype=torch.long)].permute(0, 3, 1, 2).contiguous()
+
+        @staticmethod
+        def backward(ctx: Any, grad_bias: Any) -> tuple[Any, None]:
+            (rel_c,) = ctx.saved_tensors
+            bsz, num_heads, qc_len, n_pts = grad_bias.shape
+            total_el = qc_len * n_pts
+            blk = 64
+            n_blk = (total_el + blk - 1) // blk
+            pad = n_blk * blk - total_el
+            g_flat = grad_bias.reshape(bsz, num_heads, total_el)
+            r_flat = rel_c.reshape(bsz, total_el).to(dtype=torch.long)
+            if pad > 0:
+                g_flat = F.pad(g_flat, (0, pad))
+                r_flat = F.pad(r_flat, (0, pad))
+            g_blk = g_flat.view(bsz, num_heads, n_blk, blk)
+            r_blk = r_flat.view(bsz, 1, n_blk, blk).expand(bsz, num_heads, n_blk, blk)
+
+            acc = torch.zeros((num_heads, NUM_RELATION_BUCKETS), dtype=torch.float64, device=grad_bias.device)
+            s_step = 4096
+            for ss in range(0, n_blk, s_step):
+                se = min(n_blk, ss + s_step)
+                tmp = torch.zeros(
+                    (bsz, num_heads, se - ss, NUM_RELATION_BUCKETS),
+                    dtype=grad_bias.dtype,
+                    device=grad_bias.device,
+                )
+                tmp.scatter_add_(-1, r_blk[:, :, ss:se, :], g_blk[:, :, ss:se, :])
+                acc = acc + tmp.sum(dim=(0, 2), dtype=torch.float64)
+            return acc.transpose(0, 1).to(dtype=grad_bias.dtype).contiguous(), None
+
     class RelationBiasedAttentionLayer(nn.Module):
-        """Pre-LN relation-biased MHA with chunked query execution and exact edge-conditioned values."""
+        """Pre-LN relation-biased MHA with dense-up-to-1024 / chunked-512 execution and split-block reduction."""
 
         def __init__(
             self,
             hidden_dim: int,
             num_heads: int,
             num_layers: int,
-            chunk_size: int = 256,
+            chunk_size: int = 512,
             dropout: float = 0.05,
         ) -> None:
             super().__init__()
@@ -1111,31 +1233,24 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
 
             # Transpose edge value table once: [H, 16, d_h]
             e_val = self.rel_val.permute(1, 0, 2).contiguous()
-            step = n_pts if n_pts <= 512 else max(64, self.chunk_size)
+            # Unchunked single-pass up to N=1024; 512-row chunks for N > 1024 (bounds VRAM cleanly at N=2560)
+            step = n_pts if n_pts <= 1024 else max(256, min(self.chunk_size, 512))
             chunks_out: list[Any] = []
             for start in range(0, n_pts, step):
                 end = min(n_pts, start + step)
                 q_c = q[:, :, start:end, :]  # [B, H, Qc, d_h]
-                rel_c = rel_buckets[:, start:end, :].to(dtype=torch.long)  # [B, Qc, N]
-                # Pairwise attention logits + relation/interval structural bias
+                rel_c = rel_buckets[:, start:end, :].contiguous()  # [B, Qc, N] uint8
+                # Pairwise attention logits + split-block relation/interval structural bias
                 logits = torch.matmul(q_c, k_t) * self.scale  # [B, H, Qc, N]
-                bias_c = self.rel_bias[rel_c].permute(0, 3, 1, 2)  # [B, H, Qc, N]
+                bias_c = _ZeroAtomicRelBiasLookup.apply(self.rel_bias, rel_c)  # [B, H, Qc, N]
                 attn = torch.softmax(logits + bias_c, dim=-1)
                 attn_d = self.attn_drop(attn)
 
                 # Standard node value aggregation
                 out_c = torch.matmul(attn_d, v)  # [B, H, Qc, d_h]
 
-                # Exact edge-conditioned value aggregation via O(16) bucket-mass scatter_add:
-                # sum_j attn[i,j] * E_val[R[i,j]] == sum_{r=0..15} (sum_{j:R[i,j]=r} attn[i,j]) * E_val[r]
-                qc_len = end - start
-                idx_exp = rel_c.unsqueeze(1).expand(bsz, self.num_heads, qc_len, n_pts)
-                bucket_mass = torch.zeros(
-                    (bsz, self.num_heads, qc_len, NUM_RELATION_BUCKETS),
-                    dtype=attn_d.dtype,
-                    device=attn_d.device,
-                )
-                bucket_mass.scatter_add_(-1, idx_exp, attn_d)
+                # Exact split-block edge-conditioned value aggregation (zero hot atomics)
+                bucket_mass = _ZeroAtomicBucketMassReduce.apply(attn_d, rel_c)  # [B, H, Qc, 16]
                 edge_out_c = torch.matmul(bucket_mass, e_val.unsqueeze(0))  # [B, H, Qc, d_h]
                 chunks_out.append(out_c + edge_out_c)
 
@@ -1210,7 +1325,7 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             num_heads: int = 8,
             num_layers: int = 4,
             pma_seeds: int = 4,
-            chunk_size: int = 256,
+            chunk_size: int = 512,
             dropout: float = 0.05,
         ) -> None:
             super().__init__()
@@ -1241,7 +1356,9 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
                 ]
             )
             self.readout = SetAttentionReadout(hidden_dim, num_heads=num_heads, num_seeds=pma_seeds)
-            self.head = MultiTaskOrderHead(self.readout.out_dim, moment_dim=8, hidden_dim=256, dropout=dropout)
+            self.head = MultiTaskOrderHead(
+                self.readout.out_dim, moment_dim=2, smooth_dim=6, hidden_dim=256, dropout=dropout
+            )
 
         def forward(self, adj: Any) -> dict[str, Any]:
             A = _normalize_adj_input(adj)
@@ -1253,7 +1370,7 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
                 h = layer(h, rel_buckets)
 
             pooled = self.readout(h)
-            return self.head(pooled, base["raw_moments"])
+            return self.head(pooled, base["intensive_moments"], base["smooth_with_size"])
 
     # -----------------------------------------------------------------------
     # Architecture 3: MotifDeepSetNet (Pattern-Count & Local Subgraph Profile)
@@ -1434,8 +1551,8 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             ),
             dim=-1,
         ).to(dtype=torch.float32)  # [B, 50]
-        global_motif_x = torch.cat((glob_core, base["raw_moments"]), dim=-1)  # [B, 58]
-        return node_motif_x, global_motif_x
+        global_motif_x = torch.cat((glob_core, base["raw_moments"]), dim=-1)  # [B, 57] (zero raw size!)
+        return node_motif_x, global_motif_x, glob_core
 
     class ResidualLNBlock(nn.Module):
         def __init__(self, dim: int, hidden_mult: int = 2, num_blocks: int = 3, dropout: float = 0.05) -> None:
@@ -1486,7 +1603,7 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
                 nn.GELU(),
             )
             self.global_enc = nn.Sequential(
-                nn.Linear(58, hidden_dim),
+                nn.Linear(57, hidden_dim),
                 nn.LayerNorm(hidden_dim),
                 nn.GELU(),
                 nn.Linear(hidden_dim, hidden_dim),
@@ -1502,12 +1619,14 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             self.global_blocks = nn.ModuleList(
                 [ResidualLNBlock(256, hidden_mult=2, num_blocks=num_global_layers, dropout=dropout) for _ in range(num_global_layers)]
             )
-            self.head = MultiTaskOrderHead(256, moment_dim=58, hidden_dim=192, dropout=dropout)
+            # Only the 2 strictly N-invariant observables (f2, f3) enter PeriodicScalarEncoder;
+            # the 55 smooth motif + dispersion features bypass Fourier harmonics and raw size bias!
+            self.head = MultiTaskOrderHead(256, moment_dim=2, smooth_dim=55, hidden_dim=192, dropout=dropout)
 
         def forward(self, adj: Any) -> dict[str, Any]:
             A = _normalize_adj_input(adj)
             base = _compute_base_poset_features(A)
-            node_x, global_x = _compute_gpu_motif_and_interval_profiles(base)
+            node_x, global_x, glob_core = _compute_gpu_motif_and_interval_profiles(base)
 
             h = self.node_in(node_x)
             for blk in self.node_blocks:
@@ -1519,7 +1638,8 @@ def get_model_classes() -> tuple[type[Any], type[Any], type[Any]]:
             for blk in self.global_blocks:
                 fused = blk(fused)
 
-            return self.head(fused, global_x)
+            smooth_x = torch.cat((glob_core, base["smooth_moments"]), dim=-1)  # [B, 55]
+            return self.head(fused, base["intensive_moments"], smooth_x)
 
     return CausalDualMPNN, CausalRelationTransformer, MotifDeepSetNet
 
@@ -2011,6 +2131,52 @@ def _graceful_sigterm_flag() -> Iterator[list[bool]]:
         signal.signal(signal.SIGINT, prev_int)
 
 
+def resolve_default_eval_sizes(
+    task: str,
+    train_sizes: Sequence[int],
+    *,
+    eval_sizes: Sequence[int] | None = None,
+    val_n: int | None = None,
+) -> tuple[int, ...]:
+    """Resolve validation/checkpoint-selection sizes so ``ckpt_best.pt`` tracks the target size.
+
+    Precedence:
+      1. Explicit ``eval_sizes`` if provided (last entry is the primary selection target).
+      2. Explicit ``val_n`` (single-size backward-compatible override).
+      3. Task-aware pre-registered defaults:
+         - ``spacetime`` with ``max(train_sizes) >= 512``: ensures ``1024`` is included as target.
+         - ``curvature_o2`` with ``max(train_sizes) >= 512``: targets ``1650`` (MAP-4b O2 pass size).
+         - ``dim`` with ``256 in train_sizes``: targets ``256`` (O3 target size).
+         - Otherwise (small smoke runs / Bayes calibration): ``(train_sizes[-1],)``.
+    """
+    sizes_t = tuple(int(s) for s in train_sizes)
+    if not sizes_t:
+        raise OrderModelGuardError("train_sizes must be non-empty")
+    if eval_sizes is not None:
+        ev = tuple(int(s) for s in eval_sizes)
+        if not ev or any(s < 2 for s in ev):
+            raise OrderModelGuardError(f"Invalid eval_sizes: {eval_sizes!r}")
+        return ev
+    if val_n is not None:
+        if int(val_n) < 2:
+            raise OrderModelGuardError(f"Invalid val_n: {val_n!r}")
+        return (int(val_n),)
+
+    t_key = str(task).strip().lower()
+    max_s = max(sizes_t)
+    if t_key == "spacetime" and max_s >= 512:
+        if 1024 in sizes_t:
+            return (1024,)
+        return (sizes_t[-1], 1024)
+    if t_key == "curvature_o2" and max_s >= 512:
+        if 1650 in sizes_t:
+            return (1650,)
+        return (sizes_t[-1], 1650) if sizes_t[-1] != 1650 else (1650,)
+    if t_key == "dim" and 256 in sizes_t:
+        return (256,)
+    return (sizes_t[-1],)
+
+
 def train_order_model(
     *,
     arch: str,
@@ -2026,6 +2192,7 @@ def train_order_model(
     ckpt_every: int = 50,
     val_count: int = 64,
     val_n: int | None = None,
+    eval_sizes: Sequence[int] | None = None,
     log_every: int = 10,
     resume: str | Path | None = None,
     max_minutes: float | None = None,
@@ -2110,35 +2277,43 @@ def train_order_model(
     )
     pre_guards = run_all_model_guards(model, probe_adj, max_params=MAX_PARAM_BUDGET, seed=seed, n_perms=10)
 
-    # Cache compact validation batches (<= 128 MB) for fast repeated validation without re-generating
-    eff_val_n = int(val_n) if val_n is not None else sizes_t[-1]
-    cached_val: list[tuple[Any, Any, list[dict[str, Any]]]] | None = None
-    if val_count > 0 and (val_count * eff_val_n * eff_val_n) <= 128 * 1024 * 1024:
-        cached_val = []
-        rem = int(val_count)
-        vb_idx = 0
-        while rem > 0:
-            cur_b = min(int(batch_size), rem)
-            if cur_b == 1 and t_key in ("spacetime", "curvature_o2", "bayes_density", "bayes_hetero"):
-                cur_b = 2
-            adj_v, y_v, meta_v = _generate_task_batch(
-                t_key,
-                eff_val_n,
-                cur_b,
-                "val",
-                200001 + vb_idx,
-                torch.device("cpu"),
-                verify_poset=(vb_idx == 0),
-                bayes_p0=bayes_p0,
-                bayes_p1=bayes_p1,
-                bayes_target_z=bayes_target_z,
-                bayes_p_bar=bayes_p_bar,
-                bayes_delta=bayes_delta,
-                bayes_snr_scale=bayes_snr_scale,
-            )
-            cached_val.append((adj_v, y_v, meta_v))
-            rem -= int(y_v.shape[0])
-            vb_idx += 1
+    # Cache compact validation batches (<= 128 MB per eval size) for fast repeated validation
+    eff_eval_sizes = resolve_default_eval_sizes(t_key, sizes_t, eval_sizes=eval_sizes, val_n=val_n)
+    target_eval_n = int(eff_eval_sizes[-1])
+    cached_val_by_n: dict[int, list[tuple[Any, Any, list[dict[str, Any]]]] | None] = {}
+    for ev_n in eff_eval_sizes:
+        ev_bsz = 1 if ev_n >= 2048 else (2 if ev_n >= 1280 else (4 if ev_n >= 1024 else min(int(batch_size), 16)))
+        if ev_bsz == 1 and t_key in ("spacetime", "curvature_o2", "bayes_density", "bayes_hetero") and ev_n < 2048:
+            ev_bsz = 2
+        if val_count > 0 and (val_count * ev_n * ev_n) <= 128 * 1024 * 1024:
+            batches_n: list[tuple[Any, Any, list[dict[str, Any]]]] = []
+            rem = int(val_count)
+            vb_idx = 0
+            while rem > 0:
+                cur_b = min(ev_bsz, rem)
+                if cur_b == 1 and t_key in ("spacetime", "curvature_o2", "bayes_density", "bayes_hetero"):
+                    cur_b = 2
+                adj_v, y_v, meta_v = _generate_task_batch(
+                    t_key,
+                    ev_n,
+                    cur_b,
+                    "val",
+                    200001 + vb_idx,
+                    torch.device("cpu"),
+                    verify_poset=(vb_idx == 0),
+                    bayes_p0=bayes_p0,
+                    bayes_p1=bayes_p1,
+                    bayes_target_z=bayes_target_z,
+                    bayes_p_bar=bayes_p_bar,
+                    bayes_delta=bayes_delta,
+                    bayes_snr_scale=bayes_snr_scale,
+                )
+                batches_n.append((adj_v, y_v, meta_v))
+                rem -= int(y_v.shape[0])
+                vb_idx += 1
+            cached_val_by_n[ev_n] = batches_n
+        else:
+            cached_val_by_n[ev_n] = None
 
     status = "completed"
     latest_ckpt_path = out_path / "ckpt_latest.pt"
@@ -2242,24 +2417,32 @@ def train_order_model(
                 )
             if is_ckpt_step:
                 if val_count > 0:
-                    vm = evaluate_model_on_task(
-                        model,
-                        t_key,
-                        eff_val_n,
-                        val_count,
-                        split="val",
-                        base_seed=200001,
-                        batch_size=min(int(batch_size), 16),
-                        device=dev,
-                        cached_batches=cached_val,
-                        bayes_p0=bayes_p0,
-                        bayes_p1=bayes_p1,
-                        bayes_target_z=bayes_target_z,
-                        bayes_p_bar=bayes_p_bar,
-                        bayes_delta=bayes_delta,
-                        bayes_snr_scale=bayes_snr_scale,
-                    )
+                    per_size_vm: dict[str, dict[str, Any]] = {}
+                    for ev_n in eff_eval_sizes:
+                        ev_bsz = 1 if ev_n >= 2048 else (2 if ev_n >= 1280 else (4 if ev_n >= 1024 else min(int(batch_size), 16)))
+                        vm_n = evaluate_model_on_task(
+                            model,
+                            t_key,
+                            ev_n,
+                            val_count,
+                            split="val",
+                            base_seed=200001,
+                            batch_size=ev_bsz,
+                            device=dev,
+                            cached_batches=cached_val_by_n.get(ev_n),
+                            bayes_p0=bayes_p0,
+                            bayes_p1=bayes_p1,
+                            bayes_target_z=bayes_target_z,
+                            bayes_p_bar=bayes_p_bar,
+                            bayes_delta=bayes_delta,
+                            bayes_snr_scale=bayes_snr_scale,
+                        )
+                        per_size_vm[str(ev_n)] = vm_n
+
+                    vm = dict(per_size_vm[str(target_eval_n)])
                     vm["step"] = cur_step
+                    vm["target_eval_n"] = target_eval_n
+                    vm["per_size"] = per_size_vm
                     val_metrics.append(vm)
                     pm = float(vm["primary_metric"])
                     higher = bool(vm["higher_is_better"])
@@ -2269,9 +2452,13 @@ def train_order_model(
                         or ((not higher) and pm < best_val_metric)
                     )
                     metric_lbl = "val_mae" if t_key == "dim" else "val_acc"
+                    parts_log = [
+                        f"N={ev_n} {metric_lbl}={per_size_vm[str(ev_n)]['primary_metric']:.4f}"
+                        for ev_n in eff_eval_sizes
+                    ]
                     print(
-                        f"[r8-order3] VAL step={cur_step}/{steps} N={eff_val_n} {metric_lbl}={pm:.4f} "
-                        f"val_loss={vm['loss']:.4f} improved={improved}",
+                        f"[r8-order3] VAL step={cur_step}/{steps} {' | '.join(parts_log)} "
+                        f"(target_N={target_eval_n}, val_loss={vm['loss']:.4f}, improved={improved})",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -2293,6 +2480,7 @@ def train_order_model(
                             train_loss_hist=train_loss_hist,
                             val_metrics=val_metrics,
                             best_val_metric=best_val_metric,
+                            extra_meta={"eval_sizes": list(eff_eval_sizes), "target_eval_n": target_eval_n},
                         )
                 latest_sha = save_order_checkpoint(
                     latest_ckpt_path,
@@ -2347,6 +2535,8 @@ def train_order_model(
         "arch_group": ARCH_GROUPS.get(arch, "unknown"),
         "task": t_key,
         "sizes": list(sizes_t),
+        "eval_sizes": list(eff_eval_sizes),
+        "target_eval_n": target_eval_n,
         "start_step": start_step,
         "final_step": cur_step,
         "total_steps": int(steps),
@@ -2739,6 +2929,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--ckpt-every", type=int, default=50)
     p_tr.add_argument("--val-count", type=int, default=64)
     p_tr.add_argument("--val-n", type=int, default=None)
+    p_tr.add_argument("--eval-sizes", type=_parse_int_csv, default=None)
     p_tr.add_argument("--log-every", type=int, default=10)
     p_tr.add_argument("--resume", type=str, default=None)
     p_tr.add_argument("--max-minutes", type=float, default=None)
@@ -2797,6 +2988,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             ckpt_every=args.ckpt_every,
             val_count=args.val_count,
             val_n=args.val_n,
+            eval_sizes=args.eval_sizes,
             log_every=args.log_every,
             resume=args.resume,
             max_minutes=args.max_minutes,
@@ -2876,6 +3068,7 @@ __all__ = [
     "get_model_classes",
     "load_order_checkpoint",
     "main",
+    "resolve_default_eval_sizes",
     "run_all_model_guards",
     "run_bayes_calibration",
     "save_order_checkpoint",

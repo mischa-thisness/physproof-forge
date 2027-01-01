@@ -218,6 +218,8 @@ class TestStdlibAndGuardMutationControls(unittest.TestCase):
                 "spacetime",
                 "--sizes",
                 "128,256,512,1024",
+                "--eval-sizes",
+                "512,1024",
                 "--steps",
                 "100",
                 "--batch-size",
@@ -236,7 +238,20 @@ class TestStdlibAndGuardMutationControls(unittest.TestCase):
         )
         self.assertEqual(args_tr.arch, "mpnn")
         self.assertEqual(args_tr.sizes, (128, 256, 512, 1024))
+        self.assertEqual(args_tr.eval_sizes, (512, 1024))
         self.assertEqual(args_tr.max_minutes, 30.0)
+
+        # Verify task-aware default eval_sizes target selection (O1 -> 1024, O2 -> 1650, O3 -> 256)
+        self.assertEqual(mod.resolve_default_eval_sizes("spacetime", (128, 256, 512)), (512, 1024))
+        self.assertEqual(mod.resolve_default_eval_sizes("spacetime", (128, 256, 512, 1024)), (1024,))
+        self.assertEqual(mod.resolve_default_eval_sizes("curvature_o2", (256, 512, 1024)), (1024, 1650))
+        self.assertEqual(mod.resolve_default_eval_sizes("curvature_o2", (256, 512, 1024, 1650)), (1650,))
+        self.assertEqual(mod.resolve_default_eval_sizes("dim", (128, 256, 512)), (256,))
+        self.assertEqual(mod.resolve_default_eval_sizes("spacetime", (32, 64)), (64,))
+        self.assertEqual(
+            mod.resolve_default_eval_sizes("spacetime", (128, 256, 512), eval_sizes=(512, 1024)),
+            (512, 1024),
+        )
 
         args_bc = parser.parse_args(["bayes-cal", "--arch", "all", "--n-pts", "128", "--steps", "120"])
         self.assertEqual(args_bc.command, "bayes-cal")
@@ -542,6 +557,168 @@ class TestOrderNeuralArchitecturesTorch(unittest.TestCase):
             self.assertIn("32", ev["per_size"])
             self.assertIn("48", ev["per_size"])
             self.assertIsNotNone(ev["flat_vs_flat_null_control"])
+
+    def test_no_high_frequency_size_oscillation_across_unseen_n(self) -> None:
+        """Removing log(N) from PeriodicScalarEncoder prevents high-frequency logit-bias collapse at unseen N."""
+        assert _torch is not None
+        dev = self._torch_device()
+
+        # 1. Structural guard: across ALL 3 architectures, PeriodicScalarEncoder encodes ONLY
+        # the 2 strictly N-invariant observables (f2, f3) — never log(N), f_link, or sqrt(N)-scaled dispersion.
+        for arch in mod.SUPPORTED_ARCHS:
+            model = mod.build_order_model(arch).to(device=dev)
+            self.assertEqual(
+                model.head.moment_enc.in_dim,
+                2,
+                f"{arch} PeriodicScalarEncoder must take only 2 N-invariant moments (f2, f3), got {model.head.moment_enc.in_dim}",
+            )
+            self.assertEqual(model.head.moment_skip.in_features, 2 * (1 + 2 * model.head.moment_enc.num_freqs))
+
+            # 2. Exact synthetic sweep holding intensive moments (f2, f3) fixed while varying size_scalar
+            # finely from N=512 to N=1650 (even with amplified moment_skip weights -> 0 oscillation!).
+            model.eval()
+            with _torch.no_grad():
+                _torch.manual_seed(20270111)
+                pooled = _torch.randn(1, model.head.mlp[0].in_features - model.head.moment_enc.out_dim - model.head.smooth_dim, device=dev)
+                moments = _torch.tensor([[0.10, 0.01]], dtype=_torch.float32, device=dev)
+                # Amplify moment_skip weights 50x to prove high-freq skip has ZERO dependence on size_scalar
+                model.head.moment_skip.weight.mul_(50.0)
+                n_grid = [512, 576, 640, 704, 768, 832, 896, 960, 1024, 1280, 1650]
+                logits_sweep: list[float] = []
+                for n_val in n_grid:
+                    smooth = _torch.zeros((1, model.head.smooth_dim), dtype=_torch.float32, device=dev)
+                    if model.head.smooth_dim == 6:
+                        smooth[0, -1] = float(_torch.log(_torch.tensor(float(n_val))) / _torch.log(_torch.tensor(2048.0)))
+                    out = model.head(pooled, moments, smooth)
+                    logits_sweep.append(float(out["spacetime_logit"].item()))
+                # Second differences must be tiny (no periodic/sinusoidal oscillation as N varies)
+                max_abs_shift = max(abs(v - logits_sweep[0]) for v in logits_sweep)
+                second_diffs = [
+                    abs(logits_sweep[i + 2] - 2.0 * logits_sweep[i + 1] + logits_sweep[i])
+                    for i in range(len(logits_sweep) - 2)
+                ]
+                self.assertLess(max_abs_shift, 0.25, f"{arch} excessive size drift: {logits_sweep}")
+                self.assertLess(max(second_diffs), 0.02, f"{arch} non-smooth size oscillation: {second_diffs}")
+
+        # 3. End-to-end graph check on MotifDeepSetNet & CausalDualMPNN across N=512..1024
+        # on identically-distributed balanced 2-layer posets (fixed p=0.40 -> fixed intensive f2=0.20)
+        for arch in ("mpnn", "motif"):
+            _torch.manual_seed(20270112)
+            model = mod.build_order_model(arch).to(device=dev)
+            model.eval()
+            mean_logits: list[float] = []
+            for n_val in (512, 640, 768, 896, 1024):
+                adjs = []
+                for i in range(4):
+                    s = worlds.generate_layered_order(n_val, 2, 9100 + i, edge_prob=0.40, backend="torch", verify_poset=False)
+                    inp = worlds.to_model_input(s, random.Random(9200 + i), output_backend="torch", verify_poset=False)
+                    adjs.append(inp.adj.to(device=dev, dtype=_torch.uint8))
+                with _torch.no_grad():
+                    out = model(_torch.stack(adjs, dim=0))
+                    mean_logits.append(float(out["spacetime_logit"].mean().item()))
+            shift_512_1024 = abs(mean_logits[-1] - mean_logits[0])
+            sec_d = [
+                abs(mean_logits[i + 2] - 2.0 * mean_logits[i + 1] + mean_logits[i])
+                for i in range(len(mean_logits) - 2)
+            ]
+            self.assertLess(shift_512_1024, 0.30, f"{arch} 512->1024 logit jump too large: {mean_logits}")
+            self.assertLess(max(sec_d), 0.10, f"{arch} 512..1024 oscillatory second diff: {mean_logits}")
+
+    def test_zero_atomic_transformer_matches_reference_forward_and_backward(self) -> None:
+        """Zero-atomic GEMM bucket reduction and rel_bias backward match naive scatter_add_/index exactly."""
+        assert _torch is not None
+        dev = self._torch_device()
+        _torch.manual_seed(20270115)
+        adj_batch = self._make_torch_poset_batch(n_pts=64, batch_size=2, device=dev)
+
+        _, CausalRelationTransformer, _ = mod.get_model_classes()
+        model = CausalRelationTransformer(hidden_dim=64, num_heads=4, num_layers=1, chunk_size=32, dropout=0.0).to(dev)
+        layer = model.layers[0]
+
+        # Compare single attention block against naive scatter_add_ + direct table indexing in FP32
+        h_in = _torch.randn(2, 64, 64, device=dev, requires_grad=True)
+        A = (adj_batch > 0.5).to(dtype=_torch.float32)
+        A2 = _torch.bmm(A, A)
+        L_bool = (A > 0.5) & (A2 < 0.5)
+        # Build rel_buckets using layer forward and compare grad of rel_bias & rel_val
+        h_ref = h_in.detach().clone().requires_grad_(True)
+        rb_ref = layer.rel_bias.detach().clone().requires_grad_(True)
+        rv_ref = layer.rel_val.detach().clone().requires_grad_(True)
+
+        # Compute exact rel_buckets via model's own helper path by running a tiny reference over rel_c
+        rel = _torch.ones((2, 64, 64), dtype=_torch.uint8, device=dev)
+        fnl = (A > 0.5) & ~L_bool
+        pnl = (A.transpose(1, 2) > 0.5) & ~L_bool.transpose(1, 2)
+        A2_t = A2.transpose(1, 2)
+        for mask, mat, off in ((fnl, A2, 4), (pnl, A2_t, 10)):
+            b_off = (
+                (mat >= 1.5).to(_torch.uint8)
+                + (mat >= 2.5).to(_torch.uint8)
+                + (mat >= 3.5).to(_torch.uint8)
+                + (mat >= 7.5).to(_torch.uint8)
+                + (mat >= 31.5).to(_torch.uint8)
+            )
+            rel = _torch.where(mask, (off + b_off).to(_torch.uint8), rel)
+        rel.masked_fill_(L_bool, 2)
+        rel.masked_fill_(L_bool.transpose(1, 2), 3)
+        rel.diagonal(dim1=1, dim2=2).zero_()
+
+        # Fast zero-atomic path
+        out_fast = layer(h_in, rel)
+        g_out = _torch.randn_like(out_fast)
+        (out_fast * g_out).sum().backward()
+        g_h_fast = h_in.grad.detach().clone()
+        g_rb_fast = layer.rel_bias.grad.detach().clone()
+        g_rv_fast = layer.rel_val.grad.detach().clone()
+
+        # Naive reference path using scatter_add_ & direct rel_bias[rel_long]
+        h_n = layer.norm1(h_ref)
+        qkv = layer.qkv(h_n).view(2, 64, 3, 4, 16)
+        q = qkv[:, :, 0].permute(0, 2, 1, 3)
+        k = qkv[:, :, 1].permute(0, 2, 1, 3)
+        v = qkv[:, :, 2].permute(0, 2, 1, 3)
+        rel_l = rel.to(_torch.long)
+        logits = _torch.matmul(q, k.transpose(-2, -1)) * layer.scale + rb_ref[rel_l].permute(0, 3, 1, 2)
+        attn = _torch.softmax(logits, dim=-1)
+        out_v = _torch.matmul(attn, v)
+        bm = _torch.zeros((2, 4, 64, mod.NUM_RELATION_BUCKETS), dtype=attn.dtype, device=dev)
+        bm.scatter_add_(-1, rel_l.unsqueeze(1).expand(2, 4, 64, 64), attn)
+        out_e = _torch.matmul(bm, rv_ref.permute(1, 0, 2).unsqueeze(0))
+        attn_out = (out_v + out_e).permute(0, 2, 1, 3).contiguous().view(2, 64, 64)
+        h_mid = h_ref + layer.out_proj(attn_out)
+        out_ref = h_mid + layer.ffn_fc2(_torch.nn.functional.gelu(layer.ffn_fc1(layer.norm2(h_mid))))
+        (out_ref * g_out).sum().backward()
+
+        self.assertLessEqual(float(_torch.max(_torch.abs(out_fast - out_ref)).item()), 1e-5)
+        self.assertLessEqual(float(_torch.max(_torch.abs(g_h_fast - h_ref.grad)).item()), 1e-5)
+        self.assertLessEqual(float(_torch.max(_torch.abs(g_rb_fast - rb_ref.grad)).item()), 1e-4)
+        self.assertLessEqual(float(_torch.max(_torch.abs(g_rv_fast - rv_ref.grad)).item()), 1e-5)
+
+    def test_eval_sizes_multi_size_checkpoint_selection(self) -> None:
+        assert _torch is not None
+        dev = self._torch_device()
+        with tempfile.TemporaryDirectory() as td:
+            rep = mod.train_order_model(
+                arch="mpnn",
+                task="spacetime",
+                sizes=(32,),
+                eval_sizes=(32, 48),
+                steps=2,
+                batch_size=4,
+                seed=20270101,
+                out_dir=Path(td) / "ms",
+                ckpt_every=2,
+                val_count=4,
+                device=dev,
+                model_kwargs={"hidden_dim": 64, "num_layers": 1, "dropout": 0.0},
+                invariance_probe_n=32,
+            )
+            self.assertEqual(rep["eval_sizes"], [32, 48])
+            self.assertEqual(rep["target_eval_n"], 48)
+            self.assertIn("32", rep["last_val_metrics"]["per_size"])
+            self.assertIn("48", rep["last_val_metrics"]["per_size"])
+            self.assertIsNotNone(rep["best_ckpt"])
+            self.assertIsNotNone(rep["best_ckpt_sha256"])
 
 
 if __name__ == "__main__":
