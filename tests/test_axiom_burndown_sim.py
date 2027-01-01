@@ -37,6 +37,22 @@ def _resolve_physproof_checkout() -> Path | None:
 
 PHYSPROOF_DIR = _resolve_physproof_checkout()
 
+# Every module that keeps a gap on purpose, by name: one dropped, added or swapped fails the test.
+REGISTERED_MODULES: frozenset[str] = frozenset(
+    {
+        "PhysProof.Foundations.Awareness.Sun",
+        "PhysProof.Foundations.Cognition.AwarenessBridge",
+        "PhysProof.Foundations.Metatheory.ChiangTest",
+        "PhysProof.Foundations.Metatheory.CompressionIntelligence",
+        "PhysProof.Foundations.Metatheory.GlobalWorkspace",
+        "PhysProof.Foundations.Metatheory.HonestGaps",
+        "PhysProof.Foundations.Metatheory.LanguageOfThought",
+        "PhysProof.Foundations.Metatheory.PvsNPCompiled",
+        "PhysProof.Foundations.Metatheory.TaoICM",
+        "PhysProof.Foundations.Metatheory.TegmarkIPAM",
+    }
+)
+
 
 def _make_synthetic_physproof(root: Path, *, num_perm: int = 12, include_grid_area_law: bool = False) -> None:
     reg = root / "PhysProof" / "Validation" / "PermanentSorryRegistry.lean"
@@ -176,14 +192,14 @@ class TestAxiomBurndownSim(unittest.TestCase):
             with self.assertRaises(ModelPolicyViolationError):
                 build_frontier_burndown_plan(repo, policy_model="flash")
 
-    def test_eleven_module_registry_and_grid_area_law_manuscript_classification(self) -> None:
+    def test_ten_module_registry_and_grid_area_law_manuscript_classification(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
-            _make_synthetic_physproof(repo, num_perm=11, include_grid_area_law=True)
+            _make_synthetic_physproof(repo, num_perm=10, include_grid_area_law=True)
             protected = parse_permanent_sorry_registry(repo)
             self.assertEqual(len(protected), MIN_PROTECTED_PERMANENT_SORRY_MODULES)
             scan = scan_real_corpus_frontier(repo)
-            self.assertEqual(scan["protected_permanent_count"], 11)
+            self.assertEqual(scan["protected_permanent_count"], 10)
             self.assertEqual(scan["excluded_protected_sorry_hits"], 1)
             self.assertEqual(scan["open_manuscript_sorry_count"], 1)
             self.assertEqual(
@@ -216,28 +232,28 @@ class TestAxiomBurndownSim(unittest.TestCase):
             with self.assertRaises(ProtectedPermanentSorryError):
                 parse_permanent_sorry_registry(repo)
 
-            # 2. Truncated below 11 modules (10 entries) must fail closed
-            mods_10 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 11)]
+            # 2. Truncated below 10 modules (9 entries) must fail closed
+            mods_9 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 10)]
             reg.write_text(
-                "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods_10) + "\n]\n",
+                "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods_9) + "\n]\n",
                 encoding="utf-8",
             )
             with self.assertRaises(ProtectedPermanentSorryError):
                 parse_permanent_sorry_registry(repo)
 
-            # 3. Commented-out 11th entry must NOT spoof the count
+            # 3. Commented-out 10th entry must NOT spoof the count
             reg.write_text(
                 "meta def permanentSorryModules : List Lean.Name := [\n  "
-                + ",\n  ".join(mods_10)
-                + ",\n  -- `PhysProof.Foundations.Metatheory.Perm11\n]\n",
+                + ",\n  ".join(mods_9)
+                + ",\n  -- `PhysProof.Foundations.Metatheory.Perm10\n]\n",
                 encoding="utf-8",
             )
             with self.assertRaises(ProtectedPermanentSorryError):
                 parse_permanent_sorry_registry(repo)
 
-            # 4. Duplicate entry in an otherwise 11-module registry must fail closed
-            mods_11 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 12)]
-            mods_dup = mods_11 + [mods_11[0]]
+            # 4. Duplicate entry in an otherwise 10-module registry must fail closed
+            mods_10 = [f"`PhysProof.Foundations.Metatheory.Perm{i}" for i in range(1, 11)]
+            mods_dup = mods_10 + [mods_10[0]]
             reg.write_text(
                 "meta def permanentSorryModules : List Lean.Name := [\n  " + ",\n  ".join(mods_dup) + "\n]\n",
                 encoding="utf-8",
@@ -248,7 +264,7 @@ class TestAxiomBurndownSim(unittest.TestCase):
             # 5. Tampered residual token inside permanentSorryModules must fail closed
             reg.write_text(
                 "meta def permanentSorryModules : List Lean.Name := [\n  "
-                + ",\n  ".join(mods_11)
+                + ",\n  ".join(mods_10)
                 + ",\n  `Bogus.External.Mod\n]\n",
                 encoding="utf-8",
             )
@@ -259,7 +275,8 @@ class TestAxiomBurndownSim(unittest.TestCase):
         if PHYSPROOF_DIR is None:
             self.skipTest("PhysProof checkout not present locally")
         scan = scan_real_corpus_frontier(PHYSPROOF_DIR)
-        self.assertEqual(scan["protected_permanent_count"], 11)
+        self.assertEqual(scan["protected_permanent_count"], 10)
+        self.assertEqual(set(scan["protected_permanent_modules"]), REGISTERED_MODULES)
         self.assertEqual(scan["open_sorry_count"], 1)
         self.assertEqual(scan["open_manuscript_sorry_count"], 1)
         self.assertIn("PhysProof.Targets.Grid.GridAreaLaw", scan["open_manuscript_sorry_modules"])

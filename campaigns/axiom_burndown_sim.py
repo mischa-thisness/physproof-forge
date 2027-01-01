@@ -38,7 +38,7 @@ from guards.pple_receipt import assert_zero_pii
 SCHEMA_FRONTIER_BURNDOWN = "physproof-frontier-burndown-sim/v1"
 TRUST_TIER_CLASS_C = "class_c_empirical_unverified_by_kernel"
 
-MIN_PROTECTED_PERMANENT_SORRY_MODULES: int = 11
+MIN_PROTECTED_PERMANENT_SORRY_MODULES: int = 10
 CLASSIFICATION_OPEN_FRONTIER: str = "open_frontier"
 CLASSIFICATION_OPEN_MANUSCRIPT_LEVEL: str = "open_manuscript_level"
 

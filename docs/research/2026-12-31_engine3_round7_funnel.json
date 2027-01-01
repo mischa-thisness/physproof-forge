@@ -1,0 +1,233 @@
+{
+  "schema": "physproof-engine3-round7-funnel/v1",
+  "round": "round7",
+  "stage": "refute",
+  "kernel_authority": 0,
+  "epistemic_label": "computed_not_proved",
+  "source_log_sha256": "e84b543d8af6fdea8947905746ef59d0c2edda61d554dd92eae0fa7f7777394f",
+  "controls_counted_apart": true,
+  "unmapped_events": 0,
+  "unmapped_event_types": [],
+  "time_window_utc": {
+    "first": "2026-12-31T22:13:00Z",
+    "last": "2027-01-01T10:02:15Z"
+  },
+  "totals": {
+    "total_events": 341,
+    "project_events": 333,
+    "control_events": 8,
+    "distinct_project_lanes": 64,
+    "distinct_control_lanes": 4
+  },
+  "refute_funnel": {
+    "drafted": 67,
+    "stopped_by_machine": 0,
+    "sent_back_by_critic": 5,
+    "critic_passed_before_pin": 19,
+    "pinned": 49,
+    "pin_changed": 4,
+    "proved": 64,
+    "sent_back_by_blind_reader": 20,
+    "blind_audit_passed": 13,
+    "blind_audit_partial_pass": 1,
+    "audited": 2,
+    "handed_over": 48,
+    "statement_approved": 5,
+    "sent_back_by_reviewer": 1,
+    "passed": 28,
+    "stopped": 1,
+    "other_execution_events": 6
+  },
+  "project_counts_by_canonical_event": {
+    "artifact_built": 1,
+    "audited": 2,
+    "batch_check_passed": 1,
+    "blind_audit_partial_pass": 1,
+    "blind_audit_passed": 13,
+    "campaign_completed": 2,
+    "campaign_computed": 2,
+    "critic_ok": 16,
+    "critic_ok_backtrans_rename": 3,
+    "drafted": 67,
+    "handed_over": 48,
+    "passed": 28,
+    "pin_changed": 4,
+    "pinned": 49,
+    "proved": 64,
+    "sent_back_by_blind_reader": 20,
+    "sent_back_by_critic": 5,
+    "sent_back_by_reviewer": 1,
+    "statement_approved": 5,
+    "stopped": 1,
+    "stopped_by_machine": 0
+  },
+  "project_counts_by_raw_event": {
+    "approved_for_proof": 3,
+    "audited": 2,
+    "blind_audit_partial_pass": 1,
+    "blind_audit_pass": 5,
+    "blind_audit_passed": 8,
+    "built": 1,
+    "campaign_completed": 1,
+    "campaign_computed": 1,
+    "colab_batch_passed": 1,
+    "completed": 1,
+    "computed": 1,
+    "critic_ok": 13,
+    "critic_ok_backtrans_rename": 3,
+    "critics_ok": 3,
+    "drafted": 67,
+    "handed over": 7,
+    "handed_over": 41,
+    "passed": 27,
+    "passed_statement": 2,
+    "passed_with_addition_requested": 1,
+    "pin changed": 1,
+    "pin_changed": 3,
+    "pinned": 49,
+    "proved": 64,
+    "sent_back_by_blind_reader": 20,
+    "sent_back_by_claude": 1,
+    "sent_back_by_critic": 5,
+    "stopped": 1
+  },
+  "event_mapping_table": {
+    "approved_for_proof": "statement_approved",
+    "audited": "audited",
+    "blind_audit_partial_pass": "blind_audit_partial_pass",
+    "blind_audit_pass": "blind_audit_passed",
+    "blind_audit_passed": "blind_audit_passed",
+    "built": "artifact_built",
+    "campaign_completed": "campaign_completed",
+    "campaign_computed": "campaign_computed",
+    "colab_batch_passed": "batch_check_passed",
+    "completed": "campaign_completed",
+    "computed": "campaign_computed",
+    "control_caught": "control_caught",
+    "control_judged": "control_judged",
+    "control_sound_passed": "control_sound_passed",
+    "critic_ok": "critic_ok",
+    "critic_ok_backtrans_rename": "critic_ok_backtrans_rename",
+    "critics_ok": "critic_ok",
+    "drafted": "drafted",
+    "handed over": "handed_over",
+    "handed_over": "handed_over",
+    "passed": "passed",
+    "passed_statement": "statement_approved",
+    "passed_with_addition_requested": "passed",
+    "pin changed": "pin_changed",
+    "pin_changed": "pin_changed",
+    "pinned": "pinned",
+    "proved": "proved",
+    "sent_back_by_blind_reader": "sent_back_by_blind_reader",
+    "sent_back_by_claude": "sent_back_by_reviewer",
+    "sent_back_by_critic": "sent_back_by_critic",
+    "stopped": "stopped"
+  },
+  "critic_by_question": {
+    "Q1": 2,
+    "Q2": 3,
+    "Q3": 2,
+    "Q4": 0,
+    "Q5": 3,
+    "Q6": 2,
+    "Q7": 0,
+    "untagged": 0
+  },
+  "critic_events_by_question": {
+    "Q1": 1,
+    "Q2": 3,
+    "Q3": 2,
+    "Q4": 0,
+    "Q5": 2,
+    "Q6": 2,
+    "Q7": 0,
+    "untagged": 0
+  },
+  "critic_question_legend": {
+    "Q1": "What does each hypothesis actually do in the proof?",
+    "Q2": "Do the hypotheses together still allow a genuine non-degenerate object?",
+    "Q3": "Are any boundary, zero, or undefined-domain cases missing?",
+    "Q4": "Do the chosen types or quantifier orders leave intended cases out?",
+    "Q5": "Does the formal statement say everything its name and title claim?",
+    "Q6": "Is the conclusion put in by hand instead of derived?",
+    "Q7": "Could the statement be proved without capturing the intended problem?"
+  },
+  "critic_batches": {
+    "named_batches_in_log": 17,
+    "lines_with_critic_ratio": 62,
+    "lines_with_full_critic_agreement": 62,
+    "critic_ratio_agreement_rate": 1.0,
+    "logged_cumulative_critic_checks_passed": 36,
+    "logged_cumulative_critic_checks_total": 36,
+    "logged_cumulative_critic_pass_rate": 1.0,
+    "accounting_note": "Counts only critic batch labels, explicit per-line critic ratios, and cumulative hidden-control tallies recorded in the log; unlogged batches are not inferred."
+  },
+  "controls": {
+    "counted_apart": true,
+    "total_control_events": 8,
+    "counts_by_canonical_event": {
+      "control_caught": 3,
+      "control_judged": 2,
+      "control_sound_passed": 3
+    },
+    "counts_by_raw_event": {
+      "control_caught": 3,
+      "control_judged": 2,
+      "control_sound_passed": 3
+    },
+    "direct_faulty_controls_caught": 3,
+    "direct_sound_controls_passed": 3,
+    "direct_batch_judged_rows": 2,
+    "direct_control_lines_with_ratio": 8,
+    "direct_control_lines_full_pass": 8,
+    "direct_control_line_pass_rate": 1.0,
+    "logged_cumulative_controls_passed": 36,
+    "logged_cumulative_controls_total": 36,
+    "logged_cumulative_controls_pass_rate": 1.0
+  },
+  "plain_examples": {
+    "drafted": {
+      "count": 67,
+      "status": "observed",
+      "title": "Drafted before any proof",
+      "plain_text": "A set of draft claims compared how often three players can win a turn-order game when one player goes first versus when no fixed order exists."
+    },
+    "stopped_by_machine": {
+      "count": 0,
+      "status": "none_logged",
+      "title": "None logged as stopped by the machine",
+      "plain_text": "Zero events were logged as stopped by the machine in this log, because drafts that failed early machine checks were fixed before being logged."
+    },
+    "sent_back_by_critic": {
+      "count": 5,
+      "status": "observed",
+      "title": "Sent back by blind critics before proving",
+      "plain_text": "Two blind critics stopped a draft control claim because its formula silently relied on dividing by zero and taking the logarithm of zero to get zero."
+    },
+    "pin_changed": {
+      "count": 4,
+      "status": "observed",
+      "title": "Changed after the statement was fixed",
+      "plain_text": "One fixed claim had to be updated after pinning when two missing parentheses around an equivalence changed how the statement grouped its clauses."
+    },
+    "sent_back_by_blind_reader": {
+      "count": 20,
+      "status": "observed",
+      "title": "Sent back by a blind reader after proving",
+      "plain_text": "After a proof compiled, a blind reader rejected one clause because a key numerical factor was built into an assumption instead of derived from the equation."
+    },
+    "proved_and_passed": {
+      "count": 28,
+      "proved_count": 64,
+      "status": "observed",
+      "title": "Proved and passed independent review",
+      "plain_text": "A complete group of claims on three-player turn-order games was proved without gaps, cleared all five blind audit checks, and passed final review."
+    }
+  },
+  "accounting_notes": [
+    "Event lines reflect mixed logging granularity across Round 7: early rows log individual statements while later rows sometimes log a whole module or bundle on one line.",
+    "Hidden control statements and control-judgement rows are tallied strictly inside the controls object and excluded from every project-event total.",
+    "This JSON is a point-in-time snapshot of the Round 7 funnel log and can be regenerated deterministically at final round close via the CLI."
+  ]
+}

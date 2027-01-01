@@ -1,0 +1,1665 @@
+{
+  "available_ram_gib_at_start": 40.759,
+  "beats_linear_plants": [
+    "amb2d_sat"
+  ],
+  "campaign_verdict": "FOUND_REPRODUCIBLE_WIN",
+  "compute_units": 0.0,
+  "epistemic_label": "computed_not_proved",
+  "kernel_authority": 0,
+  "plan_commit_sha": "685a3ad98f682f6cff83c1079fb90d76bdb904de",
+  "plan_doc_path": "docs/research/2026-12-31_engine2_saturated_controller_plan.md",
+  "plants": {
+    "amb2d_sat": {
+      "amb2d_linear_jury_analysis": {
+        "alpha": 1.676575,
+        "fixed_point_below_one": true,
+        "gamma": 0.074951,
+        "jury_k1_global_supremum": 65.0,
+        "jury_k1_upper_bound_at_k2": 35.398438,
+        "k1": 27.8251953125,
+        "k2": 2.7001953125,
+        "locally_stable": true,
+        "nonzero_fixed_point_x_eq": 0.647413
+      },
+      "backend": "cuda_ptx",
+      "independent_rollout": {
+        "horizon_steps": 200,
+        "linear_witness": {
+          "linear_diverged": true,
+          "linear_final_norm": 4880.604025,
+          "linear_non_converged": true,
+          "linear_step_contraction_violated": true,
+          "relu_eps": 4.0,
+          "relu_final_norm": 0.0,
+          "relu_final_v": 0.0,
+          "state": [
+            -1.234111,
+            0.0
+          ]
+        },
+        "ok": true,
+        "relu_contract_violations": 0,
+        "relu_converge_failures": 0,
+        "relu_max_step_excess": -0.52941169,
+        "samples_checked": 2004
+      },
+      "independent_rollout_ok": true,
+      "level_ratio_nn_over_lin": 3.861395,
+      "linear_best_alpha_in": 0.628661,
+      "linear_best_controller": {
+        "hidden_relu_count": 0,
+        "k0_int": [
+          -28493,
+          -2765
+        ],
+        "kind": "linear",
+        "label": "lin_cand_1",
+        "nested_stages": [],
+        "pairs": [],
+        "weight_q": 1024
+      },
+      "linear_best_metrics": {
+        "alpha_in": 0.628661,
+        "alpha_in_sq": 0.395214,
+        "lambda_max_rel": 10364.0,
+        "normalized_volume": 1.117619,
+        "rest_start_reach": 0.628661
+      },
+      "linear_cert_dual_kernel_ok": true,
+      "linear_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "f378303ddf45b3c3fe975ed60988d2c60b34efc64902b8f402c9c7da478348ae",
+        "dim": 7,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 37,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 187,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "amb2d_sat_linear_1",
+        "main_terms": 175,
+        "max_b": 100,
+        "max_w": 7,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 129.16,
+          "raw_bytes": 1805845,
+          "wasm_elapsed_ms": 332.61,
+          "wasm_linear_mem_mb": 47.63
+        },
+        "n_inp": 0,
+        "n_mul": 2,
+        "n_ops": 4,
+        "n_relu": 2,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "linear_projection_control": {
+        "control_passed": true,
+        "k_jac_certified_on_p_nn": false,
+        "k_jac_error": "decrease: best margin -2.53e-01 (optimal, 166 terms)",
+        "k_jac_float": [
+          -15.0,
+          -3.0
+        ],
+        "k_lsq_certified_on_p_nn": false,
+        "k_lsq_error": "decrease: best margin -8.85e-02 (optimal, 166 terms)",
+        "k_lsq_float": [
+          -71.066293,
+          -3.041166
+        ],
+        "nl_dev": 0.323962,
+        "saturation_fraction": 0.0
+      },
+      "linear_projection_control_passed": true,
+      "linear_top_attempts": [
+        {
+          "candidate": 0,
+          "certified_alpha": 0.369121,
+          "empirical_alpha": 0.6596,
+          "k_float": [
+            -30.0,
+            -3.10522
+          ]
+        },
+        {
+          "candidate": 1,
+          "certified_alpha": 0.628661,
+          "empirical_alpha": 0.6417,
+          "k_float": [
+            -27.825,
+            -2.7002
+          ]
+        },
+        {
+          "candidate": 2,
+          "certified_alpha": 0.628661,
+          "empirical_alpha": 0.6417,
+          "k_float": [
+            -27.825,
+            -3.25
+          ]
+        },
+        {
+          "candidate": 3,
+          "certified_alpha": 0.584725,
+          "empirical_alpha": 0.5969,
+          "k_float": [
+            -24.15,
+            -2.7002
+          ]
+        },
+        {
+          "candidate": 4,
+          "certified_alpha": 0.584725,
+          "empirical_alpha": 0.5969,
+          "k_float": [
+            -24.15,
+            -3.25
+          ]
+        }
+      ],
+      "n_states": 2,
+      "plant": "amb2d_sat",
+      "radius_ratio_nn_over_lin": 1.965043,
+      "relu_best_alpha_in": 1.235346,
+      "relu_best_controller": {
+        "hidden_relu_count": 5,
+        "k0_int": [
+          -15360,
+          -3072
+        ],
+        "kind": "sym_relu_xpos",
+        "label": "amb2d_xpos_H5_042_082",
+        "nested_stages": [],
+        "pairs": [
+          {
+            "b_int": 430,
+            "c_int": -75776,
+            "w_int": [
+              1024,
+              0
+            ]
+          },
+          {
+            "b_int": 840,
+            "c_int": -114688,
+            "w_int": [
+              1024,
+              0
+            ]
+          }
+        ],
+        "weight_q": 1024
+      },
+      "relu_best_metrics": {
+        "alpha_in": 1.235346,
+        "alpha_in_sq": 1.52608,
+        "lambda_max_rel": 2684.0,
+        "normalized_volume": 3.049889,
+        "rest_start_reach": 1.235346
+      },
+      "relu_browser_3axis_ok": true,
+      "relu_candidates_log": [
+        {
+          "certified_alpha": 1.164021,
+          "empirical_alpha": 1.2065,
+          "hidden_relu_count": 5,
+          "kind": "sym_relu_xpos",
+          "label": "amb2d_xpos_H5_040_080"
+        },
+        {
+          "certified_alpha": 1.235346,
+          "empirical_alpha": 1.2662,
+          "hidden_relu_count": 5,
+          "kind": "sym_relu_xpos",
+          "label": "amb2d_xpos_H5_042_082"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.8673,
+          "hidden_relu_count": 3,
+          "kind": "sym_relu_xpos",
+          "label": "amb2d_xpos_H3_050"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 1.5785,
+          "hidden_relu_count": 7,
+          "kind": "sym_relu_xpos",
+          "label": "amb2d_xpos_H7_040_080_112"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H2_s7200"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H2_s7201"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H2_s7202"
+        },
+        {
+          "certified_alpha": 0.500397,
+          "empirical_alpha": 0.8942,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H4_s7400"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H4_s7401"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H4_s7402"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H6_s7600"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.3085,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H6_s7601"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H6_s7602"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H8_s7800"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H8_s7801"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.1725,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "amb2d_sat_trained_H8_s7802"
+        }
+      ],
+      "relu_cert_dual_kernel_ok": true,
+      "relu_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "c93ae4744ae653ad7a190c57e7c0f388c471d07a16874d54931324054734da15",
+        "dim": 12,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 74,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 2115,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "amb2d_sat_relu_1",
+        "main_terms": 107,
+        "max_b": 135,
+        "max_w": 12,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": false,
+          "browser_violations": [
+            "ram_mb_exceeded:318.00>256.0"
+          ],
+          "process_rss_mb": 344.46,
+          "raw_bytes": 2827875,
+          "wasm_elapsed_ms": 2492.42,
+          "wasm_linear_mem_mb": 318.0
+        },
+        "n_inp": 0,
+        "n_mul": 2,
+        "n_ops": 9,
+        "n_relu": 7,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1",
+        "split_nanoda": {
+          "accepted": true,
+          "all_zero_axiom": true,
+          "assembly_raw_bytes": 1884924,
+          "assembly_wasm_ms": 262.26,
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "identity_count": 74,
+          "main_wasm_ms": 149.58,
+          "max_file_raw_bytes": 1884924,
+          "max_file_wasm_mem_mb": 92.06,
+          "max_file_wasm_ms": 1292.5,
+          "sum_wasm_ms": 9008.4
+        }
+      },
+      "relu_nl_dev": 0.323962,
+      "relu_saturation_fraction": 0.0,
+      "target_eps_ratio": "1/1024",
+      "target_rho": "31/32",
+      "total_linear_candidates_tried": 394,
+      "total_relu_candidates_tried": 16,
+      "u_max": 256.0,
+      "verdict": "BEATS_LINEAR",
+      "wall_s": 326.22
+    },
+    "cartpole4d_sat": {
+      "backend": "cuda_ptx",
+      "independent_rollout": {
+        "horizon_steps": 200,
+        "linear_witness": {
+          "linear_diverged": true,
+          "linear_final_norm": 1.033489,
+          "linear_non_converged": true,
+          "linear_step_contraction_violated": false,
+          "relu_eps": 40.0,
+          "relu_final_norm": 8.1e-05,
+          "relu_final_v": 9.1e-05,
+          "state": [
+            0.0,
+            0.0,
+            -0.102183,
+            0.0
+          ]
+        },
+        "ok": true,
+        "relu_contract_violations": 0,
+        "relu_converge_failures": 0,
+        "relu_max_step_excess": -35.00423829,
+        "samples_checked": 2008
+      },
+      "independent_rollout_ok": true,
+      "level_ratio_nn_over_lin": 1.064824,
+      "linear_best_alpha_in": 1.75149,
+      "linear_best_controller": {
+        "hidden_relu_count": 0,
+        "k0_int": [
+          3306515,
+          2922082,
+          13043501,
+          3095094
+        ],
+        "kind": "linear",
+        "label": "lin_cand_0",
+        "nested_stages": [],
+        "pairs": [],
+        "weight_q": 1048576
+      },
+      "linear_best_metrics": {
+        "alpha_in": 1.75149,
+        "alpha_in_sq": 3.067719,
+        "lambda_max_rel": 1335.194117,
+        "normalized_volume": 9.427156,
+        "rest_start_reach": 0.183423
+      },
+      "linear_cert_dual_kernel_ok": true,
+      "linear_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "be6dac5ff81aee4d390c6a917a2f5839e34ca486551d9d51bc1e592dac84db0a",
+        "dim": 15,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 27,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 293,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "cartpole4d_sat_linear_0",
+        "main_terms": 157,
+        "max_b": 318,
+        "max_w": 15,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 135.57,
+          "raw_bytes": 1897861,
+          "wasm_elapsed_ms": 467.26,
+          "wasm_linear_mem_mb": 50.81
+        },
+        "n_inp": 1,
+        "n_mul": 7,
+        "n_ops": 10,
+        "n_relu": 2,
+        "n_safe": 10,
+        "n_states": 4,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "linear_projection_control": {
+        "control_passed": false,
+        "k_jac_certified_on_p_nn": true,
+        "k_jac_error": null,
+        "k_jac_float": [
+          3.173976,
+          3.430441,
+          13.687993,
+          3.721634
+        ],
+        "k_lsq_certified_on_p_nn": true,
+        "k_lsq_error": null,
+        "k_lsq_float": [
+          3.174326,
+          3.429257,
+          13.687038,
+          3.721776
+        ],
+        "nl_dev": 0.001842,
+        "saturation_fraction": 0.0
+      },
+      "linear_projection_control_passed": false,
+      "linear_top_attempts": [
+        {
+          "candidate": 0,
+          "certified_alpha": 1.75149,
+          "empirical_alpha": 2.7946,
+          "k_float": [
+            3.15334,
+            2.78671,
+            12.43925,
+            2.95171
+          ]
+        },
+        {
+          "candidate": 1,
+          "certified_alpha": 1.191784,
+          "empirical_alpha": 2.7946,
+          "k_float": [
+            3.3275,
+            3.43079,
+            15.74896,
+            3.77903
+          ]
+        },
+        {
+          "candidate": 2,
+          "certified_alpha": 0.888604,
+          "empirical_alpha": 2.7946,
+          "k_float": [
+            2.59127,
+            2.76092,
+            13.72056,
+            3.2909
+          ]
+        },
+        {
+          "candidate": 3,
+          "certified_alpha": 0.69494,
+          "empirical_alpha": 2.7946,
+          "k_float": [
+            1.58507,
+            2.19988,
+            12.13967,
+            2.90148
+          ]
+        }
+      ],
+      "n_states": 4,
+      "plant": "cartpole4d_sat",
+      "radius_ratio_nn_over_lin": 1.031903,
+      "relu_best_alpha_in": 1.807368,
+      "relu_best_controller": {
+        "hidden_relu_count": 4,
+        "k0_int": [
+          3328155,
+          3597078,
+          14352901,
+          3902416
+        ],
+        "kind": "sym_relu",
+        "label": "cartpole4d_sat_trained_H4_s7401",
+        "nested_stages": [],
+        "pairs": [
+          {
+            "b_int": 839134,
+            "c_int": -10126,
+            "w_int": [
+              -298822,
+              476627,
+              979684,
+              -230524
+            ]
+          },
+          {
+            "b_int": 1523827,
+            "c_int": -192788,
+            "w_int": [
+              -358368,
+              1027687,
+              -389427,
+              -12649
+            ]
+          }
+        ],
+        "weight_q": 1048576
+      },
+      "relu_best_metrics": {
+        "alpha_in": 1.807368,
+        "alpha_in_sq": 3.266577,
+        "lambda_max_rel": 1253.911811,
+        "normalized_volume": 10.685057,
+        "rest_start_reach": 0.189248
+      },
+      "relu_browser_3axis_ok": true,
+      "relu_candidates_log": [
+        {
+          "certified_alpha": 1.686578,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sched_H2"
+        },
+        {
+          "certified_alpha": 1.781173,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H4_s7400"
+        },
+        {
+          "certified_alpha": 1.807368,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H4_s7401"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H4_s7402"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H8_s7800"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H8_s7801"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 2.7973,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "cartpole4d_sat_trained_H8_s7802"
+        }
+      ],
+      "relu_cert_dual_kernel_ok": true,
+      "relu_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "66d420f4bb0149f791713f070ebfa0d1a59289d84891344a2b0b447a91d1ed92",
+        "dim": 19,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 35,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 523,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "cartpole4d_sat_relu_2",
+        "main_terms": 312,
+        "max_b": 319,
+        "max_w": 19,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 169.32,
+          "raw_bytes": 2045351,
+          "wasm_elapsed_ms": 655.28,
+          "wasm_linear_mem_mb": 91.81
+        },
+        "n_inp": 1,
+        "n_mul": 7,
+        "n_ops": 14,
+        "n_relu": 6,
+        "n_safe": 10,
+        "n_states": 4,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "relu_nl_dev": 0.001842,
+      "relu_saturation_fraction": 0.0,
+      "target_eps_ratio": "1/100",
+      "target_rho": "31/32",
+      "total_linear_candidates_tried": 131,
+      "total_relu_candidates_tried": 7,
+      "u_max": 4.0,
+      "verdict": "TIES_OR_LOSES",
+      "wall_s": 76.99
+    },
+    "di2d_sat": {
+      "backend": "stdlib",
+      "independent_rollout": {
+        "horizon_steps": 200,
+        "linear_witness": null,
+        "ok": false,
+        "relu_contract_violations": 0,
+        "relu_converge_failures": 0,
+        "relu_max_step_excess": -0.11880471,
+        "samples_checked": 2004
+      },
+      "independent_rollout_ok": false,
+      "level_ratio_nn_over_lin": 1.0,
+      "linear_best_alpha_in": 3.493623,
+      "linear_best_controller": {
+        "hidden_relu_count": 0,
+        "k0_int": [
+          -54,
+          -407
+        ],
+        "kind": "linear",
+        "label": "lin_cand_3",
+        "nested_stages": [],
+        "pairs": [],
+        "weight_q": 1024
+      },
+      "linear_best_metrics": {
+        "alpha_in": 3.493623,
+        "alpha_in_sq": 12.205399,
+        "lambda_max_rel": 335.589203,
+        "normalized_volume": 45.254834,
+        "rest_start_reach": 45.254834
+      },
+      "linear_cert_dual_kernel_ok": true,
+      "linear_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "857ef7e76af05d16afecbf33c7917f94dcef7db93ce3a0566d961e493ac2dbd4",
+        "dim": 5,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 11,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 96,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "di2d_sat_linear_3",
+        "main_terms": 27,
+        "max_b": 58,
+        "max_w": 5,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 134.32,
+          "raw_bytes": 1742857,
+          "wasm_elapsed_ms": 293.47,
+          "wasm_linear_mem_mb": 21.94
+        },
+        "n_inp": 0,
+        "n_mul": 0,
+        "n_ops": 2,
+        "n_relu": 2,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "linear_projection_control": {
+        "control_passed": false,
+        "k_jac_certified_on_p_nn": true,
+        "k_jac_error": null,
+        "k_jac_float": [
+          -0.052734,
+          -0.397461
+        ],
+        "k_lsq_certified_on_p_nn": true,
+        "k_lsq_error": null,
+        "k_lsq_float": [
+          -0.026105,
+          -0.178685
+        ],
+        "nl_dev": 0.292426,
+        "saturation_fraction": 0.6525
+      },
+      "linear_projection_control_passed": false,
+      "linear_top_attempts": [
+        {
+          "candidate": 0,
+          "certified_alpha": 3.464549,
+          "empirical_alpha": 3.4933,
+          "k_float": [
+            -0.02734,
+            -0.28516
+          ]
+        },
+        {
+          "candidate": 1,
+          "certified_alpha": 3.485052,
+          "empirical_alpha": 3.4933,
+          "k_float": [
+            -0.05664,
+            -0.4502
+          ]
+        },
+        {
+          "candidate": 2,
+          "certified_alpha": 3.228013,
+          "empirical_alpha": 3.4933,
+          "k_float": [
+            -0.04688,
+            -0.35254
+          ]
+        },
+        {
+          "candidate": 3,
+          "certified_alpha": 3.493623,
+          "empirical_alpha": 3.4933,
+          "k_float": [
+            -0.05273,
+            -0.39746
+          ]
+        },
+        {
+          "candidate": 4,
+          "certified_alpha": 3.277074,
+          "empirical_alpha": 3.372,
+          "k_float": [
+            -0.07617,
+            -0.50195
+          ]
+        }
+      ],
+      "n_states": 2,
+      "plant": "di2d_sat",
+      "radius_ratio_nn_over_lin": 1.0,
+      "relu_best_alpha_in": 3.493623,
+      "relu_best_controller": {
+        "hidden_relu_count": 2,
+        "k0_int": [
+          -54,
+          -407
+        ],
+        "kind": "sym_relu",
+        "label": "di2d_sat_trained_H2_s7200",
+        "nested_stages": [],
+        "pairs": [
+          {
+            "b_int": 1731,
+            "c_int": 19,
+            "w_int": [
+              -159,
+              1012
+            ]
+          }
+        ],
+        "weight_q": 1024
+      },
+      "relu_best_metrics": {
+        "alpha_in": 3.493623,
+        "alpha_in_sq": 12.205399,
+        "lambda_max_rel": 335.589203,
+        "normalized_volume": 45.254834,
+        "rest_start_reach": 45.254834
+      },
+      "relu_browser_3axis_ok": true,
+      "relu_candidates_log": [
+        {
+          "certified_alpha": 2.327657,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_braking_H2_vb0.5"
+        },
+        {
+          "certified_alpha": 1.721711,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_braking_H2_vb0.75"
+        },
+        {
+          "certified_alpha": 1.425613,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_braking_H2_vb1.0"
+        },
+        {
+          "certified_alpha": 3.493623,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H2_s7200"
+        },
+        {
+          "certified_alpha": 3.493623,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H2_s7201"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H2_s7202"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H4_s7400"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H4_s7401"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H4_s7402"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H6_s7600"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H6_s7601"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H6_s7602"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 1.7716,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H8_s7800"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H8_s7801"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 3.4966,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "di2d_sat_trained_H8_s7802"
+        }
+      ],
+      "relu_cert_dual_kernel_ok": true,
+      "relu_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "caa8ad6a39a65cd33c9b617ed6bc91f48189c38fb76de6c54d64e694dc49452d",
+        "dim": 7,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 15,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 165,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "di2d_sat_relu_3",
+        "main_terms": 63,
+        "max_b": 60,
+        "max_w": 7,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 115.66,
+          "raw_bytes": 1784470,
+          "wasm_elapsed_ms": 430.13,
+          "wasm_linear_mem_mb": 30.19
+        },
+        "n_inp": 0,
+        "n_mul": 0,
+        "n_ops": 4,
+        "n_relu": 4,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "relu_nl_dev": 0.292426,
+      "relu_saturation_fraction": 0.6525,
+      "target_eps_ratio": "1/1024",
+      "target_rho": "63/64",
+      "total_linear_candidates_tried": 416,
+      "total_relu_candidates_tried": 15,
+      "u_max": 1.0,
+      "verdict": "TIES_OR_LOSES",
+      "wall_s": 39.51
+    },
+    "invpend2d_sat": {
+      "backend": "stdlib",
+      "independent_rollout": {
+        "horizon_steps": 200,
+        "linear_witness": null,
+        "ok": false,
+        "relu_contract_violations": 0,
+        "relu_converge_failures": 0,
+        "relu_max_step_excess": -0.10962913,
+        "samples_checked": 2004
+      },
+      "independent_rollout_ok": false,
+      "level_ratio_nn_over_lin": 1.0,
+      "linear_best_alpha_in": 0.690897,
+      "linear_best_controller": {
+        "hidden_relu_count": 0,
+        "k0_int": [
+          -10752,
+          -2662
+        ],
+        "kind": "linear",
+        "label": "lin_cand_0",
+        "nested_stages": [],
+        "pairs": [],
+        "weight_q": 1024
+      },
+      "linear_best_metrics": {
+        "alpha_in": 0.690897,
+        "alpha_in_sq": 0.477339,
+        "lambda_max_rel": 8580.905023,
+        "normalized_volume": 1.584157,
+        "rest_start_reach": 0.786357
+      },
+      "linear_cert_dual_kernel_ok": true,
+      "linear_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "49b31e21e55947f78de357cf24aee08f307e2bb43ca4744ec05b5fe296e0e54a",
+        "dim": 7,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 33,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 144,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "invpend2d_sat_linear_0",
+        "main_terms": 52,
+        "max_b": 90,
+        "max_w": 7,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 118.56,
+          "raw_bytes": 1781824,
+          "wasm_elapsed_ms": 333.32,
+          "wasm_linear_mem_mb": 30.19
+        },
+        "n_inp": 0,
+        "n_mul": 2,
+        "n_ops": 4,
+        "n_relu": 2,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "linear_projection_control": {
+        "control_passed": false,
+        "k_jac_certified_on_p_nn": true,
+        "k_jac_error": null,
+        "k_jac_float": [
+          -10.5,
+          -2.599609
+        ],
+        "k_lsq_certified_on_p_nn": true,
+        "k_lsq_error": null,
+        "k_lsq_float": [
+          -10.500462,
+          -2.541103
+        ],
+        "nl_dev": 0.00493,
+        "saturation_fraction": 0.06
+      },
+      "linear_projection_control_passed": false,
+      "linear_top_attempts": [
+        {
+          "candidate": 0,
+          "certified_alpha": 0.690897,
+          "empirical_alpha": 0.7823,
+          "k_float": [
+            -10.5,
+            -2.59961
+          ]
+        },
+        {
+          "candidate": 1,
+          "certified_alpha": 0.65309,
+          "empirical_alpha": 0.7787,
+          "k_float": [
+            -32.5,
+            -12.2002
+          ]
+        },
+        {
+          "candidate": 2,
+          "certified_alpha": 0.687746,
+          "empirical_alpha": 0.7787,
+          "k_float": [
+            -34.5,
+            -12.2002
+          ]
+        },
+        {
+          "candidate": 3,
+          "certified_alpha": 0.651575,
+          "empirical_alpha": 0.7769,
+          "k_float": [
+            -10.5,
+            -1.7998
+          ]
+        },
+        {
+          "candidate": 4,
+          "certified_alpha": 0.634294,
+          "empirical_alpha": 0.7769,
+          "k_float": [
+            -30.5,
+            -12.2002
+          ]
+        }
+      ],
+      "n_states": 2,
+      "plant": "invpend2d_sat",
+      "radius_ratio_nn_over_lin": 1.0,
+      "relu_best_alpha_in": 0.690897,
+      "relu_best_controller": {
+        "hidden_relu_count": 2,
+        "k0_int": [
+          -10752,
+          -2662
+        ],
+        "kind": "sym_relu",
+        "label": "invpend2d_sat_trained_H2_s7201",
+        "nested_stages": [],
+        "pairs": [
+          {
+            "b_int": 475,
+            "c_int": -79,
+            "w_int": [
+              648,
+              -793
+            ]
+          }
+        ],
+        "weight_q": 1024
+      },
+      "relu_best_metrics": {
+        "alpha_in": 0.690897,
+        "alpha_in_sq": 0.477339,
+        "lambda_max_rel": 8580.905023,
+        "normalized_volume": 1.584157,
+        "rest_start_reach": 0.786357
+      },
+      "relu_browser_3axis_ok": true,
+      "relu_candidates_log": [
+        {
+          "certified_alpha": 0.392474,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sched_H2_+2.5"
+        },
+        {
+          "certified_alpha": 0.638613,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sched_H2_-3.0"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.2713,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sched_H2_+3.5"
+        },
+        {
+          "certified_alpha": 0.673514,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H2_s7200"
+        },
+        {
+          "certified_alpha": 0.690897,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H2_s7201"
+        },
+        {
+          "certified_alpha": 0.690897,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 2,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H2_s7202"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H4_s7400"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H4_s7401"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H4_s7402"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H6_s7600"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H6_s7601"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H6_s7602"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H8_s7800"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H8_s7801"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.7823,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "invpend2d_sat_trained_H8_s7802"
+        }
+      ],
+      "relu_cert_dual_kernel_ok": true,
+      "relu_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "983da6bb2c08ff318fe74c61115ea0e6bf218723875b76194fd621c8cc398bb9",
+        "dim": 9,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 37,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 248,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "invpend2d_sat_relu_3",
+        "main_terms": 149,
+        "max_b": 95,
+        "max_w": 9,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 129.59,
+          "raw_bytes": 1846642,
+          "wasm_elapsed_ms": 615.53,
+          "wasm_linear_mem_mb": 48.56
+        },
+        "n_inp": 0,
+        "n_mul": 2,
+        "n_ops": 6,
+        "n_relu": 4,
+        "n_safe": 6,
+        "n_states": 2,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "relu_nl_dev": 0.00493,
+      "relu_saturation_fraction": 0.06,
+      "target_eps_ratio": "1/1024",
+      "target_rho": "63/64",
+      "total_linear_candidates_tried": 362,
+      "total_relu_candidates_tried": 15,
+      "u_max": 8.0,
+      "verdict": "TIES_OR_LOSES",
+      "wall_s": 145.94
+    },
+    "ti3d_sat": {
+      "backend": "stdlib",
+      "independent_rollout": {
+        "horizon_steps": 200,
+        "linear_witness": null,
+        "ok": false,
+        "relu_contract_violations": 0,
+        "relu_converge_failures": 0,
+        "relu_max_step_excess": -0.70919781,
+        "samples_checked": 2006
+      },
+      "independent_rollout_ok": false,
+      "level_ratio_nn_over_lin": 1.0,
+      "linear_best_alpha_in": 1.850804,
+      "linear_best_controller": {
+        "hidden_relu_count": 0,
+        "k0_int": [
+          -18,
+          -141,
+          -531
+        ],
+        "kind": "linear",
+        "label": "lin_cand_1",
+        "nested_stages": [],
+        "pairs": [],
+        "weight_q": 1024
+      },
+      "linear_best_metrics": {
+        "alpha_in": 1.850804,
+        "alpha_in_sq": 3.425477,
+        "lambda_max_rel": 1195.745964,
+        "normalized_volume": 99.843062,
+        "rest_start_reach": 64.0
+      },
+      "linear_cert_dual_kernel_ok": true,
+      "linear_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "23df5034764bfae5a1ca8fc9ae05916e5e1488acb84d332178e1b4cbfff3464c",
+        "dim": 6,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 13,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 121,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "ti3d_sat_linear_1",
+        "main_terms": 29,
+        "max_b": 66,
+        "max_w": 6,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 110.12,
+          "raw_bytes": 1763393,
+          "wasm_elapsed_ms": 366.37,
+          "wasm_linear_mem_mb": 21.94
+        },
+        "n_inp": 0,
+        "n_mul": 0,
+        "n_ops": 2,
+        "n_relu": 2,
+        "n_safe": 8,
+        "n_states": 3,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "linear_projection_control": {
+        "control_passed": false,
+        "k_jac_certified_on_p_nn": true,
+        "k_jac_error": null,
+        "k_jac_float": [
+          -0.017578,
+          -0.137695,
+          -0.518555
+        ],
+        "k_lsq_certified_on_p_nn": true,
+        "k_lsq_error": null,
+        "k_lsq_float": [
+          -0.011311,
+          -0.099105,
+          -0.360205
+        ],
+        "nl_dev": 0.206735,
+        "saturation_fraction": 0.461
+      },
+      "linear_projection_control_passed": false,
+      "linear_top_attempts": [
+        {
+          "candidate": 0,
+          "certified_alpha": 1.58424,
+          "empirical_alpha": 1.9688,
+          "k_float": [
+            -0.0127,
+            -0.12695,
+            -0.52539
+          ]
+        },
+        {
+          "candidate": 1,
+          "certified_alpha": 1.850804,
+          "empirical_alpha": 1.9354,
+          "k_float": [
+            -0.01758,
+            -0.1377,
+            -0.51855
+          ]
+        },
+        {
+          "candidate": 2,
+          "certified_alpha": 1.760259,
+          "empirical_alpha": 1.9258,
+          "k_float": [
+            -0.00977,
+            -0.09863,
+            -0.44629
+          ]
+        },
+        {
+          "candidate": 3,
+          "certified_alpha": 1.084958,
+          "empirical_alpha": 1.8205,
+          "k_float": [
+            -0.02246,
+            -0.16895,
+            -0.5918
+          ]
+        },
+        {
+          "candidate": 4,
+          "certified_alpha": 1.751141,
+          "empirical_alpha": 1.8157,
+          "k_float": [
+            -0.02246,
+            -0.19434,
+            -0.6709
+          ]
+        }
+      ],
+      "n_states": 3,
+      "plant": "ti3d_sat",
+      "radius_ratio_nn_over_lin": 1.0,
+      "relu_best_alpha_in": 1.850804,
+      "relu_best_controller": {
+        "hidden_relu_count": 4,
+        "k0_int": [
+          -18,
+          -141,
+          -531
+        ],
+        "kind": "sym_relu",
+        "label": "ti3d_sat_trained_H4_s7401",
+        "nested_stages": [],
+        "pairs": [
+          {
+            "b_int": 854,
+            "c_int": -16,
+            "w_int": [
+              -103,
+              623,
+              806
+            ]
+          },
+          {
+            "b_int": 1619,
+            "c_int": -2,
+            "w_int": [
+              301,
+              -156,
+              966
+            ]
+          }
+        ],
+        "weight_q": 1024
+      },
+      "relu_best_metrics": {
+        "alpha_in": 1.850804,
+        "alpha_in_sq": 3.425477,
+        "lambda_max_rel": 1195.745964,
+        "normalized_volume": 99.843062,
+        "rest_start_reach": 64.0
+      },
+      "relu_browser_3axis_ok": true,
+      "relu_candidates_log": [
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 4,
+          "kind": "nested_sat",
+          "label": "ti3d_teel_nested_H4"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.2223,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "ti3d_warm_braking_H4"
+        },
+        {
+          "certified_alpha": 1.741563,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H4_s7400"
+        },
+        {
+          "certified_alpha": 1.850804,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H4_s7401"
+        },
+        {
+          "certified_alpha": 1.344848,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 4,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H4_s7402"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.0,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H6_s7600"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 0.2342,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H6_s7601"
+        },
+        {
+          "certified_alpha": 1.476671,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 6,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H6_s7602"
+        },
+        {
+          "certified_alpha": 1.515461,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H8_s7800"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 1.9354,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H8_s7801"
+        },
+        {
+          "certified_alpha": 0.0,
+          "empirical_alpha": 1.2774,
+          "hidden_relu_count": 8,
+          "kind": "sym_relu",
+          "label": "ti3d_sat_trained_H8_s7802"
+        }
+      ],
+      "relu_cert_dual_kernel_ok": true,
+      "relu_kernel_receipt": {
+        "browser_3axis_ok": true,
+        "claim_pin": "fd066595bebfffb1d48405390e7f8ed46e1bd6a9bb66c8519e4f4773a2b7bd7c",
+        "dim": 10,
+        "dual_kernel_zero_axiom_ok": true,
+        "integer_identities": 21,
+        "kernel_authority": 0,
+        "lean_v437": {
+          "accepted": true,
+          "axioms": [],
+          "constants": 389,
+          "kernel_ms": 242,
+          "lean": "4.37.0",
+          "theorems": 151
+        },
+        "loop": "ti3d_sat_relu_1",
+        "main_terms": 101,
+        "max_b": 69,
+        "max_w": 10,
+        "monolithic_nanoda": {
+          "accepted": true,
+          "axioms": [],
+          "browser_3axis_ok": true,
+          "browser_violations": [],
+          "process_rss_mb": 130.66,
+          "raw_bytes": 1891164,
+          "wasm_elapsed_ms": 449.3,
+          "wasm_linear_mem_mb": 48.44
+        },
+        "n_inp": 0,
+        "n_mul": 0,
+        "n_ops": 6,
+        "n_relu": 6,
+        "n_safe": 8,
+        "n_states": 3,
+        "schema": "physproof-gpu2-verified-receipt/v1"
+      },
+      "relu_nl_dev": 0.206735,
+      "relu_saturation_fraction": 0.461,
+      "target_eps_ratio": "1/1024",
+      "target_rho": "127/128",
+      "total_linear_candidates_tried": 128,
+      "total_relu_candidates_tried": 11,
+      "u_max": 1.0,
+      "verdict": "TIES_OR_LOSES",
+      "wall_s": 147.33
+    }
+  },
+  "plants_run": [
+    "di2d_sat",
+    "invpend2d_sat",
+    "amb2d_sat",
+    "ti3d_sat",
+    "cartpole4d_sat"
+  ],
+  "schema": "physproof-engine2-saturated-controller-r7/v1",
+  "total_wall_s": 739.24
+}
