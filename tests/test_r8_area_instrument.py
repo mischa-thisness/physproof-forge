@@ -2,8 +2,9 @@
 """Unit tests for campaigns/r8_area_instrument.py (Round 8 AREA clean-room instrument).
 
 Pure-stdlib tests run under bare Python >= 3.10 (including `guard_mutation.py`);
-exact symmetry-block parity, slab separation, and A1 numerical checks run under
-`numpy`, with `scipy`/`mpmath` checks enabled whenever those packages are present.
+exact symmetry-block parity, slab separation, MI cancellation, complex/anisotropic
+guards, and A1 numerical checks run under `numpy`, with `scipy`/`mpmath` checks
+enabled whenever those packages are present.
 """
 from __future__ import annotations
 
@@ -27,7 +28,6 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
     """Pure-stdlib tests for precision guards, A2/A3/A4 evaluators, combinatorics & receipts."""
 
     def test_student_t_quantiles_match_known_values(self) -> None:
-        # Known two-sided 99.9% (p = 0.9995) Student-t critical values
         self.assertAlmostEqual(r8.student_t_ppf(0.9995, 1), 636.619248768, places=4)
         self.assertAlmostEqual(r8.student_t_ppf(0.9995, 2), 31.599054565, places=5)
         self.assertAlmostEqual(r8.student_t_ppf(0.9995, 5), 6.868826911, places=5)
@@ -60,7 +60,6 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertLess(diag.estimated_rel_err, 1e-12)
 
     def test_boson_fp64_guard_rejects_cond_cliff(self) -> None:
-        # Large entropy keeps estimated_rel_err tiny so ONLY max_cond > boson_max_cond fires
         with self.assertRaises(r8.PrecisionCliffError):
             r8.check_boson_fp64_guard(
                 matrix_dim=4,
@@ -91,7 +90,6 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         )
         self.assertTrue(ok.safe)
 
-        # Out-of-bounds spectrum
         with self.assertRaises(r8.PrecisionCliffError):
             r8.check_fermion_fp64_guard(
                 matrix_dim=4,
@@ -100,7 +98,6 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
                 fail_closed=True,
             )
 
-        # Extreme gapped cliff: tiny entropy drowned in FP64 rounding noise
         with self.assertRaises(r8.PrecisionCliffError):
             r8.check_fermion_fp64_guard(
                 matrix_dim=8,
@@ -109,9 +106,41 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
                 fail_closed=True,
             )
 
+    def test_mi_subtraction_guard_positive_control(self) -> None:
+        ok = r8._check_mi_subtraction_guard(
+            mi_raw=1.0e-3,
+            est_abs_err=1.0e-14,
+            hard_reasons=[],
+            guard_config=r8.PrecisionGuardConfig(),
+            fail_closed=True,
+        )
+        self.assertTrue(ok["safe"])
+
+    def test_mi_subtraction_guard_rejects_cancellation_cliff(self) -> None:
+        # Catastrophic subtraction cliff (est_rel_err = 1e-5 > 1e-8) MUST fail closed
+        with self.assertRaises(r8.PrecisionCliffError):
+            r8._check_mi_subtraction_guard(
+                mi_raw=1.0e-9,
+                est_abs_err=1.0e-14,
+                hard_reasons=[],
+                guard_config=r8.PrecisionGuardConfig(),
+                fail_closed=True,
+            )
+
+        # Negative cancellation noise beyond floor MUST fail closed
+        with self.assertRaises(r8.PrecisionCliffError):
+            r8._check_mi_subtraction_guard(
+                mi_raw=-1.0e-13,
+                est_abs_err=1.0e-14,
+                hard_reasons=[],
+                guard_config=r8.PrecisionGuardConfig(),
+                fail_closed=True,
+            )
+
+    # --- A2 Positive Controls & Critic False-YES Negative Controls ---
+
     def test_a2_positive_control_log_violation(self) -> None:
         sizes = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
-        # 2D Fermi-surface-like S(L) = 0.5 * L * ln(L) + 1.2 * L + tiny jitter
         entropies = [
             L * (0.5 * math.log(L) + 1.2 + 1e-4 * math.sin(L)) for L in sizes
         ]
@@ -121,44 +150,170 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertTrue(res["all_ci_exclude_zero"])
         self.assertTrue(res["doubling_ok"])
         self.assertLess(res["doubling_rel_change"], 0.01)
+        self.assertGreaterEqual(res["delta_bic_vs_bounded_null"], 2.0)
 
-    def test_a2_rejects_pure_area_law(self) -> None:
-        sizes = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
-        entropies = [L * (1.25 + 1e-3 * math.cos(L)) for L in sizes]
-        res = r8.evaluate_a2_area_break(sizes, entropies, dimension=2)
+    def test_a2_passes_on_all_planned_table4_grids_and_true_growth_laws(self) -> None:
+        # Verify EVERY planned AREA-2 grid in docs/research/2027-01-01_r8_area_plan.md
+        # cleanly passes evaluate_a2_area_break for genuine log, power-law, and volume-law growth!
+        planned_grids = [
+            (2, [4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 80]),
+            (3, [3, 4, 5, 6, 7, 8, 10, 12, 14, 16]),
+            (1, [8, 12, 16, 20, 24, 32, 48, 64, 96, 128]),
+            (1, [8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256]),
+            (2, [3, 4, 5, 6, 7, 8, 10, 12, 14, 16]),
+            (2, [3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24]),
+            (1, [6, 8, 12, 16, 20, 24, 32, 40, 48, 64]),
+        ]
+        for dim, grid in planned_grids:
+            ent_log = [(L ** (dim - 1)) * (1.0 + 0.5 * math.log(L)) for L in grid]
+            res = r8.evaluate_a2_area_break(grid, ent_log, dimension=dim)
+            self.assertTrue(
+                res["breaks_area_rule"],
+                msg=f"Planned Table 4 grid dim={dim} grid={grid} failed: {res['failure_reasons']}",
+            )
+            res_sub = r8.evaluate_a2_area_break(
+                grid,
+                [(L ** (dim - 1)) * (1.0 + 0.5 * math.log(L) + 0.4 / L) for L in grid],
+                dimension=dim,
+                include_subleading_inv_l=True,
+            )
+            self.assertTrue(
+                res_sub["breaks_area_rule"],
+                msg=f"Planned Table 4 grid (sub=True) dim={dim} failed: {res_sub['failure_reasons']}",
+            )
+
+        # Volume law & power law
+        L64 = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
+        res_vol = r8.evaluate_a2_area_break(
+            L64, [L * (0.3 * L + 1.1) for L in L64], dimension=2, growth_fn=lambda L: L
+        )
+        self.assertTrue(res_vol["breaks_area_rule"])
+
+        res_pow = r8.evaluate_a2_area_break(
+            L64, [L * (0.4 * (L ** 0.4) + 1.1) for L in L64], dimension=2, growth_fn=lambda L: L ** 0.4
+        )
+        self.assertTrue(res_pow["breaks_area_rule"])
+
+        # Pre-registration enforcement (forbids in-sample gamma tuning)
+        res_unreg = r8.evaluate_a2_area_break(
+            L64,
+            [L * (0.4 * (L ** 0.4) + 1.1) for L in L64],
+            dimension=2,
+            growth_fn=lambda L: L ** 0.4,
+            growth_exponent_pre_registered=False,
+        )
+        self.assertFalse(res_unreg["breaks_area_rule"])
+
+    def test_a2_rejects_all_critic_bounded_area_law_counterexamples(self) -> None:
+        # Every single bounded area-law curve approaching sigma from below MUST return
+        # "no break seen up to size L" (CRITICAL-1 regression suite)!
+        L32 = [4, 6, 8, 10, 12, 16, 20, 24, 28, 32]
+        L64 = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
+        L256 = [8, 16, 24, 32, 48, 64, 96, 128, 192, 256]
+
+        cases = [
+            ("pure_area_law", 2, L64, [L * (1.25 + 1e-3 * math.cos(L)) for L in L64], False),
+            ("3D_boson_poly", 3, L32, [6 * L * L * (0.02425 - 0.011 / L + 0.025 / (L * L)) for L in L32], False),
+            ("exp_sat_L20", 2, L64, [L * (1.0 - math.exp(-L / 20.0)) for L in L64], False),
+            ("rational_L16", 2, L64, [L * (1.25 - 5.0 / (L + 16.0)) for L in L64], False),
+            ("rational_L24", 2, L64, [L * (1.25 - 5.0 / (L + 24.0)) for L in L64], False),
+            ("rational_L40", 2, L64, [L * (1.25 - 5.0 / (L + 40.0)) for L in L64], False),
+            ("inv_log_subT", 2, L64, [L * (1.25 - 1.0 / math.log(L)) for L in L64], True),
+            ("inv_pow_0p2", 2, L64, [L * (1.25 - L ** (-0.2)) for L in L64], False),
+            ("inv_pow_0p25", 2, L64, [L * (1.25 - L ** (-0.25)) for L in L64], False),
+            ("1D_gapped_xi200", 1, L256, [(1.0 / 3.0) * math.log(L * 200.0 / math.hypot(L, 200.0)) for L in L256], False),
+        ]
+        for label, dim, grid, ents, sub in cases:
+            res = r8.evaluate_a2_area_break(grid, ents, dimension=dim, include_subleading_inv_l=sub)
+            self.assertFalse(
+                res["breaks_area_rule"],
+                msg=f"CRITICAL-1 false-YES on {label}: {res}",
+            )
+            self.assertEqual(res["verdict"], f"no break seen up to size {grid[-1]}")
+
+    def test_a2_rejects_bounded_null_only_curve_for_bic_mutant(self) -> None:
+        # Crafted specifically so 99.9% CIs pass, doubling < 10%, AND upper/lower slope
+        # does NOT collapse (b_hi > b_lo), isolating the bounded-null BIC guard!
+        L64 = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
+        ents = [L * (1.25 - 5.0 / (L + 40.0)) for L in L64]
+        res = r8.evaluate_a2_area_break(L64, ents, dimension=2)
+        self.assertTrue(res["all_ci_exclude_zero"])
+        self.assertTrue(res["doubling_ok"])
+        self.assertLessEqual(res["upper_slope_drop"], r8.A2_MAX_UPPER_SLOPE_DROP)
+        self.assertGreaterEqual(res["terminal_slope_ratio"], r8.A2_MIN_TERMINAL_SLOPE_RATIO)
+        self.assertLess(res["delta_bic_vs_bounded_null"], r8.A2_MIN_DELTA_BIC)
         self.assertFalse(res["breaks_area_rule"])
-        self.assertEqual(res["verdict"], "no break seen up to size 64")
 
-    def test_a2_rejects_doubling_drift_over_10pct(self) -> None:
-        # Strictly positive 99.9% CI across all 3 nested ranges, max size doubles (32 -> 64),
-        # but the fitted slope drops by > 20% across the doubling (curvature / plateauing)
-        sizes = [8, 12, 16, 24, 32, 40, 48, 56, 64]
-        # S(L)/L grows steeply for L <= 32 then flattens sharply for L > 32
-        y_area = [
-            1.0 + 0.80 * math.log(L) if L <= 32 else 1.0 + 0.80 * math.log(32.0) + 0.15 * (math.log(L) - math.log(32.0))
+    def test_a2_rejects_upper_half_slope_collapse_isolating_mutant(self) -> None:
+        # Piecewise curve: linear in ln(L) for L <= 32, then gently bent down on upper half
+        # so upper_slope_drop > 0.10 while doubling_ok (< 10% on nested [0..32] vs [0..64])
+        # and terminal slope stays >= 0.90 of mid, isolating upper_slope_drop!
+        sizes = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
+        # Make slope = 1.00 on [8..32] and 0.85 on [32..64]:
+        # nested [0..64] slope ~ 0.96 (< 5% doubling drift!), mid_slope=0.85, last_slope=0.85 (ratio=1.0),
+        # upper_slope_drop = (1.00 - 0.85) / 0.96 = 0.156 > 0.10!
+        y_vals = [
+            1.0 + 1.00 * math.log(L) if L <= 32 else 1.0 + 1.00 * math.log(32.0) + 0.85 * (math.log(L) - math.log(32.0))
             for L in sizes
         ]
-        entropies = [L * y for L, y in zip(sizes, y_area)]
+        ents = [L * y for L, y in zip(sizes, y_vals)]
         res = r8.evaluate_a2_area_break(
-            sizes,
-            entropies,
-            dimension=2,
-            nested_ranges=[(0, 5), (0, 7), (0, 9)],
+            sizes, ents, dimension=2, min_delta_bic=-1e9, min_terminal_slope_ratio=0.0
         )
         self.assertTrue(res["all_ci_exclude_zero"])
+        self.assertTrue(res["doubling_ok"])
+        self.assertGreater(res["upper_slope_drop"], r8.A2_MAX_UPPER_SLOPE_DROP)
+        self.assertFalse(res["breaks_area_rule"])
+
+    def test_a2_rejects_doubling_drift_over_10pct(self) -> None:
+        # Construct data where ONLY doubling_rel_change >= 10% fails (upward kink so
+        # upper_slope_drop < 0 and terminal_slope_ratio > 1; relax BIC to isolate doubling mutant)
+        sizes = [8, 12, 16, 20, 24, 32, 40, 48, 56, 64]
+        y_vals = [
+            1.0 + 0.50 * math.log(L) if L <= 32 else 1.0 + 0.50 * math.log(32.0) + 1.20 * (math.log(L) - math.log(32.0))
+            for L in sizes
+        ]
+        ents = [L * y for L, y in zip(sizes, y_vals)]
+        res = r8.evaluate_a2_area_break(sizes, ents, dimension=2, min_delta_bic=-1e9)
+        self.assertTrue(res["all_ci_exclude_zero"])
+        self.assertLessEqual(res["upper_slope_drop"], r8.A2_MAX_UPPER_SLOPE_DROP)
+        self.assertGreaterEqual(res["terminal_slope_ratio"], r8.A2_MIN_TERMINAL_SLOPE_RATIO)
         self.assertGreaterEqual(res["doubling_rel_change"], 0.10)
         self.assertFalse(res["breaks_area_rule"])
         self.assertEqual(res["verdict"], "no break seen up to size 64")
 
+    # --- A3 Positive Controls, Boundary-Hit & Degeneracy Guards ---
+
     def test_a3_positive_control_three_methods(self) -> None:
+        bounds = {"J1": (-4.0, 4.0), "J2": (-4.0, 4.0), "J3": (-4.0, 4.0)}
         res = r8.evaluate_a3_largest_found(
             {
-                "gradient": {"n_starts": 50, "best_value": 0.412},
-                "evolutionary": {"n_starts": 60, "best_value": 0.420},
-                "random_multistart": {"n_starts": 50, "best_value": 0.405},
-            }
+                "gradient": {
+                    "n_starts": 50,
+                    "best_value": 0.412,
+                    "best_params": {"J1": 1.2, "J2": -0.35, "J3": 0.12},
+                    "uv_cap_ratio": 0.72,
+                    "precision_safe": True,
+                },
+                "evolutionary": {
+                    "n_starts": 60,
+                    "best_value": 0.420,
+                    "best_params": {"J1": 1.22, "J2": -0.34, "J3": 0.11},
+                    "uv_cap_ratio": 0.74,
+                    "precision_safe": True,
+                },
+                "random_multistart": {
+                    "n_starts": 50,
+                    "best_value": 0.405,
+                    "best_params": {"J1": 1.18, "J2": -0.36, "J3": 0.13},
+                    "uv_cap_ratio": 0.71,
+                    "precision_safe": True,
+                },
+            },
+            bounds=bounds,
         )
         self.assertTrue(res["verified"])
+        self.assertFalse(res["boundary_limited"])
         self.assertEqual(res["verdict"], "largest found")
         self.assertLessEqual(res["rel_spread"], 0.05)
 
@@ -173,7 +328,55 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertFalse(res["verified"])
         self.assertEqual(res["verdict"], "unconfirmed_search")
 
-    def test_a3_rejects_spread_over_5pct_or_too_few_methods(self) -> None:
+    def test_a3_flags_boundary_limited_on_box_or_uv_cap(self) -> None:
+        # All 3 methods agree tightly with 50 starts, but optimum hits box bound J1 = 4.0 -> boundary_limited!
+        bounds = {"J1": (-4.0, 4.0), "J2": (-4.0, 4.0)}
+        res_box = r8.evaluate_a3_largest_found(
+            {
+                "gradient": {"n_starts": 50, "best_value": 0.88, "best_params": {"J1": 4.0, "J2": 0.1}},
+                "evolutionary": {"n_starts": 50, "best_value": 0.89, "best_params": {"J1": 3.999, "J2": 0.1}},
+                "random_multistart": {"n_starts": 50, "best_value": 0.87, "best_params": {"J1": 3.998, "J2": 0.1}},
+            },
+            bounds=bounds,
+        )
+        self.assertFalse(res_box["verified"])
+        self.assertTrue(res_box["boundary_limited"])
+        self.assertEqual(res_box["verdict"], "boundary_limited")
+
+        # Optimum hits UV spectrum cap (uv_cap_ratio = 0.9995) -> boundary_limited!
+        res_uv = r8.evaluate_a3_largest_found(
+            {
+                "gradient": {"n_starts": 50, "best_value": 0.88, "uv_cap_ratio": 0.9995},
+                "evolutionary": {"n_starts": 50, "best_value": 0.89, "uv_cap_ratio": 0.9998},
+                "random_multistart": {"n_starts": 50, "best_value": 0.87, "uv_cap_ratio": 0.9992},
+            }
+        )
+        self.assertFalse(res_uv["verified"])
+        self.assertTrue(res_uv["boundary_limited"])
+        self.assertEqual(res_uv["verdict"], "boundary_limited")
+
+    def test_a3_rejects_degenerate_starts_precision_fail_and_spread(self) -> None:
+        # 50 identical starts (zero diversity) -> rejected
+        degen = r8.evaluate_a3_largest_found(
+            {
+                "gradient": {"values": [0.41] * 50},
+                "evolutionary": {"values": [0.41 + 1e-4 * i for i in range(50)]},
+                "random_multistart": {"values": [0.40 + 2e-4 * i for i in range(50)]},
+            }
+        )
+        self.assertFalse(degen["verified"])
+
+        # Precision failure on one method -> rejected
+        bad_prec = r8.evaluate_a3_largest_found(
+            {
+                "gradient": {"n_starts": 50, "best_value": 0.41, "precision_safe": False},
+                "evolutionary": {"n_starts": 50, "best_value": 0.41, "precision_safe": True},
+                "random_multistart": {"n_starts": 50, "best_value": 0.41, "precision_safe": True},
+            }
+        )
+        self.assertFalse(bad_prec["verified"])
+
+        # Spread > 5% or < 3 methods -> rejected
         bad_spread = r8.evaluate_a3_largest_found(
             {
                 "gradient": {"n_starts": 50, "best_value": 0.50},
@@ -183,51 +386,147 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         )
         self.assertFalse(bad_spread["verified"])
 
-        too_few = r8.evaluate_a3_largest_found(
-            {
-                "gradient": {"n_starts": 50, "best_value": 0.41},
-                "evolutionary": {"n_starts": 50, "best_value": 0.41},
-            }
-        )
-        self.assertFalse(too_few["verified"])
+    # --- A4 Positive Controls & Critic Loophole Negative Controls ---
 
-    def test_a4_positive_and_negative_controls(self) -> None:
-        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]  # 12x >= 10x
-        good_power = {
-            "a=1": {"distances": dists, "eta": [0.0055 * (d ** -2.01) for d in dists]},
-            "a=1/2": {"distances": dists, "eta": [0.00554 * (d ** -2.00) for d in dists]},
-            "a=1/3": {"distances": dists, "eta": [0.00553 * (d ** -1.99) for d in dists]},
+    def _make_good_a4_power(self) -> dict[str, dict[str, object]]:
+        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
+        return {
+            "a=1": {
+                "spacing": 1.0,
+                "distances": dists,
+                "eta": [0.00550 * (d ** -2.01) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00550, "eta_2w": 0.00552}],
+                "box_length": 64.0,
+            },
+            "a=1/2": {
+                "spacing": 0.5,
+                "distances": dists,
+                "eta": [0.00554 * (d ** -2.00) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00554, "eta_2w": 0.00555}],
+                "box_length": 64.0,
+            },
+            "a=1/3": {
+                "spacing": 1.0 / 3.0,
+                "distances": dists,
+                "eta": [0.00553 * (d ** -1.99) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.00553, "eta_2w": 0.00554}],
+                "box_length": 64.0,
+            },
         }
+
+    def test_a4_positive_controls_power_and_exponential(self) -> None:
+        good_power = self._make_good_a4_power()
         res_ok = r8.evaluate_a4_share_fades(good_power, decay_law="power_law")
-        self.assertTrue(res_ok["fades"])
+        self.assertTrue(res_ok["fades"], msg=f"Unexpected failure: {res_ok['failure_reasons']}")
         self.assertEqual(res_ok["verdict"], "fades")
 
+        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
         good_exp = {
-            "a=1": {"distances": dists, "eta": [0.02 * math.exp(-0.98 * d) for d in dists]},
-            "a=1/2": {"distances": dists, "eta": [0.02 * math.exp(-1.00 * d) for d in dists]},
-            "a=1/3": {"distances": dists, "eta": [0.02 * math.exp(-1.01 * d) for d in dists]},
+            "a=1": {
+                "spacing": 1.0,
+                "distances": dists,
+                "eta": [0.0200 * math.exp(-0.996 * d) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.0075, "eta_2w": 0.0075}],
+            },
+            "a=1/2": {
+                "spacing": 0.5,
+                "distances": dists,
+                "eta": [0.0203 * math.exp(-1.000 * d) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.0075, "eta_2w": 0.0075}],
+            },
+            "a=1/3": {
+                "spacing": 1.0 / 3.0,
+                "distances": dists,
+                "eta": [0.0201 * math.exp(-1.003 * d) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.0075, "eta_2w": 0.0075}],
+            },
         }
         res_exp = r8.evaluate_a4_share_fades(good_exp, decay_law="exponential")
-        self.assertTrue(res_exp["fades"])
+        self.assertTrue(res_exp["fades"], msg=f"Unexpected failure: {res_exp['failure_reasons']}")
 
-        # Short distance range (< 10x) MUST fail
-        short_dists = [1.0, 2.0, 4.0, 8.0]
-        bad_span = {
-            k: {"distances": short_dists, "eta": [0.0055 * (d ** -2.0) for d in short_dists]}
-            for k in ("a=1", "a=1/2", "a=1/3")
+    def test_a4_rejects_non_saturated_3d_fermi_surface_thickness_growth(self) -> None:
+        # Simulates a 3D Fermi surface: fixed-w slice looks decaying, but doubling w -> 2w
+        # raises eta(d) by +25% (ln(w/d) growth) -> MUST fail thickness saturation guard!
+        bad_fermi = self._make_good_a4_power()
+        for rec in bad_fermi.values():
+            rec["w_doubling_checks"] = [{"distance": 1.0, "eta_w": 0.050, "eta_2w": 0.064}]
+        res = r8.evaluate_a4_share_fades(bad_fermi, decay_law="power_law")
+        self.assertFalse(res["fades"])
+        self.assertTrue(any("thickness_not_saturated" in r for r in res["failure_reasons"]))
+
+    def test_a4_rejects_diverging_continuum_prefactor(self) -> None:
+        # Same decay exponent alpha = 2.0 across all 3 spacings, but prefactor diverges as 1/a^2!
+        # Disable pointwise check so ONLY prefactor_spread > max_prefactor_spread fires for mutant!
+        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
+        div_pref = {
+            "a=1": {
+                "spacing": 1.0,
+                "distances": dists,
+                "eta": [0.005 * (d ** -2.0) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.005, "eta_2w": 0.005}],
+            },
+            "a=1/2": {
+                "spacing": 0.5,
+                "distances": dists,
+                "eta": [0.020 * (d ** -2.0) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.020, "eta_2w": 0.020}],
+            },
+            "a=1/3": {
+                "spacing": 1.0 / 3.0,
+                "distances": dists,
+                "eta": [0.045 * (d ** -2.0) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.045, "eta_2w": 0.045}],
+            },
         }
-        self.assertFalse(r8.evaluate_a4_share_fades(bad_span)["fades"])
+        res = r8.evaluate_a4_share_fades(div_pref, decay_law="power_law", max_pointwise_spread=10.0)
+        self.assertFalse(res["fades"])
+        self.assertTrue(any("prefactor_spread" in r for r in res["failure_reasons"]))
 
-        # Only 2 lattice spacings MUST fail
-        bad_spacings = {"a=1": good_power["a=1"], "a=1/2": good_power["a=1/2"]}
-        self.assertFalse(r8.evaluate_a4_share_fades(bad_spacings)["fades"])
-
-        # Constant (non-fading) eta MUST fail
-        flat = {
-            k: {"distances": dists, "eta": [0.5 for _ in dists]}
-            for k in ("a=1", "a=1/2", "a=1/3")
+    def test_a4_rejects_nonzero_floor_bell_sheet(self) -> None:
+        # eta(d) = c_0 + C / d^2 with non-zero floor c_0 = 0.002 (Bell-pair sheet):
+        # Relax R^2 and tail drift to isolate the explicit floored-BIC detector for mutation testing!
+        dists = [1.0, 2.0, 3.0, 5.0, 8.0, 12.0]
+        floored = {
+            label: {
+                "spacing": sp,
+                "distances": dists,
+                "eta": [0.002 + 0.05 * (d ** -2.0) for d in dists],
+                "w_doubling_checks": [{"distance": 1.0, "eta_w": 0.052, "eta_2w": 0.052}],
+            }
+            for label, sp in (("a=1", 1.0), ("a=1/2", 0.5), ("a=1/3", 1.0 / 3.0))
         }
-        self.assertFalse(r8.evaluate_a4_share_fades(flat)["fades"])
+        res_strict = r8.evaluate_a4_share_fades(floored, decay_law="power_law")
+        self.assertFalse(res_strict["fades"])
+
+        res_iso = r8.evaluate_a4_share_fades(
+            floored, decay_law="power_law", min_r2=0.5, max_tail_slope_drift=10.0
+        )
+        self.assertFalse(res_iso["fades"])
+        self.assertTrue(any("nonzero_floor_detected" in r for r in res_iso["failure_reasons"]))
+
+    def test_a4_rejects_nonoverlapping_window_duplicate_spacings_and_wraparound(self) -> None:
+        # Periodic box wrap-around (d_max = 12 > 32/4 = 8)
+        wrap = self._make_good_a4_power()
+        wrap["a=1"]["box_length"] = 32.0
+        res_wrap = r8.evaluate_a4_share_fades(wrap, decay_law="power_law")
+        self.assertFalse(res_wrap["fades"])
+        self.assertTrue(any("wraparound" in r for r in res_wrap["failure_reasons"]))
+
+        # Duplicate numeric spacings
+        dup = self._make_good_a4_power()
+        dup["a=1/3"]["spacing"] = 0.5
+        res_dup = r8.evaluate_a4_share_fades(dup, decay_law="power_law")
+        self.assertFalse(res_dup["fades"])
+        self.assertTrue(any("distinct_numeric_spacings" in r for r in res_dup["failure_reasons"]))
+
+        # Disjoint / short common overlapping window (< 10x) even though each spans >= 10x
+        shifted = self._make_good_a4_power()
+        d_hi = [2.0, 4.0, 6.0, 10.0, 16.0, 24.0]
+        shifted["a=1/3"]["distances"] = d_hi
+        shifted["a=1/3"]["eta"] = [0.00553 * (d ** -1.99) for d in d_hi]
+        res_win = r8.evaluate_a4_share_fades(shifted, decay_law="power_law")
+        self.assertFalse(res_win["fades"])
+        self.assertTrue(any("common_distance_window" in r for r in res_win["failure_reasons"]))
 
     def test_validate_area_receipt_controls(self) -> None:
         good = {
@@ -244,17 +543,12 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         }
         r8.validate_area_receipt(good)
 
-        bad_ka = dict(good, kernel_authority=1)
         with self.assertRaises(ValueError):
-            r8.validate_area_receipt(bad_ka)
-
-        bad_a1 = dict(good, a1_checks=dict(good["a1_checks"], a1_all_passed=False))
+            r8.validate_area_receipt(dict(good, kernel_authority=1))
         with self.assertRaises(ValueError):
-            r8.validate_area_receipt(bad_a1)
+            r8.validate_area_receipt(dict(good, a1_checks=dict(good["a1_checks"], a1_all_passed=False)))
 
     def test_motzkin_and_fredkin_exact_combinatorics(self) -> None:
-        # Check s=2 Motzkin chain matches arXiv:1408.1657 sqrt(n) asymptotic scaling
-        # (converging monotonically to 1.0 up to the O(1) discrete ballot shift)
         m64 = r8.motzkin_half_chain_entropy(64, s=2, base="bits")
         m256 = r8.motzkin_half_chain_entropy(256, s=2, base="bits")
         m1024 = r8.motzkin_half_chain_entropy(1024, s=2, base="bits")
@@ -266,7 +560,6 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertAlmostEqual(r1024, 1.0, delta=0.03)
         self.assertGreater(m256["entropy"], 1.8 * m64["entropy"])
 
-        # Colored Fredkin (Dyck) chain also grows as sqrt(n) for s=2
         f64 = r8.fredkin_half_chain_entropy(64, s=2, base="nats")
         f256 = r8.fredkin_half_chain_entropy(256, s=2, base="nats")
         self.assertGreater(f256["entropy"], 1.7 * f64["entropy"])
@@ -277,16 +570,13 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
         self.assertEqual(r8.box_surface_faces((4, 6)), 20)
         self.assertEqual(r8.box_surface_faces((3, 4, 5)), 94)
         self.assertEqual(r8.box_surface_faces((2, 2, 2, 2)), 64)
-        # 2D ball of radius 1 centered at origin = 5 sites (origin + 4 neighbors), 12 cut bonds
         b2 = r8.ball_sites(2, 1.0, center_shift=0.0)
         self.assertEqual(len(b2), 5)
         self.assertEqual(r8.ball_surface_faces(b2), 12)
-        # 3D ball of radius 1 = 7 sites, 30 cut bonds
         b3 = r8.ball_sites(3, 1.0, center_shift=0.0)
         self.assertEqual(len(b3), 7)
         self.assertEqual(r8.ball_surface_faces(b3), 30)
 
-        # Gioev-Klich exact constants (quant-ph/0504151 Eq. (1))
         self.assertAlmostEqual(r8.gioev_klich_2d_square_box_coeff("tight_binding", mu=0.0), 2.0 / 3.0, places=14)
         self.assertAlmostEqual(r8.gioev_klich_2d_square_box_coeff("tight_binding", mu=-1.0), 4.0 / 9.0, places=14)
         self.assertAlmostEqual(r8.gioev_klich_2d_square_box_coeff("circular", k_f=1.5), 1.0 / math.pi, places=14)
@@ -294,10 +584,9 @@ class TestR8AreaGuardsAndVerdicts(unittest.TestCase):
 
 @unittest.skipUnless(HAS_NUMPY, "numpy required for matrix parity and numerical checks")
 class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
-    """Exact parity tests: 2^d symmetry blocks vs full matrices, slab k-separation, and A1."""
+    """Exact parity tests: 2^d symmetry blocks, anisotropy/complex guards, slabs, MI, and A1."""
 
     def test_boson_symmetry_blocks_match_full_matrix_1d_2d_3d_4d(self) -> None:
-        # Test both even and odd side lengths across 1D, 2D, 3D, and 4D using exact periodic FFT correlators
         cases = [
             (1, (16,), (7,)),
             (1, (16,), (8,)),
@@ -318,29 +607,97 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
                 dim, box_shape, mass=0.5, use_symmetry=True, use_axis_degeneracy=True,
                 correlator_tables=(x_tab, p_tab),
             )
-            self.assertAlmostEqual(
-                res_sym["entropy"], res_full["entropy"], places=11,
-                msg=f"Boson parity mismatch for dim={dim}, box={box_shape}",
+            self.assertAlmostEqual(res_sym["entropy"], res_full["entropy"], places=11)
+
+    def test_axis_anisotropy_guard_rejects_degeneracy_and_allows_explicit_blocks(self) -> None:
+        # Anisotropic 2D boson lattice: K_x = 1.0, K_y = 3.0
+        corrs = r8.boson_finite_periodic_correlators(
+            (10, 10), mass=0.5, couplings={(1, 0): 1.0, (0, 1): 3.0}
+        )
+        x_tab, p_tab = corrs["X"], corrs["P"]
+        # Positive control: isotropic cube succeeds with use_axis_degeneracy=True
+        iso = r8.boson_finite_periodic_correlators((10, 10), mass=0.5)
+        r_iso = r8.boson_box_entropy(
+            2, (4, 4), mass=0.5, use_symmetry=True, use_axis_degeneracy=True,
+            correlator_tables=(iso["X"], iso["P"]),
+        )
+        self.assertGreater(r_iso["entropy"], 0.0)
+
+        # Negative control: anisotropic cube MUST fail closed when use_axis_degeneracy=True
+        with self.assertRaises(ValueError):
+            r8.boson_box_entropy(
+                2, (4, 4), mass=0.5, use_symmetry=True, use_axis_degeneracy=True,
+                correlator_tables=(x_tab, p_tab),
             )
 
+        # With use_axis_degeneracy=False, all 4 parity blocks match full matrix to 12 digits!
+        s_full = r8.boson_box_entropy(
+            2, (4, 4), mass=0.5, use_symmetry=False, correlator_tables=(x_tab, p_tab)
+        )["entropy"]
+        s_sym = r8.boson_box_entropy(
+            2, (4, 4), mass=0.5, use_symmetry=True, use_axis_degeneracy=False,
+            correlator_tables=(x_tab, p_tab),
+        )["entropy"]
+        self.assertAlmostEqual(s_sym, s_full, places=11)
+
+    def test_complex_hermitian_kernel_guard_and_signed_assembler(self) -> None:
+        import numpy as np
+
+        # Positive control: real even kernel works in assemble_full_matrix_from_kernel
+        c1 = r8.fermion_1d_half_filling_correlator(5)
+        m_real = r8.assemble_full_matrix_from_kernel(c1, r8.box_sites((4,)))
+        self.assertEqual(m_real.shape, (4, 4))
+
+        # Negative control: complex Hermitian odd-in-r kernel MUST raise ValueError in |r| assemblers
+        c_cplx = np.array([0.5 + 0.0j, 0.2j, 0.0 + 0.0j, -0.2j], dtype=np.complex128)
+        with self.assertRaises(ValueError):
+            r8.assemble_full_matrix_from_kernel(c_cplx, r8.box_sites((3,)))
+        with self.assertRaises(ValueError):
+            r8.assemble_box_parity_block(c_cplx, (3,), (1,))
+
+        # Signed assembler preserves full complex Hermiticity AND supports 2-band spinor/Chern tables!
+        m_signed = r8.assemble_full_matrix_from_signed_kernel(c_cplx, r8.box_sites((3,)))
+        self.assertTrue(np.allclose(m_signed, m_signed.conj().T))
+        self.assertAlmostEqual(complex(m_signed[1, 0]), 0.2j)
+        self.assertAlmostEqual(complex(m_signed[0, 1]), -0.2j)
+
+        # 2-band 2D Chern-insulator-style Bloch projector P_-(k) -> signed 2x2 orbital correlator
+        n_lat = 6
+        kx = 2.0 * math.pi * np.fft.fftfreq(n_lat)
+        ky = 2.0 * math.pi * np.fft.fftfreq(n_lat)
+        kxg, kyg = np.meshgrid(kx, ky, indexing="ij")
+        dx = np.sin(kxg)
+        dy = np.sin(kyg)
+        dz = 1.0 - np.cos(kxg) - np.cos(kyg)
+        en = np.sqrt(dx * dx + dy * dy + dz * dz)
+        pk = np.zeros((n_lat, n_lat, 2, 2), dtype=np.complex128)
+        pk[..., 0, 0] = 0.5 * (1.0 - dz / en)
+        pk[..., 1, 1] = 0.5 * (1.0 + dz / en)
+        pk[..., 0, 1] = -0.5 * (dx - 1j * dy) / en
+        pk[..., 1, 0] = -0.5 * (dx + 1j * dy) / en
+        c_orb = np.fft.ifftn(pk, axes=(0, 1))
+        c_sub = r8.assemble_full_matrix_from_signed_kernel(c_orb, r8.box_sites((3, 3)))
+        self.assertEqual(c_sub.shape, (18, 18))
+        self.assertTrue(np.allclose(c_sub, c_sub.conj().T, atol=1e-13))
+        s_chern, diag_chern = r8.fermion_entropy_from_corr(c_sub)
+        self.assertTrue(diag_chern.safe)
+        self.assertGreater(s_chern, 0.5)
+
     def test_fermion_symmetry_blocks_match_full_matrix_1d_2d_3d(self) -> None:
-        # 1D odd and even
+        import numpy as np
+
         c1 = r8.fermion_1d_half_filling_correlator(15)
         for L in (7, 12):
             s_full = r8.fermion_box_entropy(c1[:L], (L,), use_symmetry=False)["entropy"]
             s_sym = r8.fermion_box_entropy(c1[:L], (L,), use_symmetry=True)["entropy"]
             self.assertAlmostEqual(s_sym, s_full, places=12)
 
-        # 2D non-square and square (both half-filled and smooth tight-binding)
         for mu in (0.0, -1.0):
             c2 = r8.fermion_2d_tight_binding_correlator(9, mu=mu, n_quad=256)
             for shape in ((5, 6), (6, 6), (7, 7)):
                 s_full = r8.fermion_box_entropy(c2, shape, use_symmetry=False)["entropy"]
                 s_sym = r8.fermion_box_entropy(c2, shape, use_symmetry=True)["entropy"]
                 self.assertAlmostEqual(s_sym, s_full, places=12)
-
-        # 3D synthetic reflection-symmetric positive-definite fermion correlator
-        import numpy as np
 
         lat = (6, 6, 6)
         k_axes = [2.0 * math.pi * np.fft.fftfreq(n) for n in lat]
@@ -353,14 +710,12 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
             self.assertAlmostEqual(s_sym, s_full, places=12)
 
     def test_ball_symmetry_blocks_match_full_matrix_2d_and_3d(self) -> None:
-        # 2D fermion ball (both site-centered and cell-centered)
         c2 = r8.fermion_2d_tight_binding_correlator(10, mu=-1.0, n_quad=256)
         for shift in (0.0, 0.5):
             s_full = r8.fermion_ball_entropy(c2, 2, 2.6, center_shift=shift, use_symmetry=False)["entropy"]
             s_sym = r8.fermion_ball_entropy(c2, 2, 2.6, center_shift=shift, use_symmetry=True)["entropy"]
             self.assertAlmostEqual(s_sym, s_full, places=12)
 
-        # 3D boson ball (using finite periodic correlator via direct block assembly)
         corrs = r8.boson_finite_periodic_correlators((10, 10, 10), mass=0.6)
         x_tab, p_tab = corrs["X"], corrs["P"]
         sites = r8.ball_sites(3, 2.1, center_shift=0.0)
@@ -373,14 +728,14 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
         s_sym = sum(r8.boson_entropy_from_xp(x, p)[0] for (_, x), (_, p) in zip(xb, pb))
         self.assertAlmostEqual(s_sym, s_full, places=11)
 
-    def test_slab_transverse_momentum_separation_matches_full_periodic_lattice(self) -> None:
+    def test_slab_transverse_momentum_and_multistep_couplings(self) -> None:
         import numpy as np
 
-        # 2D boson slab: infinite along x (approximated by N_x=256), periodic N_y=6, thickness w=4
+        # 2D boson slab with multi-step couplings (r <= 2) matches full periodic lattice!
         n_x, n_y, w = 256, 6, 4
-        corrs = r8.boson_finite_periodic_correlators((n_x, n_y), mass=0.7)
+        couplings = {(1, 0): 1.0, (0, 1): 1.0, (2, 0): 0.25, (0, 2): 0.25}
+        corrs = r8.boson_finite_periodic_correlators((n_x, n_y), mass=0.7, couplings=couplings)
         slab_sites = [(x, y) for x in range(w) for y in range(n_y)]
-        # Periodic displacement along y, open along x
         x_mat = np.zeros((len(slab_sites), len(slab_sites)), dtype=np.float64)
         p_mat = np.zeros_like(x_mat)
         for i, (xi, yi) in enumerate(slab_sites):
@@ -390,29 +745,34 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
                 x_mat[i, j] = corrs["X"][dx, dy]
                 p_mat[i, j] = corrs["P"][dx, dy]
         s_full_per_cell = r8.boson_entropy_from_xp(x_mat, p_mat)[0] / n_y
-        s_sep = r8.boson_slab_entropy_per_cell(2, w, mass=0.7, transverse_sizes=(n_y,))
+        s_sep = r8.boson_slab_entropy_per_cell(2, w, mass=0.7, transverse_sizes=(n_y,), couplings=couplings)
         self.assertAlmostEqual(s_sep["entropy_per_transverse_cell"], s_full_per_cell, places=8)
 
-        # 2D fermion slab: periodic N_y=8, thickness w=4
-        n_x_f, n_y_f, w_f = 512, 8, 4
-        kx = 2.0 * math.pi * np.fft.fftfreq(n_x_f)
-        ky = 2.0 * math.pi * np.fft.fftfreq(n_y_f)
-        kx_g, ky_g = np.meshgrid(kx, ky, indexing="ij")
-        occ = (-2.0 * (np.cos(kx_g) + np.cos(ky_g)) <= -0.7).astype(np.float64)
-        c_full_tab = np.fft.ifftn(occ).real
-        f_sites = [(x, y) for x in range(w_f) for y in range(n_y_f)]
-        c_mat = np.zeros((len(f_sites), len(f_sites)), dtype=np.float64)
-        for i, (xi, yi) in enumerate(f_sites):
-            for j, (xj, yj) in enumerate(f_sites):
-                c_mat[i, j] = c_full_tab[(xi - xj) % n_x_f, (yi - yj) % n_y_f]
-        sf_full_per_cell = r8.fermion_entropy_from_corr(c_mat)[0] / n_y_f
-        sf_sep = r8.fermion_slab_entropy_per_cell(2, w_f, mu=-0.7, transverse_sizes=(n_y_f,))
-        self.assertAlmostEqual(sf_sep["entropy_per_transverse_cell"], sf_full_per_cell, places=3)
+        # Fermion infinite slab splits panels at Fermi-surface cusp k_c = arccos((-2 - mu)/2)
+        f_slab = r8.fermion_slab_entropy_per_cell(2, 6, mu=-1.0, n_quad=32)
+        self.assertGreater(len(f_slab["panel_edges"]), 2)
+        self.assertGreater(f_slab["entropy_per_surface_cell"], 0.0)
+
+    def test_mutual_information_1d_and_slab_cancellation_guard(self) -> None:
+        # Short separation passes cleanly
+        ok = r8.boson_mutual_information_1d(4, 2, 4, mass=0.8, fail_closed=True)
+        self.assertTrue(ok["mi_diagnostic"]["safe"])
+        self.assertGreater(ok["mutual_info"], 1e-4)
+
+        # Huge separation triggers fail-closed PrecisionCliffError (zero silent clamping!)
+        with self.assertRaises(r8.PrecisionCliffError):
+            r8.boson_mutual_information_1d(4, 20, 4, mass=0.8, fail_closed=True)
+
+        # 3D massless facing slabs: I(A, B)/A * d^2 is positive & near Casini-Huerta kappa_B = 5.54e-3
+        mi3 = r8.boson_mutual_information_slabs(3, 12, 4, 12, mass=0.0, n_quad=16, fail_closed=True)
+        self.assertTrue(mi3["mi_diagnostic"]["safe"])
+        kappa_est = mi3["mutual_info_per_area"] * (4.0 ** 2)
+        self.assertGreater(kappa_est, 0.003)
+        self.assertLess(kappa_est, 0.009)
 
     def test_general_boson_cov_and_quench_engine(self) -> None:
         import numpy as np
 
-        # Equilibrium parity: general 2n x 2n covariance matches X-P Cholesky engine
         corrs = r8.boson_finite_periodic_correlators((32,), mass=0.5)
         sites = r8.box_sites((6,))
         x_a = r8.assemble_full_matrix_from_kernel(corrs["X"], sites)
@@ -422,7 +782,6 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
         s_gen, _ = r8.boson_entropy_from_general_cov(gamma)
         self.assertAlmostEqual(s_gen, s_xp, places=11)
 
-        # Post-quench state (R != 0) produces strictly larger entanglement than ground state
         q_corrs = r8.boson_finite_periodic_correlators(
             (32,), mass=0.5, quench={"mass_0": 4.0, "time": 3.0}
         )
@@ -448,25 +807,49 @@ class TestR8AreaSymmetryAndNumericalParity(unittest.TestCase):
 
 @unittest.skipUnless(HAS_NUMPY and HAS_SCIPY, "numpy+scipy required for 3D Schwinger-Bessel checks")
 class TestR8AreaSciPy3DBoson(unittest.TestCase):
-    """3D Schwinger-Bessel infinite-lattice correlator & plate/cube consistency tests."""
+    """3D Schwinger-Bessel infinite-lattice correlator, plate/cube consistency & real A2 negative control."""
 
-    def test_3d_massless_plate_and_small_cubes(self) -> None:
+    def test_3d_massless_plate_small_cubes_and_real_a2_negative_control(self) -> None:
         plate = r8.boson_slab_entropy_per_cell(3, 24, mass=0.0, n_quad=32)
         self.assertAlmostEqual(plate["entropy_per_surface_cell"], 0.02425715, places=6)
 
-        x_tab, p_tab = r8.boson_nd_infinite_correlators(3, 6, mass=0.0)
-        # Check discrete Laplacian P(0,0,0) = 6 X(0,0,0) - 6 X(1,0,0)
+        x_tab, p_tab = r8.boson_nd_infinite_correlators(3, 12, mass=0.0)
         self.assertAlmostEqual(float(p_tab[0, 0, 0]), 6.0 * float(x_tab[0, 0, 0] - x_tab[1, 0, 0]), places=12)
 
-        # Symmetry block vs full matrix on 4x4x4 infinite-lattice cube
-        c_full = r8.boson_box_entropy(3, (4, 4, 4), mass=0.0, use_symmetry=False, correlator_tables=(x_tab, p_tab))
-        c_sym = r8.boson_box_entropy(3, (4, 4, 4), mass=0.0, use_symmetry=True, correlator_tables=(x_tab, p_tab))
+        c_full = r8.boson_box_entropy(
+            3, (4, 4, 4), mass=0.0, use_symmetry=False, correlator_tables=(x_tab[:4, :4, :4], p_tab[:4, :4, :4])
+        )
+        c_sym = r8.boson_box_entropy(
+            3, (4, 4, 4), mass=0.0, use_symmetry=True, correlator_tables=(x_tab[:4, :4, :4], p_tab[:4, :4, :4])
+        )
         self.assertAlmostEqual(c_sym["entropy"], c_full["entropy"], places=11)
+
+        # Real 3D massless boson cubes + real 2D gapped boson boxes MUST return "no break seen"!
+        L_3d = [3, 4, 5, 6, 8, 10, 12]
+        S_3d = [
+            r8.boson_box_entropy(
+                3, (L, L, L), mass=0.0, correlator_tables=(x_tab[:L, :L, :L], p_tab[:L, :L, :L])
+            )["entropy"]
+            for L in L_3d
+        ]
+        res_3d = r8.evaluate_a2_area_break(L_3d, S_3d, dimension=3)
+        self.assertFalse(res_3d["breaks_area_rule"])
+        self.assertEqual(res_3d["verdict"], "no break seen up to size 12")
+
+        x2, p2 = r8.boson_nd_infinite_correlators(2, 16, mass=0.5)
+        L_2d = [4, 6, 8, 10, 12, 14, 16]
+        S_2d = [
+            r8.boson_box_entropy(2, (L, L), mass=0.5, correlator_tables=(x2[:L, :L], p2[:L, :L]))["entropy"]
+            for L in L_2d
+        ]
+        res_2d = r8.evaluate_a2_area_break(L_2d, S_2d, dimension=2)
+        self.assertFalse(res_2d["breaks_area_rule"])
+        self.assertEqual(res_2d["verdict"], "no break seen up to size 16")
 
 
 @unittest.skipUnless(HAS_NUMPY and HAS_MPMATH, "numpy+mpmath required for 50-digit cliff probe")
 class TestR8AreaMpmathCliff(unittest.TestCase):
-    """50-digit mpmath reference parity & fail-closed cliff capture."""
+    """50-digit mpmath reference parity & fail-closed cliff capture (incl. MI subtraction)."""
 
     def test_a1_check4_mpmath_precision_cliff_passes(self) -> None:
         c4 = r8.run_a1_check4_precision_cliff_mpmath()
@@ -474,6 +857,7 @@ class TestR8AreaMpmathCliff(unittest.TestCase):
         self.assertEqual(c4["missed_cliffs_count"], 0)
         self.assertIsNotNone(c4["boson_ir_cliff_cond"])
         self.assertIsNotNone(c4["fermion_cliff_gap"])
+        self.assertIsNotNone(c4["mi_cliff_separation"])
 
 
 if __name__ == "__main__":

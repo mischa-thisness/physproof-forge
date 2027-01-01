@@ -55,15 +55,26 @@ A1_CHECK4_TARGET_REL_ERR = 1e-8  # Precision-cliff definition: rel_err > 1e-8
 A2_CI_LEVEL = 0.999
 A2_MIN_NESTED_RANGES = 3
 A2_DOUBLING_MAX_REL_CHANGE = 0.10
+A2_MIN_DELTA_BIC = 2.0
+A2_MAX_UPPER_SLOPE_DROP = 0.10
+A2_MIN_TERMINAL_SLOPE_RATIO = 0.90
 
 A3_MIN_METHODS = 3
 A3_MIN_STARTS = 50
 A3_MAX_REL_SPREAD = 0.05
+A3_DEFAULT_BOUNDARY_TOL = 1e-3
 
 A4_MIN_SPACINGS = 3
 A4_MIN_DISTANCE_RATIO = 10.0
 A4_MIN_R2 = 0.99
 A4_MAX_SPACING_SPREAD = 0.10
+A4_MAX_PREFACTOR_SPREAD = 0.15
+A4_MAX_POINTWISE_SPREAD = 0.15
+A4_MAX_W_DOUBLING_REL_CHANGE = 0.05
+A4_MAX_TAIL_SLOPE_DRIFT = 0.25
+A4_MIN_TOTAL_DECAY_FACTOR = 2.0
+A4_FLOOR_BIC_REJECT_GAIN = 6.0
+A4_MAX_BOX_SEPARATION_FRAC = 0.25
 
 # Default fail-closed FP64 precision guard ceilings (calibrated by Check 4)
 DEFAULT_MAX_REL_ERR = 1e-8
@@ -464,6 +475,83 @@ def check_fermion_fp64_guard(
 # =============================================================================
 
 
+def _fit_best_bounded_area_null(L_all: Sequence[float], y_all: Sequence[float]) -> dict[str, Any]:
+    """Fit competing bounded area-law saturation models to y(L) = S(L) / L^(d-1).
+
+    Covers four physical bounded-asymptote families:
+      1. Polynomial 1/L, 1/L^2 expansion (3D/2D free-boson cubes & boxes);
+      2. Rational shifted saturation sigma - c / (L + L_0) with c >= 0;
+      3. Exponential saturation sigma - c * exp(-L/xi) AND 1D gapped crossover
+         sigma + c * ln(L / sqrt(L^2 + xi^2)) with c >= 0;
+      4. Slow algebraic / inverse-log saturation sigma - c * L^(-p) and
+         sigma - c / ln(L) with c >= 0.
+    Returns the lowest-BIC bounded null model.
+    """
+    n = len(L_all)
+    L_min, L_max = float(L_all[0]), float(L_all[-1])
+    best: dict[str, Any] | None = None
+
+    def consider(name: str, rss: float, k_params: int, sigma_est: float) -> None:
+        nonlocal best
+        bic = n * math.log(max(rss / n, 1e-30)) + k_params * math.log(n)
+        if best is None or bic < best["bic"]:
+            best = {
+                "name": name,
+                "rss": rss,
+                "k": k_params,
+                "bic": bic,
+                "asymptote_sigma": sigma_est,
+            }
+
+    # Null 1: sigma + c1/L + c2/L^2 (3 params)
+    if n >= 4:
+        f_poly = ols_fit([[1.0, 1.0 / L, 1.0 / (L * L)] for L in L_all], y_all)
+        consider("poly_inv_L2", f_poly["rss"], 3, f_poly["beta"][0])
+
+    # Null 2: sigma - c / (L + L0), c >= 0 (3 params)
+    l0_grid = [0.0] + [
+        L_min * (2.0 ** (j / 2.0))
+        for j in range(-4, 16)
+        if L_min * (2.0 ** (j / 2.0)) <= 4.0 * L_max
+    ]
+    for l0 in l0_grid:
+        f_rat = ols_fit([[1.0, -1.0 / (L + l0)] for L in L_all], y_all)
+        if f_rat["beta"][1] >= 0.0:
+            consider(f"rational_L0={l0:.3g}", f_rat["rss"], 3, f_rat["beta"][0])
+
+    # Null 3a & 3b: exponential & gapped correlation-length crossover (3 params)
+    xi_grid = [
+        L_min * 0.25 * ((32.0 * L_max / max(L_min, 1e-12)) ** (j / 40.0))
+        for j in range(41)
+    ]
+    for xi in xi_grid:
+        f_exp = ols_fit([[1.0, -math.exp(-L / xi)] for L in L_all], y_all)
+        if f_exp["beta"][1] >= 0.0:
+            consider(f"exp_xi={xi:.3g}", f_exp["rss"], 3, f_exp["beta"][0])
+        f_gap = ols_fit([[1.0, math.log(L / math.hypot(L, xi))] for L in L_all], y_all)
+        if f_gap["beta"][1] >= 0.0:
+            consider(f"gapped_crossover_xi={xi:.3g}", f_gap["rss"], 3, f_gap["beta"][0])
+
+    # Null 4a: sigma - c * L^(-p), c >= 0 (3 params)
+    for p_exp in (0.15, 0.2, 0.25, 0.35, 0.5, 0.75, 1.0):
+        f_pow = ols_fit([[1.0, -(L ** (-p_exp))] for L in L_all], y_all)
+        if f_pow["beta"][1] >= 0.0:
+            consider(f"inv_pow_p={p_exp}", f_pow["rss"], 3, f_pow["beta"][0])
+
+    # Null 4b: sigma - c / ln(L), c >= 0 (2 params)
+    if L_min > 1.0:
+        f_invlog = ols_fit([[1.0, -1.0 / math.log(L)] for L in L_all], y_all)
+        if f_invlog["beta"][1] >= 0.0:
+            consider("inv_log", f_invlog["rss"], 2, f_invlog["beta"][0])
+
+    # Fallback constant area law (1 param)
+    y_mean = sum(y_all) / n
+    rss_const = sum((y - y_mean) ** 2 for y in y_all)
+    consider("constant_area", rss_const, 1, y_mean)
+    assert best is not None
+    return best
+
+
 def evaluate_a2_area_break(
     sizes: Sequence[float],
     entropies: Sequence[float],
@@ -472,19 +560,34 @@ def evaluate_a2_area_break(
     growth_fn: Callable[[float], float] | None = None,
     nested_ranges: Sequence[tuple[int, int]] | None = None,
     include_subleading_inv_l: bool = False,
+    growth_exponent_pre_registered: bool = True,
     ci_level: float = A2_CI_LEVEL,
     max_doubling_rel_change: float = A2_DOUBLING_MAX_REL_CHANGE,
+    min_delta_bic: float = A2_MIN_DELTA_BIC,
+    max_upper_slope_drop: float = A2_MAX_UPPER_SLOPE_DROP,
+    min_terminal_slope_ratio: float = A2_MIN_TERMINAL_SLOPE_RATIO,
 ) -> dict[str, Any]:
     """Pre-registered A2 verdict evaluator ("breaks the area rule").
 
     Fits S(L) / L^(d-1) = c_area + c_grow * g(L) [+ c_sub / L] over >= 3
-    strictly nested size ranges R_1 < R_2 < R_3 (by index slice [start, end)
-    or explicit slices). Declares `"breaks the area rule"` ONLY IF:
-      1. At least 3 strictly nested size ranges exist, each with dof >= 2;
-      2. The two-sided `ci_level` (99.9%) Student-t CI of c_grow strictly
-         excludes 0 on the positive side (ci_low > 0) in ALL 3 nested ranges;
-      3. The max size doubles across the stability pair (L_max_full >= 2 * L_max_half)
-         AND |c_grow(full) - c_grow(half)| / |c_grow(full)| < 10%.
+    strictly nested size ranges R_1 < R_2 < R_3 AND checks against bounded
+    area-law saturation models plus disjoint upper-half slope stability.
+    Declares `"breaks the area rule"` ONLY IF ALL hold:
+      1. `growth_exponent_pre_registered` is True (no in-sample tuning of g(L));
+      2. At least 3 strictly nested size ranges exist, each with dof >= 2, and
+         the two-sided 99.9% Student-t CI of c_grow strictly excludes 0 (> 0)
+         in ALL 3 nested ranges;
+      3. Max size doubles across the nested stability pair AND
+         |c_grow(full) - c_grow(half)| / |c_grow(full)| < 10%;
+      4. Disjoint upper-half stability: the slope on the upper half (L > L_max/2,
+         or top >= 3 points) stays strictly positive, does not drop by more than
+         `max_upper_slope_drop` (10%) relative to the lower half, and the terminal
+         local secant slope Delta(y)/Delta(g) stays >= `min_terminal_slope_ratio`
+         (90%) of the midpoint secant slope;
+      5. Competing bounded area-law null rejection: the growing model decisively
+         outperforms all bounded saturation nulls (polynomial 1/L^2, rational
+         1/(L+L_0), exponential e^(-L/xi), gapped crossover, inverse power L^-p,
+         and 1/ln L) with delta_BIC >= `min_delta_bic` (2.0) and lower RSS.
     Otherwise declares `f"no break seen up to size {max_L}"`.
     """
     if len(sizes) != len(entropies) or len(sizes) < 6:
@@ -502,10 +605,8 @@ def evaluate_a2_area_break(
     max_L_label = str(int(max_L)) if abs(max_L - round(max_L)) < 1e-12 else f"{max_L:g}"
     g_fn = growth_fn if growth_fn is not None else math.log
 
-    # Build 3 strictly nested ranges [0, end_1) < [0, end_2) < [0, n) if omitted
     n = len(L_all)
     if nested_ranges is None:
-        # Choose end_1 so max(R_1) <= max_L / 2 while keeping >= 4 points (or p + 2)
         min_pts = 5 if include_subleading_inv_l else 4
         half_target = max_L / 2.0
         half_candidates = [i + 1 for i, L in enumerate(L_all) if L <= half_target * (1.0 + 1e-12)]
@@ -520,10 +621,12 @@ def evaluate_a2_area_break(
         ranges = [(int(a), int(b)) for a, b in nested_ranges]
 
     failure_reasons: list[str] = []
+    if not growth_exponent_pre_registered:
+        failure_reasons.append("growth_exponent_not_pre_registered")
+
     if len(ranges) < A2_MIN_NESTED_RANGES:
         failure_reasons.append(f"fewer_than_{A2_MIN_NESTED_RANGES}_nested_ranges")
 
-    # Verify strict nesting: R_0 subsetneq R_1 subsetneq ... subsetneq R_{k-1}
     for idx in range(len(ranges) - 1):
         a0, b0 = ranges[idx]
         a1, b1 = ranges[idx + 1]
@@ -571,19 +674,19 @@ def evaluate_a2_area_break(
                 "ci_low": ci_low,
                 "ci_high": ci_high,
                 "r2": fit["r2"],
+                "rss": fit["rss"],
                 "ci_excludes_zero_positive": excludes_zero,
                 "valid": True,
             }
         )
 
-    # Doubling stability check: largest range vs largest nested range with max_size <= max_L / 2
+    # Doubling stability check across nested ranges
     doubling_ok = False
     doubling_rel_change = float("inf")
     doubling_pair: list[int] | None = None
     valid_reports = [r for r in range_reports if r.get("valid")]
     if len(valid_reports) >= 2:
         full_r = valid_reports[-1]
-        # Prefer the largest subrange whose max_size is <= full_max / 2
         half_candidates = [
             r for r in valid_reports[:-1] if r["max_size"] * 2.0 <= full_r["max_size"] * (1.0 + 1e-12)
         ]
@@ -606,6 +709,58 @@ def evaluate_a2_area_break(
     else:
         failure_reasons.append("insufficient_valid_ranges_for_doubling_check")
 
+    # Disjoint upper-half vs lower-half stability + local finite-difference slope check
+    y_all = [S / (L ** (dimension - 1)) for L, S in zip(L_all, S_all)]
+    g_all = [g_fn(L) for L in L_all]
+    split_L = max_L / 2.0
+    lo_idx = [i for i, L in enumerate(L_all) if L <= split_L * (1.0 + 1e-12)]
+    hi_idx = [i for i, L in enumerate(L_all) if L > split_L * (1.0 + 1e-12)]
+    if len(hi_idx) < 3:
+        hi_idx = list(range(max(0, n - 3), n))
+    if len(lo_idx) < 3:
+        lo_idx = list(range(0, min(3, n)))
+
+    fit_lo = ols_fit([[1.0, g_all[i]] for i in lo_idx], [y_all[i] for i in lo_idx])
+    fit_hi = ols_fit([[1.0, g_all[i]] for i in hi_idx], [y_all[i] for i in hi_idx])
+    b_lo = fit_lo["beta"][1]
+    b_hi = fit_hi["beta"][1]
+    fit_full_grow = ols_fit(
+        [[1.0, g_all[i], 1.0 / L_all[i]] if include_subleading_inv_l else [1.0, g_all[i]] for i in range(n)],
+        y_all,
+    )
+    b_full = fit_full_grow["beta"][1]
+    if b_hi <= 0.0:
+        failure_reasons.append(f"upper_half_slope_nonpositive({b_hi:.4e})")
+    upper_slope_drop = (b_lo - b_hi) / max(abs(b_full), abs(b_lo), 1e-30)
+    if upper_slope_drop > max_upper_slope_drop:
+        failure_reasons.append(
+            f"upper_half_slope_collapse(drop={upper_slope_drop:.4f}>{max_upper_slope_drop:.4f})"
+        )
+
+    secant_slopes = [
+        (y_all[i + 1] - y_all[i]) / (g_all[i + 1] - g_all[i])
+        for i in range(n - 1)
+        if abs(g_all[i + 1] - g_all[i]) > 1e-15
+    ]
+    mid_slope = secant_slopes[len(secant_slopes) // 2] if secant_slopes else 0.0
+    last_slope = secant_slopes[-1] if secant_slopes else 0.0
+    terminal_slope_ratio = (last_slope / mid_slope) if mid_slope > 0.0 else 0.0
+    if last_slope <= 0.0 or terminal_slope_ratio < min_terminal_slope_ratio:
+        failure_reasons.append(
+            f"terminal_local_slope_collapse(ratio={terminal_slope_ratio:.4f}<{min_terminal_slope_ratio:.4f})"
+        )
+
+    # Competing bounded area-law null model comparison (RSS & BIC)
+    k_grow = 3 if include_subleading_inv_l else 2
+    rss_grow = fit_full_grow["rss"]
+    bic_grow = n * math.log(max(rss_grow / n, 1e-30)) + k_grow * math.log(n)
+    best_null = _fit_best_bounded_area_null(L_all, y_all)
+    delta_bic = best_null["bic"] - bic_grow
+    if delta_bic < min_delta_bic:
+        failure_reasons.append(
+            f"bounded_area_null_not_rejected(delta_bic={delta_bic:.2f}<{min_delta_bic:.2f},null={best_null['name']})"
+        )
+
     all_ci_pass = len(valid_reports) >= A2_MIN_NESTED_RANGES and all(
         r["ci_excludes_zero_positive"] for r in valid_reports
     )
@@ -619,10 +774,19 @@ def evaluate_a2_area_break(
         "max_size": max_L,
         "ci_level": ci_level,
         "max_doubling_rel_change": max_doubling_rel_change,
+        "growth_exponent_pre_registered": growth_exponent_pre_registered,
         "nested_ranges": range_reports,
         "doubling_pair": doubling_pair,
         "doubling_rel_change": doubling_rel_change,
         "doubling_ok": doubling_ok,
+        "upper_half_slope": b_hi,
+        "lower_half_slope": b_lo,
+        "upper_slope_drop": upper_slope_drop,
+        "terminal_slope_ratio": terminal_slope_ratio,
+        "bounded_null_best": best_null,
+        "growing_model_bic": bic_grow,
+        "growing_model_rss": rss_grow,
+        "delta_bic_vs_bounded_null": delta_bic,
         "all_ci_exclude_zero": all_ci_pass,
         "breaks_area_rule": breaks,
         "verdict": verdict,
@@ -636,14 +800,23 @@ def evaluate_a3_largest_found(
     min_methods: int = A3_MIN_METHODS,
     min_starts: int = A3_MIN_STARTS,
     max_rel_spread: float = A3_MAX_REL_SPREAD,
+    bounds: Mapping[str, tuple[float, float]] | Sequence[tuple[float, float]] | None = None,
+    boundary_tol: float = A3_DEFAULT_BOUNDARY_TOL,
+    min_distinct_starts: int = 5,
 ) -> dict[str, Any]:
-    """Pre-registered A3 verdict evaluator ("largest found").
+    """Pre-registered A3 verdict evaluator ("largest found" vs "boundary_limited").
 
-    Declares `"largest found"` ONLY IF >= 3 distinct search methods, each run
-    from >= 50 starts, produce finite maxima agreeing within 5% relative spread
-    ((max - min) / max <= 0.05).
+    Enforces Round 7 ENGINE-2 boundary-hit discipline alongside the A3 pass mark:
+      1. >= 3 distinct search methods, each run from >= 50 non-degenerate starts;
+      2. All winning optima pass FP64/mpmath precision guards (`precision_safe != False`);
+      3. Method maxima agree within 5% relative spread ((max - min) / max <= 0.05);
+      4. Boundary-hit detection: if ANY winning parameter lies within `boundary_tol`
+         of a box/UV/bandwidth bound (or `boundary_active=True` / `uv_cap_ratio >= 1 - boundary_tol`),
+         returns verdict `"boundary_limited"` (`verified = False`) instead of
+         unqualified `"largest found"`.
     """
     failure_reasons: list[str] = []
+    boundary_hits: list[str] = []
     if len(method_results) < min_methods:
         failure_reasons.append(f"fewer_than_{min_methods}_search_methods({len(method_results)})")
 
@@ -654,16 +827,64 @@ def evaluate_a3_largest_found(
             vals = [float(v) for v in rec["values"]]
             n_starts = len(vals)
             best = max(vals) if vals else float("nan")
+            distinct_vals = len({round(v, 12) for v in vals if math.isfinite(v)})
+            if n_starts >= min_starts and distinct_vals < min(min_distinct_starts, n_starts):
+                failure_reasons.append(
+                    f"method_{name}_degenerate_starts(distinct={distinct_vals}<{min_distinct_starts})"
+                )
         else:
             n_starts = int(rec.get("n_starts", 0))
             best = float(rec.get("best_value", float("nan")))
+
+        if "start_points" in rec and rec["start_points"] is not None:
+            pts = [tuple(round(float(x), 12) for x in pt) for pt in rec["start_points"]]
+            if len(set(pts)) < min(min_distinct_starts, len(pts)):
+                failure_reasons.append(f"method_{name}_duplicate_start_points")
+
         if n_starts < min_starts:
             failure_reasons.append(f"method_{name}_insufficient_starts({n_starts}<{min_starts})")
         if not math.isfinite(best) or best <= 0.0:
             failure_reasons.append(f"method_{name}_nonpositive_or_nonfinite_best({best})")
         else:
             bests.append(best)
-        summaries[name] = {"n_starts": n_starts, "best_value": best}
+
+        if rec.get("precision_safe") is False:
+            failure_reasons.append(f"method_{name}_precision_guard_failed")
+
+        # Boundary-hit detection (box bounds, explicit boundary_active, or UV spectrum cap)
+        m_hits: list[str] = []
+        if bool(rec.get("boundary_active", False)):
+            m_hits.append(f"{name}:boundary_active")
+        uv_ratio = rec.get("uv_cap_ratio")
+        if uv_ratio is not None and float(uv_ratio) >= 1.0 - boundary_tol:
+            m_hits.append(f"{name}:uv_cap_ratio={float(uv_ratio):.6f}")
+
+        b_params = rec.get("best_params")
+        m_bounds = rec.get("bounds", bounds)
+        if b_params is not None and m_bounds is not None:
+            if isinstance(b_params, Mapping) and isinstance(m_bounds, Mapping):
+                for k, val in b_params.items():
+                    if k in m_bounds:
+                        lo, hi = float(m_bounds[k][0]), float(m_bounds[k][1])
+                        span = max(abs(hi - lo), 1e-12)
+                        fv = float(val)
+                        if fv <= lo + boundary_tol * span or fv >= hi - boundary_tol * span:
+                            m_hits.append(f"{name}:{k}={fv:g} in [{lo:g},{hi:g}]")
+            elif isinstance(b_params, Sequence) and isinstance(m_bounds, Sequence):
+                for idx, (val, bnd) in enumerate(zip(b_params, m_bounds)):
+                    lo, hi = float(bnd[0]), float(bnd[1])
+                    span = max(abs(hi - lo), 1e-12)
+                    fv = float(val)
+                    if fv <= lo + boundary_tol * span or fv >= hi - boundary_tol * span:
+                        m_hits.append(f"{name}:p[{idx}]={fv:g} in [{lo:g},{hi:g}]")
+        boundary_hits.extend(m_hits)
+
+        summaries[name] = {
+            "n_starts": n_starts,
+            "best_value": best,
+            "boundary_hits": m_hits,
+            "precision_safe": rec.get("precision_safe", True),
+        }
 
     if len(bests) >= 2:
         v_max = max(bests)
@@ -679,7 +900,21 @@ def evaluate_a3_largest_found(
         rel_spread = float("inf")
         failure_reasons.append("insufficient_valid_methods_for_agreement")
 
-    verified = len(failure_reasons) == 0
+    boundary_limited = False
+    if boundary_hits:
+        boundary_limited = True
+        failure_reasons.append(f"optimum_on_search_or_uv_boundary({', '.join(boundary_hits[:4])})")
+
+    verified = (len(failure_reasons) == 0) and (not boundary_limited)
+    if verified:
+        verdict = "largest found"
+    elif boundary_limited and all(
+        r.startswith("optimum_on_search_or_uv_boundary") for r in failure_reasons
+    ):
+        verdict = "boundary_limited"
+    else:
+        verdict = "unconfirmed_search"
+
     return {
         "criterion": "A3",
         "epistemic_label": EPISTEMIC_LABEL,
@@ -692,10 +927,26 @@ def evaluate_a3_largest_found(
         "consensus_max": v_max,
         "consensus_min": v_min,
         "rel_spread": rel_spread,
+        "boundary_limited": boundary_limited,
+        "boundary_hits": boundary_hits,
         "verified": verified,
-        "verdict": "largest found" if verified else "unconfirmed_search",
+        "verdict": verdict,
         "failure_reasons": failure_reasons,
     }
+
+
+def _interp_log_eta(d_sorted: Sequence[float], e_sorted: Sequence[float], d_query: float) -> float:
+    """Log-log linear interpolation of eta(d) inside [d_sorted[0], d_sorted[-1]]."""
+    if d_query <= d_sorted[0]:
+        return float(e_sorted[0])
+    if d_query >= d_sorted[-1]:
+        return float(e_sorted[-1])
+    for i in range(len(d_sorted) - 1):
+        d0, d1 = d_sorted[i], d_sorted[i + 1]
+        if d0 <= d_query <= d1:
+            t = (math.log(d_query) - math.log(d0)) / max(math.log(d1) - math.log(d0), 1e-30)
+            return math.exp((1.0 - t) * math.log(e_sorted[i]) + t * math.log(e_sorted[i + 1]))
+    return float(e_sorted[-1])
 
 
 def evaluate_a4_share_fades(
@@ -706,14 +957,34 @@ def evaluate_a4_share_fades(
     min_distance_ratio: float = A4_MIN_DISTANCE_RATIO,
     min_r2: float = A4_MIN_R2,
     max_spacing_spread: float = A4_MAX_SPACING_SPREAD,
+    max_prefactor_spread: float = A4_MAX_PREFACTOR_SPREAD,
+    max_pointwise_spread: float = A4_MAX_POINTWISE_SPREAD,
+    require_thickness_saturation: bool = True,
+    max_w_doubling_rel_change: float = A4_MAX_W_DOUBLING_REL_CHANGE,
+    max_tail_slope_drift: float = A4_MAX_TAIL_SLOPE_DRIFT,
+    min_total_decay_factor: float = A4_MIN_TOTAL_DECAY_FACTOR,
+    min_floor_bic_gain: float = A4_FLOOR_BIC_REJECT_GAIN,
+    max_box_separation_frac: float = A4_MAX_BOX_SEPARATION_FRAC,
 ) -> dict[str, Any]:
     """Pre-registered A4 verdict evaluator ("fades").
 
-    Verifies that a fitted decay law (either `"power_law"`: eta(d) = C * d^(-alpha)
-    or `"exponential"`: eta(d) = C * exp(-rate * d)) holds with positive decay
-    rate/exponent over a >= 10x physical distance range across >= 3 distinct
-    lattice spacings, with R^2 >= min_r2 and cross-spacing parameter agreement
-    within `max_spacing_spread`.
+    Verifies ALL of the following fail-closed requirements:
+      1. >= 3 distinct positive numeric lattice spacings (a_1 > a_2 > a_3);
+      2. Common overlapping physical distance window across ALL spacings spans
+         >= 10x (common_d_max / common_d_min >= 10.0);
+      3. Thickness saturation (`w -> 2w` check): if `require_thickness_saturation`
+         is True, every spacing provides `w_doubling_checks` showing <= 5% change
+         under slab thickness doubling (rejects 3D Fermi surfaces whose slab MI
+         grows as ln(w/d) with w!);
+      4. Periodic box wrap-around guard: when `box_length` is given, enforces
+         max(distances) <= 0.25 * box_length;
+      5. Non-zero floor rejection: upper-half tail slope agrees within 25% of
+         full-range decay parameter, total decay factor >= 2x, and a positive
+         floor model c_0 + C f(d) does NOT beat the zero-floor decay model by
+         BIC > `min_floor_bic_gain` (6.0);
+      6. Continuum convergence across spacings: decay parameter spread <= 10%,
+         continuum prefactor C spread <= 15%, and pointwise eta_a(d) spread on
+         the common overlapping window <= 15%.
     """
     if decay_law not in ("power_law", "exponential"):
         raise ValueError(f"Unsupported decay_law {decay_law!r}; use 'power_law' or 'exponential'")
@@ -724,7 +995,18 @@ def evaluate_a4_share_fades(
 
     per_spacing: dict[str, dict[str, Any]] = {}
     decay_params: list[float] = []
+    prefactors: list[float] = []
+    numeric_spacings: list[float] = []
+    valid_curves: list[tuple[list[float], list[float]]] = []
+
     for label, rec in sorted(spacing_series.items()):
+        # Distinct numeric spacing verification
+        sp_val = rec.get("spacing")
+        if sp_val is None or not math.isfinite(float(sp_val)) or float(sp_val) <= 0.0:
+            failure_reasons.append(f"spacing_{label}_missing_or_nonpositive_numeric_spacing")
+        else:
+            numeric_spacings.append(float(sp_val))
+
         dists = [float(x) for x in rec.get("distances", ())]
         etas = [float(y) for y in rec.get("eta", ())]
         if len(dists) != len(etas) or len(dists) < 4:
@@ -738,42 +1020,133 @@ def evaluate_a4_share_fades(
             failure_reasons.append(f"spacing_{label}_nonpositive_distance_or_eta")
             per_spacing[label] = {"valid": False}
             continue
+
+        # Periodic-box wrap-around guard
+        box_len = rec.get("box_length")
+        if box_len is not None and d_sorted[-1] > max_box_separation_frac * float(box_len) * (1.0 + 1e-12):
+            failure_reasons.append(
+                f"spacing_{label}_periodic_box_wraparound_risk({d_sorted[-1]:.3g}>{max_box_separation_frac*float(box_len):.3g})"
+            )
+
+        # Slab thickness doubling saturation check (blocks non-fading 3D Fermi surfaces)
+        w_checks = rec.get("w_doubling_checks")
+        max_w_change = 0.0
+        if require_thickness_saturation:
+            if not w_checks:
+                failure_reasons.append(f"spacing_{label}_missing_thickness_saturation_check")
+            else:
+                for chk in w_checks:
+                    ew = float(chk["eta_w"])
+                    e2w = float(chk["eta_2w"])
+                    w_rel_change = abs(e2w - ew) / max(abs(e2w), abs(ew), 1e-30)
+                    if w_rel_change > max_w_change:
+                        max_w_change = w_rel_change
+                    if w_rel_change > max_w_doubling_rel_change:
+                        failure_reasons.append(
+                            f"spacing_{label}_thickness_not_saturated(rel_change={w_rel_change:.4f}>{max_w_doubling_rel_change:.4f})"
+                        )
+
         dist_ratio = d_sorted[-1] / d_sorted[0]
         if dist_ratio < min_distance_ratio:
             failure_reasons.append(
                 f"spacing_{label}_distance_ratio_below_limit({dist_ratio:.3f}<{min_distance_ratio:.3f})"
             )
+
         log_e = [math.log(e) for e in e_sorted]
-        if decay_law == "power_law":
-            x_rows = [[1.0, -math.log(d)] for d in d_sorted]
-        else:
-            x_rows = [[1.0, -d] for d in d_sorted]
+        x_rows = [[1.0, -math.log(d)] for d in d_sorted] if decay_law == "power_law" else [[1.0, -d] for d in d_sorted]
         fit = ols_fit(x_rows, log_e)
-        param = fit["beta"][1]  # alpha (power_law) or decay_rate = 1/xi (exponential)
+        param = fit["beta"][1]
+        prefactor = math.exp(fit["beta"][0])
         r2 = fit["r2"]
+        total_decay = e_sorted[0] / e_sorted[-1]
         if param <= 0.0:
             failure_reasons.append(f"spacing_{label}_nonpositive_decay_param({param:.4f})")
         if r2 < min_r2:
             failure_reasons.append(f"spacing_{label}_r2_below_limit({r2:.5f}<{min_r2:.5f})")
-        if not (e_sorted[-1] < e_sorted[0]):
-            failure_reasons.append(f"spacing_{label}_not_decreasing")
+        if not (e_sorted[-1] < e_sorted[0]) or total_decay < min_total_decay_factor:
+            failure_reasons.append(
+                f"spacing_{label}_insufficient_total_decay({total_decay:.3f}<{min_total_decay_factor:.3f})"
+            )
+
+        # Upper-half tail slope consistency (detects non-zero floor bending tail flat)
+        n_pts = len(d_sorted)
+        hi_start = min(n_pts - 3, n_pts // 2)
+        fit_tail = ols_fit(x_rows[hi_start:], log_e[hi_start:])
+        tail_param = fit_tail["beta"][1]
+        tail_drift = abs(tail_param - param) / max(abs(param), 1e-30)
+        if tail_param <= 0.0 or tail_drift > max_tail_slope_drift:
+            failure_reasons.append(
+                f"spacing_{label}_tail_slope_collapse(tail={tail_param:.4f},full={param:.4f},drift={tail_drift:.3f})"
+            )
+
+        # Competing positive-floor model: eta(d) = c_0 + C * f(d), c_0 > 0
+        bic_zero = n_pts * math.log(max(fit["rss"] / n_pts, 1e-30)) + 2.0 * math.log(n_pts)
+        e_min = min(e_sorted)
+        best_floor_bic = bic_zero
+        best_floor_c0 = 0.0
+        for frac in (0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.95):
+            c0 = frac * e_min
+            shifted = [e - c0 for e in e_sorted]
+            if any(v <= 0.0 for v in shifted):
+                continue
+            f_sh = ols_fit(x_rows, [math.log(v) for v in shifted])
+            if f_sh["beta"][1] <= 0.0:
+                continue
+            c_sh = math.exp(f_sh["beta"][0])
+            p_sh = f_sh["beta"][1]
+            rss_log_floor = 0.0
+            for d_v, le_v in zip(d_sorted, log_e):
+                pred = c0 + c_sh * ((d_v ** (-p_sh)) if decay_law == "power_law" else math.exp(-p_sh * d_v))
+                rss_log_floor += (le_v - math.log(max(pred, 1e-300))) ** 2
+            bic_floor = n_pts * math.log(max(rss_log_floor / n_pts, 1e-30)) + 3.0 * math.log(n_pts)
+            if bic_floor < best_floor_bic:
+                best_floor_bic = bic_floor
+                best_floor_c0 = c0
+        floor_bic_gain = bic_zero - best_floor_bic
+        if floor_bic_gain > min_floor_bic_gain:
+            failure_reasons.append(
+                f"spacing_{label}_nonzero_floor_detected(c0={best_floor_c0:.3e},bic_gain={floor_bic_gain:.2f})"
+            )
+
         decay_params.append(param)
+        prefactors.append(prefactor)
+        valid_curves.append((d_sorted, e_sorted))
         per_spacing[label] = {
             "valid": True,
-            "n_points": len(d_sorted),
+            "spacing": float(sp_val) if sp_val is not None else None,
+            "n_points": n_pts,
             "min_distance": d_sorted[0],
             "max_distance": d_sorted[-1],
             "distance_ratio": dist_ratio,
-            "prefactor": math.exp(fit["beta"][0]),
+            "prefactor": prefactor,
             "decay_param": param,
             "decay_param_se": fit["se"][1],
+            "tail_decay_param": tail_param,
+            "tail_drift": tail_drift,
+            "floor_bic_gain": floor_bic_gain,
+            "max_w_doubling_rel_change": max_w_change,
             "r2": r2,
         }
 
+    # Verify >= min_spacings strictly distinct numeric spacings
+    distinct_spacings = len({round(a, 12) for a in numeric_spacings})
+    if distinct_spacings < min_spacings:
+        failure_reasons.append(
+            f"fewer_than_{min_spacings}_distinct_numeric_spacings({distinct_spacings})"
+        )
+
+    # Common overlapping physical distance window across ALL spacings
+    common_d_min = max((c[0][0] for c in valid_curves), default=0.0)
+    common_d_max = min((c[0][-1] for c in valid_curves), default=0.0)
+    common_distance_ratio = (common_d_max / common_d_min) if (common_d_min > 0.0 and common_d_max > common_d_min) else 0.0
+    if len(valid_curves) >= min_spacings and common_distance_ratio < min_distance_ratio:
+        failure_reasons.append(
+            f"common_distance_window_below_limit({common_distance_ratio:.3f}<{min_distance_ratio:.3f})"
+        )
+
+    # Cross-spacing exponent, prefactor, and pointwise eta_a(d) convergence
     if len(decay_params) >= min_spacings and max(decay_params) > 0.0:
-        p_max = max(decay_params)
-        p_min = min(decay_params)
-        param_spread = (p_max - p_min) / p_max
+        param_spread = (max(decay_params) - min(decay_params)) / max(decay_params)
         if param_spread > max_spacing_spread:
             failure_reasons.append(
                 f"cross_spacing_decay_spread_exceeds_limit({param_spread:.4f}>{max_spacing_spread:.4f})"
@@ -782,6 +1155,30 @@ def evaluate_a4_share_fades(
         param_spread = float("inf")
         failure_reasons.append("insufficient_valid_spacings_for_consistency")
 
+    if len(prefactors) >= min_spacings and max(prefactors) > 0.0:
+        prefactor_spread = (max(prefactors) - min(prefactors)) / max(prefactors)
+        if prefactor_spread > max_prefactor_spread:
+            failure_reasons.append(
+                f"cross_spacing_prefactor_spread_exceeds_limit({prefactor_spread:.4f}>{max_prefactor_spread:.4f})"
+            )
+    else:
+        prefactor_spread = float("inf")
+
+    max_pointwise_rel_spread = 0.0
+    if len(valid_curves) >= min_spacings and common_d_max > common_d_min > 0.0:
+        anchors = [
+            common_d_min * ((common_d_max / common_d_min) ** (j / 4.0)) for j in range(5)
+        ]
+        for d_a in anchors:
+            vals_a = [_interp_log_eta(ds, es, d_a) for ds, es in valid_curves]
+            sp_a = (max(vals_a) - min(vals_a)) / max(max(vals_a), 1e-300)
+            if sp_a > max_pointwise_rel_spread:
+                max_pointwise_rel_spread = sp_a
+        if max_pointwise_rel_spread > max_pointwise_spread:
+            failure_reasons.append(
+                f"cross_spacing_pointwise_eta_spread_exceeds_limit({max_pointwise_rel_spread:.4f}>{max_pointwise_spread:.4f})"
+            )
+
     fades = len(failure_reasons) == 0
     return {
         "criterion": "A4",
@@ -789,10 +1186,15 @@ def evaluate_a4_share_fades(
         "kernel_authority": KERNEL_AUTHORITY,
         "decay_law": decay_law,
         "n_spacings": len(spacing_series),
+        "distinct_numeric_spacings": distinct_spacings,
         "min_spacings_required": min_spacings,
         "min_distance_ratio_required": min_distance_ratio,
+        "common_distance_window": [common_d_min, common_d_max],
+        "common_distance_ratio": common_distance_ratio,
         "per_spacing": per_spacing,
         "cross_spacing_param_spread": param_spread,
+        "cross_spacing_prefactor_spread": prefactor_spread,
+        "cross_spacing_pointwise_spread": max_pointwise_rel_spread,
         "fades": fades,
         "verdict": "fades" if fades else "not_confirmed_fading",
         "failure_reasons": failure_reasons,
@@ -822,7 +1224,7 @@ def validate_area_receipt(receipt: Mapping[str, Any]) -> None:
 
 # =============================================================================
 # 3. EXACT COMBINATORIAL ENTROPY FOR COLORED MOTZKIN & DYCK (FREDKIN) CHAINS
-#    (Movassagh & Shor, arXiv:1408.1657, Eqs. (2)-(4) / Section 2)
+#    (Movassagh & Shor, arXiv:1408.1657, Eq. (1) & Eqs. (9)-(14) / Section 2)
 # =============================================================================
 
 
@@ -1013,15 +1415,98 @@ def reflection_parity_matrix_1d(length: int) -> Any:
     return u
 
 
-def assemble_full_matrix_from_kernel(kernel_table: Any, sites: Sequence[tuple[int, ...]]) -> Any:
-    """Assemble full N x N symmetric matrix M_{ij} = kernel_table[|x_i - x_j|]."""
+def _ensure_real_even_kernel(kernel_table: Any, *, context: str) -> Any:
+    """Fail closed if a complex-valued correlator is passed to a real-even |r| assembler."""
     import numpy as np
 
-    arr = np.asarray(kernel_table, dtype=np.float64)
+    raw = np.asarray(kernel_table)
+    if np.iscomplexobj(raw) and float(np.max(np.abs(raw.imag))) > 1e-14:
+        raise ValueError(
+            f"{context} requires a real even-in-r correlator table (got max |imag|="
+            f"{float(np.max(np.abs(raw.imag))):.3e}); use assemble_full_matrix_from_signed_kernel "
+            "for complex Hermitian or odd-in-r correlators."
+        )
+    return np.asarray(raw.real, dtype=np.float64)
+
+
+def _check_axis_permutation_symmetry(kernel_table: Any, *, tol: float = 1e-12) -> bool:
+    """Return True iff the d-D correlator table is invariant under all adjacent axis swaps."""
+    import numpy as np
+
+    arr = np.asarray(kernel_table)
+    dim = arr.ndim
+    if dim <= 1:
+        return True
+    n_min = min(arr.shape)
+    sl = (slice(0, n_min),) * dim
+    sub = arr[sl]
+    scale = max(1.0, float(np.max(np.abs(sub))))
+    for mu in range(dim - 1):
+        swapped = np.swapaxes(sub, mu, mu + 1)
+        if float(np.max(np.abs(sub - swapped))) > tol * scale:
+            return False
+    return True
+
+
+def assemble_full_matrix_from_kernel(kernel_table: Any, sites: Sequence[tuple[int, ...]]) -> Any:
+    """Assemble full N x N real symmetric matrix M_{ij} = kernel_table[|x_i - x_j|].
+
+    Fails closed if `kernel_table` has non-negligible imaginary entries; for
+    complex Hermitian, multi-orbital/spinor, or odd-in-r correlators (e.g. Chern
+    insulators and lattice Dirac fermions), use `assemble_full_matrix_from_signed_kernel`.
+    """
+    import numpy as np
+
+    arr = _ensure_real_even_kernel(kernel_table, context="assemble_full_matrix_from_kernel")
     coords = np.asarray(sites, dtype=np.int64)
     diffs = np.abs(coords[:, None, :] - coords[None, :, :])
     idx = tuple(diffs[..., mu] for mu in range(coords.shape[1]))
     return arr[idx]
+
+
+def assemble_full_matrix_from_signed_kernel(
+    kernel_table: Any,
+    sites: Sequence[tuple[int, ...]],
+    *,
+    periodic_shape: Sequence[int] | None = None,
+) -> Any:
+    """Assemble full Hermitian matrix M_{i,a; j,b} = kernel_table[x_i - x_j][a, b].
+
+    Supports real or complex Hermitian, odd-in-r, and multi-orbital/spinor
+    correlator tables:
+      - Scalar table shape `(N_1, ..., N_d)` -> returns `(N_sites, N_sites)`;
+      - Multi-orbital/spinor table shape `(N_1, ..., N_d, n_orb, n_orb)` ->
+        returns `(N_sites * n_orb, N_sites * n_orb)` in site-major order.
+    Uses modular FFT indexing `(x_i - x_j) % N_mu` (with `periodic_shape` or
+    `kernel_table.shape[:dim]`).
+    """
+    import numpy as np
+
+    arr = np.asarray(kernel_table)
+    coords = np.asarray(sites, dtype=np.int64)
+    n_sites, dim = coords.shape
+    if arr.ndim == dim:
+        has_orb = False
+        n_orb = 1
+    elif arr.ndim == dim + 2 and arr.shape[-1] == arr.shape[-2]:
+        has_orb = True
+        n_orb = int(arr.shape[-1])
+    else:
+        raise ValueError(
+            f"Expected kernel_table of ndim {dim} or {dim + 2} (square orbital block), got shape {arr.shape}"
+        )
+
+    mod_shape = tuple(int(s) for s in (periodic_shape if periodic_shape is not None else arr.shape[:dim]))
+    if len(mod_shape) != dim:
+        raise ValueError(f"periodic_shape {mod_shape} does not match dim={dim}")
+
+    diffs = coords[:, None, :] - coords[None, :, :]
+    idx = tuple(diffs[..., mu] % mod_shape[mu] for mu in range(dim))
+    if not has_orb:
+        return arr[idx]
+    # arr[idx] has shape (n_sites, n_sites, n_orb, n_orb) -> transpose to (i, a, j, b)
+    blk = arr[idx].transpose(0, 2, 1, 3)
+    return blk.reshape(n_sites * n_orb, n_sites * n_orb)
 
 
 def assemble_box_parity_block(
@@ -1031,13 +1516,12 @@ def assemble_box_parity_block(
 ) -> Any:
     """Directly assemble the (p_1, ..., p_d) reflection-parity block of a d-D box.
 
-    Zero dense N x N allocation! For a d-D kernel satisfying
-    F(r_1, ..., r_d) = F(|r_1|, ..., |r_d|), each block has size
-    prod_mu (L_mu // 2 + (L_mu % 2 if p_mu == 1 else 0)).
+    Zero dense N x N allocation! Requires a real reflection-symmetric kernel
+    F(r_1, ..., r_d) = F(|r_1|, ..., |r_d|); fails closed on complex kernels.
     """
     import numpy as np
 
-    arr = np.asarray(kernel_table, dtype=np.float64)
+    arr = _ensure_real_even_kernel(kernel_table, context="assemble_box_parity_block")
     dim = len(shape)
     if len(parities) != dim or arr.ndim != dim:
         raise ValueError("Dimension mismatch between kernel_table, shape, and parities")
@@ -1329,16 +1813,20 @@ def boson_1d_infinite_correlators(
     *,
     gl_order: int = 32,
     beta: float | None = None,
+    couplings_1d: Mapping[int, float] | None = None,
 ) -> tuple[Any, Any]:
     """Exact FP64 1D infinite-chain boson correlators X(r), P(r) for r = 0..max_r.
 
     Pure-numpy graded Gauss-Legendre quadrature over theta = k/2 in [0, pi/2]
     with geometric panel refinement near theta = 0 matching the mass scale M.
-    Achieves ~15-digit accuracy down to M ~ 1e-12 with zero scipy dependency.
+    Supports nearest-neighbor Laplacian (`couplings_1d=None`) OR arbitrary
+    translation-invariant multi-step couplings `couplings_1d = {step: J_step}`
+    giving omega^2(k) = mass^2 + sum_{r >= 1} 2 J_r (1 - cos(r k)) (ready for
+    AREA-3 <= 3-step searches!).
     """
     import numpy as np
 
-    if mass <= 0.0:
+    if mass <= 0.0 and couplings_1d is None:
         raise ValueError(f"1D infinite chain requires mass > 0 to avoid zero-mode IR divergence, got {mass}")
     if max_r < 0:
         raise ValueError(f"max_r must be >= 0, got {max_r}")
@@ -1346,14 +1834,17 @@ def boson_1d_infinite_correlators(
     # Build graded panel boundaries on [0, pi/2]
     half_pi = 0.5 * math.pi
     edges: list[float] = [0.0]
-    if mass < 0.25:
-        cur = min(half_pi, max(1e-15, 0.25 * mass))
+    m_scale = max(abs(mass), 1e-15)
+    if m_scale < 0.25:
+        cur = min(half_pi, max(1e-15, 0.25 * m_scale))
         while cur < min(half_pi, 0.25):
             edges.append(cur)
             cur *= 2.0
     # Uniform panels across the remaining interval to keep oscillatory phase per panel small
     last = edges[-1]
     n_osc = max(4, int(math.ceil((max_r + 1) * (half_pi - last) / 3.0)))
+    if couplings_1d is not None:
+        n_osc = max(n_osc, 8)
     for j in range(1, n_osc + 1):
         edges.append(last + (half_pi - last) * (j / n_osc))
 
@@ -1363,8 +1854,23 @@ def boson_1d_infinite_correlators(
     thetas = (0.5 * (b - a) * xi[None, :] + 0.5 * (b + a)).ravel()
     weights = (0.5 * (b - a) * wi[None, :]).ravel()
 
-    s = np.sin(thetas)
-    omega = np.sqrt(mass * mass + 4.0 * s * s)
+    if couplings_1d is None:
+        s = np.sin(thetas)
+        w2 = mass * mass + 4.0 * s * s
+    else:
+        k_vals = 2.0 * thetas
+        w2 = np.full_like(k_vals, mass * mass, dtype=np.float64)
+        for step, coeff in couplings_1d.items():
+            st = int(step)
+            if st == 0:
+                w2 += float(coeff)
+            else:
+                w2 += float(coeff) * (2.0 * (1.0 - np.cos(float(st) * k_vals)))
+        if float(np.min(w2)) <= 0.0:
+            raise ValueError(
+                f"1D multi-step dispersion omega^2(k) is non-positive (min={float(np.min(w2)):.3e})"
+            )
+    omega = np.sqrt(w2)
     if beta is not None:
         if beta <= 0.0:
             raise ValueError(f"beta must be > 0, got {beta}")
@@ -1705,6 +2211,11 @@ def boson_box_entropy(
 
     is_cube = all(L == dims[0] for L in dims)
     if is_cube and use_axis_degeneracy:
+        if not (_check_axis_permutation_symmetry(x_tab) and _check_axis_permutation_symmetry(p_tab)):
+            raise ValueError(
+                "Anisotropic bosonic correlator (X or P) cannot use use_axis_degeneracy=True; "
+                "set use_axis_degeneracy=False."
+            )
         sectors = _cube_parity_classes(dim)
     else:
         sectors = [(par, 1) for par in itertools.product((1, -1), repeat=dim)]
@@ -1794,18 +2305,68 @@ def _boson_1d_block_entropy(
     *,
     beta: float | None = None,
     gl_order: int = 32,
+    couplings_1d: Mapping[int, float] | None = None,
     guard_config: PrecisionGuardConfig = PrecisionGuardConfig(),
     fail_closed: bool = True,
 ) -> float:
-    """1D infinite-chain boson block entropy using 2-way (even/odd) parity split."""
-    x_vec, p_vec = boson_1d_infinite_correlators(thickness - 1, eff_mass, gl_order=gl_order, beta=beta)
+    """1D infinite-chain boson block entropy using 2-way parity split + aggregate guard."""
+    x_vec, p_vec = boson_1d_infinite_correlators(
+        thickness - 1, eff_mass, gl_order=gl_order, beta=beta, couplings_1d=couplings_1d
+    )
     total = 0.0
+    weighted: list[tuple[int, PrecisionDiagnostic]] = []
     for par in ((1,), (-1,)):
         xb = assemble_box_parity_block(x_vec, (thickness,), par)
         pb = assemble_box_parity_block(p_vec, (thickness,), par)
-        s_b, _ = boson_entropy_from_xp(xb, pb, guard_config=guard_config, fail_closed=fail_closed)
+        s_b, diag = boson_entropy_from_xp(xb, pb, guard_config=guard_config, fail_closed=False)
         total += s_b
+        weighted.append((1, diag))
+    _check_aggregate_block_diagnostics("boson", total, weighted, guard_config, fail_closed)
     return total
+
+
+def _effective_1d_couplings_for_kperp(
+    dim: int,
+    mass: float,
+    couplings: Mapping[tuple[int, ...], float],
+    k_perp: Sequence[float],
+) -> tuple[float, dict[int, float]]:
+    """Reduce a reflection-symmetric d-D multi-step coupling map at fixed k_perp to a 1D chain.
+
+    For a reflection-symmetric coupling table K(delta) = K(|delta_1|, ..., |delta_d|),
+    sum_{signs} K(delta) * (1 - cos(k . delta)) separates at fixed k_perp into
+    an effective 1D mass-squared shift plus 1D step couplings J_eff(r_1) for r_1 >= 1:
+      omega^2(k_1; k_perp) = m_eff^2 + sum_{r_1 >= 1} 2 J_eff(r_1) (1 - cos(r_1 k_1)).
+    """
+    m2_eff = mass * mass
+    c1d: dict[int, float] = {}
+    for delta, coeff in couplings.items():
+        if len(delta) != dim:
+            raise ValueError(f"Coupling offset {delta} has wrong dimension for {dim}D")
+        c = float(coeff)
+        r1 = abs(int(delta[0]))
+        perp_steps = [abs(int(delta[mu])) for mu in range(1, dim)]
+        if r1 == 0 and all(s == 0 for s in perp_steps):
+            m2_eff += c
+            continue
+        # Product over transverse axes: average over +/- signs along each axis gives cos(k_mu * r_mu)
+        cos_perp = 1.0
+        for s_mu, k_mu in zip(perp_steps, k_perp):
+            if s_mu != 0:
+                cos_perp *= math.cos(float(s_mu) * float(k_mu))
+        if r1 == 0:
+            m2_eff += c * 2.0 * (1.0 - cos_perp)
+        else:
+            # 2 c (1 - cos(r1 k1) cos_perp) = 2 c (1 - cos_perp) + 2 (c cos_perp) (1 - cos(r1 k1))
+            m2_eff += 2.0 * c * (1.0 - cos_perp)
+            c1d[r1] = c1d.get(r1, 0.0) + c * cos_perp
+    if m2_eff <= 0.0 and not c1d:
+        raise ValueError(f"Effective 1D mass-squared is non-positive ({m2_eff:.3e}) at k_perp={k_perp}")
+    # Pass sqrt(max(m2_eff, 0)) and put any residual offset into c1d[0] so w2(k1) = m2_eff + sum 2 J (1-cos)
+    if m2_eff > 0.0:
+        return math.sqrt(m2_eff), c1d
+    c1d[0] = m2_eff
+    return 0.0, c1d
 
 
 def boson_slab_entropy_per_cell(
@@ -1814,6 +2375,7 @@ def boson_slab_entropy_per_cell(
     mass: float = 0.0,
     *,
     transverse_sizes: Sequence[int] | None = None,
+    couplings: Mapping[tuple[int, ...], float] | None = None,
     n_quad: int = 40,
     gl_order_1d: int = 32,
     beta: float | None = None,
@@ -1823,16 +2385,9 @@ def boson_slab_entropy_per_cell(
 ) -> dict[str, Any]:
     """Exact transverse-momentum separation for a d-D bosonic slab of thickness `w`.
 
-    - If `transverse_sizes` is provided (length d-1), computes the exact sum over
-      discrete periodic transverse momenta k_perp, divided by prod(transverse_sizes)
-      (exact match to the full finite-transverse-periodic lattice!).
-    - If `transverse_sizes` is None, integrates over the infinite Brillouin zone
-      [0, pi]^(d-1) using graded Gauss-Legendre panels near k_perp = 0 (handling
-      the mild massless log-log singularity at k_perp = 0 to >= 8 digits!) and
-      axis-permutation symmetry of the (d-1)-dimensional transverse cube.
-
-    Returns both `entropy_per_transverse_cell` (counting BOTH sides of the plate)
-    and `entropy_per_surface_cell = entropy_per_transverse_cell / 2`.
+    Supports both standard nearest-neighbor Laplacian (`couplings=None`) and
+    reflection-symmetric multi-step couplings (`couplings`, e.g. range r <= 3
+    for AREA-3 worst-case searches!).
     """
     import numpy as np
 
@@ -1850,19 +2405,31 @@ def boson_slab_entropy_per_cell(
         total = 0.0
         n_modes = math.prod(t_dims)
         for ks in itertools.product(*k_lists):
-            m2 = mass * mass + sum(4.0 * (math.sin(0.5 * k) ** 2) for k in ks)
-            if m2 <= 0.0:
-                if zero_mode_mass is None:
-                    raise ValueError("mass=0 finite periodic slab needs zero_mode_mass > 0 for k_perp=0 mode")
-                m2 = zero_mode_mass * zero_mode_mass
-            total += _boson_1d_block_entropy(
-                thickness,
-                math.sqrt(m2),
-                beta=beta,
-                gl_order=gl_order_1d,
-                guard_config=guard_config,
-                fail_closed=fail_closed,
-            )
+            if couplings is None:
+                m2 = mass * mass + sum(4.0 * (math.sin(0.5 * k) ** 2) for k in ks)
+                if m2 <= 0.0:
+                    if zero_mode_mass is None:
+                        raise ValueError("mass=0 finite periodic slab needs zero_mode_mass > 0 for k_perp=0 mode")
+                    m2 = zero_mode_mass * zero_mode_mass
+                total += _boson_1d_block_entropy(
+                    thickness,
+                    math.sqrt(m2),
+                    beta=beta,
+                    gl_order=gl_order_1d,
+                    guard_config=guard_config,
+                    fail_closed=fail_closed,
+                )
+            else:
+                eff_m, c1d = _effective_1d_couplings_for_kperp(dim, mass, couplings, [float(k) for k in ks])
+                total += _boson_1d_block_entropy(
+                    thickness,
+                    eff_m,
+                    beta=beta,
+                    gl_order=gl_order_1d,
+                    couplings_1d=c1d,
+                    guard_config=guard_config,
+                    fail_closed=fail_closed,
+                )
         both_sides = total / n_modes
         return {
             "dim": dim,
@@ -1874,43 +2441,57 @@ def boson_slab_entropy_per_cell(
         }
 
     # Infinite transverse limit: graded Gauss-Legendre on [0, pi]^(d-1)
-    # Use smooth substitution k = pi * u^3 (dk = 3 pi u^2 du) so Jacobian u^2
-    # completely regularizes the mild k_perp -> 0 singularity!
     xi, wi = np.polynomial.legendre.leggauss(n_quad)
-    u = 0.5 * (xi + 1.0)  # in (0, 1)
+    u = 0.5 * (xi + 1.0)
     wu = 0.5 * wi
     k_nodes = math.pi * (u ** 3)
-    # Normalized measure dk / pi = 3 u^2 du
     k_weights = 3.0 * (u ** 2) * wu
     sin2_nodes = 4.0 * (np.sin(0.5 * k_nodes) ** 2)
 
-    # Exploit full permutation symmetry across the d_perp transverse axes
-    cache: dict[tuple[int, ...], float] = {}
     both_sides = 0.0
-    m2_base = mass * mass
-    for idx_tup in itertools.combinations_with_replacement(range(n_quad), d_perp):
-        m2 = m2_base + sum(float(sin2_nodes[i]) for i in idx_tup)
-        eff_m = math.sqrt(m2)
-        s_val = _boson_1d_block_entropy(
-            thickness,
-            eff_m,
-            beta=beta,
-            gl_order=gl_order_1d,
-            guard_config=guard_config,
-            fail_closed=fail_closed,
-        )
-        # Count distinct permutations of idx_tup
-        counts: dict[int, int] = {}
-        for i in idx_tup:
-            counts[i] = counts.get(i, 0) + 1
-        mult = math.factorial(d_perp)
-        for c in counts.values():
-            mult //= math.factorial(c)
-        w_prod = 1.0
-        for i in idx_tup:
-            w_prod *= float(k_weights[i])
-        both_sides += mult * w_prod * s_val
-        cache[idx_tup] = s_val
+    n_evals = 0
+    if couplings is None:
+        m2_base = mass * mass
+        for idx_tup in itertools.combinations_with_replacement(range(n_quad), d_perp):
+            m2 = m2_base + sum(float(sin2_nodes[i]) for i in idx_tup)
+            s_val = _boson_1d_block_entropy(
+                thickness,
+                math.sqrt(m2),
+                beta=beta,
+                gl_order=gl_order_1d,
+                guard_config=guard_config,
+                fail_closed=fail_closed,
+            )
+            counts: dict[int, int] = {}
+            for i in idx_tup:
+                counts[i] = counts.get(i, 0) + 1
+            mult = math.factorial(d_perp)
+            for c in counts.values():
+                mult //= math.factorial(c)
+            w_prod = 1.0
+            for i in idx_tup:
+                w_prod *= float(k_weights[i])
+            both_sides += mult * w_prod * s_val
+            n_evals += 1
+    else:
+        # General multi-step couplings may be anisotropic across transverse axes
+        for idx_tup in itertools.product(range(n_quad), repeat=d_perp):
+            ks = [float(k_nodes[i]) for i in idx_tup]
+            eff_m, c1d = _effective_1d_couplings_for_kperp(dim, mass, couplings, ks)
+            s_val = _boson_1d_block_entropy(
+                thickness,
+                eff_m,
+                beta=beta,
+                gl_order=gl_order_1d,
+                couplings_1d=c1d,
+                guard_config=guard_config,
+                fail_closed=fail_closed,
+            )
+            w_prod = 1.0
+            for i in idx_tup:
+                w_prod *= float(k_weights[i])
+            both_sides += w_prod * s_val
+            n_evals += 1
 
     return {
         "dim": dim,
@@ -1918,9 +2499,126 @@ def boson_slab_entropy_per_cell(
         "mass": mass,
         "transverse_sizes": None,
         "n_quad_per_axis": n_quad,
-        "unique_1d_chains_evaluated": len(cache),
+        "unique_1d_chains_evaluated": n_evals,
         "entropy_per_transverse_cell": both_sides,
         "entropy_per_surface_cell": 0.5 * both_sides,
+    }
+
+
+def _check_mi_subtraction_guard(
+    *,
+    mi_raw: float,
+    est_abs_err: float,
+    hard_reasons: Sequence[str],
+    guard_config: PrecisionGuardConfig,
+    fail_closed: bool,
+) -> dict[str, Any]:
+    """Fail-closed FP64 catastrophic-cancellation guard for I(A, B) = S(A) + S(B) - S(A U B)."""
+    reasons = list(hard_reasons)
+    if not math.isfinite(mi_raw) or not math.isfinite(est_abs_err):
+        reasons.append("mi_non_finite")
+    if mi_raw < -est_abs_err:
+        reasons.append(f"mi_negative_beyond_noise_floor(mi_raw={mi_raw:.3e},noise={est_abs_err:.3e})")
+    denom = max(abs(mi_raw), guard_config.min_entropy_for_rel_check)
+    est_rel_err = est_abs_err / denom
+    if mi_raw <= 0.0 or est_rel_err > guard_config.max_rel_err:
+        reasons.append(
+            f"mi_cancellation_cliff(mi_raw={mi_raw:.3e},est_abs_err={est_abs_err:.3e},est_rel_err={est_rel_err:.3e}>{guard_config.max_rel_err:.3e})"
+        )
+    safe = len(reasons) == 0
+    diag = {
+        "mi_raw": float(mi_raw),
+        "estimated_abs_err": float(est_abs_err),
+        "estimated_rel_err": float(est_rel_err),
+        "safe": safe,
+        "reasons": reasons,
+    }
+    if fail_closed and not safe:
+        raise PrecisionCliffError(
+            "FP64 mutual-information cancellation cliff triggered: " + "; ".join(reasons)
+        )
+    return diag
+
+
+def boson_mutual_information_1d(
+    width_a: int,
+    separation: int,
+    width_b: int,
+    mass: float,
+    *,
+    x_vec: Any | None = None,
+    p_vec: Any | None = None,
+    gl_order: int = 32,
+    couplings_1d: Mapping[int, float] | None = None,
+    guard_config: PrecisionGuardConfig = PrecisionGuardConfig(),
+    fail_closed: bool = True,
+) -> dict[str, Any]:
+    """1D bosonic mutual information I(A, B) = S(A) + S(B) - S(A U B) with cancellation guard."""
+    import numpy as np
+
+    if width_a < 1 or width_b < 1 or separation < 1:
+        raise ValueError("width_a, separation, and width_b must all be >= 1")
+    max_r = width_a + separation + width_b - 1
+    if x_vec is None or p_vec is None:
+        x_vec, p_vec = boson_1d_infinite_correlators(
+            max_r, mass, gl_order=gl_order, couplings_1d=couplings_1d
+        )
+
+    idx_a = np.arange(0, width_a, dtype=np.int64)
+    idx_b = np.arange(width_a + separation, width_a + separation + width_b, dtype=np.int64)
+    idx_ab = np.concatenate([idx_a, idx_b])
+
+    s_a, diag_a = boson_entropy_from_xp(
+        x_vec[np.abs(idx_a[:, None] - idx_a[None, :])],
+        p_vec[np.abs(idx_a[:, None] - idx_a[None, :])],
+        guard_config=guard_config,
+        fail_closed=False,
+    )
+    if width_b == width_a:
+        s_b, diag_b = s_a, diag_a
+    else:
+        s_b, diag_b = boson_entropy_from_xp(
+            x_vec[np.abs(idx_b[:, None] - idx_b[None, :])],
+            p_vec[np.abs(idx_b[:, None] - idx_b[None, :])],
+            guard_config=guard_config,
+            fail_closed=False,
+        )
+    s_ab, diag_ab = boson_entropy_from_xp(
+        x_vec[np.abs(idx_ab[:, None] - idx_ab[None, :])],
+        p_vec[np.abs(idx_ab[:, None] - idx_ab[None, :])],
+        guard_config=guard_config,
+        fail_closed=False,
+    )
+
+    hard_reasons: list[str] = []
+    for tag, d in (("A", diag_a), ("B", diag_b), ("AB", diag_ab)):
+        for r in d.reasons:
+            if "estimated_rel_err_exceeds_limit" not in r:
+                hard_reasons.append(f"{tag}:{r}")
+
+    mi_raw = float(s_a + s_b - s_ab)
+    est_abs_err = (
+        diag_a.estimated_abs_err
+        + diag_b.estimated_abs_err
+        + diag_ab.estimated_abs_err
+        + 4.0 * DEFAULT_FP64_EPS * (abs(s_a) + abs(s_b) + abs(s_ab))
+    )
+    mi_diag = _check_mi_subtraction_guard(
+        mi_raw=mi_raw,
+        est_abs_err=est_abs_err,
+        hard_reasons=hard_reasons,
+        guard_config=guard_config,
+        fail_closed=fail_closed,
+    )
+    # Only clamp tiny negative roundoff within [-est_abs_err, 0] when fail_closed=False
+    mi_reported = 0.0 if (-est_abs_err <= mi_raw < 0.0) else mi_raw
+    return {
+        "mutual_info": mi_reported,
+        "mutual_info_raw": mi_raw,
+        "s_a": s_a,
+        "s_b": s_b,
+        "s_ab": s_ab,
+        "mi_diagnostic": mi_diag,
     }
 
 
@@ -1938,8 +2636,9 @@ def boson_mutual_information_slabs(
 ) -> dict[str, Any]:
     """Exact mutual information per transverse area I(A, B)/A between facing slabs.
 
-    Directly measures `ShareFadesAcross` eta(d) for two facing slabs of thicknesses
-    `width_a` and `width_b` separated by `separation` lattice steps in d dimensions.
+    Propagates full FP64 subtraction error budgets across every transverse
+    momentum mode (never silently clamping cancellation noise to 0) and uses a
+    separation-graded 2-panel k_perp quadrature resolving |k_perp| <= 4/separation.
     """
     import numpy as np
 
@@ -1949,46 +2648,49 @@ def boson_mutual_information_slabs(
         raise ValueError("width_a, separation, and width_b must all be >= 1")
 
     d_perp = dim - 1
-    max_r = width_a + separation + width_b - 1
-    idx_a = np.arange(0, width_a, dtype=np.int64)
-    idx_b = np.arange(width_a + separation, width_a + separation + width_b, dtype=np.int64)
-    idx_ab = np.concatenate([idx_a, idx_b])
+    # 2-panel separation-graded quadrature on [0, pi]:
+    # Panel 1 resolves [0, k_split] with k = k_split * u^2 where I_1D(k_perp) peaks;
+    # Panel 2 resolves [k_split, pi] with standard Gauss-Legendre.
+    n1 = max(8, n_quad // 2)
+    n2 = max(8, n_quad - n1)
+    k_split = min(0.5 * math.pi, 4.0 / float(max(1, separation)))
 
-    xi, wi = np.polynomial.legendre.leggauss(n_quad)
-    u = 0.5 * (xi + 1.0)
-    wu = 0.5 * wi
-    k_nodes = math.pi * (u ** 3)
-    k_weights = 3.0 * (u ** 2) * wu
+    xi1, wi1 = np.polynomial.legendre.leggauss(n1)
+    u1 = 0.5 * (xi1 + 1.0)
+    wu1 = 0.5 * wi1
+    k1 = k_split * (u1 ** 2)
+    w1 = (k_split / math.pi) * (2.0 * u1 * wu1)
+
+    xi2, wi2 = np.polynomial.legendre.leggauss(n2)
+    k2 = 0.5 * (math.pi - k_split) * xi2 + 0.5 * (math.pi + k_split)
+    w2 = (0.5 * (math.pi - k_split) / math.pi) * wi2
+
+    k_nodes = np.concatenate([k1, k2])
+    k_weights = np.concatenate([w1, w2])
+    n_tot_q = len(k_nodes)
     sin2_nodes = 4.0 * (np.sin(0.5 * k_nodes) ** 2)
 
-    total_i = 0.0
+    total_i_raw = 0.0
+    total_est_abs_err = 0.0
+    hard_reasons: list[str] = []
     m2_base = mass * mass
-    for idx_tup in itertools.combinations_with_replacement(range(n_quad), d_perp):
+    for idx_tup in itertools.combinations_with_replacement(range(n_tot_q), d_perp):
         m2 = m2_base + sum(float(sin2_nodes[i]) for i in idx_tup)
-        x_vec, p_vec = boson_1d_infinite_correlators(max_r, math.sqrt(m2), gl_order=gl_order_1d)
-        # S(A), S(B), S(A U B)
-        s_a, _ = boson_entropy_from_xp(
-            x_vec[np.abs(idx_a[:, None] - idx_a[None, :])],
-            p_vec[np.abs(idx_a[:, None] - idx_a[None, :])],
+        res_1d = boson_mutual_information_1d(
+            width_a,
+            separation,
+            width_b,
+            math.sqrt(m2),
+            gl_order=gl_order_1d,
             guard_config=guard_config,
-            fail_closed=fail_closed,
+            fail_closed=False,
         )
-        if width_b == width_a:
-            s_b = s_a
-        else:
-            s_b, _ = boson_entropy_from_xp(
-                x_vec[np.abs(idx_b[:, None] - idx_b[None, :])],
-                p_vec[np.abs(idx_b[:, None] - idx_b[None, :])],
-                guard_config=guard_config,
-                fail_closed=fail_closed,
-            )
-        s_ab, _ = boson_entropy_from_xp(
-            x_vec[np.abs(idx_ab[:, None] - idx_ab[None, :])],
-            p_vec[np.abs(idx_ab[:, None] - idx_ab[None, :])],
-            guard_config=guard_config,
-            fail_closed=fail_closed,
-        )
-        mi_1d = max(0.0, s_a + s_b - s_ab)
+        d1 = res_1d["mi_diagnostic"]
+        for r in d1["reasons"]:
+            if not r.startswith("mi_cancellation_cliff") and not r.startswith("mi_negative_beyond_noise_floor"):
+                if r not in hard_reasons:
+                    hard_reasons.append(r)
+
         counts: dict[int, int] = {}
         for i in idx_tup:
             counts[i] = counts.get(i, 0) + 1
@@ -1998,15 +2700,29 @@ def boson_mutual_information_slabs(
         w_prod = 1.0
         for i in idx_tup:
             w_prod *= float(k_weights[i])
-        total_i += mult * w_prod * mi_1d
+        weight = mult * w_prod
+        total_i_raw += weight * res_1d["mutual_info_raw"]
+        total_est_abs_err += weight * d1["estimated_abs_err"]
 
+    mi_diag = _check_mi_subtraction_guard(
+        mi_raw=total_i_raw,
+        est_abs_err=total_est_abs_err,
+        hard_reasons=hard_reasons,
+        guard_config=guard_config,
+        fail_closed=fail_closed,
+    )
+    mi_reported = 0.0 if (-total_est_abs_err <= total_i_raw < 0.0) else total_i_raw
     return {
         "dim": dim,
         "width_a": width_a,
         "separation": separation,
         "width_b": width_b,
         "mass": mass,
-        "mutual_info_per_area": total_i,
+        "n_quad_per_axis": n_tot_q,
+        "k_split": k_split,
+        "mutual_info_per_area": mi_reported,
+        "mutual_info_raw": total_i_raw,
+        "mi_diagnostic": mi_diag,
     }
 
 
@@ -2265,9 +2981,15 @@ def fermion_box_entropy(
         }
 
     is_cube = all(L == dims[0] for L in dims)
-    sectors = _cube_parity_classes(dim) if (is_cube and use_axis_degeneracy) else [
-        (par, 1) for par in itertools.product((1, -1), repeat=dim)
-    ]
+    if is_cube and use_axis_degeneracy:
+        if not _check_axis_permutation_symmetry(corr_table):
+            raise ValueError(
+                "Anisotropic fermionic correlator cannot use use_axis_degeneracy=True; "
+                "set use_axis_degeneracy=False."
+            )
+        sectors = _cube_parity_classes(dim)
+    else:
+        sectors = [(par, 1) for par in itertools.product((1, -1), repeat=dim)]
     total_ent = 0.0
     diags: list[dict[str, Any]] = []
     weighted: list[tuple[int, PrecisionDiagnostic]] = []
@@ -2373,10 +3095,13 @@ def fermion_slab_entropy_per_cell(
         if thickness > 1:
             c_vec[1:] = np.sin(kf * r_vec[1:]) / (math.pi * r_vec[1:])
         tot = 0.0
+        weighted: list[tuple[int, PrecisionDiagnostic]] = []
         for par in ((1,), (-1,)):
             cb = assemble_box_parity_block(c_vec, (thickness,), par)
-            s_b, _ = fermion_entropy_from_corr(cb, guard_config=guard_config, fail_closed=fail_closed)
+            s_b, diag = fermion_entropy_from_corr(cb, guard_config=guard_config, fail_closed=False)
             tot += s_b
+            weighted.append((1, diag))
+        _check_aggregate_block_diagnostics("fermion", tot, weighted, guard_config, fail_closed)
         return tot
 
     if transverse_sizes is not None:
@@ -2398,14 +3123,35 @@ def fermion_slab_entropy_per_cell(
             "entropy_per_surface_cell": 0.5 * both_sides,
         }
 
-    # Infinite transverse limit via Gauss-Legendre on [0, pi]^(d-1)
-    xi, wi = np.polynomial.legendre.leggauss(n_quad)
-    k_nodes = 0.5 * math.pi * (xi + 1.0)
-    k_weights = 0.5 * wi  # normalized dk / pi
+    # Infinite transverse limit: split Gauss-Legendre panels at exact Fermi-surface
+    # band-edge cusps k_c = arccos((+/- 2 - mu) / 2) in (0, pi) so quadrature
+    # never integrates across a discontinuous derivative!
+    cusps: list[float] = [0.0, math.pi]
+    for edge_val in (-2.0, 2.0):
+        arg = 0.5 * (edge_val - mu)
+        if -1.0 + 1e-12 < arg < 1.0 - 1e-12:
+            cusps.append(math.acos(arg))
+    if d_perp > 1:
+        for edge_val in (-4.0, 0.0, 4.0):
+            arg = 0.5 * (edge_val - mu)
+            if -1.0 + 1e-12 < arg < 1.0 - 1e-12:
+                cusps.append(math.acos(arg))
+    panel_edges = sorted({round(c, 12) for c in cusps})
+    n_panels = len(panel_edges) - 1
+    pts_per_panel = max(8, (n_quad + n_panels - 1) // n_panels)
+    xi, wi = np.polynomial.legendre.leggauss(pts_per_panel)
+    k_list: list[Any] = []
+    w_list: list[Any] = []
+    for a_e, b_e in zip(panel_edges[:-1], panel_edges[1:]):
+        k_list.append(0.5 * (b_e - a_e) * xi + 0.5 * (b_e + a_e))
+        w_list.append((0.5 * (b_e - a_e) / math.pi) * wi)
+    k_nodes = np.concatenate(k_list)
+    k_weights = np.concatenate(w_list)
+    n_eff_quad = len(k_nodes)
     cos_nodes = 2.0 * np.cos(k_nodes)
 
     both_sides = 0.0
-    for idx_tup in itertools.combinations_with_replacement(range(n_quad), d_perp):
+    for idx_tup in itertools.combinations_with_replacement(range(n_eff_quad), d_perp):
         mu_eff = mu + sum(float(cos_nodes[i]) for i in idx_tup)
         s_val = s_1d_for_mu_eff(mu_eff)
         counts: dict[int, int] = {}
@@ -2424,7 +3170,8 @@ def fermion_slab_entropy_per_cell(
         "thickness": thickness,
         "mu": mu,
         "transverse_sizes": None,
-        "n_quad_per_axis": n_quad,
+        "n_quad_per_axis": n_eff_quad,
+        "panel_edges": panel_edges,
         "entropy_per_transverse_cell": both_sides,
         "entropy_per_surface_cell": 0.5 * both_sides,
     }
@@ -2908,19 +3655,83 @@ def run_a1_check4_precision_cliff_mpmath(
                 }
             )
 
-    all_rows = boson_ir_rows + boson_heavy_rows + boson_range_rows + fermion_rows
+    # 5. Bosonic mutual-information catastrophic-cancellation cliff (50-digit mpmath vs FP64):
+    #    Two width-4 intervals separated by d = 1..24 on a massive (m=0.8) 1D periodic ring N=64.
+    #    I(A, B) decays as exp(-2 m d) into the FP64 subtraction floor around d ~ 12..20.
+    mi_rows: list[dict[str, Any]] = []
+    mi_cliff_sep: int | None = None
+    mi_separations = (1, 2, 4, 8, 12, 16, 20, 24)
+    n_mi_ring = 64
+    w_mi = 4
+    m_mi = 0.8
+    with mp.workdps(dps):
+        two_pi_mi = 2 * mp.pi / n_mi_ring
+        m_mi_mp = mp.mpf(str(m_mi))
+        sin2_mi = [4 * (mp.sin(mp.pi * k / n_mi_ring) ** 2) for k in range(n_mi_ring)]
+        om_mi = [mp.sqrt(m_mi_mp * m_mi_mp + s2) for s2 in sin2_mi]
+        max_r_mi = 2 * w_mi + max(mi_separations)
+        x_mi_mp = [
+            sum(mp.cos(two_pi_mi * k * r) / (2 * om_mi[k]) for k in range(n_mi_ring)) / n_mi_ring
+            for r in range(max_r_mi)
+        ]
+        p_mi_mp = [
+            sum(mp.cos(two_pi_mi * k * r) * om_mi[k] / 2 for k in range(n_mi_ring)) / n_mi_ring
+            for r in range(max_r_mi)
+        ]
+        X_a_mp = [[x_mi_mp[abs(i - j)] for j in range(w_mi)] for i in range(w_mi)]
+        P_a_mp = [[p_mi_mp[abs(i - j)] for j in range(w_mi)] for i in range(w_mi)]
+        s_a_mp = boson_entropy_from_xp_mpmath(X_a_mp, P_a_mp, dps=dps)
+
+        fp_mi_ring = boson_finite_periodic_correlators((n_mi_ring,), mass=m_mi)
+        x_mi_fp = fp_mi_ring["X"][:max_r_mi]
+        p_mi_fp = fp_mi_ring["P"][:max_r_mi]
+
+        for sep in mi_separations:
+            idx_ab_list = list(range(w_mi)) + list(range(w_mi + sep, 2 * w_mi + sep))
+            X_ab_mp = [[x_mi_mp[abs(i - j)] for j in idx_ab_list] for i in idx_ab_list]
+            P_ab_mp = [[p_mi_mp[abs(i - j)] for j in idx_ab_list] for i in idx_ab_list]
+            s_ab_mp = boson_entropy_from_xp_mpmath(X_ab_mp, P_ab_mp, dps=dps)
+            mi_mp = float(2 * s_a_mp - s_ab_mp)
+
+            mi_fp_res = boson_mutual_information_1d(
+                w_mi, sep, w_mi, m_mi, x_vec=x_mi_fp, p_vec=p_mi_fp, fail_closed=False
+            )
+            mi_fp = mi_fp_res["mutual_info_raw"]
+            mi_diag = mi_fp_res["mi_diagnostic"]
+            abs_err = abs(mi_fp - mi_mp)
+            rel_err = abs_err / max(abs(mi_mp), 1e-300)
+            if rel_err > A1_CHECK4_TARGET_REL_ERR and mi_cliff_sep is None:
+                mi_cliff_sep = sep
+            mi_rows.append(
+                {
+                    "separation": sep,
+                    "I_mp50": mi_mp,
+                    "I_fp64_raw": mi_fp,
+                    "abs_err": abs_err,
+                    "rel_err": rel_err,
+                    "est_rel_err": mi_diag["estimated_rel_err"],
+                    "guard_safe": mi_diag["safe"],
+                    "guard_reasons": list(mi_diag["reasons"]),
+                }
+            )
+
+    all_rows = boson_ir_rows + boson_heavy_rows + boson_range_rows + fermion_rows + mi_rows
     missed_cliffs = [r for r in all_rows if r["rel_err"] > A1_CHECK4_TARGET_REL_ERR and r["guard_safe"]]
     clean_boson_passes = boson_ir_rows[0]["guard_safe"] and boson_ir_rows[0]["rel_err"] < 1e-12
     clean_fermion_passes = fermion_rows[0]["guard_safe"] and fermion_rows[0]["rel_err"] < 1e-12
+    clean_mi_passes = mi_rows[0]["guard_safe"] and mi_rows[0]["rel_err"] < 1e-10
     found_boson_cliff = (ir_cliff_mass is not None) or (heavy_cliff_margin is not None)
     found_fermion_cliff = fermion_cliff_gap is not None
+    found_mi_cliff = mi_cliff_sep is not None
 
     passed = (
         len(missed_cliffs) == 0
         and clean_boson_passes
         and clean_fermion_passes
+        and clean_mi_passes
         and found_boson_cliff
         and found_fermion_cliff
+        and found_mi_cliff
     )
 
     return {
@@ -2934,13 +3745,16 @@ def run_a1_check4_precision_cliff_mpmath(
         "boson_range_cliff_cond": range_cliff_cond,
         "fermion_cliff_gap": fermion_cliff_gap,
         "fermion_cliff_min_lambda_margin": fermion_cliff_margin,
+        "mi_cliff_separation": mi_cliff_sep,
         "missed_cliffs_count": len(missed_cliffs),
         "clean_boson_passes": clean_boson_passes,
         "clean_fermion_passes": clean_fermion_passes,
+        "clean_mi_passes": clean_mi_passes,
         "boson_ir_sweep": boson_ir_rows,
         "boson_heavy_sweep": boson_heavy_rows,
         "boson_range_sweep": boson_range_rows,
         "fermion_gap_sweep": fermion_rows,
+        "mi_subtraction_sweep": mi_rows,
         "passed": passed,
         "elapsed_s": round(time.perf_counter() - t0, 3),
     }
@@ -3014,8 +3828,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"[A1 Check 4] 50-digit mpmath cliff: boson_ir_cond={c4['boson_ir_cliff_cond']} "
         f"(mass={c4['boson_ir_cliff_mass']}), boson_heavy_margin={c4['boson_heavy_cliff_min_nu_margin']}, "
-        f"fermion_margin={c4['fermion_cliff_min_lambda_margin']}, missed_cliffs={c4['missed_cliffs_count']} "
-        f"-> {'PASS' if c4['passed'] else 'FAIL'}"
+        f"fermion_margin={c4['fermion_cliff_min_lambda_margin']}, mi_cliff_sep={c4['mi_cliff_separation']}, "
+        f"missed_cliffs={c4['missed_cliffs_count']} -> {'PASS' if c4['passed'] else 'FAIL'}"
     )
     print(
         f"A1 SUMMARY: {'ALL 4 PASS' if a1['a1_all_passed'] else 'FAILED'} "
