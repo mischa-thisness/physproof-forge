@@ -5452,6 +5452,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_baselines.TestAntiLeakageAndAbstention.test_abstention_gate_abstains_on_mathlib_and_low_conf_goals",
         description="Disables AbstentionGate feature-threshold checks so low-confidence and pure-Mathlib goals are never abstained",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_t3_ctrl_gate_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor='    t3_passed = bool(t3_vs_g1["meets_t3_gate"] and t3_ctrl_beats)',
+        replacement='    t3_passed = bool(t3_vs_g1["meets_t3_gate"])  # mutant bypassed g3_ctrl check',
+        positive_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_module_clustered_bootstrap_ci_and_positive_t1_t2_t3_gates",
+        negative_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_t3_self_improvement_gate_rejects_unbeaten_g3_ctrl_and_banned_models",
+        description="Disables T3 g3 - g3_ctrl > 0 self-improvement control gate in evaluate_t1_t2_t3_gates",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_anon_proj_type_leak_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor='            elif is_proj and k == "type_name" and isinstance(v, str):',
+        replacement='            elif False and is_proj and k == "type_name" and isinstance(v, str):',
+        positive_test="tests.test_r8_teach_baselines.TestNameHiddenAnonymization.test_name_match_degrades_to_chance_when_names_hidden_while_bm25_retains_structure",
+        negative_test="tests.test_r8_teach_baselines.TestNameHiddenAnonymization.test_anonymizer_blocks_proj_fvar_lit_and_binder_leaks",
+        description="Disables proj.type_name anonymization in _rewrite_expr_graph allowing PhysProof type names to leak",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

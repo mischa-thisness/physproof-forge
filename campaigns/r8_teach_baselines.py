@@ -2,35 +2,45 @@
 """Round 8 TEACH Premise-Retrieval Baselines, Name-Hidden Control, Abstention Gate & Stats.
 
 Pure Python >= 3.10 standard-library harness (`pyproject.toml` dependencies = `[]`,
-`KERNEL_AUTHORITY == 0`). Zero third-party imports, zero PII.
+`KERNEL_AUTHORITY == 0`, `EPISTEMIC_LABEL == "computed_not_proved"`,
+`AUTONOMOUS_RSI_DEFAULT_ENABLED == False`). Zero third-party imports, zero PII.
 
 Implements:
-  1. Five uniform premise-retrieval baselines (`.rank(goal_record, k=10) -> list[tuple[str, float]]`):
+  1. Five uniform premise-retrieval baselines
+     (`.rank(goal_record, k=10, *, allowed_candidates=None) -> list[tuple[str, float]]`):
        - `BM25Finder`: classic Okapi BM25 (`k1=1.5, b=0.75`) over tokenized statement
-         identifiers/symbols (CamelCase + snake_case + dotted-name splitting).
+         identifiers/symbols & `type_graph`/`expr_graph` constants (CamelCase + snake_case +
+         dotted-name splitting; strips leading `theorem`/`lemma` header name from goal queries).
        - `NameMatchFinder`: identifier / qualified-namespace / symbol overlap + TF-IDF
-         Jaccard similarity between goal tokens and candidate theorem names/modules.
+         Jaccard similarity between goal tokens/graph constants and candidate names/modules
+         (strips leading goal theorem header name).
        - `HybridBM25NameFinder`: practice-calibrated linear or RRF fusion of BM25 + NameMatch.
        - `TwoStepSearchFinder`: reproduces Round 7 ENGINE-1 two-step import search
-         (1-hop import declarations + 2-hop RHS unfolded definitions/signatures).
-       - `MostUsedFinder`: global training-snapshot popularity baseline after ubiquitous filter.
+         (1-hop import declarations + 2-hop RHS unfolded definitions/signatures + `type_graph`
+         constant fallback).
+       - `MostUsedFinder`: global training-snapshot popularity baseline aligned with
+         `campaigns/r8_teach_extract.py` (29 `CORE_UBIQUITOUS_PRIMITIVES` + `> 5%` snapshot
+         doc-freq cutoff, plus optional explicit ubiquitous manifest).
   2. Name-hidden ("anonymized") ablation wrapper (`anonymize_corpus_and_goal` /
      `anonymize_corpus_and_goals` + `verify_expr_graph_isomorphism`):
        - Deterministically maps every non-primitive constant across statements, constant
-         lists, and `Expr` graphs to opaque IDs (`C_00001`, `C_00002`, ...) while stripping
-         module and theorem name strings and preserving strict `Expr` graph isomorphism.
+         lists, `const` nodes, `proj.type_name`, `fvar.name`, string `lit` values, and
+         local binder names to opaque IDs (`C_00001..`, `S_00001..`, `v0..`), strips
+         module/theorem/origin strings, deterministically shuffles `anon_corpus` order,
+         and preserves strict `Expr` graph isomorphism.
   3. Abstention gate ("When to Show Nothing", `AbstentionGate`):
-       - Wraps any baseline or neural finder; decides whether to show premises or abstain
-         (`[]`) using four explicit features (`physproof_const_fraction`, `top1_score`,
-         `top1_top5_margin`, `top10_entropy`), with thresholds calibrated strictly on
-         the practice split.
+       - Wraps any baseline (including `TwoStepSearchFinder`) or neural finder; decides
+         whether to show premises or abstain (`[]`) using scale-invariant confidence and
+         `PhysProof`/`TauCeti` domain-constant fraction, with low-DoF 2-parameter calibration
+         (`<= 25` candidate settings) evaluated via leave-one-out CV strictly on practice.
   4. Pre-registered exact statistical evaluators:
-       - `recall_at_k`, `mrr`, `evaluate_finder`
-       - `paired_bootstrap_ci` for T1 (`>= +5.0` pp, 95% CI > 0) and T3 (`>= +3.0` pp, 95% CI > 0)
-       - `exact_mcnemar_two_sided` for T2 (`p < 0.05`, exact parity with Round 7 `5-1 -> 0.21875`).
-  5. Fail-closed anti-leakage firewall (`assert_no_test_split_leakage`, `SplitLeakageError`)
-     blocking any `exam`/`test`/`held_out` record or leaked proof field from entering
-     calibration, popularity counts, or retrieval inputs.
+       - `recall_at_k`, `mrr`, `evaluate_finder` (excludes `gold == []` and `sorryAx` records
+         from Recall@k/MRR means while reporting exact exclusion counts)
+       - `paired_bootstrap_ci` and `module_clustered_bootstrap_ci` (theorem-level + module-clustered)
+       - `exact_mcnemar_two_sided` (exact parity with Round 7 `5-1 -> 0.21875`, `6-0 -> 0.03125`)
+       - `evaluate_t1_t2_t3_gates` (T1, T2, and T3 `g3 - g1 >= 0.03` & `g3 - g3_ctrl > 0` with
+         paired 95% CIs > 0, mandatory Class-C receipt tags, and model-policy enforcement).
+  5. Fail-closed anti-leakage firewall (`assert_no_test_split_leakage`, `SplitLeakageError`).
 """
 from __future__ import annotations
 
@@ -42,13 +52,15 @@ import json
 import math
 import random
 import re
-import sys
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
+from guards.model_policy import assert_physproof_model_allowed
 from guards.pple_receipt import assert_zero_pii
 
 SCHEMA_R8_TEACH_BASELINES: str = "physproof-r8-teach-baselines/v1"
 KERNEL_AUTHORITY: int = 0
+EPISTEMIC_LABEL: str = "computed_not_proved"
+AUTONOMOUS_RSI_DEFAULT_ENABLED: bool = False
 
 ALLOWED_CALIBRATION_SPLITS: frozenset[str] = frozenset({"train", "practice", "val", "dev"})
 FORBIDDEN_CALIBRATION_SPLITS: frozenset[str] = frozenset(
@@ -66,82 +78,58 @@ FORBIDDEN_GOAL_KEYS: frozenset[str] = frozenset(
         "reference_proof",
     }
 )
-FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = (
-    "PhysProof.Validation.",
-    "PhysProof.ThirdParty.",
-)
+# Unified exclusion with `campaigns/r8_teach_extract.py`: exclude `PhysProof.Validation.*` only
+# so baselines and neural models share the exact same candidate pool (never dropping ThirdParty).
+FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation.",)
 
 DEF_LIKE_KINDS: frozenset[str] = frozenset({"def", "abbrev", "structure", "inductive", "class"})
+DOMAIN_ORIGINS: frozenset[str] = frozenset({"physproof", "tauceti"})
 
 # Pre-registered Round 8 TEACH thresholds (T1, T2, T3)
 T1_MIN_DELTA: float = 0.05  # >= +5.0 percentage points
 T3_MIN_DELTA: float = 0.03  # >= +3.0 percentage points
 T2_ALPHA: float = 0.05
 
-# Ubiquitous Lean / Mathlib plumbing constants filtered by `MostUsedFinder`
-DEFAULT_UBIQUITOUS_PREMISES: frozenset[str] = frozenset(
+# Exact 29 core ubiquitous primitives aligned verbatim with `campaigns/r8_teach_extract.py`
+CORE_UBIQUITOUS_PRIMITIVES: frozenset[str] = frozenset(
     {
         "Eq",
         "Eq.refl",
-        "Eq.mp",
-        "Eq.mpr",
-        "Eq.subst",
         "Eq.symm",
         "Eq.trans",
-        "rfl",
-        "congr",
+        "Eq.mp",
+        "Eq.mpr",
+        "Eq.ndrec",
+        "Eq.rec",
         "congrArg",
         "congrFun",
+        "congr",
+        "propext",
+        "Classical.choice",
+        "Quot.sound",
         "id",
         "Function.comp",
-        "OfNat.ofNat",
-        "HAdd.hAdd",
-        "HSub.hSub",
-        "HMul.hMul",
-        "HDiv.hDiv",
-        "HPow.hPow",
-        "HMod.hMod",
-        "Neg.neg",
-        "LE.le",
-        "LT.lt",
-        "GE.ge",
-        "GT.gt",
-        "Ne",
         "And",
-        "And.intro",
-        "And.left",
-        "And.right",
         "Or",
-        "Or.inl",
-        "Or.inr",
         "Not",
         "Iff",
-        "Iff.intro",
-        "Iff.mp",
-        "Iff.mpr",
-        "True",
-        "True.intro",
-        "trivial",
-        "False",
-        "False.elim",
         "Exists",
-        "Exists.intro",
-        "HEq",
-        "Classical.choice",
-        "Classical.em",
-        "propext",
-        "Quot.sound",
-        "Decidable.decide",
-        "ite",
-        "dite",
-        "Prop",
-        "Type",
-        "Sort",
-        "Nat",
-        "Int",
-        "Bool",
+        "True",
+        "False",
+        "True.intro",
+        "False.elim",
+        "rfl",
+        "of_eq_true",
+        "eq_true",
+        "id_eq",
     }
 )
+DEFAULT_UBIQUITOUS_PREMISES: frozenset[str] = CORE_UBIQUITOUS_PRIMITIVES
+UBIQUITOUS_DOC_FREQ_THRESHOLD: float = 0.05  # > 5% of all theorems in snapshot
+
+# Low-DoF 2-parameter abstention calibration grid (3 x 8 = 24 <= 25 settings)
+ABSTENTION_DOMAIN_FRAC_GRID: tuple[float, ...] = (0.0, 0.05, 0.20)
+ABSTENTION_CONFIDENCE_GRID: tuple[float, ...] = (0.0, 0.05, 0.10, 0.15, 0.25, 0.35, 0.50, 0.70)
 
 # Core Lean logical/type/syntax primitives preserved by name-hidden anonymization
 DEFAULT_PRIMITIVE_CONSTANTS: frozenset[str] = frozenset(
@@ -318,6 +306,8 @@ _TWOSTEP_STOP_IDENTIFIERS: frozenset[str] = frozenset(
 )
 
 _ANON_CONST_RE = re.compile(r"^C_\d{5,}$")
+_ANON_STR_LIT_RE = re.compile(r"^S_\d{5,}$")
+_ANON_BINDER_RE = re.compile(r"^v\d+$")
 _DOTTED_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
 _SIMPLE_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
 _MATH_SYMBOL_RE = re.compile(
@@ -329,9 +319,16 @@ _DECL_HEADER_NAME_RE = re.compile(
     r"^(\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
     r"(theorem|lemma|def|abbrev|structure|inductive|class)\s+)([A-Za-z_][A-Za-z0-9_'.]*)\b"
 )
+_GOAL_THM_HEADER_RE = re.compile(
+    r"^\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
+    r"(?:theorem|lemma)\s+[A-Za-z_][A-Za-z0-9_'.]*\b\s*"
+)
 _BINDER_GROUP_RE = re.compile(r"[\(\{\[]\s*([A-Za-z_][A-Za-z0-9_'\s]*?)\s*:")
-_QUANTIFIER_BINDER_RE = re.compile(r"(?:∀|∃|\bforall\b|\bfun\b)\s+([A-Za-z_][A-Za-z0-9_'\s]*?)(?:\s*[:,⇒]|=>)")
+_QUANTIFIER_BINDER_RE = re.compile(
+    r"(?:∀|∃|\bforall\b|\bfun\b)\s+([A-Za-z_][A-Za-z0-9_'\s]*?)(?:\s*[:,⇒]|=>)"
+)
 _LET_BINDER_RE = re.compile(r"\blet\s+([A-Za-z_][A-Za-z0-9_']*)\b")
+_STRING_LIT_RE = re.compile(r'"(?:\\.|[^"\\])*"')
 
 
 # ---------------------------------------------------------------------------
@@ -350,11 +347,16 @@ def _is_forbidden_module(module_name: str) -> bool:
     return any(mod.startswith(pref) for pref in FORBIDDEN_MODULE_PREFIXES)
 
 
-def _infer_origin(module_name: str, decl_name: str = "") -> str:
+def _infer_origin(module_name: str, decl_name: str = "", library: str = "") -> str:
+    lib = str(library or "").strip().lower()
+    if lib in ("physproof", "tauceti", "mathlib", "std", "init"):
+        return lib
     mod = str(module_name or "").strip()
     name = str(decl_name or "").strip()
     if mod.startswith("PhysProof.") or mod == "PhysProof" or name.startswith("PhysProof."):
         return "physproof"
+    if mod.startswith("TauCeti.") or mod == "TauCeti" or name.startswith("TauCeti."):
+        return "tauceti"
     if mod.startswith("Mathlib.") or mod == "Mathlib" or name.startswith("Mathlib."):
         return "mathlib"
     if mod.startswith("Std.") or name.startswith("Std."):
@@ -362,6 +364,19 @@ def _infer_origin(module_name: str, decl_name: str = "") -> str:
     if mod.startswith("Init.") or name.startswith("Init."):
         return "init"
     return ""
+
+
+def _is_domain_constant(const_name: str, known_domain_constants: frozenset[str] = frozenset()) -> bool:
+    clean = str(const_name or "").strip()
+    if not clean:
+        return False
+    return (
+        clean.startswith("PhysProof.")
+        or clean == "PhysProof"
+        or clean.startswith("TauCeti.")
+        or clean == "TauCeti"
+        or clean in known_domain_constants
+    )
 
 
 def _strip_proof_body_from_statement(statement: str, kind: str) -> str:
@@ -373,6 +388,47 @@ def _strip_proof_body_from_statement(statement: str, kind: str) -> str:
     if kind in DEF_LIKE_KINDS:
         return re.sub(r":=\s*by\b.*$", ":= <proof omitted>", text, flags=re.DOTALL).strip()
     return text
+
+
+def _strip_goal_decl_header(statement: str) -> str:
+    """Strip leading `theorem <name>` / `lemma <name>` so goal names never leak into queries."""
+    text = str(statement or "").strip()
+    if not text:
+        return ""
+    return _GOAL_THM_HEADER_RE.sub("", text, count=1).strip()
+
+
+def extract_graph_constants(graph: Any) -> tuple[str, ...]:
+    """Deterministically extract all constant/type names from a `type_graph`/`expr_graph`."""
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def _add(val: Any) -> None:
+        if isinstance(val, str):
+            clean = val.strip()
+            if clean and clean not in seen:
+                seen.add(clean)
+                found.append(clean)
+
+    def _walk(obj: Any) -> None:
+        if isinstance(obj, Mapping):
+            kind = str(obj.get("kind") or obj.get("type") or obj.get("tag") or "").strip().lower()
+            if kind in ("const", "constant", "const_ref") or "const" in obj or "const_name" in obj:
+                for key in ("name", "const", "const_name", "value", "label"):
+                    _add(obj.get(key))
+            elif kind == "proj":
+                _add(obj.get("type_name"))
+            elif kind == "fvar":
+                _add(obj.get("name"))
+            for v in obj.values():
+                _walk(v)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                _walk(item)
+
+    if graph is not None:
+        _walk(graph)
+    return tuple(found)
 
 
 def assert_no_test_split_leakage(
@@ -399,7 +455,7 @@ def assert_no_test_split_leakage(
                 raise SplitLeakageError(
                     f"{context}: record[{idx}] carries forbidden proof-leakage field(s) {leaked_keys}."
                 )
-            gid = str(rec.get("goal_id") or rec.get("id") or f"idx_{idx}").strip()
+            gid = str(rec.get("goal_id") or rec.get("id") or rec.get("name") or f"idx_{idx}").strip()
             split = str(rec.get("split", "")).strip().lower()
         elif isinstance(rec, GoalRecord):
             gid = rec.goal_id.strip()
@@ -455,7 +511,7 @@ class GoalRecord:
     """One proof-stripped theorem goal queried against a premise finder."""
 
     goal_id: str
-    statement: str
+    statement: str = ""
     theorem_name: str = ""
     full_name: str = ""
     source_module: str = ""
@@ -465,19 +521,51 @@ class GoalRecord:
     split: str = "practice"
     gold_premises: tuple[str, ...] = ()
     tier: str = "standard"
+    allowed_candidates: tuple[str, ...] | None = None
+    has_sorry: bool = False
+
+
+def _normalize_decl_kind(raw_kind: str) -> str:
+    k = str(raw_kind or "theorem").strip().lower()
+    if k in ("thm", "theorem"):
+        return "theorem"
+    if k == "lemma":
+        return "lemma"
+    if k in ("def", "defn", "definition"):
+        return "def"
+    return k or "theorem"
+
+
+def _merge_explicit_and_graph_constants(
+    explicit: Sequence[str], expr_graph: Mapping[str, Any] | None
+) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for c in explicit:
+        clean = str(c).strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    if expr_graph is not None:
+        for c in extract_graph_constants(expr_graph):
+            if c not in seen:
+                seen.add(c)
+                out.append(c)
+    return tuple(out)
 
 
 def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseRecord:
-    """Normalize a `PremiseRecord` or dict into a proof-stripped `PremiseRecord`."""
+    """Normalize a `PremiseRecord` or dict (incl. `r8_teach_extract.py` records) into `PremiseRecord`."""
     if isinstance(obj, PremiseRecord):
         stmt = _strip_proof_body_from_statement(obj.statement, obj.kind)
-        if stmt != obj.statement:
+        merged_consts = _merge_explicit_and_graph_constants(obj.constants, obj.expr_graph)
+        if stmt != obj.statement or merged_consts != obj.constants:
             return PremiseRecord(
                 name=obj.name,
                 module=obj.module,
                 kind=obj.kind,
                 statement=stmt,
-                constants=obj.constants,
+                constants=merged_consts,
                 expr_graph=obj.expr_graph,
                 usage_count=obj.usage_count,
                 is_ubiquitous=obj.is_ubiquitous,
@@ -487,11 +575,13 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
     if not isinstance(obj, Mapping):
         raise TeachBaselinesError(f"Unsupported premise record type: {type(obj).__name__}")
 
-    name = str(obj.get("name") or obj.get("full_name") or obj.get("decl_name") or obj.get("id") or "").strip()
+    name = str(
+        obj.get("name") or obj.get("full_name") or obj.get("decl_name") or obj.get("id") or ""
+    ).strip()
     if not name:
         raise TeachBaselinesError("Premise record requires a non-empty 'name'.")
     module = str(obj.get("module") or obj.get("source_module") or "").strip()
-    kind = str(obj.get("kind") or "theorem").strip()
+    kind = _normalize_decl_kind(str(obj.get("kind") or obj.get("decl_kind") or "theorem"))
     raw_stmt = str(
         obj.get("statement")
         or obj.get("signature")
@@ -500,14 +590,21 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
         or ""
     )
     stmt = _strip_proof_body_from_statement(raw_stmt, kind)
-    raw_consts = obj.get("constants") or obj.get("deps") or obj.get("used_constants") or ()
-    consts = tuple(str(c).strip() for c in raw_consts if str(c).strip())
-    expr_graph = obj.get("expr_graph")
+    expr_graph = obj.get("type_graph")
+    if expr_graph is None:
+        expr_graph = obj.get("expr_graph")
     if expr_graph is None:
         expr_graph = obj.get("expr")
+    raw_consts = obj.get("constants") or obj.get("deps") or obj.get("used_constants") or ()
+    consts = _merge_explicit_and_graph_constants(
+        [str(c).strip() for c in raw_consts if str(c).strip()],
+        expr_graph,
+    )
     usage_count = int(obj.get("usage_count", 0) or 0)
     is_ubiquitous = bool(obj.get("is_ubiquitous", False))
-    origin = str(obj.get("origin") or _infer_origin(module, name)).strip()
+    origin = str(
+        obj.get("origin") or _infer_origin(module, name, library=str(obj.get("library") or ""))
+    ).strip()
     return PremiseRecord(
         name=name,
         module=module,
@@ -522,8 +619,25 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
 
 
 def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
-    """Normalize a `GoalRecord`, `Benchmark40Goal`-like object, or dict (blocking proof leakage)."""
+    """Normalize a `GoalRecord`, `r8_teach_extract.py` dict, or `Benchmark40Goal` (blocking proof leaks)."""
     if isinstance(obj, GoalRecord):
+        merged_consts = _merge_explicit_and_graph_constants(obj.constants, obj.expr_graph)
+        if merged_consts != obj.constants:
+            return GoalRecord(
+                goal_id=obj.goal_id,
+                statement=obj.statement,
+                theorem_name=obj.theorem_name,
+                full_name=obj.full_name,
+                source_module=obj.source_module,
+                imports=obj.imports,
+                constants=merged_consts,
+                expr_graph=obj.expr_graph,
+                split=obj.split,
+                gold_premises=obj.gold_premises,
+                tier=obj.tier,
+                allowed_candidates=obj.allowed_candidates,
+                has_sorry=obj.has_sorry,
+            )
         return obj
     if isinstance(obj, Mapping):
         leaked = sorted(k for k in obj.keys() if str(k) in FORBIDDEN_GOAL_KEYS and obj[k])
@@ -531,7 +645,8 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             raise SplitLeakageError(
                 f"Goal record carries forbidden proof-leakage field(s): {leaked}."
             )
-        gid = str(obj.get("goal_id") or obj.get("id") or "goal").strip()
+        full_name = str(obj.get("full_name") or obj.get("name") or "").strip()
+        gid = str(obj.get("goal_id") or obj.get("id") or full_name or "goal").strip()
         stmt = str(
             obj.get("statement")
             or obj.get("statement_code")
@@ -539,25 +654,43 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             or obj.get("type")
             or ""
         )
-        thm_name = str(obj.get("theorem_name") or obj.get("decl_name") or "").strip()
-        full_name = str(obj.get("full_name") or "").strip()
+        thm_name = str(
+            obj.get("theorem_name")
+            or obj.get("decl_name")
+            or (full_name.rsplit(".", 1)[-1] if full_name else "")
+        ).strip()
         src_mod = str(obj.get("source_module") or obj.get("module") or "").strip()
         imports = tuple(str(x).strip() for x in (obj.get("imports") or ()) if str(x).strip())
-        consts = tuple(
-            str(x).strip()
-            for x in (obj.get("constants") or obj.get("goal_constants") or ())
-            if str(x).strip()
-        )
-        expr_graph = obj.get("expr_graph")
+        expr_graph = obj.get("type_graph")
+        if expr_graph is None:
+            expr_graph = obj.get("expr_graph")
         if expr_graph is None:
             expr_graph = obj.get("expr")
-        split = str(obj.get("split") or "practice").strip().lower()
-        gold = tuple(
-            str(x).strip()
-            for x in (obj.get("gold_premises") or obj.get("gold") or ())
-            if str(x).strip()
+        raw_consts = obj.get("constants") or obj.get("goal_constants") or ()
+        consts = _merge_explicit_and_graph_constants(
+            [str(x).strip() for x in raw_consts if str(x).strip()],
+            expr_graph,
         )
+        split = str(obj.get("split") or "practice").strip().lower()
+        raw_gold = (
+            obj.get("gold_premises")
+            if obj.get("gold_premises") is not None
+            else (
+                obj.get("gold")
+                if obj.get("gold") is not None
+                else obj.get("used_theorems", ())
+            )
+        )
+        gold = tuple(str(x).strip() for x in (raw_gold or ()) if str(x).strip())
         tier = str(obj.get("tier") or "standard").strip()
+        raw_allowed = obj.get("allowed_candidates")
+        allowed_cands = (
+            tuple(str(x).strip() for x in raw_allowed if str(x).strip())
+            if raw_allowed is not None
+            else None
+        )
+        axioms = tuple(str(x).strip() for x in (obj.get("axioms") or ()) if str(x).strip())
+        has_sorry = bool(obj.get("has_sorry", False)) or ("sorryAx" in axioms) or ("sorryAx" in gold)
         return GoalRecord(
             goal_id=gid,
             statement=stmt,
@@ -570,6 +703,8 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             split=split,
             gold_premises=gold,
             tier=tier,
+            allowed_candidates=allowed_cands,
+            has_sorry=has_sorry,
         )
 
     # Duck-typed support for `forge.benchmark40.Benchmark40Goal`
@@ -586,6 +721,8 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             split=str(getattr(obj, "split", "practice")).strip().lower(),
             gold_premises=(),
             tier=str(getattr(obj, "tier", "standard")),
+            allowed_candidates=None,
+            has_sorry=False,
         )
     raise TeachBaselinesError(f"Unsupported goal record type: {type(obj).__name__}")
 
@@ -607,7 +744,7 @@ def split_identifier_tokens(
     raw = str(ident or "").strip()
     if not raw:
         return []
-    if _ANON_CONST_RE.match(raw):
+    if _ANON_CONST_RE.match(raw) or _ANON_STR_LIT_RE.match(raw):
         return [raw.lower()]
 
     tokens: list[str] = []
@@ -623,7 +760,7 @@ def split_identifier_tokens(
             tokens.append(leaf_low)
 
     for seg in dot_parts:
-        if _ANON_CONST_RE.match(seg):
+        if _ANON_CONST_RE.match(seg) or _ANON_STR_LIT_RE.match(seg):
             tokens.append(seg.lower())
             continue
         for sub in re.split(r"[_']+", seg):
@@ -667,7 +804,7 @@ def tokenize_lean_text(
 
 
 def extract_namespace_prefixes(names: Iterable[str]) -> set[str]:
-    """Extract all non-empty lowercase dotted namespace prefixes from qualified names/modules."""
+    """Extract all non-empty lowercase dotted namespace prefixes from qualified names."""
     out: set[str] = set()
     for raw in names:
         clean = str(raw or "").strip()
@@ -676,7 +813,6 @@ def extract_namespace_prefixes(names: Iterable[str]) -> set[str]:
         parts = [p.lower() for p in clean.split(".") if p]
         for end in range(1, len(parts)):
             out.add(".".join(parts[:end]))
-        # Also include full module string when called on module names
     return out
 
 
@@ -689,18 +825,21 @@ def _extract_module_prefixes(module_name: str) -> set[str]:
 
 
 def _extract_goal_exact_idents(goal: GoalRecord) -> set[str]:
-    """Extract exact non-stopword identifiers/constants from a goal statement + constants."""
+    """Extract exact non-stopword identifiers/constants from goal body + constants + `type_graph`."""
     out: set[str] = set()
     for c in goal.constants:
         if c and c not in _STOP_TOKENS:
             out.add(c)
             if "." in c:
                 out.add(c.rsplit(".", 1)[-1])
-    for m in _DOTTED_IDENT_RE.finditer(goal.statement):
+    stripped_stmt = _strip_goal_decl_header(goal.statement)
+    for m in _DOTTED_IDENT_RE.finditer(stripped_stmt):
         tok = m.group(0)
         if tok in _STOP_TOKENS:
             continue
         if goal.theorem_name and tok == goal.theorem_name:
+            continue
+        if goal.full_name and tok == goal.full_name:
             continue
         out.add(tok)
         if "." in tok:
@@ -712,7 +851,12 @@ def _extract_goal_exact_idents(goal: GoalRecord) -> set[str]:
 # Base Finder & Five Simple Premise-Search Baselines
 # ---------------------------------------------------------------------------
 class BasePremiseFinder:
-    """Common interface for all Round 8 TEACH premise finders."""
+    """Common interface for all Round 8 TEACH premise finders.
+
+    All five finders share identical default `exclude_source_module=False`, identical
+    `PhysProof.Validation.*`-only hard exclusion, and explicit causal candidate-pool
+    filtering via `allowed_candidates`.
+    """
 
     name: str = "base"
 
@@ -721,12 +865,36 @@ class BasePremiseFinder:
         corpus: Sequence[PremiseRecord | Mapping[str, Any]],
         *,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> None:
         self.corpus: tuple[PremiseRecord, ...] = tuple(coerce_premise_record(p) for p in corpus)
         self.exclude_source_module: bool = bool(exclude_source_module)
+        self.default_allowed_candidates: frozenset[str] | None = (
+            frozenset(str(c).strip() for c in allowed_candidates if str(c).strip())
+            if allowed_candidates is not None
+            else None
+        )
 
-    def _is_excluded(self, cand: PremiseRecord, goal: GoalRecord) -> bool:
+    def _resolve_allowed_pool(
+        self,
+        goal: GoalRecord,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> frozenset[str] | None:
+        if allowed_candidates is not None:
+            return frozenset(str(c).strip() for c in allowed_candidates if str(c).strip())
+        if goal.allowed_candidates is not None:
+            return frozenset(goal.allowed_candidates)
+        return self.default_allowed_candidates
+
+    def _is_excluded(
+        self,
+        cand: PremiseRecord,
+        goal: GoalRecord,
+        allowed_pool: frozenset[str] | None = None,
+    ) -> bool:
         if _is_forbidden_module(cand.module) or _is_forbidden_module(cand.name):
+            return True
+        if allowed_pool is not None and cand.name not in allowed_pool:
             return True
         if goal.full_name and cand.name == goal.full_name:
             return True
@@ -743,12 +911,18 @@ class BasePremiseFinder:
             return True
         return False
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         raise NotImplementedError
 
 
 class BM25Finder(BasePremiseFinder):
-    """Classic Okapi BM25 (`k1=1.5, b=0.75`) over tokenized statement identifiers & symbols."""
+    """Classic Okapi BM25 (`k1=1.5, b=0.75`) over tokenized statement & `type_graph` constants."""
 
     name: str = "bm25"
 
@@ -759,8 +933,13 @@ class BM25Finder(BasePremiseFinder):
         k1: float = 1.5,
         b: float = 0.75,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> None:
-        super().__init__(corpus, exclude_source_module=exclude_source_module)
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
         if k1 < 0.0 or not (0.0 <= b <= 1.0):
             raise TeachBaselinesError(f"Invalid BM25 parameters: k1={k1!r}, b={b!r}")
         self.k1: float = float(k1)
@@ -773,7 +952,8 @@ class BM25Finder(BasePremiseFinder):
         for rec in self.corpus:
             parts: list[str] = []
             if rec.statement:
-                parts.append(rec.statement)
+                # Strip theorem/lemma declaration name from candidate signature too for symmetry
+                parts.append(_strip_goal_decl_header(rec.statement) if rec.kind in ("theorem", "lemma") else rec.statement)
             if rec.constants:
                 parts.append(" ".join(rec.constants))
             if not parts:
@@ -794,11 +974,19 @@ class BM25Finder(BasePremiseFinder):
             for tok, freq in df.items()
         }
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         if k <= 0 or not self.corpus:
             return []
         goal = coerce_goal_record(goal_record)
-        query_src = goal.statement + (" " + " ".join(goal.constants) if goal.constants else "")
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
+        body_stmt = _strip_goal_decl_header(goal.statement)
+        query_src = body_stmt + (" " + " ".join(goal.constants) if goal.constants else "")
         q_tokens = Counter(tokenize_lean_text(query_src))
         if not q_tokens:
             return []
@@ -810,7 +998,7 @@ class BM25Finder(BasePremiseFinder):
 
         scored: list[tuple[float, str]] = []
         for idx, cand in enumerate(self.corpus):
-            if self._is_excluded(cand, goal):
+            if self._is_excluded(cand, goal, allowed_pool):
                 continue
             tf = self._doc_tfs[idx]
             dl = self._doc_lens[idx]
@@ -846,8 +1034,13 @@ class NameMatchFinder(BasePremiseFinder):
         w_ident: float = 0.30,
         w_namespace: float = 0.15,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> None:
-        super().__init__(corpus, exclude_source_module=exclude_source_module)
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
         self.w_jaccard: float = float(w_jaccard)
         self.w_ident: float = float(w_ident)
         self.w_namespace: float = float(w_namespace)
@@ -877,17 +1070,25 @@ class NameMatchFinder(BasePremiseFinder):
             for tok, freq in df.items()
         }
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         if k <= 0 or not self.corpus:
             return []
         goal = coerce_goal_record(goal_record)
-        query_src = goal.statement + (" " + " ".join(goal.constants) if goal.constants else "")
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
+        body_stmt = _strip_goal_decl_header(goal.statement)
+        query_src = body_stmt + (" " + " ".join(goal.constants) if goal.constants else "")
         goal_toks = set(tokenize_lean_text(query_src, include_full_idents=True, include_symbols=False))
         goal_idents = _extract_goal_exact_idents(goal)
         goal_idents_lower = {g.lower() for g in goal_idents if len(g) >= 2}
 
         goal_ns = extract_namespace_prefixes(goal.constants)
-        goal_ns |= extract_namespace_prefixes(m.group(0) for m in _DOTTED_IDENT_RE.finditer(goal.statement))
+        goal_ns |= extract_namespace_prefixes(m.group(0) for m in _DOTTED_IDENT_RE.finditer(body_stmt))
         for imp in goal.imports:
             goal_ns |= _extract_module_prefixes(imp)
 
@@ -899,14 +1100,14 @@ class NameMatchFinder(BasePremiseFinder):
 
         scored: list[tuple[float, str]] = []
         for idx, cand in enumerate(self.corpus):
-            if self._is_excluded(cand, goal):
+            if self._is_excluded(cand, goal, allowed_pool):
                 continue
             ctoks = self._cand_toks[idx]
             cns = self._cand_ns[idx]
             cshort = self._cand_short_lower[idx]
             cfull = self._cand_name_lower[idx]
 
-            # 1. Weighted TF-IDF Jaccard between goal tokens and candidate name/module tokens
+            # 1. Weighted TF-IDF Jaccard between goal body/graph tokens and candidate name/module tokens
             inter = goal_toks & ctoks
             if inter:
                 union = goal_toks | ctoks
@@ -969,10 +1170,17 @@ class HybridBM25NameFinder(BasePremiseFinder):
         k1: float = 1.5,
         b: float = 0.75,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> None:
-        super().__init__(corpus, exclude_source_module=exclude_source_module)
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
         if fusion_mode not in ("rrf", "linear"):
-            raise TeachBaselinesError(f"Unsupported fusion_mode={fusion_mode!r}; expected 'rrf' or 'linear'.")
+            raise TeachBaselinesError(
+                f"Unsupported fusion_mode={fusion_mode!r}; expected 'rrf' or 'linear'."
+            )
         if not (0.0 <= float(alpha) <= 1.0):
             raise TeachBaselinesError(f"alpha must lie in [0, 1] (got {alpha!r})")
         if isinstance(rrf_k, bool) or int(rrf_k) < 1:
@@ -981,8 +1189,18 @@ class HybridBM25NameFinder(BasePremiseFinder):
         self.fusion_mode: str = fusion_mode
         self.alpha: float = float(alpha)
         self.rrf_k: int = int(rrf_k)
-        self.bm25 = BM25Finder(self.corpus, k1=k1, b=b, exclude_source_module=exclude_source_module)
-        self.name_match = NameMatchFinder(self.corpus, exclude_source_module=exclude_source_module)
+        self.bm25 = BM25Finder(
+            self.corpus,
+            k1=k1,
+            b=b,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
+        self.name_match = NameMatchFinder(
+            self.corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
         self.calibrated: bool = False
         self.calibration_summary: dict[str, Any] = {}
 
@@ -1018,7 +1236,10 @@ class HybridBM25NameFinder(BasePremiseFinder):
             for cname in cand_names:
                 scores[cname] = alpha * b_map.get(cname, 0.0) + (1.0 - alpha) * n_map.get(cname, 0.0)
 
-        ordered = sorted(((sc, n) for n, sc in scores.items() if sc > 0.0), key=lambda item: (-item[0], item[1]))
+        ordered = sorted(
+            ((sc, n) for n, sc in scores.items() if sc > 0.0),
+            key=lambda item: (-item[0], item[1]),
+        )
         return [(n, round(sc, 8)) for sc, n in ordered[:k]]
 
     def calibrate(
@@ -1038,10 +1259,15 @@ class HybridBM25NameFinder(BasePremiseFinder):
             context="HybridBM25NameFinder.calibrate",
         )
         goals = [coerce_goal_record(g) for g in practice_goals]
+        eligible = [g for g in goals if g.gold_premises and not g.has_sorry]
+        if not eligible:
+            raise TeachBaselinesError(
+                "HybridBM25NameFinder.calibrate requires at least one non-empty-gold, non-sorry goal."
+            )
         pool_k = max(k * 4, 64)
         precomputed = [
             (g, self.bm25.rank(g, k=pool_k), self.name_match.rank(g, k=pool_k))
-            for g in goals
+            for g in eligible
         ]
 
         candidates: list[tuple[str, float, int]] = []
@@ -1072,7 +1298,7 @@ class HybridBM25NameFinder(BasePremiseFinder):
         self.calibrated = True
         self.calibration_summary = {
             "practice_split_sha256": split_sha,
-            "n_practice_goals": len(goals),
+            "n_practice_goals": len(eligible),
             "metric": metric,
             "k": int(k),
             "fusion_mode": self.fusion_mode,
@@ -1083,12 +1309,18 @@ class HybridBM25NameFinder(BasePremiseFinder):
         }
         return dict(self.calibration_summary)
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         if k <= 0 or not self.corpus:
             return []
         pool_k = max(k * 4, 64)
-        b_res = self.bm25.rank(goal_record, k=pool_k)
-        n_res = self.name_match.rank(goal_record, k=pool_k)
+        b_res = self.bm25.rank(goal_record, k=pool_k, allowed_candidates=allowed_candidates)
+        n_res = self.name_match.rank(goal_record, k=pool_k, allowed_candidates=allowed_candidates)
         return self._fuse(
             b_res,
             n_res,
@@ -1102,10 +1334,11 @@ class HybridBM25NameFinder(BasePremiseFinder):
 class TwoStepSearchFinder(BasePremiseFinder):
     """Reproduces Round 7 ENGINE-1 two-step import declaration search (`expand_defs=True`).
 
-    Pass 1 ranks reachable declarations from `goal.imports` (plus transitive `PhysProof.*`
-    imports up to `max_depth`) matching goal statement identifiers.
+    Pass 1 ranks reachable declarations from `goal.imports` (plus transitive `PhysProof.*` /
+    `TauCeti.*` imports up to `max_depth`) matching goal statement / `type_graph` constants.
     Pass 2 unfolds top matched `def`/`abbrev`/`structure`/`inductive`/`class` signatures
-    to extract distinctive RHS identifiers and surfaces 2-hop theorems proving/using them.
+    (and `type_graph` constants) to extract distinctive RHS identifiers and surfaces 2-hop
+    theorems proving/using them.
     """
 
     name: str = "two_step_search"
@@ -1118,10 +1351,15 @@ class TwoStepSearchFinder(BasePremiseFinder):
         max_depth: int = 2,
         expand_defs: bool = True,
         pass1_fraction: float = 0.625,
-        exclude_source_module: bool = True,
+        exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
         strict_imports: bool = False,
     ) -> None:
-        super().__init__(corpus, exclude_source_module=exclude_source_module)
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
         self.module_imports: dict[str, tuple[str, ...]] = {
             str(m).strip(): tuple(str(x).strip() for x in imps if str(x).strip())
             for m, imps in (module_imports or {}).items()
@@ -1138,8 +1376,9 @@ class TwoStepSearchFinder(BasePremiseFinder):
     def _extract_query_identifiers(self, goal: GoalRecord) -> tuple[list[str], set[str]]:
         ordered: list[str] = []
         seen: set[str] = set()
+        body_stmt = _strip_goal_decl_header(goal.statement)
         raw_sources: list[str] = list(goal.constants)
-        raw_sources.extend(_DOTTED_IDENT_RE.findall(goal.statement))
+        raw_sources.extend(_DOTTED_IDENT_RE.findall(body_stmt))
         for raw in raw_sources:
             for candidate in (raw, raw.rsplit(".", 1)[-1]) if "." in raw else (raw,):
                 if (
@@ -1156,7 +1395,11 @@ class TwoStepSearchFinder(BasePremiseFinder):
                     ordered.append(candidate)
         return ordered, seen
 
-    def _reachable_decls(self, goal: GoalRecord) -> tuple[list[tuple[PremiseRecord, int]], list[str]]:
+    def _reachable_decls(
+        self,
+        goal: GoalRecord,
+        allowed_pool: frozenset[str] | None = None,
+    ) -> tuple[list[tuple[PremiseRecord, int]], list[str]]:
         forbidden_mod = goal.source_module.strip()
         if forbidden_mod and any(imp.strip() == forbidden_mod for imp in goal.imports):
             raise SplitLeakageError(
@@ -1170,7 +1413,7 @@ class TwoStepSearchFinder(BasePremiseFinder):
             decls = [
                 (rec, 0)
                 for rec in self.corpus
-                if not self._is_excluded(rec, goal)
+                if not self._is_excluded(rec, goal, allowed_pool)
             ]
             mods = sorted({rec.module for rec, _ in decls if rec.module})
             return decls, mods
@@ -1182,23 +1425,25 @@ class TwoStepSearchFinder(BasePremiseFinder):
 
         while queue:
             mod, depth = queue.popleft()
-            if mod in visited or (forbidden_mod and mod == forbidden_mod) or _is_forbidden_module(mod):
+            if mod in visited or _is_forbidden_module(mod):
+                continue
+            if self.exclude_source_module and forbidden_mod and mod == forbidden_mod:
                 continue
             visited.add(mod)
             scanned_modules.append(mod)
 
             for rec in self._by_module.get(mod, ()):
-                if not self._is_excluded(rec, goal):
+                if not self._is_excluded(rec, goal, allowed_pool):
                     out.append((rec, depth))
 
             origin = _infer_origin(mod)
-            if origin == "physproof" and depth < self.max_depth:
+            if origin in DOMAIN_ORIGINS and depth < self.max_depth:
                 for sub_imp in self.module_imports.get(mod, ()):
                     if (
-                        sub_imp.startswith("PhysProof.")
+                        _infer_origin(sub_imp) in DOMAIN_ORIGINS
                         and sub_imp not in visited
-                        and sub_imp != forbidden_mod
                         and not _is_forbidden_module(sub_imp)
+                        and not (self.exclude_source_module and forbidden_mod and sub_imp == forbidden_mod)
                     ):
                         queue.append((sub_imp, depth + 1))
 
@@ -1213,7 +1458,11 @@ class TwoStepSearchFinder(BasePremiseFinder):
         return idents - _TWOSTEP_STOP_IDENTIFIERS
 
     def rank_with_trace(
-        self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> dict[str, Any]:
         """Execute 2-step search and return ranked list plus Pass-1/Pass-2 audit trace."""
         goal = coerce_goal_record(goal_record)
@@ -1227,8 +1476,9 @@ class TwoStepSearchFinder(BasePremiseFinder):
                 "scanned_modules": [],
             }
 
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
         ordered_ids, id_set = self._extract_query_identifiers(goal)
-        all_decls, scanned_modules = self._reachable_decls(goal)
+        all_decls, scanned_modules = self._reachable_decls(goal, allowed_pool)
         direct_imports = {imp.strip() for imp in goal.imports if imp.strip()}
 
         pass1_candidates: list[tuple[float, int, str, str, PremiseRecord]] = []
@@ -1253,19 +1503,19 @@ class TwoStepSearchFinder(BasePremiseFinder):
                 ):
                     score += 22.0
 
-            # 3. Signature / constant overlap
+            # 3. Signature / `type_graph` constant overlap
             shared = id_set & sig_idents
             score += 5.0 * len(shared)
 
             if score <= 0.0:
                 continue
 
-            # 4. Priority boosts for direct imports & PhysProof definitions
+            # 4. Priority boosts for direct imports & PhysProof/TauCeti definitions
             if depth == 0:
                 score += 10.0
             elif depth == 1:
                 score += 4.0
-            if origin == "physproof":
+            if origin in DOMAIN_ORIGINS:
                 score += 12.0
             if rec.kind in ("def", "abbrev", "structure", "inductive"):
                 score += 6.0
@@ -1303,23 +1553,22 @@ class TwoStepSearchFinder(BasePremiseFinder):
                     sn = h_rec.short_name
                     if sn not in _TWOSTEP_STOP_IDENTIFIERS and sn != goal.theorem_name and len(sn) >= 3:
                         exp_set.add(sn)
-                    # Unfold RHS distinctive identifiers from matched definitions/abbrevs
-                    if sn in id_set or h_rec.name in id_set or h_rec.kind in DEF_LIKE_KINDS:
-                        rhs_tokens = set(_SIMPLE_IDENT_RE.findall(h_rec.statement)) | set(
-                            _DOTTED_IDENT_RE.findall(h_rec.statement)
-                        )
-                        for c in h_rec.constants:
-                            rhs_tokens.add(c)
-                            if "." in c:
-                                rhs_tokens.add(c.rsplit(".", 1)[-1])
-                        for tok in rhs_tokens:
-                            if (
-                                tok not in _TWOSTEP_STOP_IDENTIFIERS
-                                and tok != goal.theorem_name
-                                and tok != h_rec.short_name
-                                and (len(tok) >= 4 or _ANON_CONST_RE.match(tok))
-                            ):
-                                exp_set.add(tok)
+                    # Unfold RHS distinctive identifiers from matched definitions/abbrevs & `type_graph`
+                    rhs_tokens = set(_SIMPLE_IDENT_RE.findall(h_rec.statement)) | set(
+                        _DOTTED_IDENT_RE.findall(h_rec.statement)
+                    )
+                    for c in h_rec.constants:
+                        rhs_tokens.add(c)
+                        if "." in c:
+                            rhs_tokens.add(c.rsplit(".", 1)[-1])
+                    for tok in rhs_tokens:
+                        if (
+                            tok not in _TWOSTEP_STOP_IDENTIFIERS
+                            and tok != goal.theorem_name
+                            and tok != h_rec.short_name
+                            and (len(tok) >= 4 or _ANON_CONST_RE.match(tok))
+                        ):
+                            exp_set.add(tok)
             exp_set -= id_set
             expanded_query_ids = sorted(exp_set)
 
@@ -1351,7 +1600,7 @@ class TwoStepSearchFinder(BasePremiseFinder):
                         sc2 += 14.0
                     elif depth == 1:
                         sc2 += 4.0
-                    if origin == "physproof":
+                    if origin in DOMAIN_ORIGINS:
                         sc2 += 12.0
                     pass2_candidates.append((sc2, depth, rec.module, rec.name, rec))
 
@@ -1386,12 +1635,18 @@ class TwoStepSearchFinder(BasePremiseFinder):
             "scanned_modules": scanned_modules,
         }
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
-        return self.rank_with_trace(goal_record, k=k)["ranked"]
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        return self.rank_with_trace(goal_record, k=k, allowed_candidates=allowed_candidates)["ranked"]
 
 
 class MostUsedFinder(BasePremiseFinder):
-    """Popularity baseline returning globally most-frequently-used non-ubiquitous premises."""
+    """Popularity baseline aligned with `r8_teach_extract.py` (29 core primitives + >5% doc-freq cutoff)."""
 
     name: str = "most_used"
 
@@ -1400,14 +1655,31 @@ class MostUsedFinder(BasePremiseFinder):
         corpus: Sequence[PremiseRecord | Mapping[str, Any]],
         *,
         usage_counts: Mapping[str, int] | None = None,
-        ubiquitous: frozenset[str] = DEFAULT_UBIQUITOUS_PREMISES,
-        max_doc_freq_ratio: float = 0.80,
+        ubiquitous: frozenset[str] = CORE_UBIQUITOUS_PRIMITIVES,
+        ubiquitous_manifest: Mapping[str, Any] | None = None,
+        max_doc_freq_ratio: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
         n_train_docs: int | None = None,
+        min_theorems_for_freq_filter: int = 20,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> None:
-        super().__init__(corpus, exclude_source_module=exclude_source_module)
-        self.ubiquitous: frozenset[str] = frozenset(ubiquitous)
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+        )
+        ubiq_set: set[str] = set(ubiquitous)
+        if ubiquitous_manifest is not None:
+            for key in ("dropped_all", "core_primitives", "freq_dropped"):
+                for item in ubiquitous_manifest.get(key) or ():
+                    if isinstance(item, str) and item.strip():
+                        ubiq_set.add(item.strip())
+            if "doc_freq_threshold" in ubiquitous_manifest:
+                max_doc_freq_ratio = float(ubiquitous_manifest["doc_freq_threshold"])
+
+        self.ubiquitous: frozenset[str] = frozenset(ubiq_set)
         self.max_doc_freq_ratio: float = float(max_doc_freq_ratio)
+        self.min_theorems_for_freq_filter: int = max(1, int(min_theorems_for_freq_filter))
 
         counts: dict[str, int] = {}
         if usage_counts is not None:
@@ -1427,7 +1699,7 @@ class MostUsedFinder(BasePremiseFinder):
                 continue
             if (
                 n_train_docs is not None
-                and n_train_docs >= 10
+                and n_train_docs >= self.min_theorems_for_freq_filter
                 and (cnt / float(n_train_docs)) > self.max_doc_freq_ratio
             ):
                 continue
@@ -1444,9 +1716,12 @@ class MostUsedFinder(BasePremiseFinder):
         train_goals: Sequence[GoalRecord | Mapping[str, Any]],
         *,
         forbidden_goal_ids: Iterable[str] | None = None,
-        ubiquitous: frozenset[str] = DEFAULT_UBIQUITOUS_PREMISES,
-        max_doc_freq_ratio: float = 0.80,
+        ubiquitous: frozenset[str] = CORE_UBIQUITOUS_PRIMITIVES,
+        ubiquitous_manifest: Mapping[str, Any] | None = None,
+        max_doc_freq_ratio: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
+        min_theorems_for_freq_filter: int = 20,
         exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> MostUsedFinder:
         """Fit popularity counts strictly from training/practice goals (fail-closed anti-leakage)."""
         split_sha = assert_no_test_split_leakage(
@@ -1465,20 +1740,30 @@ class MostUsedFinder(BasePremiseFinder):
             corpus,
             usage_counts=counts,
             ubiquitous=ubiquitous,
+            ubiquitous_manifest=ubiquitous_manifest,
             max_doc_freq_ratio=max_doc_freq_ratio,
             n_train_docs=n_docs,
+            min_theorems_for_freq_filter=min_theorems_for_freq_filter,
             exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
         )
         finder.train_split_sha256 = split_sha
         return finder
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         if k <= 0 or not self._ranked_pool:
             return []
         goal = coerce_goal_record(goal_record)
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
         out: list[tuple[str, float]] = []
         for score, rec in self._ranked_pool:
-            if self._is_excluded(rec, goal):
+            if self._is_excluded(rec, goal, allowed_pool):
                 continue
             out.append((rec.name, round(score, 8)))
             if len(out) >= k:
@@ -1487,44 +1772,59 @@ class MostUsedFinder(BasePremiseFinder):
 
 
 # ---------------------------------------------------------------------------
-# Name-Hidden ("Anonymized") Ablation Wrapper
+# Name-Hidden ("Anonymized") Ablation Wrapper (Zero-Leak M2)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class AnonymizedBundle:
-    """Output of `anonymize_corpus_and_goal` with bijective constant map & stripped names."""
+    """Output of `anonymize_corpus_and_goal` with bijective maps, stripped names, and shuffled corpus."""
 
     corpus: tuple[PremiseRecord, ...]
     goal: GoalRecord
     symbol_map: dict[str, str]
     inverse_map: dict[str, str]
+    lit_map: dict[str, str]
     salt: str
 
 
 @dataclass(frozen=True)
 class AnonymizedMultiBundle:
-    """Output of `anonymize_corpus_and_goals` across a shared corpus and multiple goals."""
+    """Output of `anonymize_corpus_and_goals` across a shuffled corpus and multiple goals."""
 
     corpus: tuple[PremiseRecord, ...]
     goals: tuple[GoalRecord, ...]
     symbol_map: dict[str, str]
     inverse_map: dict[str, str]
+    lit_map: dict[str, str]
     salt: str
 
 
-def _extract_statement_binders(statement: str) -> set[str]:
-    binders: set[str] = set()
+def _extract_statement_binders_ordered(statement: str) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
     for rx in (_BINDER_GROUP_RE, _QUANTIFIER_BINDER_RE):
         for m in rx.finditer(statement):
             for tok in m.group(1).split():
-                if _SIMPLE_IDENT_RE.fullmatch(tok):
-                    binders.add(tok)
+                if _SIMPLE_IDENT_RE.fullmatch(tok) and tok not in seen:
+                    seen.add(tok)
+                    ordered.append(tok)
     for m in _LET_BINDER_RE.finditer(statement):
-        binders.add(m.group(1))
-    return binders
+        tok = m.group(1)
+        if tok not in seen:
+            seen.add(tok)
+            ordered.append(tok)
+    return ordered
+
+
+def _extract_statement_binders(statement: str) -> set[str]:
+    return set(_extract_statement_binders_ordered(statement))
+
+
+def _expr_node_kind(node: Mapping[str, Any]) -> str:
+    return str(node.get("kind") or node.get("type") or node.get("tag") or "").strip().lower()
 
 
 def _is_const_expr_node(node: Mapping[str, Any]) -> bool:
-    kind = str(node.get("kind") or node.get("type") or node.get("tag") or "").strip().lower()
+    kind = _expr_node_kind(node)
     if kind in ("const", "constant", "const_ref"):
         return True
     if "const" in node or "const_name" in node:
@@ -1532,52 +1832,100 @@ def _is_const_expr_node(node: Mapping[str, Any]) -> bool:
     return False
 
 
-def _collect_expr_graph_constants(
+def _is_str_lit_node(node: Mapping[str, Any]) -> bool:
+    if _expr_node_kind(node) != "lit":
+        return False
+    lk = str(node.get("lit_kind") or "").strip().lower()
+    if lk == "str":
+        return True
+    if lk == "nat":
+        return False
+    val = node.get("value", node.get("val"))
+    return isinstance(val, str) and not val.isdigit()
+
+
+def _collect_expr_graph_symbols(
     graph: Any,
-    out: set[str],
+    const_out: set[str],
+    lit_out: set[str],
     primitives: frozenset[str],
 ) -> None:
     if isinstance(graph, Mapping):
+        kind = _expr_node_kind(graph)
         if _is_const_expr_node(graph):
             for key in ("name", "const", "const_name", "value", "label"):
                 val = graph.get(key)
                 if isinstance(val, str) and val.strip() and val.strip() not in primitives:
-                    out.add(val.strip())
+                    const_out.add(val.strip())
+        elif kind == "proj":
+            tname = graph.get("type_name")
+            if isinstance(tname, str) and tname.strip() and tname.strip() not in primitives:
+                const_out.add(tname.strip())
+        elif kind == "fvar":
+            for key in ("name", "fvar_name", "user_name"):
+                val = graph.get(key)
+                if isinstance(val, str) and val.strip() and val.strip() not in primitives:
+                    const_out.add(val.strip())
+        elif _is_str_lit_node(graph):
+            for key in ("value", "val"):
+                val = graph.get(key)
+                if isinstance(val, str):
+                    lit_out.add(val)
         for v in graph.values():
-            _collect_expr_graph_constants(v, out, primitives)
+            _collect_expr_graph_symbols(v, const_out, lit_out, primitives)
     elif isinstance(graph, (list, tuple)):
         for item in graph:
-            _collect_expr_graph_constants(item, out, primitives)
+            _collect_expr_graph_symbols(item, const_out, lit_out, primitives)
 
 
 def _rewrite_expr_graph(
     graph: Any,
     symbol_map: Mapping[str, str],
+    lit_map: Mapping[str, str],
     primitives: frozenset[str],
+    binder_state: list[int] | None = None,
 ) -> Any:
+    if binder_state is None:
+        binder_state = [0]
     if isinstance(graph, Mapping):
+        kind = _expr_node_kind(graph)
         is_const = _is_const_expr_node(graph)
+        is_proj = kind == "proj"
+        is_fvar = kind == "fvar"
+        is_str_lit = _is_str_lit_node(graph)
+        is_binder = kind in ("lam", "foralle", "lete")
+
         new_dict: dict[str, Any] = {}
         for k, v in graph.items():
             if is_const and k in ("name", "const", "const_name", "value", "label") and isinstance(v, str):
                 clean = v.strip()
-                if clean in primitives or not clean:
-                    new_dict[k] = clean
-                else:
-                    new_dict[k] = symbol_map.get(clean, clean)
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
+            elif is_proj and k == "type_name" and isinstance(v, str):
+                clean = v.strip()
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
+            elif is_fvar and k in ("name", "fvar_name", "user_name") and isinstance(v, str):
+                clean = v.strip()
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
+            elif is_str_lit and k in ("value", "val") and isinstance(v, str):
+                new_dict[k] = lit_map.get(v, "S_00000")
+            elif is_binder and k in ("binder_name", "name", "var", "user_name") and isinstance(v, str):
+                idx = binder_state[0]
+                binder_state[0] += 1
+                new_dict[k] = f"v{idx}"
             else:
-                new_dict[k] = _rewrite_expr_graph(v, symbol_map, primitives)
+                new_dict[k] = _rewrite_expr_graph(v, symbol_map, lit_map, primitives, binder_state)
         return new_dict
     if isinstance(graph, list):
-        return [_rewrite_expr_graph(item, symbol_map, primitives) for item in graph]
+        return [_rewrite_expr_graph(item, symbol_map, lit_map, primitives, binder_state) for item in graph]
     if isinstance(graph, tuple):
-        return tuple(_rewrite_expr_graph(item, symbol_map, primitives) for item in graph)
+        return tuple(_rewrite_expr_graph(item, symbol_map, lit_map, primitives, binder_state) for item in graph)
     return graph
 
 
 def _rewrite_statement_constants(
     statement: str,
     symbol_map: Mapping[str, str],
+    lit_map: Mapping[str, str],
     primitives: frozenset[str],
     explicit_constants: frozenset[str],
     *,
@@ -1601,17 +1949,33 @@ def _rewrite_statement_constants(
             prefix = f"{lead}_"
         rest = text[m_hdr.end() :]
 
-    binders = _extract_statement_binders(rest) - explicit_constants
+    # First anonymize any embedded string literals in the statement
+    def _sub_str_lit(m: re.Match[str]) -> str:
+        raw_inner = m.group(0)[1:-1]
+        return f'"{lit_map.get(raw_inner, "S_00000")}"'
 
-    def _sub(match: re.Match[str]) -> str:
+    rest = _STRING_LIT_RE.sub(_sub_str_lit, rest)
+
+    # Alpha-rename EVERY local binder in the statement to opaque `v0`, `v1`, ... so domain binder names cannot leak
+    ordered_binders = [
+        b for b in _extract_statement_binders_ordered(rest)
+        if b not in explicit_constants and b not in primitives
+    ]
+    binder_map: dict[str, str] = {b: f"v{idx}" for idx, b in enumerate(ordered_binders)}
+
+    def _sub_ident(match: re.Match[str]) -> str:
         tok = match.group(0)
+        if _ANON_STR_LIT_RE.match(tok):
+            return tok
+        if tok in binder_map:
+            return binder_map[tok]
         if tok in symbol_map:
             return symbol_map[tok]
-        if tok in primitives or tok in binders:
+        if tok in primitives:
             return tok
         return symbol_map.get(tok, tok)
 
-    return prefix + _DOTTED_IDENT_RE.sub(_sub, rest)
+    return prefix + _DOTTED_IDENT_RE.sub(_sub_ident, rest)
 
 
 def anonymize_corpus_and_goals(
@@ -1621,23 +1985,27 @@ def anonymize_corpus_and_goals(
     primitive_constants: frozenset[str] = DEFAULT_PRIMITIVE_CONSTANTS,
     salt: str = "physproof-r8-anon/v1",
 ) -> AnonymizedMultiBundle:
-    """Deterministically hide all non-primitive constant, module, and theorem names.
+    """Deterministically hide ALL non-primitive names, literals, binders, modules, and corpus order.
 
-    Guarantees:
-      - Every non-primitive constant appearing in corpus records, goal statements,
-        `constants` lists, `gold_premises`, or `Expr` graphs maps consistently to one
-        opaque ID `C_00001`, `C_00002`, ... sorted by `SHA-256(f"{salt}:{name}")`
-        (destroying alphabetical/namespace adjacency leakage).
-      - Module strings, theorem names, `source_module`, `imports`, and `origin` tags
-        are stripped (`""` / `()`).
+    Guarantees (M2 zero-leakage control):
+      - Every non-primitive constant across corpus records, goal statements, `constants` lists,
+        `gold_premises`, `const` nodes, `proj.type_name`, and `fvar.name` maps consistently to
+        opaque IDs `C_00001`, `C_00002`, ... sorted by `SHA-256(f"{salt}:{name}")`.
+      - String literals in statements & `lit` graph nodes map to opaque `S_00001`, `S_00002`, ...
+      - Local binder names in statements & `lam`/`forallE`/`letE` nodes are alpha-renamed to `v0`, `v1`, ...
+      - Module strings, theorem names, `source_module`, `imports`, and `origin` tags are stripped.
+      - `anon_corpus` is deterministically shuffled via a `salt`-seeded RNG so corpus index order
+        never leaks `(library, module, name)` grouping.
       - `Expr` graphs remain strictly structurally isomorphic.
     """
     norm_corpus = [coerce_premise_record(p) for p in corpus]
     norm_goals = [coerce_goal_record(g) for g in goals]
     primitives = frozenset(primitive_constants)
 
-    # Pass 1: Collect explicit constant names first (never mistaken for local binders).
+    # Pass 1: Collect explicit constant names & string literals from records and Expr graphs.
     explicit_consts: set[str] = set()
+    all_str_lits: set[str] = set()
+
     for rec in norm_corpus:
         if rec.name and rec.name not in primitives:
             explicit_consts.add(rec.name)
@@ -1647,7 +2015,9 @@ def anonymize_corpus_and_goals(
             if c and c not in primitives:
                 explicit_consts.add(c)
         if rec.expr_graph is not None:
-            _collect_expr_graph_constants(rec.expr_graph, explicit_consts, primitives)
+            _collect_expr_graph_symbols(rec.expr_graph, explicit_consts, all_str_lits, primitives)
+        for m in _STRING_LIT_RE.finditer(rec.statement):
+            all_str_lits.add(m.group(0)[1:-1])
 
     for g in norm_goals:
         for c in g.constants:
@@ -1656,24 +2026,29 @@ def anonymize_corpus_and_goals(
         for gp in g.gold_premises:
             if gp and gp not in primitives:
                 explicit_consts.add(gp)
+        if g.allowed_candidates is not None:
+            for ac in g.allowed_candidates:
+                if ac and ac not in primitives:
+                    explicit_consts.add(ac)
         if g.expr_graph is not None:
-            _collect_expr_graph_constants(g.expr_graph, explicit_consts, primitives)
+            _collect_expr_graph_symbols(g.expr_graph, explicit_consts, all_str_lits, primitives)
+        for m in _STRING_LIT_RE.finditer(g.statement):
+            all_str_lits.add(m.group(0)[1:-1])
 
     # Pass 2: Collect remaining non-primitive, non-binder identifiers from statements.
     all_consts: set[str] = set(explicit_consts)
     for stmt in [r.statement for r in norm_corpus] + [g.statement for g in norm_goals]:
         m_hdr = _DECL_HEADER_NAME_RE.match(stmt)
         body_stmt = stmt[m_hdr.end() :] if m_hdr else stmt
-        binders = _extract_statement_binders(body_stmt) - explicit_consts
-        for m in _DOTTED_IDENT_RE.finditer(body_stmt):
+        body_no_lits = _STRING_LIT_RE.sub('""', body_stmt)
+        binders = _extract_statement_binders(body_no_lits) - explicit_consts
+        for m in _DOTTED_IDENT_RE.finditer(body_no_lits):
             tok = m.group(0)
             if tok in primitives or tok in binders:
                 continue
             all_consts.add(tok)
 
-    # Collapse unambiguous short-name aliases onto their unique qualified constant so
-    # `PhysProof.Quantum.bellOp` (in `constants`/`expr_graph`) and `bellOp` (in `statement`)
-    # receive the exact same opaque ID `C_00xxx`.
+    # Collapse unambiguous short-name aliases onto their unique qualified constant.
     short_to_fulls: dict[str, set[str]] = {}
     for c in all_consts:
         if "." in c:
@@ -1687,7 +2062,6 @@ def anonymize_corpus_and_goals(
         else:
             canonical_consts.add(c)
 
-    # Deterministic hash-salted ordering so opaque IDs cannot even leak alphabetical adjacency.
     ordered_consts = sorted(
         canonical_consts,
         key=lambda c: (hashlib.sha256(f"{salt}:{c}".encode("utf-8")).hexdigest(), c),
@@ -1701,6 +2075,14 @@ def anonymize_corpus_and_goals(
     for short_name, fulls in short_to_fulls.items():
         if len(fulls) == 1 and short_name not in primitives and short_name not in symbol_map:
             symbol_map[short_name] = symbol_map[next(iter(fulls))]
+
+    ordered_lits = sorted(
+        all_str_lits,
+        key=lambda s: (hashlib.sha256(f"{salt}:lit:{s}".encode("utf-8")).hexdigest(), s),
+    )
+    lit_map: dict[str, str] = {
+        orig: f"S_{idx:05d}" for idx, orig in enumerate(ordered_lits, start=1)
+    }
     frozen_explicit = frozenset(explicit_consts)
 
     anon_corpus: list[PremiseRecord] = []
@@ -1709,6 +2091,7 @@ def anonymize_corpus_and_goals(
         anon_stmt = _rewrite_statement_constants(
             rec.statement,
             symbol_map,
+            lit_map,
             primitives,
             frozen_explicit,
             strip_decl_name=True,
@@ -1717,7 +2100,7 @@ def anonymize_corpus_and_goals(
             c if c in primitives else symbol_map.get(c, c) for c in rec.constants
         )
         anon_graph = (
-            _rewrite_expr_graph(rec.expr_graph, symbol_map, primitives)
+            _rewrite_expr_graph(rec.expr_graph, symbol_map, lit_map, primitives)
             if rec.expr_graph is not None
             else None
         )
@@ -1735,11 +2118,18 @@ def anonymize_corpus_and_goals(
             )
         )
 
+    # Deterministically shuffle corpus order so index position cannot leak module/library grouping.
+    shuffle_seed = int.from_bytes(
+        hashlib.sha256(f"{salt}:corpus-shuffle".encode("utf-8")).digest()[:8], "big"
+    )
+    random.Random(shuffle_seed).shuffle(anon_corpus)
+
     anon_goals: list[GoalRecord] = []
     for g_idx, g in enumerate(norm_goals, start=1):
         anon_stmt = _rewrite_statement_constants(
             g.statement,
             symbol_map,
+            lit_map,
             primitives,
             frozen_explicit,
             strip_decl_name=True,
@@ -1750,8 +2140,13 @@ def anonymize_corpus_and_goals(
         anon_gold = tuple(
             gp if gp in primitives else symbol_map.get(gp, gp) for gp in g.gold_premises
         )
+        anon_allowed = (
+            tuple(ac if ac in primitives else symbol_map.get(ac, ac) for ac in g.allowed_candidates)
+            if g.allowed_candidates is not None
+            else None
+        )
         anon_graph = (
-            _rewrite_expr_graph(g.expr_graph, symbol_map, primitives)
+            _rewrite_expr_graph(g.expr_graph, symbol_map, lit_map, primitives)
             if g.expr_graph is not None
             else None
         )
@@ -1768,6 +2163,8 @@ def anonymize_corpus_and_goals(
                 split=g.split,
                 gold_premises=anon_gold,
                 tier=g.tier,
+                allowed_candidates=anon_allowed,
+                has_sorry=g.has_sorry,
             )
         )
 
@@ -1776,6 +2173,7 @@ def anonymize_corpus_and_goals(
         goals=tuple(anon_goals),
         symbol_map=symbol_map,
         inverse_map=inverse_map,
+        lit_map=lit_map,
         salt=salt,
     )
 
@@ -1799,6 +2197,7 @@ def anonymize_corpus_and_goal(
         goal=multi.goals[0],
         symbol_map=multi.symbol_map,
         inverse_map=multi.inverse_map,
+        lit_map=multi.lit_map,
         salt=multi.salt,
     )
 
@@ -1808,6 +2207,7 @@ def verify_expr_graph_isomorphism(
     anon_graph: Any,
     symbol_map: Mapping[str, str],
     *,
+    lit_map: Mapping[str, str] | None = None,
     primitive_constants: frozenset[str] = DEFAULT_PRIMITIVE_CONSTANTS,
 ) -> bool:
     """Verify strict structural graph isomorphism between original and anonymized `Expr` graphs."""
@@ -1816,7 +2216,13 @@ def verify_expr_graph_isomorphism(
     if isinstance(orig_graph, Mapping):
         if set(orig_graph.keys()) != set(anon_graph.keys()):
             return False
+        kind = _expr_node_kind(orig_graph)
         is_const = _is_const_expr_node(orig_graph)
+        is_proj = kind == "proj"
+        is_fvar = kind == "fvar"
+        is_str_lit = _is_str_lit_node(orig_graph)
+        is_binder = kind in ("lam", "foralle", "lete")
+
         for k in orig_graph:
             ov = orig_graph[k]
             av = anon_graph[k]
@@ -1827,9 +2233,35 @@ def verify_expr_graph_isomorphism(
                     return False
                 if clean and clean not in primitive_constants and not _ANON_CONST_RE.match(str(av)):
                     return False
+            elif is_proj and k == "type_name" and isinstance(ov, str):
+                clean = ov.strip()
+                expected = clean if (clean in primitive_constants or not clean) else symbol_map.get(clean)
+                if expected is None or av != expected:
+                    return False
+                if clean and clean not in primitive_constants and not _ANON_CONST_RE.match(str(av)):
+                    return False
+            elif is_fvar and k in ("name", "fvar_name", "user_name") and isinstance(ov, str):
+                clean = ov.strip()
+                expected = clean if (clean in primitive_constants or not clean) else symbol_map.get(clean)
+                if expected is None or av != expected:
+                    return False
+                if clean and clean not in primitive_constants and not _ANON_CONST_RE.match(str(av)):
+                    return False
+            elif is_str_lit and k in ("value", "val") and isinstance(ov, str):
+                if not isinstance(av, str) or not _ANON_STR_LIT_RE.match(av):
+                    return False
+                if lit_map is not None and av != lit_map.get(ov):
+                    return False
+            elif is_binder and k in ("binder_name", "name", "var", "user_name") and isinstance(ov, str):
+                if not isinstance(av, str) or not _ANON_BINDER_RE.match(av):
+                    return False
             else:
                 if not verify_expr_graph_isomorphism(
-                    ov, av, symbol_map, primitive_constants=primitive_constants
+                    ov,
+                    av,
+                    symbol_map,
+                    lit_map=lit_map,
+                    primitive_constants=primitive_constants,
                 ):
                     return False
         return True
@@ -1837,35 +2269,55 @@ def verify_expr_graph_isomorphism(
         if len(orig_graph) != len(anon_graph):
             return False
         return all(
-            verify_expr_graph_isomorphism(o, a, symbol_map, primitive_constants=primitive_constants)
+            verify_expr_graph_isomorphism(
+                o,
+                a,
+                symbol_map,
+                lit_map=lit_map,
+                primitive_constants=primitive_constants,
+            )
             for o, a in zip(orig_graph, anon_graph)
         )
     return bool(orig_graph == anon_graph)
 
 
 # ---------------------------------------------------------------------------
-# Abstention Gate ("When to Show Nothing")
+# Abstention Gate ("When to Show Nothing", Low-DoF Scale-Invariant C3)
 # ---------------------------------------------------------------------------
 @dataclass(frozen=True)
 class AbstentionFeatures:
-    """Explicit retrieval-confidence and domain features used by `AbstentionGate`."""
+    """Explicit retrieval-confidence and PhysProof/TauCeti domain features used by `AbstentionGate`."""
 
-    physproof_const_fraction: float
+    physproof_or_tauceti_const_fraction: float
     top1_score: float
     top1_top5_margin: float
     top10_entropy: float
     top10_entropy_nats: float
+    top1_zscore: float
+    scale_invariant_confidence: float
     candidate_count: int
+
+    @property
+    def physproof_const_fraction(self) -> float:
+        """Backward-compatible alias for `physproof_or_tauceti_const_fraction`."""
+        return self.physproof_or_tauceti_const_fraction
 
 
 @dataclass(frozen=True)
 class AbstentionThresholds:
-    """Practice-calibrated threshold vector governing premise display vs abstention."""
+    """Low-DoF practice-calibrated thresholds governing premise display vs abstention.
 
-    min_physproof_const_fraction: float = 0.05
-    min_top1_score: float = 0.15
-    min_top1_top5_margin: float = 0.02
-    max_top10_entropy: float = 0.95
+    Calibration tunes ONLY the 2 scale-invariant parameters
+    `(min_physproof_or_tauceti_const_fraction, min_confidence)` over `<= 25` candidate settings
+    using leave-one-out CV. Optional explicit overrides (`min_top1_score`,
+    `min_top1_top5_margin`, `max_top10_entropy`) remain available for manual diagnostics.
+    """
+
+    min_physproof_or_tauceti_const_fraction: float = 0.05
+    min_confidence: float = 0.10
+    min_top1_score: float | None = None
+    min_top1_top5_margin: float | None = None
+    max_top10_entropy: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1883,12 +2335,14 @@ def compute_abstention_features(
     goal_record: GoalRecord | Mapping[str, Any],
     raw_ranked: Sequence[tuple[str, float]],
     *,
+    known_domain_constants: frozenset[str] = frozenset(),
     known_physproof_constants: frozenset[str] = frozenset(),
 ) -> AbstentionFeatures:
-    """Extract the four explicit abstention features from `(goal, raw_ranked)`."""
+    """Extract domain (`PhysProof`/`TauCeti`) and scale-invariant confidence features."""
     goal = coerce_goal_record(goal_record)
+    known = known_domain_constants | known_physproof_constants
 
-    # 1. Fraction of PhysProof-namespace constants in goal
+    # 1. Fraction of PhysProof or TauCeti namespace constants in goal
     consts: list[str] = []
     seen_c: set[str] = set()
     for c in goal.constants:
@@ -1896,8 +2350,7 @@ def compute_abstention_features(
             seen_c.add(c)
             consts.append(c)
     if not consts:
-        m_hdr = _DECL_HEADER_NAME_RE.match(goal.statement)
-        body = goal.statement[m_hdr.end() :] if m_hdr else goal.statement
+        body = _strip_goal_decl_header(goal.statement)
         binders = _extract_statement_binders(body)
         for m in _DOTTED_IDENT_RE.finditer(body):
             tok = m.group(0)
@@ -1908,28 +2361,28 @@ def compute_abstention_features(
                 consts.append(tok)
 
     if consts:
-        pp_hits = sum(
-            1
-            for c in consts
-            if c.startswith("PhysProof.") or c in known_physproof_constants
-        )
-        pp_frac = pp_hits / float(len(consts))
+        domain_hits = sum(1 for c in consts if _is_domain_constant(c, known))
+        domain_frac = domain_hits / float(len(consts))
     elif goal.imports:
-        pp_imps = sum(1 for imp in goal.imports if imp.startswith("PhysProof."))
-        pp_frac = pp_imps / float(len(goal.imports))
+        domain_imps = sum(
+            1 for imp in goal.imports if imp.startswith("PhysProof.") or imp.startswith("TauCeti.")
+        )
+        domain_frac = domain_imps / float(len(goal.imports))
     else:
-        pp_frac = 0.0
+        domain_frac = 0.0
 
-    # 2. Top-1 confidence score & 3. Top-1 / Top-5 margin
+    # 2. Score distribution features (top-1, top-1/top-5 margin, z-score, entropy, scale-invariant confidence)
     top10 = [float(s) for _, s in raw_ranked[:10]]
     n_cand = len(top10)
     if n_cand == 0:
         return AbstentionFeatures(
-            physproof_const_fraction=round(pp_frac, 6),
+            physproof_or_tauceti_const_fraction=round(domain_frac, 6),
             top1_score=0.0,
             top1_top5_margin=0.0,
             top10_entropy=1.0,
             top10_entropy_nats=0.0,
+            top1_zscore=0.0,
+            scale_invariant_confidence=0.0,
             candidate_count=0,
         )
 
@@ -1941,11 +2394,17 @@ def compute_abstention_features(
     else:
         margin = top1
 
-    # 4. Normalized Shannon entropy of top-10 scores in [0, 1]
     if n_cand == 1:
         norm_entropy = 0.0
         entropy_nats = 0.0
+        zscore = 1.0 if top1 > 0.0 else 0.0
+        confidence = 1.0 if top1 > 0.0 else 0.0
     else:
+        mean_s = sum(top10) / float(n_cand)
+        var_s = sum((s - mean_s) ** 2 for s in top10) / float(n_cand)
+        std_s = math.sqrt(var_s)
+        zscore = ((top1 - mean_s) / std_s) if std_s > 1e-12 else 0.0
+
         if all(s >= 0.0 for s in top10) and sum(top10) > 0.0:
             total_s = sum(top10)
             probs = [s / total_s for s in top10]
@@ -1954,21 +2413,27 @@ def compute_abstention_features(
             exps = [math.exp(max(-700.0, min(700.0, s - max_s))) for s in top10]
             sum_e = sum(exps)
             probs = [e / sum_e for e in exps]
+
         entropy_nats = -sum(p * math.log(p) for p in probs if p > 0.0)
         norm_entropy = min(1.0, max(0.0, entropy_nats / math.log(float(n_cand))))
+        prob_margin = (probs[0] - probs[4]) if n_cand >= 5 else (probs[0] - probs[-1])
+        # Strictly scale-invariant confidence in [0, 1] across BM25, NameMatch, RRF, TwoStep, and neural scores
+        confidence = min(1.0, max(0.0, 0.5 * (1.0 - norm_entropy) + 0.5 * prob_margin))
 
     return AbstentionFeatures(
-        physproof_const_fraction=round(pp_frac, 6),
+        physproof_or_tauceti_const_fraction=round(domain_frac, 6),
         top1_score=round(top1, 6),
         top1_top5_margin=round(margin, 6),
         top10_entropy=round(norm_entropy, 6),
         top10_entropy_nats=round(entropy_nats, 6),
+        top1_zscore=round(zscore, 6),
+        scale_invariant_confidence=round(confidence, 6),
         candidate_count=n_cand,
     )
 
 
 class AbstentionGate:
-    """Wraps ANY premise finder (baseline or neural) and returns `[]` when showing premises hurts."""
+    """Wraps ANY finder (baseline, `TwoStepSearchFinder`, or neural) and abstains (`[]`) when showing hurts."""
 
     name: str = "abstention_gate"
 
@@ -1977,38 +2442,65 @@ class AbstentionGate:
         finder: Any,
         *,
         thresholds: AbstentionThresholds | None = None,
+        known_domain_constants: Iterable[str] = (),
         known_physproof_constants: Iterable[str] = (),
     ) -> None:
         if not (hasattr(finder, "rank") or callable(finder)):
-            raise TeachBaselinesError("AbstentionGate requires a finder with `.rank(goal, k)` or a callable.")
+            raise TeachBaselinesError(
+                "AbstentionGate requires a finder with `.rank(goal, k)` or a callable."
+            )
         self.finder = finder
         self.thresholds: AbstentionThresholds = thresholds or AbstentionThresholds()
-        known: set[str] = {str(c).strip() for c in known_physproof_constants if str(c).strip()}
-        # Auto-harvest PhysProof-origin symbols if the wrapped finder exposes `.corpus`
+        known: set[str] = {
+            str(c).strip()
+            for c in (*known_domain_constants, *known_physproof_constants)
+            if str(c).strip()
+        }
+        # Auto-harvest PhysProof + TauCeti symbols if the wrapped finder exposes `.corpus`
         if hasattr(finder, "corpus"):
             for rec in getattr(finder, "corpus", ()):
-                if isinstance(rec, PremiseRecord) and rec.resolved_origin == "physproof":
+                if isinstance(rec, PremiseRecord) and rec.resolved_origin in DOMAIN_ORIGINS:
                     known.add(rec.name)
                     if rec.short_name:
                         known.add(rec.short_name)
-        self.known_physproof_constants: frozenset[str] = frozenset(known)
+        self.known_domain_constants: frozenset[str] = frozenset(known)
+        self.known_physproof_constants: frozenset[str] = self.known_domain_constants
         self.calibrated: bool = False
         self.calibration_summary: dict[str, Any] = {}
 
     def _call_finder(
-        self, goal_record: GoalRecord | Mapping[str, Any], k: int
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> list[tuple[str, float]]:
         if hasattr(self.finder, "rank"):
+            if allowed_candidates is not None:
+                try:
+                    return list(self.finder.rank(goal_record, k=k, allowed_candidates=allowed_candidates))
+                except TypeError:
+                    allowed_set = {str(c).strip() for c in allowed_candidates if str(c).strip()}
+                    raw = list(self.finder.rank(goal_record, k=max(k * 4, 64)))
+                    return [(n, s) for n, s in raw if n in allowed_set][:k]
             return list(self.finder.rank(goal_record, k=k))
-        return list(self.finder(goal_record, k))
+        raw = list(self.finder(goal_record, k))
+        if allowed_candidates is not None:
+            allowed_set = {str(c).strip() for c in allowed_candidates if str(c).strip()}
+            return [(n, s) for n, s in raw if n in allowed_set][:k]
+        return raw
 
     def decide(
-        self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
     ) -> AbstentionDecision:
-        """Evaluate abstention features and return full decision + gated ranking."""
+        """Evaluate domain + scale-invariant confidence features and return auditable decision."""
         if k <= 0:
             feats = compute_abstention_features(
-                goal_record, (), known_physproof_constants=self.known_physproof_constants
+                goal_record, (), known_domain_constants=self.known_domain_constants
             )
             return AbstentionDecision(
                 show_premises=False,
@@ -2018,23 +2510,27 @@ class AbstentionGate:
                 ranked=(),
             )
 
-        raw_ranked = self._call_finder(goal_record, max(k, 10))
+        raw_ranked = self._call_finder(
+            goal_record, max(k, 10), allowed_candidates=allowed_candidates
+        )
         feats = compute_abstention_features(
             goal_record,
             raw_ranked,
-            known_physproof_constants=self.known_physproof_constants,
+            known_domain_constants=self.known_domain_constants,
         )
         thr = self.thresholds
         reasons: list[str] = []
         if not raw_ranked:
             reasons.append("no_candidates")
-        if feats.physproof_const_fraction < thr.min_physproof_const_fraction:
-            reasons.append("low_physproof_const_fraction")
-        if feats.top1_score < thr.min_top1_score:
+        if feats.physproof_or_tauceti_const_fraction < thr.min_physproof_or_tauceti_const_fraction:
+            reasons.append("low_physproof_or_tauceti_const_fraction")
+        if feats.scale_invariant_confidence < thr.min_confidence:
+            reasons.append("low_scale_invariant_confidence")
+        if thr.min_top1_score is not None and feats.top1_score < thr.min_top1_score:
             reasons.append("low_top1_score")
-        if feats.top1_top5_margin < thr.min_top1_top5_margin:
+        if thr.min_top1_top5_margin is not None and feats.top1_top5_margin < thr.min_top1_top5_margin:
             reasons.append("low_top1_top5_margin")
-        if feats.top10_entropy > thr.max_top10_entropy:
+        if thr.max_top10_entropy is not None and feats.top10_entropy > thr.max_top10_entropy:
             reasons.append("high_top10_entropy")
 
         should_show = len(reasons) == 0 and len(raw_ranked) > 0
@@ -2054,9 +2550,15 @@ class AbstentionGate:
             ranked=tuple(raw_ranked[:k]),
         )
 
-    def rank(self, goal_record: GoalRecord | Mapping[str, Any], k: int = 10) -> list[tuple[str, float]]:
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
         """Uniform finder API: returns wrapped finder's top-k or `[]` when abstaining."""
-        return list(self.decide(goal_record, k=k).ranked)
+        return list(self.decide(goal_record, k=k, allowed_candidates=allowed_candidates).ranked)
 
     def calibrate(
         self,
@@ -2068,7 +2570,7 @@ class AbstentionGate:
         harm_penalty: float = 0.5,
         forbidden_goal_ids: Iterable[str] | None = None,
     ) -> dict[str, Any]:
-        """Calibrate abstention thresholds strictly on the practice split (fail-closed)."""
+        """Low-DoF 2-parameter calibration (`<= 25` settings) with Leave-One-Out CV on practice split."""
         split_sha = assert_no_test_split_leakage(
             practice_goals,
             forbidden_goal_ids=forbidden_goal_ids,
@@ -2079,7 +2581,7 @@ class AbstentionGate:
         for g in goals:
             raw = self._call_finder(g, max(k, 10))
             feats = compute_abstention_features(
-                g, raw, known_physproof_constants=self.known_physproof_constants
+                g, raw, known_domain_constants=self.known_domain_constants
             )
             if help_labels is not None:
                 if g.goal_id not in help_labels:
@@ -2088,80 +2590,90 @@ class AbstentionGate:
                     )
                 util = float(help_labels[g.goal_id])
             else:
-                rec = recall_at_k(raw, g.gold_premises, k=k)
-                if rec >= min_useful_recall:
-                    util = 1.0
-                elif rec > 0.0:
-                    util = 0.25
+                if not g.gold_premises or g.has_sorry:
+                    util = 0.0
                 else:
-                    util = -float(harm_penalty)
+                    rec = recall_at_k(raw, g.gold_premises, k=k)
+                    if rec >= min_useful_recall:
+                        util = 1.0
+                    elif rec > 0.0:
+                        util = 0.25
+                    else:
+                        util = -float(harm_penalty)
             rows.append((feats, util))
 
-        pp_grid = sorted({0.0, 0.05, 0.1, 0.2, 0.35} | {r[0].physproof_const_fraction for r in rows})
-        top1_vals = sorted({0.0} | {r[0].top1_score for r in rows})
-        margin_vals = sorted({0.0} | {r[0].top1_top5_margin for r in rows})
-        ent_grid = sorted({0.70, 0.80, 0.88, 0.95, 1.0} | {r[0].top10_entropy for r in rows})
+        # Fixed low-DoF 2-parameter grid: 3 domain-fraction thresholds x 8 confidence thresholds = 24 <= 25
+        grid: list[tuple[float, float]] = [
+            (min_dom, min_conf)
+            for min_dom in ABSTENTION_DOMAIN_FRAC_GRID
+            for min_conf in ABSTENTION_CONFIDENCE_GRID
+        ]
+        assert len(grid) <= 25
 
-        # Keep grid bounded deterministically on larger practice splits
-        def _thin(vals: list[float], cap: int = 8) -> list[float]:
-            if len(vals) <= cap:
-                return vals
-            step = (len(vals) - 1) / float(cap - 1)
-            return sorted({vals[int(round(i * step))] for i in range(cap)})
+        def _shows(feats: AbstentionFeatures, min_dom: float, min_conf: float) -> bool:
+            return (
+                feats.candidate_count > 0
+                and feats.physproof_or_tauceti_const_fraction >= min_dom
+                and feats.scale_invariant_confidence >= min_conf
+            )
 
-        pp_cands = _thin(pp_grid, 8)
-        top1_cands = _thin(top1_vals, 8)
-        margin_cands = _thin(margin_vals, 8)
-        ent_cands = _thin(ent_grid, 8)
+        def _select_best(subset_indices: Iterable[int]) -> tuple[tuple[float, float], float, int]:
+            best_u = float("-inf")
+            best_shown = len(rows) + 1
+            best_pair = grid[0]
+            idxs = list(subset_indices)
+            for min_dom, min_conf in grid:
+                tot_u = 0.0
+                shown = 0
+                for idx in idxs:
+                    feats, util = rows[idx]
+                    if _shows(feats, min_dom, min_conf):
+                        tot_u += util
+                        shown += 1
+                if (tot_u > best_u + 1e-12) or (abs(tot_u - best_u) <= 1e-12 and shown < best_shown):
+                    best_u = tot_u
+                    best_shown = shown
+                    best_pair = (min_dom, min_conf)
+            return best_pair, best_u, best_shown
 
-        best_util = float("-inf")
-        best_shown = len(rows) + 1
-        best_thr = self.thresholds
+        # Leave-one-out CV on practice split (unbiased out-of-sample utility estimate)
+        n_rows = len(rows)
+        loocv_utility = 0.0
+        loocv_shown = 0
+        if n_rows >= 2:
+            for held in range(n_rows):
+                fold_pair, _, _ = _select_best(i for i in range(n_rows) if i != held)
+                h_feats, h_util = rows[held]
+                if _shows(h_feats, fold_pair[0], fold_pair[1]):
+                    loocv_utility += h_util
+                    loocv_shown += 1
+        else:
+            pair0, u0, s0 = _select_best(range(n_rows))
+            loocv_utility = u0
+            loocv_shown = s0
 
-        for min_pp in pp_cands:
-            for min_t1 in top1_cands:
-                for min_m in margin_cands:
-                    for max_e in ent_cands:
-                        total_u = 0.0
-                        shown = 0
-                        for feats, util in rows:
-                            if (
-                                feats.candidate_count > 0
-                                and feats.physproof_const_fraction >= min_pp
-                                and feats.top1_score >= min_t1
-                                and feats.top1_top5_margin >= min_m
-                                and feats.top10_entropy <= max_e
-                            ):
-                                total_u += util
-                                shown += 1
-                        # Maximize practice utility; tie-break by more conservative abstention (fewer shown)
-                        if (total_u > best_util + 1e-12) or (
-                            abs(total_u - best_util) <= 1e-12 and shown < best_shown
-                        ):
-                            best_util = total_u
-                            best_shown = shown
-                            best_thr = AbstentionThresholds(
-                                min_physproof_const_fraction=round(min_pp, 6),
-                                min_top1_score=round(min_t1, 6),
-                                min_top1_top5_margin=round(min_m, 6),
-                                max_top10_entropy=round(max_e, 6),
-                            )
-
+        best_pair, best_in_sample_u, best_shown = _select_best(range(n_rows))
+        best_thr = AbstentionThresholds(
+            min_physproof_or_tauceti_const_fraction=best_pair[0],
+            min_confidence=best_pair[1],
+        )
         self.thresholds = best_thr
         self.calibrated = True
         always_show_util = sum(u for feats, u in rows if feats.candidate_count > 0)
         self.calibration_summary = {
             "practice_split_sha256": split_sha,
-            "n_practice_goals": len(goals),
+            "n_practice_goals": n_rows,
+            "candidate_grid_size": len(grid),
+            "cv_method": "leave_one_out",
             "always_show_utility": round(always_show_util, 6),
-            "calibrated_utility": round(best_util, 6),
+            "loocv_utility": round(loocv_utility, 6),
+            "loocv_shown_count": loocv_shown,
+            "calibrated_utility": round(best_in_sample_u, 6),
             "shown_count": best_shown,
-            "abstained_count": len(goals) - best_shown,
+            "abstained_count": n_rows - best_shown,
             "thresholds": {
-                "min_physproof_const_fraction": best_thr.min_physproof_const_fraction,
-                "min_top1_score": best_thr.min_top1_score,
-                "min_top1_top5_margin": best_thr.min_top1_top5_margin,
-                "max_top10_entropy": best_thr.max_top10_entropy,
+                "min_physproof_or_tauceti_const_fraction": best_thr.min_physproof_or_tauceti_const_fraction,
+                "min_confidence": best_thr.min_confidence,
             },
         }
         return dict(self.calibration_summary)
@@ -2215,46 +2727,87 @@ def evaluate_finder(
     goals: Sequence[GoalRecord | Mapping[str, Any]],
     *,
     k: int = 10,
+    allowed_candidates_by_goal: Mapping[str, Iterable[str]] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate any finder over a list of goals, returning Recall@k, MRR, and per-goal arrays."""
+    """Evaluate any finder, excluding `gold == []` and `sorryAx` records from Recall@k/MRR means."""
     norm_goals = [coerce_goal_record(g) for g in goals]
     if not norm_goals:
         raise TeachBaselinesError("evaluate_finder requires at least one goal.")
+
     recalls: list[float] = []
     mrrs: list[float] = []
+    evaluated_goal_ids: list[str] = []
+    evaluated_modules: list[str] = []
+    excluded_goal_ids: list[str] = []
+    excluded_empty_gold_count = 0
+    excluded_sorry_count = 0
     abstained = 0
+
     for g in norm_goals:
-        preds = finder.rank(g, k=k) if hasattr(finder, "rank") else finder(g, k)
+        is_sorry = bool(g.has_sorry or ("sorryAx" in g.gold_premises) or ("sorryAx" in g.constants))
+        is_empty_gold = len(g.gold_premises) == 0
+        if is_sorry:
+            excluded_sorry_count += 1
+            excluded_goal_ids.append(g.goal_id)
+            continue
+        if is_empty_gold:
+            excluded_empty_gold_count += 1
+            excluded_goal_ids.append(g.goal_id)
+            continue
+
+        goal_allowed = (
+            allowed_candidates_by_goal.get(g.goal_id)
+            if allowed_candidates_by_goal is not None
+            else None
+        )
+        if hasattr(finder, "rank"):
+            if goal_allowed is not None:
+                preds = finder.rank(g, k=k, allowed_candidates=goal_allowed)
+            else:
+                preds = finder.rank(g, k=k)
+        else:
+            preds = finder(g, k)
         if not preds:
             abstained += 1
         recalls.append(recall_at_k(preds, g.gold_premises, k=k))
         mrrs.append(mrr(preds, g.gold_premises))
-    n = float(len(norm_goals))
+        evaluated_goal_ids.append(g.goal_id)
+        evaluated_modules.append(g.source_module or g.goal_id)
+
+    n_eval = len(recalls)
+    mean_rec = round(sum(recalls) / float(n_eval), 6) if n_eval else 0.0
+    mean_m = round(sum(mrrs) / float(n_eval), 6) if n_eval else 0.0
+    abst_rate = round(abstained / float(n_eval), 6) if n_eval else 0.0
+
     return {
         "finder": getattr(finder, "name", type(finder).__name__),
-        "n_goals": len(norm_goals),
+        "total_goals": len(norm_goals),
+        "n_goals": n_eval,
+        "excluded_empty_gold_count": excluded_empty_gold_count,
+        "excluded_sorry_count": excluded_sorry_count,
+        "excluded_goal_ids": excluded_goal_ids,
+        "evaluated_goal_ids": evaluated_goal_ids,
+        "evaluated_modules": evaluated_modules,
         "k": int(k),
-        "mean_recall_at_k": round(sum(recalls) / n, 6),
-        "mean_mrr": round(sum(mrrs) / n, 6),
-        "abstention_rate": round(abstained / n, 6),
+        "mean_recall_at_k": mean_rec,
+        "mean_mrr": mean_m,
+        "abstention_rate": abst_rate,
         "per_goal_recall": recalls,
         "per_goal_mrr": mrrs,
     }
 
 
-def paired_bootstrap_ci(
+def _validate_paired_scores(
     scores_a: Sequence[float],
     scores_b: Sequence[float],
     *,
-    n_boot: int = 10000,
-    seed: int = 20270101,
-    ci: float = 0.95,
-    min_delta: float | None = None,
-) -> dict[str, Any]:
-    """Paired percentile bootstrap CI on `mean(scores_a) - mean(scores_b)` for T1/T3 gates."""
+    n_boot: int,
+    ci: float,
+    fn_name: str,
+) -> tuple[list[float], list[float]]:
     if len(scores_a) != len(scores_b) or len(scores_a) == 0:
         raise TeachBaselinesError(
-            f"paired_bootstrap_ci requires equal non-empty sequences "
+            f"{fn_name} requires equal non-empty sequences "
             f"(got len_a={len(scores_a)}, len_b={len(scores_b)})."
         )
     if isinstance(n_boot, bool) or not isinstance(n_boot, int) or n_boot < 100:
@@ -2272,7 +2825,22 @@ def paired_bootstrap_ci(
             raise TeachBaselinesError(f"Non-finite score at index {idx}: ({fa!r}, {fb!r}).")
         vals_a.append(fa)
         vals_b.append(fb)
+    return vals_a, vals_b
 
+
+def paired_bootstrap_ci(
+    scores_a: Sequence[float],
+    scores_b: Sequence[float],
+    *,
+    n_boot: int = 10000,
+    seed: int = 20270101,
+    ci: float = 0.95,
+    min_delta: float | None = None,
+) -> dict[str, Any]:
+    """Theorem-level paired percentile bootstrap CI on `mean(scores_a) - mean(scores_b)`."""
+    vals_a, vals_b = _validate_paired_scores(
+        scores_a, scores_b, n_boot=n_boot, ci=ci, fn_name="paired_bootstrap_ci"
+    )
     n = len(vals_a)
     diffs = [a - b for a, b in zip(vals_a, vals_b)]
     mean_a = sum(vals_a) / float(n)
@@ -2291,7 +2859,92 @@ def paired_bootstrap_ci(
     ci_high = boot_means[hi_idx]
 
     result: dict[str, Any] = {
+        "method": "paired_theorem_bootstrap",
         "n_pairs": n,
+        "n_boot": n_boot,
+        "seed": int(seed),
+        "ci_level": float(ci),
+        "mean_a": round(mean_a, 8),
+        "mean_b": round(mean_b, 8),
+        "observed_delta": round(obs_delta, 8),
+        "observed_delta_pp": round(obs_delta * 100.0, 4),
+        "ci_low": round(ci_low, 8),
+        "ci_high": round(ci_high, 8),
+        "ci_low_pp": round(ci_low * 100.0, 4),
+        "ci_high_pp": round(ci_high * 100.0, 4),
+        "ci_gt_zero": bool(ci_low > 0.0),
+        "meets_t1_gate": bool(obs_delta >= T1_MIN_DELTA and ci_low > 0.0),
+        "meets_t3_gate": bool(obs_delta >= T3_MIN_DELTA and ci_low > 0.0),
+    }
+    if min_delta is not None:
+        result["min_delta"] = float(min_delta)
+        result["meets_min_delta"] = bool(obs_delta >= float(min_delta) and ci_low > 0.0)
+    return result
+
+
+def module_clustered_bootstrap_ci(
+    scores_a: Sequence[float],
+    scores_b: Sequence[float],
+    modules: Sequence[str],
+    *,
+    n_boot: int = 10000,
+    seed: int = 20270101,
+    ci: float = 0.95,
+    min_delta: float | None = None,
+) -> dict[str, Any]:
+    """Module-clustered paired 95% bootstrap CI resampling whole modules with replacement (M4)."""
+    vals_a, vals_b = _validate_paired_scores(
+        scores_a, scores_b, n_boot=n_boot, ci=ci, fn_name="module_clustered_bootstrap_ci"
+    )
+    if len(modules) != len(vals_a):
+        raise TeachBaselinesError(
+            f"module_clustered_bootstrap_ci requires len(modules) == len(scores) "
+            f"(got {len(modules)} vs {len(vals_a)})."
+        )
+
+    clusters_map: dict[str, list[float]] = {}
+    for idx, (a, b, mod) in enumerate(zip(vals_a, vals_b, modules)):
+        m_clean = str(mod or "").strip()
+        if not m_clean:
+            raise TeachBaselinesError(
+                f"module_clustered_bootstrap_ci: empty module label at index {idx}."
+            )
+        clusters_map.setdefault(m_clean, []).append(a - b)
+
+    cluster_keys = sorted(clusters_map.keys())
+    n_clusters = len(cluster_keys)
+    if n_clusters < 2:
+        raise TeachBaselinesError(
+            f"module_clustered_bootstrap_ci requires >= 2 distinct modules (got {n_clusters})."
+        )
+
+    cluster_stats: list[tuple[float, int]] = [
+        (sum(clusters_map[m]), len(clusters_map[m])) for m in cluster_keys
+    ]
+    n = len(vals_a)
+    mean_a = sum(vals_a) / float(n)
+    mean_b = sum(vals_b) / float(n)
+    obs_delta = sum(a - b for a, b in zip(vals_a, vals_b)) / float(n)
+
+    rng = random.Random(int(seed))
+    boot_means: list[float] = []
+    for _ in range(n_boot):
+        drawn = rng.choices(cluster_stats, k=n_clusters)
+        num = sum(s for s, _c in drawn)
+        den = sum(c for _s, c in drawn)
+        boot_means.append(num / float(den))
+    boot_means.sort()
+
+    tail = (1.0 - float(ci)) / 2.0
+    lo_idx = max(0, min(n_boot - 1, int(math.floor(tail * (n_boot - 1)))))
+    hi_idx = max(0, min(n_boot - 1, int(math.ceil((1.0 - tail) * (n_boot - 1)))))
+    ci_low = boot_means[lo_idx]
+    ci_high = boot_means[hi_idx]
+
+    result: dict[str, Any] = {
+        "method": "paired_module_clustered_bootstrap",
+        "n_pairs": n,
+        "n_clusters": n_clusters,
         "n_boot": n_boot,
         "seed": int(seed),
         "ci_level": float(ci),
@@ -2363,23 +3016,98 @@ def evaluate_t1_t2_t3_gates(
     t1_baseline_scores: Sequence[float],
     t2_b_wins: int,
     t2_c_losses: int,
-    t3_candidate_scores: Sequence[float],
-    t3_baseline_scores: Sequence[float],
+    g3_scores: Sequence[float],
+    g1_scores: Sequence[float],
+    g3_ctrl_scores: Sequence[float],
+    t1_modules: Sequence[str] | None = None,
+    t3_modules: Sequence[str] | None = None,
+    prover_model: str | None = None,
     n_boot: int = 10000,
     seed: int = 20270101,
 ) -> dict[str, Any]:
-    """Bundle T1, T2, and T3 pre-registered statistical verdicts into one zero-PII receipt."""
-    t1 = paired_bootstrap_ci(t1_candidate_scores, t1_baseline_scores, n_boot=n_boot, seed=seed, min_delta=T1_MIN_DELTA)
+    """Bundle T1, T2, and T3 self-improvement gates (incl. `g3 - g3_ctrl > 0`) into a Class-C receipt.
+
+    Enforces:
+      - T1: `cand - base >= +5.0` pp AND 95% paired CI > 0 (+ module-clustered CI when `t1_modules` given).
+      - T2: exact two-sided McNemar `p < 0.05` with `b_wins > c_losses`.
+      - T3 (`t3_self_improvement_gate`): BOTH `g3 - g1 >= +3.0` pp with 95% paired CI > 0 AND
+        `g3 - g3_ctrl > 0` with 95% paired CI > 0 (+ module-clustered CIs when `t3_modules` given).
+      - Mandatory Class-C receipt invariants (`epistemic_label == "computed_not_proved"`,
+        `kernel_authority == 0`, `autonomous_rsi_default_enabled == False`) and fail-closed
+        model-policy enforcement when `prover_model` is provided.
+    """
+    model_policy_dict: dict[str, Any] | None = None
+    canonical_model: str | None = None
+    if prover_model is not None:
+        spec = assert_physproof_model_allowed(prover_model, run_scope="standard")
+        canonical_model = spec.canonical_id
+        model_policy_dict = spec.to_dict()
+
+    t1 = paired_bootstrap_ci(
+        t1_candidate_scores, t1_baseline_scores, n_boot=n_boot, seed=seed, min_delta=T1_MIN_DELTA
+    )
+    t1_passed = bool(t1["meets_t1_gate"])
+    if t1_modules is not None:
+        t1_cluster = module_clustered_bootstrap_ci(
+            t1_candidate_scores,
+            t1_baseline_scores,
+            t1_modules,
+            n_boot=n_boot,
+            seed=seed + 100,
+            min_delta=T1_MIN_DELTA,
+        )
+        t1["module_clustered_ci"] = t1_cluster
+        t1_passed = bool(t1_passed and t1_cluster["meets_t1_gate"])
+
     t2 = exact_mcnemar_two_sided(t2_b_wins, t2_c_losses, alpha=T2_ALPHA)
-    t3 = paired_bootstrap_ci(t3_candidate_scores, t3_baseline_scores, n_boot=n_boot, seed=seed + 1, min_delta=T3_MIN_DELTA)
-    report = {
+    t2_passed = bool(t2["meets_t2_gate"])
+
+    t3_vs_g1 = paired_bootstrap_ci(
+        g3_scores, g1_scores, n_boot=n_boot, seed=seed + 1, min_delta=T3_MIN_DELTA
+    )
+    t3_vs_ctrl = paired_bootstrap_ci(
+        g3_scores, g3_ctrl_scores, n_boot=n_boot, seed=seed + 2, min_delta=0.0
+    )
+    t3_ctrl_beats = bool(t3_vs_ctrl["observed_delta"] > 0.0 and t3_vs_ctrl["ci_gt_zero"])
+    t3_passed = bool(t3_vs_g1["meets_t3_gate"] and t3_ctrl_beats)
+
+    t3_gate: dict[str, Any] = {
+        "g3_vs_g1": t3_vs_g1,
+        "g3_vs_g3_ctrl": t3_vs_ctrl,
+        "beats_g1_by_3pp_ci_gt_zero": bool(t3_vs_g1["meets_t3_gate"]),
+        "beats_g3_ctrl_ci_gt_zero": t3_ctrl_beats,
+        "meets_t3_gate": t3_passed,
+    }
+    if t3_modules is not None:
+        t3_g1_cl = module_clustered_bootstrap_ci(
+            g3_scores, g1_scores, t3_modules, n_boot=n_boot, seed=seed + 101, min_delta=T3_MIN_DELTA
+        )
+        t3_ctrl_cl = module_clustered_bootstrap_ci(
+            g3_scores, g3_ctrl_scores, t3_modules, n_boot=n_boot, seed=seed + 102, min_delta=0.0
+        )
+        t3_gate["g3_vs_g1_module_clustered_ci"] = t3_g1_cl
+        t3_gate["g3_vs_g3_ctrl_module_clustered_ci"] = t3_ctrl_cl
+        t3_passed = bool(
+            t3_passed
+            and t3_g1_cl["meets_t3_gate"]
+            and t3_ctrl_cl["observed_delta"] > 0.0
+            and t3_ctrl_cl["ci_gt_zero"]
+        )
+        t3_gate["meets_t3_gate"] = t3_passed
+
+    report: dict[str, Any] = {
         "schema": SCHEMA_R8_TEACH_BASELINES,
+        "epistemic_label": EPISTEMIC_LABEL,
         "kernel_authority": KERNEL_AUTHORITY,
+        "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
         "t1_retrieval_gate": t1,
         "t2_solve_rate_gate": t2,
-        "t3_abstention_or_delta_gate": t3,
-        "all_passed": bool(t1["meets_t1_gate"] and t2["meets_t2_gate"] and t3["meets_t3_gate"]),
+        "t3_self_improvement_gate": t3_gate,
+        "all_passed": bool(t1_passed and t2_passed and t3_passed),
     }
+    if canonical_model is not None:
+        report["prover_model"] = canonical_model
+        report["prover_model_policy"] = model_policy_dict
     assert_zero_pii(json.dumps(report, sort_keys=True), context="r8_teach_t1_t2_t3_report")
     return report
 
@@ -2391,12 +3119,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Emit schema and exact McNemar reference checks (zero PII).",
+        help="Emit schema, Class-C invariants, and exact McNemar reference checks (zero PII).",
     )
     args = parser.parse_args(argv)
+    if not args.dry_run:
+        parser.print_help()
+        return 0
+
     summary = {
         "schema": SCHEMA_R8_TEACH_BASELINES,
+        "epistemic_label": EPISTEMIC_LABEL,
         "kernel_authority": KERNEL_AUTHORITY,
+        "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
+        "core_ubiquitous_primitives_count": len(CORE_UBIQUITOUS_PRIMITIVES),
+        "ubiquitous_doc_freq_threshold": UBIQUITOUS_DOC_FREQ_THRESHOLD,
+        "abstention_grid_size": len(ABSTENTION_DOMAIN_FRAC_GRID) * len(ABSTENTION_CONFIDENCE_GRID),
         "finders": [
             BM25Finder.name,
             NameMatchFinder.name,
@@ -2409,8 +3146,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     text = json.dumps(summary, indent=2, sort_keys=True)
     assert_zero_pii(text, context="r8_teach_baselines_cli")
-    if args.dry_run or True:
-        print(text)
+    print(text)
     return 0
 
 

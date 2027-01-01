@@ -1,8 +1,11 @@
 """Pure-stdlib unit tests for Round 8 TEACH: prover_swarm `#s`/`#bad` fix, 5 baseline finders,
-name-hidden anonymization, practice-calibrated abstention gate, exact stats, and anti-leakage guards.
+name-hidden zero-leak anonymization, low-DoF LOOCV abstention gate, exact & module-clustered stats,
+T1/T2/T3 self-improvement gates, and anti-leakage guards.
 """
 from __future__ import annotations
 
+from contextlib import redirect_stdout
+import io
 import json
 import math
 import random
@@ -10,6 +13,13 @@ import types
 import unittest
 
 from campaigns.r8_teach_baselines import (
+    ABSTENTION_CONFIDENCE_GRID,
+    ABSTENTION_DOMAIN_FRAC_GRID,
+    AUTONOMOUS_RSI_DEFAULT_ENABLED,
+    CORE_UBIQUITOUS_PRIMITIVES,
+    EPISTEMIC_LABEL,
+    KERNEL_AUTHORITY,
+    UBIQUITOUS_DOC_FREQ_THRESHOLD,
     AbstentionGate,
     AbstentionThresholds,
     BM25Finder,
@@ -29,6 +39,8 @@ from campaigns.r8_teach_baselines import (
     evaluate_finder,
     evaluate_t1_t2_t3_gates,
     exact_mcnemar_two_sided,
+    main as baselines_cli_main,
+    module_clustered_bootstrap_ci,
     mrr,
     paired_bootstrap_ci,
     recall_at_k,
@@ -37,6 +49,7 @@ from campaigns.r8_teach_baselines import (
 )
 from forge import engine_runner as er
 from forge import prover_swarm as ps
+from guards.model_policy import ModelPolicyViolationError
 from guards.pple_receipt import assert_zero_pii
 
 
@@ -46,31 +59,61 @@ def _render_worker_module() -> types.ModuleType:
     return mod
 
 
-def _sample_expr_graph(const_a: str, const_b: str) -> dict:
+def _sample_expr_graph(
+    const_a: str,
+    const_b: str,
+    *,
+    proj_type: str | None = None,
+    fvar_name: str | None = None,
+    str_lit: str | None = None,
+    binder_name: str | None = None,
+) -> dict:
+    nodes: list[dict] = [
+        {"id": 0, "kind": "bvar", "idx": 0},
+        {"id": 1, "kind": "const", "name": const_a},
+        {"id": 2, "kind": "app"},
+        {"id": 3, "kind": "const", "name": const_b},
+        {"id": 4, "kind": "const", "name": "Nat"},
+        {"id": 5, "kind": "app"},
+    ]
+    edges: list[list] = [
+        [2, 1, "app_fn"],
+        [2, 0, "app_arg"],
+        [5, 3, "app_fn"],
+        [5, 2, "app_arg"],
+    ]
+    if proj_type is not None:
+        pid = len(nodes)
+        nodes.append({"id": pid, "kind": "proj", "type_name": proj_type, "idx": 0})
+        edges.append([pid, 0, "proj_struct"])
+    if fvar_name is not None:
+        fid = len(nodes)
+        nodes.append({"id": fid, "kind": "fvar", "name": fvar_name})
+    if str_lit is not None:
+        lid = len(nodes)
+        nodes.append({"id": lid, "kind": "lit", "lit_kind": "str", "value": str_lit})
+        nid = len(nodes)
+        nodes.append({"id": nid, "kind": "lit", "lit_kind": "nat", "value": "42"})
+    if binder_name is not None:
+        bid = len(nodes)
+        nodes.append({"id": bid, "kind": "lam", "binder_info": "default", "binder_name": binder_name})
+        edges.append([bid, 4, "lam_dom"])
+        edges.append([bid, 5, "lam_body"])
     return {
-        "nodes": [
-            {"id": 0, "kind": "bvar", "idx": 0},
-            {"id": 1, "kind": "const", "name": const_a},
-            {"id": 2, "kind": "app"},
-            {"id": 3, "kind": "const", "name": const_b},
-            {"id": 4, "kind": "const", "name": "Nat"},
-            {"id": 5, "kind": "app"},
-        ],
-        "edges": [
-            [2, 1, "fn"],
-            [2, 0, "arg"],
-            [5, 3, "fn"],
-            [5, 2, "arg"],
-        ],
+        "root": 0,
+        "node_count": len(nodes),
+        "edge_count": len(edges),
+        "nodes": nodes,
+        "edges": edges,
     }
 
 
 def _build_synthetic_mini_corpus() -> tuple[
     list[PremiseRecord], dict[str, list[str]], list[GoalRecord], list[GoalRecord]
 ]:
-    """Build a hermetic mini-corpus with PhysProof defs, 2-hop chains, Mathlib, and distractors."""
+    """Build a hermetic mini-corpus with PhysProof, TauCeti, ThirdParty, Mathlib, and distractors."""
     corpus: list[PremiseRecord] = [
-        # Ubiquitous plumbing (high counts; must be filtered by MostUsedFinder)
+        # Core ubiquitous primitives (from the 29 CORE_UBIQUITOUS_PRIMITIVES)
         PremiseRecord(
             name="Eq.refl",
             module="Init.Core",
@@ -80,11 +123,11 @@ def _build_synthetic_mini_corpus() -> tuple[
             usage_count=999,
         ),
         PremiseRecord(
-            name="OfNat.ofNat",
-            module="Init.Data.OfNat",
-            kind="def",
-            statement="def OfNat.ofNat (n : Nat) : Nat := n",
-            constants=("Nat",),
+            name="rfl",
+            module="Init.Core",
+            kind="theorem",
+            statement="theorem rfl (a : Nat) : a = a",
+            constants=("Eq",),
             usage_count=950,
         ),
         PremiseRecord(
@@ -102,7 +145,7 @@ def _build_synthetic_mini_corpus() -> tuple[
             usage_count=500,
             is_ubiquitous=True,
         ),
-        # Forbidden Validation / ThirdParty entries (must ALWAYS be excluded by every finder)
+        # Forbidden Validation entry (MUST ALWAYS be excluded by every finder)
         PremiseRecord(
             name="PhysProof.Validation.RootGates.bellCorrelator_cheat",
             module="PhysProof.Validation.RootGates",
@@ -111,22 +154,30 @@ def _build_synthetic_mini_corpus() -> tuple[
             constants=("PhysProof.Quantum.chshWrapper", "PhysProof.Quantum.bellCorrelator"),
             usage_count=800,
         ),
+        # ThirdParty entry (NOT hard-excluded under C4; shares exact candidate pool with neural models!)
         PremiseRecord(
-            name="PhysProof.ThirdParty.External.bellCorrelator_ext",
+            name="PhysProof.ThirdParty.External.thirdPartySpectralLemma",
             module="PhysProof.ThirdParty.External",
             kind="theorem",
-            statement="theorem bellCorrelator_ext : chshWrapper x ≤ 2",
-            constants=("PhysProof.Quantum.chshWrapper",),
-            usage_count=750,
+            statement="theorem thirdPartySpectralLemma (x : Nat) : thirdPartyEigenGap x > 0",
+            constants=("PhysProof.ThirdParty.External.thirdPartyEigenGap",),
+            usage_count=12,
         ),
-        # --- Area 1: Quantum Bell / CHSH (2-hop def chain: chshWrapper -> bellCorrelator -> bellCorrelator_tsirelson_bound) ---
+        # --- Area 1: Quantum Bell / CHSH (2-hop chain) ---
         PremiseRecord(
             name="PhysProof.Quantum.chshWrapper",
             module="PhysProof.Quantum.BellDefs",
             kind="def",
-            statement="def chshWrapper (x : Nat) : Nat := PhysProof.Quantum.bellCorrelator x + 1",
+            statement="def chshWrapper (physProofState : Nat) : Nat := PhysProof.Quantum.bellCorrelator physProofState + 1",
             constants=("PhysProof.Quantum.bellCorrelator",),
-            expr_graph=_sample_expr_graph("PhysProof.Quantum.bellCorrelator", "PhysProof.Quantum.chshWrapper"),
+            expr_graph=_sample_expr_graph(
+                "PhysProof.Quantum.bellCorrelator",
+                "PhysProof.Quantum.chshWrapper",
+                proj_type="PhysProof.Quantum.BellStateStruct",
+                fvar_name="PhysProof.Quantum.localWitnessFVar",
+                str_lit="PhysProof.Quantum.secretLabel",
+                binder_name="physProofHamiltonian",
+            ),
             usage_count=35,
         ),
         PremiseRecord(
@@ -146,7 +197,24 @@ def _build_synthetic_mini_corpus() -> tuple[
             constants=("PhysProof.Quantum.bellCorrelator",),
             usage_count=22,
         ),
-        # --- Area 2: Causal Sets / Alexandrov Diamond (2-hop chain: causetOrderSummary -> alexandrovIntervalCard) ---
+        # --- Area 2: TauCeti operator theory ---
+        PremiseRecord(
+            name="TauCeti.Spectral.tauResolventNorm",
+            module="TauCeti.Spectral.Defs",
+            kind="def",
+            statement="def tauResolventNorm (z : Nat) : Nat := TauCeti.Spectral.tauGreenKernel z",
+            constants=("TauCeti.Spectral.tauGreenKernel",),
+            usage_count=30,
+        ),
+        PremiseRecord(
+            name="TauCeti.Spectral.tauGreenKernel_decay",
+            module="TauCeti.Spectral.Bounds",
+            kind="theorem",
+            statement="theorem tauGreenKernel_decay (z : Nat) : TauCeti.Spectral.tauGreenKernel z ≤ 1",
+            constants=("TauCeti.Spectral.tauGreenKernel",),
+            usage_count=41,
+        ),
+        # --- Area 3: Causal Sets / Alexandrov Diamond ---
         PremiseRecord(
             name="PhysProof.Causet.causetOrderSummary",
             module="PhysProof.Causet.OrderDefs",
@@ -171,7 +239,7 @@ def _build_synthetic_mini_corpus() -> tuple[
             constants=("PhysProof.Causet.myrheimMeyerFrac",),
             usage_count=19,
         ),
-        # --- Area 3: Yang-Mills Lattice Plaquette ---
+        # --- Area 4: Yang-Mills Lattice Plaquette ---
         PremiseRecord(
             name="PhysProof.YangMills.wilsonPlaquetteAction",
             module="PhysProof.YangMills.LatticeDefs",
@@ -188,7 +256,7 @@ def _build_synthetic_mini_corpus() -> tuple[
             constants=("PhysProof.YangMills.su2TraceKernel",),
             usage_count=44,
         ),
-        # --- Area 4: Landauer Thermodynamics ---
+        # --- Area 5: Landauer Thermodynamics ---
         PremiseRecord(
             name="PhysProof.Thermo.landauerErasureCost",
             module="PhysProof.Thermo.EntropyDefs",
@@ -205,7 +273,7 @@ def _build_synthetic_mini_corpus() -> tuple[
             constants=("PhysProof.Thermo.gibbsEntropyGap",),
             usage_count=40,
         ),
-        # --- Area 5: Pure Mathlib lemmas ---
+        # --- Area 6: Pure Mathlib lemmas ---
         PremiseRecord(
             name="Mathlib.Analysis.Real.log_le_sub_one_of_pos",
             module="Mathlib.Analysis.SpecialFunctions.Log.Basic",
@@ -224,7 +292,6 @@ def _build_synthetic_mini_corpus() -> tuple[
         ),
     ]
 
-    # Add 24 unrelated distractors so random Recall@3 / Recall@5 is low (~0.10-0.15)
     for idx in range(1, 25):
         corpus.append(
             PremiseRecord(
@@ -239,6 +306,7 @@ def _build_synthetic_mini_corpus() -> tuple[
 
     module_imports: dict[str, list[str]] = {
         "PhysProof.Quantum.BellDefs": ["PhysProof.Quantum.BellBounds"],
+        "TauCeti.Spectral.Defs": ["TauCeti.Spectral.Bounds"],
         "PhysProof.Causet.OrderDefs": ["PhysProof.Causet.OrderBounds"],
         "PhysProof.YangMills.LatticeDefs": ["PhysProof.YangMills.LatticeBounds"],
         "PhysProof.Thermo.EntropyDefs": ["PhysProof.Thermo.EntropyBounds"],
@@ -250,13 +318,33 @@ def _build_synthetic_mini_corpus() -> tuple[
             theorem_name="chsh_upper_check",
             source_module="PhysProof.Quantum.BellApp",
             imports=("PhysProof.Quantum.BellDefs",),
-            statement="theorem chsh_upper_check (x : Nat) : PhysProof.Quantum.chshWrapper x ≤ PhysProof.Quantum.tsirelsonCap + 1",
+            statement='theorem chsh_upper_check (physProofBinder : Nat) : PhysProof.Quantum.chshWrapper physProofBinder ≤ PhysProof.Quantum.tsirelsonCap + 1',
             constants=("PhysProof.Quantum.chshWrapper", "PhysProof.Quantum.tsirelsonCap"),
-            expr_graph=_sample_expr_graph("PhysProof.Quantum.chshWrapper", "PhysProof.Quantum.tsirelsonCap"),
+            expr_graph=_sample_expr_graph(
+                "PhysProof.Quantum.chshWrapper",
+                "PhysProof.Quantum.tsirelsonCap",
+                proj_type="PhysProof.Quantum.BellStateStruct",
+                fvar_name="PhysProof.Quantum.goalFVar",
+                str_lit="PhysProof.Quantum.goalSecretString",
+                binder_name="physProofGoalBinder",
+            ),
             split="practice",
             gold_premises=(
                 "PhysProof.Quantum.chshWrapper",
                 "PhysProof.Quantum.bellCorrelator_tsirelson_bound",
+            ),
+        ),
+        GoalRecord(
+            goal_id="prac_tauceti_1",
+            theorem_name="tau_resolvent_decay",
+            source_module="TauCeti.Spectral.App",
+            imports=("TauCeti.Spectral.Defs",),
+            statement="theorem tau_resolvent_decay (z : Nat) : TauCeti.Spectral.tauResolventNorm z ≤ 1",
+            constants=("TauCeti.Spectral.tauResolventNorm",),
+            split="practice",
+            gold_premises=(
+                "TauCeti.Spectral.tauResolventNorm",
+                "TauCeti.Spectral.tauGreenKernel_decay",
             ),
         ),
         GoalRecord(
@@ -308,6 +396,16 @@ def _build_synthetic_mini_corpus() -> tuple[
             split="practice",
             gold_premises=("Mathlib.Analysis.Real.log_le_sub_one_of_pos",),
         ),
+        GoalRecord(
+            goal_id="prac_mathlib_pure_2",
+            theorem_name="pure_card_aux",
+            source_module="Mathlib.Data.Finset.Custom",
+            imports=("Mathlib.Data.Finset.Card",),
+            statement="theorem pure_card_aux (s : Finset Nat) : Finset.card (Finset.filter p s) ≤ Finset.card s",
+            constants=("Finset.card", "Finset.filter"),
+            split="practice",
+            gold_premises=("Mathlib.Data.Finset.card_filter_le",),
+        ),
     ]
 
     exam_goals: list[GoalRecord] = [
@@ -318,19 +416,19 @@ def _build_synthetic_mini_corpus() -> tuple[
             imports=("PhysProof.Quantum.BellDefs",),
             statement="theorem chsh_exam_target (x : Nat) : PhysProof.Quantum.chshWrapper x ≤ 3",
             constants=("PhysProof.Quantum.chshWrapper",),
-            expr_graph=_sample_expr_graph("PhysProof.Quantum.chshWrapper", "PhysProof.Quantum.bellCorrelator"),
+            expr_graph=_sample_expr_graph("PhysProof.Quantum.chshWrapper", "Nat"),
             split="exam",
             gold_premises=("PhysProof.Quantum.bellCorrelator_tsirelson_bound",),
         ),
         GoalRecord(
-            goal_id="exam_causet_direct",
-            theorem_name="myrheim_exam_target",
-            source_module="PhysProof.Causet.ExamTarget",
-            imports=("PhysProof.Causet.OrderBounds",),
-            statement="theorem myrheim_exam_target (p : Nat) : PhysProof.Causet.myrheimMeyerFrac p ≤ 4",
-            constants=("PhysProof.Causet.myrheimMeyerFrac",),
+            goal_id="exam_tauceti_2hop",
+            theorem_name="tau_exam_target",
+            source_module="TauCeti.Spectral.ExamTarget",
+            imports=("TauCeti.Spectral.Defs",),
+            statement="theorem tau_exam_target (z : Nat) : TauCeti.Spectral.tauResolventNorm z ≤ 1",
+            constants=("TauCeti.Spectral.tauResolventNorm",),
             split="exam",
-            gold_premises=("PhysProof.Causet.myrheimMeyer_dim_bound",),
+            gold_premises=("TauCeti.Spectral.tauGreenKernel_decay",),
         ),
         GoalRecord(
             goal_id="exam_ym_2hop",
@@ -416,19 +514,14 @@ class TestProverSwarmHashFix(unittest.TestCase):
 
 
 class TestFiveBaselineFinders(unittest.TestCase):
-    """Task 2.1: All five simple baseline finders beat random and obey the uniform `.rank` API."""
+    """Task 2.1 + C4 + Minor #1: All 5 finders unified, graph-aware, causal-pool filtered, and header-safe."""
 
     def setUp(self) -> None:
         self.corpus, self.mod_imports, self.practice_goals, self.exam_goals = _build_synthetic_mini_corpus()
 
     def _random_baseline_recall(self, goals: list[GoalRecord], k: int = 5, trials: int = 200) -> float:
         rng = random.Random(42)
-        names = [
-            p.name
-            for p in self.corpus
-            if not p.module.startswith("PhysProof.Validation.")
-            and not p.module.startswith("PhysProof.ThirdParty.")
-        ]
+        names = [p.name for p in self.corpus if not p.module.startswith("PhysProof.Validation.")]
         tot = 0.0
         for _ in range(trials):
             for g in goals:
@@ -436,7 +529,7 @@ class TestFiveBaselineFinders(unittest.TestCase):
                 tot += recall_at_k(sample, g.gold_premises, k=k)
         return tot / float(trials * len(goals))
 
-    def test_uniform_rank_api_dict_support_and_exclusions(self) -> None:
+    def test_uniform_rank_api_unified_exclusions_and_allowed_candidates(self) -> None:
         finders = [
             BM25Finder(self.corpus),
             NameMatchFinder(self.corpus),
@@ -444,6 +537,10 @@ class TestFiveBaselineFinders(unittest.TestCase):
             TwoStepSearchFinder(self.corpus, module_imports=self.mod_imports),
             MostUsedFinder(self.corpus),
         ]
+        # Consistent default `exclude_source_module == False` across all 5 finders (C4)
+        for finder in finders:
+            self.assertFalse(finder.exclude_source_module, f"{finder.name} must default exclude_source_module=False")
+
         goal_dict = {
             "goal_id": "dict_goal_1",
             "theorem_name": "bellCorrelator_symm",
@@ -454,6 +551,7 @@ class TestFiveBaselineFinders(unittest.TestCase):
             "constants": ["PhysProof.Quantum.chshWrapper"],
             "split": "practice",
         }
+        causal_pool = {"PhysProof.Quantum.chshWrapper", "PhysProof.Quantum.bellCorrelator_tsirelson_bound"}
         for finder in finders:
             with self.subTest(finder=finder.name):
                 res = finder.rank(goal_dict, k=5)
@@ -463,12 +561,93 @@ class TestFiveBaselineFinders(unittest.TestCase):
                 scores = [sc for _, sc in res]
                 self.assertEqual(scores, sorted(scores, reverse=True))
                 names = [n for n, _ in res]
-                # Never return self, Validation, or ThirdParty
                 self.assertNotIn("PhysProof.Quantum.bellCorrelator_symm", names)
                 for n in names:
                     self.assertFalse(n.startswith("PhysProof.Validation."))
-                    self.assertFalse(n.startswith("PhysProof.ThirdParty."))
+                # Causal candidate-pool filter strictly constrains returned candidates
+                gated = finder.rank(goal_dict, k=5, allowed_candidates=causal_pool)
+                self.assertTrue(all(n in causal_pool for n, _ in gated))
                 self.assertEqual(finder.rank(goal_dict, k=0), [])
+
+        # C4: `PhysProof.ThirdParty.*` is NOT hard-excluded (matches `r8_teach_extract.py` candidate pool)
+        tp_goal = GoalRecord(
+            goal_id="tp_query",
+            statement="theorem tp_query (x : Nat) : PhysProof.ThirdParty.External.thirdPartyEigenGap x > 0",
+            constants=("PhysProof.ThirdParty.External.thirdPartyEigenGap",),
+            imports=("PhysProof.ThirdParty.External",),
+        )
+        for finder in (BM25Finder(self.corpus), NameMatchFinder(self.corpus), TwoStepSearchFinder(self.corpus)):
+            names = [n for n, _ in finder.rank(tp_goal, k=5)]
+            self.assertIn("PhysProof.ThirdParty.External.thirdPartySpectralLemma", names)
+
+    def test_type_graph_only_extract_records_supported_across_finders(self) -> None:
+        # C4: Records straight from `r8_teach_extract.py` (only `type_graph`, no `statement` string!)
+        graph_corpus = [
+            {
+                "name": "PhysProof.Quantum.chshGraphDef",
+                "module": "PhysProof.Quantum.GraphMod",
+                "decl_kind": "def",
+                "type_graph": _sample_expr_graph(
+                    "PhysProof.Quantum.graphInnerOp",
+                    "PhysProof.Quantum.chshGraphDef",
+                    proj_type="PhysProof.Quantum.GraphProjStruct",
+                ),
+            },
+            {
+                "name": "PhysProof.Quantum.graphInnerOp_bound",
+                "module": "PhysProof.Quantum.GraphBounds",
+                "decl_kind": "thm",
+                "type_graph": _sample_expr_graph(
+                    "PhysProof.Quantum.graphInnerOp",
+                    "PhysProof.Quantum.graphCap",
+                ),
+            },
+            {
+                "name": "Mathlib.Misc.unrelatedGraph",
+                "module": "Mathlib.Misc",
+                "decl_kind": "thm",
+                "type_graph": _sample_expr_graph("Mathlib.Misc.foo", "Mathlib.Misc.bar"),
+            },
+        ]
+        graph_goal = {
+            "name": "PhysProof.Quantum.target_goal",
+            "module": "PhysProof.Quantum.TargetMod",
+            "imports": ["PhysProof.Quantum.GraphMod"],
+            "type_graph": _sample_expr_graph(
+                "PhysProof.Quantum.chshGraphDef",
+                "PhysProof.Quantum.GraphProjStruct",
+            ),
+            "used_theorems": ["PhysProof.Quantum.graphInnerOp_bound"],
+            "split": "practice",
+        }
+        mod_imps = {"PhysProof.Quantum.GraphMod": ["PhysProof.Quantum.GraphBounds"]}
+        self.assertEqual(BM25Finder(graph_corpus).rank(graph_goal, k=2)[0][0], "PhysProof.Quantum.chshGraphDef")
+        self.assertEqual(NameMatchFinder(graph_corpus).rank(graph_goal, k=2)[0][0], "PhysProof.Quantum.chshGraphDef")
+        self.assertEqual(HybridBM25NameFinder(graph_corpus).rank(graph_goal, k=2)[0][0], "PhysProof.Quantum.chshGraphDef")
+        # TwoStepSearchFinder unfolds `chshGraphDef`'s `type_graph` constants to find 2-hop `graphInnerOp_bound`!
+        ts_names = [n for n, _ in TwoStepSearchFinder(graph_corpus, module_imports=mod_imps).rank(graph_goal, k=3)]
+        self.assertIn("PhysProof.Quantum.graphInnerOp_bound", ts_names)
+
+    def test_goal_theorem_header_name_stripped_in_bm25_and_name_match(self) -> None:
+        # Minor #1: Naming a goal `theorem bellCorrelator_tsirelson_bound_hint : ...` MUST NOT leak header tokens
+        leaky_named_goal = GoalRecord(
+            goal_id="header_leak_check",
+            theorem_name="bellCorrelator_tsirelson_bound_hint",
+            statement="theorem bellCorrelator_tsirelson_bound_hint (u : Unit) : u = u",
+            split="practice",
+        )
+        plain_named_goal = GoalRecord(
+            goal_id="header_plain_check",
+            theorem_name="plain_unrelated_name",
+            statement="theorem plain_unrelated_name (u : Unit) : u = u",
+            split="practice",
+        )
+        bm25 = BM25Finder(self.corpus)
+        nm = NameMatchFinder(self.corpus)
+        self.assertEqual(bm25.rank(leaky_named_goal, k=5), bm25.rank(plain_named_goal, k=5))
+        self.assertEqual(nm.rank(leaky_named_goal, k=5), nm.rank(plain_named_goal, k=5))
+        self.assertNotIn("PhysProof.Quantum.bellCorrelator_tsirelson_bound", [n for n, _ in bm25.rank(leaky_named_goal, k=5)])
+        self.assertNotIn("PhysProof.Quantum.bellCorrelator_tsirelson_bound", [n for n, _ in nm.rank(leaky_named_goal, k=5)])
 
     def test_tokenizer_splits_camel_snake_dotted_and_preserves_anon_ids(self) -> None:
         toks = split_identifier_tokens("PhysProof.Quantum.bellCHSH_bound2")
@@ -504,7 +683,7 @@ class TestFiveBaselineFinders(unittest.TestCase):
                     f"{finder.name} failed to clearly beat random ({ev['mean_recall_at_k']} vs {rand_r5})",
                 )
 
-        # Out-of-sample evaluation on disjoint `exam_goals` (fitted strictly on `practice_goals`/snapshot)
+        # Out-of-sample evaluation on disjoint `exam_goals`
         rand_exam_r5 = self._random_baseline_recall(self.exam_goals, k=5)
         ev_exam_2step = evaluate_finder(two_step, self.exam_goals, k=5)
         ev_exam_most = evaluate_finder(most_used, self.exam_goals, k=5)
@@ -512,9 +691,6 @@ class TestFiveBaselineFinders(unittest.TestCase):
         self.assertGreater(ev_exam_most["mean_recall_at_k"], rand_exam_r5 + 0.40)
 
     def test_two_step_search_unfolds_rhs_defs_to_surface_2hop_theorems(self) -> None:
-        # Goal mentions `chshWrapper` ONLY (not `bellCorrelator` or `tsirelsonCap`).
-        # `bellCorrelator_tsirelson_bound` lives in transitively imported `BellBounds` and
-        # mentions only `bellCorrelator` (RHS of `chshWrapper`).
         goal = self.exam_goals[0]
         one_step = TwoStepSearchFinder(
             self.corpus, module_imports=self.mod_imports, expand_defs=False, max_depth=2
@@ -533,15 +709,23 @@ class TestFiveBaselineFinders(unittest.TestCase):
         self.assertIn("bellCorrelator", res2["expanded_identifiers"])
         self.assertIn("PhysProof.Quantum.BellBounds", res2["scanned_modules"])
 
-    def test_most_used_finder_filters_ubiquitous_and_high_doc_freq(self) -> None:
-        # Build 12 practice goals where `Eq.refl` and `PhysProof.Quantum.chshWrapper` appear everywhere,
-        # while `bellCorrelator_tsirelson_bound` appears 7/12 times (<= 0.80) and `su2TraceKernel_upper` 4/12.
+    def test_most_used_finder_matches_r8_extract_29_primitives_5pct_cutoff_and_manifest(self) -> None:
+        self.assertEqual(len(CORE_UBIQUITOUS_PRIMITIVES), 29)
+        self.assertAlmostEqual(UBIQUITOUS_DOC_FREQ_THRESHOLD, 0.05)
+
+        # Build 40 training goals:
+        # - `Eq.refl`, `rfl`, `Classical.choice`: core 29 primitives -> dropped
+        # - `PhysProof.Quantum.chshWrapper`: in 5/40 = 12.5% (> 5%) -> dropped
+        # - `PhysProof.Quantum.bellCorrelator_tsirelson_bound`: in 2/40 = 5.0% (<= 5%) -> KEPT (rank 1)
+        # - `PhysProof.YangMills.su2TraceKernel_upper`: in 1/40 = 2.5% (<= 5%) -> KEPT (rank 2)
         train_goals: list[GoalRecord] = []
-        for idx in range(12):
-            gold = ["Eq.refl", "OfNat.ofNat", "PhysProof.Util.plumbing_tag", "PhysProof.Quantum.chshWrapper"]
-            if idx < 7:
+        for idx in range(40):
+            gold = ["Eq.refl", "rfl", "Classical.choice", "PhysProof.Util.plumbing_tag"]
+            if idx < 5:
+                gold.append("PhysProof.Quantum.chshWrapper")
+            if idx < 2:
                 gold.append("PhysProof.Quantum.bellCorrelator_tsirelson_bound")
-            if idx < 4:
+            if idx == 0:
                 gold.append("PhysProof.YangMills.su2TraceKernel_upper")
             train_goals.append(
                 GoalRecord(
@@ -551,31 +735,40 @@ class TestFiveBaselineFinders(unittest.TestCase):
                     gold_premises=tuple(gold),
                 )
             )
-        finder = MostUsedFinder.from_training_goals(self.corpus, train_goals, max_doc_freq_ratio=0.80)
+        finder = MostUsedFinder.from_training_goals(self.corpus, train_goals)
         ranked = finder.rank(self.exam_goals[1], k=5)
         names = [n for n, _ in ranked]
-        # Ubiquitous list + is_ubiquitous + >80% doc freq (`chshWrapper` at 12/12) MUST all be filtered
         self.assertNotIn("Eq.refl", names)
-        self.assertNotIn("OfNat.ofNat", names)
+        self.assertNotIn("rfl", names)
         self.assertNotIn("Classical.choice", names)
         self.assertNotIn("PhysProof.Util.plumbing_tag", names)
         self.assertNotIn("PhysProof.Quantum.chshWrapper", names)
-        # Top-2 popular non-ubiquitous theorems must appear in exact frequency order
         self.assertEqual(names[0], "PhysProof.Quantum.bellCorrelator_tsirelson_bound")
         self.assertEqual(names[1], "PhysProof.YangMills.su2TraceKernel_upper")
 
+        # Explicit ubiquitous manifest drops additional manifest-listed entries
+        manifest_finder = MostUsedFinder.from_training_goals(
+            self.corpus,
+            train_goals,
+            ubiquitous_manifest={"dropped_all": ["PhysProof.Quantum.bellCorrelator_tsirelson_bound"]},
+        )
+        m_names = [n for n, _ in manifest_finder.rank(self.exam_goals[1], k=5)]
+        self.assertNotIn("PhysProof.Quantum.bellCorrelator_tsirelson_bound", m_names)
+        self.assertEqual(m_names[0], "PhysProof.YangMills.su2TraceKernel_upper")
+
 
 class TestNameHiddenAnonymization(unittest.TestCase):
-    """Task 2.2: Deterministic name-hiding wipes names while preserving `Expr` graph isomorphism."""
+    """Task 2.2 + M2: Zero-leak anonymization across const/proj/fvar/lit/binders + shuffled corpus."""
 
     def setUp(self) -> None:
         self.corpus, _, self.practice_goals, self.exam_goals = _build_synthetic_mini_corpus()
 
-    def test_anonymizer_deterministic_wipes_names_and_preserves_graph_isomorphism(self) -> None:
+    def test_anonymizer_deterministic_wipes_all_leaks_shuffles_and_preserves_isomorphism(self) -> None:
         goal = self.practice_goals[0]
         b1 = anonymize_corpus_and_goal(self.corpus, goal, salt="test-salt-r8")
         b2 = anonymize_corpus_and_goal(self.corpus, goal, salt="test-salt-r8")
         self.assertEqual(b1.symbol_map, b2.symbol_map)
+        self.assertEqual(b1.lit_map, b2.lit_map)
         self.assertEqual(b1.goal, b2.goal)
         self.assertEqual(b1.corpus, b2.corpus)
 
@@ -589,8 +782,10 @@ class TestNameHiddenAnonymization(unittest.TestCase):
             b1.symbol_map["PhysProof.Quantum.bellCorrelator"],
             b1.symbol_map["bellCorrelator"],
         )
+        # `proj.type_name` is in `symbol_map` and anonymized consistently across corpus & goal
+        self.assertIn("PhysProof.Quantum.BellStateStruct", b1.symbol_map)
 
-        # Module, theorem_name, source_module, imports, and origin strings are completely stripped
+        # Module, theorem_name, source_module, imports, and origin strings are stripped
         self.assertEqual(b1.goal.theorem_name, "")
         self.assertEqual(b1.goal.source_module, "")
         self.assertEqual(b1.goal.imports, ())
@@ -598,7 +793,17 @@ class TestNameHiddenAnonymization(unittest.TestCase):
             self.assertEqual(rec.module, "")
             self.assertEqual(rec.origin, "")
 
-        # Zero substring leakage of original domain / theorem / module names
+        # Deterministic corpus shuffle destroys original `(library, module, name)` index ordering
+        orig_mapped_order = [b1.symbol_map.get(r.name, r.name) for r in self.corpus]
+        anon_actual_order = [r.name for r in b1.corpus]
+        self.assertEqual(set(orig_mapped_order), set(anon_actual_order))
+        self.assertNotEqual(orig_mapped_order, anon_actual_order)
+        # Non-monotonic relative to original indices
+        orig_pos = {name: idx for idx, name in enumerate(orig_mapped_order)}
+        perm_indices = [orig_pos[n] for n in anon_actual_order]
+        self.assertNotEqual(perm_indices, sorted(perm_indices))
+
+        # Zero substring leakage across const, proj.type_name, fvar, lit, binders, modules, names
         serialized = json.dumps(
             {
                 "goal_stmt": b1.goal.statement,
@@ -619,33 +824,67 @@ class TestNameHiddenAnonymization(unittest.TestCase):
         )
         for forbidden_substr in (
             "PhysProof",
+            "TauCeti",
             "Quantum",
             "bellCorrelator",
             "chshWrapper",
             "tsirelson",
             "chsh_upper_check",
+            "BellStateStruct",
+            "localWitnessFVar",
+            "goalFVar",
+            "secretLabel",
+            "goalSecretString",
+            "physProofHamiltonian",
+            "physProofGoalBinder",
+            "physProofState",
+            "physProofBinder",
             "alexandrovIntervalCard",
             "wilsonPlaquetteAction",
             "landauerErasureCost",
         ):
             self.assertNotIn(forbidden_substr, serialized)
 
-        # Strict Expr graph isomorphism holds on both goal and corpus records
-        self.assertTrue(verify_expr_graph_isomorphism(goal.expr_graph, b1.goal.expr_graph, b1.symbol_map))
+        # Strict Expr graph isomorphism holds on both goal and corpus records (incl. proj/fvar/lit/binder)
+        self.assertTrue(
+            verify_expr_graph_isomorphism(
+                goal.expr_graph, b1.goal.expr_graph, b1.symbol_map, lit_map=b1.lit_map
+            )
+        )
         orig_chsh = next(r for r in self.corpus if r.name == "PhysProof.Quantum.chshWrapper")
         anon_chsh = next(r for r in b1.corpus if r.name == b1.symbol_map["PhysProof.Quantum.chshWrapper"])
         self.assertTrue(
-            verify_expr_graph_isomorphism(orig_chsh.expr_graph, anon_chsh.expr_graph, b1.symbol_map)
+            verify_expr_graph_isomorphism(
+                orig_chsh.expr_graph, anon_chsh.expr_graph, b1.symbol_map, lit_map=b1.lit_map
+            )
         )
 
-        # Tampering with graph topology or constant label breaks isomorphism check
-        tampered = json.loads(json.dumps(b1.goal.expr_graph))
-        tampered["edges"].pop()
-        self.assertFalse(verify_expr_graph_isomorphism(goal.expr_graph, tampered, b1.symbol_map))
+        # Tampering with topology OR leaking proj.type_name breaks isomorphism check
+        tampered_edge = json.loads(json.dumps(b1.goal.expr_graph))
+        tampered_edge["edges"].pop()
+        self.assertFalse(verify_expr_graph_isomorphism(goal.expr_graph, tampered_edge, b1.symbol_map))
+
+        tampered_proj = json.loads(json.dumps(b1.goal.expr_graph))
+        for nd in tampered_proj["nodes"]:
+            if nd["kind"] == "proj":
+                nd["type_name"] = "PhysProof.Quantum.BellStateStruct"
+        self.assertFalse(verify_expr_graph_isomorphism(goal.expr_graph, tampered_proj, b1.symbol_map))
+
+    def test_anonymizer_blocks_proj_fvar_lit_and_binder_leaks(self) -> None:
+        # Dedicated negative control for `r8_teach_anon_proj_type_leak_disabled` mutant
+        goal = self.practice_goals[0]
+        bundle = anonymize_corpus_and_goal(self.corpus, goal, salt="proj-leak-check")
+        proj_nodes = [n for n in bundle.goal.expr_graph["nodes"] if n["kind"] == "proj"]
+        self.assertEqual(len(proj_nodes), 1)
+        self.assertRegex(proj_nodes[0]["type_name"], r"^C_\d{5,}$")
+        self.assertNotIn("PhysProof", proj_nodes[0]["type_name"])
+        self.assertTrue(
+            verify_expr_graph_isomorphism(
+                goal.expr_graph, bundle.goal.expr_graph, bundle.symbol_map, lit_map=bundle.lit_map
+            )
+        )
 
     def test_name_match_degrades_to_chance_when_names_hidden_while_bm25_retains_structure(self) -> None:
-        # Use goals whose gold theorems do NOT appear as constants in the goal statement itself,
-        # only share statement constants (e.g., `tsirelsonCap`, `myrheimMeyerFrac`).
         goals = [
             GoalRecord(
                 goal_id="g_struct_1",
@@ -668,23 +907,19 @@ class TestNameHiddenAnonymization(unittest.TestCase):
                 gold_premises=("PhysProof.Causet.myrheimMeyer_dim_bound",),
             ),
         ]
-        # On named corpus, NameMatchFinder succeeds via symbol/namespace overlap
         ev_named = evaluate_finder(NameMatchFinder(self.corpus), goals, k=5)
         self.assertEqual(ev_named["mean_recall_at_k"], 1.0)
 
-        # On anonymized corpus, candidate theorem names are opaque IDs absent from goal statements
-        # and module strings are stripped -> NameMatchFinder collapses to 0.0!
         anon = anonymize_corpus_and_goals(self.corpus, goals)
         ev_anon_name = evaluate_finder(NameMatchFinder(anon.corpus), anon.goals, k=5)
         self.assertEqual(ev_anon_name["mean_recall_at_k"], 0.0)
 
-        # Meanwhile BM25Finder over statement constants still matches shared C_00xxx structure!
         ev_anon_bm25 = evaluate_finder(BM25Finder(anon.corpus), anon.goals, k=5)
         self.assertEqual(ev_anon_bm25["mean_recall_at_k"], 1.0)
 
 
 class TestAntiLeakageAndAbstention(unittest.TestCase):
-    """Task 2.3 & fail-closed anti-leakage controls (also paired with guard_mutation.py)."""
+    """Task 2.3 + C3: Low-DoF LOOCV abstention gate (PhysProof + TauCeti) & anti-leakage controls."""
 
     def setUp(self) -> None:
         self.corpus, self.mod_imports, self.practice_goals, self.exam_goals = _build_synthetic_mini_corpus()
@@ -701,6 +936,8 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
         gate = AbstentionGate(BM25Finder(self.corpus))
         cal_g = gate.calibrate(self.practice_goals, k=5)
         self.assertEqual(cal_g["practice_split_sha256"], sha)
+        self.assertLessEqual(cal_g["candidate_grid_size"], 25)
+        self.assertEqual(cal_g["cv_method"], "leave_one_out")
         most_used = MostUsedFinder.from_training_goals(self.corpus, self.practice_goals)
         self.assertEqual(most_used.train_split_sha256, sha)
 
@@ -722,14 +959,12 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
                 with self.assertRaises(SplitLeakageError):
                     MostUsedFinder.from_training_goals(self.corpus, [bad_goal])
 
-        # Overlapping forbidden_goal_ids even if split claims "practice"
         with self.assertRaises(SplitLeakageError):
             assert_no_test_split_leakage(
                 self.practice_goals,
                 forbidden_goal_ids={self.practice_goals[0].goal_id},
             )
 
-        # Leaked proof field inside goal mapping
         with self.assertRaises(SplitLeakageError):
             coerce_goal_record(
                 {
@@ -739,7 +974,6 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
                 }
             )
 
-        # TwoStepSearchFinder rejects direct self-module import
         self_imp_goal = GoalRecord(
             goal_id="self_imp",
             theorem_name="foo",
@@ -751,57 +985,71 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
             TwoStepSearchFinder(self.corpus).rank(self_imp_goal, k=5)
 
     def test_abstention_gate_passes_high_confidence_physproof_goal(self) -> None:
-        # Wrap both a baseline finder and a custom neural-style callable
+        # Verifies PhysProof goal, TauCeti goal, TwoStepSearchFinder wrapping (T2 parity), and neural callable!
         pp_goal = self.practice_goals[0]
+        tau_goal = self.practice_goals[1]
+        self.assertLessEqual(len(ABSTENTION_DOMAIN_FRAC_GRID) * len(ABSTENTION_CONFIDENCE_GRID), 25)
+
         bm25_gate = AbstentionGate(
             BM25Finder(self.corpus),
             thresholds=AbstentionThresholds(
-                min_physproof_const_fraction=0.25,
-                min_top1_score=1.0,
-                min_top1_top5_margin=0.5,
-                max_top10_entropy=0.95,
+                min_physproof_or_tauceti_const_fraction=0.20,
+                min_confidence=0.10,
             ),
         )
         dec = bm25_gate.decide(pp_goal, k=5)
         self.assertTrue(dec.show_premises)
         self.assertFalse(dec.abstained)
         self.assertEqual(dec.reasons, ())
-        self.assertGreater(dec.features.physproof_const_fraction, 0.5)
+        self.assertGreater(dec.features.physproof_or_tauceti_const_fraction, 0.5)
         self.assertGreater(len(bm25_gate.rank(pp_goal, k=5)), 0)
 
-        # Neural callable wrapper check
+        # C3: TauCeti goal recognized as domain goal (`physproof_or_tauceti_const_fraction == 1.0`)
+        dec_tau = bm25_gate.decide(tau_goal, k=5)
+        self.assertTrue(dec_tau.show_premises)
+        self.assertAlmostEqual(dec_tau.features.physproof_or_tauceti_const_fraction, 1.0, places=6)
+
+        # C3: Wraps `TwoStepSearchFinder` identically to neural finders (T2 parity)
+        twostep_gate = AbstentionGate(
+            TwoStepSearchFinder(self.corpus, module_imports=self.mod_imports),
+            thresholds=AbstentionThresholds(
+                min_physproof_or_tauceti_const_fraction=0.20,
+                min_confidence=0.10,
+            ),
+        )
+        dec_ts = twostep_gate.decide(pp_goal, k=5)
+        self.assertTrue(dec_ts.show_premises)
+        self.assertGreater(len(twostep_gate.rank(pp_goal, k=5)), 0)
+
+        # Scale invariance check: multiplying all scores by 100.0 leaves `scale_invariant_confidence` unchanged
+        raw_a = [("a", 0.92), ("b", 0.30), ("c", 0.05), ("d", 0.01), ("e", 0.01)]
+        raw_b = [(n, s * 100.0) for n, s in raw_a]
+        f_a = compute_abstention_features(pp_goal, raw_a)
+        f_b = compute_abstention_features(pp_goal, raw_b)
+        self.assertAlmostEqual(f_a.scale_invariant_confidence, f_b.scale_invariant_confidence, places=6)
+        self.assertAlmostEqual(f_a.top1_zscore, f_b.top1_zscore, places=6)
+
         def dummy_neural_finder(_g: GoalRecord, _k: int) -> list[tuple[str, float]]:
-            return [
-                ("PhysProof.Quantum.bellCorrelator_tsirelson_bound", 0.92),
-                ("PhysProof.Quantum.chshWrapper", 0.30),
-                ("PhysProof.Quantum.bellCorrelator_symm", 0.05),
-                ("Mathlib.Misc.Distractor1.unrelatedLemma_1", 0.01),
-                ("Mathlib.Misc.Distractor2.unrelatedLemma_2", 0.01),
-            ]
+            return raw_a
 
         neural_gate = AbstentionGate(
             dummy_neural_finder,
             thresholds=AbstentionThresholds(
-                min_physproof_const_fraction=0.20,
-                min_top1_score=0.50,
-                min_top1_top5_margin=0.20,
-                max_top10_entropy=0.85,
+                min_physproof_or_tauceti_const_fraction=0.20,
+                min_confidence=0.25,
             ),
         )
-        n_dec = neural_gate.decide(pp_goal, k=3)
-        self.assertTrue(n_dec.show_premises)
+        self.assertTrue(neural_gate.decide(pp_goal, k=3).show_premises)
         self.assertEqual(len(neural_gate.rank(pp_goal, k=3)), 3)
 
     def test_abstention_gate_abstains_on_mathlib_and_low_conf_goals(self) -> None:
         thresholds = AbstentionThresholds(
-            min_physproof_const_fraction=0.10,
-            min_top1_score=0.50,
-            min_top1_top5_margin=0.15,
-            max_top10_entropy=0.90,
+            min_physproof_or_tauceti_const_fraction=0.10,
+            min_confidence=0.25,
         )
 
-        # 1. Pure-Mathlib goal (physproof_const_fraction == 0.0) -> MUST abstain (`[]`)
-        mathlib_goal = self.practice_goals[4]
+        # 1. Pure-Mathlib goal -> MUST abstain (`[]`)
+        mathlib_goal = self.practice_goals[-1]
 
         def peaked_finder(_g: GoalRecord, _k: int) -> list[tuple[str, float]]:
             return [
@@ -816,50 +1064,49 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
         dec_m = g_mathlib.decide(mathlib_goal, k=5)
         self.assertTrue(dec_m.abstained)
         self.assertFalse(dec_m.show_premises)
-        self.assertIn("low_physproof_const_fraction", dec_m.reasons)
-        self.assertEqual(dec_m.features.physproof_const_fraction, 0.0)
+        self.assertIn("low_physproof_or_tauceti_const_fraction", dec_m.reasons)
+        self.assertEqual(dec_m.features.physproof_or_tauceti_const_fraction, 0.0)
         self.assertEqual(g_mathlib.rank(mathlib_goal, k=5), [])
 
-        # 2. PhysProof goal with flat/noisy low-confidence predictions -> MUST abstain (`[]`)
+        # 2. PhysProof goal with flat/noisy predictions -> MUST abstain (`[]`)
         pp_goal = self.practice_goals[0]
 
-        def flat_low_conf_finder(_g: GoalRecord, _k: int) -> list[tuple[str, float]]:
+        def flat_finder(_g: GoalRecord, _k: int) -> list[tuple[str, float]]:
             return [(f"Mathlib.Misc.Distractor{i}.unrelatedLemma_{i}", 0.10) for i in range(1, 11)]
 
-        g_flat = AbstentionGate(flat_low_conf_finder, thresholds=thresholds)
+        g_flat = AbstentionGate(flat_finder, thresholds=thresholds)
         dec_f = g_flat.decide(pp_goal, k=5)
         self.assertTrue(dec_f.abstained)
-        self.assertIn("low_top1_score", dec_f.reasons)
-        self.assertIn("low_top1_top5_margin", dec_f.reasons)
-        self.assertIn("high_top10_entropy", dec_f.reasons)
-        self.assertAlmostEqual(dec_f.features.top10_entropy, 1.0, places=5)
+        self.assertIn("low_scale_invariant_confidence", dec_f.reasons)
+        self.assertAlmostEqual(dec_f.features.scale_invariant_confidence, 0.0, places=5)
         self.assertEqual(g_flat.rank(pp_goal, k=5), [])
 
-        # 3. Practice calibration learns to abstain on pure-Mathlib hurt goals and show on PhysProof help goals
+        # 3. Low-DoF LOOCV calibration improves utility & abstains on pure-Mathlib hurt goals
         help_labels = {
             "prac_quantum_1": 1.0,
+            "prac_tauceti_1": 1.0,
             "prac_causet_1": 1.0,
             "prac_ym_1": 1.0,
             "prac_thermo_1": 1.0,
             "prac_mathlib_pure_1": -2.0,
+            "prac_mathlib_pure_2": -2.0,
         }
         cal_gate = AbstentionGate(BM25Finder(self.corpus))
         cal_summary = cal_gate.calibrate(self.practice_goals, help_labels=help_labels, k=5)
-        self.assertGreater(cal_summary["calibrated_utility"], cal_summary["always_show_utility"])
+        self.assertLessEqual(cal_summary["candidate_grid_size"], 25)
+        self.assertEqual(cal_summary["cv_method"], "leave_one_out")
+        self.assertGreater(cal_summary["loocv_utility"], cal_summary["always_show_utility"])
         self.assertEqual(cal_gate.rank(mathlib_goal, k=5), [])
         self.assertGreater(len(cal_gate.rank(pp_goal, k=5)), 0)
 
-        # Negative logit softmax entropy sanity check
-        feats_neg = compute_abstention_features(
-            pp_goal, [("a", -1.0), ("b", -1.0), ("c", -1.0)]
-        )
+        feats_neg = compute_abstention_features(pp_goal, [("a", -1.0), ("b", -1.0), ("c", -1.0)])
         self.assertAlmostEqual(feats_neg.top10_entropy, 1.0, places=5)
 
 
 class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
-    """Task 2.4: Exact Recall@k, MRR, Paired Bootstrap CI (T1/T3), and Exact McNemar (T2)."""
+    """Task 2.4 + C2 + M4 + M5 + Minor #2: Exact stats, empty-gold/sorry exclusion, module-clustered CI, T3 control."""
 
-    def test_recall_at_k_and_mrr_exact_and_deduplicated(self) -> None:
+    def test_recall_at_k_mrr_and_evaluate_finder_excludes_empty_gold_and_sorry(self) -> None:
         ranked = [("a", 3.0), ("a", 2.5), ("b", 2.0), ("c", 1.0)]
         self.assertAlmostEqual(recall_at_k(ranked, ["b", "c"], k=2), 0.5)
         self.assertAlmostEqual(recall_at_k(ranked, ["b", "c"], k=3), 1.0)
@@ -869,8 +1116,29 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertEqual(recall_at_k(ranked, ["a"], k=0), 0.0)
         self.assertEqual(mrr(ranked, ["missing"]), 0.0)
 
+        # C2/M4: `evaluate_finder` excludes `gold == []` and `sorryAx` records from mean Recall@k!
+        dummy = lambda _g, _k: [("target_a", 1.0)]
+        mixed_goals = [
+            GoalRecord(goal_id="g_ok", statement="x", gold_premises=("target_a",), source_module="M1"),
+            GoalRecord(goal_id="g_empty", statement="x", gold_premises=(), source_module="M2"),
+            GoalRecord(goal_id="g_sorry_gold", statement="x", gold_premises=("sorryAx",), source_module="M3"),
+            GoalRecord(
+                goal_id="g_sorry_flag",
+                statement="x",
+                gold_premises=("target_a",),
+                has_sorry=True,
+                source_module="M4",
+            ),
+        ]
+        ev = evaluate_finder(dummy, mixed_goals, k=5)
+        self.assertEqual(ev["total_goals"], 4)
+        self.assertEqual(ev["n_goals"], 1)
+        self.assertEqual(ev["excluded_empty_gold_count"], 1)
+        self.assertEqual(ev["excluded_sorry_count"], 2)
+        self.assertEqual(ev["mean_recall_at_k"], 1.0)
+        self.assertEqual(ev["mean_mrr"], 1.0)
+
     def test_exact_mcnemar_two_sided_parity_with_round7(self) -> None:
-        # Round 7 exact benchmark reference values
         r_5_1 = exact_mcnemar_two_sided(5, 1)
         self.assertAlmostEqual(r_5_1["p_value_two_sided"], 0.21875, places=8)
         self.assertFalse(r_5_1["significant_at_alpha"])
@@ -881,67 +1149,118 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertTrue(r_6_0["significant_at_alpha"])
         self.assertTrue(r_6_0["meets_t2_gate"])
 
-        # Significant in WRONG direction (0 wins, 6 losses) must NOT pass T2 gate
         r_0_6 = exact_mcnemar_two_sided(0, 6)
         self.assertAlmostEqual(r_0_6["p_value_two_sided"], 0.03125, places=8)
         self.assertTrue(r_0_6["significant_at_alpha"])
         self.assertFalse(r_0_6["meets_t2_gate"])
 
-        # Exact parity with `forge.engine_runner.exact_mcnemar_two_sided`
         for b, c in ((0, 0), (1, 1), (2, 0), (4, 0), (5, 1), (6, 0), (8, 1), (7, 2), (10, 3)):
             ours = exact_mcnemar_two_sided(b, c)
             ref = er.exact_mcnemar_two_sided(b, c)
             self.assertEqual(ours["p_value_two_sided"], ref["p_value_two_sided"])
             self.assertEqual(ours["significant_at_alpha"], ref["significant_at_alpha"])
 
-        # Fail-closed input validation
         for bad_b, bad_c in ((-1, 0), (0, -1), (True, 1), (1, False)):
             with self.assertRaises(TeachBaselinesError):
                 exact_mcnemar_two_sided(bad_b, bad_c)  # type: ignore[arg-type]
         with self.assertRaises(TeachBaselinesError):
             exact_mcnemar_two_sided(5, 1, alpha=1.2)
 
-    def test_paired_bootstrap_ci_t1_t3_and_bundle_receipt(self) -> None:
-        # Clear +12 pp lift -> passes both T1 (>= +5pp) and T3 (>= +3pp)
+    def test_module_clustered_bootstrap_ci_and_positive_t1_t2_t3_gates(self) -> None:
         base = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
+        modules = [f"PhysProof.Mod{i % 5}" for i in range(len(base))]
         cand_t1 = [min(1.0, x + 0.12) for x in base]
-        ci1 = paired_bootstrap_ci(cand_t1, base, n_boot=10000, seed=12345)
-        ci1_repeat = paired_bootstrap_ci(cand_t1, base, n_boot=10000, seed=12345)
+        g3_ctrl = [min(1.0, x + 0.02) for x in base]
+        g3 = [min(1.0, x + 0.07) for x in base]
+
+        ci1 = paired_bootstrap_ci(cand_t1, base, n_boot=5000, seed=12345)
+        ci1_repeat = paired_bootstrap_ci(cand_t1, base, n_boot=5000, seed=12345)
         self.assertEqual(ci1, ci1_repeat)
         self.assertTrue(ci1["ci_gt_zero"])
         self.assertTrue(ci1["meets_t1_gate"])
-        self.assertTrue(ci1["meets_t3_gate"])
-        self.assertAlmostEqual(ci1["observed_delta_pp"], 12.0, places=3)
 
-        # Clear +4 pp lift -> fails T1 (< 5pp), passes T3 (>= 3pp)
-        cand_t3 = [min(1.0, x + 0.04) for x in base]
-        ci3 = paired_bootstrap_ci(cand_t3, base, n_boot=10000, seed=12345)
-        self.assertTrue(ci3["ci_gt_zero"])
-        self.assertFalse(ci3["meets_t1_gate"])
-        self.assertTrue(ci3["meets_t3_gate"])
+        cl1 = module_clustered_bootstrap_ci(cand_t1, base, modules, n_boot=5000, seed=12345)
+        self.assertEqual(cl1["n_clusters"], 5)
+        self.assertAlmostEqual(cl1["observed_delta"], ci1["observed_delta"], places=6)
+        self.assertTrue(cl1["ci_gt_zero"])
+        self.assertTrue(cl1["meets_t1_gate"])
 
-        # Balanced noise -> fails both gates
-        noisy_a = [0.5 + (0.05 if i % 2 == 0 else -0.05) for i in range(20)]
-        noisy_b = [0.5] * 20
-        ci_noise = paired_bootstrap_ci(noisy_a, noisy_b, n_boot=5000, seed=99)
-        self.assertFalse(ci_noise["ci_gt_zero"])
-        self.assertFalse(ci_noise["meets_t1_gate"])
-        self.assertFalse(ci_noise["meets_t3_gate"])
+        # Concentrated lift in only 1 of 5 modules has wider module-clustered CI crossing 0
+        conc_a = [1.0 if i % 5 == 0 else 0.5 for i in range(20)]
+        conc_b = [0.5] * 20
+        cl_conc = module_clustered_bootstrap_ci(conc_a, conc_b, modules, n_boot=5000, seed=7)
+        self.assertLessEqual(cl_conc["ci_low"], 0.0)
+        self.assertFalse(cl_conc["ci_gt_zero"])
 
-        # Bundled zero-PII T1/T2/T3 receipt
+        # Positive control for T1/T2/T3 self-improvement gate + M5 receipt invariants + model policy
         report = evaluate_t1_t2_t3_gates(
             t1_candidate_scores=cand_t1,
             t1_baseline_scores=base,
             t2_b_wins=6,
             t2_c_losses=0,
-            t3_candidate_scores=cand_t3,
-            t3_baseline_scores=base,
+            g3_scores=g3,
+            g1_scores=base,
+            g3_ctrl_scores=g3_ctrl,
+            t1_modules=modules,
+            t3_modules=modules,
+            prover_model="Gemini Neon (XHigh)",
             n_boot=2000,
         )
         self.assertTrue(report["all_passed"])
+        self.assertIn("t3_self_improvement_gate", report)
+        self.assertNotIn("t3_abstention_or_delta_gate", report)
+        self.assertTrue(report["t3_self_improvement_gate"]["meets_t3_gate"])
+        self.assertTrue(report["t3_self_improvement_gate"]["beats_g3_ctrl_ci_gt_zero"])
+        self.assertEqual(report["epistemic_label"], EPISTEMIC_LABEL)
+        self.assertEqual(report["kernel_authority"], KERNEL_AUTHORITY)
+        self.assertFalse(report["autonomous_rsi_default_enabled"])
+        self.assertEqual(report["prover_model"], "Gemini Neon (XHigh)")
+        self.assertIn("module_clustered_ci", report["t1_retrieval_gate"])
+        self.assertIn("g3_vs_g3_ctrl_module_clustered_ci", report["t3_self_improvement_gate"])
         assert_zero_pii(json.dumps(report, sort_keys=True), context="test_t1_t2_t3")
 
-        # Invalid inputs fail closed
+        # Invalid cluster count fails closed
+        with self.assertRaises(TeachBaselinesError):
+            module_clustered_bootstrap_ci([0.5, 0.6], [0.4, 0.5], ["OnlyMod", "OnlyMod"])
+
+    def test_t3_self_improvement_gate_rejects_unbeaten_g3_ctrl_and_banned_models(self) -> None:
+        # Negative control for `r8_teach_t3_ctrl_gate_disabled`:
+        # `g3` beats `g1` by +10 pp, BUT `g3_ctrl` ALSO achieves +10 pp (no real self-improvement!) -> MUST FAIL T3!
+        g1 = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
+        g3 = [min(1.0, x + 0.10) for x in g1]
+        g3_ctrl_tied = list(g3)
+        report = evaluate_t1_t2_t3_gates(
+            t1_candidate_scores=g3,
+            t1_baseline_scores=g1,
+            t2_b_wins=6,
+            t2_c_losses=0,
+            g3_scores=g3,
+            g1_scores=g1,
+            g3_ctrl_scores=g3_ctrl_tied,
+            n_boot=2000,
+        )
+        self.assertTrue(report["t3_self_improvement_gate"]["beats_g1_by_3pp_ci_gt_zero"])
+        self.assertFalse(report["t3_self_improvement_gate"]["beats_g3_ctrl_ci_gt_zero"])
+        self.assertFalse(report["t3_self_improvement_gate"]["meets_t3_gate"])
+        self.assertFalse(report["all_passed"])
+
+        # M5: Banned/non-standard models rejected fail-closed by model_policy
+        for bad_model in ("flash", "Gemini Carbon (High)", "Gemini 4 Argon"):
+            with self.subTest(bad_model=bad_model):
+                with self.assertRaises(ModelPolicyViolationError):
+                    evaluate_t1_t2_t3_gates(
+                        t1_candidate_scores=g3,
+                        t1_baseline_scores=g1,
+                        t2_b_wins=6,
+                        t2_c_losses=0,
+                        g3_scores=g3,
+                        g1_scores=g1,
+                        g3_ctrl_scores=g1,
+                        prover_model=bad_model,
+                        n_boot=500,
+                    )
+
+        # Invalid bootstrap inputs fail closed
         with self.assertRaises(TeachBaselinesError):
             paired_bootstrap_ci([], [])
         with self.assertRaises(TeachBaselinesError):
@@ -950,6 +1269,27 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             paired_bootstrap_ci([math.nan, 0.5], [0.5, 0.5])
         with self.assertRaises(TeachBaselinesError):
             paired_bootstrap_ci([True, False], [0.0, 1.0])  # type: ignore[list-item]
+
+    def test_cli_dry_run_branch_is_real(self) -> None:
+        # Minor #2: no flag prints usage/help (NOT dry-run JSON); `--dry-run` prints JSON receipt
+        buf_help = io.StringIO()
+        with redirect_stdout(buf_help):
+            rc_help = baselines_cli_main([])
+        self.assertEqual(rc_help, 0)
+        self.assertIn("--dry-run", buf_help.getvalue())
+        self.assertNotIn("reference_mcnemar_5_1", buf_help.getvalue())
+
+        buf_dry = io.StringIO()
+        with redirect_stdout(buf_dry):
+            rc_dry = baselines_cli_main(["--dry-run"])
+        self.assertEqual(rc_dry, 0)
+        parsed = json.loads(buf_dry.getvalue())
+        self.assertEqual(parsed["epistemic_label"], "computed_not_proved")
+        self.assertEqual(parsed["kernel_authority"], 0)
+        self.assertFalse(parsed["autonomous_rsi_default_enabled"])
+        self.assertEqual(parsed["core_ubiquitous_primitives_count"], 29)
+        self.assertLessEqual(parsed["abstention_grid_size"], 25)
+        assert_zero_pii(buf_dry.getvalue(), context="test_cli_dry_run")
 
 
 if __name__ == "__main__":
