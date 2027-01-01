@@ -5424,6 +5424,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_map6_layered_order_sums_n24.TestMap6PilotAndReceiptGuards.test_receipt_rejects_pii_leak",
         description="Disables zero-PII scrub guard in MAP-6 receipt validator",
     ),
+    # --- campaigns/r8_area_instrument.py ---
+    GuardMutant(
+        mutant_id="r8_area_boson_cond_cliff_disabled",
+        rel_path="campaigns/r8_area_instrument.py",
+        anchor="    if max_cond > config.boson_max_cond:",
+        replacement="    if False and max_cond > config.boson_max_cond:",
+        positive_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_boson_fp64_guard_positive_control",
+        negative_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_boson_fp64_guard_rejects_cond_cliff",
+        description="Disables bosonic FP64 condition-number cliff guard in Round 8 AREA instrument",
+    ),
+    GuardMutant(
+        mutant_id="r8_area_a2_doubling_stability_disabled",
+        rel_path="campaigns/r8_area_instrument.py",
+        anchor="                doubling_ok = doubling_rel_change < max_doubling_rel_change",
+        replacement="                doubling_ok = True",
+        positive_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_a2_positive_control_log_violation",
+        negative_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_a2_rejects_doubling_drift_over_10pct",
+        description="Disables A2 < 10% max-size doubling stability guard in Round 8 AREA evaluator",
+    ),
+    GuardMutant(
+        mutant_id="r8_area_a3_min_starts_disabled",
+        rel_path="campaigns/r8_area_instrument.py",
+        anchor="        if n_starts < min_starts:",
+        replacement="        if False and n_starts < min_starts:",
+        positive_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_a3_positive_control_three_methods",
+        negative_test="tests.test_r8_area_instrument.TestR8AreaGuardsAndVerdicts.test_a3_rejects_fewer_than_50_starts",
+        description="Disables A3 >= 50 starts guard in Round 8 AREA search-agreement evaluator",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
