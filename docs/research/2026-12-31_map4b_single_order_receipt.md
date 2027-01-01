@@ -25,7 +25,7 @@
      closely matching the exact analytical U-statistic slope over the same 5 curvatures (`-3.792 ± 0.042`, prefactor `2,764`, $R^2 = 0.9996$; asymptoting to $(H\tau)^{-4}$ as $H\tau \to 0$).
    - At ultra-mild curvature **`H τ = 0.25`** ($R\tau^2 = 0.75$, $+0.83\%$ shift in $f_2$), held-out accuracy at `N = 131,072` reaches **`76.50%`** (`[73.77%, 79.02%]`, matching the analytical prediction `77.40%`), confirming that halving the curvature pushes $N_{95}$ up by roughly $16\times$ to $\sim 6.3 \times 10^5$ dots.
 3. **Simplest Invariant Wins (`f_2` Beats `f_3`, `s_14`, Links `N_0`, and 1-Intervals `N_1`):**
-   - Across **every** curvature strength, the simple comparable-pair ordering fraction `f_2` achieved a lower `N_95` than the 3-chain fraction `f_3` and the cone-root sum `s_14`, and matched or beat the bit-parallel link fraction `f_link` ($N_0$) and 1-interval fraction `f_1int` ($N_1$) on the pre-registered diagnostic sub-grid (`N = 40..2,560`).
+   - Across **every** curvature strength, the simple comparable-pair ordering fraction `f_2` achieved a strictly lower `N_95` than the 3-chain fraction `f_3` and the cone-root sum `s_14`, and performed comparably to the bit-parallel link fraction `f_link` ($N_0$) and 1-interval fraction `f_1int` ($N_1$) on the pre-registered diagnostic sub-grid (`N = 40..2,560`, where `f_1int` edged `f_2` on 4/12 cells and `f_link` on 1/12 within `M_test = 200` sampling noise; Table 3.2).
 
 ---
 
@@ -35,7 +35,7 @@
 | :--- | :--- | :--- |
 | **Gate 1 (4-Volume Matching)** | Analytical $V_{\text{flat}}(L_{\text{flat}}) = V_{\text{dS}}(\chi)$ vs 64-point 2D Gauss–Legendre $\int \Omega^2 d^4x$ across all 6 `H τ` | **PASS** — `max_rel_err = 1.14e-14 <= 1e-12` |
 | **Gate 2 (Independent CPU Oracle)** | Pure-Python CPU verifier (`int.bit_count()`, zero shared GPU code) vs fast-FP64 GPU, pure-FP64 GPU, and bit-parallel `N_0`/`N_1` GPU across `9` cases (`N = 80, 320, 1000`, flat & dS) | **PASS** — `max_int_diff = 0` (`outdeg`, `indeg`, $C_2$, $C_3$, $N_0$, $N_1$); `max_rel_fp64_diff = 1.73e-16 <= 1e-12` |
-| **Gate 3 (Pure-FP64 GPU Parity)** | Tiled FP32-screen + exact FP64 tie-break PTX vs pure IEEE-754 FP64 PTX at `N = 65,536` (`flat`, `H τ = 0.50`, `H τ = 2.00`) | **PASS** — `max_int_diff = 0` across all `3` geometries (`8.6–9.4 ms` fast vs `183 ms` pure FP64) |
+| **Gate 3 (Pure-FP64 GPU Parity)** | Tiled FP32-screen + exact FP64 tie-break PTX vs pure IEEE-754 FP64 PTX at `N = 65,536` (`flat`, `H τ = 0.50`, `H τ = 2.00`) | **PASS** — `max_int_diff = 0` across all `3` geometries (`9.39–9.59 ms` fast vs `183.7 ms` pure FP64) |
 | **Gate 4 (Zero-Leakage Seeds)** | Global disjointness audit across every calibration and held-out test sprinkling seed | **PASS** — `34,400` cal seeds, `84,800` test seeds, `0` duplicates, `0` overlap |
 | **Gate 5 (Flat-vs-Flat Null Control)** | `H τ = 0.00` (independent flat vs flat) at `N ∈ {80, 640, 5120, 40960}`, `1,000` test orders/cell | **PASS** — `max |acc - 0.50| = 0.033 <= 0.055` (`53.30%`, `51.40%`, `47.90%`, `49.00%`) |
 | **Gate 6 (Planted-Signal Controls)** | Strongly curved `H τ = 1.50` (`N = 2,560`) and `H τ = 2.00` (`N = 1,280`) | **PASS** — both **`100.00%`** (`1,000 / 1,000`), Wilson 95% CI **`[99.62%, 100.00%]`** |
@@ -70,20 +70,20 @@
 | `20` | `51.30%` | `[48.20%, 54.39%]` | `51.30%` | `0.5136` | `4.191 vs 4.186` | `51.50%` | `52.50%` | `0.91 s` |
 | `40` | `52.50%` | `[49.40%, 55.58%]` | `52.50%` | `0.5525` | `4.085 vs 4.010` | `55.50%` | `53.60%` | `0.87 s` |
 | `80` | `54.00%` | `[50.90%, 57.07%]` | `54.10%` | `0.5450` | `4.017 vs 3.975` | `52.60%` | `52.90%` | `0.89 s` |
-| `160` | `54.00%` | `[50.90%, 57.07%]` | `54.00%` | `0.5580` | `4.010 vs 3.972` | `55.30%` | `53.60%` | `0.95 s` |
-| `320` | `52.80%` | `[49.70%, 55.88%]` | `53.00%` | `0.5419` | `3.994 vs 3.972` | `51.60%` | `51.70%` | `1.08 s` |
-| `640` | `57.30%` | `[54.21%, 60.33%]` | `57.20%` | `0.6099` | `3.997 vs 3.961` | `58.40%` | `58.30%` | `1.32 s` |
+| `160` | `54.00%` | `[50.90%, 57.07%]` | `54.00%` | `0.5580` | `4.010 vs 3.971` | `55.30%` | `53.60%` | `0.95 s` |
+| `320` | `52.80%` | `[49.70%, 55.88%]` | `53.00%` | `0.5419` | `3.993 vs 3.972` | `51.60%` | `51.70%` | `1.08 s` |
+| `640` | `57.30%` | `[54.21%, 60.33%]` | `57.20%` | `0.6099` | `3.997 vs 3.960` | `58.40%` | `58.30%` | `1.32 s` |
 | `1,280` | `64.30%` | `[61.28%, 67.21%]` | `64.20%` | `0.6860` | `4.001 vs 3.956` | `62.90%` | `62.00%` | `1.72 s` |
 | `2,560` | `62.80%` | `[59.76%, 65.74%]` | `63.20%` | `0.7027` | `4.001 vs 3.965` | `64.30%` | `63.50%` | `2.44 s` |
 | `5,120` | `70.40%` | `[67.50%, 73.15%]` | `70.80%` | `0.7887` | `4.000 vs 3.963` | `70.10%` | `70.50%` | `4.12 s` |
 | `10,240` | `79.80%` | `[77.20%, 82.17%]` | `79.90%` | `0.8859` | `4.000 vs 3.960` | `77.10%` | `77.60%` | `7.12 s` |
-| `20,480` | `89.10%` | `[87.02%, 90.88%]` | `89.60%` | `0.9608` | `4.002 vs 3.961` | `85.90%` | `87.90%` | `14.66 s` |
+| `20,480` | `89.10%` | `[87.02%, 90.88%]` | `89.60%` | `0.9608` | `4.001 vs 3.961` | `85.90%` | `87.90%` | `14.66 s` |
 | `32,768` | `93.20%` | `[91.47%, 94.60%]` | `93.10%` | `0.9849` | `4.000 vs 3.962` | `90.00%` | `91.30%` | `24.51 s` |
 | **`40,960`** | **`95.00%`** | **`[93.47%, 96.19%]`** | `95.30%` | `0.9883` | `4.001 vs 3.961` | `92.80%` | `94.30%` | `31.49 s` |
 | `49,152` | `96.30%` | `[94.94%, 97.30%]` | `96.90%` | `0.9965` | `4.000 vs 3.961` | `95.50%` | `96.40%` | `36.43 s` |
-| **`65,536`** | **`97.80%`** | **`[96.69%, 98.54%]`** | `97.60%` | `0.9982` | `4.000 vs 3.962` | `96.40%` | `96.90%` | `60.56 s` |
+| **`65,536`** | **`97.80%`** | **`[96.69%, 98.54%]`** | `97.60%` | `0.9982` | `4.000 vs 3.961` | `96.40%` | `96.90%` | `60.56 s` |
 | `98,304` | `99.70%` | `[99.12%, 99.90%]` | `99.70%` | `0.9993` | `4.000 vs 3.961` | `99.00%` | `98.80%` | `91.06 s` |
-| `131,072` | `99.90%` | `[99.44%, 99.98%]` | `99.90%` | `1.0000` | `4.000 vs 3.962` | `99.30%` | `99.90%` | `143.99 s` |
+| `131,072` | `99.90%` | `[99.44%, 99.98%]` | `99.90%` | `1.0000` | `4.000 vs 3.961` | `99.30%` | `99.90%` | `143.99 s` |
 
 ### 3.2 Secondary Bit-Parallel Link (`N_0`) & 1-Interval (`N_1`) Diagnostic (`100+100` Cal / `200+200` Test)
 
