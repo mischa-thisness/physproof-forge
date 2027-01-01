@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added (permanent archive, 1 January 2027)
 - **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855667`](https://doi.org/10.5281/zenodo.25855667), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI.
 
+### Added (papers and ORCID iD, 1 January 2027)
+- **Papers, Archive and ORCID iD (`README.md`):** Mischa's ORCID iD, the two preprints and the DOIs of the four repositories, in the text that all of them share.
+
 ### Changed (title)
 - **Title (`CITATION.cff`, `.zenodo.json`):** "CROWN BaB and Pure-CIC0" instead of "CROWN BaB & Pure-CIC0", because ORCID shows the "&" as `&amp;`. The name of the repository and its DOI stay the same.
 
