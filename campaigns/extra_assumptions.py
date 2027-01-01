@@ -11,7 +11,7 @@ master table across:
 
 Every derived numerical quantity is independently recomputed from SI / CODATA 2018 and opened
 cosmological constants via two algebraically distinct formulas (parity `< 1e-10`), accompanied by
-free-choice sensitivity variations, synthetic positive/negative validation controls, and 10
+free-choice sensitivity variations, synthetic positive/negative validation controls, and 11
 fail-closed epistemic/provenance guards backed by add-only mutants in `guards/guard_mutation.py`.
 """
 
@@ -570,7 +570,7 @@ def compute_independent_recomputations() -> tuple[list[DualFormulaCheck], dict[s
             formula_b_desc="((hbar * c / e) / m_0_HUST_eV)^2 / 3",
             value_a=a2_hust_a,
             value_b=a2_hust_b,
-            notes="m_0 > 3.432 meV; corroborates Eot-Wash 2020 within 13%",
+            notes="m_0 > 3.432 meV; corroborates Eot-Wash 2020 within 14% (13.4% higher)",
         )
     )
 
@@ -831,7 +831,7 @@ def compute_independent_recomputations() -> tuple[list[DualFormulaCheck], dict[s
             formula_b_desc="(1 / (4 * pi)) * (m_P / M_sun)^2",
             value_a=log_shift_a,
             value_b=log_shift_b,
-            notes="9.52e-78 (~1e-77), >72 orders below Cassini PPN gamma uncertainty 2.3e-5",
+            notes="9.53e-78 (~1e-77), >72 orders below Cassini PPN gamma uncertainty 2.3e-5",
         )
     )
 
@@ -1003,7 +1003,8 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
                 f"Benchmark alpha=1 with l_p=8.1e-35 m: GQuEST 5 m peak ASD = "
                 f"{ca['gquest_5m_asd_printed_8p1e35_m_rtHz']:.3e} m/sqrt(Hz) "
                 f"(CODATA l_p gives {ca['gquest_5m_asd_codata_m_rtHz']:.3e} m/sqrt(Hz); "
-                f"strain ASD = {ca['strain_asd_alpha1_printed_rtHz_inv']:.3e} Hz^(-1/2) at f_pk ~ 15.6 MHz). "
+                f"strain ASD = {ca['strain_asd_alpha1_printed_rtHz_inv']:.3e} Hz^(-1/2) at "
+                "f_pk ~ 15.6 MHz = 0.26 c / L per arXiv:2404.07524). "
                 "arXiv:2404.07524 Sec. II.B treats alpha as a free O(1) parameter."
             ),
             measured_data_summary=(
@@ -1215,13 +1216,15 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
             name="Classical spacetime metric / postquantum gravity (Oppenheim tradeoff)",
             assumption_short="Metric carries classical information only, enforcing a decoherence-diffusion tradeoff",
             information_reading=(
-                "No quantum entanglement is mediated across classical gravitational states; complete positivity "
-                "of hybrid classical-quantum evolution forces a matrix decoherence-diffusion tradeoff "
-                "(discrete D_1 D_0^(-1) D_1^H <= 2 D_2; continuous tangent-cone CCP exact 1/4 block-PSD and "
-                "two-mass Newtonian (m_2 Delta_a)^2 / 8 <= D_2(p,p) * Gamma in ASSUME-4a normalization)."
+                "No quantum entanglement is mediated across classical gravitational states; the null-vector / "
+                "tangent-cone condition (IsConditionallyCompletelyPositive) on hybrid classical-quantum "
+                "evolution forces a matrix decoherence-diffusion tradeoff (discrete D_1 D_0^(-1) D_1^H <= 2 D_2; "
+                "continuous exact 1/4 block-PSD and two-mass Newtonian (m_2 Delta_a)^2 / 8 <= D_2(p,p) * Gamma "
+                "in ASSUME-4a normalization)."
             ),
             extra_assumptions=(
-                "Spacetime metric carries classical information only under completely positive hybrid dynamics "
+                "Spacetime metric carries classical information only under hybrid dynamics obeying "
+                "the null-vector / tangent-cone condition (IsConditionallyCompletelyPositive) "
                 "(OppenheimDecoherenceTradeoff.lean & ContinuousClassicalQuantumTradeoff.lean)",
             ),
             has_free_constant=True,
@@ -1240,7 +1243,8 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
                 "Resonant two-oscillator subclass F3 yields a parameter-free floor (out of reach at Q = 2.1e10)."
             ),
             measured_data_summary=(
-                f"Ultra-local continuous without strong Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44)). "
+                f"Ultra-local continuous without strong Phi_b suppression is reported ruled out in "
+                f"arXiv:2203.01982 Eq. (44) (pending independent check). "
                 f"Published arXiv:2403.08912 Table I direct Earth floor is Gisler '22 Si3N4 nanowire "
                 f"FOM_D2 = {cd['gisler22_direct_nanowire_fom_m2_s3']:.3f} m^2 s^-3 "
                 f"({cd['direct_improvement_decades_over_cavendish']:.1f} decades below Cavendish 1e14); "
@@ -1261,8 +1265,9 @@ def build_core_candidates(sensitivities: Mapping[str, Any]) -> list[CandidateRec
             verdict=(
                 "fails at question 3 because the general classical-metric tradeoff gives a model-dependent "
                 "two-sided window (plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single "
-                "fixed number; ultra-local continuous without Phi_b suppression is excluded (arXiv:2203.01982 "
-                "Eq. (44)), and independent arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION."
+                "fixed number; ultra-local continuous without Phi_b suppression is reported ruled out in "
+                "arXiv:2203.01982 Eq. (44) (pending independent check), and independent arXiv:2403.08912 "
+                "recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION."
             ),
             citations=(
                 CitationRef("arXiv:1811.03116", "Abstract & framework"),
@@ -1738,7 +1743,7 @@ def build_scout_one_line_drops() -> list[dict[str, Any]]:
             "drop_id": "S05",
             "name": "Planck-scale informational Quantum Cellular Automaton electrodynamics",
             "citations": ["arXiv:1407.6928", "arXiv:2402.06009"],
-            "reason": "Drops on Q1/Q4/Q5: multi-assumption Z^3 BCC Weyl QCA; linear LIV excluded by LHAASO GRB 221009A while quadratic LIV is ~1e8x out of reach.",
+            "reason": "Drops on Q1/Q4/Q5: multi-assumption Z^3 BCC Weyl QCA; linear LIV constrained by LHAASO GRB 221009A while quadratic LIV is ~1e8x out of reach.",
         },
         {
             "drop_id": "S06",
@@ -1872,7 +1877,7 @@ def build_master_table_payload(*, include_negative_controls: bool = True) -> dic
             ),
         },
         "integrated_upstream_artifacts": {
-            "ASSUME-1": "PhysProof/Physics/Gravity/ClausiusLocalCurvatureInvariance.lean (gemini/r7-assume-1b @ 568d70c4c, PASSED Claude review, claude/r7d)",
+            "ASSUME-1": "PhysProof/Physics/Gravity/ClausiusLocalCurvatureInvariance.lean (joined Part 30 gemini/r7-part-assume-1 @ ada6bfc15, PASSED Claude review, claude/r7d)",
             "ASSUME-2a": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (PhysProof/main & gemini/r7-assume-2a @ 3007bee05, sharp 1-nat threshold)",
             "ASSUME-2b": "Candidate A reading of arXiv:2404.07524 (19 opened primary sources)",
             "ASSUME-3a": "PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean (PhysProof/main & gemini/r7-assume-3a @ 7c5875fc3)",
