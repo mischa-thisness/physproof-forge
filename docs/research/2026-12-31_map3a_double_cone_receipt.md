@@ -18,7 +18,7 @@
   - All `6/6` verification gates (`V1`–`V6`) pass.
   - Across all `6` geometries (all `5` primary geometries $H\tau \in \{0.0, 0.3, 0.6, 1.0, 1.2\}$ at $\tau = 1.0$ plus the `chain6_anchor` $H = 1, \sigma = 1/8$ diamond):
     1. Raw highest-density values at $N_D = 10^{12}$ lie within **`1.59e-5` to `8.57e-5`** (`0.0016%–0.0086%`, well below the pre-registered `0.1%` threshold) of the exact non-perturbative target $T(H, \tau)$;
-    2. Tail convergence is strictly monotonic across $N_D = 10^8 \to 10^{10} \to 10^{12}$, shrinking by a factor of `~7.5–8.4×` per two decades (consistent with $O(\ln N_D / \sqrt{N_D})$, passing the `< 0.25×` shrinkage gate on every geometry);
+    2. Tail convergence is strictly monotonic across $N_D = 10^8 \to 10^{10} \to 10^{12}$, shrinking by a factor of `~7.4–8.4×` per two decades (consistent with $O(\ln N_D / \sqrt{N_D})$, passing the `< 0.25×` shrinkage gate on every geometry);
     3. Pre-registered 3-parameter asymptotic extrapolations $M(N_D) = L + c_1 \ln(N_D)/\sqrt{N_D} + c_2/\sqrt{N_D}$ over $N_D \in [10^8, 10^{12}]$ match $T(H, \tau)$ to **`1.70e-10` through `1.38e-7`** (`0.000014%`, well below the `0.01%` threshold), decisively separating the exact non-perturbative target $T(H, \tau)$ from the first-order perturbative prediction $T_{\text{1st}}$ of Dowker (`arXiv:2007.13206v2`) and Machet & Wang (`arXiv:2007.13192v2`) by `15.43%` at $H\tau = 1.0$ and `26.87%` at $H\tau = 1.2$.
 
 ---
@@ -56,9 +56,9 @@ Every error bar below is computed from independent Poisson realizations (fixed b
 | Geometry | Unsmeared `N_D = 200` (`M = 600`) Mean ± SE (Exact, $z$) | Smeared `N = 40,000, ε = 0.025` (`N_eff = 1,000, M = 200`) Mean ± SE (Exact, $z$, Rel.) | Smeared `ε = 0.10` (`N_eff = 4,000`) Mean ± SE (Exact, $z$) | Smeared `ε = 0.25` (`N_eff = 10,000`) Mean ± SE (Exact, $z$) |
 | :--- | :--- | :--- | :--- | :--- |
 | `flat_H0.0` | `12.463 ± 2.022` (`9.589`, `+1.42`) | `10.9321 ± 0.0389` (`10.8820`, `+1.29`, `0.461%`) | `11.953 ± 0.269` (`11.570`, `+1.42`) | `11.392 ± 1.137` (`11.872`, `-0.42`) |
-| `ds_H0.3` | `10.837 ± 2.068` (`9.395`, `+0.70`) | `10.7465 ± 0.0360` (`10.8210`, `-2.07`, `0.689%`) | `11.182 ± 0.285` (`11.630`, `-1.57`) | `11.246 ± 1.060` (`12.000`, `-0.71`) |
+| `ds_H0.3` | `10.837 ± 2.068` (`9.395`, `+0.70`) | `10.7465 ± 0.0359` (`10.8210`, `-2.07`, `0.689%`) | `11.182 ± 0.285` (`11.630`, `-1.57`) | `11.246 ± 1.060` (`12.000`, `-0.71`) |
 | `ds_H0.6` | `11.089 ± 2.021` (`8.906`, `+1.08`) | `10.6632 ± 0.0358` (`10.6333`, `+0.84`, `0.281%`) | `11.875 ± 0.230` (`11.716`, `+0.69`) | `12.538 ± 0.941` (`12.243`, `+0.31`) |
-| `ds_H1.0` | `6.403 ± 2.082` (`8.083`, `-0.81`) | `10.2049 ± 0.0327` (`10.1590`, `+1.40`, `0.451%`) | `11.689 ± 0.218` (`11.581`, `+0.49`) | `13.180 ± 0.919` (`12.314`, `+0.94`) |
+| `ds_H1.0` | `6.403 ± 2.082` (`8.082`, `-0.81`) | `10.2049 ± 0.0327` (`10.1590`, `+1.40`, `0.451%`) | `11.689 ± 0.218` (`11.581`, `+0.49`) | `13.180 ± 0.919` (`12.314`, `+0.94`) |
 | `ds_H1.2` | `4.693 ± 2.035` (`7.657`, `-1.46`) | `9.8556 ± 0.0303` (`9.8243`, `+1.03`, `0.318%`) | `11.066 ± 0.212` (`11.354`, `-1.36`) | `11.242 ± 0.808` (`12.157`, `-1.13`) |
 
 ---
@@ -93,16 +93,16 @@ Every error bar below is computed from independent Poisson realizations (fixed b
    - Verified filtered vs unfiltered pre-filter parity (`max_int_diff = 0`) on `N = 40,186` and measured `mean = 10.8395 ± 0.0500` vs exact `10.8210` (`z = +0.37`, `rel = 0.171%`), confirming no bug in the sampler, geometry, or GPU pre-filter.
 3. **Attempt 2 (Final Receipt — same base `seed = 20261231`, extended `M = 24 -> 200` realizations at `N = 40,000`, `11m 16s`):**
    - Kept the **exact same base seed `20261231`** and **unchanged pre-registered thresholds `V1`–`V6`**, extending each RNG stream from `24` to `200` sequential realizations so the original `24` realizations (including the `-3.08σ` `ds_H0.3` draw) remain inside the final sample with zero seed-shopping.
-   - All `6/6` gates passed (`ds_H0.3` settled to `10.7465 ± 0.0360`, `z = -2.07`, `rel = 0.689% <= 1.0%`; overall `max|z| = 2.07 <= 3.5`).
+   - All `6/6` gates passed (`ds_H0.3` settled to `10.7465 ± 0.0359`, `z = -2.07`, `rel = 0.689% <= 1.0%`; overall `max|z| = 2.07 <= 3.5`).
 4. **What Was Not Run:** No densities above $N_D = 10^{12}$ in quadrature, no direct Monte Carlo at $N > 40{,}000$, and no non-de Sitter spacetimes.
 
 ---
 
 ## 6. Proof Blueprint Clue for Wave 2 `MAP-3b` (Lean 4)
 
-The exact $\mathrm{SO}^+(4, 1)$ reduction verified here to `< 4.3e-8` against direct conformal-coordinate quadrature provides a clean 1D + 1D proof path for `MAP-3b` in `PhysProof`:
+The exact $\mathrm{SO}^+(4, 1)$ reduction verified here to `<= 4.32e-8` (`4.31e-8`) against direct conformal-coordinate quadrature provides a clean 1D + 1D proof path for `MAP-3b` in `PhysProof`:
 1. Show by $\mathrm{SO}^+(4, 1)$ invariance (building on `deSitter4Measure_ds4Inv_openInterval` and `deSitter4Measure_scaleTranslate_image` in `DeSitterFourDimensionalCurvatureLimit.lean`) that the volume distribution of $\sigma(p, x)$ inside `openInterval p q` has exact elementary density $g(s, \sigma_D) = 4\pi[(\sigma_D - s)(\sigma_D + s + 2s\sigma_D)/(\sigma_D(1+\sigma_D)) - 2s(1+s)\ln(\sigma_D(1+s)/(s(1+\sigma_D)))]$, with $g(0, \sigma_D) = 4\pi\sigma_D/(1+\sigma_D) = H^2 A_{\text{waist}}$ and $\int_0^{\sigma_D} g(s, \sigma_D)\,ds = v(\sigma_D) = H^4 V(D)$.
-2. Split $L_1(\sigma'; \rho_1)$ via the exact flat-matched identity $1 - \rho_1\int_0^{\sigma'} h_{\text{flat}}(v(s); v(\sigma')) v'(s)\,\operatorname{layerKernel}(\rho_1 v(s))\,ds = e^{-\rho_1 v(\sigma')}$:
+2. Split $L_1(\sigma'; \rho_1)$ via the exact flat-matched identity $1 - \rho_1\int_0^{\sigma'} h_{\text{flat}}(v(s); v(\sigma')) v'(s)\,\operatorname{layerKernel}(\rho_1 v(s))\,ds = e^{-\rho_1 v(\sigma')}$, together with the two zero-moment counterterms $a_{-1/2}(\sigma')/\sqrt{v(s)} + a_0(\sigma')$ (which contribute $O(\rho_1^{-1/2}) \to 0$ in the boundary layer and leave $\Delta g_{\text{reg}} = O(s^2 \ln(1/s))$):
    - The boundary term $\frac{4\sqrt{\rho_1}}{\sqrt{6}}\int_0^{\sigma_D} g(\sigma', \sigma_D) e^{-\rho_1 v(\sigma')}\,d\sigma'$ localizes at $\sigma' = O(\rho_1^{-1/2})$ and converges directly to $g(0, \sigma_D) = H^2 A_{\text{waist}}(H, \tau)$.
    - The regularized curved remainder $-\frac{4\sqrt{\rho_1}}{\sqrt{6}}\rho_1\int_0^{\sigma'} \Delta g_{\text{reg}}(s, \sigma')\,\operatorname{layerKernel}(\rho_1 v(s))\,ds$ is uniformly bounded and converges pointwise on $\sigma' > 0$ to $+6 = R/(2 H^2)$, integrating against $g(\sigma', \sigma_D)$ by dominated convergence to $6 v(\sigma_D) = H^2 \cdot \frac{1}{2}\int_D R\,dV$.
 
