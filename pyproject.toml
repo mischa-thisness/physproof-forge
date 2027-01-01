@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "physproof-forge"
-version = "0.2.0"
+version = "0.3.0"
 description = "Zero-trust off-kernel synthesis, exact Q4.11 CROWN BaB & pure-CIC_0 certificate compilation, empirical campaigns, and Gate-0 anti-Goodhart guards for PhysProof (Lean v4.37.0)"
 readme = "README.md"
 license = { text = "MIT" }

@@ -14,8 +14,8 @@ repository-code: "https://github.com/mischa-thisness/physproof-forge"
 url: "https://physproof.thisness.us/#engine"
 license: MIT
 license-url: "https://github.com/mischa-thisness/physproof-forge/blob/main/LICENSE"
-version: "0.2.0"
-date-released: 2026-12-16
+version: "0.3.0"
+date-released: 2027-01-01
 identifiers:
   - type: url
     value: "https://github.com/mischa-thisness/physproof-forge"
