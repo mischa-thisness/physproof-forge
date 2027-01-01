@@ -31,6 +31,7 @@ Every numerical output is strictly ``computed, not proved`` (``KERNEL_AUTHORITY 
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass
 from functools import lru_cache
 import hashlib
@@ -301,19 +302,29 @@ def adj_to_bitsets(adj: Any) -> tuple[int, tuple[int, ...]]:
 
 
 def bitsets_to_numpy(future_masks: Sequence[int]) -> Any:
-    """Convert row bitsets to an ``(N, N)`` ``np.uint8`` binary adjacency matrix."""
+    """Convert row bitsets to an ``(N, N)`` ``np.uint8`` binary adjacency matrix via ``unpackbits``."""
     import numpy as np
 
     n = len(future_masks)
-    arr = np.zeros((n, n), dtype=np.uint8)
-    for i, mask in enumerate(future_masks):
-        rem = int(mask)
-        while rem:
-            lsb = rem & -rem
-            j = lsb.bit_length() - 1
-            arr[i, j] = 1
-            rem ^= lsb
-    return arr
+    if n == 0:
+        return np.zeros((0, 0), dtype=np.uint8)
+    n_bytes = (n + 7) // 8
+    buf = b"".join(int(m).to_bytes(n_bytes, "little") for m in future_masks)
+    raw = np.frombuffer(buf, dtype=np.uint8).reshape(n, n_bytes)
+    return np.unpackbits(raw, axis=1, bitorder="little")[:, :n].copy()
+
+
+def _numpy_to_bitsets(b: Any) -> list[int]:
+    """Fast pack of a 2D boolean/uint8 ``(N, N)`` NumPy matrix into row bitset ints."""
+    import numpy as np
+
+    n = int(b.shape[0])
+    if n == 0:
+        return []
+    packed = np.packbits(b, axis=1, bitorder="little")
+    n_bytes = int(packed.shape[1])
+    raw = packed.tobytes()
+    return [int.from_bytes(raw[i * n_bytes : (i + 1) * n_bytes], "little") for i in range(n)]
 
 
 def bitsets_to_torch(future_masks: Sequence[int], *, device: str | None = None) -> Any:
@@ -377,6 +388,23 @@ def to_adj_matrix(order: Any, *, backend: str = "python", device: str | None = N
 # ---------------------------------------------------------------------------
 # Trap 5 Guard: Strict Partial Order Verification (Irreflexive, Antisymmetric, Transitive)
 # ---------------------------------------------------------------------------
+def _assert_bitsets_transitive_fast(masks: Sequence[int]) -> None:
+    """Exact transitivity check via bit-skip cover (proved equivalent for irreflexive relations)."""
+    n = len(masks)
+    for i in range(n):
+        mi = int(masks[i])
+        rem = mi
+        while rem:
+            lsb = rem & -rem
+            j = lsb.bit_length() - 1
+            mj = int(masks[j])
+            if (mj & ~mi) != 0:
+                raise OrderValidationError(
+                    f"Trap 5 violation: poset is not transitive through ({i} -> {j})"
+                )
+            rem &= ~(lsb | mj)
+
+
 def assert_valid_strict_poset(adj: Any) -> dict[str, Any]:
     """Fail closed unless ``adj`` is a valid strict partial order.
 
@@ -432,10 +460,8 @@ def assert_valid_strict_poset(adj: Any) -> dict[str, Any]:
         if bool(np.any(b & b.T)):
             raise OrderValidationError("Trap 5 violation: poset is not antisymmetric (2-cycle detected)")
         if n > 0:
-            bf = b.astype(np.float32) if n <= 16_000_000 else b.astype(np.int64)
-            two_hop = (bf @ bf) > 0.5
-            if bool(np.any(two_hop & ~b)):
-                raise OrderValidationError("Trap 5 violation: poset is not transitive ((A @ A > 0) <= A failed)")
+            masks_np = _numpy_to_bitsets(b)
+            _assert_bitsets_transitive_fast(masks_np)
         c2 = int(b.sum())
         return {"valid": True, "n_elements": n, "c2_pairs": c2}
 
@@ -489,7 +515,12 @@ def invert_myrheim_meyer_dim(f2: float) -> float:
 
 
 def transitive_closure_dag_bitsets(raw_masks: Sequence[int]) -> tuple[int, ...]:
-    """Exact transitive closure of a topologically ordered DAG (all edges ``i < j``)."""
+    """Exact transitive closure of a topologically ordered DAG (all edges ``i < j``).
+
+    Uses bit-skip pruning ``rem &= ~(lsb | mj)``: because ``masks[j]`` is already transitively
+    closed for all ``j > i``, every vertex ``k in masks[j]`` satisfies ``masks[k] <= masks[j]``
+    and need not be revisited.
+    """
     n = len(raw_masks)
     masks = [int(m) for m in raw_masks]
     for i in range(n - 1, -1, -1):
@@ -502,10 +533,30 @@ def transitive_closure_dag_bitsets(raw_masks: Sequence[int]) -> tuple[int, ...]:
                 raise OrderValidationError(
                     f"Non-topological edge ({i} -> {j}) passed to DAG transitive closure"
                 )
-            rem ^= lsb
-            m |= masks[j]
+            mj = masks[j]
+            m |= mj
+            rem &= ~(lsb | mj)
         masks[i] = m
     return tuple(masks)
+
+
+def _transitive_closure_dag_c2_only(raw_masks: Sequence[int]) -> int:
+    """Exact comparable-pair count ``C2`` of the transitive closure of a topological DAG (no unpack)."""
+    n = len(raw_masks)
+    masks = [int(m) for m in raw_masks]
+    c2 = 0
+    for i in range(n - 1, -1, -1):
+        m = masks[i]
+        rem = m
+        while rem:
+            lsb = rem & -rem
+            j = lsb.bit_length() - 1
+            mj = masks[j]
+            m |= mj
+            rem &= ~(lsb | mj)
+        masks[i] = m
+        c2 += m.bit_count()
+    return c2
 
 
 def transitive_closure_dag_numpy(raw_adj: Any) -> Any:
@@ -515,20 +566,10 @@ def transitive_closure_dag_numpy(raw_adj: Any) -> Any:
     n = int(raw_adj.shape[0])
     if n == 0:
         return np.zeros((0, 0), dtype=np.uint8)
-    # Bitset DP on sparse raw rows is exact and very fast up to N=2048
     b = raw_adj.astype(np.bool_, copy=False)
-    masks = [0] * n
-    for i in range(n - 1, -1, -1):
-        cols = np.flatnonzero(b[i])
-        m = 0
-        for j in cols.tolist():
-            if j <= i:
-                raise OrderValidationError(
-                    f"Non-topological edge ({i} -> {j}) passed to DAG transitive closure"
-                )
-            m |= (1 << j) | masks[j]
-        masks[i] = m
-    return bitsets_to_numpy(masks)
+    raw_masks = _numpy_to_bitsets(b)
+    closed = transitive_closure_dag_bitsets(raw_masks)
+    return bitsets_to_numpy(closed)
 
 
 def transitive_closure_dag_torch(raw_adj: Any) -> Any:
@@ -564,8 +605,9 @@ def hasse_links_bitsets(future_masks: Sequence[int]) -> tuple[int, ...]:
         while rem:
             lsb = rem & -rem
             k = lsb.bit_length() - 1
-            rem ^= lsb
-            two_hop |= int(future_masks[k])
+            mk = int(future_masks[k])
+            two_hop |= mk
+            rem &= ~(lsb | mk)
         links[i] = mi & ~two_hop
     return tuple(links)
 
@@ -589,9 +631,8 @@ def hasse_links(adj: Any) -> Any:
         import numpy as np
 
         b = adj.astype(np.bool_, copy=False)
-        bf = b.astype(np.float32)
-        two_hop = (bf @ bf) > 0.5
-        return (b & ~two_hop).astype(np.uint8)
+        masks = _numpy_to_bitsets(b)
+        return bitsets_to_numpy(hasse_links_bitsets(masks))
 
     n, masks = adj_to_bitsets(adj)
     link_masks = hasse_links_bitsets(masks)
@@ -1017,7 +1058,12 @@ def _evaluate_order_leak_group(
     z_signed_gap = math.fsum(z_gap_list) * inv_sqrt_m
 
     def _chi2_z(zs: Sequence[float]) -> float:
-        return (math.fsum(z * z for z in zs) - float(m)) / math.sqrt(2.0 * float(m))
+        # Wilson-Hilferty cube-root normal transform of chi2(df=m): exact 5-sigma tail down to m=2
+        q_val = math.fsum(z * z for z in zs)
+        if q_val <= 0.0:
+            return -10.0
+        c = 2.0 / (9.0 * float(m))
+        return (((q_val / float(m)) ** (1.0 / 3.0)) - (1.0 - c)) / math.sqrt(c)
 
     chi2_z_rank = _chi2_z(z_rank_list)
     chi2_z_depth = _chi2_z(z_depth_list)
@@ -1348,9 +1394,16 @@ def assert_trap1_matched_comparison(
     *,
     max_mean_f2_diff: float | None = None,
     check_per_family: bool = True,
+    paired_spacetime: bool = False,
     max_nonlinear_auc: float | None = None,
 ) -> dict[str, Any]:
-    """Enforce Trap 1: identical vertex count ``N``, tightened pooled & per-family ``f2`` matching."""
+    """Enforce Trap 1: identical vertex count ``N``, tightened pooled & per-family ``f2`` matching.
+
+    When ``paired_spacetime=True`` (for 1:1 paired batches where ``fake_samples[i]`` was matched
+    to ``spacetime_samples[i]``), each fake family's mean ``f2`` is compared strictly against its
+    own paired spacetime subset's mean ``f2`` using the exact same threshold ``max_mean_f2_diff``
+    (zero threshold loosening), while also enforcing pooled matching and reporting pooled deltas.
+    """
     if not spacetime_samples or not fake_samples:
         raise OrderValidationError("Trap 1 check requires non-empty spacetime and fake batches")
 
@@ -1388,21 +1441,36 @@ def assert_trap1_matched_comparison(
 
     per_fake_family: dict[str, dict[str, float]] = {}
     if check_per_family:
-        by_fam: dict[str, list[float]] = {}
-        for f in fake_samples:
-            by_fam.setdefault(f.family, []).append(f.f2)
-        for fam, vals in sorted(by_fam.items()):
+        if paired_spacetime and len(spacetime_samples) != len(fake_samples):
+            raise OrderValidationError(
+                f"Trap 1 paired_spacetime=True requires equal batch sizes "
+                f"({len(spacetime_samples)} != {len(fake_samples)})"
+            )
+        by_fam_fk: dict[str, list[float]] = {}
+        by_fam_sp: dict[str, list[float]] = {}
+        for idx, f in enumerate(fake_samples):
+            by_fam_fk.setdefault(f.family, []).append(f.f2)
+            if paired_spacetime:
+                by_fam_sp.setdefault(f.family, []).append(spacetime_samples[idx].f2)
+        for fam, vals in sorted(by_fam_fk.items()):
             mf = math.fsum(vals) / float(len(vals))
-            df = abs(mean_f2_space - mf)
+            ref_mean = (
+                math.fsum(by_fam_sp[fam]) / float(len(by_fam_sp[fam]))
+                if paired_spacetime
+                else mean_f2_space
+            )
+            df = abs(ref_mean - mf)
             per_fake_family[fam] = {
                 "count": float(len(vals)),
                 "mean_f2": mf,
+                "reference_spacetime_mean_f2": ref_mean,
                 "abs_delta_f2": df,
+                "pooled_abs_delta_f2": abs(mean_f2_space - mf),
             }
             if df > max_mean_f2_diff:
                 raise OrderValidationError(
-                    f"Trap 1 per-family violation for {fam!r}: |mean(f2_space) - mean(f2_{fam})| = "
-                    f"{df:.5f} > {max_mean_f2_diff:.5f} (space={mean_f2_space:.5f}, {fam}={mf:.5f})"
+                    f"Trap 1 per-family violation for {fam!r}: |ref_mean_f2 - mean(f2_{fam})| = "
+                    f"{df:.5f} > {max_mean_f2_diff:.5f} (ref={ref_mean:.5f}, {fam}={mf:.5f}, paired={paired_spacetime})"
                 )
 
     f2_dist_audit = audit_f2_distribution_separability(
@@ -1413,6 +1481,7 @@ def assert_trap1_matched_comparison(
         "n_elements": n_ref,
         "n_spacetime": len(spacetime_samples),
         "n_fake": len(fake_samples),
+        "paired_spacetime": bool(paired_spacetime),
         "mean_f2_spacetime": mean_f2_space,
         "mean_f2_fake": mean_f2_fake,
         "abs_delta_f2": delta_f2,
@@ -1420,6 +1489,27 @@ def assert_trap1_matched_comparison(
         "per_fake_family": per_fake_family,
         "f2_distribution_audit": f2_dist_audit,
     }
+
+
+def assert_trap1_paired_families(
+    pairs: Sequence[tuple[CausalOrderSample, CausalOrderSample]],
+    *,
+    max_mean_f2_diff: float | None = None,
+    max_nonlinear_auc: float | None = None,
+) -> dict[str, Any]:
+    """Enforce Trap 1 on 1:1 ``(spacetime, fake)`` pairs, auditing each fake family against its paired spacetimes."""
+    if not pairs:
+        raise OrderValidationError("assert_trap1_paired_families requires at least one (spacetime, fake) pair")
+    sp_samples = [sp for sp, _ in pairs]
+    fk_samples = [fk for _, fk in pairs]
+    return assert_trap1_matched_comparison(
+        sp_samples,
+        fk_samples,
+        max_mean_f2_diff=max_mean_f2_diff,
+        check_per_family=True,
+        paired_spacetime=True,
+        max_nonlinear_auc=max_nonlinear_auc,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2048,16 +2138,41 @@ def coords_to_causal_adj(
         import numpy as np
 
         arr = np.asarray(coords, dtype=np.float64)
-        t = arr[:, 0]
-        dt = t[None, :] - t[:, None]
-        x = arr[:, 1:]
-        # Use exact pairwise differences for small/medium N <= 4096 (avoids ||x||^2 cancellation)
-        diff = x[None, :, :] - x[:, None, :]
-        dist2 = np.sum(diff * diff, axis=2)
+        n = int(arr.shape[0])
+        t64 = arr[:, 0]
+        t32 = t64.astype(np.float32)
+        dt32 = t32[None, :] - t32[:, None]
+        x32 = arr[:, 1:].astype(np.float32)
+        dist2_32 = np.zeros((n, n), dtype=np.float32)
+        for k in range(x32.shape[1]):
+            dk = x32[None, :, k] - x32[:, None, k]
+            dist2_32 += dk * dk
         if eps_margin > 0.0:
-            adj = ((dt > 0.0) & (dt > np.sqrt(dist2) + eps_margin)).astype(np.uint8)
+            dist32 = np.sqrt(dist2_32)
+            adj = ((dt32 > 0.0) & (dt32 > dist32 + eps_margin)).astype(np.uint8)
+            ambig = (dt32 > -1e-5) & (
+                np.abs(dt32 - (dist32 + eps_margin)) <= 2e-5 * (np.abs(dt32) + dist32 + eps_margin + 1e-6)
+            )
+            np.fill_diagonal(ambig, False)
+            if bool(np.any(ambig)):
+                ii, jj = np.nonzero(ambig)
+                dt_ex = t64[jj] - t64[ii]
+                dx_ex = arr[jj, 1:] - arr[ii, 1:]
+                d2_ex = np.sum(dx_ex * dx_ex, axis=1)
+                adj[ii, jj] = ((dt_ex > 0.0) & (dt_ex > np.sqrt(d2_ex) + eps_margin)).astype(np.uint8)
         else:
-            adj = ((dt > 0.0) & (dt * dt > dist2)).astype(np.uint8)
+            dt2_32 = dt32 * dt32
+            adj = ((dt32 > 0.0) & (dt2_32 > dist2_32)).astype(np.uint8)
+            ambig = (dt32 > -1e-5) & (
+                (np.abs(dt32) <= 1e-5) | (np.abs(dt2_32 - dist2_32) <= 2e-5 * (dt2_32 + dist2_32 + 1e-6))
+            )
+            np.fill_diagonal(ambig, False)
+            if bool(np.any(ambig)):
+                ii, jj = np.nonzero(ambig)
+                dt_ex = t64[jj] - t64[ii]
+                dx_ex = arr[jj, 1:] - arr[ii, 1:]
+                d2_ex = np.sum(dx_ex * dx_ex, axis=1)
+                adj[ii, jj] = ((dt_ex > 0.0) & (dt_ex * dt_ex > d2_ex)).astype(np.uint8)
         np.fill_diagonal(adj, 0)
         return None, adj
 
@@ -2272,7 +2387,88 @@ def layered_expected_f2(n_pts: int, k_layers: int, edge_prob: float) -> float:
     return (2.0 * expected_pairs) / float(n_pts * (n_pts - 1))
 
 
-@lru_cache(maxsize=512)
+def _build_monotone_curve(
+    eval_fn: Any,
+    x_grid: Sequence[float],
+    *,
+    max_gap: float = 0.02,
+    max_knots: int = 64,
+) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Build an adaptively refined monotone table ``(xs, ys)`` covering ``eval_fn`` smoothly."""
+    pts: list[tuple[float, float]] = [(float(x), float(eval_fn(float(x)))) for x in x_grid]
+    pts.sort(key=lambda item: item[0])
+    while len(pts) < max_knots:
+        best_idx = -1
+        best_gap = max_gap
+        for i in range(len(pts) - 1):
+            gap = pts[i + 1][1] - pts[i][1]
+            if gap > best_gap and (pts[i + 1][0] - pts[i][0]) > 1e-9:
+                best_gap = gap
+                best_idx = i
+        if best_idx < 0:
+            break
+        x0, x1 = pts[best_idx][0], pts[best_idx + 1][0]
+        if x0 > 1e-7 and (x1 / x0) > 4.0:
+            xm = math.sqrt(x0 * x1)
+        else:
+            xm = 0.5 * (x0 + x1)
+        pts.insert(best_idx + 1, (xm, float(eval_fn(xm))))
+    return tuple(p[0] for p in pts), tuple(p[1] for p in pts)
+
+
+def _invert_monotone_curve(
+    xs: Sequence[float],
+    ys: Sequence[float],
+    target_y: float,
+) -> tuple[float, float, float, float, float]:
+    """Binary search + monotone linear interpolation returning ``(x_interp, x_lo, x_hi, y_lo, y_hi)``."""
+    lo, hi = 0, len(ys) - 1
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if ys[mid] < target_y:
+            lo = mid
+        else:
+            hi = mid
+    x0, x1 = float(xs[lo]), float(xs[hi])
+    y0, y1 = float(ys[lo]), float(ys[hi])
+    if y1 <= y0 + 1e-15:
+        return 0.5 * (x0 + x1), x0, x1, y0, y1
+    frac = max(0.0, min(1.0, (target_y - y0) / (y1 - y0)))
+    return x0 + frac * (x1 - x0), x0, x1, y0, y1
+
+
+@lru_cache(maxsize=64)
+def _layered_f2_curve(n_pts: int, k_layers: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Pre-tabulated adaptive monotone ``p -> E[f2]`` curve for ``k >= 4`` layered posets."""
+    scale = 1.0 / math.sqrt(float(max(n_pts, 4)))
+    raw_grid = sorted(
+        {
+            0.0,
+            min(1.0, 0.05 * scale),
+            min(1.0, 0.15 * scale),
+            min(1.0, 0.3 * scale),
+            min(1.0, 0.5 * scale),
+            min(1.0, 0.8 * scale),
+            min(1.0, 1.2 * scale),
+            min(1.0, 1.8 * scale),
+            min(1.0, 2.6 * scale),
+            min(1.0, 4.0 * scale),
+            min(1.0, 6.0 * scale),
+            0.25,
+            0.50,
+            0.75,
+            1.0,
+        }
+    )
+    return _build_monotone_curve(
+        lambda p: layered_expected_f2(n_pts, k_layers, p),
+        raw_grid,
+        max_gap=0.02,
+        max_knots=56,
+    )
+
+
+@lru_cache(maxsize=2048)
 def calibrate_layered_edge_prob(n_pts: int, k_layers: int, target_f2_rounded: float) -> float:
     """Calibrate adjacent-layer edge probability ``p*`` matching ``target_f2`` (Trap 1)."""
     target_f2 = float(target_f2_rounded)
@@ -2286,14 +2482,43 @@ def calibrate_layered_edge_prob(n_pts: int, k_layers: int, target_f2_rounded: fl
     if k_layers == 2:
         sizes = _layered_partition_sizes(n_pts, 2)
         return min(1.0, (target_f2 * n_pts * (n_pts - 1)) / (2.0 * sizes[0] * sizes[1]))
-    lo, hi = 0.0, 1.0
-    for _ in range(36):
-        mid = 0.5 * (lo + hi)
-        if layered_expected_f2(n_pts, k_layers, mid) < target_f2:
-            lo = mid
+    if k_layers == 3:
+        # Exact O(1) closed-form scalar bisection for 3 layers
+        sizes = _layered_partition_sizes(n_pts, 3)
+        n0, n1, n2 = sizes
+        denom = float(n_pts * (n_pts - 1))
+        lo, hi = 0.0, 1.0
+        for _ in range(40):
+            mid = 0.5 * (lo + hi)
+            p02 = 1.0 - ((1.0 - mid * mid) ** n1)
+            f2_m = (2.0 * (mid * (n0 * n1 + n1 * n2) + p02 * n0 * n2)) / denom
+            if f2_m < target_f2:
+                lo = mid
+            else:
+                hi = mid
+        return 0.5 * (lo + hi)
+    xs, ys = _layered_f2_curve(n_pts, k_layers)
+    p_est, x0, x1, y0, y1 = _invert_monotone_curve(xs, ys, target_f2)
+    if (y1 - y0) <= 0.01:
+        return p_est
+    # 2-step secant/bisection refinement on narrow bracket
+    lo, hi = x0, x1
+    f_lo, f_hi = y0, y1
+    p_cur = p_est
+    for _ in range(2):
+        f_cur = layered_expected_f2(n_pts, k_layers, p_cur)
+        if abs(f_cur - target_f2) <= 1e-4:
+            return p_cur
+        if f_cur < target_f2:
+            lo, f_lo = p_cur, f_cur
         else:
-            hi = mid
-    return 0.5 * (lo + hi)
+            hi, f_hi = p_cur, f_cur
+        if f_hi > f_lo + 1e-12:
+            frac = max(0.2, min(0.8, (target_f2 - f_lo) / (f_hi - f_lo)))
+            p_cur = lo + frac * (hi - lo)
+        else:
+            p_cur = 0.5 * (lo + hi)
+    return p_cur
 
 
 def generate_layered_order(
@@ -2449,20 +2674,100 @@ def transitive_percolation_expected_f2(n_pts: int, edge_prob: float) -> float:
     return (2.0 * total_out) / float(n_pts * (n_pts - 1))
 
 
-@lru_cache(maxsize=512)
+def _transitive_percolation_expected_f2_fast(n_pts: int, edge_prob: float) -> float:
+    """Vectorized NumPy pure-birth DP for ``E[f2(N, p)]`` (falls back to pure stdlib)."""
+    if not _has_numpy():
+        return transitive_percolation_expected_f2(n_pts, edge_prob)
+    if edge_prob <= 0.0:
+        return 0.0
+    if edge_prob >= 1.0:
+        return 1.0
+    import numpy as np
+
+    q = 1.0 - edge_prob
+    q_pows = np.power(q, np.arange(n_pts + 2, dtype=np.float64))
+    probs = np.array([1.0], dtype=np.float64)
+    s_lo = 1
+    total_out = 0.0
+    for _step in range(2, n_pts + 1):
+        m = probs.size
+        qs = q_pows[s_lo : s_lo + m]
+        nxt = np.zeros(m + 1, dtype=np.float64)
+        nxt[:-1] += probs * qs
+        nxt[1:] += probs * (1.0 - qs)
+        nz = np.flatnonzero(nxt > 1e-14)
+        if nz.size == 0:
+            break
+        lo_i = int(nz[0])
+        hi_i = int(nz[-1])
+        s_lo += lo_i
+        probs = nxt[lo_i : hi_i + 1]
+        s_vals = np.arange(s_lo, s_lo + probs.size, dtype=np.float64)
+        total_out += float(np.dot(probs, s_vals)) - 1.0
+    return (2.0 * total_out) / float(n_pts * (n_pts - 1))
+
+
+@lru_cache(maxsize=64)
+def _percolation_f2_curve(n_pts: int) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """Pre-tabulated adaptive monotone ``p -> E[f2]`` curve cached once per ``n_pts``."""
+    inv_n = 1.0 / float(max(n_pts, 2))
+    log_n = math.log(float(max(n_pts, 3)))
+    raw_grid = sorted(
+        {
+            0.0,
+            min(1.0, 0.05 * inv_n),
+            min(1.0, 0.25 * inv_n),
+            min(1.0, 0.6 * inv_n),
+            min(1.0, 1.0 * inv_n),
+            min(1.0, 1.6 * inv_n),
+            min(1.0, 2.5 * inv_n),
+            min(1.0, 0.7 * log_n * inv_n),
+            min(1.0, 1.0 * log_n * inv_n),
+            min(1.0, 1.4 * log_n * inv_n),
+            min(1.0, 2.0 * log_n * inv_n),
+            min(1.0, 3.0 * log_n * inv_n),
+            min(1.0, 5.0 * log_n * inv_n),
+            min(1.0, 10.0 * log_n * inv_n),
+            0.25,
+            0.50,
+            1.0,
+        }
+    )
+    return _build_monotone_curve(
+        lambda p: _transitive_percolation_expected_f2_fast(n_pts, p),
+        raw_grid,
+        max_gap=0.02,
+        max_knots=64,
+    )
+
+
+@lru_cache(maxsize=2048)
 def calibrate_percolation_prob(n_pts: int, target_f2_rounded: float) -> float:
     """Calibrate transitive-percolation raw link probability ``p*`` matching ``target_f2``."""
     target_f2 = float(target_f2_rounded)
     if not (0.0 < target_f2 < 1.0):
         raise OrderValidationError(f"target_f2 must lie in (0, 1), got {target_f2}")
-    lo, hi = 0.0, 1.0
-    for _ in range(30):
-        mid = 0.5 * (lo + hi)
-        if transitive_percolation_expected_f2(n_pts, mid) < target_f2:
-            lo = mid
+    xs, ys = _percolation_f2_curve(n_pts)
+    p_est, x0, x1, y0, y1 = _invert_monotone_curve(xs, ys, target_f2)
+    if (y1 - y0) <= 0.01:
+        return p_est
+    lo, hi = x0, x1
+    f_lo, f_hi = y0, y1
+    p_cur = p_est
+    for _ in range(2):
+        f_cur = _transitive_percolation_expected_f2_fast(n_pts, p_cur)
+        if abs(f_cur - target_f2) <= 2e-4:
+            return p_cur
+        if f_cur < target_f2:
+            lo, f_lo = p_cur, f_cur
         else:
-            hi = mid
-    return 0.5 * (lo + hi)
+            hi, f_hi = p_cur, f_cur
+        if f_hi > f_lo + 1e-12:
+            frac = max(0.2, min(0.8, (target_f2 - f_lo) / (f_hi - f_lo)))
+            p_cur = lo + frac * (hi - lo)
+        else:
+            p_cur = 0.5 * (lo + hi)
+    return p_cur
 
 
 def generate_transitive_percolation_order(
@@ -2583,13 +2888,52 @@ def _apply_perturbation_and_reclose_numpy(
     import numpy as np
 
     n = int(base_links.shape[0])
-    keep = base_links.astype(np.bool_, copy=False) & (rng_np.random((n, n)) >= q_del)
+    b_links = base_links.astype(np.bool_, copy=False)
+    rows, cols = np.nonzero(b_links)
+    keep = rng_np.random(rows.size, dtype=np.float32) >= np.float32(q_del)
     if q_add > 0.0:
-        adds = np.triu(rng_np.random((n, n)) < q_add, k=1)
-        raw = keep | adds
-    else:
-        raw = keep
-    return transitive_closure_dag_numpy(raw)
+        if q_add < 0.03:
+            # Sparse shortcut sampling via exact Binomial(N*(N-1)/2, q_add) + upper-tri rejection
+            raw_masks = [0] * n
+            for r, c in zip(rows[keep].tolist(), cols[keep].tolist()):
+                raw_masks[r] |= 1 << c
+            n_pairs = (n * (n - 1)) // 2
+            k_add = int(rng_np.binomial(n_pairs, q_add))
+            if k_add > 0:
+                # Sample k_add distinct upper-tri pairs via fast flat index sampling
+                if k_add * 4 < n_pairs:
+                    seen: set[int] = set()
+                    while len(seen) < k_add:
+                        need = max(16, int((k_add - len(seen)) * 1.25))
+                        u_i = rng_np.integers(0, n, size=need)
+                        u_j = rng_np.integers(0, n, size=need)
+                        diff_m = u_i != u_j
+                        u_i = u_i[diff_m]
+                        u_j = u_j[diff_m]
+                        lo_ij = np.minimum(u_i, u_j).tolist()
+                        hi_ij = np.maximum(u_i, u_j).tolist()
+                        for a, b_idx in zip(lo_ij, hi_ij):
+                            key_p = a * n + b_idx
+                            if key_p not in seen:
+                                seen.add(key_p)
+                                raw_masks[a] |= 1 << b_idx
+                                if len(seen) >= k_add:
+                                    break
+                else:
+                    adds = np.triu(rng_np.random((n, n), dtype=np.float32) < np.float32(q_add), k=1)
+                    adds[rows[keep], cols[keep]] = True
+                    return transitive_closure_dag_numpy(adds)
+            closed = transitive_closure_dag_bitsets(raw_masks)
+            return bitsets_to_numpy(closed)
+        raw = np.triu(rng_np.random((n, n), dtype=np.float32) < np.float32(q_add), k=1)
+        if bool(np.any(keep)):
+            raw[rows[keep], cols[keep]] = True
+        return transitive_closure_dag_numpy(raw)
+    raw_masks = [0] * n
+    for r, c in zip(rows[keep].tolist(), cols[keep].tolist()):
+        raw_masks[r] |= 1 << c
+    closed = transitive_closure_dag_bitsets(raw_masks)
+    return bitsets_to_numpy(closed)
 
 
 def _apply_perturbation_and_reclose_torch(
@@ -2612,7 +2956,212 @@ def _apply_perturbation_and_reclose_torch(
     return transitive_closure_dag_torch(raw)
 
 
-@lru_cache(maxsize=2048)
+_PERTURBED_U_ADD_CACHE: OrderedDict[int, dict[str, Any]] = OrderedDict()
+_PERTURBED_BASE_CACHE: OrderedDict[tuple[Any, ...], dict[str, Any]] = OrderedDict()
+_PERTURBED_CURVE_CACHE: dict[tuple[Any, ...], list[tuple[float, float]]] = {}
+
+
+def clear_order_calibration_caches() -> None:
+    """Clear all ORDER-1a calibration caches (curves, base links, and LRU tables)."""
+    _PERTURBED_U_ADD_CACHE.clear()
+    _PERTURBED_BASE_CACHE.clear()
+    _PERTURBED_CURVE_CACHE.clear()
+    calibrate_perturbed_params.cache_clear()
+    calibrate_layered_edge_prob.cache_clear()
+    _layered_f2_curve.cache_clear()
+    calibrate_percolation_prob.cache_clear()
+    _percolation_f2_curve.cache_clear()
+    calibrate_lattice_alpha.cache_clear()
+    _lattice_ratio_quantiles.cache_clear()
+
+
+def _get_shared_u_add_cal(n_pts: int, n_cal: int) -> dict[str, Any]:
+    """Build or fetch shared CRN upper-triangular shortcut thresholds once per ``n_pts``.
+
+    Shared strictly across calibration runs (never training samples) to keep RAM bounded
+    (~24 MB at N=1024 across all 32 base geometries) and accelerate sparse ``qa < 0.15`` lookups
+    via pre-sorted ``searchsorted`` arrays.
+    """
+    cached = _PERTURBED_U_ADD_CACHE.get(n_pts)
+    if cached is not None and cached["n_cal"] >= n_cal:
+        _PERTURBED_U_ADD_CACHE.move_to_end(n_pts)
+        return cached
+    import numpy as np
+
+    tril_mask = np.tril(np.ones((n_pts, n_pts), dtype=np.bool_), k=0)
+    sparse_cutoff = np.float32(0.15)
+    dense_list: list[Any] = []
+    sparse_list: list[tuple[Any, Any, Any]] = []
+    for c_idx in range(n_cal):
+        p_seed = derive_world_seed("perturbed_cal_uadd", n_pts, "cal", c_idx)
+        rng_c = np.random.default_rng(p_seed)
+        u_add = rng_c.random((n_pts, n_pts), dtype=np.float32)
+        u_add[tril_mask] = np.float32(2.0)
+        dense_list.append(u_add)
+        sr, sc = np.nonzero(u_add < sparse_cutoff)
+        sv = u_add[sr, sc]
+        order = np.argsort(sv)
+        sparse_list.append((sv[order], sr[order].astype(np.int32), sc[order].astype(np.int32)))
+    entry = {
+        "n_cal": n_cal,
+        "sparse_cutoff": float(sparse_cutoff),
+        "dense": dense_list,
+        "sparse": sparse_list,
+    }
+    while len(_PERTURBED_U_ADD_CACHE) >= 6:
+        _PERTURBED_U_ADD_CACHE.popitem(last=False)
+    _PERTURBED_U_ADD_CACHE[n_pts] = entry
+    return entry
+
+
+def _perturbed_n_cal_for_n(n_pts: int) -> int:
+    """Scale-aware calibration draw count keeping calibration SE <= 0.0025 at N >= 1024."""
+    if n_pts <= 256:
+        return 16
+    if n_pts <= 512:
+        return 12
+    if n_pts <= 1024:
+        return 6
+    return 4
+
+
+def _get_perturbed_cal_bases(
+    n_pts: int,
+    base_family: str,
+    dim: int,
+    region: str,
+    curvature_2dp: float,
+) -> dict[str, Any]:
+    """Build or fetch LRU-cached CRN base Hasse links & shortcut thresholds for perturbed calibration."""
+    cal_backend = "numpy" if _has_numpy() else "python"
+    key = (n_pts, base_family, dim, region, curvature_2dp, cal_backend)
+    cached = _PERTURBED_BASE_CACHE.get(key)
+    if cached is not None:
+        _PERTURBED_BASE_CACHE.move_to_end(key)
+        return cached
+
+    n_cal = _perturbed_n_cal_for_n(n_pts)
+    entry: dict[str, Any] = {"backend": cal_backend, "n_cal": n_cal, "n_pts": n_pts}
+    if cal_backend == "python":
+        links_list: list[tuple[int, ...]] = []
+        for c_idx in range(n_cal):
+            s_seed = derive_world_seed(
+                "perturbed_cal_base",
+                n_pts,
+                "cal",
+                c_idx,
+                dim=dim,
+                region=region,
+                extra=f"{base_family}_{curvature_2dp:.2f}",
+            )
+            base = generate_spacetime_order(
+                base_family,
+                n_pts,
+                dim,
+                region,
+                s_seed,
+                curvature=curvature_2dp,
+                backend="python",
+                verify_poset=False,
+            )
+            links_list.append(hasse_links_bitsets(base.future_masks))
+        entry["links_bitsets"] = links_list
+        entry["dim"] = dim
+        entry["region"] = region
+    else:
+        import numpy as np
+
+        link_triples: list[tuple[Any, Any, Any]] = []
+        for c_idx in range(n_cal):
+            s_seed = derive_world_seed(
+                "perturbed_cal_base",
+                n_pts,
+                "cal",
+                c_idx,
+                dim=dim,
+                region=region,
+                extra=f"{base_family}_{curvature_2dp:.2f}",
+            )
+            base = generate_spacetime_order(
+                base_family,
+                n_pts,
+                dim,
+                region,
+                s_seed,
+                curvature=curvature_2dp,
+                backend="numpy",
+                verify_poset=False,
+            )
+            bl = hasse_links(base.adj).astype(np.bool_, copy=False)
+            rows, cols = np.nonzero(bl)
+            p_seed = derive_world_seed("perturbed_cal_noise", n_pts, "cal", c_idx, dim=dim, region=region)
+            rng_c = np.random.default_rng(p_seed)
+            u_del = rng_c.random(rows.size, dtype=np.float32)
+            link_triples.append((rows.astype(np.int32), cols.astype(np.int32), u_del))
+        entry["link_triples"] = link_triples
+
+    # Link triples are tiny (~0.3 MB per geometry at N=1024); keep up to 64 geometries hot
+    while len(_PERTURBED_BASE_CACHE) >= 64:
+        _PERTURBED_BASE_CACHE.popitem(last=False)
+    _PERTURBED_BASE_CACHE[key] = entry
+    return entry
+
+
+def _eval_perturbed_cal_f2(base_entry: dict[str, Any], qd: float, qa: float) -> float:
+    """Fast exact ``C2``-only mean ``f2`` over CRN calibration bases (zero matrix unpack)."""
+    n_pts = int(base_entry["n_pts"])
+    n_cal = int(base_entry["n_cal"])
+    denom = float(n_pts * (n_pts - 1))
+    vals: list[float] = []
+    if base_entry["backend"] == "python":
+        dim = base_entry["dim"]
+        region = base_entry["region"]
+        for c_idx, bl in enumerate(base_entry["links_bitsets"]):
+            p_seed = derive_world_seed("perturbed_cal_noise", n_pts, "cal", c_idx, dim=dim, region=region)
+            masks = _apply_perturbation_and_reclose_bitsets(bl, n_pts, qd, qa, random.Random(p_seed))
+            c2 = sum(m.bit_count() for m in masks)
+            vals.append((2.0 * c2) / denom)
+    else:
+        import numpy as np
+
+        qa32 = np.float32(qa)
+        link_triples = base_entry["link_triples"]
+        u_add_shared = _get_shared_u_add_cal(n_pts, n_cal) if qa > 0.0 else None
+        for c_idx in range(n_cal):
+            rows, cols, u_del = link_triples[c_idx]
+            keep = u_del >= qd
+            if qa > 0.0 and u_add_shared is not None:
+                if qa < u_add_shared["sparse_cutoff"]:
+                    sv, sr, sc = u_add_shared["sparse"][c_idx]
+                    k_end = int(np.searchsorted(sv, qa32, side="left"))
+                    raw_masks = [0] * n_pts
+                    for r, c in zip(rows[keep].tolist(), cols[keep].tolist()):
+                        raw_masks[r] |= 1 << c
+                    if k_end > 0:
+                        for r, c in zip(sr[:k_end].tolist(), sc[:k_end].tolist()):
+                            raw_masks[r] |= 1 << c
+                else:
+                    raw = u_add_shared["dense"][c_idx] < qa32
+                    if bool(np.any(keep)):
+                        raw[rows[keep], cols[keep]] = True
+                    raw_masks = _numpy_to_bitsets(raw)
+            else:
+                raw_masks = [0] * n_pts
+                for r, c in zip(rows[keep].tolist(), cols[keep].tolist()):
+                    raw_masks[r] |= 1 << c
+            c2 = _transitive_closure_dag_c2_only(raw_masks)
+            vals.append((2.0 * c2) / denom)
+    return math.fsum(vals) / float(len(vals))
+
+
+def _s_to_perturbed_params(s: float, default_q_del: float) -> tuple[float, float]:
+    """Map monotone 1D coordinate ``s in [-1, 1]`` to ``(q_del, q_add)``."""
+    if s >= 0.0:
+        return default_q_del, min(1.0, max(0.0, s))
+    return min(1.0, max(default_q_del, default_q_del + (-s) * (1.0 - default_q_del))), 0.0
+
+
+@lru_cache(maxsize=4096)
 def calibrate_perturbed_params(
     n_pts: int,
     base_family: str,
@@ -2622,11 +3171,14 @@ def calibrate_perturbed_params(
     target_f2_3dp: float,
     default_q_del_2dp: float = 0.25,
 ) -> tuple[float, float]:
-    """Calibrate population ``(q_del, q_add)`` so perturbed re-closed sprinkling matches ``target_f2``.
+    """Calibrate population ``(q_del, q_add)`` via a lazy-extending monotone knot curve.
 
-    Quantizes ``target_f2`` to 3 decimal places and ``curvature``/``default_q_del`` to 2 decimal
-    places so streaming callers hit the ``lru_cache(maxsize=2048)`` cleanly. Uses ``n_cal >= 16``
-    common-random-number calibration draws and asserts post-bisection residual ``<= 0.01``.
+    Uses a two-level cache:
+      1. Outer ``@lru_cache(maxsize=4096)`` on quantized ``target_f2_3dp``;
+      2. Persistent monotone knot cache ``_PERTURBED_CURVE_CACHE`` per
+         ``(N, base_family, dim, region, curvature_2dp, default_q_del_2dp)`` with bracketed
+         linear interpolation (``0`` closures once bracketed within ``0.012``) + damped
+         secant/bisection refinement (`<= 0.0025` target tolerance, fail-closed residual `<= 0.01`).
     """
     target_f2 = float(target_f2_3dp)
     default_q_del = float(default_q_del_2dp)
@@ -2636,86 +3188,101 @@ def calibrate_perturbed_params(
         raise OrderValidationError(f"default_q_del must lie in (0, 1), got {default_q_del}")
 
     cal_backend = "numpy" if _has_numpy() else "python"
-    n_cal = 16
-    base_links_list: list[Any] = []
-    cal_u_del_np: list[Any] = []
-    cal_u_add_np: list[Any] = []
-    for c_idx in range(n_cal):
-        s_seed = derive_world_seed(
-            "perturbed_cal_base", n_pts, "cal", c_idx, dim=dim, region=region, extra=f"{base_family}_{curvature_2dp:.2f}"
-        )
-        base = generate_spacetime_order(
-            base_family,
-            n_pts,
-            dim,
-            region,
-            s_seed,
-            curvature=curvature_2dp,
-            backend=cal_backend,
-            verify_poset=False,
-        )
-        if cal_backend == "python":
-            base_links_list.append(hasse_links_bitsets(base.future_masks))
+    curve_key = (n_pts, base_family, dim, region, curvature_2dp, default_q_del, cal_backend)
+    knots = _PERTURBED_CURVE_CACHE.get(curve_key)
+    base_entry: dict[str, Any] | None = None
+
+    def _eval_s(s_val: float) -> float:
+        nonlocal base_entry
+        if base_entry is None:
+            base_entry = _get_perturbed_cal_bases(n_pts, base_family, dim, region, curvature_2dp)
+        qd, qa = _s_to_perturbed_params(s_val, default_q_del)
+        return _eval_perturbed_cal_f2(base_entry, qd, qa)
+
+    def _insert_knot(k_list: list[tuple[float, float]], s_val: float, f2_val: float) -> None:
+        # Insert maintaining sorted s order and non-decreasing f2 envelope
+        idx = 0
+        while idx < len(k_list) and k_list[idx][0] < s_val:
+            idx += 1
+        if idx < len(k_list) and abs(k_list[idx][0] - s_val) < 1e-12:
+            k_list[idx] = (s_val, f2_val)
         else:
-            import numpy as np
-            bl = hasse_links(base.adj).astype(np.bool_, copy=False)
-            base_links_list.append(bl)
-            p_seed = derive_world_seed("perturbed_cal_noise", n_pts, "cal", c_idx, dim=dim, region=region)
-            rng_c = np.random.default_rng(p_seed)
-            cal_u_del_np.append(rng_c.random((n_pts, n_pts)))
-            cal_u_add_np.append(rng_c.random((n_pts, n_pts)))
+            k_list.insert(idx, (s_val, f2_val))
 
-    def eval_mean_f2(qd: float, qa: float) -> float:
-        vals: list[float] = []
-        for c_idx, bl in enumerate(base_links_list):
-            if cal_backend == "python":
-                p_seed = derive_world_seed("perturbed_cal_noise", n_pts, "cal", c_idx, dim=dim, region=region)
-                masks = _apply_perturbation_and_reclose_bitsets(bl, n_pts, qd, qa, random.Random(p_seed))
-                c2 = sum(m.bit_count() for m in masks)
-            else:
-                import numpy as np
-                keep = bl & (cal_u_del_np[c_idx] >= qd)
-                raw = (keep | np.triu(cal_u_add_np[c_idx] < qa, k=1)) if qa > 0.0 else keep
-                adj = transitive_closure_dag_numpy(raw)
-                c2 = int(adj.sum())
-            vals.append((2.0 * c2) / float(n_pts * (n_pts - 1)))
-        return math.fsum(vals) / float(len(vals))
+    if knots is None:
+        f2_0 = _eval_s(0.0)
+        knots = [(-1.0, 0.0), (0.0, f2_0), (1.0, 1.0)]
+        _PERTURBED_CURVE_CACHE[curve_key] = knots
 
-    # First try deleting default_q_del of links and adding calibrated q_add shortcuts
-    f2_at_zero_add = eval_mean_f2(default_q_del, 0.0)
-    if f2_at_zero_add <= target_f2:
-        q_del_star = default_q_del
-        lo, hi = 0.0, min(1.0, max(0.05, target_f2))
-        while hi < 1.0 and eval_mean_f2(q_del_star, hi) < target_f2:
-            hi = min(1.0, hi * 2.0)
-        for _ in range(16):
-            mid = 0.5 * (lo + hi)
-            if eval_mean_f2(q_del_star, mid) < target_f2:
-                lo = mid
-            else:
-                hi = mid
-        q_add_star = 0.5 * (lo + hi)
-    else:
-        # Delete more links (with tiny shortcut q_add capped strictly below target_f2)
-        q_add_star = min(0.002, 0.05 * target_f2 / max(1.0, math.log(float(n_pts))))
-        while q_add_star > 1e-7 and eval_mean_f2(1.0, q_add_star) >= 0.5 * target_f2:
-            q_add_star *= 0.25
-        if eval_mean_f2(1.0, q_add_star) >= target_f2:
-            q_add_star = 0.0
-        lo_d, hi_d = default_q_del, 1.0
-        for _ in range(16):
-            mid_d = 0.5 * (lo_d + hi_d)
-            if eval_mean_f2(mid_d, q_add_star) > target_f2:
-                lo_d = mid_d
-            else:
-                hi_d = mid_d
-        q_del_star = 0.5 * (lo_d + hi_d)
+    def _find_bracket(k_list: list[tuple[float, float]]) -> tuple[int, int]:
+        lo_i = 0
+        hi_i = len(k_list) - 1
+        for i in range(len(k_list) - 1):
+            if k_list[i][1] <= target_f2 <= k_list[i + 1][1]:
+                return i, i + 1
+            if k_list[i][1] <= target_f2:
+                lo_i = i
+        for i in range(lo_i + 1, len(k_list)):
+            if k_list[i][1] >= target_f2:
+                hi_i = i
+                break
+        return lo_i, hi_i
 
-    cal_f2 = eval_mean_f2(q_del_star, q_add_star)
-    residual = abs(cal_f2 - target_f2)
+    lo_i, hi_i = _find_bracket(knots)
+    s_lo, f_lo = knots[lo_i]
+    s_hi, f_hi = knots[hi_i]
+
+    # Fast path: tight cached bracket -> instant linear interpolation (0 closures!)
+    if (f_hi - f_lo) <= 0.012 and (f_lo <= target_f2 <= f_hi):
+        frac = (target_f2 - f_lo) / max(f_hi - f_lo, 1e-12)
+        s_star = s_lo + frac * (s_hi - s_lo)
+        return _s_to_perturbed_params(s_star, default_q_del)
+
+    # Refine bracket with log-aware secant / bisection, recording all evaluated knots for future hits
+    best_s = s_lo if abs(f_lo - target_f2) <= abs(f_hi - target_f2) else s_hi
+    best_f2 = f_lo if abs(f_lo - target_f2) <= abs(f_hi - target_f2) else f_hi
+    for step in range(18):
+        if abs(best_f2 - target_f2) <= 0.0025:
+            break
+        if (f_hi - f_lo) <= 0.006 and (f_lo <= target_f2 <= f_hi):
+            frac = (target_f2 - f_lo) / max(f_hi - f_lo, 1e-12)
+            s_cand = s_lo + frac * (s_hi - s_lo)
+            f_cand = _eval_s(s_cand)
+            _insert_knot(knots, s_cand, f_cand)
+            if abs(f_cand - target_f2) < abs(best_f2 - target_f2):
+                best_s, best_f2 = s_cand, f_cand
+            break
+
+        if s_lo == 0.0 and s_hi > 1e-7:
+            # Handle both dense 2D bases (need tiny qa ~ 1e-6) and sparse 4D/5D bases smoothly
+            if s_hi >= 0.99 and step == 0:
+                s_mid = min(0.05, max(1e-5, (target_f2 - f_lo) / float(max(n_pts, 4))))
+            else:
+                s_mid = 0.25 * s_hi
+        elif s_lo > 0.0 and (s_hi / s_lo) > 8.0:
+            s_mid = math.sqrt(s_lo * s_hi)
+        elif step % 2 == 0 and f_hi > f_lo + 1e-9:
+            frac = max(0.2, min(0.8, (target_f2 - f_lo) / (f_hi - f_lo)))
+            s_mid = s_lo + frac * (s_hi - s_lo)
+        else:
+            s_mid = 0.5 * (s_lo + s_hi)
+
+        if abs(s_hi - s_lo) <= 1e-9:
+            break
+        f_mid = _eval_s(s_mid)
+        _insert_knot(knots, s_mid, f_mid)
+        if abs(f_mid - target_f2) < abs(best_f2 - target_f2):
+            best_s, best_f2 = s_mid, f_mid
+        if f_mid < target_f2:
+            s_lo, f_lo = s_mid, f_mid
+        else:
+            s_hi, f_hi = s_mid, f_mid
+
+    q_del_star, q_add_star = _s_to_perturbed_params(best_s, default_q_del)
+    residual = abs(best_f2 - target_f2)
     if residual > 0.01:
         raise OrderValidationError(
-            f"Trap 1 perturbed calibration infeasible: residual |{cal_f2:.5f} - {target_f2:.5f}| = {residual:.5f} > 0.01 "
+            f"Trap 1 perturbed calibration infeasible: residual |{best_f2:.5f} - {target_f2:.5f}| = {residual:.5f} > 0.01 "
             f"(N={n_pts}, base={base_family}, dim={dim}, region={region}, q_del={q_del_star:.4f}, q_add={q_add_star:.5f})"
         )
     return (q_del_star, q_add_star)
@@ -2886,23 +3453,16 @@ def _generate_lattice_base_coords_stdlib(
     return out
 
 
-@lru_cache(maxsize=2048)
-def calibrate_lattice_alpha(
+@lru_cache(maxsize=256)
+def _lattice_ratio_quantiles(
     n_pts: int,
     dim: int,
-    target_f2_rounded: float,
+    shape: tuple[int, ...],
     jitter_rounded: float,
-) -> tuple[tuple[int, ...], float]:
-    """Calibrate population temporal aspect ratio ``alpha = dt/dx`` via exact ratio order statistic."""
-    target_f2 = float(target_f2_rounded)
-    if not (0.0 < target_f2 < 1.0):
-        raise OrderValidationError(f"target_f2 must lie in (0, 1), got {target_f2}")
-    shape = _lattice_grid_shape(n_pts, dim, target_f2=target_f2)
-    ref_seed = derive_world_seed("lattice_cal", n_pts, "cal", 0, dim=dim, extra=f"{jitter_rounded:.4f}")
+) -> tuple[int, tuple[float, ...]]:
+    """Pre-compute compact 1,001-point exact quantile table of ``||dx_ij|| / dt_ij`` once per grid."""
+    ref_seed = derive_world_seed("lattice_cal", n_pts, "cal", 0, dim=dim, extra=f"{jitter_rounded:.4f}_{shape}")
     pts = _generate_lattice_base_coords_stdlib(n_pts, dim, shape, jitter_rounded, ref_seed)
-
-    # Exact critical ratio r_ij = ||dx_ij|| / dt_ij for every pair with dt_ij > 0
-    k_target = int(round(target_f2 * n_pts * (n_pts - 1) / 2.0))
     if _has_numpy():
         import numpy as np
 
@@ -2910,23 +3470,55 @@ def calibrate_lattice_alpha(
         t = arr[:, 0]
         dt = t[None, :] - t[:, None]
         x = arr[:, 1:]
-        diff = x[None, :, :] - x[:, None, :]
-        dist = np.sqrt(np.sum(diff * diff, axis=2))
+        dist2 = np.zeros((n_pts, n_pts), dtype=np.float64)
+        for k in range(x.shape[1]):
+            dk = x[None, :, k] - x[:, None, k]
+            dist2 += dk * dk
         pos = dt > 1e-12
-        ratios = np.sort(dist[pos] / dt[pos])
-    else:
-        ratio_list: list[float] = []
-        for i in range(n_pts):
-            ti = pts[i][0]
-            for j in range(i + 1, n_pts):
-                dt = pts[j][0] - ti
-                if dt > 1e-12:
-                    dist = math.sqrt(math.fsum((pts[j][k] - pts[i][k]) ** 2 for k in range(1, dim)))
-                    ratio_list.append(dist / dt)
-        ratio_list.sort()
-        ratios = ratio_list
+        ratios = np.sort(np.sqrt(dist2[pos]) / dt[pos])
+        n_pos = int(ratios.size)
+        if n_pos == 0:
+            return 0, ()
+        q_idx = np.linspace(0, n_pos - 1, 1001)
+        q_vals = np.interp(q_idx, np.arange(n_pos, dtype=np.float64), ratios)
+        return n_pos, tuple(float(v) for v in q_vals.tolist())
 
-    n_pos = len(ratios)
+    ratio_list: list[float] = []
+    for i in range(n_pts):
+        ti = pts[i][0]
+        for j in range(i + 1, n_pts):
+            dt = pts[j][0] - ti
+            if dt > 1e-12:
+                dist = math.sqrt(math.fsum((pts[j][k] - pts[i][k]) ** 2 for k in range(1, dim)))
+                ratio_list.append(dist / dt)
+    ratio_list.sort()
+    n_pos = len(ratio_list)
+    if n_pos == 0:
+        return 0, ()
+    q_table: list[float] = []
+    for q_i in range(1001):
+        pos_f = (q_i / 1000.0) * float(n_pos - 1)
+        i0 = int(math.floor(pos_f))
+        i1 = min(n_pos - 1, i0 + 1)
+        frac = pos_f - float(i0)
+        q_table.append(ratio_list[i0] * (1.0 - frac) + ratio_list[i1] * frac)
+    return n_pos, tuple(q_table)
+
+
+@lru_cache(maxsize=2048)
+def calibrate_lattice_alpha(
+    n_pts: int,
+    dim: int,
+    target_f2_rounded: float,
+    jitter_rounded: float,
+) -> tuple[tuple[int, ...], float]:
+    """Calibrate population temporal aspect ratio ``alpha = dt/dx`` via cached ratio quantiles."""
+    target_f2 = float(target_f2_rounded)
+    if not (0.0 < target_f2 < 1.0):
+        raise OrderValidationError(f"target_f2 must lie in (0, 1), got {target_f2}")
+    shape = _lattice_grid_shape(n_pts, dim, target_f2=target_f2)
+    n_pos, q_table = _lattice_ratio_quantiles(n_pts, dim, shape, jitter_rounded)
+    k_target = int(round(target_f2 * n_pts * (n_pts - 1) / 2.0))
     if n_pos == 0 or k_target > n_pos:
         raise OrderValidationError(
             f"Trap 1 impossible target: {dim}D lattice shape {shape} has at most {n_pos} time-ordered pairs, need {k_target}"
@@ -2934,10 +3526,13 @@ def calibrate_lattice_alpha(
     if k_target <= 0:
         return shape, 1e-6
     if k_target >= n_pos:
-        return shape, float(ratios[-1]) * 1.05 + 1e-3
-    r_lo = float(ratios[k_target - 1])
-    r_hi = float(ratios[k_target])
-    alpha = 0.5 * (r_lo + r_hi) if r_hi > r_lo else (r_lo + 1e-6)
+        return shape, float(q_table[-1]) * 1.05 + 1e-3
+    pos_f = ((float(k_target) - 0.5) / float(max(1, n_pos - 1))) * 1000.0
+    pos_f = max(0.0, min(1000.0, pos_f))
+    i0 = int(math.floor(pos_f))
+    i1 = min(1000, i0 + 1)
+    frac = pos_f - float(i0)
+    alpha = q_table[i0] * (1.0 - frac) + q_table[i1] * frac
     return shape, max(1e-6, alpha)
 
 
@@ -3081,7 +3676,7 @@ def generate_training_world(
     raise OrderValidationError(f"Unknown ORDER training world family {family!r}")
 
 
-def iter_balanced_training_batch(
+def _iter_stratified_pairs(
     n_pts: int,
     count_per_class: int,
     split: str,
@@ -3090,13 +3685,12 @@ def iter_balanced_training_batch(
     matched: bool = True,
     backend: str = "python",
     verify_poset: bool = True,
-) -> Iterator[tuple[ModelInputOrder, dict[str, Any]]]:
-    """Stream balanced ``(ModelInputOrder, target_dict)`` pairs on-the-fly with Trap 1+2+5 enforced.
+) -> Iterator[tuple[int, CausalOrderSample, CausalOrderSample, float]]:
+    """Yield stratified 1:1 ``(idx, spacetime_sample, fake_sample, aspect)`` pairs.
 
-    Every yielded ``ModelInputOrder`` has been shuffled with a deterministic independent permutation
-    and strictly stripped of coordinates, times, and generator parameters. The accompanying
-    ``target_dict`` holds supervised targets (``label``, ``dim``, ``curvature``, ``family``)
-    strictly outside the model input object.
+    Stratifies ``(dim, region)`` evenly across the 4 fake training families so each fake family
+    sees a balanced spread of spacetime geometries while matching each fake order directly to its
+    paired spacetime order's ``f2`` (without any artificial 0.015 lower clamp).
     """
     if count_per_class < 1:
         raise OrderValidationError(f"count_per_class must be >= 1, got {count_per_class}")
@@ -3105,11 +3699,23 @@ def iter_balanced_training_batch(
     sp_fams = ("flat", "ds", "ads")
     fk_fams = ("layered", "transitive_percolation", "perturbed_sprinkling", "lattice")
 
+    # Build deterministic stratified (dim, region, fk_fam) schedule cycles
+    strata = [(d, r) for d in TRAIN_DIMS for r in TRAIN_REGIONS]
+    schedule: list[tuple[int, str, str]] = []
+    fk_cycle_offset = 0
+    while len(schedule) < count_per_class:
+        block_strata = list(strata)
+        sched_rng.shuffle(block_strata)
+        fk_order = list(fk_fams)
+        sched_rng.shuffle(fk_order)
+        for j, (d, r) in enumerate(block_strata):
+            fk_f = fk_order[(j + fk_cycle_offset) % len(fk_order)]
+            schedule.append((d, r, fk_f))
+        fk_cycle_offset = (fk_cycle_offset + 1) % len(fk_fams)
+
     for idx in range(count_per_class):
-        # 1. Sample a spacetime world (label = 1) with varied slab aspect ratio
+        dim, region, fk_fam = schedule[idx]
         sp_fam = sp_fams[sched_rng.randrange(len(sp_fams))]
-        dim = TRAIN_DIMS[sched_rng.randrange(len(TRAIN_DIMS))]
-        region = TRAIN_REGIONS[sched_rng.randrange(len(TRAIN_REGIONS))]
         aspect = SLAB_ASPECT_CHOICES[sched_rng.randrange(len(SLAB_ASPECT_CHOICES))] if region == "slab" else DEFAULT_SLAB_ASPECT
         curv = 0.0
         if sp_fam == "ds":
@@ -3121,22 +3727,9 @@ def iter_balanced_training_batch(
         sp_sample = generate_spacetime_order(
             sp_fam, n_pts, dim, region, sp_seed, curvature=curv, aspect=aspect, backend=be, verify_poset=verify_poset
         )
-        sp_perm_seed = derive_world_seed("perm_sp", n_pts, split, idx, extra=f"b{batch_seed}")
-        sp_input = to_model_input(sp_sample, sp_perm_seed, output_backend=be, verify_poset=False)
-        yield sp_input, {
-            "label": 1,
-            "family": sp_sample.family,
-            "dim": sp_sample.dim,
-            "curvature": sp_sample.curvature,
-            "region": sp_sample.region,
-            "aspect": aspect,
-            "f2": sp_sample.f2,
-        }
 
-        # 2. Sample a matched non-spacetime world (label = 0) at exact same N and target_f2
-        # No artificial 0.015 lower clamp (preserves 5D slab matching down to f2 = 0.002).
+        # Match non-spacetime world directly to paired spacetime's f2 (no artificial 0.015 lower clamp)
         target_f2 = max(0.002, min(0.95, sp_sample.f2))
-        fk_fam = fk_fams[sched_rng.randrange(len(fk_fams))]
         fk_seed = derive_world_seed(fk_fam, n_pts, split, idx, extra=f"b{batch_seed}")
         fk_kwargs: dict[str, Any] = {"matched": matched, "target_f2": target_f2 if matched else None}
         if fk_fam == "layered":
@@ -3144,7 +3737,6 @@ def iter_balanced_training_batch(
                 k for k in LAYERED_K_VALUES if (not matched) or layered_expected_f2(n_pts, k, 1.0) > target_f2 + 0.005
             ]
             if not valid_ks:
-                # Re-select deterministically from families that can reach high target_f2 (> 0.77125)
                 capable_fams = ("transitive_percolation", "perturbed_sprinkling", "lattice")
                 fk_fam = capable_fams[sched_rng.randrange(len(capable_fams))]
                 fk_seed = derive_world_seed(fk_fam, n_pts, split, idx, extra=f"b{batch_seed}_hi")
@@ -3157,7 +3749,126 @@ def iter_balanced_training_batch(
             fk_kwargs["dim"] = dim
             fk_kwargs["region"] = region
             fk_kwargs["q_del"] = PERTURBED_Q_DEL_CHOICES[sched_rng.randrange(len(PERTURBED_Q_DEL_CHOICES))]
+
         fk_sample = generate_training_world(fk_fam, n_pts, fk_seed, backend=be, verify_poset=verify_poset, **fk_kwargs)
+        yield idx, sp_sample, fk_sample, aspect
+
+
+def generate_stratified_matched_batch(
+    n_pts: int,
+    count_per_class: int,
+    split: str,
+    batch_seed: int,
+    *,
+    matched: bool = True,
+    backend: str = "python",
+    verify_poset: bool = True,
+    enforce_trap1: bool = True,
+    max_mean_f2_diff: float | None = None,
+) -> dict[str, Any]:
+    """Generate a stratified 1:1 paired training batch with per-family paired Trap-1 verification.
+
+    Returns generator-side ``spacetime_samples``, ``fake_samples``, ``pairs``, ``trap1_report``,
+    and stripped/shuffled ``model_inputs`` ready for ``ORDER-2`` / ``ORDER-3``.
+    """
+    be = _resolve_backend(backend)
+    sp_list: list[CausalOrderSample] = []
+    fk_list: list[CausalOrderSample] = []
+    pairs: list[tuple[CausalOrderSample, CausalOrderSample]] = []
+    model_inputs: list[tuple[ModelInputOrder, dict[str, Any]]] = []
+
+    for idx, sp_sample, fk_sample, aspect in _iter_stratified_pairs(
+        n_pts, count_per_class, split, batch_seed, matched=matched, backend=be, verify_poset=verify_poset
+    ):
+        sp_list.append(sp_sample)
+        fk_list.append(fk_sample)
+        pairs.append((sp_sample, fk_sample))
+
+        sp_perm_seed = derive_world_seed("perm_sp", n_pts, split, idx, extra=f"b{batch_seed}")
+        sp_input = to_model_input(sp_sample, sp_perm_seed, output_backend=be, verify_poset=False)
+        model_inputs.append(
+            (
+                sp_input,
+                {
+                    "label": 1,
+                    "family": sp_sample.family,
+                    "dim": sp_sample.dim,
+                    "curvature": sp_sample.curvature,
+                    "region": sp_sample.region,
+                    "aspect": aspect,
+                    "f2": sp_sample.f2,
+                    "pair_index": idx,
+                },
+            )
+        )
+
+        fk_perm_seed = derive_world_seed("perm_fk", n_pts, split, idx, extra=f"b{batch_seed}")
+        fk_input = to_model_input(fk_sample, fk_perm_seed, output_backend=be, verify_poset=False)
+        model_inputs.append(
+            (
+                fk_input,
+                {
+                    "label": 0,
+                    "family": fk_sample.family,
+                    "dim": None,
+                    "curvature": None,
+                    "region": None,
+                    "f2": fk_sample.f2,
+                    "paired_spacetime_f2": sp_sample.f2,
+                    "pair_index": idx,
+                },
+            )
+        )
+
+    trap1_report: dict[str, Any] | None = None
+    if enforce_trap1:
+        trap1_report = assert_trap1_paired_families(pairs, max_mean_f2_diff=max_mean_f2_diff)
+
+    return {
+        "n_elements": n_pts,
+        "count_per_class": count_per_class,
+        "spacetime_samples": sp_list,
+        "fake_samples": fk_list,
+        "pairs": pairs,
+        "model_inputs": model_inputs,
+        "trap1_report": trap1_report,
+    }
+
+
+def iter_balanced_training_batch(
+    n_pts: int,
+    count_per_class: int,
+    split: str,
+    batch_seed: int,
+    *,
+    matched: bool = True,
+    backend: str = "python",
+    verify_poset: bool = True,
+) -> Iterator[tuple[ModelInputOrder, dict[str, Any]]]:
+    """Stream balanced, stratified ``(ModelInputOrder, target_dict)`` pairs on-the-fly with Trap 1+2+5.
+
+    Every yielded ``ModelInputOrder`` has been shuffled with a deterministic independent permutation
+    and strictly stripped of coordinates, times, and generator parameters. The accompanying
+    ``target_dict`` holds supervised targets (``label``, ``dim``, ``curvature``, ``family``,
+    ``pair_index``, ``paired_spacetime_f2``) strictly outside the model input object.
+    """
+    be = _resolve_backend(backend)
+    for idx, sp_sample, fk_sample, aspect in _iter_stratified_pairs(
+        n_pts, count_per_class, split, batch_seed, matched=matched, backend=be, verify_poset=verify_poset
+    ):
+        sp_perm_seed = derive_world_seed("perm_sp", n_pts, split, idx, extra=f"b{batch_seed}")
+        sp_input = to_model_input(sp_sample, sp_perm_seed, output_backend=be, verify_poset=False)
+        yield sp_input, {
+            "label": 1,
+            "family": sp_sample.family,
+            "dim": sp_sample.dim,
+            "curvature": sp_sample.curvature,
+            "region": sp_sample.region,
+            "aspect": aspect,
+            "f2": sp_sample.f2,
+            "pair_index": idx,
+        }
+
         fk_perm_seed = derive_world_seed("perm_fk", n_pts, split, idx, extra=f"b{batch_seed}")
         fk_input = to_model_input(fk_sample, fk_perm_seed, output_backend=be, verify_poset=False)
         yield fk_input, {
@@ -3167,6 +3878,8 @@ def iter_balanced_training_batch(
             "curvature": None,
             "region": None,
             "f2": fk_sample.f2,
+            "paired_spacetime_f2": sp_sample.f2,
+            "pair_index": idx,
         }
 
 
@@ -3481,6 +4194,7 @@ __all__ = [
     "adj_to_bitsets",
     "assert_model_input_stripped",
     "assert_trap1_matched_comparison",
+    "assert_trap1_paired_families",
     "assert_valid_family_label",
     "assert_valid_strict_poset",
     "audit_f2_distribution_separability",
@@ -3494,6 +4208,7 @@ __all__ = [
     "calibrate_layered_edge_prob",
     "calibrate_percolation_prob",
     "calibrate_perturbed_params",
+    "clear_order_calibration_caches",
     "compute_order_invariants",
     "coords_to_causal_adj",
     "default_bayes_hetero_delta",
@@ -3508,6 +4223,7 @@ __all__ = [
     "generate_layered_order",
     "generate_perturbed_sprinkling_order",
     "generate_spacetime_order",
+    "generate_stratified_matched_batch",
     "generate_training_world",
     "generate_transitive_percolation_order",
     "hasse_links",

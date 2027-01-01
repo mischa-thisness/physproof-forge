@@ -264,6 +264,33 @@ class TestSpacetimeAndFakeWorldGenerators(unittest.TestCase):
             )
             mod.assert_valid_strict_poset(s)
 
+        # Dense 2D dS regression case (target_f2 just slightly above f2_0 ~ 0.505 needs tiny qa ~ 1e-6)
+        qd2, qa2 = mod.calibrate_perturbed_params(128, "ds", 2, "double_cone", 1.0, 0.525, default_q_del_2dp=0.10)
+        self.assertGreaterEqual(qa2, 0.0)
+        self.assertLessEqual(qd2, 1.0)
+
+    def test_stratified_paired_batch_and_paired_trap1_guard(self) -> None:
+        """generate_stratified_matched_batch passes strict paired per-family Trap-1 without loosening tolerances."""
+        batch = mod.generate_stratified_matched_batch(
+            128, 32, "test_strat", 202709, backend="python", verify_poset=True, enforce_trap1=True
+        )
+        rep = batch["trap1_report"]
+        self.assertTrue(rep["passed"])
+        self.assertTrue(rep["paired_spacetime"])
+        self.assertLessEqual(rep["abs_delta_f2"], mod.MAX_MATCHED_F2_TOL_SMALL_N)
+        self.assertEqual(set(rep["per_fake_family"].keys()), set(mod.NON_SPACETIME_TRAIN_FAMILIES))
+        for fam, stats in rep["per_fake_family"].items():
+            self.assertLessEqual(stats["abs_delta_f2"], mod.MAX_MATCHED_F2_TOL_SMALL_N, fam)
+
+        # Negative control: corrupt one family's pairing by swapping in unmatched high-f2 orders -> must fail closed!
+        bad_pairs = list(batch["pairs"])
+        for idx, (sp_s, fk_s) in enumerate(bad_pairs):
+            if fk_s.family == "layered":
+                bad_fk = mod.generate_layered_order(128, 3, 9900 + idx, edge_prob=0.5, matched=False, backend="python")
+                bad_pairs[idx] = (sp_s, bad_fk)
+        with self.assertRaises(mod.OrderValidationError):
+            mod.assert_trap1_paired_families(bad_pairs)
+
 
 class TestAntiTrapFailClosedGuards(unittest.TestCase):
     """Explicit positive & negative controls backing guard_mutation.py ORDER-1 mutants."""
