@@ -1,0 +1,1086 @@
+{
+  "compute_units_used": 0.0,
+  "core_candidates": [
+    {
+      "assumption_short": "Var(-log rho) = <-log rho> = S on a local horizon or causal diamond",
+      "candidate_id": "A",
+      "caveats": "The bare quantum-information statement Var(-log rho) = S contradicts neither QM nor GR; only the full pixellon model with alpha > 0 contradicts GR + constant Lambda. Holometer/LIGO limits are phenomenological 3-sigma pixellon recasts.",
+      "changed_equation_and_lean": "No modified Einstein equation in Lean; two arithmetic/QI modules only: PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (modularVariance_le_of_uniformEntropyGap, nearUniform_fluctuation_asymptotics, spikyUniformState_gap_and_fluctuationRatio_tendsto_one; ASSUME-2a) and PhysProof/Validation/QuantumGravity/GeontropicInterferometry.lean (pixellonDisplacementPSD, gquest_eq3_5m_displacement_psd_in_published_interval, quest_2025_nominal_peak_ratio_band).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:2404.07524",
+          "note": "",
+          "page_or_eq": "Secs. II.A-C, IV.G, Eqs. (1)-(4), (19), Table I, pp. 2-3, 7, 10"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2209.07543",
+          "note": "",
+          "page_or_eq": "Secs. II, IV.C-D, Eqs. (16)-(26), (47), (58)-(65), Fig. 6, pp. 4, 10-13"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1902.08207",
+          "note": "",
+          "page_or_eq": "Sec. 3 Postulates 1-2, Sec. 7, Eqs. (16)-(29), pp. 2-5"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1911.02018",
+          "note": "",
+          "page_or_eq": "Secs. III.C, IV.A-D, Eqs. (57)-(87), pp. 17-23"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2410.09175",
+          "note": "",
+          "page_or_eq": "pp. 1, 3-5, Fig. 2 (QUEST 2025 initial run)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1703.08503",
+          "note": "",
+          "page_or_eq": "pp. 4-5, Eq. (2), Figs. 2-3 (Holometer 704 h)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2312.06757",
+          "note": "",
+          "page_or_eq": "Eqs. (26)-(27), p. 6 (astronomical blurring)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1807.07357",
+          "note": "",
+          "page_or_eq": "Sec. 3.1, Eqs. (3.47)-(3.53)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1811.05382",
+          "note": "",
+          "page_or_eq": "Sec. 1"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Validation/QuantumGravity/GeontropicInterferometry.lean",
+          "note": "",
+          "page_or_eq": "L11-L296"
+        }
+      ],
+      "exclusion_status": "excluded_benchmark_under_pressure",
+      "extra_assumptions": [
+        "Var_rho(-log rho) = S on a horizon/causal diamond (independent of S = A/(4G), ASSUME-2a)",
+        "4D flat-space finite causal-diamond holography (arXiv:1902.08207 Sec. 3 Postulate 1)",
+        "Stochastic operator gravitational backreaction Phi_hat ~ Delta K_hat (arXiv:1911.02018 Eq. (67))",
+        "Quadratic horizon-shift and 4-point-to-2-point factorization <delta L^2> ~ l_p L (arXiv:1911.02018 Eqs. (82)-(87))",
+        "Local isotropic breathing-mode pixellon metric with c_s = 1/sqrt(3) (arXiv:2404.07524 Eq. (1); arXiv:2209.07543 Eqs. (23)-(26))",
+        "High-occupation thermal Bose-Einstein pixellon state with unfixed alpha = 6*pi*a (arXiv:2209.07543 Eqs. (16)-(21), (65))",
+        "Long-range low-l transverse angular coherence (arXiv:1902.08207 Sec. 7; arXiv:2312.06757)",
+        "Ad hoc IR cutoff regulator at c/L and coherent Fabry-Perot accumulation (arXiv:2209.07543 Sec. IV.C-D)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Modular Hamiltonian K = -log rho obeys Var_rho(K) = <K> = S; ASSUME-2a separates this from S = A/(4G) because microstate count d permits both V/S -> 0 and V/S -> 1.",
+      "measured_bound_unit": "alpha_upper_3sigma_holometer_with_ir_cutoff",
+      "measured_bound_value": 0.7,
+      "measured_data_summary": "Published rough 3-sigma pixellon recasts (arXiv:2209.07543 Fig. 6; arXiv:2404.07524 Sec. II.C): Holometer alpha <= 0.7 with IR cutoff (<= 0.6 without); aLIGO O3 alpha <= 3 with IR cutoff (<= 0.1 without). QUEST 2025 (arXiv:2410.09175) 3e-20 m/sqrt(Hz) is 280.2x above alpha=1 ASD. Funded GQuEST projects 3-sigma alpha < 0.6 (60 h) and alpha < 0.1 (2160 h).",
+      "name": "Horizon entropy variance equals mean (Verlinde-Zurek / GQuEST)",
+      "predicted_number_summary": "Benchmark alpha=1 with l_p=8.1e-35 m: GQuEST 5 m peak ASD = 2.925e-22 m/sqrt(Hz) (CODATA l_p gives 2.925e-22 m/sqrt(Hz); strain ASD = 5.850e-23 Hz^(-1/2) at f_pk ~ 15.6 MHz). arXiv:2404.07524 Sec. II.B treats alpha as a free O(1) parameter.",
+      "q1_follows": false,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": false,
+      "stage_note": "Stage 1 complete (incorporates ASSUME-2a, ASSUME-2b, and SCOUT-2).",
+      "tier": "core",
+      "verdict": "fails at question 1 because reaching the interferometer PSD (arXiv:2404.07524 Eq. (3)) from Var(-log rho) = mean adds at least six non-informational physical assumptions beyond the map; also fails question 3 (free O(1) alpha and IR cutoff choice) and question 5 for the rigid alpha = 1 benchmark (Holometer 3-sigma alpha <= 0.7 with / 0.6 without IR cutoff; aLIGO O3 alpha <= 0.1 without IR cutoff)."
+    },
+    {
+      "assumption_short": "Relax local conservation (L19) with an integrable current dJ = 0 leaking into Lambda",
+      "candidate_id": "B",
+      "caveats": "Q1 holds strictly for the kinematic relaxation of L19 (variable_lambda_iff_clausius_and_flux); predictive microphysical completion adds >1 non-informational choices (leak law, z_max, Lambda_{-infty}). Constant-xi early leaks (z_max >= 1e9) freeze before recombination (< 4e-7 post-recombination change). Every experimental bound is mechanism-specific, never model-independent.",
+      "changed_equation_and_lean": "G_ab + (Lambda_0 + eps*phi) g_ab = 8*pi*G T_ab iff local Clausius holds and 8*pi*G * div T = eps * d phi: PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (variable_lambda_iff_clausius_and_flux, variable_lambda_separates_from_gr, variable_lambda_separates_from_all_gr); FLRW integral bridge drafted in ASSUME-3a PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean (pending landing).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:1604.04183",
+          "note": "",
+          "page_or_eq": "Eqs. (7), (10)-(15), pp. 2-3"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1711.05183",
+          "note": "",
+          "page_or_eq": "Eqs. (8), (13)-(15), pp. 3-4"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2202.01343",
+          "note": "",
+          "page_or_eq": "pp. 4-5 (Majorana Demonstrator 95% CL)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2506.05507",
+          "note": "",
+          "page_or_eq": "pp. 4-5, Fig. 2, Eq. (S1) (XENONnT SR0)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2501.08971",
+          "note": "",
+          "page_or_eq": "pp. 2, 4, Fig. 2 (LPF rotational noise)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:astro-ph/9605054",
+          "note": "",
+          "page_or_eq": "Table 2, pp. 24-27 (COBE/FIRAS)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2404.15232",
+          "note": "",
+          "page_or_eq": "Table I, pp. 2, 5 (DESI DR1 + RSD)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2503.23225",
+          "note": "",
+          "page_or_eq": "Sec. IV.A, Table II, pp. 4-5 (Planck + DESI DR2)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2510.11363",
+          "note": "",
+          "page_or_eq": "Eqs. (1)-(3), Tables II-III, pp. 2-8"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2203.07440",
+          "note": "",
+          "page_or_eq": "DCDM lifetime 249.6 Gyr 95% CL"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2211.07424",
+          "note": "",
+          "page_or_eq": "Table 1 late-time unimodular step"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
+          "note": "",
+          "page_or_eq": "L2289-L2494"
+        }
+      ],
+      "exclusion_status": "split_by_mechanism",
+      "extra_assumptions": [
+        "Replace exact local conservation (L19) with an integrable energy-flux current dJ = 0 feeding Lambda(t) (kinematic relaxation; predictive completion further needs a leak mechanism, start redshift z_max, and Lambda_{-infty} = 0)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Unique candidate that removes an existing map assumption (L19: div T = 0) rather than adding a force; replacing L19 with an integrable flux current dJ = 0 lets lost matter/radiation energy accumulate in Lambda(t).",
+      "measured_bound_unit": "s^-1 m^-2 (XENONnT SR0 95% CL white-noise CSL lambda/r_C^2; mechanism-specific)",
+      "measured_bound_value": 0.0037,
+      "measured_data_summary": "Mechanism-specific bounds (NOT model-independent): white-noise CSL X-rays cap baryon heating at -3.94% (Majorana 95% CL, arXiv:2202.01343) and -0.0295% (XENONnT SR0 95% CL, arXiv:2506.05507) with WRONG SIGN (energy gain -> Delta Lambda < 0). Causal-set post-decoupling photons allow <= +0.143% endothermic (-0.271% exothermic, arXiv:0810.5591); late-time unimodular steps allow <= +2.90% (arXiv:2211.07424). Planck+DESI DR2 IDE (arXiv:2503.23225, arXiv:2510.11363, arXiv:2404.15232) and DCDM (arXiv:2203.07440, 893.6x at z_rec) leave dark-matter, neutrino, and early-epoch leaks open.",
+      "name": "Energy non-conservation leaking into Lambda (unimodular / trace-free gravity)",
+      "predicted_number_summary": "ASSUME-3b Planck 2018 four-sector xi_needed(z_max): baryons 4.159e-31 s^-1 at z_hadron=7e11 (7.621e-22 at z_rec, 7.278e-34 at z_ew; 1.05e12x span); photons 1.060e-21 (z_rec) to 3.292e-45 s^-1 (z_ew; 3.22e23x span; causal-set n_gamma 6.894e-19 at z_rec); neutrinos 1.533e-21 (z_rec) to 4.758e-45 s^-1 (z_ew); dark matter 1.421e-22 (z_rec) to 7.753e-32 s^-1 (z_hadron).",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 incorporates ASSUME-3b four-sector recomputation (raw JSON sha256 7295440d02527d2c...) and SCOUT-2 XENONnT SR0 / DESI DR2 updates.",
+      "tier": "core",
+      "verdict": "fails at question 3 because neither information nor unimodular gravity fixes the leak rate xi (or coupling alpha), start redshift z_max (1e12x to 3e23x span), or initial constant Lambda_{-infty}; white-noise CSL fails on sign and size (-3.94% Majorana, -0.030% XENONnT SR0 95% CL), post-decoupling causal-set light allows <= 0.143%, while dark-matter, neutrino, and early-epoch leaks stay open."
+    },
+    {
+      "assumption_short": "Horizon entropy density acquires a linear curvature term proportional to R",
+      "candidate_id": "C",
+      "caveats": "Reading Eot-Wash at |alpha|=1 (lambda < 38.6 um) instead of |alpha|=1/3 would over-tighten |a_2| by 1.96x. Arbitrarily small |a_2| -> 0 escapes every torsion-balance experiment.",
+      "changed_equation_and_lean": "Ric - (R/2)g + alpha * Q_fR + Lambda*g = 8*pi*G T, where Q_fR = R*Ric - (R^2/4)g + (Box R)g - Hess(R): PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (higherCurvature_iff_modified_einstein, higherCurvature_separates_from_gr). Linearized weak field gives Yukawa potential V = (GM/r)[1 + (1/3) exp(-r/lambda_R)], lambda_R = sqrt(3|a_2|) (arXiv:1104.0819 Eqs. (30)-(31), (105), (153); Lean weak-field link in Wave 3 ASSUME-7).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:2002.11761",
+          "note": "",
+          "page_or_eq": "Fig. 5 bottom / fig5b1.pdf, p. 4 (Eot-Wash 2020 at |alpha|=1/3)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1104.0819",
+          "note": "",
+          "page_or_eq": "Eqs. (30)-(31), (105), (153), Sec. VIII.C, Tables I-II, pp. 5, 10, 15"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2605.18212",
+          "note": "",
+          "page_or_eq": "Figs. 3 & 8, pp. 9, 13-14 (HUST-2020 compilation)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1004.2014",
+          "note": "",
+          "page_or_eq": "Secs. VI.A-B, pp. 9-10 (GP-B and binary pulsars)"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
+          "note": "",
+          "page_or_eq": "L1650-L1951"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Horizon entropy density carries a linear scalar-curvature correction proportional to a_2 * R (higherCurvature_iff_modified_einstein)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Local horizon entropy generalizes S = eta * A to S = eta * (A + a_2 * R * A) (Wald-type curvature dependence of entropy density), yielding modified fourth-order field equations.",
+      "measured_bound_unit": "m (Eot-Wash 2020 95% CL upper bound on lambda_R at |alpha|=1/3)",
+      "measured_bound_value": 5.4e-05,
+      "measured_data_summary": "Read specifically at |alpha| = 1/3 (95% CL): Eot-Wash 2020 (arXiv:2002.11761 Fig. 5 bottom) gives lambda_R < 54.0 um -> |a_2| < 9.72e-10 m^2 (a < 4.86e-10 m^2, m_0 > 3.65 meV); HUST-2020 gives lambda_R < 57.5 um -> |a_2| < 1.10e-09 m^2. Large-lambda_R unscreened bounds: GP-B a <= 5e11 m^2 (arXiv:1004.2014), Mercury |a_2| <= 1.3e18 m^2 2-sigma (arXiv:1104.0819).",
+      "name": "Curvature-dependent horizon entropy (f(R) = R + (a_2/2) R^2)",
+      "predicted_number_summary": "Point-mass Yukawa strength is fixed at alpha_R = 1/3, but the range lambda_R = sqrt(3|a_2|) and scalaron mass m_0 = hbar/(lambda_R c) remain completely unfixed by information theory.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 complete (SCOUT-2 verified Eot-Wash & HUST at |alpha|=1/3); Wave 3 ASSUME-7 formalizes weak-field alpha_R=1/3 in Lean.",
+      "tier": "core",
+      "verdict": "fails at question 3 because information theory does not fix the curvature-entropy constant a_2 (or Yukawa range lambda_R = sqrt(3|a_2|)); Eot-Wash 2020 read specifically at |alpha| = 1/3 bounds lambda_R < 54.0 um (|a_2| < 9.72e-10 m^2, m_0 > 3.65 meV, 95% CL, arXiv:2002.11761), leaving all smaller |a_2| > 0 unexcluded."
+    },
+    {
+      "assumption_short": "Metric carries classical information only, enforcing a decoherence-diffusion tradeoff",
+      "candidate_id": "D",
+      "caveats": "Only remaining core candidate that must produce either gravitational decoherence or metric diffusion across its parameter window (for continuous/Markovian realizations). Concrete field-theory models add kernel locality, Phi_b dependence, and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) avoids vacuum field noise. Differential LPF/atom interferometer bounds carry relative-motion and Phi_b applicability caveats.",
+      "changed_equation_and_lean": "Block-PSD / Schur-complement tradeoff D_1 D_0^(-1) D_1^H <= 2 D_2 and ||d_1||^2 <= 2 d_2 d_0: PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean (oppenheim_matrix_schur_tradeoff, oppenheim_scalar_tradeoff, oppenheim_tradeoff_sharp_witness, non_cp_negative_control_violates_tradeoff; finitely many jumps without fields yet; continuous lift and two-mass bound in Wave 2 ASSUME-4a).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:1811.03116",
+          "note": "",
+          "page_or_eq": "Abstract & framework"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2203.01982",
+          "note": "",
+          "page_or_eq": "Eq. (44), p. 12"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2403.08912",
+          "note": "",
+          "page_or_eq": "Eqs. (1)-(6), Fig. 1, Table I, pp. 1-6"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2507.21211",
+          "note": "",
+          "page_or_eq": "Fig. 2, p. 3; Methods p. 6 (172 kDa Na interferometry)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2501.13030",
+          "note": "",
+          "page_or_eq": "Eqs. (143), (148)-(150), Table I, pp. 17-20"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2309.09105",
+          "note": "",
+          "page_or_eq": "Eq. (8), pp. 3, 5"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2502.04996",
+          "note": "",
+          "page_or_eq": "Eqs. (1), (12), (28), pp. 2, 5, 8 (GPSL discrete jumps)"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean",
+          "note": "",
+          "page_or_eq": "L1-L693"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Spacetime metric carries classical information only under completely positive hybrid dynamics (OppenheimDecoherenceTradeoff.lean)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "No quantum entanglement is mediated across classical gravitational states; complete positivity of hybrid classical-quantum evolution forces D_1 D_0^(-1) D_1^H <= 2 D_2.",
+      "measured_bound_unit": "m^2 s^-3 (Janse et al. tightest direct Earth FOM_D2, Gisler '22 Si3N4 nanowire)",
+      "measured_bound_value": 0.298,
+      "measured_data_summary": "Ultra-local continuous without strong Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44)). Across 46 experiments (arXiv:2403.08912 Table I), tightest direct Earth floor is Gisler '22 Si3N4 nanowire FOM_D2 = 0.297 m^2 s^-3 (14.5 decades below Cavendish 1e14); differential LISA Pathfinder reaches 1.77e-05 and Rb atom interferometry 2.42e-11 m^2 s^-3 (with relative-motion & Phi_b caveats). 172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach.",
+      "name": "Classical spacetime metric / postquantum gravity (Oppenheim tradeoff)",
+      "predicted_number_summary": "Predicts a two-sided diffusion-decoherence window rather than a single number: ultra-local discrete 10^-16 >= (l_P^3/m_P) D_2 >= 10^-25 kg s and non-local continuous 10^-24 >= l_P^2 D_2 >= 10^-35 kg^2 s m^-1 under direct Earth acceleration bounds (arXiv:2403.08912 Eqs. (4)-(5)). Resonant two-oscillator subclass F3 yields a parameter-free floor.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 complete (SCOUT-2 verified Janse Table I, 172 kDa Na, 2501.13030, GPSL); Wave 2 ASSUME-4a/4b will independently recompute all 46 Janse experiments and continuous Lean tradeoff.",
+      "tier": "core",
+      "verdict": "fails at question 3 because the general classical-metric tradeoff produces a model-dependent two-sided window (9-11 decades open under direct Earth bounds in arXiv:2403.08912 Eqs. (4)-(5), plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single fixed number; ultra-local continuous without Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44))."
+    },
+    {
+      "assumption_short": "One fixed Planck-density Poisson sprinkling rules a smeared wave operator Box_rho",
+      "candidate_id": "E",
+      "caveats": "Strictly separates single-point curvature concentration (macroscopic >= 58.4 m floor, untenable as a local laboratory wave operator) from averaged/ensemble behavior (no measurable signal at l_k ~ l_P). Analytic bounds are explicitly quarantined from non-analytic Box_rho.",
+      "changed_equation_and_lean": "Smeared 4D Benincasa-Dowker operator Box_rho -> Box phi - (R/2) phi in L^2 and probability at one tip for eps = rho^(-alpha), alpha in (2/3, 1): PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalSingleSetConcentration.lean (smearedSprinkledOperator4_power_L2_tendsto, smearedSprinkledOperator4_power_tendsto_in_prob, unsmeared_sprinkledOperator_const_one_prob_dev_eq_one; Wave 2 ASSUME-5 targets alpha > 3/5). Ensemble continuum limit is non-analytic: f(Box+m^2) ~ (Box+m^2) - O(l_k^2 (Box+m^2)^2 ln[l_k^2 (Box+m^2)^2]) (arXiv:1611.07959 Eq. (2)).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:1512.02083",
+          "note": "",
+          "page_or_eq": "Eqs. (1)-(5), pp. 2, 4 (analytic optomechanical)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1512.08485",
+          "note": "",
+          "page_or_eq": "p. 5 fn. e (non-analyticity of Box_rho)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1611.07959",
+          "note": "",
+          "page_or_eq": "Sec. I Eq. (2) p. 2; Sec. IV.A pp. 9-10"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1605.03973",
+          "note": "",
+          "page_or_eq": "Eqs. (1)-(5), (12), pp. 2-4 (non-analytic 20Na proposal)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1407.3331",
+          "note": "",
+          "page_or_eq": "Eqs. (3.31), (4.56)-(4.58), Fig. 2, pp. 10, 14-17 (analytic LHC)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2108.10524",
+          "note": "",
+          "page_or_eq": "Fig. 1, p. 3 (13 TeV analytic projection)"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalSingleSetConcentration.lean",
+          "note": "",
+          "page_or_eq": "L1-L5334"
+        }
+      ],
+      "exclusion_status": "regime_split_no_direct_nonanalytic_bound",
+      "extra_assumptions": [
+        "One fixed Planck-density Poisson sprinkling governs scalar wave evolution via smeared retarded causal-set d'Alembertian Box_rho (DeSitterFourDimensionalSingleSetConcentration.lean)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Discrete causal order at Planck density replaces continuum wave propagation via the smeared Benincasa-Dowker operator Box_rho with intermediate nonlocality length l_k = l_P * eps^(-1/4).",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "NO direct published measurement yet bounds non-analytic retarded Box_rho: optomechanical Al drumhead (l_k < 2e-15 m, arXiv:1512.02083 p. 4) and LEP2/LHC 8 TeV Drell-Yan (M >= 2.5-3.0 TeV, l_k <= 6.58e-20-7.89e-20 m, arXiv:1407.3331 Fig. 2) test ENTIRE ANALYTIC operators and do NOT transfer directly to non-analytic Box_rho (branch cut k^2 <= 0, arXiv:1512.08485, arXiv:1611.07959 Eq. (2)). Non-analytic 20Na 11 MeV gamma-decay test (arXiv:1605.03973 Eq. (12)) is proposed only.",
+      "name": "Single-sprinkling 4D causal-set nonlocal wave-equation smearing",
+      "predicted_number_summary": "l_k is an unfixed intermediate scale l_k >> l_P (arXiv:1611.07959 Sec. I p. 2). Demanding single-point cosmological curvature recovery forces a macroscopic floor l_k >= l_P^(2/5) R_H^(3/5) = 58.4 m (65.4 m with R_dS; 6.73e+05 m at Lean's proved alpha=2/3 boundary). Ensemble averages leave l_k ~ l_P unobservable.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 complete (SCOUT-2 verified non-analyticity quarantine); Wave 2 ASSUME-5 sharpens alpha > 3/5 and matching lower bound in Lean.",
+      "tier": "core",
+      "verdict": "fails at question 3 because the smearing length l_k is a free intermediate parameter (arXiv:1611.07959 Sec. I, p. 2); demanding single-point cosmological curvature recovery forces a macroscopic floor l_k >= l_P^(2/5) R_H^(3/5) (58.4 m at alpha = 3/5 with R_H; 6.73e5 m at Lean's alpha = 2/3 boundary), while ensemble averages give nothing measurable (Q4), and analytic lab/LHC bounds (arXiv:1512.02083, arXiv:1407.3331) do not transfer directly to non-analytic Box_rho."
+    }
+  ],
+  "dead_or_out_of_reach_rows": [
+    {
+      "assumption_short": "Horizon entropy scales as a fractional power of area with free exponent Delta",
+      "candidate_id": "D1",
+      "caveats": "One-line reference row per Round 7 plan; arbitrarily small Delta > 0 survives.",
+      "changed_equation_and_lean": "Modified Friedmann equations with Delta-dependent extra terms (arXiv:2010.00986; no Lean file).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:2010.00986",
+          "note": "",
+          "page_or_eq": "Abstract (Phys. Lett. B 815 (2021) 136134)"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Replace S = A/(4G hbar) with power-law Barrow entropy S = (A/A_0)^(1+Delta/2)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Fractal horizon area deformation S_B = (A/A_0)^(1+Delta/2) with free 0 <= Delta <= 1.",
+      "measured_bound_unit": "dimensionless_barrow_exponent_Delta_BBN_upper_bound",
+      "measured_bound_value": 0.00014,
+      "measured_data_summary": "Big Bang Nucleosynthesis freeze-out temperature leaves room for at most Delta <= 1.4e-4 (arXiv:2010.00986 Abstract).",
+      "name": "Area with extra power (Barrow entropy S = (A/A_0)^(1+Delta/2))",
+      "predicted_number_summary": "Free exponent Delta in [0, 1]; unfixed by information theory.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": true,
+      "stage_note": "Locked one-line reference row.",
+      "tier": "dead_or_out_of_reach",
+      "verdict": "fails at question 3 because the Barrow power exponent Delta is a free parameter (BBN restricts Delta <= 1.4e-4, arXiv:2010.00986 Abstract)."
+    },
+    {
+      "assumption_short": "Add logarithmic area correction gamma_log * ln(A) to horizon entropy",
+      "candidate_id": "D2",
+      "caveats": "One-line reference row per Round 7 plan.",
+      "changed_equation_and_lean": "Single constant area rescales G identically (logArea_constant_area_eq_gr_rescaled_G); two distinct areas run G_eff (logArea_separates_at_fixed_G_and_two_scales); logArea_ratio_below_cassini_uncertainty in PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean.",
+      "citations": [
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
+          "note": "",
+          "page_or_eq": "L2575-L2895"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Add gamma_log * ln(A) to Bekenstein-Hawking entropy (logAreaEntropy)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Quantum loop / microstate logarithmic correction adds fractional shift 4 * gamma_log * l_P^2 / A.",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "Unreachable by any existing or funded test (Cassini PPN gamma uncertainty is 2.3e-5).",
+      "name": "Logarithm of horizon area (S = A/(4G hbar) + gamma_log ln A)",
+      "predicted_number_summary": "For 1 M_sun Schwarzschild black hole (gamma_log=1), 4*l_P^2/A = 9.53e-78 (~1e-77), 72.4 orders below Cassini PPN uncertainty 2.3e-5.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Locked one-line reference row.",
+      "tier": "dead_or_out_of_reach",
+      "verdict": "fails at question 3 because gamma_log is model-dependent and fails at question 4 because 4*l_P^2/A = 9.53e-78 (~1e-77) for a 1 M_sun black hole lies >72 orders below Cassini precision (ChainObservationalEquivalence.lean)."
+    },
+    {
+      "assumption_short": "Add internal horizon entropy production proportional to Einstein tensor (GR viscosity)",
+      "candidate_id": "D3",
+      "caveats": "One-line reference row per Round 7 plan.",
+      "changed_equation_and_lean": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (nonEquilibrium_einsteinDissipation_eq_gr_rescaled_G): exact equality with NonlinearGRSolutions U (G / (1 - 4*G*hbar*zeta)).",
+      "citations": [
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
+          "note": "",
+          "page_or_eq": "L2235-L2287"
+        }
+      ],
+      "exclusion_status": "not_applicable_identical_to_gr",
+      "extra_assumptions": [
+        "Internal horizon entropy production with dissipation tensor proportional to Einstein tensor"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Non-equilibrium Clausius relation with conserved dissipation D = G_ab (Einstein tensor).",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "Indistinguishable from classical GR because G' is measured empirically.",
+      "name": "Extra entropy from shear with GR viscosity",
+      "predicted_number_summary": "Identical to GR with rescaled gravitational constant G' = G / (1 - 4*G*hbar*zeta).",
+      "q1_follows": true,
+      "q2_differs": false,
+      "q3_has_number": false,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Locked one-line reference row.",
+      "tier": "dead_or_out_of_reach",
+      "verdict": "fails at question 2 because the solution set is identically general relativity with rescaled G (nonEquilibrium_einsteinDissipation_eq_gr_rescaled_G in ChainObservationalEquivalence.lean)."
+    },
+    {
+      "assumption_short": "Black-hole horizon area is quantized in discrete multiples A_n = alpha * l_P^2 * n",
+      "candidate_id": "D4",
+      "caveats": "One-line reference row per Round 7 plan (H14).",
+      "changed_equation_and_lean": "Discrete absorption/emission lines, suppressed tidal heating, and post-merger reflectivity (arXiv:gr-qc/9505012; arXiv:2007.13761; registered as H14, no dedicated Lean derivation).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:gr-qc/9505012",
+          "note": "",
+          "page_or_eq": "Abstract (Phys. Lett. B 360 (1995) 7-12)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2007.13761",
+          "note": "",
+          "page_or_eq": "Abstract (Phys. Rev. Lett. 126, 041302 (2021))"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Quantize horizon area in discrete uniform steps A_n = alpha * l_P^2 * n"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Horizon microstate degeneracy g(n) = k^n enforces discrete area quantum alpha = 4 ln(k).",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "No existing detector resolves the discrete tidal-heating or echo spectrum; waits for LISA / future detectors (arXiv:2007.13761 Abstract).",
+      "name": "Whole-bit horizons (H14, Bekenstein-Mukhanov area quantization)",
+      "predicted_number_summary": "Area spacing alpha depends on degeneracy integer k (e.g. 4 ln 2 or 8 pi); observable imprints wait for LISA / future GW detectors.",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Locked one-line reference row.",
+      "tier": "dead_or_out_of_reach",
+      "verdict": "fails at question 3 because the area quantum spacing alpha depends on an unfixed degeneracy choice and fails at question 4 because direct gravitational-wave tests wait for LISA / future detectors (H14; arXiv:gr-qc/9505012; arXiv:2007.13761 Abstract)."
+    },
+    {
+      "assumption_short": "Add thermal volume-law de Sitter entropy, memory displacement, and elastic dark force",
+      "candidate_id": "D5",
+      "caveats": "One-line reference row per Round 7 plan.",
+      "changed_equation_and_lean": "Elastic dark-gravity modification scaling with a_0 = c H_0 (arXiv:1611.02269; no Lean file).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:1611.02269",
+          "note": "",
+          "page_or_eq": "Abstract (SciPost Phys. 2, 016 (2017))"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Thermal volume-law de Sitter entropy contribution overtaking the area law at the cosmological horizon",
+        "Sub-Hubble non-thermalization memory / entropy displacement caused by baryonic matter",
+        "Elastic medium response producing an additional dark gravitational force (arXiv:1611.02269 Abstract)"
+      ],
+      "has_free_constant": true,
+      "information_reading": "Competes area-law entanglement against a thermal de Sitter volume-law entropy with sub-Hubble memory effects and an elastic dark gravitational response at scale a_0 = c H_0.",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "Multi-assumption dark-matter-alternative framework beyond a single information postulate.",
+      "name": "Entropy with volume part (de Sitter volume-law entropy displacement, Verlinde)",
+      "predicted_number_summary": "Additional dark force estimated in terms of baryonic mass, G, and a_0 = c H_0.",
+      "q1_follows": false,
+      "q2_differs": true,
+      "q3_has_number": false,
+      "q4_can_fail": true,
+      "q5_has_not_failed": true,
+      "stage_note": "Locked one-line reference row.",
+      "tier": "dead_or_out_of_reach",
+      "verdict": "fails at question 1 because reaching the dark-gravity force requires multiple extra assumptions beyond L10 (de Sitter volume-law entropy, non-thermalized entropy displacement, and elastic medium response; arXiv:1611.02269 Abstract)."
+    }
+  ],
+  "epistemic_status": "computed_not_proved",
+  "integrated_upstream_artifacts": {
+    "ASSUME-2a": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (branch gemini/r7-assume-2a, commit abd1877c1)",
+    "ASSUME-2b": "Candidate A reading of arXiv:2404.07524 (19 opened primary sources)",
+    "ASSUME-3b": "Four-sector unimodular energy-leak budget (raw output sha256 7295440d02527d2c319c15b37a70fd23ae48df2e1293effa1b524ae3d1091b94)",
+    "SCOUT-1": "Literature scan (3 parameter-free candidates F1-F3 + 12 one-line drops, 28 opened sources)",
+    "SCOUT-2": "Primary-source experimental bounds across Candidates A-E (2020-2026 + baseline datasets)"
+  },
+  "kernel_authority": 0,
+  "lane_id": "ASSUME-6",
+  "pending_stage2_updates": {
+    "C": "Wave 3 ASSUME-7 formalizes weak-field Yukawa alpha_R = 1/3 derivation from higherCurvature_iff_modified_einstein.",
+    "D": "Wave 2 ASSUME-4a/4b formalizes continuous-noise tradeoff in Lean and independently recomputes all 46 experiments in arXiv:2403.08912.",
+    "E": "Wave 2 ASSUME-5 sharpens single-sprinkling de Sitter concentration from alpha > 2/3 toward alpha > 3/5 with matching lower bound."
+  },
+  "preregistration_commit_sha": "1cb04a2d24b01a26ab70e1896cc04a74bcec3c57",
+  "preregistration_plan_path": "docs/research/2026-12-31_extra_assumptions_plan.md",
+  "recomputations": [
+    {
+      "candidate_id": "A",
+      "check_id": "cand_a_gquest_5m_peak_asd_codata",
+      "formula_a_desc": "sqrt(alpha * l_p * L^2 / (8 * pi^2 * c))",
+      "formula_b_desc": "sqrt((alpha * l_p * L / (4 * pi)) * (L / (2 * pi * c)))",
+      "notes": "Matches arXiv:2404.07524 Eq. (3) printed 2.9e-22 m/sqrt(Hz)",
+      "quantity": "GQuEST 5 m peak displacement ASD at alpha=1 (CODATA l_p)",
+      "rel_diff": 0.0,
+      "unit": "m / sqrt(Hz)",
+      "value_a": 2.9253625378580164e-22,
+      "value_b": 2.9253625378580164e-22
+    },
+    {
+      "candidate_id": "A",
+      "check_id": "cand_a_gquest_5m_peak_asd_printed_lp",
+      "formula_a_desc": "sqrt(l_p_printed * L^2 / (8 * pi^2 * c))",
+      "formula_b_desc": "sqrt(pixellonVariance * L / (2 * pi * c))",
+      "notes": "Falls inside GeontropicInterferometry.lean interval [2.85e-22, 2.95e-22]",
+      "quantity": "GQuEST 5 m peak displacement ASD at alpha=1 (printed l_p=8.1e-35 m)",
+      "rel_diff": 0.0,
+      "unit": "m / sqrt(Hz)",
+      "value_a": 2.92487490364494e-22,
+      "value_b": 2.92487490364494e-22
+    },
+    {
+      "candidate_id": "A",
+      "check_id": "cand_a_quest_2025_psd_ratio",
+      "formula_a_desc": "ASD_QUEST^2 / S_L(alpha=1, 1.83 m)",
+      "formula_b_desc": "(ASD_QUEST / L)^2 / S_h(alpha=1)",
+      "notes": "Inside GeontropicInterferometry.lean proved band (75000, 82000); amplitude ratio ~280.2x",
+      "quantity": "QUEST 2025 nominal displacement PSD / alpha=1 peak PSD (L=1.83 m)",
+      "rel_diff": 0.0,
+      "unit": "dimensionless",
+      "value_a": 78535.45178390772,
+      "value_b": 78535.45178390772
+    },
+    {
+      "candidate_id": "A",
+      "check_id": "cand_a_reduced_vs_unreduced_lp_sq_ratio",
+      "formula_a_desc": "(sqrt(8*pi*hbar*G/c^3) / sqrt(hbar*G/c^3))^2",
+      "formula_b_desc": "8 * pi",
+      "notes": "Matches GeontropicInterferometry.reduced_vs_unreduced_planck_length_square_ratio (25.1..25.2)",
+      "quantity": "Squared ratio (l_p_reduced / l_P_unreduced)^2",
+      "rel_diff": 1.4135798584282295e-16,
+      "unit": "dimensionless",
+      "value_a": 25.13274122871835,
+      "value_b": 25.132741228718345
+    },
+    {
+      "candidate_id": "B",
+      "check_id": "cand_b_csl_majorana_95cl_xi",
+      "formula_a_desc": "3 * hbar^2 * (lambda/r_C^2) / (4 * m_p^2 * c^2)",
+      "formula_b_desc": "(3/4) * (hbar / (m_p * c))^2 * (lambda/r_C^2)",
+      "notes": "3.94% of ASSUME-3b |xi_b| (3.81% of arXiv:1604.04183 4.3e-31 s^-1), opposite sign",
+      "quantity": "Majorana 95% CL white-noise CSL baryon heating rate |xi_CSL| (wrong sign for +Lambda)",
+      "rel_diff": 1.6701563416240302e-16,
+      "unit": "s^-1",
+      "value_a": 1.6387154872418017e-32,
+      "value_b": 1.638715487241802e-32
+    },
+    {
+      "candidate_id": "B",
+      "check_id": "cand_b_csl_xenonnt_95cl_xi",
+      "formula_a_desc": "3 * hbar^2 * (lambda/r_C^2)_95 / (4 * m_p^2 * c^2)",
+      "formula_b_desc": "(3/4) * (hbar / (m_p * c))^2 * (lambda/r_C^2)_95",
+      "notes": "0.0295% of ASSUME-3b |xi_b| (0.0285% of 4.3e-31 s^-1), opposite sign",
+      "quantity": "XENONnT SR0 95% CL white-noise CSL baryon heating rate |xi_CSL| (wrong sign)",
+      "rel_diff": 1.7420971975554707e-16,
+      "unit": "s^-1",
+      "value_a": 1.227377996517139e-34,
+      "value_b": 1.2273779965171392e-34
+    },
+    {
+      "candidate_id": "B",
+      "check_id": "cand_b_csl_xenonnt_90cl_xi",
+      "formula_a_desc": "3 * hbar^2 * (lambda/r_C^2)_90 / (4 * m_p^2 * c^2)",
+      "formula_b_desc": "(3/4) * (hbar / (m_p * c))^2 * (lambda/r_C^2)_90",
+      "notes": "0.0239% of ASSUME-3b |xi_b|, opposite sign",
+      "quantity": "XENONnT SR0 90% CL white-noise CSL baryon heating rate |xi_CSL| (wrong sign)",
+      "rel_diff": 2.148586543651747e-16,
+      "unit": "s^-1",
+      "value_a": 9.9517134852741e-35,
+      "value_b": 9.951713485274103e-35
+    },
+    {
+      "candidate_id": "C",
+      "check_id": "cand_c_eotwash_a2_at_one_third",
+      "formula_a_desc": "lambda_R^2 / 3",
+      "formula_b_desc": "((hbar * c / e) / m_0_eV)^2 / 3",
+      "notes": "a = |a_2|/2 < 4.86e-10 m^2; >2x tighter than 2007 bound ~2e-9 m^2 in arXiv:1104.0819",
+      "quantity": "Eot-Wash 2020 upper bound on |a_2| at |alpha|=1/3 (lambda_R < 54.0 um, 95% CL)",
+      "rel_diff": 0.0,
+      "unit": "m^2",
+      "value_a": 9.72e-10,
+      "value_b": 9.72e-10
+    },
+    {
+      "candidate_id": "C",
+      "check_id": "cand_c_eotwash_scalaron_mass_mev",
+      "formula_a_desc": "(hbar / (lambda_R * c)) * c^2 / e * 1e3",
+      "formula_b_desc": "((hbar * c) / e) / lambda_R * 1e3",
+      "notes": "m_0 > 3.654 meV",
+      "quantity": "Eot-Wash 2020 lower bound on scalaron mass m_0 at |alpha|=1/3 (95% CL)",
+      "rel_diff": 0.0,
+      "unit": "meV",
+      "value_a": 3.6542033395999347,
+      "value_b": 3.6542033395999347
+    },
+    {
+      "candidate_id": "C",
+      "check_id": "cand_c_hust2020_a2_at_one_third",
+      "formula_a_desc": "lambda_R_HUST^2 / 3",
+      "formula_b_desc": "((hbar * c / e) / m_0_HUST_eV)^2 / 3",
+      "notes": "m_0 > 3.432 meV; corroborates Eot-Wash 2020 within 13%",
+      "quantity": "HUST-2020 upper bound on |a_2| at |alpha|=1/3 (lambda_R < 57.5 um, 95% CL)",
+      "rel_diff": 0.0,
+      "unit": "m^2",
+      "value_a": 1.1020833333333335e-09,
+      "value_b": 1.1020833333333335e-09
+    },
+    {
+      "candidate_id": "D",
+      "check_id": "cand_d_janse_gisler22_fom_d2",
+      "formula_a_desc": "(sqrt(S_F) / m)^2 * N",
+      "formula_b_desc": "(S_F / m^2) * N",
+      "notes": "Matches arXiv:2403.08912 Table I printed 2.98e-1 m^2 s^-3 within 3-digit rounding",
+      "quantity": "Janse et al. tightest direct Earth FOM_D2 (Gisler '22 Si3N4 nanowire)",
+      "rel_diff": 1.8672370748361467e-16,
+      "unit": "m^2 s^-3",
+      "value_a": 0.2972903225806451,
+      "value_b": 0.29729032258064514
+    },
+    {
+      "candidate_id": "D",
+      "check_id": "cand_d_na_172kda_mass_kg",
+      "formula_a_desc": "172000 * u",
+      "formula_b_desc": "(172 kg/mol / N_A) * (u * N_A * 1e3)",
+      "notes": "~2.86e-22 kg (~286x heavier than 1e-24 kg fullerenes)",
+      "quantity": "Mean mass of 172 kDa Na nanoparticles (arXiv:2507.21211)",
+      "rel_diff": 1.6462773129495315e-16,
+      "unit": "kg",
+      "value_a": 2.856127194552e-22,
+      "value_b": 2.8561271945519995e-22
+    },
+    {
+      "candidate_id": "E",
+      "check_id": "cand_e_single_point_smearing_alpha_3_5",
+      "formula_a_desc": "l_P^(2/5) * R_H^(3/5)",
+      "formula_b_desc": "exp((2/5)*ln(l_P) + (3/5)*ln(R_H))",
+      "notes": "Planck 2018 R_H = c/H_0 = 1.373e26 m gives 58.35 m; R_dS = R_H/sqrt(Omega_L) gives 65.38 m",
+      "quantity": "Single-point cosmological curvature smearing floor l_P^(2/5) * R_H^(3/5) (alpha=3/5)",
+      "rel_diff": 2.8006096626483934e-15,
+      "unit": "m",
+      "value_a": 58.35330478374486,
+      "value_b": 58.353304783745024
+    },
+    {
+      "candidate_id": "E",
+      "check_id": "cand_e_single_point_smearing_lean_alpha_2_3",
+      "formula_a_desc": "l_P^(1/3) * R_H^(2/3)",
+      "formula_b_desc": "exp((1/3)*ln(l_P) + (2/3)*ln(R_H))",
+      "notes": "6.73e5 m (~673 km) at Lean-proved alpha=2/3 boundary (DeSitterFourDimensionalSingleSetConcentration.lean)",
+      "quantity": "Single-point smearing floor at Lean-proved alpha=2/3 boundary l_P^(1/3) * R_H^(2/3)",
+      "rel_diff": 8.648963647076947e-16,
+      "unit": "m",
+      "value_a": 673001.5674553049,
+      "value_b": 673001.5674553055
+    },
+    {
+      "candidate_id": "F1",
+      "check_id": "cand_f1_ktm_rb87_54cm_decoherence_rate",
+      "formula_a_desc": "C * (G * M_earth * m_Rb / (hbar * R_earth^3)) * dx^2",
+      "formula_b_desc": "C * (g_earth / R_earth) * (m_Rb * dx^2 / hbar)",
+      "notes": "Excluded by 87Rb interferometry (visibilities exceed ceiling by 2.5 to 1e18x, arXiv:1612.07735)",
+      "quantity": "Pairwise LOCC minimum decoherence rate Gamma_KTM for 87Rb at dx=54 cm (C=0.47)",
+      "rel_diff": 1.9662614346751035e-16,
+      "unit": "s^-1",
+      "value_a": 289.0939010366166,
+      "value_b": 289.09390103661656
+    },
+    {
+      "candidate_id": "F2",
+      "check_id": "cand_f2_gpp_clock_required_delta_e_ev",
+      "formula_a_desc": "hbar * t_P^(-2/3) * T^(-1/3) / e",
+      "formula_b_desc": "E_P_eV * exp((-1/3) * ln(T / t_P))",
+      "notes": "~2.14e12 eV (exact unit-prefactor exponent; arXiv:gr-qc/0603090 Sec. IV quotes ~1e10 eV scale)",
+      "quantity": "Required coherent energy splitting Delta E for O(1) clock decoherence over T=1e4 s",
+      "rel_diff": 4.903831403542461e-15,
+      "unit": "eV",
+      "value_a": 2140784625551.4214,
+      "value_b": 2140784625551.432
+    },
+    {
+      "candidate_id": "F3",
+      "check_id": "cand_f3_osmium_heating_floor_hz",
+      "formula_a_desc": "pi * G * rho / (12 * beta^3 * Omega)",
+      "formula_b_desc": "G * rho / (24 * beta^3 * f)",
+      "notes": "6.285e-4 s^-1 (~0.63 mHz; matches arXiv:2501.13030 Eq. (149) printed 0.6 mHz)",
+      "quantity": "Parameter-free minimum phonon heating rate Gamma_G for osmium at 0.1 mHz, beta=1",
+      "rel_diff": 1.7250725003710646e-16,
+      "unit": "s^-1",
+      "value_a": 0.0006284965833333333,
+      "value_b": 0.0006284965833333332
+    },
+    {
+      "candidate_id": "F3",
+      "check_id": "cand_f3_osmium_required_q_factor",
+      "formula_a_desc": "r * k_B * T / (hbar * Gamma_G)",
+      "formula_b_desc": "24 * beta^3 * f * r * k_B * T / (hbar * G * rho)",
+      "notes": "2.08e10 (matches arXiv:2501.13030 Table I printed Q = 2e10; >2e4x above demonstrated Q ~ 1e6)",
+      "quantity": "Required mechanical Q at T=10 mK, r=0.01 (Gamma_G = r * k_B * T / (hbar * Q))",
+      "rel_diff": 3.6625694867804787e-16,
+      "unit": "dimensionless",
+      "value_a": 20830716137.36533,
+      "value_b": 20830716137.365337
+    },
+    {
+      "candidate_id": "D2",
+      "check_id": "dead_d2_log_area_1msun_shift",
+      "formula_a_desc": "4 * l_P^2 / (4 * pi * (2 * GM_sun / c^2)^2)",
+      "formula_b_desc": "(1 / (4 * pi)) * (m_P / M_sun)^2",
+      "notes": "9.52e-78 (~1e-77), >72 orders below Cassini PPN gamma uncertainty 2.3e-5",
+      "quantity": "Log-area fractional shift 4 * l_P^2 / A for 1 M_sun Schwarzschild black hole (gamma_log=1)",
+      "rel_diff": 2.0113695920254537e-16,
+      "unit": "dimensionless",
+      "value_a": 9.533875039598674e-78,
+      "value_b": 9.533875039598675e-78
+    }
+  ],
+  "schema": "physproof-r7-extra-assumptions-v1",
+  "scout_candidates": [
+    {
+      "assumption_short": "Gravity acts pairwise between masses via a minimal-noise classical LOCC channel",
+      "candidate_id": "F1",
+      "caveats": "Q1 is conditional on an atomic probe in Earth's field; composite-body self-energy requires specifying elementary constituents (arXiv:1612.07735 Sec. I.A).",
+      "changed_equation_and_lean": "Non-unitary position decoherence floor Gamma >= C * (G * M_earth * m / (hbar * R_earth^3)) * dx^2 with C ~= 0.47 for a homogeneous Earth sphere (arXiv:1612.07735 Eqs. (6)-(7); no dedicated Lean file).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:1401.0946",
+          "note": "",
+          "page_or_eq": "Eqs. (14)-(16) (Kafri-Taylor-Milburn 2014)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:1612.07735",
+          "note": "",
+          "page_or_eq": "Sec. I.A, Sec. II, Eqs. (1)-(7), Fig. 1, p. 3"
+        }
+      ],
+      "exclusion_status": "excluded",
+      "extra_assumptions": [
+        "Newtonian attraction acts pairwise via an entanglement-breaking classical LOCC channel (arXiv:1401.0946 Eqs. (14)-(16); arXiv:1612.07735 Eqs. (1)-(7))"
+      ],
+      "has_free_constant": false,
+      "information_reading": "Sharpens Candidate D from a field-diffusion window to a parameter-free pairwise classical measurement-and-feedback (LOCC) channel incapable of generating entanglement.",
+      "measured_bound_unit": "min_visibility_exceedance_factor_over_LOCC_ceiling_87Rb",
+      "measured_bound_value": 2.5,
+      "measured_data_summary": "Published 87Rb large-momentum-transfer atom-fountain visibilities (8.2 cm and 54 cm) exceed the parameter-free LOCC ceiling V_KTM^max by factors of 2.5 to 1e18 even if down-scaled to C = 0.1 (arXiv:1612.07735 Sec. II, Fig. 1, p. 3).",
+      "name": "Pairwise local classical-channel (LOCC) gravity (Kafri-Taylor-Milburn)",
+      "predicted_number_summary": "Zero free parameters (C ~= 0.47): for 87Rb at dx = 54 cm, Gamma_KTM_min = 289.094 s^-1 (6.6662 s^-1 at dx = 8.2 cm).",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": true,
+      "q4_can_fail": true,
+      "q5_has_not_failed": false,
+      "stage_note": "Stage 1 complete (from SCOUT-1).",
+      "tier": "scout",
+      "verdict": "fails at question 5 because published 87Rb atom-interferometer visibilities exceed the parameter-free pairwise LOCC ceiling by factors of 2.5 to 1e18 even when down-scaled to C = 0.1 (arXiv:1612.07735 Sec. II, Fig. 1, p. 3)."
+    },
+    {
+      "assumption_short": "Quantum evolution is conditioned relationally on a Salecker-Wigner/horizon-optimal clock",
+      "candidate_id": "F2",
+      "caveats": "Borderline on Q1: combines relational Page-Wootters conditioning on one non-covariant global clock with black-hole horizon spread saturation.",
+      "changed_equation_and_lean": "Energy-eigenbasis decoherence rho_nm(T) = rho_nm(0) exp(-i omega_nm T) exp(-omega_nm^2 * t_P^(4/3) * T^(2/3)) (arXiv:gr-qc/0603090 Eq. (18); no dedicated Lean file).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:hep-th/0406260",
+          "note": "",
+          "page_or_eq": "Eqs. (1)-(2) (Gambini-Porto-Pullin 2004)"
+        },
+        {
+          "arxiv_or_doi": "arXiv:gr-qc/0603090",
+          "note": "",
+          "page_or_eq": "Eqs. (14), (18), Secs. III-IV, p. 5"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Quantum evolution is conditioned relationally on a single global physical clock saturating the Salecker-Wigner / Schwarzschild bound (arXiv:gr-qc/0603090 Secs. III-IV)"
+      ],
+      "has_free_constant": false,
+      "information_reading": "Conditioning unitary evolution on an optimal physical quantum clock whose time uncertainty saturates delta T ~ t_P (T / t_P)^(1/3) induces intrinsic energy-basis decoherence.",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "No existing or funded experiment prepares coherent macroscopic energy superpositions at Delta E ~ 1e10-2e12 eV over hour timescales; unexcluded by all current measurements.",
+      "name": "Relational optimal-clock fundamental energy decoherence (Gambini-Porto-Pullin)",
+      "predicted_number_summary": "Fixed scaling omega^2 t_P^(4/3) T^(2/3) up to O(1) clock-saturation factor; O(1) decoherence over T = 1e4 s needs coherent energy splitting Delta E = 2.14e+12 eV (~1e10 eV order-of-magnitude benchmark quoted in arXiv:gr-qc/0603090 Sec. IV, p. 5).",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": true,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 complete (from SCOUT-1).",
+      "tier": "scout",
+      "verdict": "fails at question 4 because hour-scale O(1) energy decoherence requires an unreachable coherent energy superposition of Delta E ~ 1e10-2e12 eV (arXiv:gr-qc/0603090 Sec. IV, p. 5; Q1 is also borderline due to the non-covariant single global clock assumption)."
+    },
+    {
+      "assumption_short": "Galilei-covariant Markovian classical gravity between two harmonic traps (resonant subclass of D)",
+      "candidate_id": "F3",
+      "caveats": "Belongs to Candidate D's family; closes D's free-parameter window specifically under Galilei-covariant Markovian dynamics without short-range smearing below separation d.",
+      "changed_equation_and_lean": "Quadrature diffusion bound gamma_11 + m^2 omega^2 gamma_33 >= G m^2 / (hbar d^3) and resonant phonon heating floor Gamma_G >= pi * G * rho / (12 * beta^3 * Omega) (arXiv:2501.13030 Eqs. (143), (148)-(149); complements PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean).",
+      "citations": [
+        {
+          "arxiv_or_doi": "arXiv:2501.13030",
+          "note": "",
+          "page_or_eq": "Eqs. (143), (148)-(150), Sec. VI, Table I, pp. 17-20"
+        },
+        {
+          "arxiv_or_doi": "arXiv:2611.38148",
+          "note": "",
+          "page_or_eq": "Secs. IV-V, pp. 1-2"
+        }
+      ],
+      "exclusion_status": "not_excluded",
+      "extra_assumptions": [
+        "Galilei-covariant Markovian non-entangling classical gravity reproducing unsmeared linearized Newtonian coupling between two harmonic traps (subclass of D, arXiv:2501.13030 Sec. V)"
+      ],
+      "has_free_constant": false,
+      "information_reading": "Restricts Candidate D's classical-gravity non-entanglement postulate to Galilei-covariant Markovian dynamics reproducing unsmeared linearized Newtonian gravity at resonance omega = Omega, collapsing the two-experiment window into a parameter-free phonon heating floor.",
+      "measured_bound_unit": null,
+      "measured_bound_value": null,
+      "measured_data_summary": "Demonstrated 0.1-1 mHz torsion pendulums reach Q ~ 1e6, leaving a gap of 2.1e+04x (>= 1e4x) below Q = 2e10 at 10 mK (arXiv:2501.13030 Sec. VI, pp. 19-20, Table I). LISA Pathfinder lies ~1e5x in amplitude above the millimetre-bounded floor (arXiv:2611.38148 pp. 1-2).",
+      "name": "Two-oscillator classical-gravity separability heating floor (Angeli et al. / Braccini et al.)",
+      "predicted_number_summary": "Zero free parameters for osmium (rho = 2.26e4 kg/m^3, f = 0.1 mHz, beta = 1): Gamma_G = 0.628 mHz; resolving Gamma_G at r = 0.01 of 10 mK thermal noise requires Q = 2.08e+10 (Q = 2.08e+12 without subtraction).",
+      "q1_follows": true,
+      "q2_differs": true,
+      "q3_has_number": true,
+      "q4_can_fail": false,
+      "q5_has_not_failed": true,
+      "stage_note": "Stage 1 complete (from SCOUT-1 and SCOUT-2).",
+      "tier": "scout",
+      "verdict": "fails at question 4 because resolving the parameter-free osmium heating floor (Gamma_G = 0.63 mHz at 0.1 mHz) at 1% of 10 mK thermal noise requires Q = 2.1e10, at least 1e4x beyond demonstrated Q ~ 1e6 torsion pendulums (arXiv:2501.13030 Sec. VI, pp. 19-20, Table I; LISA Pathfinder is ~1e5x above the mm-bounded floor in arXiv:2611.38148)."
+    }
+  ],
+  "scout_one_line_drops": [
+    {
+      "citations": [
+        "arXiv:hep-th/9803132",
+        "arXiv:2103.04509",
+        "arXiv:1911.05778",
+        "arXiv:2107.03530",
+        "arXiv:2209.13084"
+      ],
+      "drop_id": "S01",
+      "name": "Cohen-Kaplan-Nelson (CKN) UV/IR cutoff in electron (g-2)_e",
+      "reason": "Drops on Q1/Q3/Q4: needs CKN bound plus non-unique truncation rule, unfixed O(1) constant, and lies below Delta a_e = 1.3e-13."
+    },
+    {
+      "citations": [
+        "arXiv:2406.09964",
+        "arXiv:2504.15332"
+      ],
+      "drop_id": "S02",
+      "name": "CKN Hubble-horizon running dark energy",
+      "reason": "Drops on Q1/Q3: combines CKN saturation, Hubble IR cutoff, matter non-conservation, bare Lambda_0, and unfixed prefactor nu."
+    },
+    {
+      "citations": [
+        "arXiv:hep-th/0403127",
+        "arXiv:hep-th/0701199",
+        "arXiv:2610.01430"
+      ],
+      "drop_id": "S03",
+      "name": "Future-event-horizon holographic & vacuum-entanglement dark energy",
+      "reason": "Drops on Q1/Q3/Q5: multiple assumptions plus unfixed lattice ratio, and C = 1 is excluded by SN+OHD+DESI DR2+CMB (C = 0.781 +0.026/-0.030)."
+    },
+    {
+      "citations": [
+        "arXiv:1706.01856"
+      ],
+      "drop_id": "S04",
+      "name": "Principle of Least Decoherence for classical-field gravity",
+      "reason": "Drops on Q3: recovers Diosi-Penrose kernel only up to an unfixed regularization length sigma >> l_P."
+    },
+    {
+      "citations": [
+        "arXiv:1407.6928",
+        "arXiv:2402.06009"
+      ],
+      "drop_id": "S05",
+      "name": "Planck-scale informational Quantum Cellular Automaton electrodynamics",
+      "reason": "Drops on Q1/Q4/Q5: multi-assumption Z^3 BCC Weyl QCA; linear LIV excluded by LHAASO GRB 221009A while quadratic LIV is ~1e8x out of reach."
+    },
+    {
+      "citations": [
+        "arXiv:1411.7262"
+      ],
+      "drop_id": "S06",
+      "name": "Holographic spacetime foam (alpha = 2/3)",
+      "reason": "Drops on Q1/Q5: needs cubic 1-bit cell, blind readout, and wavefront accumulation; excluded by Fermi/Cherenkov quasar imaging (alpha >= 0.72 > 2/3)."
+    },
+    {
+      "citations": [
+        "arXiv:1703.06144"
+      ],
+      "drop_id": "S07",
+      "name": "Cosmic Information postulate (CosmIn, I_c = 4*pi)",
+      "reason": "Drops on Q1/Q2/Q3: late-time dynamics is exact FLRW GR + constant Lambda, and primordial link carries unfixed O(1) factor c_1^(-6)."
+    },
+    {
+      "citations": [
+        "arXiv:gr-qc/0308021"
+      ],
+      "drop_id": "S08",
+      "name": "Discrete-tick intrinsic decoherence",
+      "reason": "Drops on Q3/Q4: free semigroup tick parameter nu; setting nu = t_Pl makes atomic-clock dephasing cosmological."
+    },
+    {
+      "citations": [
+        "arXiv:1612.06445",
+        "arXiv:1803.01483"
+      ],
+      "drop_id": "S09",
+      "name": "Covariant Shannon-bandlimited QFT in inflation",
+      "reason": "Drops on Q1/Q3: CMB oscillations depend on unknown L_Planck/L_Hubble, cutoff sharpness, and mode-decoherence timing."
+    },
+    {
+      "citations": [
+        "arXiv:1211.3816",
+        "arXiv:1304.7271"
+      ],
+      "drop_id": "S10",
+      "name": "Single-photon Planck-translation dielectric block",
+      "reason": "Drops on Q1/Q3: assumes whole-block coupling without 1/N suppression and leaves anomalous reflection probability pi_* unfixed."
+    },
+    {
+      "citations": [
+        "arXiv:2307.01768"
+      ],
+      "drop_id": "S11",
+      "name": "Thermodynamically consistent nonextensive horizon entropies",
+      "reason": "Drops on Q2/Q3: enforcing Clausius with linear mass-horizon relation reduces Tsallis/Renyi/Barrow forces to Bekenstein-Hawking unless parameterized law added."
+    },
+    {
+      "citations": [
+        "arXiv:1204.4680"
+      ],
+      "drop_id": "S12",
+      "name": "Holographic dark information energy from stellar baryons",
+      "reason": "Drops on Q1/Q3: combines empirical baryon-temperature fits with ad hoc N_bits ~ a^2 and direct N k_B T ln 2 assignment without horizon Clausius derivation."
+    }
+  ],
+  "sensitivities": {
+    "cand_a_lp_convention_sensitivity": {
+      "gquest_5m_asd_codata_m_rtHz": 2.9253625378580164e-22,
+      "gquest_5m_asd_printed_8p1e35_m_rtHz": 2.92487490364494e-22,
+      "quest_2025_amplitude_ratio_printed": 280.2417738023861,
+      "rel_shift_printed_vs_codata": 0.00016669189092490759,
+      "strain_asd_alpha1_printed_rtHz_inv": 5.84974980728988e-23
+    },
+    "cand_b_csl_shares_and_sensitivity": {
+      "majorana_95cl_share_vs_1604_signed": -0.03810966249399539,
+      "majorana_95cl_share_vs_assume3b_signed": -0.039403934306474285,
+      "majorana_amu_share_vs_assume3b_signed": -0.03997946345065082,
+      "majorana_plus1sigma_sys_share_vs_assume3b_signed": -0.040600410044525116,
+      "sign_note": "Negative signed share denotes matter energy GAIN (Delta_Lambda < 0, opposite to Lambda_obs > 0)",
+      "xenonnt_90cl_share_vs_assume3b_signed": -0.00023929514761016773,
+      "xenonnt_95cl_improvement_factor_over_majorana": 133.51351351351352,
+      "xenonnt_95cl_share_vs_assume3b_signed": -0.00029513068205254015
+    },
+    "cand_c_alpha_reading_sensitivity": {
+      "eotwash_at_alpha_one_third_a_starobinsky_m2": 4.86e-10,
+      "eotwash_at_alpha_one_third_abs_a2_m2": 9.72e-10,
+      "eotwash_at_alpha_one_third_lambda_m": 5.4e-05,
+      "eotwash_at_alpha_one_third_m0_mev": 3.6542033395999347,
+      "hust2020_at_alpha_one_third_abs_a2_m2": 1.1020833333333335e-09,
+      "hust2020_at_alpha_one_third_lambda_m": 5.75e-05,
+      "hust2020_at_alpha_one_third_m0_mev": 3.4317735711025468,
+      "misread_at_alpha_one_abs_a2_m2": 4.966533333333334e-10,
+      "misread_at_alpha_one_lambda_m": 3.86e-05,
+      "overtightening_factor_if_misread_at_alpha_one": 1.9570995194501861
+    },
+    "cand_d_janse_key_rows": {
+      "armano18_lpf_diff_fom_m2_s3": 1.7745583774061047e-05,
+      "asenbaum17_rb_diff_fom_m2_s3": 2.4173611111111122e-11,
+      "cavendish1798_baseline_fom_m2_s3": 100000000000000.0,
+      "direct_improvement_decades_over_cavendish": 14.526819227755135,
+      "gisler22_direct_nanowire_fom_m2_s3": 0.2972903225806451,
+      "na_172kda_mass_ratio_over_1e24kg_fullerene": 285.6127194552
+    },
+    "cand_e_smearing_sensitivity": {
+      "analytic_lhc_8tev_2p5tev_length_m": 7.893079213535858e-20,
+      "analytic_lhc_8tev_3p0tev_length_m": 6.577566011279882e-20,
+      "lk_alpha_2_3_lean_proved_R_H_m": 673001.5674553049,
+      "lk_alpha_3_5_R_H_red_lp_m": 111.20221268758212,
+      "lk_alpha_3_5_R_H_unred_m": 58.35330478374486,
+      "lk_alpha_3_5_R_dS_unred_m": 65.37555045025555,
+      "non_analytic_transfer_note": "Analytic optomechanical (arXiv:1512.02083) and LHC exponential propagator (arXiv:1407.3331) bounds test entire analytic functions f(Box+m^2) and do NOT transfer directly to non-analytic retarded causal-set Box_rho (branch cut k^2 <= 0, arXiv:1512.08485, arXiv:1611.07959 Eq. (2), arXiv:1605.03973 Eq. (4)).",
+      "non_analytic_transfer_valid": false
+    },
+    "cand_f1_f2_f3_benchmarks": {
+      "f1_rb87_54cm_gamma_s_inv": 289.0939010366166,
+      "f1_rb87_8p2cm_gamma_s_inv": 6.666211901818279,
+      "f2_clock_required_delta_e_ev_t1e4s": 2140784625551.4214,
+      "f3_gap_factor_over_demo_q_1e6": 20830.71613736533,
+      "f3_osmium_gamma_g_s_inv": 0.0006284965833333333,
+      "f3_osmium_q_req_r0p01_1pct_subtraction": 20830716137.36533,
+      "f3_osmium_q_req_r1_no_subtraction": 2083071613736.5332
+    },
+    "dead_d2_cassini_comparison": {
+      "cassini_ppn_gamma_uncertainty": 2.3e-05,
+      "decades_below_cassini": 72.38245838068254,
+      "log_area_shift_1msun": 9.533875039598674e-78
+    },
+    "derived_planck_and_cosmo_scales": {
+      "A_1msun_m2": 109599938.80868995,
+      "H0_s_inv": 2.1829889293697243e-18,
+      "R_H_m": 1.3733118568153092e+26,
+      "R_dS_m": 1.6596595363646105e+26,
+      "l_P_unreduced_m": 1.61625502392855e-35,
+      "l_p_reduced_codata_m": 8.102701083987416e-35,
+      "l_p_reduced_gquest_printed_m": 8.1e-35,
+      "m_P_kg": 2.176434342051127e-08,
+      "r_s_1msun_m": 2953.2500761002498,
+      "t_P_s": 5.391246446661944e-44
+    }
+  },
+  "stage": "stage_1_with_assume2a_assume2b_assume3b_scout1_scout2",
+  "summary_counts": {
+    "core_candidates": 5,
+    "dead_or_out_of_reach_rows": 5,
+    "dual_formula_checks_passed": 19,
+    "max_dual_formula_rel_diff": 4.903831403542461e-15,
+    "passing_all_five_count": 0,
+    "passing_candidate_ids": [],
+    "scout_candidates": 3,
+    "scout_one_line_drops": 12,
+    "total_evaluated_rows": 13
+  },
+  "synthetic_controls": {
+    "synthetic_all_five_pass_accepted": true,
+    "synthetic_planted_free_constant_caught": true
+  }
+}
