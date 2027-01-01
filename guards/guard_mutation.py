@@ -5478,6 +5478,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_matched_comparison_positive_control",
         negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_per_family_and_nonlinear_f2_spread_leak_rejected",
         description="Disables Trap 1 per-family f2 matching guard in assert_trap1_matched_comparison",
+    # --- campaigns/r8_order_baselines.py ---
+    GuardMutant(
+        mutant_id="r8_order_perm_invariance_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if max_abs_diff >= tol:",
+        replacement="    if False and max_abs_diff >= tol:",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_permutation_invariance_positive_control",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_permutation_invariance_rejects_non_invariant_extractor",
+        description="Disables max_abs_diff >= tol permutation-invariance guard in Round 8 ORDER baselines",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_split_leakage_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if overlap:\n        sample = sorted(repr(x) for x in list(overlap)[:5])",
+        replacement="    if False and overlap:\n        sample = sorted(repr(x) for x in list(overlap)[:5])",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_split_disjointness_positive_control",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_split_disjointness_rejects_overlap_leakage",
+        description="Disables train/test split overlap leakage guard in Round 8 ORDER baselines",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_shuffled_label_chance_guard_disabled",
+        rel_path="campaigns/r8_order_baselines.py",
+        anchor="    if lo_f > chance_level or hi_f < chance_level:",
+        replacement="    if False and (lo_f > chance_level or hi_f < chance_level):",
+        positive_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_shuffled_label_control_passes_honest_model",
+        negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_shuffled_label_control_rejects_leaky_model",
+        description="Disables Wilson 95% CI chance-coverage guard in Round 8 ORDER shuffled-label control",
     ),
 )
 
