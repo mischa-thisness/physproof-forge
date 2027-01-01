@@ -5424,6 +5424,52 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_map6_layered_order_sums_n24.TestMap6PilotAndReceiptGuards.test_receipt_rejects_pii_leak",
         description="Disables zero-PII scrub guard in MAP-6 receipt validator",
     ),
+    # --- campaigns/r8_teach_extract.py ---
+    GuardMutant(
+        mutant_id="r8_teach_autogen_leakage_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    leaked = [c for c in answers if is_auto_generated_constant(c)]\n    if leaked:",
+        replacement="    leaked = [c for c in answers if is_auto_generated_constant(c)]\n    if False and leaked:",
+        positive_test="tests.test_r8_teach_extract.TestAutoGenLookThrough.test_assert_no_autogen_leakage_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestAutoGenLookThrough.test_assert_no_autogen_leakage_rejects_leaked_autogen",
+        description="Disables fail-closed auto-generated Lean constant leakage guard in TEACH-1 extractor",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_snapshot_commit_mismatch_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    if cleaned != expected_snapshot.lower():",
+        replacement="    if False and cleaned != expected_snapshot.lower():",
+        positive_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_snapshot_commit_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_snapshot_commit_rejects_mismatched_and_post_snapshot",
+        description="Disables pinned PhysProof snapshot commit equality guard in TEACH-1",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_snapshot_post_timestamp_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="        if commit_unix_ts > SNAPSHOT_COMMIT_UNIX_TS:",
+        replacement="        if False and commit_unix_ts > SNAPSHOT_COMMIT_UNIX_TS:",
+        positive_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_snapshot_commit_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_snapshot_commit_rejects_mismatched_and_post_snapshot",
+        description="Disables post-snapshot timestamp leakage guard in TEACH-1",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_memory_max_ceiling_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="        if mem_bytes <= 0 or mem_bytes > max_bytes:",
+        replacement="        if False and (mem_bytes <= 0 or mem_bytes > max_bytes):",
+        positive_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_memory_scoped_command_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_memory_scoped_command_rejects_unscoped_or_excessive_memory",
+        description="Disables <= 12G MemoryMax cgroup ceiling check in TEACH-1 command builder",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_chunk_sha256_check_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor='                if actual_sha != entry.get("sha256"):',
+        replacement='                if False and actual_sha != entry.get("sha256"):',
+        positive_test="tests.test_r8_teach_extract.TestChunkingAndDatasetPackaging.test_chunk_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestChunkingAndDatasetPackaging.test_chunk_roundtrip_and_corruption_rejection",
+        description="Disables per-chunk SHA-256 integrity verification in TEACH-1 reassembler",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
