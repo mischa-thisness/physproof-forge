@@ -1,7 +1,7 @@
 # ASSUME-6 Report — Round 7 Extra-Assumptions Master Table, Recomputations, and Verdicts (Stage 2 Final)
 
 - **Lane:** `ASSUME-6` (`physproof-forge`, branch `gemini/r7-assume-6`)
-- **Pre-Registration Plan (Commit 1, preserved intact):** `docs/research/2026-12-31_extra_assumptions_plan.md` at commit `1cb04a2d24b01a26ab70e1896cc04a74bcec3c57`
+- **Pre-Registration Plan (Commit 1; one sentence shortened later, see there):** `docs/research/2026-12-31_extra_assumptions_plan.md` at commit `1cb04a2d24b01a26ab70e1896cc04a74bcec3c57`
 - **Stage 1 Snapshot (Commit 2):** `7293a6f35c5a168143781275769465610fc2f443`
 - **Epistemic Status:** `computed_not_proved` (`kernel_authority == 0`). Pure Python standard library (`pyproject.toml` `dependencies = []`), `0.00 CU` (local CPU only, zero rented compute). Formal kernel statements live strictly in `PhysProof` and are cited by exact verified Lean declaration name.
 - **Reproducibility Command:**
