@@ -5478,6 +5478,7 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_matched_comparison_positive_control",
         negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_per_family_and_nonlinear_f2_spread_leak_rejected",
         description="Disables Trap 1 per-family f2 matching guard in assert_trap1_matched_comparison",
+    ),
     # --- campaigns/r8_order_baselines.py ---
     GuardMutant(
         mutant_id="r8_order_perm_invariance_guard_disabled",
