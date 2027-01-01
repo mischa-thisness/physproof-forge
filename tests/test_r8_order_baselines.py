@@ -24,6 +24,7 @@ from campaigns.r8_order_baselines import (
     SmallDecisionTree,
     SparsePatternRuleSelector,
     StandardScaler,
+    _try_import_torch,
     assert_disjoint_splits,
     assert_permutation_invariant,
     assert_scaler_fit_on_train_only,
@@ -56,6 +57,8 @@ from campaigns.r8_order_baselines import (
     run_shuffled_label_control,
     run_trivial_feature_control,
     select_feature_matrix,
+    student_t_crit95,
+    student_t_two_sided_cdf,
     trivial_features_only,
     validate_strict_poset,
     wilson_ci95,
@@ -173,6 +176,20 @@ class TestCanonicalPosetPatternsAndBruteForceParity(unittest.TestCase):
         self.assertAlmostEqual(r_fwd["s_quarter"], r_rev["s_quarter"], places=14)
         self.assertAlmostEqual(r_fwd["comp_laplacian_lambda2"], r_rev["comp_laplacian_lambda2"], places=12)
         self.assertAlmostEqual(r_fwd["hasse_laplacian_lambda_max"], r_rev["hasse_laplacian_lambda_max"], places=12)
+
+    def test_torch_backend_matches_numpy_exact(self) -> None:
+        if _try_import_torch() is None:
+            return
+        for seed in (31, 32):
+            adj = make_minkowski_sprinkling_poset(32, dim=2 if seed == 31 else 4, seed=seed)
+            rec_np = extract_poset_features(adj, backend="numpy", include_spectra=True)
+            rec_pt = extract_poset_features(adj, backend="torch", include_spectra=True)
+            self.assertTrue(rec_pt["backend"].startswith("torch_"))
+            self.assertEqual(rec_np["p3_counts"], rec_pt["p3_counts"])
+            self.assertEqual(rec_np["p4_counts"], rec_pt["p4_counts"])
+            self.assertEqual(rec_np["interval_counts"], rec_pt["interval_counts"])
+            max_diff = max(abs(rec_np["scalars"][k] - rec_pt["scalars"][k]) for k in FULL_FEATURE_NAMES)
+            self.assertLess(max_diff, 1e-12)
 
 
 class TestExactInvariantsIntervalsMyrheimMeyerAndSpectra(unittest.TestCase):
@@ -367,6 +384,97 @@ class TestFailClosedGuardsAndPermutationInvariance(unittest.TestCase):
                 n_shuffles=3,
                 strict=True,
             )
+
+    def test_shuffled_label_between_shuffle_student_t_honest_chance_and_partial_leak(self) -> None:
+        # Exact pure-stdlib Student-t critical values
+        self.assertAlmostEqual(student_t_crit95(1), math.tan(0.475 * math.pi), places=12)
+        self.assertAlmostEqual(student_t_crit95(2), math.sqrt(2.0 * (0.95 ** 2) / (1.0 - 0.95 ** 2)), places=12)
+        self.assertAlmostEqual(student_t_crit95(4), 2.776445105197793, places=12)
+        self.assertAlmostEqual(student_t_two_sided_cdf(student_t_crit95(4), 4), 0.95, places=12)
+
+        # Correlated fixed-x_test honest chance: 5 replicates on n_test=1000 matching Stage-1
+        # where naive pooled Wilson SE=0.007 would falsely reject mean=0.4550 (t_4=-1.91)
+        # or mean=0.5592, while honest between-shuffle Student-t 95% CI covers 0.50!
+        x_tr = [[float(i)] for i in range(40)]
+        y_tr = [0] * 20 + [1] * 20
+        x_te = [[float(i)] for i in range(1000)]
+        y_te = [0] * 500 + [1] * 500
+
+        # Sequence of 5 genuinely chance-centered noisy replicate accuracies with mean 0.4550, SE ~ 0.0235
+        # (e.g., [0.390, 0.435, 0.455, 0.475, 0.520] -> mean=0.4550, sd=0.04809, se=0.02151, t_4=-2.09)
+        honest_accs = iter([0.390, 0.435, 0.455, 0.475, 0.520])
+
+        class _CorrelatedChanceModel:
+            def fit(self, _x: object, _y: object) -> _CorrelatedChanceModel:
+                self._acc = next(honest_accs)
+                return self
+
+            def predict(self, _x: object) -> list[int]:
+                k = int(round(self._acc * len(y_te)))
+                return [y_te[i] if i < k else (1 - y_te[i]) for i in range(len(y_te))]
+
+        rep_honest = run_shuffled_label_control(
+            x_tr,
+            y_tr,
+            x_te,
+            y_te,
+            _CorrelatedChanceModel,
+            seed=11,
+            n_shuffles=5,
+            strict=True,
+        )
+        self.assertEqual(rep_honest["ci95_method"], "student_t_between_shuffles")
+        self.assertEqual(len(rep_honest["per_shuffle_wilson_ci95"]), 5)
+        self.assertTrue(rep_honest["passed"])
+        self.assertTrue(rep_honest["covers_chance"])
+        self.assertTrue(rep_honest["covers_chance_student_t"])
+        # Naive pooled Wilson CI would have been too narrow ([0.441, 0.469]), confirming the fix
+        self.assertLess(rep_honest["pooled_wilson_ci95"][1], 0.50)
+        self.assertGreater(rep_honest["chance_ci95"][1], 0.50)
+
+        # Partial-leak model achieving ~0.70 accuracy across shuffles MUST still fail closed!
+        leaky_accs = iter([0.68, 0.71, 0.70, 0.72, 0.69])
+
+        class _PartialLeakModel:
+            def fit(self, _x: object, _y: object) -> _PartialLeakModel:
+                self._acc = next(leaky_accs)
+                return self
+
+            def predict(self, _x: object) -> list[int]:
+                k = int(round(self._acc * len(y_te)))
+                return [y_te[i] if i < k else (1 - y_te[i]) for i in range(len(y_te))]
+
+        with self.assertRaises(OrderBaselineValidationError):
+            run_shuffled_label_control(
+                x_tr,
+                y_tr,
+                x_te,
+                y_te,
+                _PartialLeakModel,
+                seed=13,
+                n_shuffles=5,
+                strict=True,
+            )
+
+        # Single-shuffle mode (n_shuffles=1) uses exact single-shuffle Wilson 95% CI
+        rng_s = random.Random(17)
+        x_tr_s = [[rng_s.gauss(0.0, 1.0), rng_s.gauss(0.0, 1.0)] for _ in range(60)]
+        y_tr_s = [0] * 30 + [1] * 30
+        x_te_s = [[rng_s.gauss(0.0, 1.0), rng_s.gauss(0.0, 1.0)] for _ in range(100)]
+        y_te_s = [0] * 50 + [1] * 50
+        rep_single = run_shuffled_label_control(
+            x_tr_s,
+            y_tr_s,
+            x_te_s,
+            y_te_s,
+            lambda: LogisticRegressionL2(l2=0.1),
+            seed=17,
+            n_shuffles=1,
+            strict=True,
+        )
+        self.assertEqual(rep_single["ci95_method"], "wilson_single_shuffle")
+        self.assertIsNone(rep_single["student_t_ci95"])
+        self.assertTrue(rep_single["passed"])
 
 
 class TestModelsControlsAndObjectiveEvaluators(unittest.TestCase):

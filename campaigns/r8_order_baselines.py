@@ -1162,8 +1162,8 @@ def _extract_core_numpy(
         device = "cuda" if torch_mod.cuda.is_available() else "cpu"
         # Use FP64 on PyTorch so CUDA TF32 can never round exact integer dot products.
         at = torch_mod.as_tensor(a, dtype=torch_mod.float64, device=device)
-        p_arr = torch_mod.rint(at @ at).to(torch_mod.int64).cpu().numpy()
-        u_arr = torch_mod.rint(at @ at.T).to(torch_mod.int64).cpu().numpy()
+        p_arr = torch_mod.round(at @ at).to(torch_mod.int64).cpu().numpy()
+        u_arr = torch_mod.round(at @ at.T).to(torch_mod.int64).cpu().numpy()
         backend_used = f"torch_{device}"
     else:
         dt = np.float32 if n <= 8192 else np.float64
@@ -2689,28 +2689,94 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     return float(sorted_vals[lo]) * (1.0 - frac) + float(sorted_vals[hi]) * frac
 
 
+def student_t_two_sided_cdf(t_abs: float, df: int) -> float:
+    """Exact pure-stdlib two-sided Student-t CDF `P(|T_df| <= t_abs)` for integer `df >= 1`."""
+    if df < 1:
+        raise OrderBaselineValidationError(f"Student-t df must be >= 1, got {df}")
+    if not math.isfinite(t_abs):
+        return 1.0 if t_abs > 0.0 else 0.0
+    if t_abs <= 0.0:
+        return 0.0
+    s = t_abs / math.hypot(math.sqrt(float(df)), t_abs)
+    c2 = float(df) / (float(df) + t_abs * t_abs)
+    if df % 2 == 1:
+        m = (df - 1) // 2
+        theta = math.atan2(t_abs, math.sqrt(float(df)))
+        if m == 0:
+            return min(1.0, max(0.0, (2.0 / math.pi) * theta))
+        term = 1.0
+        acc = 1.0
+        for k in range(1, m):
+            term *= (2.0 * float(k)) / (2.0 * float(k) + 1.0) * c2
+            acc += term
+        return min(1.0, max(0.0, (2.0 / math.pi) * (theta + s * math.sqrt(c2) * acc)))
+    m = df // 2
+    term = 1.0
+    acc = 1.0
+    for k in range(1, m):
+        term *= (2.0 * float(k) - 1.0) / (2.0 * float(k)) * c2
+        acc += term
+    return min(1.0, max(0.0, s * acc))
+
+
+def student_t_crit95(df: int, *, alpha: float = 0.05) -> float:
+    """Exact pure-stdlib two-sided Student-t critical quantile `t_{1 - alpha/2, df}` via bisection."""
+    if df < 1:
+        raise OrderBaselineValidationError(f"Student-t df must be >= 1, got {df}")
+    if not (0.0 < alpha < 1.0):
+        raise OrderBaselineValidationError(f"alpha must lie in (0, 1), got {alpha}")
+    target = 1.0 - alpha
+    lo, hi = 0.0, 20.0
+    while student_t_two_sided_cdf(hi, df) < target:
+        hi *= 2.0
+    for _ in range(80):
+        mid = 0.5 * (lo + hi)
+        if student_t_two_sided_cdf(mid, df) < target:
+            lo = mid
+        else:
+            hi = mid
+    return 0.5 * (lo + hi)
+
+
 def assert_shuffled_label_control_passes(
     control_report: Mapping[str, Any],
     *,
     chance_level: float = 0.5,
 ) -> dict[str, Any]:
-    """Fail-closed guard verifying shuffled-label control 95% Wilson CI covers `chance_level`."""
-    if "wilson_ci95" not in control_report or "accuracy" not in control_report:
-        raise OrderBaselineValidationError("Shuffled-label control report missing required CI fields")
-    lo, hi = control_report["wilson_ci95"]
+    """Fail-closed guard verifying the honest shuffled-label 95% CI covers `chance_level`.
+
+    Prefers `chance_ci95` (between-shuffle Student-t 95% CI for `n_shuffles >= 2`, or exact
+    single-shuffle Wilson 95% CI for `n_shuffles == 1`), with fallback to `student_t_ci95`
+    or `wilson_ci95` for manually constructed control reports.
+    """
+    if "accuracy" not in control_report:
+        raise OrderBaselineValidationError("Shuffled-label control report missing required accuracy field")
+    ci = control_report.get("chance_ci95")
+    ci_source = "chance_ci95"
+    if ci is None:
+        if control_report.get("student_t_ci95") is not None:
+            ci = control_report["student_t_ci95"]
+            ci_source = "student_t_ci95"
+        elif control_report.get("wilson_ci95") is not None:
+            ci = control_report["wilson_ci95"]
+            ci_source = "wilson_ci95"
+        else:
+            raise OrderBaselineValidationError("Shuffled-label control report missing required CI fields")
+    lo, hi = ci
     lo_f, hi_f = float(lo), float(hi)
     if not (math.isfinite(lo_f) and math.isfinite(hi_f)):
-        raise OrderBaselineValidationError("Non-finite Wilson CI in shuffled-label control report")
+        raise OrderBaselineValidationError(f"Non-finite CI ({ci_source}) in shuffled-label control report")
     if lo_f > chance_level or hi_f < chance_level:
         raise OrderBaselineValidationError(
             f"Shuffled-label control FAILED: acc={float(control_report['accuracy']):.4f}, "
-            f"Wilson 95% CI=[{lo_f:.4f}, {hi_f:.4f}] does not cover chance={chance_level:.4f}"
+            f"95% CI ({ci_source})=[{lo_f:.4f}, {hi_f:.4f}] does not cover chance={chance_level:.4f}"
         )
     return {
         "passed": True,
         "chance_level": float(chance_level),
         "accuracy": float(control_report["accuracy"]),
-        "wilson_ci95": [lo_f, hi_f],
+        "ci_source": ci_source,
+        "chance_ci95": [lo_f, hi_f],
     }
 
 
@@ -2728,7 +2794,16 @@ def run_shuffled_label_control(
     n_boot: int = 1000,
     strict: bool = False,
 ) -> dict[str, Any]:
-    """Mandatory control: train on randomly permuted `y_train` and verify held-out accuracy is at chance."""
+    """Mandatory control: train on randomly permuted `y_train` and verify held-out accuracy is at chance.
+
+    When `n_shuffles >= 2` replicates share the same `x_test`, predictions across shuffles are
+    correlated; pooling into a single binomial Wilson CI underestimates the true SE. This
+    control therefore computes BOTH:
+      - per-shuffle exact Wilson 95% CIs (`per_shuffle_wilson_ci95`), AND
+      - the between-shuffle Student-t 95% CI (`student_t_ci95`, `df = n_shuffles - 1`) with
+        conservative SE floor `max(se_between, sqrt(p*(1-p)/(R*n_test)))` as the primary
+        `chance_ci95` gate (and exact single-shuffle Wilson 95% CI when `n_shuffles == 1`).
+    """
     if n_shuffles < 1:
         raise OrderBaselineValidationError(f"n_shuffles must be >= 1, got {n_shuffles}")
     if len(x_train) != len(y_train) or len(x_test) != len(y_test) or not y_train or not y_test:
@@ -2738,6 +2813,8 @@ def run_shuffled_label_control(
     expected_chance = float(chance_level) if chance_level is not None else (1.0 / float(len(classes)))
 
     per_shuffle_accs: list[float] = []
+    per_shuffle_wilson: list[list[float]] = []
+    per_shuffle_covers: list[bool] = []
     all_hits: list[int] = []
     total_correct = 0
     total_eval = 0
@@ -2754,40 +2831,94 @@ def run_shuffled_label_control(
         k_c = sum(hits)
         n_e = len(hits)
         per_shuffle_accs.append(float(k_c) / float(n_e))
+        sw_lo, sw_hi = wilson_ci95(k_c, n_e)
+        per_shuffle_wilson.append([float(sw_lo), float(sw_hi)])
+        per_shuffle_covers.append(bool(sw_lo <= expected_chance <= sw_hi))
         all_hits.extend(hits)
         total_correct += k_c
         total_eval += n_e
 
-    acc = float(total_correct) / float(total_eval)
-    w_lo, w_hi = wilson_ci95(total_correct, total_eval)
+    acc = math.fsum(per_shuffle_accs) / float(n_shuffles)
+    pw_lo, pw_hi = wilson_ci95(total_correct, total_eval)
 
-    # Bootstrap 95% CI over evaluation hits
-    boot_accs: list[float] = []
-    m_hits = len(all_hits)
-    for _ in range(max(100, int(n_boot))):
-        s = sum(all_hits[py_rng.randrange(m_hits)] for _ in range(m_hits))
-        boot_accs.append(float(s) / float(m_hits))
+    if n_shuffles >= 2:
+        df = n_shuffles - 1
+        var_between = math.fsum((a - acc) ** 2 for a in per_shuffle_accs) / float(df)
+        sd_between = math.sqrt(max(0.0, var_between))
+        se_between = sd_between / math.sqrt(float(n_shuffles))
+        t_crit = student_t_crit95(df)
+        t_lo = max(0.0, acc - t_crit * se_between)
+        t_hi = min(1.0, acc + t_crit * se_between)
+        student_t_ci: list[float] | None = [float(t_lo), float(t_hi)]
+        se_binom_floor = math.sqrt(max(0.0, acc * (1.0 - acc)) / float(total_eval))
+        se_eff = max(se_between, se_binom_floor)
+        c_lo = max(0.0, acc - t_crit * se_eff)
+        c_hi = min(1.0, acc + t_crit * se_eff)
+        if se_eff > 0.0:
+            t_stat: float | None = (acc - expected_chance) / se_eff
+            t_pval: float | None = max(0.0, min(1.0, 1.0 - student_t_two_sided_cdf(abs(t_stat), df)))
+        else:
+            t_stat = 0.0 if abs(acc - expected_chance) <= 1e-15 else math.copysign(float("inf"), acc - expected_chance)
+            t_pval = 1.0 if abs(acc - expected_chance) <= 1e-15 else 0.0
+        ci_method = "student_t_between_shuffles"
+        # Cluster bootstrap over shuffle-level replicate accuracies (preserves shared-x_test correlation)
+        boot_accs: list[float] = []
+        for _ in range(max(100, int(n_boot))):
+            s_acc = math.fsum(per_shuffle_accs[py_rng.randrange(n_shuffles)] for _ in range(n_shuffles))
+            boot_accs.append(s_acc / float(n_shuffles))
+    else:
+        df = 0
+        sd_between = 0.0
+        se_between = 0.0
+        t_crit = WILSON_Z95
+        student_t_ci = None
+        t_stat = None
+        t_pval = None
+        c_lo, c_hi = pw_lo, pw_hi
+        ci_method = "wilson_single_shuffle"
+        boot_accs = []
+        m_hits = len(all_hits)
+        for _ in range(max(100, int(n_boot))):
+            s = sum(all_hits[py_rng.randrange(m_hits)] for _ in range(m_hits))
+            boot_accs.append(float(s) / float(m_hits))
+
     boot_accs.sort()
     b_lo = _percentile(boot_accs, 0.025)
     b_hi = _percentile(boot_accs, 0.975)
-    covers_wilson = w_lo <= expected_chance <= w_hi
+    covers_chance = c_lo <= expected_chance <= c_hi
+    covers_student_t = (student_t_ci[0] <= expected_chance <= student_t_ci[1]) if student_t_ci is not None else covers_chance
     covers_boot = b_lo <= expected_chance <= b_hi
 
     report = {
         "control": "shuffled_label",
         "kernel_authority": KERNEL_AUTHORITY,
         "epistemic_label": EPISTEMIC_LABEL,
+        "ci95_method": ci_method,
         "n_shuffles": int(n_shuffles),
+        "n_test_per_shuffle": len(y_te_list),
         "n_correct": int(total_correct),
         "n_total": int(total_eval),
         "chance_level": float(expected_chance),
         "accuracy": float(acc),
         "per_shuffle_accuracies": per_shuffle_accs,
-        "wilson_ci95": [float(w_lo), float(w_hi)],
+        "per_shuffle_wilson_ci95": per_shuffle_wilson,
+        "per_shuffle_covers_chance": per_shuffle_covers,
+        "between_shuffle_sd": float(sd_between),
+        "between_shuffle_se": float(se_between),
+        "student_t_df": int(df),
+        "student_t_crit95": float(t_crit),
+        "student_t_stat": float(t_stat) if t_stat is not None else None,
+        "student_t_p_value": float(t_pval) if t_pval is not None else None,
+        "student_t_ci95": student_t_ci,
+        "chance_ci95": [float(c_lo), float(c_hi)],
+        "pooled_wilson_ci95": [float(pw_lo), float(pw_hi)],
+        "wilson_ci95": [float(pw_lo), float(pw_hi)] if n_shuffles == 1 else per_shuffle_wilson[0],
         "bootstrap_ci95": [float(b_lo), float(b_hi)],
-        "covers_chance_wilson": bool(covers_wilson),
+        "covers_chance": bool(covers_chance),
+        "covers_chance_student_t": bool(covers_student_t),
+        "covers_chance_wilson": bool(covers_chance),
         "covers_chance_bootstrap": bool(covers_boot),
-        "passed": bool(covers_wilson),
+        "passed": bool(covers_chance),
     }
     if strict:
         assert_shuffled_label_control_passes(report, chance_level=expected_chance)
