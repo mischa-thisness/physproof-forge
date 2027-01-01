@@ -3,19 +3,19 @@
   "measured_on_top_of": "c7ace822de95d2bfcfc0e67b25bf2c17df467cef",
   "facts": {
     "unit_tests": {
-      "value": "1453",
+      "value": "1476",
       "command": "git grep -hE '^[[:space:]]+def test_' -- 'tests/*.py' | wc -l"
     },
     "test_files": {
-      "value": "128",
+      "value": "129",
       "command": "git ls-files 'tests/test_*.py' | wc -l"
     },
     "guard_mutants": {
-      "value": "562",
+      "value": "576",
       "command": "python3 -c \"import guards.guard_mutation as g; print(len(g.GUARD_MUTANTS))\""
     },
     "guarded_modules": {
-      "value": "81",
+      "value": "82",
       "command": "python3 -c \"import guards.guard_mutation as g; print(len({m.rel_path for m in g.GUARD_MUTANTS}))\""
     }
   }
