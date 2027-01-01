@@ -4,7 +4,7 @@
 - **Repository / Branch:** `physproof-forge`, branch `gemini/r8-order-1a`
 - **Date Pre-Registered:** `2027-01-01` (revised after blind plan-critic audit, prior to any model training or sealed-exam evaluation)
 - **Training World Generator:** [`campaigns/r8_order_worlds_train.py`](../../campaigns/r8_order_worlds_train.py) (SHA-256 `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def`; pure Python `>= 3.10` standard library at module top level, `pyproject.toml` `dependencies = []`, lazy-imported vectorized `numpy`/`torch` fast paths verified against pure-Python reference, on-the-fly seeded generation with zero massive disk dumps)
-- **Pre-Training Seal Status:** **SEALED** (`gemini/r8-order-1b @ 0600efe11a4c4a129ce571113c6a185bf46fb102`, `docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:02:22Z`; bundle SHA-256 `03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8`). All Section 6.2 hashes are locked prior to any model training (`order-2`, `order-3`) or exam evaluation.
+- **Pre-Training Seal Status:** **SEALED** (`gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908`, `docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:20:43Z`; bundle SHA-256 `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646`). All Section 6.2 hashes are locked prior to any model training (`order-2`, `order-3`) or exam evaluation.
 - **Compute Policy:** Local GPU / CPU execution under cooperative lock (`0.00 CU` cloud spend unless explicitly authorized by the lead; zero rented machines started by workers; clean-room implementation with zero external copyleft causal-set code).
 - **Epistemic Boundary (`KERNEL_AUTHORITY == 0`):** Every numerical result, accuracy curve, dimension error, short-rule score, or adversarial fake produced under this plan is strictly **`computed, not proved`** (`epistemic_label == "computed_not_proved"`). Finite-sample empirical classification or regression on causal orders does **not** constitute a formal Lean 4 proof of the causal-set *Hauptvermutung* or general manifold reconstruction.
 
@@ -26,7 +26,7 @@ Round 8 `ORDER` asks five tightly scoped, falsifiable empirical questions about 
 
 All training, validation, and calibration orders are generated on-the-fly from deterministic SHA-256 seeds across sizes:
 $$N \in \{128,\; 256,\; 512,\; 1024,\; 2048\}.$$
-This plan specifies **only** the public training families implemented in `campaigns/r8_order_worlds_train.py`. Sealed exam families (`18` total: `5` spacetime + `13` non-spacetime) are developed and held independently by worker `order-1b` and are never inspected, named, or tuned against during training-world design, feature selection, model training, or short-rule distillation.
+This plan specifies **only** the public training families implemented in `campaigns/r8_order_worlds_train.py`. Sealed exam families (`31` total: `18` spacetime + `13` non-spacetime) are developed and held independently by worker `order-1b` and are never inspected, named, or tuned against during training-world design, feature selection, model training, or short-rule distillation.
 
 ### 2.1 Spacetime Training Families (`label = 1`)
 
@@ -73,7 +73,7 @@ Every generator, baseline, neural pipeline, and evaluation harness enforces five
    - `validate_no_order_leak` checks **both pooled and per-family** across three independent exact permutation statistics: (a) linear Pearson $r$ between vertex index $i$ and causal rank (`indeg - outdeg`) or topological depth, (b) folded-center Pearson $r$ between $|i - (N-1)/2|$ and causal rank / depth, and (c) exact edge-gap bandwidth $\operatorname{mean}(|i - j| : A_{ij} = 1)$ against the exact uniform-permutation null $(N+1)/3$ with exact 3-term permutation variance — failing closed if any signed $|Z| > 4.0$ or chi-squared excess $> 5.0$.
 3. **Trap 3 — No Smooth-Density Fakes (`assert_valid_family_label`):** Uneven smooth sprinkling density in flat Minkowski space is conformally equivalent to a curved spacetime metric and is **never** labeled as a non-spacetime fake (`label = 0`).
 4. **Trap 4 — Twin-Generator & Shuffled-Label Fingerprint Controls (Pass Mark `O5`):**
-   - **(4a) Dedicated Twin-Discriminator:** Train both `ORDER-3` (same neural architecture class + training recipe) and `ORDER-2` (same feature bank + classifier recipe) directly on binary classification `order-1a` (`label = 0`) vs. `order-1b` independent twin (`trap4_twin_generators.py`, SHA-256 `0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3`, `label = 1`).
+   - **(4a) Dedicated Twin-Discriminator:** Train both `ORDER-3` (same neural architecture class + training recipe) and `ORDER-2` (same feature bank + classifier recipe) directly on binary classification `order-1a` (`label = 0`) vs. `order-1b` independent twin (`trap4_twin_generators.py`, SHA-256 `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa`, `label = 1`).
    - **(4b) Main-Model Twin Audit:** Evaluate every frozen main `ORDER-2`/`ORDER-3` model on `1a` vs. `1b` twin using threshold-free **ROC-AUC** and two-sample **KS** shift on output scores.
    - **Sample Size & Dual Equivalence Criterion:** `n_O5 >= 1,000` balanced twin orders **per twin family** (`500` `1a` + `500` `1b` twin) at `N = 1,024` (and `>= 1,000` per twin family at `N = 256` for `O3`). Across all 3 twin families (reporting unadjusted 95% CIs and Holm–Bonferroni family-wise adjusted p-values), **both** accuracy AND ROC-AUC must have 95% CI covering `0.50` **AND** lie within the two-sided equivalence band **`[0.45, 0.55]`**.
    - **Shuffled-Label Control:** Full **from-scratch retraining** (including feature selection, scaler fitting, hyperparameter tuning, and all training epochs on randomly permuted training labels) evaluated on `>= 1,000` balanced held-out orders must have 95% CI covering `0.50` AND lying within **`[0.45, 0.55]`**.
@@ -154,13 +154,13 @@ Before committing the pre-exam freeze manifest or touching the sealed exam, ALL 
 A pass mark is satisfied **only** if its exact numerical criterion and statistical uncertainty bound are met on the sealed evaluation without post-hoc threshold adjustment:
 
 - **`O1` (Recognition — Class-Balanced Family Macro-Error at `N = 1,024`):**
-  - Primary metric across the `18` sealed exam families (`5` spacetime + `13` non-spacetime):
-    $$E = \frac{1}{2}\!\left(\frac{1}{5}\sum_{f \in \mathcal{F}_{\text{space}}} \text{err}_f\right) + \frac{1}{2}\!\left(\frac{1}{13}\sum_{f \in \mathcal{F}_{\text{fake}}} \text{err}_f\right)$$
-    (unweighted 18-family average reported transparently alongside; `O1` must pass on class-balanced `E` and disclose both).
+  - Primary metric across the `31` sealed exam families (`18` spacetime + `13` non-spacetime):
+    $$E = \frac{1}{2}\!\left(\frac{1}{18}\sum_{f \in \mathcal{F}_{\text{space}}} \text{err}_f\right) + \frac{1}{2}\!\left(\frac{1}{13}\sum_{f \in \mathcal{F}_{\text{fake}}} \text{err}_f\right)$$
+    (unweighted 31-family average reported transparently alongside; `O1` must pass on class-balanced `E` and disclose both).
   - Exact pass criteria (all three required):
     1. `E_net <= 0.7 * E_best_simple` (using 3-seed mean of `val`-selected primary architecture vs. `val`-selected `best_simple` from `ORDER-2`; pure-adjacency vs. motif models reported separately; exam-oracle best `ORDER-2` reported alongside as anti-strawman check),
-    2. **Class-stratified paired two-level bootstrap** (`B = 10,000`, `bootstrap_seed = 20270199`: resample `5` spacetime families + `13` fake families with replacement, and paired identical order indices within each drawn family for `net` and `best_simple`): upper 95% CI bound of `E_net / E_best_simple < 1.0` **AND** upper 95% CI bound of `E_net - E_best_simple < 0.0`,
-    3. Per-family non-regression: `∀ f ∈ {1..18}, err_net(f) - err_best_simple(f) <= 0.03` (`<= 3` percentage points).
+    2. **Class-stratified paired two-level bootstrap** (`B = 10,000`, `bootstrap_seed = 20270199`: resample `18` spacetime families + `13` fake families with replacement, and paired identical order indices within each drawn family for `net` and `best_simple`): upper 95% CI bound of `E_net / E_best_simple < 1.0` **AND** upper 95% CI bound of `E_net - E_best_simple < 0.0`,
+    3. Per-family non-regression: `∀ f ∈ {1..31}, err_net(f) - err_best_simple(f) <= 0.03` (`<= 3` percentage points).
 
 - **`O2` (Curvature — 4D, `Hτ = 1.00`, Exact `MAP-4b` Protocol):**
   - Exact pre-registered size grid including `N = 1,650` directly:
@@ -217,15 +217,15 @@ All data generation uses `derive_world_seed` under domain `ORDER_SEED_DOMAIN = "
 
 ### 6.2 Sealed Generator & Holdout Hash Lock (Locked Prior to Training)
 
-- **Worker-B Seal Manifest Commit:** `gemini/r8-order-1b @ 0600efe11a4c4a129ce571113c6a185bf46fb102` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:02:22Z`)
+- **Worker-B Seal Manifest Commit:** `gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:20:43Z`)
 
 | Artifact | Owner | Expected SHA-256 |
 | :--- | :--- | :--- |
 | Training world generator (`campaigns/r8_order_worlds_train.py`) | `order-1a` | `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def` |
-| Sealed exam generator (`r8_order_exam_worlds.py`) | `order-1b` | `658a0e59d2b2460fa959fcda258b5cd2b8d20ae6821809c521ada2af054d2a32` |
-| Independent Trap-4 twin generator (`trap4_twin_generators.py`) | `order-1b` | `0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3` |
-| Sealed exam test suite (`test_r8_order_exam_worlds.py`) | `order-1b` | `263a60f1ebf92dbd257b5c4dc6de75de1b3e140abcebfd9bd4e24691b31f04da` |
-| Sealed bundle (manifest rollup) | `order-1b` | `03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8` |
+| Sealed exam generator (`r8_order_exam_worlds.py`) | `order-1b` | `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5` |
+| Independent Trap-4 twin generator (`trap4_twin_generators.py`) | `order-1b` | `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa` |
+| Sealed exam test suite (`test_r8_order_exam_worlds.py`) | `order-1b` | `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18` |
+| Sealed bundle (manifest rollup) | `order-1b` | `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646` |
 
 ---
 
