@@ -5506,6 +5506,34 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_order_baselines.TestFailClosedGuardsAndPermutationInvariance.test_shuffled_label_control_rejects_leaky_model",
         description="Disables Wilson 95% CI chance-coverage guard in Round 8 ORDER shuffled-label control",
     ),
+    # --- campaigns/r8_order_models.py ---
+    GuardMutant(
+        mutant_id="r8_order3_batchnorm_guard_disabled",
+        rel_path="campaigns/r8_order_models.py",
+        anchor="    if offending_batchnorm_layers:\n        raise OrderModelGuardError(",
+        replacement="    if False and offending_batchnorm_layers:\n        raise OrderModelGuardError(",
+        positive_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_no_batchnorm_guard_positive_control",
+        negative_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_no_batchnorm_guard_rejects_batchnorm",
+        description="Disables C10 BatchNorm ban check in assert_no_batchnorm",
+    ),
+    GuardMutant(
+        mutant_id="r8_order3_perm_invariance_disabled",
+        rel_path="campaigns/r8_order_models.py",
+        anchor="    if max_perm_diff > float(tol):\n        raise OrderModelGuardError(",
+        replacement="    if False and max_perm_diff > float(tol):\n        raise OrderModelGuardError(",
+        positive_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_perm_and_batch_invariance_guard_positive_control",
+        negative_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_perm_and_batch_invariance_guard_rejects_non_invariant",
+        description="Disables permutation-invariance threshold enforcement in assert_permutation_and_batch_invariance",
+    ),
+    GuardMutant(
+        mutant_id="r8_order3_param_cap_disabled",
+        rel_path="campaigns/r8_order_models.py",
+        anchor="    if total_params > int(max_params):\n        raise OrderModelGuardError(",
+        replacement="    if False and total_params > int(max_params):\n        raise OrderModelGuardError(",
+        positive_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_param_budget_guard_positive_control",
+        negative_test="tests.test_r8_order_models.TestStdlibAndGuardMutationControls.test_param_budget_guard_rejects_over_budget",
+        description="Disables 10M parameter cap enforcement in assert_param_budget",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
