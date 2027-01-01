@@ -195,16 +195,74 @@ class TestSpacetimeAndFakeWorldGenerators(unittest.TestCase):
 
     def test_balanced_on_the_fly_stream_enforces_all_traps(self) -> None:
         """iter_balanced_training_batch yields stripped, shuffled, valid strict posets on the fly."""
-        items = list(mod.iter_balanced_training_batch(64, 6, "train", 777, matched=True, backend="python"))
-        self.assertEqual(len(items), 12)
+        items = list(mod.iter_balanced_training_batch(64, 16, "train", 777, matched=True, backend="python"))
+        self.assertEqual(len(items), 32)
         labels = [tgt["label"] for _, tgt in items]
-        self.assertEqual(labels.count(1), 6)
-        self.assertEqual(labels.count(0), 6)
+        self.assertEqual(labels.count(1), 16)
+        self.assertEqual(labels.count(0), 16)
+        fams = [tgt["family"] for _, tgt in items]
         for inp, _ in items:
             self.assertIsInstance(inp, mod.ModelInputOrder)
             mod.assert_model_input_stripped(inp)
             mod.assert_valid_strict_poset(inp)
-        mod.validate_no_order_leak([inp for inp, _ in items])
+        mod.validate_no_order_leak([inp for inp, _ in items], families=fams)
+
+    def test_extreme_low_and_high_target_f2_no_clamp_and_no_crash(self) -> None:
+        """Cover extreme target_f2 = 0.005 (5D slab regime) and target_f2 = 0.85 (> layered max) without crash."""
+        n_pts = 128
+        for extreme_f2 in (0.005, 0.85):
+            # All non-layered families must reach extreme_f2 cleanly and produce valid strict posets
+            s_perc = mod.generate_transitive_percolation_order(
+                n_pts, 6100, matched=True, target_f2=extreme_f2, backend="python"
+            )
+            s_lat = mod.generate_lattice_order(
+                n_pts, 4, 6200, matched=True, target_f2=extreme_f2, backend="python"
+            )
+            s_pert = mod.generate_perturbed_sprinkling_order(
+                n_pts,
+                6300,
+                base_family="flat",
+                dim=4,
+                region="double_cone",
+                q_del=0.25,
+                matched=True,
+                target_f2=extreme_f2,
+                backend="python",
+            )
+            for s in (s_perc, s_lat, s_pert):
+                mod.assert_valid_strict_poset(s)
+            self.assertLess(abs(s_lat.f2 - extreme_f2), 0.015)
+
+        # Layered at target_f2 = 0.005 must work across all k in {2,3,4,5}
+        for k in mod.LAYERED_K_VALUES:
+            s_lay = mod.generate_layered_order(n_pts, k, 6400 + k, matched=True, target_f2=0.005, backend="python")
+            mod.assert_valid_strict_poset(s_lay)
+            self.assertLess(s_lay.f2, 0.02)
+
+        # Streamer must handle 2D AdS ball (high f2 > 0.77125) and 5D slab (low f2 < 0.015) without crashing
+        stream_items = list(mod.iter_balanced_training_batch(64, 24, "train", 202708, matched=True, backend="python"))
+        self.assertEqual(len(stream_items), 48)
+        # Verify lattice matched=True documents effective_jitter_clamped when jitter=0.0
+        s_clamp = mod.generate_lattice_order(64, 4, 6500, jitter=0.0, matched=True, target_f2=0.10, backend="python")
+        self.assertTrue(s_clamp.params["effective_jitter_clamped"])
+        self.assertEqual(s_clamp.params["jitter"], mod.MIN_MATCHED_LATTICE_JITTER)
+
+    def test_perturbed_calibration_cache_hits_and_q_del_variation(self) -> None:
+        """Quantized target_f2_3dp hits lru_cache cleanly across nearby f2 values and varied q_del."""
+        mod.calibrate_perturbed_params.cache_clear()
+        mod.generate_perturbed_sprinkling_order(
+            64, 7001, base_family="flat", dim=4, region="double_cone", q_del=0.10, matched=True, target_f2=0.1001, backend="python"
+        )
+        mod.generate_perturbed_sprinkling_order(
+            64, 7002, base_family="flat", dim=4, region="double_cone", q_del=0.10, matched=True, target_f2=0.1004, backend="python"
+        )
+        info = mod.calibrate_perturbed_params.cache_info()
+        self.assertGreaterEqual(info.hits, 1)
+        for qd in mod.PERTURBED_Q_DEL_CHOICES:
+            s = mod.generate_perturbed_sprinkling_order(
+                64, 7010, base_family="flat", dim=4, region="double_cone", q_del=qd, matched=True, target_f2=0.10, backend="python"
+            )
+            mod.assert_valid_strict_poset(s)
 
 
 class TestAntiTrapFailClosedGuards(unittest.TestCase):
@@ -279,6 +337,35 @@ class TestAntiTrapFailClosedGuards(unittest.TestCase):
         with self.assertRaises(mod.OrderValidationError):
             mod.assert_model_input_stripped({"adj": [[0]], "curvature": 1.0})
 
+    def test_trap2_folded_symmetric_and_per_family_leak_rejected(self) -> None:
+        """Folded/symmetric index leaks with linear Pearson r ~ 0 must still be caught fail-closed."""
+        n = 64
+        folded_adjs = []
+        for i in range(4):
+            s = mod.generate_spacetime_order("flat", n, 4, "double_cone", 960 + i, backend="python")
+            # Folded V-shape: even time indices on left ascending, odd on right descending -> linear r ~ 0!
+            perm_fold = [(old_i // 2) if (old_i % 2 == 0) else (n - 1 - (old_i // 2)) for old_i in range(n)]
+            folded_adjs.append(mod.bitsets_to_adj_list(mod._permute_bitsets(s.future_masks, perm_fold), n))
+        diag = mod.validate_no_order_leak(folded_adjs, fail_closed=False)
+        self.assertLess(abs(diag["mean_r_rank"]), 0.12)
+        self.assertFalse(diag["passed"])
+        self.assertTrue(diag["folded_or_gap_leak"])
+        with self.assertRaises(mod.OrderValidationError):
+            mod.validate_no_order_leak(folded_adjs, fail_closed=True)
+
+        # Per-family check: one family sorted forward, another reversed (canceling pooled signed mean)
+        fwd = [mod.to_adj_matrix(mod.generate_spacetime_order("flat", n, 4, "double_cone", 970 + i, backend="python")) for i in range(3)]
+        rev_perm = list(range(n - 1, -1, -1))
+        rev = [
+            mod.bitsets_to_adj_list(
+                mod._permute_bitsets(mod.generate_layered_order(n, 3, 980 + i, matched=True, target_f2=0.10).future_masks, rev_perm),
+                n,
+            )
+            for i in range(3)
+        ]
+        with self.assertRaises(mod.OrderValidationError):
+            mod.validate_no_order_leak(fwd + rev, families=["flat"] * 3 + ["layered"] * 3, fail_closed=True)
+
     def test_trap1_matched_comparison_positive_control(self) -> None:
         n_pts = 128
         sp = [mod.generate_spacetime_order("flat", n_pts, 4, "double_cone", 5100 + i, backend="python") for i in range(6)]
@@ -298,14 +385,40 @@ class TestAntiTrapFailClosedGuards(unittest.TestCase):
         with self.assertRaises(mod.OrderValidationError):
             mod.assert_trap1_matched_comparison(sp, fk_wrong_n)
 
-        # 2. Pair-fraction mismatch rejected (f2 ~ 0.50 vs ~ 0.10)
+        # 2. Pair-fraction mismatch rejected (f2 ~ 0.50 vs ~ 0.10), both pooled-only and with per-family enabled
         fk_wrong_f2 = [mod.generate_layered_order(64, 3, 5500 + i, edge_prob=0.5, matched=False, backend="python") for i in range(4)]
         with self.assertRaises(mod.OrderValidationError):
             mod.assert_trap1_matched_comparison(sp, fk_wrong_f2)
+        with self.assertRaises(mod.OrderValidationError):
+            mod.assert_trap1_matched_comparison(sp, fk_wrong_f2, check_per_family=False)
 
         # 3. Impossible Turan target for k=2 layered poset (f2 > 0.50) rejected fail-closed
         with self.assertRaises(mod.OrderValidationError):
             mod.generate_layered_order(64, 2, 5600, matched=True, target_f2=0.65, backend="python")
+
+    def test_trap1_per_family_and_nonlinear_f2_spread_leak_rejected(self) -> None:
+        """Opposing fake families averaging to spacetime f2 must fail per-family Trap 1 and nonlinear AUC audit."""
+        n_pts = 128
+        sp = [mod.generate_spacetime_order("flat", n_pts, 4, "double_cone", 5700 + i, backend="python") for i in range(10)]
+        mean_sp = sum(s.f2 for s in sp) / len(sp)
+        # Two opposing fake families whose pooled mean equals mean_sp (~0.10) while each family is off by ~0.05
+        fk_lo = [mod.generate_layered_order(n_pts, 3, 5800 + i, matched=True, target_f2=max(0.02, mean_sp - 0.05), backend="python") for i in range(5)]
+        fk_hi = [mod.generate_lattice_order(n_pts, 4, 5900 + i, matched=True, target_f2=mean_sp + 0.05, backend="python") for i in range(5)]
+        # Pooled mean is close to mean_sp, yet per-family check MUST fail closed!
+        self.assertLessEqual(abs(mean_sp - sum(f.f2 for f in fk_lo + fk_hi) / 10.0), 0.012)
+        with self.assertRaises(mod.OrderValidationError):
+            mod.assert_trap1_matched_comparison(sp, fk_lo + fk_hi)
+
+        # Nonlinear f2-only distribution separability catches identical-mean spread/bimodality leak
+        rng = random.Random(2027)
+        narrow_sp = [0.10 + rng.gauss(0.0, 0.004) for _ in range(100)]
+        bimodal_fk = [(0.05 if i % 2 == 0 else 0.15) + rng.gauss(0.0, 0.004) for i in range(100)]
+        sep = mod.audit_f2_distribution_separability(narrow_sp, bimodal_fk)
+        self.assertLess(abs(sep["linear_auc"] - 0.50), 0.08)
+        self.assertGreater(sep["stump_cv_auc"], 0.90)
+        self.assertGreater(sep["hist_cv_auc"], 0.90)
+        with self.assertRaises(mod.OrderValidationError):
+            mod.audit_f2_distribution_separability(narrow_sp, bimodal_fk, max_nonlinear_auc=0.60)
 
     def test_trap3_family_labels_positive_control(self) -> None:
         self.assertTrue(mod.assert_valid_family_label("flat", 1)["valid"])
@@ -367,7 +480,9 @@ class TestKnownBayesOptimalSyntheticTasks(unittest.TestCase):
         correct = 0
         for idx in range(60):
             y = idx % 2
-            sample, _ = mod.generate_bayes_2layer_hetero_sample(n_pts, y, 9000 + idx, p_bar=p_bar, delta=delta, backend="python")
+            sample, info = mod.generate_bayes_2layer_hetero_sample(n_pts, y, 9000 + idx, p_bar=p_bar, delta=delta, backend="python")
+            self.assertIsInstance(info["task_label"], int)
+            self.assertEqual(info["task_label"], y)
             f2_by_cls[y].append(sample.f2)
             pred_raw, llr_raw = mod.bayes_2layer_hetero_llr(sample, p_bar, delta)
             shuf = mod.to_model_input(sample, random.Random(9500 + idx))

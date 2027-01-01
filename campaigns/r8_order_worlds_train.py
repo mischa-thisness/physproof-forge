@@ -62,9 +62,14 @@ NON_SPACETIME_TRAIN_FAMILIES: frozenset[str] = frozenset(
 )
 ALL_TRAIN_FAMILIES: frozenset[str] = SPACETIME_FAMILIES | NON_SPACETIME_TRAIN_FAMILIES
 
-# Trap 1: Matched comparable-pair fraction tolerance
-MAX_MATCHED_F2_TOL: float = 0.015
+# Trap 1: Matched comparable-pair fraction tolerances (per-family & pooled)
+MAX_MATCHED_F2_TOL_LARGE_N: float = 0.008  # N >= 1024
+MAX_MATCHED_F2_TOL_SMALL_N: float = 0.012  # N < 1024
+MAX_MATCHED_F2_TOL: float = MAX_MATCHED_F2_TOL_SMALL_N
 DEFAULT_SLAB_ASPECT: float = 0.45
+SLAB_ASPECT_CHOICES: tuple[float, ...] = (0.35, 0.45, 0.60, 0.75)
+PERTURBED_Q_DEL_CHOICES: tuple[float, ...] = (0.10, 0.25, 0.40)
+MIN_MATCHED_LATTICE_JITTER: float = 0.02
 
 # Trap 2: Forbidden metadata field names on model inputs
 FORBIDDEN_MODEL_INPUT_FIELDS: frozenset[str] = frozenset(
@@ -877,21 +882,211 @@ def _pearson_corr(xs: Sequence[float], ys: Sequence[float]) -> float:
     return max(-1.0, min(1.0, sxy / math.sqrt(sxx * syy)))
 
 
+def _edge_gap_stats(item: Any) -> tuple[float, float, float]:
+    """Exact index-gap bandwidth statistic ``mean(|i - j| : A[i,j] == 1)`` vs uniform-permutation null.
+
+    Under a uniform random permutation of ``0..N-1``, exact mean is ``(N + 1) / 3`` and exact
+    variance for any directed simple graph with ``m = |E|`` edges and total vertex degrees
+    ``d_tot(v) = indeg(v) + outdeg(v)`` is:
+      ``Var(G) = (m * v0 + c_adj * v1 + c_disj * v2) / m^2``,
+    with ``v0 = (N+1)(N-2)/18``, ``v1 = (N+1)(N-8)/180``, ``v2 = -(N+1)/45``,
+    ``c_adj = sum_v d_tot(v)(d_tot(v) - 1)``, ``c_disj = m(m - 1) - c_adj``.
+    """
+    adj = item
+    if isinstance(item, CausalOrderSample):
+        adj = item.adj if item.adj is not None else item.future_masks
+    elif isinstance(item, ModelInputOrder):
+        adj = item.adj
+
+    if _is_torch_tensor(adj):
+        import torch
+
+        b = adj.to(torch.bool)
+        n = int(b.shape[0])
+        if n < 4:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        nz = torch.nonzero(b, as_tuple=False)
+        m_edges = int(nz.shape[0])
+        if m_edges == 0:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        gap_sum = float(torch.abs(nz[:, 0] - nz[:, 1]).sum().item())
+        deg_tot = (b.sum(dim=1) + b.sum(dim=0)).to(torch.int64)
+        c_adj = float((deg_tot * (deg_tot - 1)).sum().item())
+    elif _is_numpy_array(adj):
+        import numpy as np
+
+        b = adj.astype(np.bool_, copy=False)
+        n = int(b.shape[0])
+        if n < 4:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        rows, cols = np.nonzero(b)
+        m_edges = int(rows.size)
+        if m_edges == 0:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        gap_sum = float(np.abs(rows - cols).sum())
+        deg_tot = b.sum(axis=1, dtype=np.int64) + b.sum(axis=0, dtype=np.int64)
+        c_adj = float(np.sum(deg_tot * (deg_tot - 1)))
+    else:
+        n, masks = adj_to_bitsets(adj)
+        if n < 4:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        out_d = [m.bit_count() for m in masks]
+        in_d = [0] * n
+        gap_sum_int = 0
+        for i, m in enumerate(masks):
+            rem = m
+            while rem:
+                lsb = rem & -rem
+                j = lsb.bit_length() - 1
+                rem ^= lsb
+                in_d[j] += 1
+                gap_sum_int += abs(i - j)
+        m_edges = sum(out_d)
+        if m_edges == 0:
+            return 0.0, (n + 1.0) / 3.0, 0.0
+        gap_sum = float(gap_sum_int)
+        c_adj = float(sum((o + i) * (o + i - 1) for o, i in zip(out_d, in_d)))
+
+    mean_gap = gap_sum / float(m_edges)
+    null_mu = (n + 1.0) / 3.0
+    c_disj = float(m_edges * (m_edges - 1)) - c_adj
+    v0 = (n + 1.0) * (n - 2.0) / 18.0
+    v1 = (n + 1.0) * (n - 8.0) / 180.0
+    v2 = -(n + 1.0) / 45.0
+    var_g = (float(m_edges) * v0 + c_adj * v1 + c_disj * v2) / float(m_edges * m_edges)
+    if var_g <= 1e-18:
+        return mean_gap, null_mu, 0.0
+    return mean_gap, null_mu, (mean_gap - null_mu) / math.sqrt(var_g)
+
+
+def _evaluate_order_leak_group(
+    items: Sequence[Any],
+    *,
+    max_z_score: float,
+    max_chi2_z: float,
+) -> dict[str, Any]:
+    r_rank_list: list[float] = []
+    r_depth_list: list[float] = []
+    r_fold_rank_list: list[float] = []
+    r_fold_depth_list: list[float] = []
+    z_rank_list: list[float] = []
+    z_depth_list: list[float] = []
+    z_fold_rank_list: list[float] = []
+    z_fold_depth_list: list[float] = []
+    z_gap_list: list[float] = []
+    mean_gap_ratio_list: list[float] = []
+
+    for item in items:
+        inv = compute_order_invariants(item)
+        n = inv["n_elements"]
+        if n < 3:
+            continue
+        idx = [float(i) for i in range(n)]
+        mid_idx = 0.5 * float(n - 1)
+        folded_idx = [abs(float(i) - mid_idx) for i in range(n)]
+        rank_score = [float(ind - outd) for ind, outd in zip(inv["in_degrees"], inv["out_degrees"])]
+        depth_score = [float(d) for d in inv["topo_depth"]]
+        rr = _pearson_corr(idx, rank_score)
+        rd = _pearson_corr(idx, depth_score)
+        rfr = _pearson_corr(folded_idx, rank_score)
+        rfd = _pearson_corr(folded_idx, depth_score)
+        scale = math.sqrt(float(n - 1))
+        r_rank_list.append(rr)
+        r_depth_list.append(rd)
+        r_fold_rank_list.append(rfr)
+        r_fold_depth_list.append(rfd)
+        z_rank_list.append(rr * scale)
+        z_depth_list.append(rd * scale)
+        z_fold_rank_list.append(rfr * scale)
+        z_fold_depth_list.append(rfd * scale)
+
+        mg, null_mu, zg = _edge_gap_stats(item)
+        z_gap_list.append(zg)
+        if null_mu > 0.0 and mg > 0.0:
+            mean_gap_ratio_list.append(mg / null_mu)
+
+    m = len(z_rank_list)
+    if m == 0:
+        return {"passed": True, "n_orders": 0, "reason": "all_trivial"}
+
+    inv_sqrt_m = 1.0 / math.sqrt(float(m))
+    z_signed_rank = math.fsum(z_rank_list) * inv_sqrt_m
+    z_signed_depth = math.fsum(z_depth_list) * inv_sqrt_m
+    z_signed_fold_rank = math.fsum(z_fold_rank_list) * inv_sqrt_m
+    z_signed_fold_depth = math.fsum(z_fold_depth_list) * inv_sqrt_m
+    z_signed_gap = math.fsum(z_gap_list) * inv_sqrt_m
+
+    def _chi2_z(zs: Sequence[float]) -> float:
+        return (math.fsum(z * z for z in zs) - float(m)) / math.sqrt(2.0 * float(m))
+
+    chi2_z_rank = _chi2_z(z_rank_list)
+    chi2_z_depth = _chi2_z(z_depth_list)
+    chi2_z_fold_rank = _chi2_z(z_fold_rank_list)
+    chi2_z_fold_depth = _chi2_z(z_fold_depth_list)
+    chi2_z_gap = _chi2_z(z_gap_list)
+
+    linear_leak = abs(z_signed_rank) > max_z_score or abs(z_signed_depth) > max_z_score
+    folded_or_gap_leak = (
+        abs(z_signed_fold_rank) > max_z_score
+        or abs(z_signed_fold_depth) > max_z_score
+        or abs(z_signed_gap) > max_z_score
+    )
+    if m > 1:
+        linear_leak = linear_leak or chi2_z_rank > max_chi2_z or chi2_z_depth > max_chi2_z
+        folded_or_gap_leak = (
+            folded_or_gap_leak
+            or chi2_z_fold_rank > max_chi2_z
+            or chi2_z_fold_depth > max_chi2_z
+            or chi2_z_gap > max_chi2_z
+        )
+
+    return {
+        "passed": not (linear_leak or folded_or_gap_leak),
+        "linear_leak": linear_leak,
+        "folded_or_gap_leak": folded_or_gap_leak,
+        "n_orders": m,
+        "mean_r_rank": math.fsum(r_rank_list) / float(m),
+        "mean_r_depth": math.fsum(r_depth_list) / float(m),
+        "max_abs_r_rank": max(abs(r) for r in r_rank_list),
+        "max_abs_r_depth": max(abs(r) for r in r_depth_list),
+        "mean_r_fold_rank": math.fsum(r_fold_rank_list) / float(m),
+        "mean_r_fold_depth": math.fsum(r_fold_depth_list) / float(m),
+        "mean_gap_over_null": (
+            math.fsum(mean_gap_ratio_list) / float(len(mean_gap_ratio_list)) if mean_gap_ratio_list else 1.0
+        ),
+        "z_signed_rank": z_signed_rank,
+        "z_signed_depth": z_signed_depth,
+        "z_signed_fold_rank": z_signed_fold_rank,
+        "z_signed_fold_depth": z_signed_fold_depth,
+        "z_signed_gap": z_signed_gap,
+        "chi2_z_rank": chi2_z_rank,
+        "chi2_z_depth": chi2_z_depth,
+        "chi2_z_fold_rank": chi2_z_fold_rank,
+        "chi2_z_fold_depth": chi2_z_fold_depth,
+        "chi2_z_gap": chi2_z_gap,
+        "max_z_score": max_z_score,
+        "max_chi2_z": max_chi2_z,
+    }
+
+
 def validate_no_order_leak(
     adj_list: Sequence[Any],
     *,
+    families: Sequence[str] | None = None,
     max_z_score: float = 4.0,
     max_chi2_z: float = 5.0,
     fail_closed: bool = True,
 ) -> dict[str, Any]:
-    """Verify row-index ordering correlates only at chance with causal rank & topological depth.
+    """Verify row-index ordering correlates only at chance (linear, folded-center, and edge-gap).
 
-    Under a uniform random permutation of ``0..N-1``, Pearson ``r`` between vertex index ``i``
-    and any non-constant order-theoretic score has exact mean ``0`` and variance ``1/(N-1)``.
-    Checks BOTH:
-      - Signed mean z-score ``|sum(r_m * sqrt(N_m - 1)) / sqrt(M)| <= max_z_score``
-      - Standardized chi-squared energy ``(sum((N_m - 1) r_m^2) - M) / sqrt(2 M) <= max_chi2_z``
-    for both ``causal_rank = indeg - outdeg`` and ``topo_depth``.
+    Checks BOTH pooled AND per-family (when ``families`` is passed or items are
+    ``CausalOrderSample``s):
+      1. Linear Pearson ``r`` between vertex index ``i`` and causal rank (``indeg - outdeg``)
+         or topological depth (exact permutation mean ``0``, variance ``1/(N-1)``).
+      2. Folded-center Pearson ``r`` between ``|i - (N-1)/2|`` and causal rank / depth
+         (catches symmetric/palindrome index leaks with linear ``r == 0``).
+      3. Exact edge-gap bandwidth ``mean(|i - j| : A[i,j] == 1)`` vs exact null ``(N + 1) / 3``
+         with exact 3-term permutation variance.
     """
     if isinstance(adj_list, (ModelInputOrder, CausalOrderSample)) or _is_numpy_array(adj_list) or _is_torch_tensor(adj_list):
         items: list[Any] = [adj_list]
@@ -901,70 +1096,46 @@ def validate_no_order_leak(
     if not items:
         raise OrderValidationError("validate_no_order_leak requires at least one adjacency matrix")
 
-    r_rank_list: list[float] = []
-    r_depth_list: list[float] = []
-    z_rank_list: list[float] = []
-    z_depth_list: list[float] = []
-
-    for item in items:
-        inv = compute_order_invariants(item)
-        n = inv["n_elements"]
-        if n < 3:
-            continue
-        idx = [float(i) for i in range(n)]
-        rank_score = [float(ind - outd) for ind, outd in zip(inv["in_degrees"], inv["out_degrees"])]
-        depth_score = [float(d) for d in inv["topo_depth"]]
-        rr = _pearson_corr(idx, rank_score)
-        rd = _pearson_corr(idx, depth_score)
-        scale = math.sqrt(float(n - 1))
-        r_rank_list.append(rr)
-        r_depth_list.append(rd)
-        z_rank_list.append(rr * scale)
-        z_depth_list.append(rd * scale)
-
-    m = len(z_rank_list)
-    if m == 0:
-        return {"passed": True, "n_orders": 0, "reason": "all_trivial"}
-
-    z_signed_rank = math.fsum(z_rank_list) / math.sqrt(float(m))
-    z_signed_depth = math.fsum(z_depth_list) / math.sqrt(float(m))
-    q_rank = math.fsum(z * z for z in z_rank_list)
-    q_depth = math.fsum(z * z for z in z_depth_list)
-    chi2_z_rank = (q_rank - float(m)) / math.sqrt(2.0 * float(m))
-    chi2_z_depth = (q_depth - float(m)) / math.sqrt(2.0 * float(m))
-
-    if m == 1:
-        leak_detected = (
-            abs(z_signed_rank) > max_z_score
-            or abs(z_signed_depth) > max_z_score
-        )
+    if families is not None:
+        if len(families) != len(items):
+            raise OrderValidationError(
+                f"validate_no_order_leak families length {len(families)} != adj_list length {len(items)}"
+            )
+        fam_labels: list[str] | None = [str(f) for f in families]
+    elif all(isinstance(it, CausalOrderSample) for it in items):
+        fam_labels = [str(it.family) for it in items]
     else:
-        leak_detected = (
-            abs(z_signed_rank) > max_z_score
-            or abs(z_signed_depth) > max_z_score
-            or chi2_z_rank > max_chi2_z
-            or chi2_z_depth > max_chi2_z
-        )
+        fam_labels = None
 
-    report = {
+    pooled = _evaluate_order_leak_group(items, max_z_score=max_z_score, max_chi2_z=max_chi2_z)
+    per_family: dict[str, dict[str, Any]] = {}
+    failed_families: list[str] = []
+    if fam_labels is not None:
+        buckets: dict[str, list[Any]] = {}
+        for it, fam in zip(items, fam_labels):
+            buckets.setdefault(fam, []).append(it)
+        for fam, sub in sorted(buckets.items()):
+            sub_rep = _evaluate_order_leak_group(sub, max_z_score=max_z_score, max_chi2_z=max_chi2_z)
+            per_family[fam] = sub_rep
+            if not sub_rep["passed"]:
+                failed_families.append(fam)
+
+    leak_detected = (not pooled["passed"]) or bool(failed_families)
+    report: dict[str, Any] = {
+        **pooled,
         "passed": not leak_detected,
-        "n_orders": m,
-        "mean_r_rank": math.fsum(r_rank_list) / float(m),
-        "mean_r_depth": math.fsum(r_depth_list) / float(m),
-        "max_abs_r_rank": max(abs(r) for r in r_rank_list),
-        "max_abs_r_depth": max(abs(r) for r in r_depth_list),
-        "z_signed_rank": z_signed_rank,
-        "z_signed_depth": z_signed_depth,
-        "chi2_z_rank": chi2_z_rank,
-        "chi2_z_depth": chi2_z_depth,
-        "max_z_score": max_z_score,
-        "max_chi2_z": max_chi2_z,
+        "pooled_passed": pooled["passed"],
+        "per_family": per_family,
+        "failed_families": failed_families,
     }
     if fail_closed and leak_detected:
         raise OrderValidationError(
-            "Trap 2 violation: vertex-index ordering leaks causal rank/depth "
-            f"(z_rank={z_signed_rank:.2f}, z_depth={z_signed_depth:.2f}, "
-            f"chi2_z_rank={chi2_z_rank:.2f}, chi2_z_depth={chi2_z_depth:.2f})"
+            "Trap 2 violation: vertex-index ordering leaks causal structure "
+            f"(z_rank={pooled.get('z_signed_rank', 0.0):.2f}, "
+            f"z_depth={pooled.get('z_signed_depth', 0.0):.2f}, "
+            f"z_fold_rank={pooled.get('z_signed_fold_rank', 0.0):.2f}, "
+            f"z_gap={pooled.get('z_signed_gap', 0.0):.2f}, "
+            f"failed_families={failed_families})"
         )
     return report
 
@@ -1002,17 +1173,191 @@ def assert_valid_family_label(
     raise OrderValidationError(f"Unknown ORDER training family {family!r}")
 
 
+def _roc_auc_tie_aware(neg_scores: Sequence[float], pos_scores: Sequence[float]) -> float:
+    """Exact tie-aware Mann-Whitney ROC-AUC in pure Python stdlib."""
+    n0 = len(neg_scores)
+    n1 = len(pos_scores)
+    if n0 == 0 or n1 == 0:
+        return 0.5
+    tagged = [(float(v), 0) for v in neg_scores] + [(float(v), 1) for v in pos_scores]
+    tagged.sort(key=lambda item: item[0])
+    rank_sum_pos = 0.0
+    i = 0
+    total = n0 + n1
+    while i < total:
+        j = i + 1
+        while j < total and tagged[j][0] == tagged[i][0]:
+            j += 1
+        avg_rank = 0.5 * (i + 1 + j)
+        pos_in_tie = sum(1 for k in range(i, j) if tagged[k][1] == 1)
+        rank_sum_pos += pos_in_tie * avg_rank
+        i = j
+    u_stat = rank_sum_pos - 0.5 * n1 * (n1 + 1)
+    return u_stat / float(n0 * n1)
+
+
+def _ks_two_sample(xs: Sequence[float], ys: Sequence[float]) -> float:
+    """Exact two-sample Kolmogorov-Smirnov statistic ``sup |F_x(t) - F_y(t)|``."""
+    nx = len(xs)
+    ny = len(ys)
+    if nx == 0 or ny == 0:
+        return 0.0
+    sx = sorted(float(v) for v in xs)
+    sy = sorted(float(v) for v in ys)
+    ix = 0
+    iy = 0
+    max_diff = 0.0
+    while ix < nx or iy < ny:
+        if iy >= ny or (ix < nx and sx[ix] < sy[iy]):
+            val = sx[ix]
+        elif ix >= nx or sy[iy] < sx[ix]:
+            val = sy[iy]
+        else:
+            val = sx[ix]
+        while ix < nx and sx[ix] <= val:
+            ix += 1
+        while iy < ny and sy[iy] <= val:
+            iy += 1
+        diff = abs((ix / float(nx)) - (iy / float(ny)))
+        if diff > max_diff:
+            max_diff = diff
+    return max_diff
+
+
+def audit_f2_distribution_separability(
+    f2_space: Sequence[float],
+    f2_fake: Sequence[float],
+    *,
+    n_bins: int = 8,
+    n_folds: int = 5,
+    seed: int = 20270101,
+    max_nonlinear_auc: float | None = None,
+) -> dict[str, Any]:
+    """Audit linear & nonlinear ``f2``-only separability (catches spread/variance/bimodality leaks).
+
+    Evaluates:
+      1. Tie-aware linear ROC-AUC of raw ``f2``.
+      2. Out-of-fold stratified CV quantile-histogram log-density-ratio ROC-AUC.
+      3. Out-of-fold stratified CV center-distance stump (``-|f2 - mu_space|``) ROC-AUC.
+      4. Exact two-sample Kolmogorov-Smirnov statistic ``D_KS``.
+    """
+    sp = [float(v) for v in f2_space]
+    fk = [float(v) for v in f2_fake]
+    if not sp or not fk:
+        raise OrderValidationError("audit_f2_distribution_separability requires non-empty sequences")
+
+    lin_auc = _roc_auc_tie_aware(fk, sp)
+    lin_auc_sym = max(lin_auc, 1.0 - lin_auc)
+    ks_stat = _ks_two_sample(sp, fk)
+
+    k_folds = min(max(2, int(n_folds)), len(sp), len(fk))
+    if k_folds < 2:
+        hist_auc = lin_auc_sym
+        stump_auc = lin_auc_sym
+    else:
+        rng = random.Random(int(seed))
+        sp_idx = list(range(len(sp)))
+        fk_idx = list(range(len(fk)))
+        rng.shuffle(sp_idx)
+        rng.shuffle(fk_idx)
+        sp_folds = [sp_idx[f::k_folds] for f in range(k_folds)]
+        fk_folds = [fk_idx[f::k_folds] for f in range(k_folds)]
+
+        oof_hist_sp: list[float] = []
+        oof_hist_fk: list[float] = []
+        oof_stump_sp: list[float] = []
+        oof_stump_fk: list[float] = []
+
+        for f in range(k_folds):
+            tr_sp = [sp[i] for j in range(k_folds) if j != f for i in sp_folds[j]]
+            tr_fk = [fk[i] for j in range(k_folds) if j != f for i in fk_folds[j]]
+            va_sp = [sp[i] for i in sp_folds[f]]
+            va_fk = [fk[i] for i in fk_folds[f]]
+
+            # 1. Quantile-binned histogram log-density ratio (Laplace +0.5 smoothing)
+            pooled_tr = sorted(tr_sp + tr_fk)
+            eff_bins = max(2, min(int(n_bins), len(pooled_tr) // 4))
+            edges = [
+                pooled_tr[min(len(pooled_tr) - 1, int(round(b * (len(pooled_tr) - 1) / float(eff_bins))))]
+                for b in range(1, eff_bins)
+            ]
+
+            def _bin_of(val: float) -> int:
+                lo_b, hi_b = 0, len(edges)
+                while lo_b < hi_b:
+                    mid_b = (lo_b + hi_b) // 2
+                    if val <= edges[mid_b]:
+                        hi_b = mid_b
+                    else:
+                        lo_b = mid_b + 1
+                return lo_b
+
+            c_sp = [0.5] * eff_bins
+            c_fk = [0.5] * eff_bins
+            for v in tr_sp:
+                c_sp[_bin_of(v)] += 1.0
+            for v in tr_fk:
+                c_fk[_bin_of(v)] += 1.0
+            tot_sp = math.fsum(c_sp)
+            tot_fk = math.fsum(c_fk)
+            llr_bin = [math.log((c_sp[b] / tot_sp) / (c_fk[b] / tot_fk)) for b in range(eff_bins)]
+
+            for v in va_sp:
+                oof_hist_sp.append(llr_bin[_bin_of(v)])
+            for v in va_fk:
+                oof_hist_fk.append(llr_bin[_bin_of(v)])
+
+            # 2. Spread-sensitive distance-from-center stump (-|f2 - mu_space_train| with train sign)
+            mu_tr = math.fsum(tr_sp) / float(len(tr_sp))
+            mean_d_sp = math.fsum(abs(v - mu_tr) for v in tr_sp) / float(len(tr_sp))
+            mean_d_fk = math.fsum(abs(v - mu_tr) for v in tr_fk) / float(len(tr_fk))
+            sign = -1.0 if mean_d_sp <= mean_d_fk else 1.0
+            for v in va_sp:
+                oof_stump_sp.append(sign * abs(v - mu_tr))
+            for v in va_fk:
+                oof_stump_fk.append(sign * abs(v - mu_tr))
+
+        hist_auc = _roc_auc_tie_aware(oof_hist_fk, oof_hist_sp)
+        stump_auc = _roc_auc_tie_aware(oof_stump_fk, oof_stump_sp)
+
+    nonlinear_max = max(lin_auc_sym, hist_auc, stump_auc)
+    passed = True if max_nonlinear_auc is None else (nonlinear_max <= max_nonlinear_auc)
+    report = {
+        "passed": passed,
+        "n_space": len(sp),
+        "n_fake": len(fk),
+        "linear_auc": lin_auc,
+        "linear_auc_sym": lin_auc_sym,
+        "hist_cv_auc": hist_auc,
+        "stump_cv_auc": stump_auc,
+        "nonlinear_max_auc": nonlinear_max,
+        "ks_stat": ks_stat,
+        "max_nonlinear_auc": max_nonlinear_auc,
+    }
+    if not passed:
+        raise OrderValidationError(
+            f"Trap 1 distribution leak: f2-only nonlinear AUC={nonlinear_max:.4f} > {max_nonlinear_auc:.4f} "
+            f"(lin={lin_auc_sym:.4f}, hist_cv={hist_auc:.4f}, stump_cv={stump_auc:.4f}, ks={ks_stat:.4f})"
+        )
+    return report
+
+
 def assert_trap1_matched_comparison(
     spacetime_samples: Sequence[CausalOrderSample],
     fake_samples: Sequence[CausalOrderSample],
     *,
-    max_mean_f2_diff: float = MAX_MATCHED_F2_TOL,
+    max_mean_f2_diff: float | None = None,
+    check_per_family: bool = True,
+    max_nonlinear_auc: float | None = None,
 ) -> dict[str, Any]:
-    """Enforce Trap 1: identical vertex count ``N`` and tight average ``f2`` matching."""
+    """Enforce Trap 1: identical vertex count ``N``, tightened pooled & per-family ``f2`` matching."""
     if not spacetime_samples or not fake_samples:
         raise OrderValidationError("Trap 1 check requires non-empty spacetime and fake batches")
 
     n_ref = spacetime_samples[0].n_elements
+    if max_mean_f2_diff is None:
+        max_mean_f2_diff = MAX_MATCHED_F2_TOL_LARGE_N if n_ref >= 1024 else MAX_MATCHED_F2_TOL_SMALL_N
+
     for s in spacetime_samples:
         assert_valid_family_label(s.family, s.label)
         if s.label != 1:
@@ -1030,14 +1375,39 @@ def assert_trap1_matched_comparison(
                 f"Trap 1 violation: fake size {f.n_elements} != spacetime size {n_ref}"
             )
 
-    mean_f2_space = math.fsum(s.f2 for s in spacetime_samples) / float(len(spacetime_samples))
-    mean_f2_fake = math.fsum(f.f2 for f in fake_samples) / float(len(fake_samples))
+    sp_f2s = [s.f2 for s in spacetime_samples]
+    fk_f2s = [f.f2 for f in fake_samples]
+    mean_f2_space = math.fsum(sp_f2s) / float(len(sp_f2s))
+    mean_f2_fake = math.fsum(fk_f2s) / float(len(fk_f2s))
     delta_f2 = abs(mean_f2_space - mean_f2_fake)
     if delta_f2 > max_mean_f2_diff:
         raise OrderValidationError(
             f"Trap 1 violation: |mean(f2_space) - mean(f2_fake)| = {delta_f2:.5f} > {max_mean_f2_diff:.5f} "
             f"(space={mean_f2_space:.5f}, fake={mean_f2_fake:.5f})"
         )
+
+    per_fake_family: dict[str, dict[str, float]] = {}
+    if check_per_family:
+        by_fam: dict[str, list[float]] = {}
+        for f in fake_samples:
+            by_fam.setdefault(f.family, []).append(f.f2)
+        for fam, vals in sorted(by_fam.items()):
+            mf = math.fsum(vals) / float(len(vals))
+            df = abs(mean_f2_space - mf)
+            per_fake_family[fam] = {
+                "count": float(len(vals)),
+                "mean_f2": mf,
+                "abs_delta_f2": df,
+            }
+            if df > max_mean_f2_diff:
+                raise OrderValidationError(
+                    f"Trap 1 per-family violation for {fam!r}: |mean(f2_space) - mean(f2_{fam})| = "
+                    f"{df:.5f} > {max_mean_f2_diff:.5f} (space={mean_f2_space:.5f}, {fam}={mf:.5f})"
+                )
+
+    f2_dist_audit = audit_f2_distribution_separability(
+        sp_f2s, fk_f2s, max_nonlinear_auc=max_nonlinear_auc
+    )
     return {
         "passed": True,
         "n_elements": n_ref,
@@ -1047,6 +1417,8 @@ def assert_trap1_matched_comparison(
         "mean_f2_fake": mean_f2_fake,
         "abs_delta_f2": delta_f2,
         "tolerance": max_mean_f2_diff,
+        "per_fake_family": per_fake_family,
+        "f2_distribution_audit": f2_dist_audit,
     }
 
 
@@ -2240,40 +2612,45 @@ def _apply_perturbation_and_reclose_torch(
     return transitive_closure_dag_torch(raw)
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=2048)
 def calibrate_perturbed_params(
     n_pts: int,
     base_family: str,
     dim: int,
     region: str,
-    curvature_rounded: float,
-    target_f2_rounded: float,
-    default_q_del: float = 0.25,
+    curvature_2dp: float,
+    target_f2_3dp: float,
+    default_q_del_2dp: float = 0.25,
 ) -> tuple[float, float]:
-    """Calibrate population ``(q_del, q_add)`` so perturbed re-closed sprinkling matches ``target_f2``."""
-    target_f2 = float(target_f2_rounded)
+    """Calibrate population ``(q_del, q_add)`` so perturbed re-closed sprinkling matches ``target_f2``.
+
+    Quantizes ``target_f2`` to 3 decimal places and ``curvature``/``default_q_del`` to 2 decimal
+    places so streaming callers hit the ``lru_cache(maxsize=2048)`` cleanly. Uses ``n_cal >= 16``
+    common-random-number calibration draws and asserts post-bisection residual ``<= 0.01``.
+    """
+    target_f2 = float(target_f2_3dp)
+    default_q_del = float(default_q_del_2dp)
     if not (0.0 < target_f2 < 1.0):
         raise OrderValidationError(f"target_f2 must lie in (0, 1), got {target_f2}")
+    if not (0.0 < default_q_del < 1.0):
+        raise OrderValidationError(f"default_q_del must lie in (0, 1), got {default_q_del}")
 
     cal_backend = "numpy" if _has_numpy() else "python"
-    if n_pts <= 256:
-        n_cal = 16 if cal_backend == "numpy" else 12
-    elif n_pts <= 512:
-        n_cal = 8 if cal_backend == "numpy" else 6
-    else:
-        n_cal = 4 if cal_backend == "numpy" else 3
+    n_cal = 16
     base_links_list: list[Any] = []
     cal_u_del_np: list[Any] = []
     cal_u_add_np: list[Any] = []
     for c_idx in range(n_cal):
-        s_seed = derive_world_seed("perturbed_cal_base", n_pts, "cal", c_idx, dim=dim, region=region, extra=f"{base_family}_{curvature_rounded}")
+        s_seed = derive_world_seed(
+            "perturbed_cal_base", n_pts, "cal", c_idx, dim=dim, region=region, extra=f"{base_family}_{curvature_2dp:.2f}"
+        )
         base = generate_spacetime_order(
             base_family,
             n_pts,
             dim,
             region,
             s_seed,
-            curvature=curvature_rounded,
+            curvature=curvature_2dp,
             backend=cal_backend,
             verify_poset=False,
         )
@@ -2307,28 +2684,41 @@ def calibrate_perturbed_params(
     # First try deleting default_q_del of links and adding calibrated q_add shortcuts
     f2_at_zero_add = eval_mean_f2(default_q_del, 0.0)
     if f2_at_zero_add <= target_f2:
-        q_del = default_q_del
+        q_del_star = default_q_del
         lo, hi = 0.0, min(1.0, max(0.05, target_f2))
-        while hi < 1.0 and eval_mean_f2(q_del, hi) < target_f2:
+        while hi < 1.0 and eval_mean_f2(q_del_star, hi) < target_f2:
             hi = min(1.0, hi * 2.0)
-        for _ in range(14):
+        for _ in range(16):
             mid = 0.5 * (lo + hi)
-            if eval_mean_f2(q_del, mid) < target_f2:
+            if eval_mean_f2(q_del_star, mid) < target_f2:
                 lo = mid
             else:
                 hi = mid
-        return (q_del, 0.5 * (lo + hi))
+        q_add_star = 0.5 * (lo + hi)
+    else:
+        # Delete more links (with tiny shortcut q_add capped strictly below target_f2)
+        q_add_star = min(0.002, 0.05 * target_f2 / max(1.0, math.log(float(n_pts))))
+        while q_add_star > 1e-7 and eval_mean_f2(1.0, q_add_star) >= 0.5 * target_f2:
+            q_add_star *= 0.25
+        if eval_mean_f2(1.0, q_add_star) >= target_f2:
+            q_add_star = 0.0
+        lo_d, hi_d = default_q_del, 1.0
+        for _ in range(16):
+            mid_d = 0.5 * (lo_d + hi_d)
+            if eval_mean_f2(mid_d, q_add_star) > target_f2:
+                lo_d = mid_d
+            else:
+                hi_d = mid_d
+        q_del_star = 0.5 * (lo_d + hi_d)
 
-    # Otherwise delete more links (with tiny shortcut q_add so both add+del defects exist)
-    q_add = min(0.002, 0.05 * target_f2 / max(1.0, math.log(float(n_pts))))
-    lo_d, hi_d = default_q_del, 0.995
-    for _ in range(14):
-        mid_d = 0.5 * (lo_d + hi_d)
-        if eval_mean_f2(mid_d, q_add) > target_f2:
-            lo_d = mid_d
-        else:
-            hi_d = mid_d
-    return (0.5 * (lo_d + hi_d), q_add)
+    cal_f2 = eval_mean_f2(q_del_star, q_add_star)
+    residual = abs(cal_f2 - target_f2)
+    if residual > 0.01:
+        raise OrderValidationError(
+            f"Trap 1 perturbed calibration infeasible: residual |{cal_f2:.5f} - {target_f2:.5f}| = {residual:.5f} > 0.01 "
+            f"(N={n_pts}, base={base_family}, dim={dim}, region={region}, q_del={q_del_star:.4f}, q_add={q_add_star:.5f})"
+        )
+    return (q_del_star, q_add_star)
 
 
 def _has_numpy() -> bool:
@@ -2368,9 +2758,9 @@ def generate_perturbed_sprinkling_order(
             base_family,
             dim,
             region,
-            round(curv, 6),
-            round(float(target_f2), 6),
-            default_q_del=q_del,
+            round(curv, 2),
+            round(float(target_f2), 3),
+            default_q_del_2dp=round(float(q_del), 2),
         )
     else:
         qd = float(q_del)
@@ -2496,7 +2886,7 @@ def _generate_lattice_base_coords_stdlib(
     return out
 
 
-@lru_cache(maxsize=256)
+@lru_cache(maxsize=2048)
 def calibrate_lattice_alpha(
     n_pts: int,
     dim: int,
@@ -2557,13 +2947,19 @@ def generate_lattice_order(
     seed: int,
     *,
     alpha: float | None = None,
-    jitter: float = 0.02,
+    jitter: float = MIN_MATCHED_LATTICE_JITTER,
     matched: bool = False,
     target_f2: float | None = None,
     backend: str = "python",
     verify_poset: bool = True,
 ) -> CausalOrderSample:
-    """Generate a regular or lightly jittered ``Z^d`` causal lattice order (label = 0)."""
+    """Generate a regular or lightly jittered ``Z^d`` causal lattice order (label = 0).
+
+    Note on ``matched=True``: rational integer lattices (``jitter == 0``) have large lightcone
+    ratio ties that prevent continuous ``f2`` matching, so ``matched=True`` enforces an effective
+    minimum jitter of ``MIN_MATCHED_LATTICE_JITTER = 0.02`` (recorded in ``params`` alongside
+    ``effective_jitter_clamped``). For an exact zero-jitter crystal, pass ``matched=False, jitter=0.0``.
+    """
     if n_pts < 2:
         raise OrderValidationError(f"n_pts must be >= 2, got {n_pts}")
     if dim not in TRAIN_DIMS:
@@ -2571,12 +2967,16 @@ def generate_lattice_order(
     if jitter < 0.0 or jitter >= 0.45:
         raise OrderValidationError(f"Lattice jitter must lie in [0, 0.45), got {jitter}")
 
+    jitter_clamped = False
     if matched:
         if target_f2 is None:
             raise OrderValidationError("matched=True requires target_f2 for lattice")
-        # For exact integer lattices (jitter == 0), tiny tie-breaking jitter 0.02 keeps crystal order while allowing continuous f2
-        eff_jitter = jitter if jitter > 0.0 else 0.02
-        shape, eff_alpha = calibrate_lattice_alpha(n_pts, dim, round(float(target_f2), 6), round(eff_jitter, 4))
+        if jitter < MIN_MATCHED_LATTICE_JITTER:
+            eff_jitter = MIN_MATCHED_LATTICE_JITTER
+            jitter_clamped = True
+        else:
+            eff_jitter = jitter
+        shape, eff_alpha = calibrate_lattice_alpha(n_pts, dim, round(float(target_f2), 3), round(eff_jitter, 4))
     else:
         eff_jitter = jitter
         shape = _lattice_grid_shape(n_pts, dim, target_f2=None)
@@ -2604,7 +3004,9 @@ def generate_lattice_order(
             "lattice_dim": dim,
             "grid_shape": list(shape),
             "alpha": eff_alpha,
+            "requested_jitter": jitter,
             "jitter": eff_jitter,
+            "effective_jitter_clamped": jitter_clamped,
             "matched": bool(matched),
             "target_f2": target_f2,
         },
@@ -2704,19 +3106,20 @@ def iter_balanced_training_batch(
     fk_fams = ("layered", "transitive_percolation", "perturbed_sprinkling", "lattice")
 
     for idx in range(count_per_class):
-        # 1. Sample a spacetime world (label = 1)
+        # 1. Sample a spacetime world (label = 1) with varied slab aspect ratio
         sp_fam = sp_fams[sched_rng.randrange(len(sp_fams))]
         dim = TRAIN_DIMS[sched_rng.randrange(len(TRAIN_DIMS))]
         region = TRAIN_REGIONS[sched_rng.randrange(len(TRAIN_REGIONS))]
+        aspect = SLAB_ASPECT_CHOICES[sched_rng.randrange(len(SLAB_ASPECT_CHOICES))] if region == "slab" else DEFAULT_SLAB_ASPECT
         curv = 0.0
         if sp_fam == "ds":
             curv = DS_H_TAU_GRID[sched_rng.randrange(len(DS_H_TAU_GRID))]
         elif sp_fam == "ads":
             curv = ADS_CHI_GRID[sched_rng.randrange(len(ADS_CHI_GRID))]
 
-        sp_seed = derive_world_seed(sp_fam, n_pts, split, idx, dim=dim, region=region, extra=f"b{batch_seed}_c{curv}")
+        sp_seed = derive_world_seed(sp_fam, n_pts, split, idx, dim=dim, region=region, extra=f"b{batch_seed}_c{curv}_a{aspect}")
         sp_sample = generate_spacetime_order(
-            sp_fam, n_pts, dim, region, sp_seed, curvature=curv, backend=be, verify_poset=verify_poset
+            sp_fam, n_pts, dim, region, sp_seed, curvature=curv, aspect=aspect, backend=be, verify_poset=verify_poset
         )
         sp_perm_seed = derive_world_seed("perm_sp", n_pts, split, idx, extra=f"b{batch_seed}")
         sp_input = to_model_input(sp_sample, sp_perm_seed, output_backend=be, verify_poset=False)
@@ -2726,23 +3129,34 @@ def iter_balanced_training_batch(
             "dim": sp_sample.dim,
             "curvature": sp_sample.curvature,
             "region": sp_sample.region,
+            "aspect": aspect,
             "f2": sp_sample.f2,
         }
 
         # 2. Sample a matched non-spacetime world (label = 0) at exact same N and target_f2
-        target_f2 = max(0.015, min(0.85, sp_sample.f2))
+        # No artificial 0.015 lower clamp (preserves 5D slab matching down to f2 = 0.002).
+        target_f2 = max(0.002, min(0.95, sp_sample.f2))
         fk_fam = fk_fams[sched_rng.randrange(len(fk_fams))]
         fk_seed = derive_world_seed(fk_fam, n_pts, split, idx, extra=f"b{batch_seed}")
         fk_kwargs: dict[str, Any] = {"matched": matched, "target_f2": target_f2 if matched else None}
         if fk_fam == "layered":
-            valid_ks = [k for k in LAYERED_K_VALUES if (not matched) or layered_expected_f2(n_pts, k, 1.0) > target_f2 + 0.01]
-            fk_kwargs["k_layers"] = valid_ks[sched_rng.randrange(len(valid_ks))]
-        elif fk_fam == "lattice":
+            valid_ks = [
+                k for k in LAYERED_K_VALUES if (not matched) or layered_expected_f2(n_pts, k, 1.0) > target_f2 + 0.005
+            ]
+            if not valid_ks:
+                # Re-select deterministically from families that can reach high target_f2 (> 0.77125)
+                capable_fams = ("transitive_percolation", "perturbed_sprinkling", "lattice")
+                fk_fam = capable_fams[sched_rng.randrange(len(capable_fams))]
+                fk_seed = derive_world_seed(fk_fam, n_pts, split, idx, extra=f"b{batch_seed}_hi")
+            else:
+                fk_kwargs["k_layers"] = valid_ks[sched_rng.randrange(len(valid_ks))]
+        if fk_fam == "lattice":
             fk_kwargs["dim"] = dim
         elif fk_fam == "perturbed_sprinkling":
             fk_kwargs["base_family"] = "flat" if sched_rng.random() < 0.5 else "ds"
             fk_kwargs["dim"] = dim
             fk_kwargs["region"] = region
+            fk_kwargs["q_del"] = PERTURBED_Q_DEL_CHOICES[sched_rng.randrange(len(PERTURBED_Q_DEL_CHOICES))]
         fk_sample = generate_training_world(fk_fam, n_pts, fk_seed, backend=be, verify_poset=verify_poset, **fk_kwargs)
         fk_perm_seed = derive_world_seed("perm_fk", n_pts, split, idx, extra=f"b{batch_seed}")
         fk_input = to_model_input(fk_sample, fk_perm_seed, output_backend=be, verify_poset=False)
@@ -2854,12 +3268,17 @@ def generate_bayes_2layer_hetero_sample(
     snr_scale: float = 16.0,
     shuffle_rng: Any | None = None,
     backend: str = "python",
-) -> tuple[ModelInputOrder | CausalOrderSample, dict[str, float]]:
+) -> tuple[ModelInputOrder | CausalOrderSample, dict[str, Any]]:
     """Matched-``f2`` known-Bayes-optimal 2-layer poset task (homogeneous vs degree-heterogeneous).
 
     Both classes have IDENTICAL expected ``f2 = m * p_bar / (2m - 1)``. Class 0 links every
     ``(u in B, v in T)`` independently with ``p_bar``; Class 1 assigns each bottom vertex ``u``
     an i.i.d. Rademacher latent type ``z_u in {-1, +1}`` with edge prob ``p_bar + z_u * delta``.
+
+    Note on labels: because both classes are 2-layer posets (non-spacetime family ``"layered"``),
+    ``CausalOrderSample.label`` stays ``0`` for Trap-3 compatibility while the supervised binary
+    target for this synthetic Bayes calibration task is returned explicitly as integer
+    ``info["task_label"]`` (``0`` = homogeneous, ``1`` = degree-heterogeneous).
     """
     if n_pts < 8 or (n_pts % 2) != 0:
         raise OrderValidationError(f"bayes_2layer_hetero requires even n_pts >= 8, got {n_pts}")
@@ -2917,8 +3336,8 @@ def generate_bayes_2layer_hetero_sample(
         seed=seed,
         verify_poset=True,
     )
-    info = {
-        "task_label": float(label),
+    info: dict[str, Any] = {
+        "task_label": int(label),
         "p_bar": float(p_bar),
         "delta": float(eff_delta),
         "expected_f2": (m * p_bar) / float(2 * m - 1),
@@ -3045,11 +3464,16 @@ __all__ = [
     "KERNEL_AUTHORITY",
     "LAYERED_K_VALUES",
     "MAX_MATCHED_F2_TOL",
+    "MAX_MATCHED_F2_TOL_LARGE_N",
+    "MAX_MATCHED_F2_TOL_SMALL_N",
+    "MIN_MATCHED_LATTICE_JITTER",
     "ModelInputOrder",
     "NON_SPACETIME_TRAIN_FAMILIES",
     "ORDER_SEED_DOMAIN",
     "OrderValidationError",
+    "PERTURBED_Q_DEL_CHOICES",
     "SCHEMA_R8_ORDER_WORLD",
+    "SLAB_ASPECT_CHOICES",
     "SPACETIME_FAMILIES",
     "TRAIN_DIMS",
     "TRAIN_REGIONS",
@@ -3059,6 +3483,7 @@ __all__ = [
     "assert_trap1_matched_comparison",
     "assert_valid_family_label",
     "assert_valid_strict_poset",
+    "audit_f2_distribution_separability",
     "bayes_2layer_density_exact_metrics",
     "bayes_2layer_density_predict",
     "bayes_2layer_hetero_llr",

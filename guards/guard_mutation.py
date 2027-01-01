@@ -5461,6 +5461,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap3_smooth_density_flat_fake_rejected",
         description="Disables Trap 3 smooth-density-flat fake rejection in assert_valid_family_label",
     ),
+    GuardMutant(
+        mutant_id="r8_order_trap2_folded_gap_leak_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor='        "passed": not (linear_leak or folded_or_gap_leak),',
+        replacement='        "passed": not linear_leak,',
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap2_shuffle_and_no_leak_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap2_folded_symmetric_and_per_family_leak_rejected",
+        description="Disables Trap 2 folded-center and exact edge-gap bandwidth leak check in validate_no_order_leak",
+    ),
+    GuardMutant(
+        mutant_id="r8_order_trap1_per_family_f2_disabled",
+        rel_path="campaigns/r8_order_worlds_train.py",
+        anchor="            if df > max_mean_f2_diff:",
+        replacement="            if False and df > max_mean_f2_diff:",
+        positive_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_matched_comparison_positive_control",
+        negative_test="tests.test_r8_order_worlds_train.TestAntiTrapFailClosedGuards.test_trap1_per_family_and_nonlinear_f2_spread_leak_rejected",
+        description="Disables Trap 1 per-family f2 matching guard in assert_trap1_matched_comparison",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")
