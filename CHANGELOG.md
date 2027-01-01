@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (permanent archive, 31 December 2026)
+- **Author ORCID iD (`CITATION.cff`, `.zenodo.json`):** added ORCID iD `0009-0007-6862-8864` (`https://orcid.org/0009-0007-6862-8864`) for the permanent Zenodo archive metadata.
+
 ### Changed
 - **Faster Unconditional Pure-`CIC_0` `|CCZ>` Lower Bound & `magic_farkas.cic0` Cleanup (`forge/cic0/theory/magic_{farkas,quad,ccz_symm}.cic0`, `campaigns/magic_polytope_cert.py`, `guards/{magic_farkas_guard,guard_mutation}.py`, `tests/test_magic_polytope_cert.py` — 2026-12-31):**
   - Removed the `algebra.cic0` ring-tactic dependency from `magic_farkas.cic0` and `CCZ_SYMM_THEORY_FILES`, shrinking every magic certificate closure (`magic_3q_ccz_rom_attained` drops from `916,306` to `714,519` raw bytes / `113,790` gz bytes with bit-for-bit identical `kernel_statement_and_type_cone_sha256` `5f3a8a3fcb2029fc54bf7d8267f86bc230c17dbff6e9f86c5ec611b252d33e0a`).

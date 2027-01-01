@@ -3,7 +3,8 @@
   "title": "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB & Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards",
   "creators": [
     {
-      "name": "Mischa"
+      "name": "Mischa",
+      "orcid": "0009-0007-6862-8864"
     }
   ],
   "description": "<p>Python tools for PhysProof and physproof-system, two collections of proofs in Lean 4. Some search for neural-network controllers and for certificates that a proof can use. Some compare theories with published measurements. Others are guards that look for proofs made easier by a changed statement.</p><p><strong>What is not claimed.</strong> Nothing that these tools print is a proof. A certificate counts only after the Lean kernel has checked it. Numerical results and comparisons with measurements are not proofs, and a guard that finds nothing does not show that a statement is the right one.</p><p><strong>Who made it.</strong> The author directs the work and decides what is accepted. The AI models Gemini (through Google Antigravity) and Claude (through Claude Code) drafted much of the code, proofs and documentation. There has been no human peer review.</p><p><strong>Licence.</strong> MIT. <code>docs/attributions/</code> names public data sets that the comparisons use.</p>",
