@@ -1,7 +1,7 @@
 # ASSUME-3b Campaign Receipt — Energy Non-Conservation Leaking into Λ: Four-Sector Budget & Published-Limit Table
 
 - **Lane:** `ASSUME-3b` (`physproof-forge`, branch `gemini/r7-assume-3b`, feeding `ASSUME-6`)
-- **Pre-Registration Plan (Commit 1, pushed before running code):** `docs/research/2026-12-31_assume3b_energy_leak_plan.md` at commit `1cd2082b7642dfecb5f72f5bdd276c0d1e076753` (pushed to `origin` and `zima` prior to writing or executing `campaigns/assume3b_energy_leak_table.py`)
+- **Pre-Registration Plan (Commit 1, pushed before running code):** `docs/research/2026-12-31_assume3b_energy_leak_plan.md` at commit `1cd2082b7642dfecb5f72f5bdd276c0d1e076753` (pushed to `origin` prior to writing or executing `campaigns/assume3b_energy_leak_table.py`)
 - **Epistemic Status:** `computed_not_proved` (`kernel_authority == 0`). Pure Python stdlib (`pyproject.toml` `dependencies = []`), `0.00 CU` (local CPU only, zero rented compute). Complements the formal Lean 4 theorem `variable_lambda_iff_clausius_and_flux` in `PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean`.
 - **Reproducibility Command:**
   ```bash
