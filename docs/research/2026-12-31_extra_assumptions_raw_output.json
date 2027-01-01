@@ -5,7 +5,7 @@
       "assumption_short": "Var(-log rho) = <-log rho> = S on a local horizon or causal diamond",
       "candidate_id": "A",
       "caveats": "The bare quantum-information statement Var(-log rho) = S contradicts neither QM nor GR; only the full pixellon model with alpha > 0 contradicts GR + constant Lambda. Holometer/LIGO limits are phenomenological 3-sigma pixellon recasts.",
-      "changed_equation_and_lean": "No modified Einstein equation in Lean; two arithmetic/QI modules only: PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (modularVariance_le_of_uniformEntropyGap, nearUniform_fluctuation_asymptotics, spikyUniformState_gap_and_fluctuationRatio_tendsto_one; ASSUME-2a) and PhysProof/Validation/QuantumGravity/GeontropicInterferometry.lean (pixellonDisplacementPSD, gquest_eq3_5m_displacement_psd_in_published_interval, quest_2025_nominal_peak_ratio_band).",
+      "changed_equation_and_lean": "No modified Einstein equation in Lean; two arithmetic/QI modules on PhysProof/main: PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (modularVariance_le_of_uniformEntropyGap, nearUniform_fluctuation_asymptotics, spikyUniformState_gap_and_fluctuationRatio_tendsto_one, modularVariance_le_tailSplit, nearUniform_fluctuation_oneNat_asymptotics, spikyUniformStateParam_gap_and_fluctuationRatio_tendsto_c, entropy_fluctuation_sharp_oneNat_threshold; ASSUME-2a) and PhysProof/Validation/QuantumGravity/GeontropicInterferometry.lean (pixellonDisplacementPSD, gquest_eq3_5m_displacement_psd_in_published_interval, quest_2025_nominal_peak_ratio_band).",
       "citations": [
         {
           "arxiv_or_doi": "arXiv:2404.07524",
@@ -53,6 +53,11 @@
           "page_or_eq": "Sec. 1"
         },
         {
+          "arxiv_or_doi": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean",
+          "note": "",
+          "page_or_eq": "L315-L2253"
+        },
+        {
           "arxiv_or_doi": "PhysProof/Validation/QuantumGravity/GeontropicInterferometry.lean",
           "note": "",
           "page_or_eq": "L11-L296"
@@ -81,7 +86,7 @@
       "q3_has_number": false,
       "q4_can_fail": true,
       "q5_has_not_failed": false,
-      "stage_note": "Stage 1 complete (incorporates ASSUME-2a, ASSUME-2b, and SCOUT-2).",
+      "stage_note": "Stage 2 final (ASSUME-2a sharp 1-nat threshold on PhysProof/main, ASSUME-2b, and SCOUT-2).",
       "tier": "core",
       "verdict": "fails at question 1 because reaching the interferometer PSD (arXiv:2404.07524 Eq. (3)) from Var(-log rho) = mean adds at least six non-informational physical assumptions beyond the map; also fails question 3 (free O(1) alpha and IR cutoff choice) and question 5 for the rigid alpha = 1 benchmark (Holometer 3-sigma alpha <= 0.7 with / 0.6 without IR cutoff; aLIGO O3 alpha <= 0.1 without IR cutoff)."
     },
@@ -89,7 +94,7 @@
       "assumption_short": "Relax local conservation (L19) with an integrable current dJ = 0 leaking into Lambda",
       "candidate_id": "B",
       "caveats": "Q1 holds strictly for the kinematic relaxation of L19 (variable_lambda_iff_clausius_and_flux); predictive microphysical completion adds >1 non-informational choices (leak law, z_max, Lambda_{-infty}). Constant-xi early leaks (z_max >= 1e9) freeze before recombination (< 4e-7 post-recombination change). Every experimental bound is mechanism-specific, never model-independent.",
-      "changed_equation_and_lean": "G_ab + (Lambda_0 + eps*phi) g_ab = 8*pi*G T_ab iff local Clausius holds and 8*pi*G * div T = eps * d phi: PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (variable_lambda_iff_clausius_and_flux, variable_lambda_separates_from_gr, variable_lambda_separates_from_all_gr); FLRW integral bridge drafted in ASSUME-3a PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean (pending landing).",
+      "changed_equation_and_lean": "G_ab + (Lambda_0 + eps*phi) g_ab = 8*pi*G T_ab iff local Clausius holds and 8*pi*G * div T = eps * d phi: PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (variable_lambda_iff_clausius_and_flux, variable_lambda_separates_from_gr, variable_lambda_separates_from_all_gr); FLRW exact integral Delta_Lambda = 8*pi*G * int xi*rho dt and growing/falling/zero-leak dust witnesses landed on PhysProof/main in PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean (flrw_variable_lambda_integral_and_bounds, flrw_variable_lambda_witnesses_and_controls; ASSUME-3a).",
       "citations": [
         {
           "arxiv_or_doi": "arXiv:1604.04183",
@@ -150,6 +155,11 @@
           "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
           "note": "",
           "page_or_eq": "L2289-L2494"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean",
+          "note": "",
+          "page_or_eq": "L458-L1172"
         }
       ],
       "exclusion_status": "split_by_mechanism",
@@ -168,25 +178,25 @@
       "q3_has_number": false,
       "q4_can_fail": true,
       "q5_has_not_failed": true,
-      "stage_note": "Stage 1 incorporates ASSUME-3b four-sector recomputation (raw JSON sha256 7295440d02527d2c...) and SCOUT-2 XENONnT SR0 / DESI DR2 updates.",
+      "stage_note": "Stage 2 final (ASSUME-3a VariableLambdaEnergyLeak on PhysProof/main, ASSUME-3b raw JSON sha256 7295440d02527d2c..., and SCOUT-2 XENONnT SR0 / DESI DR2 updates).",
       "tier": "core",
       "verdict": "fails at question 3 because neither information nor unimodular gravity fixes the leak rate xi (or coupling alpha), start redshift z_max (1e12x to 3e23x span), or initial constant Lambda_{-infty}; white-noise CSL fails on sign and size (-3.94% Majorana, -0.030% XENONnT SR0 95% CL), post-decoupling causal-set light allows <= 0.143%, while dark-matter, neutrino, and early-epoch leaks stay open."
     },
     {
       "assumption_short": "Horizon entropy density acquires a linear curvature term proportional to R",
       "candidate_id": "C",
-      "caveats": "Reading Eot-Wash at |alpha|=1 (lambda < 38.6 um) instead of |alpha|=1/3 would over-tighten |a_2| by 1.96x. Arbitrarily small |a_2| -> 0 escapes every torsion-balance experiment.",
-      "changed_equation_and_lean": "Ric - (R/2)g + alpha * Q_fR + Lambda*g = 8*pi*G T, where Q_fR = R*Ric - (R^2/4)g + (Box R)g - Hess(R): PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (higherCurvature_iff_modified_einstein, higherCurvature_separates_from_gr). Linearized weak field gives Yukawa potential V = (GM/r)[1 + (1/3) exp(-r/lambda_R)], lambda_R = sqrt(3|a_2|) (arXiv:1104.0819 Eqs. (30)-(31), (105), (153); Lean weak-field link in Wave 3 ASSUME-7).",
+      "caveats": "ASSUME-7 covers linearized zero-Lambda fields, exterior Yukawa matching, and hardcoded table constants only (grade E0; interior PDE existence for a smooth dust body is not constructed in-file, no raw torsion-balance data are fitted). Reading Eot-Wash at |alpha|=1 (38.6 um) instead of 1/3 over-tightens alpha by 2.10x relative to the 56 um row (1.96x relative to 54 um). Arbitrarily small alpha -> 0 escapes every torsion balance.",
+      "changed_equation_and_lean": "Ric - (R/2)g + alpha * Q_fR + Lambda*g = 8*pi*G T: PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean (higherCurvature_iff_modified_einstein, higherCurvature_separates_from_gr) and ASSUME-7 PhysProof/Physics/Gravity/HigherCurvatureWeakFieldYukawa.lean (grade E0, 5-mode blind-audited @ 3b5feac40): higherCurvature_linearized_from_solutions (+ curved witness higherCurvature_linearized_from_solutions_witness), staticIsotropic_linHigherCurvatureOp_eq, higherCurvature_static_spherical_yukawa_family, higherCurvature_static_dust_body_yukawa_strength (derives lambda = sqrt(3*alpha), cPhi = cPsi = GM, bPsi = -bPhi, and exact finite-body amplitude bPhi in [(1/3)GM, (1/3)GM * sinh(R_0/lambda)/(R_0/lambda)] squeezing to +1/3 as R_0 -> 0+ with zero hardcoded 3 in premises), and higherCurvature_yukawa_force_strength_relaxation_and_bounds (radial force relaxation for s = 1/3 < 1 and Lee 2020 Supplemental Material p. 7 strength-1/3 grid bounds).",
       "citations": [
         {
           "arxiv_or_doi": "arXiv:2002.11761",
           "note": "",
-          "page_or_eq": "Fig. 5 bottom / fig5b1.pdf, p. 4 (Eot-Wash 2020 at |alpha|=1/3)"
+          "page_or_eq": "PRL 124, 101101: Supplemental Material p. 7 grid rows (56 um two-sided, 63 um positive) & Fig. 5 bottom, p. 4"
         },
         {
           "arxiv_or_doi": "arXiv:1104.0819",
           "note": "",
-          "page_or_eq": "Eqs. (30)-(31), (105), (153), Sec. VIII.C, Tables I-II, pp. 5, 10, 15"
+          "page_or_eq": "PRD 83, 104022: Eqs. (30)-(31), (105), (153), Sec. VIII.C, Tables I-II, pp. 5, 10, 15"
         },
         {
           "arxiv_or_doi": "arXiv:2605.18212",
@@ -202,33 +212,38 @@
           "arxiv_or_doi": "PhysProof/Physics/Gravity/ChainObservationalEquivalence.lean",
           "note": "",
           "page_or_eq": "L1650-L1951"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/Gravity/HigherCurvatureWeakFieldYukawa.lean",
+          "note": "",
+          "page_or_eq": "L561-L2805"
         }
       ],
       "exclusion_status": "not_excluded",
       "extra_assumptions": [
-        "Horizon entropy density carries a linear scalar-curvature correction proportional to a_2 * R (higherCurvature_iff_modified_einstein)"
+        "Horizon entropy density carries a linear scalar-curvature correction proportional to alpha * R (higherCurvature_iff_modified_einstein)"
       ],
       "has_free_constant": true,
-      "information_reading": "Local horizon entropy generalizes S = eta * A to S = eta * (A + a_2 * R * A) (Wald-type curvature dependence of entropy density), yielding modified fourth-order field equations.",
-      "measured_bound_unit": "m (Eot-Wash 2020 95% CL upper bound on lambda_R at |alpha|=1/3)",
-      "measured_bound_value": 5.4e-05,
-      "measured_data_summary": "Read specifically at |alpha| = 1/3 (95% CL): Eot-Wash 2020 (arXiv:2002.11761 Fig. 5 bottom) gives lambda_R < 54.0 um -> |a_2| < 9.72e-10 m^2 (a < 4.86e-10 m^2, m_0 > 3.65 meV); HUST-2020 gives lambda_R < 57.5 um -> |a_2| < 1.10e-09 m^2. Large-lambda_R unscreened bounds: GP-B a <= 5e11 m^2 (arXiv:1004.2014), Mercury |a_2| <= 1.3e18 m^2 2-sigma (arXiv:1104.0819).",
+      "information_reading": "Local horizon entropy generalizes S = eta * A to S = eta * (A + alpha * R * A) (Wald-type curvature dependence of entropy density, alpha = a_2 in Berry-Gair convention), yielding modified fourth-order field equations.",
+      "measured_bound_unit": "m (Lee et al. 2020 PRL 124 101101 Supp. Mat. p. 7 two-sided 95% CL grid row at |alpha|=1/3; 63 um positive signed)",
+      "measured_bound_value": 5.6e-05,
+      "measured_data_summary": "Read specifically at |alpha_Y| = 1/3 (95% CL): Lee et al. 2020 (arXiv:2002.11761, PRL 124, 101101) Supplemental Material p. 7 discrete grid rows give 56 um two-sided (|alpha95|=0.30 < 1/3) -> alpha <= 3136/3 x 10^-12 m^2 (1.045e-09 m^2, m_0 >= 3.52 meV) and 63 um positive signed (+alpha95=0.251 < 1/3) -> alpha <= 1.323e-09 m^2 (m_0 >= 3.13 meV), vs abstract strength-1 limit < 38.6 um (separating alpha = 10^-9 m^2 where sqrt(3*alpha) = 54.77 um); Fig. 5 bottom curve reading gives ~54.0 um (|a_2| < 9.72e-10 m^2) and HUST-2020 gives 57.5 um (|a_2| < 1.10e-09 m^2). Earlier Berry & Gair 2011 (arXiv:1104.0819, PRD 83, 104022): |a_2| < 2e-09 m^2; large-lambda: GP-B a <= 5e11 m^2 (arXiv:1004.2014), Mercury |a_2| <= 1.3e18 m^2 2-sigma.",
       "name": "Curvature-dependent horizon entropy (f(R) = R + (a_2/2) R^2)",
-      "predicted_number_summary": "Point-mass Yukawa strength is fixed at alpha_R = 1/3, but the range lambda_R = sqrt(3|a_2|) and scalaron mass m_0 = hbar/(lambda_R c) remain completely unfixed by information theory.",
+      "predicted_number_summary": "Compact static dust-body Yukawa amplitude squeezes to +1/3 of Newtonian gravity as R_0 -> 0+ (with zero hardcoded 3 in premises), at range lambda = sqrt(3*alpha), but information theory and horizon thermodynamics do not fix the coupling alpha (a_2) or scalaron mass m_0 = hbar/(lambda c).",
       "q1_follows": true,
       "q2_differs": true,
       "q3_has_number": false,
       "q4_can_fail": true,
       "q5_has_not_failed": true,
-      "stage_note": "Stage 1 complete (SCOUT-2 verified Eot-Wash & HUST at |alpha|=1/3); Wave 3 ASSUME-7 formalizes weak-field alpha_R=1/3 in Lean.",
+      "stage_note": "Stage 2 final (integrates 5-mode blind-audited ASSUME-7 HigherCurvatureWeakFieldYukawa.lean @ 3b5feac40, grade E0).",
       "tier": "core",
-      "verdict": "fails at question 3 because information theory does not fix the curvature-entropy constant a_2 (or Yukawa range lambda_R = sqrt(3|a_2|)); Eot-Wash 2020 read specifically at |alpha| = 1/3 bounds lambda_R < 54.0 um (|a_2| < 9.72e-10 m^2, m_0 > 3.65 meV, 95% CL, arXiv:2002.11761), leaving all smaller |a_2| > 0 unexcluded."
+      "verdict": "fails at question 3 because information theory / horizon thermodynamics does not fix the curvature-entropy coupling alpha (a_2) or Yukawa range lambda = sqrt(3*alpha); ASSUME-7 derives Yukawa strength squeezing to 1/3 for a compact dust body (zero hardcoded 3) and maps Lee et al. 2020 Supplemental Material p. 7 strength-1/3 grid rows to alpha <= 1.045e-9 m^2 (56 um two-sided) and alpha <= 1.323e-9 m^2 (63 um positive signed), leaving all smaller alpha > 0 unexcluded."
     },
     {
       "assumption_short": "Metric carries classical information only, enforcing a decoherence-diffusion tradeoff",
       "candidate_id": "D",
-      "caveats": "Only remaining core candidate that must produce either gravitational decoherence or metric diffusion across its parameter window (for continuous/Markovian realizations). Concrete field-theory models add kernel locality, Phi_b dependence, and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) avoids vacuum field noise. Differential LPF/atom interferometer bounds carry relative-motion and Phi_b applicability caveats.",
-      "changed_equation_and_lean": "Block-PSD / Schur-complement tradeoff D_1 D_0^(-1) D_1^H <= 2 D_2 and ||d_1||^2 <= 2 d_2 d_0: PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean (oppenheim_matrix_schur_tradeoff, oppenheim_scalar_tradeoff, oppenheim_tradeoff_sharp_witness, non_cp_negative_control_violates_tradeoff; finitely many jumps without fields yet; continuous lift and two-mass bound in Wave 2 ASSUME-4a).",
+      "caveats": "Only core candidate that must either show up or die across its continuous/Markovian parameter window. ASSUME-4a covers non-relativistic constant-coefficient finite-mode generators only (grade E0; relativistic field backreaction stays open). Concrete spacetime models add kernel locality, Phi_b, and Markovianity choices; discrete-jump GPSL (arXiv:2502.04996) evades vacuum field noise. ASSUME-4b 46-experiment numerical recomputation is PENDING CLAUDE RECOMPUTATION (held out of this table).",
+      "changed_equation_and_lean": "Discrete finite-jump Schur-complement tradeoff in PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean (oppenheim_matrix_schur_tradeoff, oppenheim_scalar_tradeoff, oppenheim_tradeoff_sharp_witness, non_cp_negative_control_violates_tradeoff) PLUS continuous-noise Lindblad/GKSL tradeoff and two-mass bound in ASSUME-4a PhysProof/Physics/QuantumGravity/ContinuousClassicalQuantumTradeoff.lean (PASSED Claude review, claude/r7d @ 8aca89ace, grade E0: continuousCQ_ccp_iff_block_psd_and_tradeoffs, twoMass_newtonian_jitter_decoherence_bound, continuousCQ_witnesses_and_negative_controls).",
       "citations": [
         {
           "arxiv_or_doi": "arXiv:1811.03116",
@@ -269,43 +284,48 @@
           "arxiv_or_doi": "PhysProof/Physics/Quantum/OppenheimDecoherenceTradeoff.lean",
           "note": "",
           "page_or_eq": "L1-L693"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Physics/QuantumGravity/ContinuousClassicalQuantumTradeoff.lean",
+          "note": "",
+          "page_or_eq": "L1643-L2599"
         }
       ],
       "exclusion_status": "not_excluded",
       "extra_assumptions": [
-        "Spacetime metric carries classical information only under completely positive hybrid dynamics (OppenheimDecoherenceTradeoff.lean)"
+        "Spacetime metric carries classical information only under completely positive hybrid dynamics (OppenheimDecoherenceTradeoff.lean & ContinuousClassicalQuantumTradeoff.lean)"
       ],
       "has_free_constant": true,
-      "information_reading": "No quantum entanglement is mediated across classical gravitational states; complete positivity of hybrid classical-quantum evolution forces D_1 D_0^(-1) D_1^H <= 2 D_2.",
-      "measured_bound_unit": "m^2 s^-3 (Janse et al. tightest direct Earth FOM_D2, Gisler '22 Si3N4 nanowire)",
+      "information_reading": "No quantum entanglement is mediated across classical gravitational states; complete positivity of hybrid classical-quantum evolution forces a matrix decoherence-diffusion tradeoff (discrete D_1 D_0^(-1) D_1^H <= 2 D_2; continuous tangent-cone CCP exact 1/4 block-PSD and two-mass Newtonian (m_2 Delta_a)^2 / 8 <= D_2(p,p) * Gamma in ASSUME-4a normalization).",
+      "measured_bound_unit": "m^2 s^-3 (published arXiv:2403.08912 Table I direct Earth FOM_D2, Gisler '22 Si3N4 nanowire)",
       "measured_bound_value": 0.298,
-      "measured_data_summary": "Ultra-local continuous without strong Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44)). Across 46 experiments (arXiv:2403.08912 Table I), tightest direct Earth floor is Gisler '22 Si3N4 nanowire FOM_D2 = 0.297 m^2 s^-3 (14.5 decades below Cavendish 1e14); differential LISA Pathfinder reaches 1.77e-05 and Rb atom interferometry 2.42e-11 m^2 s^-3 (with relative-motion & Phi_b caveats). 172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach.",
+      "measured_data_summary": "Ultra-local continuous without strong Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44)). Published arXiv:2403.08912 Table I direct Earth floor is Gisler '22 Si3N4 nanowire FOM_D2 = 0.297 m^2 s^-3 (14.5 decades below Cavendish 1e14); differential LISA Pathfinder reaches 1.77e-05 and Rb atom interferometry 2.42e-11 m^2 s^-3 (with relative-motion & Phi_b caveats). 172 kDa Na interferometry (arXiv:2507.21211, V=0.10+/-0.01, mu=15.45) upgrades mass-superposition reach. HOLD: independent full-46-experiment arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION; zero unapproved ASSUME-4b survival/exclusion numbers are cited or relied upon here.",
       "name": "Classical spacetime metric / postquantum gravity (Oppenheim tradeoff)",
-      "predicted_number_summary": "Predicts a two-sided diffusion-decoherence window rather than a single number: ultra-local discrete 10^-16 >= (l_P^3/m_P) D_2 >= 10^-25 kg s and non-local continuous 10^-24 >= l_P^2 D_2 >= 10^-35 kg^2 s m^-1 under direct Earth acceleration bounds (arXiv:2403.08912 Eqs. (4)-(5)). Resonant two-oscillator subclass F3 yields a parameter-free floor.",
+      "predicted_number_summary": "Predicts a two-sided diffusion-decoherence window rather than a single number: published arXiv:2403.08912 Eqs. (4)-(5) quote 10^-16 >= (l_P^3/m_P) D_2 >= 10^-25 kg s (ultra-local discrete) and 10^-24 >= l_P^2 D_2 >= 10^-35 kg^2 s m^-1 (non-local continuous) under direct Earth bounds. Resonant two-oscillator subclass F3 yields a parameter-free floor (out of reach at Q = 2.1e10).",
       "q1_follows": true,
       "q2_differs": true,
       "q3_has_number": false,
       "q4_can_fail": true,
       "q5_has_not_failed": true,
-      "stage_note": "Stage 1 complete (SCOUT-2 verified Janse Table I, 172 kDa Na, 2501.13030, GPSL); Wave 2 ASSUME-4a/4b will independently recompute all 46 Janse experiments and continuous Lean tradeoff.",
+      "stage_note": "Stage 2 final with ASSUME-4a (PASSED Claude review, claude/r7d @ 8aca89ace); ASSUME-4b arXiv:2403.08912 recomputation explicitly marked PENDING CLAUDE RECOMPUTATION.",
       "tier": "core",
-      "verdict": "fails at question 3 because the general classical-metric tradeoff produces a model-dependent two-sided window (9-11 decades open under direct Earth bounds in arXiv:2403.08912 Eqs. (4)-(5), plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single fixed number; ultra-local continuous without Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44))."
+      "verdict": "fails at question 3 because the general classical-metric tradeoff gives a model-dependent two-sided window (plus discrete-jump GPSL escape in arXiv:2502.04996) rather than a single fixed number; ultra-local continuous without Phi_b suppression is excluded (arXiv:2203.01982 Eq. (44)), and independent arXiv:2403.08912 recomputation (ASSUME-4b) is PENDING CLAUDE RECOMPUTATION."
     },
     {
       "assumption_short": "One fixed Planck-density Poisson sprinkling rules a smeared wave operator Box_rho",
       "candidate_id": "E",
-      "caveats": "Strictly separates single-point curvature concentration (macroscopic >= 58.4 m floor, untenable as a local laboratory wave operator) from averaged/ensemble behavior (no measurable signal at l_k ~ l_P). Analytic bounds are explicitly quarantined from non-analytic Box_rho.",
-      "changed_equation_and_lean": "Smeared 4D Benincasa-Dowker operator Box_rho -> Box phi - (R/2) phi in L^2 and probability at one tip for eps = rho^(-alpha), alpha in (2/3, 1): PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalSingleSetConcentration.lean (smearedSprinkledOperator4_power_L2_tendsto, smearedSprinkledOperator4_power_tendsto_in_prob, unsmeared_sprinkledOperator_const_one_prob_dev_eq_one; Wave 2 ASSUME-5 targets alpha > 3/5). Ensemble continuum limit is non-analytic: f(Box+m^2) ~ (Box+m^2) - O(l_k^2 (Box+m^2)^2 ln[l_k^2 (Box+m^2)^2]) (arXiv:1611.07959 Eq. (2)).",
+      "caveats": "Scope is strictly single-point curvature reading on one flat-sliced 4D de Sitter chart (phi = 1 for the lower bound; not other curved spacetimes or the full causal-set action). Dead for single-point reading from one random set (~58.3 m scale, > 10 m on concrete Hubble diamond); nothing measurable for multi-set averages (multiSetAverage4 N avoids the floor down to the grain). Collider/optomechanical bounds on continuum nonlocal wave equations (Belenchia et al. arXiv:1512.02083; sole author Alessio Belenchia arXiv:1512.08485) do NOT transfer without a separate argument.",
+      "changed_equation_and_lean": "Sharp alpha = 3/5 single-set smearing threshold on one flat-sliced 4D de Sitter chart in ASSUME-5 PhysProof/Foundations/Pregeometry/SingleSetSmearingThreshold.lean (grade E0, 5-mode blind-audited @ 36abaf4d9; supersedes alpha > 2/3 in DeSitterFourDimensionalSingleSetConcentration.lean): variance_smearedSprinkledOperator4_sharp_le, smearedSprinkledOperator4_above_threeFifths_limit (L^2, prob, dyadic a.s. on 3/5 < alpha < 1), smearedSprinkledOperator4_const_one_lower_threshold (Var -> +infty on [0, 3/5), Var >= c_0/H^2 at alpha = 3/5 while mean -> -R/2 on [0, 1)), single_point_smearing_length_threshold (single-set Var <= kappa/R^4 requires l_k >= C_lo * ell^(2/5) R^(3/5), whereas multiSetAverage4 N meets kappa/R^4 for any l_k >= ell with unchanged mean), and witness_single_set_smearing_threshold (58 < l_P^(2/5) R_H^(3/5) < 59 m, old 2/3 scale 671-672 km, and l_k > 10 m on concrete upright Hubble diamond if Var <= (6/R_H^2)^2).",
       "citations": [
         {
           "arxiv_or_doi": "arXiv:1512.02083",
           "note": "",
-          "page_or_eq": "Eqs. (1)-(5), pp. 2, 4 (analytic optomechanical)"
+          "page_or_eq": "PRL 116, 161303: Eqs. (1)-(5), pp. 2, 4 (Belenchia et al., analytic optomechanical)"
         },
         {
           "arxiv_or_doi": "arXiv:1512.08485",
           "note": "",
-          "page_or_eq": "p. 5 fn. e (non-analyticity of Box_rho)"
+          "page_or_eq": "p. 5 fn. e (sole author Alessio Belenchia; non-analyticity of Box_rho)"
         },
         {
           "arxiv_or_doi": "arXiv:1611.07959",
@@ -331,27 +351,32 @@
           "arxiv_or_doi": "PhysProof/Foundations/Pregeometry/DeSitterFourDimensionalSingleSetConcentration.lean",
           "note": "",
           "page_or_eq": "L1-L5334"
+        },
+        {
+          "arxiv_or_doi": "PhysProof/Foundations/Pregeometry/SingleSetSmearingThreshold.lean",
+          "note": "",
+          "page_or_eq": "L5652-L9358"
         }
       ],
       "exclusion_status": "regime_split_no_direct_nonanalytic_bound",
       "extra_assumptions": [
-        "One fixed Planck-density Poisson sprinkling governs scalar wave evolution via smeared retarded causal-set d'Alembertian Box_rho (DeSitterFourDimensionalSingleSetConcentration.lean)"
+        "One fixed Planck-density Poisson sprinkling governs scalar wave evolution via smeared retarded causal-set d'Alembertian Box_rho (SingleSetSmearingThreshold.lean)"
       ],
       "has_free_constant": true,
       "information_reading": "Discrete causal order at Planck density replaces continuum wave propagation via the smeared Benincasa-Dowker operator Box_rho with intermediate nonlocality length l_k = l_P * eps^(-1/4).",
       "measured_bound_unit": null,
       "measured_bound_value": null,
-      "measured_data_summary": "NO direct published measurement yet bounds non-analytic retarded Box_rho: optomechanical Al drumhead (l_k < 2e-15 m, arXiv:1512.02083 p. 4) and LEP2/LHC 8 TeV Drell-Yan (M >= 2.5-3.0 TeV, l_k <= 6.58e-20-7.89e-20 m, arXiv:1407.3331 Fig. 2) test ENTIRE ANALYTIC operators and do NOT transfer directly to non-analytic Box_rho (branch cut k^2 <= 0, arXiv:1512.08485, arXiv:1611.07959 Eq. (2)). Non-analytic 20Na 11 MeV gamma-decay test (arXiv:1605.03973 Eq. (12)) is proposed only.",
+      "measured_data_summary": "NO direct published measurement yet bounds non-analytic retarded Box_rho: continuum optomechanical Al drumhead (l_k < 2e-15 m, Belenchia et al. PRL 116, 161303, arXiv:1512.02083 p. 4) and LEP2/LHC 8 TeV Drell-Yan (M >= 2.5-3.0 TeV, l_k <= 6.58e-20-7.89e-20 m, arXiv:1407.3331 Fig. 2) test analytic continuum nonlocal wave equations and do NOT transfer directly to non-analytic retarded causal-set Box_rho without a separate argument (branch cut k^2 <= 0; sole author Alessio Belenchia arXiv:1512.08485; arXiv:1611.07959 Eq. (2)). Non-analytic 20Na 11 MeV gamma-decay test (arXiv:1605.03973 Eq. (12)) is proposed only.",
       "name": "Single-sprinkling 4D causal-set nonlocal wave-equation smearing",
-      "predicted_number_summary": "l_k is an unfixed intermediate scale l_k >> l_P (arXiv:1611.07959 Sec. I p. 2). Demanding single-point cosmological curvature recovery forces a macroscopic floor l_k >= l_P^(2/5) R_H^(3/5) = 58.4 m (65.4 m with R_dS; 6.73e+05 m at Lean's proved alpha=2/3 boundary). Ensemble averages leave l_k ~ l_P unobservable.",
+      "predicted_number_summary": "l_k is an unfixed intermediate scale l_k >> l_P (arXiv:1611.07959 Sec. I p. 2). On one flat-sliced 4D de Sitter chart (phi = 1), single-point reading from one random set forces l_k >= C_lo * ell^(2/5) * R^(3/5): scale = 58.27 m (in Lean's (58, 59) m band with hardcoded 1.616255e-35 m and 1.37e26 m; 58.35 m with Planck 2018 c/H_0; 65.38 m with R_dS; > 10 m on the concrete upright Hubble diamond vs old 2/3 scale 671.9 km). Multi-set averages (multiSetAverage4 N) avoid the smearing floor down to the grain and yield nothing measurable.",
       "q1_follows": true,
       "q2_differs": true,
       "q3_has_number": false,
       "q4_can_fail": false,
       "q5_has_not_failed": true,
-      "stage_note": "Stage 1 complete (SCOUT-2 verified non-analyticity quarantine); Wave 2 ASSUME-5 sharpens alpha > 3/5 and matching lower bound in Lean.",
+      "stage_note": "Stage 2 final (integrates 5-mode blind-audited ASSUME-5 SingleSetSmearingThreshold.lean @ 36abaf4d9, grade E0).",
       "tier": "core",
-      "verdict": "fails at question 3 because the smearing length l_k is a free intermediate parameter (arXiv:1611.07959 Sec. I, p. 2); demanding single-point cosmological curvature recovery forces a macroscopic floor l_k >= l_P^(2/5) R_H^(3/5) (58.4 m at alpha = 3/5 with R_H; 6.73e5 m at Lean's alpha = 2/3 boundary), while ensemble averages give nothing measurable (Q4), and analytic lab/LHC bounds (arXiv:1512.02083, arXiv:1407.3331) do not transfer directly to non-analytic Box_rho."
+      "verdict": "fails at question 3 because the smearing length l_k is a free intermediate parameter (arXiv:1611.07959 Sec. I, p. 2); ASSUME-5 establishes a sharp alpha = 3/5 edge on one flat-sliced 4D de Sitter chart (dead for single-point reading from one random set: forces macroscopic ~58.3 m scale and > 10 m on the concrete Hubble witness diamond), while multi-set averages avoid the floor down to the grain and yield nothing measurable (fails Q2/Q3/Q4); continuum collider/optomechanical bounds (Belenchia et al. arXiv:1512.02083; Belenchia arXiv:1512.08485) do not transfer without a separate argument."
     }
   ],
   "dead_or_out_of_reach_rows": [
@@ -525,18 +550,21 @@
   ],
   "epistemic_status": "computed_not_proved",
   "integrated_upstream_artifacts": {
-    "ASSUME-2a": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (branch gemini/r7-assume-2a, commit abd1877c1)",
+    "ASSUME-1": "PhysProof/Physics/Gravity/ClausiusLocalCurvatureInvariance.lean (gemini/r7-assume-1b @ 568d70c4c, PASSED Claude review, claude/r7d)",
+    "ASSUME-2a": "PhysProof/Physics/QuantumGravity/EntropyFluctuationBound.lean (PhysProof/main & gemini/r7-assume-2a @ 3007bee05, sharp 1-nat threshold)",
     "ASSUME-2b": "Candidate A reading of arXiv:2404.07524 (19 opened primary sources)",
+    "ASSUME-3a": "PhysProof/Physics/Gravity/VariableLambdaEnergyLeak.lean (PhysProof/main & gemini/r7-assume-3a @ 7c5875fc3)",
     "ASSUME-3b": "Four-sector unimodular energy-leak budget (raw output sha256 7295440d02527d2c319c15b37a70fd23ae48df2e1293effa1b524ae3d1091b94)",
+    "ASSUME-4a": "PhysProof/Physics/QuantumGravity/ContinuousClassicalQuantumTradeoff.lean (gemini/r7-assume-4a @ 8aca89ace, PASSED Claude review, claude/r7d)",
+    "ASSUME-5": "PhysProof/Foundations/Pregeometry/SingleSetSmearingThreshold.lean (gemini/r7-assume-5 @ 36abaf4d9, 5-mode blind-audited, grade E0)",
+    "ASSUME-7": "PhysProof/Physics/Gravity/HigherCurvatureWeakFieldYukawa.lean (gemini/r7-assume-7 @ 3b5feac40, 5-mode blind-audited, grade E0)",
     "SCOUT-1": "Literature scan (3 parameter-free candidates F1-F3 + 12 one-line drops, 28 opened sources)",
     "SCOUT-2": "Primary-source experimental bounds across Candidates A-E (2020-2026 + baseline datasets)"
   },
   "kernel_authority": 0,
   "lane_id": "ASSUME-6",
-  "pending_stage2_updates": {
-    "C": "Wave 3 ASSUME-7 formalizes weak-field Yukawa alpha_R = 1/3 derivation from higherCurvature_iff_modified_einstein.",
-    "D": "Wave 2 ASSUME-4a/4b formalizes continuous-noise tradeoff in Lean and independently recomputes all 46 experiments in arXiv:2403.08912.",
-    "E": "Wave 2 ASSUME-5 sharpens single-sprinkling de Sitter concentration from alpha > 2/3 toward alpha > 3/5 with matching lower bound."
+  "pending_upstream_recomputations": {
+    "ASSUME-4b": "PENDING CLAUDE RECOMPUTATION \u2014 deferred by Claude (6f941bd61) until he recomputes the arXiv:2403.08912 46-experiment survival/exclusion numbers after landing; zero unapproved ASSUME-4b numbers are cited or relied upon in this master table."
   },
   "preregistration_commit_sha": "1cb04a2d24b01a26ab70e1896cc04a74bcec3c57",
   "preregistration_plan_path": "docs/research/2026-12-31_extra_assumptions_plan.md",
@@ -662,6 +690,42 @@
       "value_b": 1.1020833333333335e-09
     },
     {
+      "candidate_id": "C",
+      "check_id": "cand_c_lee2020_supp_56um_twosided_alpha",
+      "formula_a_desc": "lambda_56^2 / 3",
+      "formula_b_desc": "3136 / (3 * 10^12)",
+      "notes": "Matches HigherCurvatureWeakFieldYukawa.lean exact bound 3136/3 x 10^-12 m^2 (~1.045e-9 m^2, m_0 >= 3.52 meV)",
+      "quantity": "Lee et al. 2020 Supp. Mat. p. 7 two-sided |alpha95|=0.30 < 1/3 bound on alpha (56 um)",
+      "rel_diff": 0.0,
+      "unit": "m^2",
+      "value_a": 1.0453333333333332e-09,
+      "value_b": 1.0453333333333332e-09
+    },
+    {
+      "candidate_id": "C",
+      "check_id": "cand_c_lee2020_supp_63um_pos_alpha",
+      "formula_a_desc": "lambda_63^2 / 3",
+      "formula_b_desc": "1323 / 10^12",
+      "notes": "Matches HigherCurvatureWeakFieldYukawa.lean exact bound 1.323e-9 m^2 (m_0 >= 3.13 meV)",
+      "quantity": "Lee et al. 2020 Supp. Mat. p. 7 positive +alpha95=0.251 < 1/3 bound on alpha (63 um)",
+      "rel_diff": 1.563077499155381e-16,
+      "unit": "m^2",
+      "value_a": 1.3229999999999999e-09,
+      "value_b": 1.323e-09
+    },
+    {
+      "candidate_id": "C",
+      "check_id": "cand_c_assume7_separator_alpha_1e9_range",
+      "formula_a_desc": "sqrt(3 * 1e-9)",
+      "formula_b_desc": "exp(0.5 * ln(3 * 1e-9))",
+      "notes": "54.772 um lies strictly between strength-1 limit 38.6 um and strength-1/3 grid rows 56/63 um",
+      "quantity": "Yukawa range sqrt(3*alpha) at ASSUME-7 separating witness alpha = 10^-9 m^2",
+      "rel_diff": 8.660195640343591e-16,
+      "unit": "m",
+      "value_a": 5.4772255750516614e-05,
+      "value_b": 5.4772255750516566e-05
+    },
+    {
       "candidate_id": "D",
       "check_id": "cand_d_janse_gisler22_fom_d2",
       "formula_a_desc": "(sqrt(S_F) / m)^2 * N",
@@ -702,12 +766,36 @@
       "check_id": "cand_e_single_point_smearing_lean_alpha_2_3",
       "formula_a_desc": "l_P^(1/3) * R_H^(2/3)",
       "formula_b_desc": "exp((1/3)*ln(l_P) + (2/3)*ln(R_H))",
-      "notes": "6.73e5 m (~673 km) at Lean-proved alpha=2/3 boundary (DeSitterFourDimensionalSingleSetConcentration.lean)",
-      "quantity": "Single-point smearing floor at Lean-proved alpha=2/3 boundary l_P^(1/3) * R_H^(2/3)",
+      "notes": "6.73e5 m (~673 km) with Planck 2018 R_H; supersedes to 58.3 m at ASSUME-5 sharp alpha=3/5 edge",
+      "quantity": "Single-point smearing floor at old alpha=2/3 boundary l_P^(1/3) * R_H^(2/3) (Planck 2018)",
       "rel_diff": 8.648963647076947e-16,
       "unit": "m",
       "value_a": 673001.5674553049,
       "value_b": 673001.5674553055
+    },
+    {
+      "candidate_id": "E",
+      "check_id": "cand_e_assume5_hardcoded_smearing_3_5",
+      "formula_a_desc": "planckLengthSI^(2/5) * hubbleRadiusSI^(3/5)",
+      "formula_b_desc": "exp(0.4 * ln(planckLengthSI) + 0.6 * ln(hubbleRadiusSI))",
+      "notes": "58.27 m inside SingleSetSmearingThreshold.witness_single_set_smearing_threshold band (58, 59) m",
+      "quantity": "ASSUME-5 witness scale l_P^(2/5) * R_H^(3/5) (hardcoded 1.616255e-35 m, 1.37e26 m)",
+      "rel_diff": 1.0974795092031897e-15,
+      "unit": "m",
+      "value_a": 58.26882933316744,
+      "value_b": 58.268829333167375
+    },
+    {
+      "candidate_id": "E",
+      "check_id": "cand_e_assume5_hardcoded_smearing_2_3",
+      "formula_a_desc": "planckLengthSI^(1/3) * hubbleRadiusSI^(2/3)",
+      "formula_b_desc": "exp((1/3) * ln(planckLengthSI) + (2/3) * ln(hubbleRadiusSI))",
+      "notes": "671.9 km inside SingleSetSmearingThreshold.witness_single_set_smearing_threshold band (671000, 672000) m",
+      "quantity": "ASSUME-5 witness old 2/3 scale l_P^(1/3) * R_H^(2/3) (hardcoded constants)",
+      "rel_diff": 2.0790952389364765e-15,
+      "unit": "m",
+      "value_a": 671919.1289369777,
+      "value_b": 671919.1289369791
     },
     {
       "candidate_id": "F1",
@@ -1011,6 +1099,9 @@
       "xenonnt_95cl_share_vs_assume3b_signed": -0.00029513068205254015
     },
     "cand_c_alpha_reading_sensitivity": {
+      "assume7_separator_alpha_1e9_range_m": 5.4772255750516614e-05,
+      "berry_gair_2011_abs_a2_m2": 2e-09,
+      "convention_note": "ASSUME-7 coupling alpha (lambda = sqrt(3*alpha)) equals a_2 in Berry & Gair 2011 (f(R) = R + (a_2/2) R^2, PRD 83, 104022) and 2*a in Starobinsky convention (R + a R^2).",
       "eotwash_at_alpha_one_third_a_starobinsky_m2": 4.86e-10,
       "eotwash_at_alpha_one_third_abs_a2_m2": 9.72e-10,
       "eotwash_at_alpha_one_third_lambda_m": 5.4e-05,
@@ -1018,13 +1109,21 @@
       "hust2020_at_alpha_one_third_abs_a2_m2": 1.1020833333333335e-09,
       "hust2020_at_alpha_one_third_lambda_m": 5.75e-05,
       "hust2020_at_alpha_one_third_m0_mev": 3.4317735711025468,
+      "lee2020_supp_56um_twosided_alpha_m2": 1.0453333333333332e-09,
+      "lee2020_supp_56um_twosided_lambda_m": 5.6e-05,
+      "lee2020_supp_56um_twosided_m0_mev": 3.523696077471365,
+      "lee2020_supp_63um_pos_alpha_m2": 1.3229999999999999e-09,
+      "lee2020_supp_63um_pos_lambda_m": 6.3e-05,
+      "lee2020_supp_63um_pos_m0_mev": 3.132174291085658,
       "misread_at_alpha_one_abs_a2_m2": 4.966533333333334e-10,
       "misread_at_alpha_one_lambda_m": 3.86e-05,
-      "overtightening_factor_if_misread_at_alpha_one": 1.9570995194501861
+      "overtightening_factor_if_misread_at_alpha_one": 1.9570995194501861,
+      "overtightening_factor_lee56_vs_alpha_one": 2.104754490053424
     },
     "cand_d_janse_key_rows": {
       "armano18_lpf_diff_fom_m2_s3": 1.7745583774061047e-05,
       "asenbaum17_rb_diff_fom_m2_s3": 2.4173611111111122e-11,
+      "assume4b_recomputation_status": "PENDING CLAUDE RECOMPUTATION",
       "cavendish1798_baseline_fom_m2_s3": 100000000000000.0,
       "direct_improvement_decades_over_cavendish": 14.526819227755135,
       "gisler22_direct_nanowire_fom_m2_s3": 0.2972903225806451,
@@ -1033,11 +1132,14 @@
     "cand_e_smearing_sensitivity": {
       "analytic_lhc_8tev_2p5tev_length_m": 7.893079213535858e-20,
       "analytic_lhc_8tev_3p0tev_length_m": 6.577566011279882e-20,
+      "assume5_upright_hubble_diamond_lower_bound_m": 10.0,
+      "lk_alpha_2_3_assume5_hardcoded_m": 671919.1289369777,
       "lk_alpha_2_3_lean_proved_R_H_m": 673001.5674553049,
       "lk_alpha_3_5_R_H_red_lp_m": 111.20221268758212,
       "lk_alpha_3_5_R_H_unred_m": 58.35330478374486,
       "lk_alpha_3_5_R_dS_unred_m": 65.37555045025555,
-      "non_analytic_transfer_note": "Analytic optomechanical (arXiv:1512.02083) and LHC exponential propagator (arXiv:1407.3331) bounds test entire analytic functions f(Box+m^2) and do NOT transfer directly to non-analytic retarded causal-set Box_rho (branch cut k^2 <= 0, arXiv:1512.08485, arXiv:1611.07959 Eq. (2), arXiv:1605.03973 Eq. (4)).",
+      "lk_alpha_3_5_assume5_hardcoded_m": 58.26882933316744,
+      "non_analytic_transfer_note": "Continuum optomechanical (Belenchia et al. PRL 116, 161303, arXiv:1512.02083) and LHC exponential-propagator (arXiv:1407.3331) bounds test analytic continuum nonlocal wave equations and do NOT transfer directly to non-analytic retarded causal-set Box_rho without a separate argument (branch cut k^2 <= 0; sole author Alessio Belenchia arXiv:1512.08485; arXiv:1611.07959 Eq. (2); arXiv:1605.03973 Eq. (4)).",
       "non_analytic_transfer_valid": false
     },
     "cand_f1_f2_f3_benchmarks": {
@@ -1067,11 +1169,11 @@
       "t_P_s": 5.391246446661944e-44
     }
   },
-  "stage": "stage_1_with_assume2a_assume2b_assume3b_scout1_scout2",
+  "stage": "stage_2_final_round7_with_assume4b_hold",
   "summary_counts": {
     "core_candidates": 5,
     "dead_or_out_of_reach_rows": 5,
-    "dual_formula_checks_passed": 19,
+    "dual_formula_checks_passed": 24,
     "max_dual_formula_rel_diff": 4.903831403542461e-15,
     "passing_all_five_count": 0,
     "passing_candidate_ids": [],

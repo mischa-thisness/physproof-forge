@@ -72,7 +72,13 @@ class TestExtraAssumptionsPositiveControls(unittest.TestCase):
         self.assertEqual(counts["dead_or_out_of_reach_rows"], 5)
         self.assertEqual(counts["scout_one_line_drops"], 12)
         self.assertEqual(counts["passing_all_five_count"], 0)
+        self.assertEqual(counts["dual_formula_checks_passed"], 24)
         self.assertLess(counts["max_dual_formula_rel_diff"], 1.0e-12)
+        self.assertEqual(payload["stage"], "stage_2_final_round7_with_assume4b_hold")
+        self.assertIn("PENDING CLAUDE RECOMPUTATION", payload["pending_upstream_recomputations"]["ASSUME-4b"])
+        self.assertNotIn("ASSUME-4b", payload["integrated_upstream_artifacts"])
+        for upstream in ("ASSUME-1", "ASSUME-2a", "ASSUME-3a", "ASSUME-4a", "ASSUME-5", "ASSUME-7"):
+            self.assertIn(upstream, payload["integrated_upstream_artifacts"])
 
     def test_valid_passing_and_excluded_records_accepted(self) -> None:
         passing = _make_valid_passing_record()
@@ -110,13 +116,26 @@ class TestExtraAssumptionsPositiveControls(unittest.TestCase):
         self.assertLess(cb["xenonnt_95cl_share_vs_assume3b_signed"], 0.0)
         self.assertLess(abs(cb["xenonnt_95cl_share_vs_assume3b_signed"]), 3.5e-4)
 
-        # Candidate C: Eot-Wash 2020 at |alpha|=1/3 -> |a_2| < 9.72e-10 m^2, m_0 > 3.65 meV
+        # Candidate C: Eot-Wash 2020 at |alpha|=1/3 -> |a_2| < 9.72e-10 m^2, m_0 > 3.65 meV,
+        # plus ASSUME-7 Lee 2020 Supp. Mat. p. 7 discrete grid rows (56 um & 63 um) & separator alpha=1e-9 m^2
         self.assertAlmostEqual(by_id["cand_c_eotwash_a2_at_one_third"].value_a, 9.72e-10, delta=1.0e-12)
         self.assertAlmostEqual(by_id["cand_c_eotwash_scalaron_mass_mev"].value_a, 3.6542, places=3)
+        self.assertAlmostEqual(
+            by_id["cand_c_lee2020_supp_56um_twosided_alpha"].value_a, 3136.0 / 3.0e12, delta=1.0e-18
+        )
+        self.assertAlmostEqual(by_id["cand_c_lee2020_supp_63um_pos_alpha"].value_a, 1.323e-9, delta=1.0e-18)
+        sep_lam = by_id["cand_c_assume7_separator_alpha_1e9_range"].value_a
+        self.assertGreater(sep_lam, 38.6e-6)
+        self.assertLess(sep_lam, 56.0e-6)
 
-        # Candidate E: Single-point smearing floor ~58.4 m (R_H), non-analytic transfer blocked
+        # Candidate E: Single-point smearing floor ~58.4 m (Planck 2018) & 58.27 m inside ASSUME-5 (58, 59) m,
+        # old 2/3 scale inside (671000, 672000) m, non-analytic transfer quarantined
         self.assertGreater(by_id["cand_e_single_point_smearing_alpha_3_5"].value_a, 55.0)
         self.assertLess(by_id["cand_e_single_point_smearing_alpha_3_5"].value_a, 62.0)
+        self.assertGreater(by_id["cand_e_assume5_hardcoded_smearing_3_5"].value_a, 58.0)
+        self.assertLess(by_id["cand_e_assume5_hardcoded_smearing_3_5"].value_a, 59.0)
+        self.assertGreater(by_id["cand_e_assume5_hardcoded_smearing_2_3"].value_a, 671_000.0)
+        self.assertLess(by_id["cand_e_assume5_hardcoded_smearing_2_3"].value_a, 672_000.0)
         self.assertFalse(sens["cand_e_smearing_sensitivity"]["non_analytic_transfer_valid"])
 
         # Candidate F3: Osmium heating floor ~0.63 mHz and required Q ~ 2.08e10
@@ -278,6 +297,37 @@ class TestExtraAssumptionsFailClosedGuards(unittest.TestCase):
         with self.assertRaises(ExtraAssumptionsGuardError):
             validate_dual_formula_check(bad_check)
 
+    def test_rejects_missing_assume4b_pending_hold_or_premature_integration(self) -> None:
+        payload = build_master_table_payload(include_negative_controls=False)
+        bad_cleared = dict(payload)
+        bad_cleared["pending_upstream_recomputations"] = {}
+        with self.assertRaises(ExtraAssumptionsGuardError):
+            validate_master_payload(bad_cleared)
+
+        bad_integrated = dict(payload)
+        bad_integrated["integrated_upstream_artifacts"] = {
+            **payload["integrated_upstream_artifacts"],
+            "ASSUME-4b": "prematurely integrated unapproved numbers",
+        }
+        with self.assertRaises(ExtraAssumptionsGuardError):
+            validate_master_payload(bad_integrated)
+
+    def test_rejects_cand_e_collider_transfer_or_exclusion(self) -> None:
+        payload = build_master_table_payload(include_negative_controls=False)
+        bad_transfer = json.loads(json.dumps(payload))
+        bad_transfer["sensitivities"]["cand_e_smearing_sensitivity"]["non_analytic_transfer_valid"] = True
+        with self.assertRaises(ExtraAssumptionsGuardError):
+            validate_master_payload(bad_transfer)
+
+        bad_excluded = json.loads(json.dumps(payload))
+        for row in bad_excluded["core_candidates"]:
+            if row["candidate_id"] == "E":
+                row["exclusion_status"] = "excluded"
+                row["measured_bound_value"] = 2.0e-15
+                row["measured_bound_unit"] = "m"
+        with self.assertRaises(ExtraAssumptionsGuardError):
+            validate_master_payload(bad_excluded)
+
     def test_synthetic_controls_and_forbidden_phrase_scan(self) -> None:
         ctrl = run_synthetic_controls()
         self.assertTrue(ctrl["synthetic_all_five_pass_accepted"])
@@ -292,6 +342,7 @@ class TestExtraAssumptionsFailClosedGuards(unittest.TestCase):
             r"explains three dimensions",
             r"refutes causal sets",
             r"revolutionary",
+            r"Saravani.{0,20}1512\.08485",
             r"/home/",
         ):
             self.assertIsNone(
