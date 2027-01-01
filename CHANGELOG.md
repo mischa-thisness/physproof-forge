@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Chip Test on the Outermost Part (`campaigns/metal_smt_silicon_fuzz.py`, `docs/research/2026-12-31_chip1_tt_um_yosys_{plan,receipt}.md`):** Yosys couldn't show that the unchanged top level equals itself, so its verdicts on planted faults there meant nothing. Without black boxes and with the asynchronous resets converted, all 11 parts pass the test with identical copies. Of 81 planted faults, 80 can't be shown equal. One ran out of time; it counts as undecided, so this run doesn't meet the strict limit, which stays as it was. A simulation notices all 81.
 - **Guards:** 23 more planted errors, 562 in all across 81 modules. A module count of 64 in the README was out of date.
 
+### Added (permanent archive, 1 January 2027)
+- **DOI (`CITATION.cff`, `README.md`, `.zenodo.json`):** all four repositories are in the permanent archive on Zenodo. This one has the DOI [`10.5281/zenodo.25855667`](https://doi.org/10.5281/zenodo.25855667), which stands for all its archived versions. From the next release on, its entry there names the other three by their DOI.
+
 ## [0.3.0] - 2027-01-01
 
 The first version in the permanent archive on Zenodo. This section covers everything since 0.1.0, because the release 0.2.0 (16 December 2026) has no section of its own.

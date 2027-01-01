@@ -11,6 +11,7 @@ contact:
     alias: mischa-thisness
     website: "https://github.com/mischa-thisness"
 repository-code: "https://github.com/mischa-thisness/physproof-forge"
+doi: "10.5281/zenodo.25855667"
 url: "https://physproof.thisness.us/#engine"
 license: MIT
 license-url: "https://github.com/mischa-thisness/physproof-forge/blob/main/LICENSE"
@@ -118,6 +119,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/PhysProof"
+    doi: "10.5281/zenodo.25855823"
     url: "https://physproof.thisness.us/"
     license: CC0-1.0
     scope: "Downstream Layer-6 Lean 4 kernel target replaying emitted neural control, TheoryCert, and empirical certificates."
@@ -128,6 +130,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/physproof-system"
+    doi: "10.5281/zenodo.25855609"
     url: "https://physproof.thisness.us/#soc"
     license: MIT
     scope: "Layers 1-4 target sharing pinned arithmetic-primitive guards, PQC superoptimization, and cross-ISA SystemSIM/ForgeSIM bridges."
@@ -138,6 +141,7 @@ references:
         website: "https://github.com/mischa-thisness"
         orcid: "https://orcid.org/0009-0007-6862-8864"
     repository-code: "https://github.com/mischa-thisness/physproof-live"
+    doi: "10.5281/zenodo.25628749"
     url: "https://physproof.thisness.us/"
     license: MIT
     scope: "Layers 5 and 7 observatory hosting #engine, #control, #lab/sweep, air-gapped Ed25519 PPLE v1 attestation, and browser kernel.wasm."
