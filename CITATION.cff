@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB & Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
+title: "PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB and Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards"
 message: "If you use or reference physproof-forge (including its exact Q4.11 CROWN BaB or lifted closed-loop synthesizers, pure-CIC_0 certificate compiler, empirical campaign harnesses, PhysProof-Bench arena, or Gate-0 anti-Goodhart guards), please cite it using the metadata below and record the verified Git commit SHA."
 type: software
 authors:
