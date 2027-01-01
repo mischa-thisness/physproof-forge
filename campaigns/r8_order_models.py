@@ -308,8 +308,15 @@ def _calibrate_binary_threshold(scores: Sequence[float], labels: Sequence[int]) 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    try:
+        with tmp.open("w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -1941,8 +1948,15 @@ def save_order_checkpoint(
         payload["extra_meta"] = dict(extra_meta)
 
     tmp = p.with_suffix(p.suffix + f".tmp.{os.getpid()}")
-    torch.save(payload, str(tmp))
-    os.replace(tmp, p)
+    try:
+        with tmp.open("wb") as fh:
+            torch.save(payload, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return compute_model_artifact_sha256(p)
 
 

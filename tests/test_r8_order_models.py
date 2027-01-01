@@ -208,6 +208,101 @@ class TestStdlibAndGuardMutationControls(unittest.TestCase):
             with self.assertRaises(mod.OrderModelGuardError):
                 mod.compute_model_artifact_sha256(Path(td) / "missing.pt")
 
+            jp = Path(td) / "summary.json"
+            mod._atomic_write_json(jp, {"step": 1})
+            jsha = mod.compute_model_artifact_sha256(jp)
+            self.assertEqual([x.name for x in Path(td).iterdir() if x.name.startswith("summary")], ["summary.json"])
+            with self.assertRaises(TypeError):
+                mod._atomic_write_json(jp, {"bad": object()})
+            self.assertEqual(mod.compute_model_artifact_sha256(jp), jsha)
+            self.assertEqual([x.name for x in Path(td).iterdir() if x.name.startswith("summary")], ["summary.json"])
+
+    def test_save_order_checkpoint_atomic_tmp_replace_stdlib(self) -> None:
+        """Verify save_order_checkpoint writes to .tmp + os.replace and preserves existing ckpt on crash (stdlib)."""
+        import pickle
+        import sys
+        import types
+        from unittest import mock
+
+        class _StubParam:
+            requires_grad = True
+
+            def numel(self) -> int:
+                return 16
+
+        class _StubModel:
+            def parameters(self):
+                return [_StubParam()]
+
+            def state_dict(self):
+                return {"w": [1.0, 2.0]}
+
+        seen_paths: list[str] = []
+
+        def _fake_save(payload, fh):
+            seen_paths.append(getattr(fh, "name", ""))
+            fh.write(pickle.dumps(payload))
+
+        def _boom_save(_payload, fh):
+            seen_paths.append(getattr(fh, "name", ""))
+            fh.write(b"half-written-torn-bytes")
+            raise OSError("simulated mid-save crash")
+
+        fake_cuda = types.SimpleNamespace(is_available=lambda: False, get_rng_state_all=lambda: None)
+        fake_torch = types.SimpleNamespace(
+            cuda=fake_cuda,
+            get_rng_state=lambda: b"cpu_rng",
+            save=_fake_save,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_path = Path(td) / "latest.pt"
+            with mock.patch.dict(sys.modules, {"torch": fake_torch}):
+                sha1 = mod.save_order_checkpoint(
+                    ckpt_path,
+                    model=_StubModel(),
+                    optimizer=None,
+                    scheduler=None,
+                    step=1,
+                    total_steps=2,
+                    arch="mpnn",
+                    task="spacetime",
+                    sizes=(32,),
+                    batch_size=4,
+                    seed=20270101,
+                    model_kwargs={},
+                    train_loss_hist=[],
+                    val_metrics=[],
+                    best_val_metric=None,
+                )
+            self.assertEqual(len(seen_paths), 1)
+            self.assertIn(".tmp.", seen_paths[0])
+            self.assertNotEqual(Path(seen_paths[0]).resolve(), ckpt_path.resolve())
+            self.assertEqual([x.name for x in Path(td).iterdir()], ["latest.pt"])
+
+            fake_torch.save = _boom_save
+            with mock.patch.dict(sys.modules, {"torch": fake_torch}):
+                with self.assertRaises(OSError):
+                    mod.save_order_checkpoint(
+                        ckpt_path,
+                        model=_StubModel(),
+                        optimizer=None,
+                        scheduler=None,
+                        step=2,
+                        total_steps=2,
+                        arch="mpnn",
+                        task="spacetime",
+                        sizes=(32,),
+                        batch_size=4,
+                        seed=20270101,
+                        model_kwargs={},
+                        train_loss_hist=[],
+                        val_metrics=[],
+                        best_val_metric=None,
+                    )
+            self.assertEqual([x.name for x in Path(td).iterdir()], ["latest.pt"])
+            self.assertEqual(mod.compute_model_artifact_sha256(ckpt_path), sha1)
+
         parser = mod.build_cli_parser()
         args_tr = parser.parse_args(
             [
@@ -719,6 +814,64 @@ class TestOrderNeuralArchitecturesTorch(unittest.TestCase):
             self.assertIn("48", rep["last_val_metrics"]["per_size"])
             self.assertIsNotNone(rep["best_ckpt"])
             self.assertIsNotNone(rep["best_ckpt_sha256"])
+
+    def test_save_order_checkpoint_atomic_replace_and_crash_safe(self) -> None:
+        assert _torch is not None
+        from unittest import mock
+
+        dev = self._torch_device()
+        model = mod.build_order_model("mpnn", hidden_dim=32, num_layers=1, dropout=0.0).to(device=dev)
+        with tempfile.TemporaryDirectory() as td:
+            ckpt_path = Path(td) / "latest.pt"
+            sha1 = mod.save_order_checkpoint(
+                ckpt_path,
+                model=model,
+                optimizer=None,
+                scheduler=None,
+                step=1,
+                total_steps=2,
+                arch="mpnn",
+                task="spacetime",
+                sizes=(32,),
+                batch_size=4,
+                seed=20270101,
+                model_kwargs={"hidden_dim": 32, "num_layers": 1, "dropout": 0.0},
+                train_loss_hist=[],
+                val_metrics=[],
+                best_val_metric=None,
+            )
+            self.assertEqual([x.name for x in Path(td).iterdir()], ["latest.pt"])
+
+            # Simulate a mid-write crash inside torch.save: existing checkpoint must stay intact & zero .tmp leftover!
+            def _boom(_payload, fh):
+                fh.write(b"partial-torn-bytes")
+                raise OSError("simulated mid-save crash")
+
+            with mock.patch.object(_torch, "save", side_effect=_boom):
+                with self.assertRaises(OSError):
+                    mod.save_order_checkpoint(
+                        ckpt_path,
+                        model=model,
+                        optimizer=None,
+                        scheduler=None,
+                        step=2,
+                        total_steps=2,
+                        arch="mpnn",
+                        task="spacetime",
+                        sizes=(32,),
+                        batch_size=4,
+                        seed=20270101,
+                        model_kwargs={"hidden_dim": 32, "num_layers": 1, "dropout": 0.0},
+                        train_loss_hist=[],
+                        val_metrics=[],
+                        best_val_metric=None,
+                    )
+
+            self.assertEqual([x.name for x in Path(td).iterdir()], ["latest.pt"])
+            self.assertEqual(mod.compute_model_artifact_sha256(ckpt_path), sha1)
+            reloaded, ckpt = mod.load_order_checkpoint(ckpt_path, device=str(dev))
+            self.assertEqual(ckpt["step"], 1)
+            self.assertIsNotNone(reloaded)
 
 
 if __name__ == "__main__":

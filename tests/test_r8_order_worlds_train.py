@@ -470,6 +470,66 @@ class TestAntiTrapFailClosedGuards(unittest.TestCase):
         with self.assertRaises(mod.OrderValidationError):
             mod.assert_valid_family_label("flat", 0)
 
+    def test_trap1_paired_f2_bounds_positive_control(self) -> None:
+        """Valid f2 values inside [0.002, 0.95] and clean in-range paired batches pass without rejection."""
+        self.assertTrue(mod._paired_f2_within_bounds(mod.PAIRED_F2_MIN))
+        self.assertTrue(mod._paired_f2_within_bounds(0.15))
+        self.assertTrue(mod._paired_f2_within_bounds(mod.PAIRED_F2_MAX))
+        batch = mod.generate_stratified_matched_batch(
+            64, 8, "pos_ctrl", 100, matched=True, backend="python", verify_poset=True, enforce_trap1=False
+        )
+        self.assertEqual(batch["f2_rejection_stats"]["n_rejected_total"], 0)
+        for sp_s in batch["spacetime_samples"]:
+            self.assertGreaterEqual(sp_s.f2, mod.PAIRED_F2_MIN)
+            self.assertLessEqual(sp_s.f2, mod.PAIRED_F2_MAX)
+
+    def test_trap1_paired_f2_floor_drop_resample_no_leak(self) -> None:
+        """N=256 paired batch (incl. 5D dS slabs) drops/resamples f2 < 0.002 with zero clamping leak and fails closed if impossible."""
+        self.assertFalse(mod._paired_f2_within_bounds(0.0))
+        self.assertFalse(mod._paired_f2_within_bounds(0.00199))
+        self.assertFalse(mod._paired_f2_within_bounds(0.95001))
+
+        # Fast N=256 batch covering all (dim, region) strata including 5D dS slabs
+        try:
+            import numpy as _np  # noqa: F401
+
+            be = "numpy"
+        except Exception:
+            be = "python"
+        batch = mod.generate_stratified_matched_batch(
+            256, 128, "verify_f2_floor", 202701, matched=True, backend=be, verify_poset=True, enforce_trap1=True
+        )
+        rej = batch["f2_rejection_stats"]
+        self.assertGreater(rej["n_rejected_below_min"], 0)
+        self.assertGreater(rej["rejection_rate"], 0.0)
+        self.assertEqual(rej["n_spacetime_draws"], 128 + rej["n_rejected_total"])
+        for sp_s, fk_s in batch["pairs"]:
+            self.assertGreaterEqual(sp_s.f2, mod.PAIRED_F2_MIN)
+            self.assertLessEqual(sp_s.f2, mod.PAIRED_F2_MAX)
+            self.assertAlmostEqual(fk_s.params["target_f2"], sp_s.f2, places=12)
+        mean_abs_diff = sum(abs(sp.f2 - fk.f2) for sp, fk in batch["pairs"]) / float(len(batch["pairs"]))
+        max_abs_diff = max(abs(sp.f2 - fk.f2) for sp, fk in batch["pairs"])
+        self.assertLess(mean_abs_diff, 0.015)
+        self.assertLess(max_abs_diff, 0.08)
+        self.assertTrue(batch["trap1_report"]["passed"])
+
+        # Fail-closed check: impossible [f2_min, f2_max] window MUST raise RuntimeError
+        with self.assertRaises(RuntimeError):
+            list(
+                mod._iter_stratified_pairs(
+                    32,
+                    2,
+                    "impossible_f2",
+                    999,
+                    matched=True,
+                    backend="python",
+                    verify_poset=False,
+                    f2_min=0.98,
+                    f2_max=0.99,
+                    max_f2_retries=2,
+                )
+            )
+
 
 class TestKnownBayesOptimalSyntheticTasks(unittest.TestCase):
     def test_bayes_2layer_density_exact_matches_mc(self) -> None:

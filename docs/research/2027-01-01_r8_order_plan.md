@@ -3,8 +3,8 @@
 - **Job / Lane:** Round 8 `ORDER` (`order-1a` training worlds & pre-registered plan; `order-1b` sealed exam & Trap-4 twin generator; `order-2` simple order-invariant baselines; `order-3` permutation-invariant neural architectures; `order-4` adversarial fake search & short-rule distillation)
 - **Repository / Branch:** `physproof-forge`, branch `gemini/r8-order-1a`
 - **Date Pre-Registered:** `2027-01-01` (revised after blind plan-critic audit, prior to any model training or sealed-exam evaluation)
-- **Training World Generator:** [`campaigns/r8_order_worlds_train.py`](../../campaigns/r8_order_worlds_train.py) (SHA-256 `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def`; pure Python `>= 3.10` standard library at module top level, `pyproject.toml` `dependencies = []`, lazy-imported vectorized `numpy`/`torch` fast paths verified against pure-Python reference, on-the-fly seeded generation with zero massive disk dumps)
-- **Pre-Training Seal Status:** **SEALED** (`gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908`, `docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:20:43Z`; bundle SHA-256 `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646`). All Section 6.2 hashes are locked prior to any model training (`order-2`, `order-3`) or exam evaluation.
+- **Training World Generator:** [`campaigns/r8_order_worlds_train.py`](../../campaigns/r8_order_worlds_train.py) (original pre-Stage-1 SHA-256 `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def`; post-Stage-2 `f2` drop-and-resample SHA-256 `4ae67d2553d09ee3beb775de1aea1fba4af477f5d55c4452187093dfb7e958af`, see Section 8 Amendment #7; pure Python `>= 3.10` standard library at module top level, `pyproject.toml` `dependencies = []`, lazy-imported vectorized `numpy`/`torch` fast paths verified against pure-Python reference, on-the-fly seeded generation with zero massive disk dumps)
+- **Pre-Training Seal Status:** **SEALED** (original `gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908`, sealed `2027-01-01T21:20:43Z`, bundle SHA-256 `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646`; pre-Stage-2 Trap-4 twin skip-edge repair `gemini/r8-order-1b @ 4261cf79db8889d756577dd9d2a0bb274f50130a`, sealed `2027-01-01T23:25:57Z`, `docs/research/2027-01-01_r8_order_exam_sha256.json`, bundle SHA-256 `d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57`, with `r8_order_exam_worlds.py` and `test_r8_order_exam_worlds.py` byte-for-byte unchanged — see Section 8 Amendment #3). All Section 6.2 hashes are locked prior to Stage-2 training and any sealed-exam evaluation.
 - **Compute Policy:** Local GPU / CPU execution under cooperative lock (`0.00 CU` cloud spend unless explicitly authorized by the lead; zero rented machines started by workers; clean-room implementation with zero external copyleft causal-set code).
 - **Epistemic Boundary (`KERNEL_AUTHORITY == 0`):** Every numerical result, accuracy curve, dimension error, short-rule score, or adversarial fake produced under this plan is strictly **`computed, not proved`** (`epistemic_label == "computed_not_proved"`). Finite-sample empirical classification or regression on causal orders does **not** constitute a formal Lean 4 proof of the causal-set *Hauptvermutung* or general manifold reconstruction.
 
@@ -65,7 +65,7 @@ Before training on physical causal sets, `ORDER-3` must pass a pre-exam Bayes ca
 Every generator, baseline, neural pipeline, and evaluation harness enforces five non-negotiable anti-trap invariants:
 
 1. **Trap 1 — Strict Equal-$N$, Per-Family Matched $f_2$, & Nonlinear Spread Audit (`assert_trap1_matched_comparison`, `audit_f2_distribution_separability`):**
-   - Every spacetime-vs.-non-spacetime comparison holds vertex count $N$ strictly identical, with zero artificial lower clamp above `0.002` (streaming draws `target_f2 = max(0.002, min(0.95, sp_sample.f2))`, preserving exact matching for low-density 5D slabs with `f2 < 0.0135` as well as high-density 2D regions up to `0.95`).
+   - Every spacetime-vs.-non-spacetime comparison holds vertex count $N$ strictly identical, with zero artificial lower clamp above `0.002` (originally streaming drew `target_f2 = max(0.002, min(0.95, sp_sample.f2))`; **Pre-Stage-2 Amendment #7 (`2027-01-01`):** replaced with strict drop-and-resample of any spacetime order with `f2 < 0.002` or `f2 > 0.95`, logging rejection count/rate, so `target_f2 == sp_sample.f2` with zero clamping and zero `"almost empty => spacetime"` leak — see Section 8).
    - Tightened per-family AND pooled tolerance: `|mean(f2_space) - mean(f2_fake)| <= 0.008` for `N >= 1,024` (and `<= 0.012` for `N < 1,024`), enforced individually on **every fake family** as well as pooled.
    - Mandatory **`f2`-only nonlinear distribution-separability audit** on every training and exam family pair: out-of-fold 5-fold CV quantile-histogram log-density-ratio ROC-AUC, out-of-fold depth-2 center-distance stump ROC-AUC, linear ROC-AUC, and two-sample KS statistic (`audit_f2_distribution_separability`), so distribution-spread or bimodality leaks are caught even when means match.
 2. **Trap 2 — Uniform Label Shuffling, Zero Metadata Leak, & Symmetry/Bandwidth Audit (`to_model_input`, `assert_model_input_stripped`, `validate_no_order_leak`):**
@@ -75,7 +75,7 @@ Every generator, baseline, neural pipeline, and evaluation harness enforces five
 4. **Trap 4 — Twin-Generator & Shuffled-Label Fingerprint Controls (Pass Mark `O5`):**
    - **(4a) Dedicated Twin-Discriminator:** Train both `ORDER-3` (same neural architecture class + training recipe) and `ORDER-2` (same feature bank + classifier recipe) directly on binary classification `order-1a` (`label = 0`) vs. `order-1b` independent twin (`trap4_twin_generators.py`, SHA-256 `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa`, `label = 1`).
    - **(4b) Main-Model Twin Audit:** Evaluate every frozen main `ORDER-2`/`ORDER-3` model on `1a` vs. `1b` twin using threshold-free **ROC-AUC** and two-sample **KS** shift on output scores.
-   - **Sample Size & Dual Equivalence Criterion:** `n_O5 >= 1,000` balanced twin orders **per twin family** (`500` `1a` + `500` `1b` twin) at `N = 1,024` (and `>= 1,000` per twin family at `N = 256` for `O3`). Across all 3 twin families (reporting unadjusted 95% CIs and Holm–Bonferroni family-wise adjusted p-values), **both** accuracy AND ROC-AUC must have 95% CI covering `0.50` **AND** lie within the two-sided equivalence band **`[0.45, 0.55]`**.
+   - **Sample Size & Dual Equivalence Criterion:** `n_O5 >= 1,000` balanced twin orders **per twin family** (`500` `1a` + `500` `1b` twin) at `N = 1,024` (and `>= 1,000` per twin family at `N = 256` for `O3`). Across all 3 twin families (reporting unadjusted 95% CIs and Holm–Bonferroni family-wise adjusted p-values), **both** accuracy AND ROC-AUC must have 95% CI covering `0.50` **AND** lie within the two-sided equivalence band **`[0.45, 0.55]`**. *(Amended `2027-01-01` before Stage-2 twin/O1 runs — see Section 8 Amendments #1 & #2: drop `"covers 0.50"`, keep entire 95% CI inside `[0.45, 0.55]`, raise twin evaluation size to `4,000` orders = `2,000 + 2,000` per twin family and size, and restrict Trap-4 twin scope explicitly to the 3 twin-implemented families `flat_4d_double_cone`, `ds_4d_double_cone`, and `layered_3` ONLY — not `lattice`, `perturbed_sprinkling`, `transitive_percolation`, or `ads`.)*
    - **Shuffled-Label Control:** Full **from-scratch retraining** (including feature selection, scaler fitting, hyperparameter tuning, and all training epochs on randomly permuted training labels) evaluated on `>= 1,000` balanced held-out orders must have 95% CI covering `0.50` AND lying within **`[0.45, 0.55]`**.
 5. **Trap 5 — Strict Partial Order Integrity (`assert_valid_strict_poset`):** Every generated, perturbed, permuted, and adversarially searched matrix is verified to be binary, square, irreflexive ($\operatorname{diag}(A) = 0$), antisymmetric ($A \land A^T = 0$), and transitive ($(A^2 > 0) \le A$).
 
@@ -131,7 +131,7 @@ Before **any** one-shot sealed-exam run is executed, a **pre-exam freeze manifes
    - Targets **BOTH** the winning frozen `ORDER-3` neural network **AND** the distilled `<= 6`-pattern short rule **independently**.
    - **Minimum Search Budget per Target at `N = 1,024`:** `>= 3` independent restarts (`adv_seeds = (20270401, 20270402, 20270403)`) × `>= 4` distinct non-spacetime seed families × `>= 1,000` valid strict-poset evaluations per restart (`>= 12,000` valid evaluations per target), every candidate checked by `assert_valid_strict_poset` (Trap 5) and held within Trap-1 matched `f2` tolerance (`<= 0.008` of the target spacetime `f2`).
    - **Positive Calibration Control:** Before attacking `ORDER-3` or the short rule, the identical search engine MUST achieve **`>= 90%` fooling rate** against a naive `f2 + f3` baseline classifier (verifying the adversarial search is genuinely potent).
-   - **Explicit Non-Spacetime Preservation Constraint:** Every adversarial trajectory MUST preserve a hard non-manifold invariant strictly incompatible with any continuum $d \in [2, 5]$ sprinkling at $N = 1,024$ (e.g., bounded poset height `h <= 6`, fixed non-manifold layered skeleton, or non-zero certified topological defect invariant) so the optimizer cannot trivially morph a fake back into a genuine spacetime sprinkling.
+   - **Explicit Non-Spacetime Preservation Constraint:** Every adversarial trajectory MUST preserve a hard non-manifold invariant strictly incompatible with any continuum $d \in [2, 5]$ sprinkling at $N = 1,024$ (originally illustrated with bounded poset height `h <= 6`, fixed non-manifold layered skeleton, or non-zero certified topological defect invariant; **Pre-Stage-2 Amendment #4 (`2027-01-01`):** bare `h <= 6` is withdrawn as a certified-fake criterion because genuine 4D/5D slabs and 5D boxes at $N = 1,024$ have $h \in [3, 6]$; every certified adversarial fake must instead satisfy an explicit non-spacetime structural certificate strictly separated from genuine spacetime sprinklings at the same `(N, f2)` — see Section 8) so the optimizer cannot trivially morph a fake back into a genuine spacetime sprinkling.
    - **Exact Survival Criterion:** **`0` certified non-spacetime fakes** reaching `p >= 0.50` (positive spacetime prediction) across all restarts and seed families, reporting `max_p`, median `p`, and fooling rate transparently for every seed family and restart.
 
 ---
@@ -161,6 +161,7 @@ A pass mark is satisfied **only** if its exact numerical criterion and statistic
     1. `E_net <= 0.7 * E_best_simple` (using 3-seed mean of `val`-selected primary architecture vs. `val`-selected `best_simple` from `ORDER-2`; pure-adjacency vs. motif models reported separately; exam-oracle best `ORDER-2` reported alongside as anti-strawman check),
     2. **Class-stratified paired two-level bootstrap** (`B = 10,000`, `bootstrap_seed = 20270199`: resample `18` spacetime families + `13` fake families with replacement, and paired identical order indices within each drawn family for `net` and `best_simple`): upper 95% CI bound of `E_net / E_best_simple < 1.0` **AND** upper 95% CI bound of `E_net - E_best_simple < 0.0`,
     3. Per-family non-regression: `∀ f ∈ {1..31}, err_net(f) - err_best_simple(f) <= 0.03` (`<= 3` percentage points).
+  - **Mandatory `O1` Worst-Family Reporting Rule (Pre-Stage-2 Amendment #6, `2027-01-01`):** Never write `"recognizes"` without printing the worst fake-family false-positive rate right beside the headline score.
 
 - **`O2` (Curvature — 4D, `Hτ = 1.00`, Exact `MAP-4b` Protocol):**
   - Exact pre-registered size grid including `N = 1,650` directly:
@@ -172,6 +173,7 @@ A pass mark is satisfied **only** if its exact numerical criterion and statistic
     3. Two mandatory `O2` sanity checks on the winning model at `N = 1,650`:
        - **(a) Flat-vs-flat null control (`Hτ = 0.00`):** `500 + 500` held-out orders with accuracy & ROC-AUC 95% CIs covering `0.50` and lying inside `[0.45, 0.55]`;
        - **(b) Cross-generator parity check:** Evaluate the exact frozen `O2` model on `order-1b`'s independent Trap-4 twin `flat` vs. `dS_4(Hτ = 1.00)` at `N = 1,650` (`500 + 500` orders), verifying accuracy agrees with `order-1a` test accuracy (overlapping 95% CIs and `>= 0.95` or within `<= 2.0 pp`).
+  - **Mandatory `O2` Simple-Model Comparison Rule (Pre-Stage-2 Amendment #5, `2027-01-01`):** Always report the best `ORDER-2` simple baseline with the exact same confidence interval alongside every neural model; only write `"the network can / adds signal"` if the neural model beats the best simple baseline, otherwise explicitly conclude `"counting small patterns is enough"`.
 
 - **`O3` (Dimension — `N = 256` in Unseen Spacetime Regions):**
   - Evaluation set: Unseen spacetime regions from the sealed exam (`order-1b`) PLUS held-out non-diamond aspect/shape controls, balanced macro-average over all `(region, dim)` cells for `d ∈ {2, 3, 4, 5}` with **`>= 200` orders per `(region, dim)` cell**.
@@ -180,13 +182,16 @@ A pass mark is satisfied **only** if its exact numerical criterion and statistic
     2. `MAE_net <= 0.7 * MAE_MM_clamped` (`[2, 5]`-clamped `clip(d_MM(f2), 2.0, 5.0)`; also report rounded discrete parity if discrete predictions are evaluated),
     3. Paired 95% bootstrap CI (`B = 10,000`, `bootstrap_seed = 20270199`) on `MAE_net / MAE_MM` stays strictly `< 1.0` under both raw and clamped `d_MM`,
     4. Strictly beats both a trained `f2`-only nonlinear regressor (`MAE_net < MAE_f2_reg`) AND the constant predictor `d_hat = 3.5` (`MAE_net < 1.00`).
+  - **Mandatory `O3` Simple-Model Comparison Rule (Pre-Stage-2 Amendment #5, `2027-01-01`):** Always report the best `ORDER-2` simple baseline with the exact same confidence interval alongside every neural model; only write `"the network can / adds signal"` if the neural model beats the best simple baseline, otherwise explicitly conclude `"counting small patterns is enough"`.
 
 - **`O4` (Short Rule — Exam-Blind Distillation + Adversarial Survival):**
   - Hard prerequisite: **`O1` PASS** with `gain_net = E_best_simple - E_net > 0` (paired 95% CI `> 0`); otherwise `O4 = FAIL / N/A`.
   - Exact pass criteria: Exam-blind frozen rule using `<= 6` scalar normalized counted poset patterns ($k \le 5$) and a single linear threshold (`<= 7` floats) or depth-`<= 3` tree (`<= 7` splits) keeps **`>= 80%`** of neural gain over `best_simple` on the sealed exam AND achieves **`0` surviving certified adversarial fakes** under the pre-registered `ORDER-4` search (Section 4.4).
 
 - **`O5` (No Fingerprint — Fail-Closed Master Prerequisite):**
-  - Trap 4a (dedicated `1a`-vs-`1b` twin-discriminator across `ORDER-2` and `ORDER-3`), Trap 4b (main-model threshold-free ROC-AUC + KS shift on `1a` vs. `1b` twin), and from-scratch shuffled-label control ALL end at `50%` with 95% CI covering `0.50` AND lying inside `[0.45, 0.55]` (`n_O5 >= 1,000` per twin family at `N = 1,024` and `N = 256`; Holm family-wise disclosure across all 3 twin families). **Fail-closed: if `O5` fails, nothing else counts.**
+  - *Original pre-registered mark (kept verbatim for auditability):* Trap 4a (dedicated `1a`-vs-`1b` twin-discriminator across `ORDER-2` and `ORDER-3`), Trap 4b (main-model threshold-free ROC-AUC + KS shift on `1a` vs. `1b` twin), and from-scratch shuffled-label control ALL end at `50%` with 95% CI covering `0.50` AND lying inside `[0.45, 0.55]` (`n_O5 >= 1,000` per twin family at `N = 1,024` and `N = 256`; Holm family-wise disclosure across all 3 twin families). **Fail-closed: if `O5` fails, nothing else counts.**
+  - **Pre-Stage-2 Amendment #1 (`2027-01-01`, before Stage-2 twin / `O1` runs):** Keep `"the whole 95% confidence interval lies inside [0.45, 0.55]"` for both accuracy and ROC-AUC, **drop** `"covers 0.50"` (still reported alongside the original v1 verdict as informational `legacy_o5_v1_pass`), and raise the twin evaluation sample size from `1,000` to **`4,000` orders per twin family and size (`2,000` `1a` + `2,000` `1b`)** — see Section 8 Amendment #1 for the full statistical justification.
+  - **Explicit Trap-4 Twin Scope (Pre-Stage-2 Amendment #2, `2027-01-01`):** Trap-4 dual twins in `trap4_twin_generators.py` exist for the **3 twin-implemented families ONLY**: `flat_4d_double_cone`, `ds_4d_double_cone`, and `layered_3` (`trap4_twin_families = 3`). They do **NOT** cover `lattice`, `perturbed_sprinkling`, `transitive_percolation`, `ads`, or non-4D / non-`double_cone` geometries; passing `O5` certifies zero detectable generator fingerprint on those 3 twin-implemented families plus from-scratch shuffled-label controls, and must never be overstated as covering untwinned families (`lattice`, `perturbed_sprinkling`, etc.).
 
 ### 5.3 Explicit `PASS` / `FAIL` / `INCONCLUSIVE` Outcome Definitions
 
@@ -217,15 +222,16 @@ All data generation uses `derive_world_seed` under domain `ORDER_SEED_DOMAIN = "
 
 ### 6.2 Sealed Generator & Holdout Hash Lock (Locked Prior to Training)
 
-- **Worker-B Seal Manifest Commit:** `gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:20:43Z`)
+- **Original Worker-B Seal Manifest Commit (Pre-Stage-1):** `gemini/r8-order-1b @ 44472e2db885d0e18807c96f39dee0d50563d908` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T21:20:43Z`)
+- **Pre-Stage-2 Revised Seal Manifest Commit (`layered_3` Trap-4 Twin Skip-Edge Fix Only):** `gemini/r8-order-1b @ 4261cf79db8889d756577dd9d2a0bb274f50130a` (`docs/research/2027-01-01_r8_order_exam_sha256.json`, sealed `2027-01-01T23:25:57Z`; `r8_order_exam_worlds.py` and `test_r8_order_exam_worlds.py` byte-for-byte unchanged — see Section 8 Amendment #3)
 
-| Artifact | Owner | Expected SHA-256 |
-| :--- | :--- | :--- |
-| Training world generator (`campaigns/r8_order_worlds_train.py`) | `order-1a` | `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def` |
-| Sealed exam generator (`r8_order_exam_worlds.py`) | `order-1b` | `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5` |
-| Independent Trap-4 twin generator (`trap4_twin_generators.py`) | `order-1b` | `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa` |
-| Sealed exam test suite (`test_r8_order_exam_worlds.py`) | `order-1b` | `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18` |
-| Sealed bundle (manifest rollup) | `order-1b` | `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646` |
+| Artifact | Owner | Original SHA-256 (`44472e2d` / `e8af30c55`) | Active Pre-Stage-2 SHA-256 (`4261cf79` / Stage-2 fix) |
+| :--- | :--- | :--- | :--- |
+| Training world generator (`campaigns/r8_order_worlds_train.py`) | `order-1a` | `332154436b02f40ac5fb8d6ae06100471de438722197c6fc5257a1f491fb5def` | `4ae67d2553d09ee3beb775de1aea1fba4af477f5d55c4452187093dfb7e958af` *(interim `0db0b12`: `56a0c6ad37b98f0bd0cd864814d9ba949a855d0759a33a8acca48a7672226da0`)* |
+| Sealed exam generator (`r8_order_exam_worlds.py`) | `order-1b` | `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5` | `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5` **(UNTOUCHED)** |
+| Independent Trap-4 twin generator (`trap4_twin_generators.py`) | `order-1b` | `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa` (`34,650` B) | `2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386` (`34,307` B) |
+| Sealed exam test suite (`test_r8_order_exam_worlds.py`) | `order-1b` | `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18` | `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18` **(UNTOUCHED)** |
+| Sealed bundle (`bundle_sha256` rollup) | `order-1b` | `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646` | `d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57` |
 
 ---
 
@@ -241,3 +247,52 @@ Every external and internal reference cited in this plan was opened directly bef
 4. **S. Surya (2019):** *The causal set approach to quantum gravity*, *Living Reviews in Relativity*, DOI `10.1007/s41114-019-0023-1`, `arXiv:1903.11544` (**abstract-only opened** via `https://arxiv.org/abs/1903.11544`).
 5. **D. P. Rideout and R. D. Sorkin (1999):** *A Classical Sequential Growth Dynamics for Causal Sets*, *Phys. Rev. D* 61, 024002, DOI `10.1103/PhysRevD.61.024002`, `arXiv:gr-qc/9904062` (**abstract-only opened** via `https://arxiv.org/abs/gr-qc/9904062`).
 6. **D. J. Kleitman and B. L. Rothschild (1975):** *Asymptotic enumeration of partial orders on a finite set*, DOI `10.1090/s0002-9947-1975-0369090-9` (**CrossRef bibliographic record opened**).
+
+---
+
+## 8. Pre-Stage-2 Amendment Log (`2027-01-01`, Before Stage-2 Twin / `O1` Runs)
+
+All seven amendments below were recorded on **`2027-01-01`** after the Stage-1 1/10th-scale pilot (`docs/research/2027-01-01_r8_order_stage1_pilot_receipt.md`, commit `2f2ffc281`) and independent adversarial plan/code review, **strictly prior to starting any Stage-2 twin re-verification, Stage-2 `O1` training, or Stage-3 sealed-exam evaluation**. Original pre-registered text in Sections 1–6 is preserved verbatim above for full auditability.
+
+### Amendment 1 (`2027-01-01`) — `O5` Pass Mark & Twin Sample Size (`4,000` Orders per Twin Family & Size)
+- **Original Mark (preserved verbatim in §1, §3 #4, §5.2):** Both accuracy and ROC-AUC 95% CIs must cover `0.50` AND lie inside `[0.45, 0.55]`, with `n_O5 >= 1,000` balanced twin orders (`500 + 500`) per twin family.
+- **Amended Mark (active for Stage 2 & Stage 3):**
+  1. **Keep** the two-sided equivalence criterion: **the whole 95% confidence interval lies inside `[0.45, 0.55]`** (`ci_low >= 0.45 and ci_high <= 0.55`) for both accuracy and ROC-AUC.
+  2. **Drop** the `"covers 0.50"` conjunction requirement from the pass gate (still computed and reported transparently alongside every cell as the informational field `legacy_o5_v1_pass`).
+  3. **Raise sample size** from `1,000` to **`4,000` held-out evaluation orders per twin family and size (`2,000` `1a` + `2,000` `1b`)** (with strictly disjoint Trap-4a discriminator training splits of `500 + 500 = 1,000` pairs so every Trap-4a held-out test and every Trap-4b frozen-model check evaluates the full `2,000 + 2,000 = 4,000` orders).
+- **Exact Statistical Reason:** At `1,000` balanced orders (`500 + 500`), the 95% ROC-AUC confidence interval half-width at true `AUC = 0.50` is `~0.036` (`SE ≈ 0.0183`, `1.96 × SE ≈ 0.0358`). Even for **identical** generators (`true AUC = 0.50`), a single cell fits its entire 95% CI inside `[0.45, 0.55]` only when $|\widehat{\text{AUC}} - 0.50| \lesssim 0.014$, which happens only `~53–57%` of the time per cell — and across `3` twin families × `2` sizes × `3` models (`18` Trap-4a cells, or `36` combined cells) passes **`< 0.3%`** of the time purely from sampling width, plus combining `"covers 0.50"` multiplies false rejections under large-`N` multiple testing. At **`4,000` orders (`2,000 + 2,000`)**, the 95% ROC-AUC CI half-width tightens to `~0.018` (`SE ≈ 0.0091`): a genuinely identical generator (`true AUC = 0.50`) passes all `36` equivalence cells **`~99%`** of the time, while a leaky generator with `true AUC = 0.55` still fails **`~98%`** of the time (`Φ(-1.96) ≈ 2.5%` false-pass rate).
+
+### Amendment 2 (`2027-01-01`) — Explicit Trap-4 Twin Family Scope
+- Stated explicitly beside `O5` in §5.2 and §3 #4: Trap-4 independent dual twins in `trap4_twin_generators.py` exist for the **3 twin-implemented families ONLY**:
+  1. `flat_4d_double_cone` (4D flat Minkowski causal diamond),
+  2. `ds_4d_double_cone` (4D flat-slice de Sitter causal diamond, $H\tau = 1.0$), and
+  3. `layered_3` (3-layer Kleitman–Rothschild random layered poset).
+- Trap-4 dual twins do **NOT** cover `lattice`, `perturbed_sprinkling`, `transitive_percolation`, `ads`, or non-4D / non-`double_cone` geometries. Every Stage-2 and Stage-3 report must explicitly state this 3-family twin scope when summarizing `O5`.
+
+### Amendment 3 (`2027-01-01`) — `layered_3` Twin Repair Hash Audit Log
+- During Stage-1 pilot verification (`docs/research/2027-01-01_r8_order_stage1_pilot_receipt.md`), `O5` caught a 100% (`AUC = 1.0000`) spec discrepancy on `layered_3`: the independent twin file `trap4_twin_generators.py` drew direct non-adjacent `L0 -> L2` skip edges (`pos02`) in addition to adjacent-layer edges, whereas the pre-registered §2.2 specification and `campaigns/r8_order_worlds_train.py` draw adjacent-layer Bernoulli($p$) edges (`L0 -> L1`, `L1 -> L2`) plus exact transitive closure.
+- `trap4_twin_generators.py` (the Trap-4 twin generator repaired to match `order-1a`'s adjacent-layer spec) was fixed in `gemini/r8-order-1b @ 4261cf79db8889d756577dd9d2a0bb274f50130a` (`2027-01-01T23:25:57Z`) to remove the extra `L0 -> L2` skip edges, while the sealed exam generator **`r8_order_exam_worlds.py`** (`1b`) and **`test_r8_order_exam_worlds.py`** were **completely untouched** (byte-for-byte identical hashes):
+  - **`trap4_twin_generators.py` SHA-256:**
+    - Old (`44472e2db885d0e18807c96f39dee0d50563d908`, `2027-01-01T21:20:43Z`, recorded in plan commit `e8af30c55`): `759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa` (`34,650` bytes)
+    - New (`4261cf79db8889d756577dd9d2a0bb274f50130a`, `2027-01-01T23:25:57Z`): `2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386` (`34,307` bytes)
+  - **Seal manifest `bundle_sha256` (`docs/research/2027-01-01_r8_order_exam_sha256.json`):**
+    - Old (`44472e2db885d0e18807c96f39dee0d50563d908`): `ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646`
+    - New (`4261cf79db8889d756577dd9d2a0bb274f50130a`): `d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57`
+  - **Unchanged sealed exam files (byte-for-byte identical):**
+    - `r8_order_exam_worlds.py`: `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5` (`93,167` bytes)
+    - `test_r8_order_exam_worlds.py`: `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18` (`18,571` bytes)
+
+### Amendment 4 (`2027-01-01`) — `ORDER-4` Certified Non-Spacetime Invariant Fix (Withdraw Bare `h <= 6`)
+- Bare longest-chain height `h <= 6` is **invalid** as a standalone `"certified fake"` predicate at `N = 1,024`: genuine 4D/5D slabs and 5D boxes at `N = 1,024` routinely have longest-chain height `h ∈ [3, 6]`.
+- Every `ORDER-4` adversarial fake counted as a certified non-spacetime counterexample MUST instead carry an explicit non-spacetime structural certificate whose height/structure is **strictly separated** from genuine spacetime sprinklings at the exact same `(N, f2)` — for example, a bipartite poset (`h <= 2`) at high `f2` where every continuum $d \in [2, 5]$ sprinkling at `(N, f2)` has strictly larger height, or an explicit non-manifold construction provably/structurally outside the genuine spacetime `(N, f2)` height and interval support.
+
+### Amendment 5 (`2027-01-01`) — Mandatory `O2` & `O3` Simple-Model Comparison & Wording Rule
+- On both `O2` (curvature discrimination) and `O3` (dimension estimation), every report and table MUST display the **best `ORDER-2` simple baseline with the exact same confidence interval** directly alongside every neural model.
+- **Binding Conclusion Rule:** Only write `"the network can / adds signal"` if the neural model beats the best simple `ORDER-2` baseline (not merely raw $f_2$ or $d_{\text{MM}}$); otherwise explicitly conclude **`"counting small patterns is enough"`**.
+
+### Amendment 6 (`2027-01-01`) — Mandatory `O1` Worst-Family Reporting Rule
+- On `O1` (spacetime recognition), never write `"recognizes"` without printing the **worst fake-family false-positive rate** directly beside the headline class-balanced score (e.g., if `lattice` or another fake family has a high false-positive rate, that worst-family false-positive rate must appear right beside the headline number).
+
+### Amendment 7 (`2027-01-01`) — Trap-1 `f2 ∈ [0.002, 0.95]` Drop-and-Resample Rule (Zero Floor Clamping)
+- **Bug Caught Before Stage 2:** Clamping `target_f2 = max(0.002, min(0.95, sp_sample.f2))` in paired streaming allowed very sparse spacetime orders (notably `N = 256` 5D de Sitter slabs with $H\tau \in \{1.5, 2.0\}$, where $f_2 \in [0, 0.0013]$) to keep `sp_sample.f2 < 0.002` while forcing every paired fake order up to `target_f2 = 0.002`, creating an `"almost empty (f2 < 0.002) => spacetime"` shortcut.
+- **Binding Fix (`campaigns/r8_order_worlds_train.py`, SHA-256 `4ae67d2553d09ee3beb775de1aea1fba4af477f5d55c4452187093dfb7e958af`):** Paired generators (`_iter_stratified_pairs`, `generate_stratified_matched_batch`, `iter_balanced_training_batch`) MUST **drop and deterministically resample** any spacetime draw with `f2 < 0.002` or `f2 > 0.95` (retrying deterministically with `extra=f"b{batch_seed}_c{curv}_a{aspect}_r{retry}"`, resampling the spacetime config if an individual slice stays below `0.002`, and raising `RuntimeError` fail-closed if impossible after retries), recording the exact rejection count and rejection rate (`f2_rejection_stats`). Clamping `target_f2` is banned (`target_f2 = sp_sample.f2` identically on every accepted pair).

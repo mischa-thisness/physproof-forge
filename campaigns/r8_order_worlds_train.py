@@ -67,6 +67,9 @@ ALL_TRAIN_FAMILIES: frozenset[str] = SPACETIME_FAMILIES | NON_SPACETIME_TRAIN_FA
 MAX_MATCHED_F2_TOL_LARGE_N: float = 0.008  # N >= 1024
 MAX_MATCHED_F2_TOL_SMALL_N: float = 0.012  # N < 1024
 MAX_MATCHED_F2_TOL: float = MAX_MATCHED_F2_TOL_SMALL_N
+PAIRED_F2_MIN: float = 0.002
+PAIRED_F2_MAX: float = 0.95
+MAX_PAIRED_F2_RESAMPLE_RETRIES: int = 64
 DEFAULT_SLAB_ASPECT: float = 0.45
 SLAB_ASPECT_CHOICES: tuple[float, ...] = (0.35, 0.45, 0.60, 0.75)
 PERTURBED_Q_DEL_CHOICES: tuple[float, ...] = (0.10, 0.25, 0.40)
@@ -3676,6 +3679,16 @@ def generate_training_world(
     raise OrderValidationError(f"Unknown ORDER training world family {family!r}")
 
 
+def _paired_f2_within_bounds(
+    f2: float,
+    *,
+    f2_min: float = PAIRED_F2_MIN,
+    f2_max: float = PAIRED_F2_MAX,
+) -> bool:
+    """Return True iff ``f2`` lies within the valid paired Trap-1 range ``[f2_min, f2_max]``."""
+    return float(f2_min) <= float(f2) <= float(f2_max)
+
+
 def _iter_stratified_pairs(
     n_pts: int,
     count_per_class: int,
@@ -3685,15 +3698,42 @@ def _iter_stratified_pairs(
     matched: bool = True,
     backend: str = "python",
     verify_poset: bool = True,
+    f2_min: float = PAIRED_F2_MIN,
+    f2_max: float = PAIRED_F2_MAX,
+    max_f2_retries: int = MAX_PAIRED_F2_RESAMPLE_RETRIES,
+    rejection_stats: dict[str, Any] | None = None,
 ) -> Iterator[tuple[int, CausalOrderSample, CausalOrderSample, float]]:
     """Yield stratified 1:1 ``(idx, spacetime_sample, fake_sample, aspect)`` pairs.
 
     Stratifies ``(dim, region)`` evenly across the 4 fake training families so each fake family
     sees a balanced spread of spacetime geometries while matching each fake order directly to its
-    paired spacetime order's ``f2`` (without any artificial 0.015 lower clamp).
+    paired spacetime order's exact ``f2``. When ``matched=True``, any spacetime draw outside
+    ``[f2_min, f2_max]`` (default ``[0.002, 0.95]``) is dropped and deterministically resampled
+    rather than clamping ``target_f2`` (eliminating the low-``f2`` "almost empty => spacetime"
+    leak); raises ``RuntimeError`` fail-closed if no in-range sample is found within
+    ``max_f2_retries``.
     """
     if count_per_class < 1:
         raise OrderValidationError(f"count_per_class must be >= 1, got {count_per_class}")
+    if not (0.0 < float(f2_min) < float(f2_max) < 1.0):
+        raise OrderValidationError(
+            f"Require 0 < f2_min < f2_max < 1, got f2_min={f2_min}, f2_max={f2_max}"
+        )
+    if int(max_f2_retries) < 0:
+        raise OrderValidationError(f"max_f2_retries must be >= 0, got {max_f2_retries}")
+
+    stats = rejection_stats if rejection_stats is not None else {}
+    stats["f2_min"] = float(f2_min)
+    stats["f2_max"] = float(f2_max)
+    stats["n_pairs_requested"] = int(count_per_class)
+    stats["n_spacetime_draws"] = 0
+    stats["n_rejected_total"] = 0
+    stats["n_rejected_below_min"] = 0
+    stats["n_rejected_above_max"] = 0
+    stats["n_pairs_requiring_resample"] = 0
+    stats["n_config_resamples"] = 0
+    stats["rejection_rate"] = 0.0
+
     sched_rng = random.Random(int(batch_seed))
     be = _resolve_backend(backend)
     sp_fams = ("flat", "ds", "ads")
@@ -3723,13 +3763,63 @@ def _iter_stratified_pairs(
         elif sp_fam == "ads":
             curv = ADS_CHI_GRID[sched_rng.randrange(len(ADS_CHI_GRID))]
 
-        sp_seed = derive_world_seed(sp_fam, n_pts, split, idx, dim=dim, region=region, extra=f"b{batch_seed}_c{curv}_a{aspect}")
-        sp_sample = generate_spacetime_order(
-            sp_fam, n_pts, dim, region, sp_seed, curvature=curv, aspect=aspect, backend=be, verify_poset=verify_poset
-        )
+        sp_sample: CausalOrderSample | None = None
+        last_f2 = float("nan")
+        pair_rejections = 0
+        retry_rng: random.Random | None = None
+        for retry in range(int(max_f2_retries) + 1):
+            extra = (
+                f"b{batch_seed}_c{curv}_a{aspect}"
+                if retry == 0
+                else f"b{batch_seed}_c{curv}_a{aspect}_r{retry}"
+            )
+            sp_seed = derive_world_seed(sp_fam, n_pts, split, idx, dim=dim, region=region, extra=extra)
+            cand = generate_spacetime_order(
+                sp_fam, n_pts, dim, region, sp_seed, curvature=curv, aspect=aspect, backend=be, verify_poset=verify_poset
+            )
+            stats["n_spacetime_draws"] += 1
+            last_f2 = float(cand.f2)
+            if (not matched) or _paired_f2_within_bounds(cand.f2, f2_min=f2_min, f2_max=f2_max):
+                sp_sample = cand
+                break
+            pair_rejections += 1
+            stats["n_rejected_total"] += 1
+            if cand.f2 < float(f2_min):
+                stats["n_rejected_below_min"] += 1
+            else:
+                stats["n_rejected_above_max"] += 1
+            if retry >= 3:
+                if retry_rng is None:
+                    retry_rng = random.Random(
+                        derive_world_seed("f2_retry_cfg", n_pts, split, idx, extra=f"b{batch_seed}")
+                    )
+                stats["n_config_resamples"] += 1
+                if retry >= 15:
+                    dim, region = strata[retry_rng.randrange(len(strata))]
+                sp_fam = sp_fams[retry_rng.randrange(len(sp_fams))]
+                aspect = (
+                    SLAB_ASPECT_CHOICES[retry_rng.randrange(len(SLAB_ASPECT_CHOICES))]
+                    if region == "slab"
+                    else DEFAULT_SLAB_ASPECT
+                )
+                curv = 0.0
+                if sp_fam == "ds":
+                    curv = DS_H_TAU_GRID[retry_rng.randrange(len(DS_H_TAU_GRID))]
+                elif sp_fam == "ads":
+                    curv = ADS_CHI_GRID[retry_rng.randrange(len(ADS_CHI_GRID))]
 
-        # Match non-spacetime world directly to paired spacetime's f2 (no artificial 0.015 lower clamp)
-        target_f2 = max(0.002, min(0.95, sp_sample.f2))
+        if pair_rejections > 0:
+            stats["n_pairs_requiring_resample"] += 1
+        stats["rejection_rate"] = stats["n_rejected_total"] / float(max(1, stats["n_spacetime_draws"]))
+
+        if sp_sample is None or (matched and not _paired_f2_within_bounds(sp_sample.f2, f2_min=f2_min, f2_max=f2_max)):
+            raise RuntimeError(
+                f"Trap 1 paired f2 range [{f2_min}, {f2_max}] infeasible after {max_f2_retries} retries "
+                f"(N={n_pts}, idx={idx}, last_f2={last_f2:.6f})"
+            )
+
+        # Match non-spacetime world directly to the accepted spacetime order's exact f2 (zero clamping)
+        target_f2 = sp_sample.f2
         fk_seed = derive_world_seed(fk_fam, n_pts, split, idx, extra=f"b{batch_seed}")
         fk_kwargs: dict[str, Any] = {"matched": matched, "target_f2": target_f2 if matched else None}
         if fk_fam == "layered":
@@ -3765,20 +3855,34 @@ def generate_stratified_matched_batch(
     verify_poset: bool = True,
     enforce_trap1: bool = True,
     max_mean_f2_diff: float | None = None,
+    f2_min: float = PAIRED_F2_MIN,
+    f2_max: float = PAIRED_F2_MAX,
+    max_f2_retries: int = MAX_PAIRED_F2_RESAMPLE_RETRIES,
 ) -> dict[str, Any]:
     """Generate a stratified 1:1 paired training batch with per-family paired Trap-1 verification.
 
     Returns generator-side ``spacetime_samples``, ``fake_samples``, ``pairs``, ``trap1_report``,
-    and stripped/shuffled ``model_inputs`` ready for ``ORDER-2`` / ``ORDER-3``.
+    ``f2_rejection_stats``, and stripped/shuffled ``model_inputs`` ready for ``ORDER-2`` / ``ORDER-3``.
     """
     be = _resolve_backend(backend)
     sp_list: list[CausalOrderSample] = []
     fk_list: list[CausalOrderSample] = []
     pairs: list[tuple[CausalOrderSample, CausalOrderSample]] = []
     model_inputs: list[tuple[ModelInputOrder, dict[str, Any]]] = []
+    f2_rejection_stats: dict[str, Any] = {}
 
     for idx, sp_sample, fk_sample, aspect in _iter_stratified_pairs(
-        n_pts, count_per_class, split, batch_seed, matched=matched, backend=be, verify_poset=verify_poset
+        n_pts,
+        count_per_class,
+        split,
+        batch_seed,
+        matched=matched,
+        backend=be,
+        verify_poset=verify_poset,
+        f2_min=f2_min,
+        f2_max=f2_max,
+        max_f2_retries=max_f2_retries,
+        rejection_stats=f2_rejection_stats,
     ):
         sp_list.append(sp_sample)
         fk_list.append(fk_sample)
@@ -3832,6 +3936,7 @@ def generate_stratified_matched_batch(
         "pairs": pairs,
         "model_inputs": model_inputs,
         "trap1_report": trap1_report,
+        "f2_rejection_stats": f2_rejection_stats,
     }
 
 
@@ -3844,6 +3949,10 @@ def iter_balanced_training_batch(
     matched: bool = True,
     backend: str = "python",
     verify_poset: bool = True,
+    f2_min: float = PAIRED_F2_MIN,
+    f2_max: float = PAIRED_F2_MAX,
+    max_f2_retries: int = MAX_PAIRED_F2_RESAMPLE_RETRIES,
+    rejection_stats: dict[str, Any] | None = None,
 ) -> Iterator[tuple[ModelInputOrder, dict[str, Any]]]:
     """Stream balanced, stratified ``(ModelInputOrder, target_dict)`` pairs on-the-fly with Trap 1+2+5.
 
@@ -3854,7 +3963,17 @@ def iter_balanced_training_batch(
     """
     be = _resolve_backend(backend)
     for idx, sp_sample, fk_sample, aspect in _iter_stratified_pairs(
-        n_pts, count_per_class, split, batch_seed, matched=matched, backend=be, verify_poset=verify_poset
+        n_pts,
+        count_per_class,
+        split,
+        batch_seed,
+        matched=matched,
+        backend=be,
+        verify_poset=verify_poset,
+        f2_min=f2_min,
+        f2_max=f2_max,
+        max_f2_retries=max_f2_retries,
+        rejection_stats=rejection_stats,
     ):
         sp_perm_seed = derive_world_seed("perm_sp", n_pts, split, idx, extra=f"b{batch_seed}")
         sp_input = to_model_input(sp_sample, sp_perm_seed, output_backend=be, verify_poset=False)
@@ -4179,11 +4298,14 @@ __all__ = [
     "MAX_MATCHED_F2_TOL",
     "MAX_MATCHED_F2_TOL_LARGE_N",
     "MAX_MATCHED_F2_TOL_SMALL_N",
+    "MAX_PAIRED_F2_RESAMPLE_RETRIES",
     "MIN_MATCHED_LATTICE_JITTER",
     "ModelInputOrder",
     "NON_SPACETIME_TRAIN_FAMILIES",
     "ORDER_SEED_DOMAIN",
     "OrderValidationError",
+    "PAIRED_F2_MAX",
+    "PAIRED_F2_MIN",
     "PERTURBED_Q_DEL_CHOICES",
     "SCHEMA_R8_ORDER_WORLD",
     "SLAB_ASPECT_CHOICES",
