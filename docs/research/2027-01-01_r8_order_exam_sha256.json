@@ -5,7 +5,8 @@
   "lane": "r8-order-1b",
   "epistemic_label": "computed_not_proved",
   "kernel_authority": 0,
-  "sealed_at_utc": "2027-01-01T21:20:43Z",
+  "sealed_at_utc": "2027-01-01T23:25:57Z",
+  "seal_revision_note": "Pre-Stage-2 O5 Trap-4 twin bugfix: removed non-adjacent direct skip edges in the 3-layer Trap-4 twin generator so it matches the adjacent-layer Bernoulli(p) plus transitive-closure specification; r8_order_exam_worlds.py and test_r8_order_exam_worlds.py remain byte-for-byte unchanged.",
   "counts": {
     "exam_spacetime_families": 18,
     "exam_non_spacetime_families": 13,
@@ -34,8 +35,8 @@
     },
     {
       "filename": "trap4_twin_generators.py",
-      "sha256": "759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa",
-      "byte_size": 34650,
+      "sha256": "2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386",
+      "byte_size": 34307,
       "role": "trap4_twin_generators"
     },
     {
@@ -45,7 +46,7 @@
       "role": "sealed_exam_verification_suite"
     }
   ],
-  "bundle_sha256": "ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646",
+  "bundle_sha256": "d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57",
   "verification_receipt": {
     "test_suite_passed": true,
     "tests_run": 17,

@@ -33,6 +33,7 @@ EXPECTED_TOP_KEYS: frozenset[str] = frozenset(
         "epistemic_label",
         "kernel_authority",
         "sealed_at_utc",
+        "seal_revision_note",
         "counts",
         "sealed_files",
         "bundle_sha256",
@@ -101,6 +102,8 @@ class TestR8OrderExamSeal(unittest.TestCase):
         self.assertEqual(self.data["epistemic_label"], "computed_not_proved")
         self.assertEqual(self.data["kernel_authority"], 0)
         self.assertRegex(self.data["sealed_at_utc"], UTC_TS_RE)
+        self.assertIsInstance(self.data["seal_revision_note"], str)
+        self.assertTrue(self.data["seal_revision_note"].strip())
 
     def test_counts_consistency(self) -> None:
         counts = self.data["counts"]
