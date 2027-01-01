@@ -1,0 +1,133 @@
+# Round 8 AREA-2 Results: Eight Area-Law Breaker Families & Mandatory Negative Controls
+
+- **Job / Lane:** Round 8 `AREA` (`area-2` — Breaker Atlas & Negative Controls)
+- **Repository / Branch:** `physproof-forge`, branch `gemini/r8-area-2` (branched from frozen critic-approved plan commit `2e83d25f095e55ea5b42a48f3a5d450ba1ae9e11`)
+- **Code, Tests & Raw Receipt:**
+  - Runner: [`campaigns/r8_area_breakers.py`](../../campaigns/r8_area_breakers.py) (zero third-party top-level dependencies; lazy `numpy`/`scipy`/`mpmath`)
+  - Unit tests: [`tests/test_r8_area_breakers.py`](../../tests/test_r8_area_breakers.py) (passes in both `venv-gpu8` and bare Python stdlib)
+  - Raw JSON receipt: [`campaigns/receipts/r8_area_breakers_raw.json`](../../campaigns/receipts/r8_area_breakers_raw.json) (`sha256`: `a17af9c9368d56b293a6d31cde1e8f9e6e7f1f127f8bd4615443b12f859fc5cd`)
+- **Epistemic Status (`kernel_authority == 0`):** **Every number in this report is strictly *computed, not proved* (`epistemic_label == "computed_not_proved"`).**
+  - **Finite-Size Wording Rule:** Because a gapped lattice chain with a tiny gap (e.g. `1e-4`) obeys the area law asymptotically yet looks like growth on finite sizes `L = 8..128`, finite-size numerical runs NEVER prove asymptotic breaking; only a Lean kernel theorem does. Every empirical A2 outcome below is therefore stated strictly as **`"growth seen up to size L"`** or **`"no growth above area seen up to size L"`** (recording the frozen `r8_area_instrument.evaluate_a2_area_break` raw flag alongside it in the JSON receipt).
+  - **Lattice vs. Continuous Relativistic Spacetime:** A lattice system has a single preferred rest frame, whereas `PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor` quantifies over continuous 3+1D Minkowski spacetime regions and all Lorentz boosts $\Gamma$. None of these lattice systems is a counterexample to `entropy_has_factor`.
+  - **Analytical vs. Numerical Separation:** The rightmost column of Table 1 ("Failing Assumption of `OneSurfaceFactor.entropy_has_factor`") is strictly a **pre-registered analytical / structural argument** written prior to running the numerics (from reading `OneSurfaceFactor.lean`, `BoxEntropy.lean`, and `CellEntropyLimitedFrames.lean`), **NOT** a numerical output of the runs.
+
+---
+
+## 1. Plain-English Summary
+
+We tested all eight classic lattice families known in quantum many-body physics to grow entanglement faster than boundary area, calibrated against five real lattice negative controls (3D massless bosons, 2D gapped and massless bosons, and 1D gapped fermions) whose entanglement stays proportional to boundary area:
+
+1. **Zero false positives on negative controls:** All five real lattice negative controls returned **`no growth above area seen up to size L`** under both logarithmic (`ln L`) and linear (`L`) growth tests.
+2. **All eight breaker families showed clear super-area growth up to their largest tested sizes** in their primary pre-registered regimes, with every single numerical family verified to `< 5.4e-13` relative accuracy against 50-digit (and for rainbow chains, `>= 70`-digit) `mpmath` arbitrary-precision arithmetic.
+3. **Four genuine numerical and finite-size discoveries (all reported honestly alongside passing runs):**
+   - **Rainbow chain IEEE-754 FP64 saturation cliff (Family #2):** Naive FP64 `eigh(H)` silently saturates around `S ~ 5.97` (`0.0933/site` at `L = 64` for `h = 0.5`) once outer hoppings $h^{L-1}$ drop below machine epsilon ($2.2 \times 10^{-16}$), falsely reporting `"no growth above area seen up to size 128"` for `h = 0.5` and `h = 0.7` even though the resulting correlation matrix `C_A` looks numerically well-conditioned. Exact mirror-reflection reduction to a single $L \times L$ tridiagonal matrix $H_+$ solved via `>= 70`-digit `mpmath` implicit-shift QL (`dps = 83` at `L = 128, h = 0.5`, resolving $\min |E| = 1.93 \times 10^{-39}$) recovers the exact linear rainbow law (`S(64)/64 = 0.117157/site`, `S(128) = 14.265366`, slope `0.105743`).
+   - **Random-coupling XX chiral collapse & strong-disorder nullspace mixing (Family #3):** Naive FP64 `eigh(H)` on a disordered $N = 1024$ ring collapses sub-$10^{-16}$ chiral doublets into unentangled single-sublattice vectors, dropping $\ln 2$ of true singlet entanglement. Bipartite SVD polar factorization ($W = U V^T$) preserves exact 50/50 chiral pairing and yields $c_{\text{eff}} = 0.23062$ (`delta = 1`, `0.19%` from the random-singlet value $(\ln 2)/3 = 0.23105$) and `0.22874` (`delta = 2`). However, on a periodic ring of length $N = 1024$ at $L_{\max} = 256 = N/4$, the finite-ring CFT chord $\frac{N}{\pi}\sin(\frac{\pi L}{N})$ bends down by `10.5%`, causing plain `ln L` to trip the bounded gapped-crossover null (`delta_bic < 2.0`), while the exact zero-parameter periodic-ring chord basis clears `"growth seen up to size 256"` at `delta = 2` (`c = 0.23405`). At strong disorder `delta = 4`, an average of `6.25` singular values per chain fall below `1e-14`, causing FP64 nullspace mixing that artificially inflates `c` to `0.345` (flagged fail-closed as `fp64_nullspace_mixing_warning = True`).
+   - **Long-range gapped bosons vs. gapped Kitaev fermions (Family #4):** Strictly gapped power-law harmonic bosons ($m = 0.1, K(r) = -|r|^{-\alpha}$) return `"no growth above area seen"` across all $\alpha \in [1.2, 4.0]$ in both 1D and 2D (consistent with gapped long-range area-law stability for $\alpha > 1$ in 1D and unnormalized spring stiffening for $\alpha \le 2$ in 2D), while single-band half-filled hopping fermions $t(r) = |r|^{-\alpha}$ in 1D give the exact same $|k| \le \pi/2$ Fermi sea for every $\alpha > 0$. By contrast, strictly gapped 1D long-range Kitaev pairing fermions ($\mu = 3.0$, $N = 4096$, zero Fermi surface, pre-registered `g(L) = ln L`) exhibit a crisp transition right at $\alpha_c = 1.0$: `"growth seen up to size 128"` for $\alpha \in \{0.5, 0.8\}$ and `"no growth above area seen up to size 128"` for all $\alpha \ge 1.0$.
+   - **Finite-volume Page/Vidmar purity turnover on random excited states (Family #7):** On the finite Table 4 volumes ($N = 512$ with $L_{\max}/N = 1/8$ in 1D; $N = 64^2$ with $L_{\max}^2/N^2 = 1/16$ in 2D), typical random half-filled eigenstates already curve slightly downward toward purity turnover at $f = 1/2$, triggering A2's bounded-null and slope-stability guards (`"no growth above area seen"`). Increasing only the bath size toward the thermodynamic limit ($N = 2048$ in 1D, $f \le 1/32$; $N = 256^2$ in 2D, $f \le 1/256$) immediately clears `"growth seen up to size 64 / 16"` cleanly (`c = 0.67639` in 1D, `c = 0.69092` in 2D), matching maximal checkerboard eigenstates (`c = ln 2 = 0.69315`).
+
+---
+
+## 2. Master Summary Table: 8 Breaker Families + 3 Mandatory Negative Controls
+
+> **Column Warning:** The last column is an **analytical / structural pre-run argument** mapping each physical family to the exact hypothesis of `PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor` that excludes it; it is **NOT** a numerical output of the computation.
+
+| ID | Family & Primary Representative | Grid & Basis $g(L)$ | Fitted $c_{\text{grow}}$ | Empirical A2 Outcome (Computed, Not Proved) | Failing Assumption of `OneSurfaceFactor.entropy_has_factor` *(Analytical / Structural Pre-Run Argument — NOT Numerical)* |
+| :-: | :--- | :--- | :---: | :--- | :--- |
+| **F1** | **2D/3D Fermi surface** (3D tight-binding $\mu = 0$, 3-term w/ $c_{\text{edge}}/L$) | 3D $L \in \{3..16\}$, $\ln L$ | `0.61836` (exact GK `0.63039`) | **growth seen up to size 16** *(2D: up to size 80)* | `ShareFadesAcross` (1D $c=1$ slab MI grows as $\frac{1}{3}\ln(w/d)$ with thickness $w$) & `∀ Γ, IsCellEntropyUpTo.cell_le` ($k_F$ fixes a rest frame) |
+| **F2** | **1D/2D Rainbow chain** (1D $h = 0.5$, `>= 70`-digit `mpmath` QL) | 1D $L \in \{8..128\}$, $L$ | `0.10574` (`S(64)/64 = 0.11716`) | **growth seen up to size 128** *(2D $h=0.5$: size 16; naive FP64 fails!)* | `IsBlockEntropy.shift`, `ShareFadesAcross` (mirror singlets across $j_0$), `∀ Γ, IsCellEntropyUpTo.cell_le`, & `SameInAllDirections` (2D stripes / 3D stacks) |
+| **F3** | **1D Random-coupling XX** ($\delta = 2$, 100 seeds × 16 shifts, $N = 1024$) | 1D $L \in \{8..256\}$, chord $\ln(\frac{N}{\pi}\sin\frac{\pi L}{N})$ | `0.23405` (plain $\ln L$: `0.22874`; RS $\frac{\ln 2}{3} = 0.23105$) | **growth seen up to size 256** *(chord)*; **no growth above area seen up to size 256** *(plain $\ln L$, ring bend at $L=N/4$)* | Quenched: `IsBlockEntropy.shift`. Disorder-averaged $\overline{S}$: keeps `IsBlockEntropy` (incl. `shift`), breaks `∀ Γ, IsCellEntropyUpTo` ($z = \infty$), `ShareFadesAcross`, & `SameInAllDirections` (3D stacks) |
+| **F4** | **1D/2D Power-law long-range** $r^{-\alpha}$ (1D gapped Kitaev $\mu = 3, \alpha = 0.5 < 1$) | 1D $L \in \{8..128\}$, $\ln L$ (pre-registered) | `0.17082` ($\alpha = 0.8$: `0.12314`) | **growth seen up to size 128** ($\alpha < 1$); **no growth above area seen up to size 128** ($\alpha \ge 1$ & gapped bosons) | `IsCellEntropyUpTo.bending` (no finite Lieb–Robinson light cone at small $\alpha$) & `ShareFadesAcross` |
+| **F5** | **3D Thermal (Gibbs) state** (3D massless boson, $T = 1.0$, exact $\infty$-vol) | 3D $L \in \{3..16\}$, $L$ | `0.37588` (exact $s_{\text{th}} = 0.37690$) | **growth seen up to size 16** *(1D/2D/3D $T \ge 0.5$)* | **Isolates `∀ Γ, IsCellEntropyUpTo.cell_le` alone** (continuum KMS preserves `IsBlockEntropy`, `SameInAllDirections`, `ShareFadesAcross`, `subadditive`, `bending`) |
+| **F6** | **1D/2D Global quench** (1D boson $m_0=4 \to m_1=0.5$, $t = 2 L / v_{\max}$) | 1D $L \in \{6..64\}$, $L$ | `0.80755` (2D: `0.53240`) | **growth seen up to size 64** *(7/8 quench submodels clear A2)* | `∀ Γ, IsCellEntropyUpTo.cell_le` (spacetime translates across quench + boosts $\Gamma$); *preserves* `IsCellEntropyUpTo.bending` inside causal diamonds |
+| **F7** | **1D/2D Excited eigenstate** (2D checkerboard + thermo-limit random) | 2D $L \in \{3..16\}$, $L$ | `0.69315` (thermo rand: `0.69092`) | **growth seen up to size 16** *(1D: size 64; finite-$N$ rand turns over)* | `∀ Γ, IsCellEntropyUpTo.cell_le` (finite bulk excitation energy density fixes a preferred frame) |
+| **F8** | **1D Motzkin / Fredkin chains** (Motzkin $s = 2$; all $s \in \{1..4\}$) | 1D $n \in \{16..2048\}$, $\sqrt{n}$ ($s=1$: $\ln n$) | `0.72667` (all 8/8 clear A2) | **growth seen up to size 2048** | `IsBlockEntropy.shift` (boundary projectors), `∀ Γ, IsCellEntropyUpTo` ($z \ge 2$, gap $O(n^{-c})$), `ShareFadesAcross`, & `SameInAllDirections` (3D stacks) |
+| **NC1** | **Negative Control:** 3D massless free boson cubes (infinite $\mathbb{Z}^3$) | 3D $L \in \{3..16\}$, $\ln L$ & $L$ | `0.00917` | **no growth above area seen up to size 16** | *(Area-law control — 0 false positives)* |
+| **NC2** | **Negative Control:** 2D gapped free boson boxes ($m = 1.0$; also $0.5, 0.0$) | 2D $L \in \{4..24\}$, $\ln L$ & $L$ | `0.00262` | **no growth above area seen up to size 24** | *(Area-law control — 0 false positives)* |
+| **NC3** | **Negative Control:** 1D gapped free fermion intervals ($m = 0.5$, infinite $\mathbb{Z}$) | 1D $L \in \{8..128\}$, $\ln L$ & $L$ | `0.00057` | **no growth above area seen up to size 128** | *(Area-law control — 0 false positives)* |
+
+---
+
+## 3. Detailed Submodel Results & Honest Disclosure of Inconclusive / Failed Regimes
+
+### 3.1 Family #1 — 2D & 3D Fermi Surfaces + Direct `ShareFadesAcross` Witness
+- **2D boxes (`L = 4..80`):** All three Fermi seas clear `"growth seen up to size 80"` under both 2-term and 3-term (`+ c_0 / L`) fits, closely tracking Gioev–Klich (`quant-ph/0504151`, Eq. (1)):
+  - Half-filled tight-binding ($\mu = 0$): `c_3term = 0.65471` vs. exact `2/3 = 0.66667` (`1.79%`).
+  - Smooth convex tight-binding ($\mu = -1.0$): `c_3term = 0.44162` vs. exact `4/9 = 0.44444` (`0.64%`).
+  - Circular Fermi sea ($k_F = 1.5$): `c_3term = 0.31732` vs. exact `1/\pi = 0.31831` (`0.31%`).
+- **3D cubes (`L = 3..16`, double-endpoint $\sin(\frac{\pi}{2}\xi)$ cusp-split quadrature, cubic symmetry error `<= 2.1e-14`):**
+  - With the 3D cubic edge term (`include_subleading_inv_l=True`), both $\mu = 0$ (`c = 0.61836` vs. exact 3D Widom integral `0.63039`, `1.91%`) and $\mu = -2.0$ (`c = 0.48504` vs. exact `0.50000`, `2.99%`) return **`growth seen up to size 16`**.
+  - *Honest disclosure:* Omitting the $c_{\text{edge}}/L$ term on small 3D cubes (`L = 3..16`) returns `"no growth above area seen up to size 16"` (`delta_bic = -4.16` and `-9.42` against `rational_L0 = 8.49`) because 3D cubes have $12L$ edges on $6L^2$ faces.
+- **Direct 3D facing-slab mutual information $w$-divergence ($\mu = 0$, fixed separation $d = 2$):**
+  `I(w, d=2, w) / A` grows monotonically across $w \in \{4, 8, 16, 32, 64\}$: `0.12417 -> 0.21925 -> 0.33539 -> 0.46433 -> 0.60071` nats/face (doubling increments `0.0951 -> 0.1161 -> 0.1289 -> 0.1364`, converging toward the exact 1D $c=1$ CFT asymptote $f_{\text{FS}} \frac{\ln 2}{3} = 0.14565$), directly witnessing unbounded growth with slab thickness $w$ at fixed $d$.
+
+### 3.2 Family #2 — 1D & 2D Rainbow Chains (Naive FP64 Cliff vs. `>= 70`-Digit `mpmath` QL)
+
+| Submodel ($t_m = h^m$) | Naive FP64 `eigh(H)` at $L=64$ ($S/L$) | Exact `>= 70`-digit `mpmath` QL at $L=64$ ($S/L$) | Max $|S_{\text{FP64}} - S_{\text{mp}}|$ on $L \le 128$ | Naive FP64 A2 Outcome | Exact `>= 70`-digit `mpmath` QL A2 Outcome |
+| :--- | :---: | :---: | :---: | :--- | :--- |
+| **1D Rainbow $h = 0.5$** | `0.093299` (`S=5.9711`) | **`0.117157`** (`S=7.4980`) | `8.2942` (at $L=128$) | *no growth above area seen up to size 128* *(FP64 artifact!)* | **growth seen up to size 128** (`c = 0.10574`) |
+| **1D Rainbow $h = 0.7$** | `0.069170` (`S=4.4269`) | `0.069170` (`S=4.4269`) | `1.6686` (at $L=128$) | *no growth above area seen up to size 128* *(FP64 artifact!)* | **growth seen up to size 128** (`c = 0.05810`) |
+| **1D Rainbow $h = 0.85$** | `0.038959` (`S=2.4934`) | `0.038959` (`S=2.4934`) | `< 1e-12` | no growth above area seen up to size 128 | no growth above area seen up to size 128 *(crossover scale $\xi_h = 6.15$; `c = 0.02727` vs CFT `0.02709`, `dBIC = -1.98`)* |
+| **2D Stripes $h = 0.5$** ($N_y = 64, t_\perp = 0.5$) | — | — | — | — | **growth seen up to size 16** (`c = 0.11223`) |
+| **2D Stripes $h = 0.7, 0.85$** | — | — | — | — | no growth above area seen up to size 16 *(crossover + small-$L$ odd/even oscillation on $L \le 16$)* |
+
+### 3.3 Family #3 — 1D Random-Coupling XX Chains & Disordered Boson Contrast
+- **Quenched `shift` violation witness (seed `20270200`, $\delta = 2$, $L = 32$):** Five translated blocks at start sites `{0, 248, 496, 744, 992}` yield `S = [2.3619, 1.2330, 2.1874, 1.5183, 2.2175]` (`max_shift_diff = 1.1289` nats).
+- **Disorder-averaged $N = 1024$, 100 seeds (`20270200..20270299`) × 16 spatial shifts per ring (bipartite chiral-preserving SVD polar factor $W = U V^T$):**
+  - $\delta = 1$: `c_plain = 0.23062` (`0.19%` of $(\ln 2)/3 = 0.23105$), `c_chord = 0.23601`, `sv < 1e-14 = 0.41/chain`; `no growth above area seen up to size 256` (`dBIC = -2.93` plain, `1.04` chord — just shy of `2.0`).
+  - $\delta = 2$: `c_plain = 0.22874` (`no growth above area seen up to size 256`, `dBIC = -0.87`, `null = gapped_crossover_xi = 431` from periodic chord bend at $L = N/4$); under the exact zero-parameter periodic-ring chord basis $g_{\text{chord}}(L) = \ln(\frac{N}{\pi}\sin\frac{\pi L}{N})$: **`growth seen up to size 256`** (`c = 0.23405`, `dBIC = 2.06`, `0` failure reasons, `agg_err = 1.44e-11`).
+  - $\delta = 4$: **`fp64_nullspace_mixing_warning = True`** (`mean_sv_below_1e14 = 6.25/chain`; `97` single-block tiny-$S$ guard triggers; ensemble aggregate error stays `1.19e-11`, but mixing ~6 sub-$10^{-16}$ singular vectors artificially inflates $c$ to `0.345` and returns `no growth above area seen up to size 256`).
+- **Disordered 1D gapped bosons contrast ($\delta = 2, m = 0.1, N = 512$, 30 seeds):** Anderson-localized (`c = 0.00223`) -> **`no growth above area seen up to size 128`**.
+
+### 3.4 Family #4 — 1D & 2D Power-Law Long-Range Couplings $r^{-\alpha}$
+All evaluations strictly used pre-registered bases (`growth_exponent_pre_registered = True`; anti-loophole rejection of `False` verified in receipt):
+- **1D Gapped Long-Range Kitaev Pairing Fermions ($\mu = 3.0, N = 4096$, `g(L) = ln L`, zero Fermi surface):** Sharp area-law crossover at $\alpha_c = 1.0$:
+  - $\alpha = 0.5$: **`growth seen up to size 128`** (`c = 0.17082`);
+  - $\alpha = 0.8$: **`growth seen up to size 128`** (`c = 0.12314`);
+  - $\alpha \in \{1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0\}$: **`no growth above area seen up to size 128`** (`c` drops monotonically `0.06155 -> 0.00001`).
+- **Table 4 Gapped Long-Range Harmonic Bosons ($m = 0.1, K(r) = -|r|^{-\alpha}$, $\alpha \in [1.2, 4.0]$):** Both 1D ($N = 1024$) and 2D ($N = 96^2$) return **`no growth above area seen up to size 128 / 24`** across all six $\alpha$ values.
+- **Table 4 Gapless Power-Law Hopping Fermions ($t(r) = |r|^{-\alpha}$, half-filled):** In 1D ($N = 1024$), monotone $\varepsilon(k)$ reproduces the exact $|k| \le \pi/2$ Fermi sea (`c = 0.33852`, **`growth seen up to size 128`** for all $\alpha$). In 2D ($N = 96^2$), `growth seen up to size 24` clears at $\alpha \in \{1.2, 2.0, 2.5, 3.0, 4.0\}$ (`c = 0.527..0.549`; $\alpha = 1.5$ sits at `dBIC = 0.31 < 2.0` on finite $96^2$).
+
+### 3.5 Families #5–#8 — Thermal, Global Quench, Excited Eigenstates & Motzkin/Fredkin
+- **Family #5 (Thermal):** All 1D & 2D runs ($T \in \{0.5, 1.0\}$) and all 3D boson runs at $T \in \{0.5, 1.0, 2.0\}$ (both gapped $m = 1.0$ and exact infinite-volume massless $m = 0.0$) plus 3D fermions at $T \in \{1.0, 2.0\}$ return **`growth seen up to size L`**, with fitted volume-law slopes matching exact analytical thermodynamic entropy density $s_{\text{th}}(T)$ within `0.01%–1.0%` (e.g., 3D massless boson $T = 1.0$: `0.37588` vs. `0.37690`; 3D gapped boson $T = 1.0$: `0.30933` vs. `0.30939`). Low-$T$ 3D runs where $s_{\text{th}}(T)$ is still smaller than the surface/Fermi-surface term on $L \le 16$ (`T = 0.2` bosons/fermions and `T = 0.5` fermions) honestly return `"no growth above area seen up to size 16"`.
+- **Family #6 (Global Quench):** 7 of 8 submodels clear **`growth seen up to size 64 / 16`** (`1D/2D boson` $m_0 = 4.0 \to m_1 = 0.5$ at both $t = L/(2 v_{\max})$ and $t = 2 L/v_{\max}$; `1D fermion` $\Delta_0 = 4.0 \to \Delta_1 = 0.2$ at both times; `2D fermion` at $t = 2 L/v_{\max}$, `c = 0.50235`). Only early-time `2D fermion` at $t = L/(2 v_{\max})$ on $L \le 16$ returns `"no growth above area seen up to size 16"` (`dBIC = -37.07`).
+- **Family #7 (Excited Eigenstates):** Checkerboard Fock states clear **`growth seen up to size 64`** (1D) and **`size 16`** (2D) at exact `c = ln 2 = 0.69315`. Random half-filled mode selections (`30` seeds `20270700..20270729`) honestly show Page/Vidmar finite-volume curvature on $N = 512$ ($f_{\max} = 1/8$) and $N = 64^2$ ($f_{\max} = 1/16$) (`"no growth above area seen"`), and cleanly clear **`growth seen up to size 64 / 16`** once bath size increases to $N = 2048$ (`c = 0.67639`) and $N = 256^2$ (`c = 0.69092`).
+- **Family #8 (Motzkin & Fredkin, `n = 16..2048`):** All 8/8 submodels (Motzkin $s = 1..4$ and Fredkin $s = 1..4$) clear **`growth seen up to size 2048`** (`0` failure reasons) using exact big-integer combinatorics verified against `r8_area_instrument`.
+
+---
+
+## 4. Precision Verification (`PrecisionGuardConfig` + 50-Digit `mpmath` Spot Checks)
+
+Every FP64 matrix solve ran under `PrecisionGuardConfig` (`max_rel_err = 1e-8`, `boson_max_cond = 1e8`, `max_boundary_viol = 1e-10`), and all 8 families plus all 3 mandatory negative controls were independently cross-checked against 50-digit (80-digit for Rainbow QL) `mpmath`:
+
+| Spot Check | Matrix / Size | Precision (`dps`) | `S_fp64` | `S_mpmath` | Relative Diff |
+| :--- | :--- | :-: | :---: | :---: | :---: |
+| `nc1_3d_massless_boson_L6` | 3D $6^3$ parity blocks | 50 | `4.791845674321` | `4.791845674321` | `2.087e-14` |
+| `nc2_2d_gapped_boson_m1p0_L12` | 2D $12^2$ parity blocks | 50 | `1.124379578196` | `1.124379578196` | `2.672e-14` |
+| `nc3_1d_gapped_fermion_m0p5_L32` | 1D $32 \times 32$ | 50 | `0.894745661467` | `0.894745661467` | `3.226e-15` |
+| `family_1_3d_fermion_mu0_L6` | 3D $6^3$ parity blocks | 50 | `56.690878566031` | `56.690878566031` | `1.507e-15` |
+| `family_2_1d_rainbow_h0p5_L32` | 1D $L=32$ $H_+$ vs 80-digit QL | 80 | `4.114389422021` | `4.114389422021` | `5.613e-15` |
+| `family_3_random_xx_delta4_N64_L16` | 1D $N=64, L=16$ ($\delta=4$) | 50 | `0.238670581643` | `0.238670581643` | `1.009e-13` |
+| `family_4_kitaev_alpha0p5_L24` | 1D $48 \times 48$ Majorana | 50 | `0.696184184089` | `0.696184184089` | `8.293e-15` |
+| `family_5_3d_thermal_massless_boson_T1_L6` | 3D $6^3$ parity blocks ($T=1$) | 50 | `85.444820926966` | `85.444820926966` | `0.000e+00` |
+| `family_6_1d_boson_quench_L16_even_block` | 1D $16 \times 16$ general $2n$ cov | 50 | `7.059473223368` | `7.059473223368` | `1.761e-15` |
+| `family_7_1d_random_excited_complex_L24` | 1D $24 \times 24$ complex Hermitian | 50 | `16.516450973628` | `16.516450973628` | `0.000e+00` |
+| `family_8_motzkin_s2_n2048` | Exact big-int counts ($n = 2048$) | 50 | `34.049944040065` | `34.049944040047` | `5.353e-13` |
+
+- **Maximum relative difference across all 11 spot checks:** **`5.353e-13`**.
+
+---
+
+## 5. A1 Prerequisite Reference Disclosure (Plan `2e83d25` §§3.2–3.3)
+
+All AREA-2 runs build on the critic-hardened A1-verified instrument at plan commit `2e83d25f095e55ea5b42a48f3a5d450ba1ae9e11` (`A1 4/4 PASS`). For full transparency on A1 Check 3 (2D half-filled tight-binding fermions vs. Gioev–Klich `c_log = 2/3`), both the original Run-2 failure and final Run-4 pass are recorded verbatim:
+- **A1 Run 2 (original range `L >= 24`, 2-term fit omitting $c_0/L$):** relative error **`3.039%`** (*missed* the `< 3%` mark);
+- **A1 Run 4 (extended to `L <= 72`, 2-term fit on `L >= 32`):** relative error **`2.603%`** (PASS `< 3%`), alongside **`1.067%`** for the 3-term fit including the $c_0/L$ corner term.
+
+---
+
+## 6. References (Primary Sources Opened and Verified)
+
+1. **Dimitri Gioev and Israel Klich**, *"Entanglement entropy of fermions in any dimension and the Widom conjecture"*, `arXiv:quant-ph/0504151`, *Phys. Rev. Lett.* **96**, 100503 (2006) — Eq. (1) & Eq. (12).
+2. **Ramis Movassagh and Peter W. Shor**, *"Power law violation of the area law in quantum spin chains"*, `arXiv:1408.1657`, *Proc. Natl. Acad. Sci. USA* **113**(47), 13278–13283 (2016) — Eq. (1) & Eqs. (9)–(14).
+3. **PhysProof Formalization:** `PhysProof/Physics/Gravity/OneSurfaceFactor.lean` (`entropy_has_factor`, `ShareFadesAcross`, `HasSurfaceFactor`), `BoxEntropy.lean` (`IsBlockEntropy`, `SameInAllDirections`), `CellEntropyLimitedFrames.lean` (`IsCellEntropyUpTo`, `isCellEntropyUpTo_cellVolume`), and `CellEntropyBound.lean` (`IsCellEntropy`).
+4. **Pre-Registered Plan & Instrument:** [`docs/research/2027-01-01_r8_area_plan.md`](2027-01-01_r8_area_plan.md) and [`campaigns/r8_area_instrument.py`](../../campaigns/r8_area_instrument.py) (frozen at commit `2e83d25f095e55ea5b42a48f3a5d450ba1ae9e11`).
