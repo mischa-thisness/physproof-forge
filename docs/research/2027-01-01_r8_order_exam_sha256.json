@@ -1,0 +1,56 @@
+{
+  "schema": "physproof-r8-order-exam-seal/v1",
+  "round": "round8",
+  "job": "ORDER",
+  "lane": "r8-order-1b",
+  "epistemic_label": "computed_not_proved",
+  "kernel_authority": 0,
+  "sealed_at_utc": "2027-01-01T21:02:22Z",
+  "counts": {
+    "exam_spacetime_families": 5,
+    "exam_non_spacetime_families": 13,
+    "total_exam_families": 18,
+    "trap4_twin_families": 3,
+    "supported_sizes": [
+      128,
+      256,
+      512,
+      1024,
+      2048
+    ]
+  },
+  "sealed_files": [
+    {
+      "filename": "r8_order_exam_worlds.py",
+      "sha256": "658a0e59d2b2460fa959fcda258b5cd2b8d20ae6821809c521ada2af054d2a32",
+      "byte_size": 72890,
+      "role": "sealed_exam_worlds"
+    },
+    {
+      "filename": "trap4_twin_generators.py",
+      "sha256": "0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3",
+      "byte_size": 26586,
+      "role": "trap4_twin_generators"
+    },
+    {
+      "filename": "test_r8_order_exam_worlds.py",
+      "sha256": "263a60f1ebf92dbd257b5c4dc6de75de1b3e140abcebfd9bd4e24691b31f04da",
+      "byte_size": 15719,
+      "role": "sealed_exam_verification_suite"
+    }
+  ],
+  "bundle_sha256": "03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8",
+  "verification_receipt": {
+    "test_suite_passed": true,
+    "tests_run": 15,
+    "tests_failed": 0,
+    "tests_errors": 0,
+    "dual_check_pairs_per_product": 10000,
+    "dual_check_mismatches": 0,
+    "strict_partial_order_all_valid": true,
+    "trap1_matched_f2_verified": true,
+    "trap2_permutation_and_blind_io_verified": true,
+    "trap4_independence_verified": true,
+    "stdlib_only_verified": true
+  }
+}
