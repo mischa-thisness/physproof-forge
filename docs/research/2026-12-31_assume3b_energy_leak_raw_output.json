@@ -1,0 +1,1162 @@
+{
+  "baseline_cosmology": {
+    "citations": [
+      "arXiv:1807.06209",
+      "arXiv:0911.1955"
+    ],
+    "computed_age_gyr": 13.794896743568268,
+    "computed_t_recombination_kyr": 371.20249692556195,
+    "h0_km_s_mpc": 67.36,
+    "h0_s_inv": 2.1829889293697243e-18,
+    "lambda_obs_m_inv2": 1.0891388337006832e-52,
+    "n_eff": 3.046,
+    "name": "planck2018_ttteee_lowe_lensing",
+    "omega_b_0": 0.049301692328524445,
+    "omega_b_h2": 0.02237,
+    "omega_c_0": 0.26447041034523616,
+    "omega_c_h2": 0.12,
+    "omega_gamma_0": 5.4500800337423427e-05,
+    "omega_lambda": 0.6847,
+    "omega_m": 0.3153,
+    "omega_nu_nr_0": 0.0014197466735303638,
+    "omega_nu_rel_0": 3.7701958131354e-05,
+    "omega_r_0": 9.220275846877742e-05,
+    "rho_crit_j_m3": 7.65984786026622e-10,
+    "rho_crit_kg_m3": 8.5227301510874e-27,
+    "t_cmb_k": 2.72548,
+    "z_star": 1089.92
+  },
+  "candidate_b_verdict": {
+    "candidate": "B (Energy non-conservation leaking into Lambda via unimodular gravity)",
+    "failed_question": 3,
+    "one_line_verdict": "Fails at question 3 because neither information nor unimodular gravity fixes the leak rate xi (or coupling alpha), cutoff redshift z_max, or initial constant Lambda_{-infty}; it is the only candidate that relaxes L19 kinematically, while predictive completion adds a mechanism, white-noise CSL fails on both sign and size (<=3.94% at z_hadron), post-decoupling causal-set light allows <=0.14% endothermic (0.27% exothermic mag), and dark-matter/neutrino/early-epoch leaks remain open.",
+    "questions": {
+      "Q1_follows": {
+        "answer": "kinematically relaxes L19; predictive completion adds >1 non-information assumptions",
+        "detail": "Candidate B is unique in relaxing L19 (local nabla.T = 0 -> unimodular/trace-free gravity with integrable flux dJ = 0, formalized in variable_lambda_iff_clausius_and_flux). However, relaxing L19 alone leaves Lambda(t) completely undetermined; obtaining a prediction requires adding (1) integrability dJ = 0, (2) a specific dynamical non-conservation law (e.g. CSL collapse, causal-set diffusion, spin-curvature friction in arXiv:1711.05183, or dark-sector exchange Q), (3) a start epoch z_max, and (4) initial condition Lambda_{-infty} = 0.",
+        "passes": false
+      },
+      "Q2_differs": {
+        "answer": "yes formally (Lambda(t) varies); early-freezeout leaks mimic constant Lambda at late times",
+        "detail": "VariableLambdaSolutions != NonlinearGRSolutions (cosmologicalTraceDrift = 4*eps != 0) when J != 0. However, for constant-rate leaks starting at z_max >= 1e9 (or electroweak friction in arXiv:1711.05183), >99.9999% of Delta_Lambda accumulates before recombination, mimicking constant-Lambda GR at z < 1100.",
+        "passes": true
+      },
+      "Q3_has_a_number": {
+        "answer": "no (primary failure: free rate xi or coupling alpha, free cutoff z_max, free Lambda_{-infty})",
+        "detail": "Neither information theory nor unimodular gravity fixes xi, z_max, or Lambda_{-infty}. Across z_max in [1100, 4e14], xi_needed shifts by 1.05e+12x (baryons/DM) and 3.22e+23x (photons/neutrinos). Even electroweak spin-curvature friction (arXiv:1711.05183) yields Lambda ~ 4*alpha*Lambda_obs with a free dimensionless coupling alpha and assumes a protective symmetry Lambda_0 = 0.",
+        "passes": false
+      },
+      "Q4_can_fail": {
+        "answer": "mechanism-dependent (yes for lab/CMB/late-time channels; no for early-freezeout dark leaks)",
+        "detail": "Mechanisms with radiative, spectral-distortion, or late-time expansion signatures are directly tested (Majorana X-rays arXiv:2202.01343, COBE/FIRAS arXiv:astro-ph/9605054, Planck/BAO/SN IDE arXiv:2211.07424, arXiv:2104.04505, arXiv:2404.02110). Conversely, early-freezeout dark-matter or electroweak-curvature leaks (local R_lead/R_EW ~ 10^-24 in arXiv:1711.05183) lie many orders of magnitude below current or funded laboratory sensitivity.",
+        "passes": true
+      },
+      "Q5_has_not_failed": {
+        "answer": "split by mechanism: white-CSL & post-decoupling causal-set light fail; dark matter & early leaks open",
+        "detail": "Mechanism-specific exclusions (NOT model-independent): white-noise m-p CSL on baryons fails on BOTH sign (heating -> Delta_Lambda < 0) and magnitude (3.94% at z_hadron, arXiv:2202.01343); post-decoupling causal-set photon diffusion allows <= 0.14% (endothermic, arXiv:0810.5591); late-time (a* > 0.4) unimodular jumps allow <= 2.9% (arXiv:2211.07424). Open entries: constant-rate dark-matter leak (DCDM bound permits 8.9e+02x Lambda_obs at z_rec, arXiv:2203.07440; IDE allows |xi| < 0.123 arXiv:2404.02110), neutrino leaks, colored-noise collapse, and electroweak friction (arXiv:1711.05183).",
+        "passes": true
+      }
+    },
+    "status": "fails_at_Q3"
+  },
+  "cutoffs": [
+    {
+      "description": "Photon decoupling / CMB last scattering (arXiv:1604.04183 Eq. 13)",
+      "key": "z_rec",
+      "z_max": 1100.0
+    },
+    {
+      "description": "Big Bang nucleosynthesis epoch (post neutrino decoupling, T ~ 0.2 MeV)",
+      "key": "z_bbn",
+      "z_max": 1000000000.0
+    },
+    {
+      "description": "QCD hadronization transition T_QCD ~ 2e12 K (arXiv:1604.04183 Eq. 10)",
+      "key": "z_hadron",
+      "z_max": 700000000000.0
+    },
+    {
+      "description": "Electroweak transition scale T_EW ~ 100 GeV (arXiv:1711.05183)",
+      "key": "z_ew",
+      "z_max": 400000000000000.0
+    }
+  ],
+  "epistemic_status": "computed_not_proved",
+  "freezeout_post_recombination_fraction": {
+    "baryons": {
+      "z_bbn": 3.8200462394354017e-07,
+      "z_ew": 9.549903785187376e-13,
+      "z_hadron": 5.457088136877485e-10,
+      "z_rec": 1.0
+    },
+    "dark_matter": {
+      "z_bbn": 3.8200462394354e-07,
+      "z_ew": 9.549903785187372e-13,
+      "z_hadron": 5.457088136877481e-10,
+      "z_rec": 1.0
+    },
+    "neutrinos": {
+      "z_bbn": 4.967617136945621e-13,
+      "z_ew": 3.1047500999830886e-24,
+      "z_hadron": 1.0137959559638945e-18,
+      "z_rec": 1.0
+    },
+    "photons": {
+      "z_bbn": 4.967617136945621e-13,
+      "z_ew": 3.104750099983088e-24,
+      "z_hadron": 1.013795955963894e-18,
+      "z_rec": 1.0
+    }
+  },
+  "jps_1604_04183_replication": {
+    "eq10_baryons_zh_7e11_numerical_s_inv": 4.327956590000537e-31,
+    "eq10_baryons_zh_7e11_rd_approx_s_inv": 4.327956386486349e-31,
+    "eq10_paper_quoted_s_inv": 4.3e-31,
+    "eq13_paper_quoted_s_inv": 6e-19,
+    "eq13_photons_cs_zdec_1100_md_approx_s_inv": 6.427137006245797e-19,
+    "eq13_photons_cs_zdec_1100_numerical_s_inv": 7.005951104302015e-19
+  },
+  "kernel_authority": 0,
+  "lean_bridge_theorem": "PhysProof.Physics.Gravity.ChainObservationalEquivalence.variable_lambda_iff_clausius_and_flux",
+  "photon_causal_set_n_gamma_xi_needed": {
+    "z_bbn": {
+      "integral_gauss_legendre": 5675724.287260908,
+      "integral_mean": 5675724.287261617,
+      "integral_simpson": 5675724.287262327,
+      "integrator_rel_diff": 2.500712740573596e-13,
+      "xi_needed_over_h0": 1.2063658580750917e-07,
+      "xi_needed_s_inv": 2.633483312947533e-25
+    },
+    "z_ew": {
+      "integral_gauss_legendre": 2270340069104.8667,
+      "integral_mean": 2270340069106.834,
+      "integral_simpson": 2270340069108.802,
+      "integrator_rel_diff": 1.733246330491214e-12,
+      "xi_needed_over_h0": 3.015847754778716e-13,
+      "xi_needed_s_inv": 6.5835622613464755e-31
+    },
+    "z_hadron": {
+      "integral_gauss_legendre": 3973094931.9106703,
+      "integral_mean": 3973094931.912162,
+      "integral_simpson": 3973094931.913653,
+      "integrator_rel_diff": 7.507035385947752e-13,
+      "xi_needed_over_h0": 1.7233416561493262e-10,
+      "xi_needed_s_inv": 3.762035756895665e-28
+    },
+    "z_rec": {
+      "integral_gauss_legendre": 2.1681529219625784,
+      "integral_mean": 2.16815292196259,
+      "integral_simpson": 2.168152921962602,
+      "integrator_rel_diff": 1.0855658696227009e-14,
+      "xi_needed_over_h0": 0.31579875804157603,
+      "xi_needed_s_inv": 6.893851927134686e-19
+    }
+  },
+  "published_mechanism_bounds": [
+    {
+      "backreaction_xi_needed_times_t0": 1.8104494071251502e-13,
+      "bound_id": "baryons_csl_white_coherent",
+      "caveats": "WRONG SIGN: white-noise CSL creates kinetic energy in baryons (dE/dt > 0 -> Delta_Lambda < 0). Does NOT constrain colored-noise CSL (cutoff Omega << 10^19 Hz), dissipative CSL cooling, or non-radiative endothermic baryon energy loss.",
+      "citations": [
+        "arXiv:2202.01343",
+        "arXiv:quant-ph/0605072",
+        "arXiv:1604.04183"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "gain",
+      "mechanism": "White-noise mass-proportional CSL spontaneous collapse (coherent nuclear X-rays in 76Ge)",
+      "model_independent": false,
+      "raw_observable_note": "lambda/r_C^2 < (4.94 +/- 0.15)e-1 s^-1 m^-2 (Majorana Demonstrator 19-100 keV, 37.5 kg-y); xi_mag = 1.639e-32 s^-1 central (1.688e-32 s^-1 at +1sigma_sys)",
+      "reference_abs_share": 0.03940393430647428,
+      "reference_cutoff_key": "z_hadron",
+      "reference_outcome": "excluded_wrong_sign",
+      "reference_signed_share": -0.03940393430647428,
+      "reference_xi_needed_s_inv": 4.158761088413833e-31,
+      "scaling": "energy_density",
+      "sector": "baryons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 5.62900889079138e-05,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -5.62900889079138e-05,
+          "xi_needed_s_inv": 2.9111971912544185e-28
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 22.516534960665204,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -22.516534960665204,
+          "xi_needed_s_inv": 7.27783155847257e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 0.03940393430647428,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -0.03940393430647428,
+          "xi_needed_s_inv": 4.158761088413833e-31
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 2.1503074245016055e-11,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -2.1503074245016055e-11,
+          "xi_needed_s_inv": 7.620842808658488e-22
+        }
+      },
+      "sign_matches_positive_lambda": false,
+      "xi_limit_magnitude_s_inv": 1.6387154872418015e-32,
+      "xi_limit_signed_s_inv": -1.6387154872418015e-32
+    },
+    {
+      "backreaction_xi_needed_times_t0": 1.8104494071251502e-13,
+      "bound_id": "baryons_csl_white_electrons",
+      "caveats": "WRONG SIGN (heating -> Delta_Lambda < 0). Without nuclear coherence, magnitude alone exceeds 100% at z_hadron; nuclear coherence is what tightens white-CSL magnitude to ~3.9%.",
+      "citations": [
+        "arXiv:2202.01343",
+        "arXiv:quant-ph/0605072",
+        "arXiv:1604.04183"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "gain",
+      "mechanism": "White-noise mass-proportional CSL (quasi-free Ge electrons only, N_e = 30)",
+      "model_independent": false,
+      "raw_observable_note": "lambda/r_C^2 < (17.4 +/- 0.5) s^-1 m^-2 (Majorana Demonstrator, 30 quasi-free electrons)",
+      "reference_abs_share": 1.3879118561389725,
+      "reference_cutoff_key": "z_hadron",
+      "reference_outcome": "excluded_wrong_sign",
+      "reference_signed_share": -1.3879118561389725,
+      "reference_xi_needed_s_inv": 4.158761088413833e-31,
+      "scaling": "energy_density",
+      "sector": "baryons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 0.0019826873421006077,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -0.0019826873421006077,
+          "xi_needed_s_inv": 2.9111971912544185e-28
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 793.0925269546044,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -793.0925269546044,
+          "xi_needed_s_inv": 7.27783155847257e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 1.3879118561389725,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -1.3879118561389725,
+          "xi_needed_s_inv": 4.158761088413833e-31
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 7.573957325167599e-10,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -7.573957325167599e-10,
+          "xi_needed_s_inv": 7.620842808658488e-22
+        }
+      },
+      "sign_matches_positive_lambda": false,
+      "xi_limit_magnitude_s_inv": 5.771993821458977e-31,
+      "xi_limit_signed_s_inv": -5.771993821458977e-31
+    },
+    {
+      "backreaction_xi_needed_times_t0": 1.8104494071251502e-13,
+      "bound_id": "baryons_snoplus_invisible_nucleon",
+      "caveats": "Applies strictly to discrete baryon-number-violating nucleon disappearance leaving a nuclear hole; does NOT constrain smooth continuous energy non-conservation without Delta_B = -1.",
+      "citations": [
+        "arXiv:1812.05552"
+      ],
+      "confidence_level": "90% credibility",
+      "energy_flow": "loss",
+      "mechanism": "Discrete Delta_B = -1 invisible nucleon disappearance in 16O (nuclear de-excitation gamma search)",
+      "model_independent": false,
+      "raw_observable_note": "tau(n -> inv) > 2.5e29 y, tau(p -> inv) > 3.6e29 y (SNO+ water phase); conservative n bound used",
+      "reference_abs_share": 3.04783921368418e-07,
+      "reference_cutoff_key": "z_hadron",
+      "reference_outcome": "excluded_on_amplitude_for_stated_mechanism",
+      "reference_signed_share": 3.04783921368418e-07,
+      "reference_xi_needed_s_inv": 4.158761088413833e-31,
+      "scaling": "energy_density",
+      "sector": "baryons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 4.3539596574527793e-10,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 4.3539596574527793e-10,
+          "xi_needed_s_inv": 2.9111971912544185e-28
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 0.00017416224906793238,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 0.00017416224906793238,
+          "xi_needed_s_inv": 7.27783155847257e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 3.04783921368418e-07,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 3.04783921368418e-07,
+          "xi_needed_s_inv": 4.158761088413833e-31
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 1.6632327216105942e-16,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 1.6632327216105942e-16,
+          "xi_needed_s_inv": 7.620842808658488e-22
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 1.267523512561158e-37,
+      "xi_limit_signed_s_inv": 1.267523512561158e-37
+    },
+    {
+      "backreaction_xi_needed_times_t0": null,
+      "bound_id": "baryons_unimodular_late_step",
+      "caveats": "Constrains only late-time (z <~ 1.5) step growth of Lambda (assuming proportional baryon+DM loss); does NOT constrain early-epoch (z >> 1100) accumulation that freezes before recombination.",
+      "citations": [
+        "arXiv:2211.07424",
+        "arXiv:1807.06209"
+      ],
+      "confidence_level": "95% CL (from 68% +/-0.0040)",
+      "energy_flow": "loss",
+      "mechanism": "Late-time unimodular matter-to-Lambda step transition (a* > 0.4, Planck+BAO+SN+CC)",
+      "model_independent": false,
+      "raw_observable_note": "Delta_rho_Lambda * h^2 / rho_crit = 0.0010 +/- 0.0040 (68% CL, a* > 0.4, delta < 0.65)",
+      "reference_abs_share": 0.02896930155672954,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "excluded_on_amplitude_for_stated_mechanism",
+      "reference_signed_share": 0.02896930155672954,
+      "reference_xi_needed_s_inv": null,
+      "scaling": "late_time_direct_share",
+      "sector": "baryons",
+      "shares_by_cutoff": {
+        "late_time_a_gt_0.4": {
+          "abs_delta_lambda_share": 0.02896930155672954,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 0.02896930155672954,
+          "xi_needed_s_inv": null
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": null,
+      "xi_limit_signed_s_inv": null
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.3001126986847387,
+      "bound_id": "photons_causal_set_endothermic",
+      "caveats": "Specific to Lorentz-invariant causal-set phase-space diffusion scaling as n_gamma propto (1+z)^3 and started conservatively at z_dec = 1100; extending the same law to z >> 1100 lowers xi_needed.",
+      "citations": [
+        "arXiv:0810.5591",
+        "arXiv:1604.04183",
+        "arXiv:0911.1955"
+      ],
+      "confidence_level": "50 ppm RMS CMB blackbody",
+      "energy_flow": "loss",
+      "mechanism": "Causal-set massless photon phase-space drift/diffusion (endothermic k_2 < 0, J propto n_gamma propto (1+z)^3)",
+      "model_independent": false,
+      "raw_observable_note": "k_2 > -1e-43 W, k_1 < 3e-44 W (arXiv:0810.5591); <E_gamma>_0 = 1.0164e-22 J -> endothermic xi_CS < 9.838e-22 s^-1 (exothermic mag < 1.869e-21 s^-1)",
+      "reference_abs_share": 0.00142711364214751,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "excluded_on_amplitude_for_stated_mechanism",
+      "reference_signed_share": 0.00142711364214751,
+      "reference_xi_needed_s_inv": 6.893851927134686e-19,
+      "scaling": "photon_number_density_cs",
+      "sector": "photons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 3735.854365884422,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 3735.854365884422,
+          "xi_needed_s_inv": 2.633483312947533e-25
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 1494374890.3115368,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1494374890.3115368,
+          "xi_needed_s_inv": 6.5835622613464755e-31
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 2615155.9336259826,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 2615155.9336259826,
+          "xi_needed_s_inv": 3.762035756895665e-28
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 0.00142711364214751,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 0.00142711364214751,
+          "xi_needed_s_inv": 6.893851927134686e-19
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 9.838310132158813e-22,
+      "xi_limit_signed_s_inv": 9.838310132158813e-22
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.3001126986847387,
+      "bound_id": "photons_causal_set_exothermic_mag",
+      "caveats": "WRONG SIGN for positive Lambda (photon energy gain -> Delta_Lambda < 0). Included to match the 2e-21 s^-1 / ~0.3% magnitude bound quoted in arXiv:1604.04183.",
+      "citations": [
+        "arXiv:0810.5591",
+        "arXiv:1604.04183",
+        "arXiv:0911.1955"
+      ],
+      "confidence_level": "50 ppm RMS CMB blackbody",
+      "energy_flow": "gain",
+      "mechanism": "Causal-set massless photon phase-space diffusion (exothermic upper bound 3k_1 + k_2 > 0, J propto n_gamma)",
+      "model_independent": false,
+      "raw_observable_note": "3k_1 + k_2 < 1.9e-43 W -> exothermic xi_CS_mag < 1.869e-21 s^-1",
+      "reference_abs_share": 0.0027115159200802688,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "excluded_wrong_sign",
+      "reference_signed_share": -0.0027115159200802688,
+      "reference_xi_needed_s_inv": 6.893851927134686e-19,
+      "scaling": "photon_number_density_cs",
+      "sector": "photons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 7098.123295180401,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -7098.123295180401,
+          "xi_needed_s_inv": 2.633483312947533e-25
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 2839312291.59192,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -2839312291.59192,
+          "xi_needed_s_inv": 6.5835622613464755e-31
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 4968796.273889367,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -4968796.273889367,
+          "xi_needed_s_inv": 3.762035756895665e-28
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 0.0027115159200802688,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -0.0027115159200802688,
+          "xi_needed_s_inv": 6.893851927134686e-19
+        }
+      },
+      "sign_matches_positive_lambda": false,
+      "xi_limit_magnitude_s_inv": 1.8692789251101744e-21,
+      "xi_limit_signed_s_inv": -1.8692789251101744e-21
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.00046155846759423036,
+      "bound_id": "photons_firas_y_distortion",
+      "caveats": "Applies to non-thermal photon energy extraction without matched photon-number removal during the y-era. Far weaker than xi_needed at z_rec, z_bbn, z_hadron because dt_y << t_0 and rho_gamma propto (1+z)^4.",
+      "citations": [
+        "arXiv:astro-ph/9605054",
+        "arXiv:1304.6120",
+        "arXiv:1807.06209"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "loss",
+      "mechanism": "Non-thermal constant-rate photon energy loss in Compton-y era (z in [1089.92, 5.3e4], COBE/FIRAS |y| < 1.5e-5)",
+      "model_independent": false,
+      "raw_observable_note": "|y| < 1.5e-5 (95% CL), |Delta_rho/rho|_y = 4|y| < 6.0e-5 over dt_y = 1.171e+13 s",
+      "reference_abs_share": 4834.376574942385,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 4834.376574942385,
+      "reference_xi_needed_s_inv": 1.0602402848179193e-21,
+      "scaling": "energy_density",
+      "sector": "photons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 9731781740963314.0,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 9731781740963314.0,
+          "xi_needed_s_inv": 5.266867808141602e-34
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 1.557090399954804e+27,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1.557090399954804e+27,
+          "xi_needed_s_inv": 3.291781130294533e-45
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 4.768589326582951e+21,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 4.768589326582951e+21,
+          "xi_needed_s_inv": 1.0748673130984139e-39
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 4834.376574942385,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 4834.376574942385,
+          "xi_needed_s_inv": 1.0602402848179193e-21
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 5.125600796733991e-18,
+      "xi_limit_signed_s_inv": 5.125600796733991e-18
+    },
+    {
+      "backreaction_xi_needed_times_t0": 2.292845753323459e-16,
+      "bound_id": "photons_firas_mu_distortion",
+      "caveats": "Applies to non-thermal energy extraction in the mu-era; thermalization washes out distortions at z > 2e6, and constant fractional loss from z_bbn = 1e9 needs only xi ~ 5e-34 s^-1 (far below FIRAS sensitivity).",
+      "citations": [
+        "arXiv:astro-ph/9605054",
+        "arXiv:1304.6120"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "loss",
+      "mechanism": "Non-thermal constant-rate photon energy loss in mu-era (z in [5.3e4, 2.0e6], COBE/FIRAS |mu| < 9e-5)",
+      "model_independent": false,
+      "raw_observable_note": "|mu| < 9e-5 (95% CL), |Delta_rho/rho|_mu = |mu|/1.401 < 6.42e-5 over dt_mu = 8.309e+09 s",
+      "reference_abs_share": 1.4678952174566754e+19,
+      "reference_cutoff_key": "z_bbn",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 1.4678952174566754e+19,
+      "reference_xi_needed_s_inv": 5.266867808141602e-34,
+      "scaling": "energy_density",
+      "sector": "photons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 1.4678952174566754e+19,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1.4678952174566754e+19,
+          "xi_needed_s_inv": 5.266867808141602e-34
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 2.348640374475878e+30,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 2.348640374475878e+30,
+          "xi_needed_s_inv": 3.291781130294533e-45
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 7.192711111719999e+24,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 7.192711111719999e+24,
+          "xi_needed_s_inv": 1.0748673130984139e-39
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 7291941.4374783,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 7291941.4374783,
+          "xi_needed_s_inv": 1.0602402848179193e-21
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 7.73121006654758e-15,
+      "xi_limit_signed_s_inv": 7.73121006654758e-15
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.00046155846759423036,
+      "bound_id": "photons_firas_post_rec_rms",
+      "caveats": "Assumes energy extraction distorts the Planck spectrum rather than shifting T_CMB achromatically. Even then, starting the same constant rate at z_bbn = 1e9 or z_hadron = 7e11 leaves >100% of Lambda_obs allowed.",
+      "citations": [
+        "arXiv:astro-ph/9605054",
+        "arXiv:1807.06209"
+      ],
+      "confidence_level": "50 ppm RMS",
+      "energy_flow": "loss",
+      "mechanism": "Post-recombination non-blackbody constant-rate photon energy loss (z in [0, 1089.92], COBE/FIRAS 50 ppm RMS)",
+      "model_independent": false,
+      "raw_observable_note": "RMS blackbody residual < 50 ppm over post-recombination dt = 4.353e+17 s",
+      "reference_abs_share": 0.10833155273034344,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "constrained_partial_share_for_stated_mechanism",
+      "reference_signed_share": 0.10833155273034344,
+      "reference_xi_needed_s_inv": 1.0602402848179193e-21,
+      "scaling": "energy_density",
+      "sector": "photons",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 218075487188.11282,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 218075487188.11282,
+          "xi_needed_s_inv": 5.266867808141602e-34
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 3.4892197195173142e+22,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 3.4892197195173142e+22,
+          "xi_needed_s_inv": 3.291781130294533e-45
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 1.0685735338857637e+17,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1.0685735338857637e+17,
+          "xi_needed_s_inv": 1.0748673130984139e-39
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 0.10833155273034344,
+          "outcome": "constrained_partial_share_for_stated_mechanism",
+          "signed_delta_lambda_share": 0.10833155273034344,
+          "xi_needed_s_inv": 1.0602402848179193e-21
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 1.1485747632158677e-22,
+      "xi_limit_signed_s_inv": 1.1485747632158677e-22
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.0006672148379869006,
+      "bound_id": "neutrinos_planck_neff_disappearance",
+      "caveats": "Measures total relativistic radiation deficit at recombination; does not distinguish neutrino energy loss into Lambda from extra dark radiation compensating N_eff. Still >> xi_needed at all cutoffs.",
+      "citations": [
+        "arXiv:1807.06209"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "loss",
+      "mechanism": "Comoving neutrino energy disappearance between BBN/decoupling (z ~ 1e9) and recombination (z_* = 1089.92) via Planck+BAO N_eff",
+      "model_independent": false,
+      "raw_observable_note": "N_eff = 2.99 +0.34/-0.33 (95% CL, Planck TT,TE,EE+lowE+lensing+BAO) vs SM 3.046 -> f_loss < 0.1267 over dt(z_*, 1e9) = 1.171e+13 s",
+      "reference_abs_share": 7058286.375671896,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 7058286.375671896,
+      "reference_xi_needed_s_inv": 1.5326510063810089e-21,
+      "scaling": "energy_density",
+      "sector": "neutrinos",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 1.4208595753439527e+19,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1.4208595753439527e+19,
+          "xi_needed_s_inv": 7.613623404255251e-34
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 2.2733830899016132e+30,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 2.2733830899016132e+30,
+          "xi_needed_s_inv": 4.7584983653006184e-45
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 6.962235678836414e+24,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 6.962235678836414e+24,
+          "xi_needed_s_inv": 1.5537953921730597e-39
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 7058286.375671896,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 7058286.375671896,
+          "xi_needed_s_inv": 1.5326510063810089e-21
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 1.0817889716998895e-14,
+      "xi_limit_signed_s_inv": 1.0817889716998895e-14
+    },
+    {
+      "backreaction_xi_needed_times_t0": 0.0006672148379869006,
+      "bound_id": "neutrinos_invisible_decay_cmb",
+      "caveats": "Energy transfers into massless/light dark radiation (nu_l + phi), NOT into Lambda; included strictly as a mechanism-specific stability benchmark (still >> xi_needed at all cutoffs).",
+      "citations": [
+        "arXiv:2011.01502",
+        "arXiv:2112.13862",
+        "arXiv:2203.09075"
+      ],
+      "confidence_level": "95% CL (order-of-magnitude benchmark)",
+      "energy_flow": "loss",
+      "mechanism": "Cosmological invisible neutrino decay nu_H -> nu_l + phi (CMB anisotropic stress damping, m_nu = 50 meV benchmark)",
+      "model_independent": false,
+      "raw_observable_note": "Rest-frame tau_0 >= 4e5 s (m_nuH / 50 meV)^5 (arXiv:2011.01502; weakened 50x-10^5x for finite daughter mass in arXiv:2203.09075); non-relativistic decay allows sum m_nu < 0.42 eV (arXiv:2112.13862); astrophysical SN1987A tau_0 >= 1-10 s and IceCube tau_0/m_nu >= 2.4e3 s/eV cited in arXiv:2203.09075",
+      "reference_abs_share": 1631160642306402.2,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 1631160642306402.2,
+      "reference_xi_needed_s_inv": 1.5326510063810089e-21,
+      "scaling": "energy_density",
+      "sector": "neutrinos",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 3.283587678637679e+27,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 3.283587678637679e+27,
+          "xi_needed_s_inv": 7.613623404255251e-34
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 5.253758240688315e+38,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 5.253758240688315e+38,
+          "xi_needed_s_inv": 4.7584983653006184e-45
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 1.608963453356382e+33,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1.608963453356382e+33,
+          "xi_needed_s_inv": 1.5537953921730597e-39
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 1631160642306402.2,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1631160642306402.2,
+          "xi_needed_s_inv": 1.5326510063810089e-21
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 2.5e-06,
+      "xi_limit_signed_s_inv": 2.5e-06
+    },
+    {
+      "backreaction_xi_needed_times_t0": 6.184579306392291e-05,
+      "bound_id": "dm_dcdm_eftofboss_lifetime",
+      "caveats": "Constrains dark matter decaying into dark radiation (DR), not directly into Lambda, though the background DM depletion rate Gamma is directly comparable; exceeds xi_needed by 10^3x to 10^12x.",
+      "citations": [
+        "arXiv:2203.07440"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "loss",
+      "mechanism": "Constant-rate cold dark matter decay (DCDM -> DR proxy, Planck+Pantheon+EFTofBOSS+Ext-BAO, f_dcdm -> 1)",
+      "model_independent": false,
+      "raw_observable_note": "tau / f_dcdm > 249.6 Gyr (95% CL, f_dcdm -> 1) -> Gamma < 1.270e-19 s^-1",
+      "reference_abs_share": 893.642284486968,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 893.642284486968,
+      "reference_xi_needed_s_inv": 1.420652113580754e-22,
+      "scaling": "energy_density",
+      "sector": "dark_matter",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 2339349391.276079,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 2339349391.276079,
+          "xi_needed_s_inv": 5.426956764030113e-29
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 935760510878732.9,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 935760510878732.9,
+          "xi_needed_s_inv": 1.3567090996919283e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 1637580816127.8948,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 1637580816127.8948,
+          "xi_needed_s_inv": 7.752623795651454e-32
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 893.642284486968,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 893.642284486968,
+          "xi_needed_s_inv": 1.420652113580754e-22
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 1.2695548002415446e-19,
+      "xi_limit_signed_s_inv": 1.2695548002415446e-19
+    },
+    {
+      "backreaction_xi_needed_times_t0": 6.184579306392291e-05,
+      "bound_id": "dm_ivs0_constant_rate",
+      "caveats": "In arXiv:2104.04505 IVS0, O(H_0) positive Gamma > 0 drives rho_Lambda < 0 in the past without an early cutoff, so the MCMC fit restricted Gamma < 0 (vacuum -> DM, wrong sign). A tiny positive Gamma = xi_needed << H_0 starting at rho_Lambda(z_max) = 0 stays strictly rho_Lambda >= 0 and is unconstrained by late-time data.",
+      "citations": [
+        "arXiv:2104.04505"
+      ],
+      "confidence_level": "95% CL (negative prior Gamma < 0)",
+      "energy_flow": "gain",
+      "mechanism": "Direct constant-rate dark-matter / vacuum exchange Q = Gamma * rho_c (IVS0, Planck 2018 + BAO)",
+      "model_independent": false,
+      "raw_observable_note": "Gamma / H_0 = -0.034 +0.034/-0.052 (95% CL, Planck 2018 + BAO under Gamma < 0 prior) -> |Gamma| < 0.086 H_0 = 1.877e-19 s^-1",
+      "reference_abs_share": 1321.4850147416105,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "excluded_wrong_sign",
+      "reference_signed_share": -1321.4850147416105,
+      "reference_xi_needed_s_inv": 1.420652113580754e-22,
+      "scaling": "energy_density",
+      "sector": "dark_matter",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 3459342981.505179,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -3459342981.505179,
+          "xi_needed_s_inv": 5.426956764030113e-29
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 1383767883390966.0,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -1383767883390966.0,
+          "xi_needed_s_inv": 1.3567090996919283e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 2421593680723.9424,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -2421593680723.9424,
+          "xi_needed_s_inv": 7.752623795651454e-32
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 1321.4850147416105,
+          "outcome": "excluded_wrong_sign",
+          "signed_delta_lambda_share": -1321.4850147416105,
+          "xi_needed_s_inv": 1.420652113580754e-22
+        }
+      },
+      "sign_matches_positive_lambda": false,
+      "xi_limit_magnitude_s_inv": 1.8773704792579627e-19,
+      "xi_limit_signed_s_inv": -1.8773704792579627e-19
+    },
+    {
+      "backreaction_xi_needed_times_t0": 6.184579306392291e-05,
+      "bound_id": "dm_ide_hubble_vacuum",
+      "caveats": "Hubble-proportional late-time coupling Q = xi * H * rho_x (not constant fractional rate xi * rho_c); allows O(10%) late-time DM->DE exchange without being excluded, keeping the dark-matter sector open.",
+      "citations": [
+        "arXiv:2404.02110",
+        "arXiv:1908.04281"
+      ],
+      "confidence_level": "95% CL",
+      "energy_flow": "loss",
+      "mechanism": "Hubble-proportional interacting dark energy Q = xi * H * rho_x (DM -> DE, quintessence w_0 > -1, P18+BAO+SN)",
+      "model_independent": false,
+      "raw_observable_note": "xi = -0.063 +0.048/-0.026, 95% CL xi > -0.123 (arXiv:2404.02110 Table 2 P18+BAO+SN; arXiv:1908.04281 Planck+BAO gives xi = -0.22 +0.21/-0.05 at 68% CL); present-day effective DM->DE rate |xi| H_0 (Omega_Lambda/Omega_c) = 6.952e-19 s^-1",
+      "reference_abs_share": 4893.190700876345,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "open_permits_100pct_lambda",
+      "reference_signed_share": 4893.190700876345,
+      "reference_xi_needed_s_inv": 1.420652113580754e-22,
+      "scaling": "hubble_coupled_vacuum",
+      "sector": "dark_matter",
+      "shares_by_cutoff": {
+        "z_bbn": {
+          "abs_delta_lambda_share": 12809244690.18876,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 12809244690.18876,
+          "xi_needed_s_inv": 5.426956764030113e-29
+        },
+        "z_ew": {
+          "abs_delta_lambda_share": 5123811517835453.0,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 5123811517835453.0,
+          "xi_needed_s_inv": 1.3567090996919283e-34
+        },
+        "z_hadron": {
+          "abs_delta_lambda_share": 8966669729611.887,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 8966669729611.887,
+          "xi_needed_s_inv": 7.752623795651454e-32
+        },
+        "z_rec": {
+          "abs_delta_lambda_share": 4893.190700876345,
+          "outcome": "open_permits_100pct_lambda",
+          "signed_delta_lambda_share": 4893.190700876345,
+          "xi_needed_s_inv": 1.420652113580754e-22
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": 6.95152171135367e-19,
+      "xi_limit_signed_s_inv": 6.95152171135367e-19
+    },
+    {
+      "backreaction_xi_needed_times_t0": null,
+      "bound_id": "dm_unimodular_late_step",
+      "caveats": "Rules out generating 100% of Lambda_obs via a late-time (z <~ 1.5) step jump (< 2.9% at 95% CL), while leaving early-accumulated (z_max >= 1100) constant-rate dark-matter leaks completely open.",
+      "citations": [
+        "arXiv:2211.07424",
+        "arXiv:1807.06209"
+      ],
+      "confidence_level": "95% CL (from 68% +/-0.0040)",
+      "energy_flow": "loss",
+      "mechanism": "Late-time unimodular matter-to-Lambda step transition (a* > 0.4, Planck+lensing+BAO+Pantheon+CC)",
+      "model_independent": false,
+      "raw_observable_note": "Delta_rho_Lambda * h^2 / rho_crit = 0.0010 +/- 0.0040 (68% CL, a* > 0.4, delta < 0.65)",
+      "reference_abs_share": 0.02896930155672954,
+      "reference_cutoff_key": "z_rec",
+      "reference_outcome": "excluded_on_amplitude_for_stated_mechanism",
+      "reference_signed_share": 0.02896930155672954,
+      "reference_xi_needed_s_inv": null,
+      "scaling": "late_time_direct_share",
+      "sector": "dark_matter",
+      "shares_by_cutoff": {
+        "late_time_a_gt_0.4": {
+          "abs_delta_lambda_share": 0.02896930155672954,
+          "outcome": "excluded_on_amplitude_for_stated_mechanism",
+          "signed_delta_lambda_share": 0.02896930155672954,
+          "xi_needed_s_inv": null
+        }
+      },
+      "sign_matches_positive_lambda": true,
+      "xi_limit_magnitude_s_inv": null,
+      "xi_limit_signed_s_inv": null
+    }
+  ],
+  "schema": "physproof-assume3b-energy-leak/v1",
+  "sector_xi_needed": {
+    "baryons": {
+      "z_bbn": {
+        "integral_gauss_legendre": 5134288135.580428,
+        "integral_mean": 5134288135.581072,
+        "integral_simpson": 5134288135.581715,
+        "integrator_rel_diff": 2.505715727008512e-13,
+        "xi_needed_over_h0": 1.3335831217865788e-10,
+        "xi_needed_s_inv": 2.9111971912544185e-28
+      },
+      "z_ew": {
+        "integral_gauss_legendre": 2053760804889874.2,
+        "integral_mean": 2053760804891653.5,
+        "integral_simpson": 2053760804893433.0,
+        "integrator_rel_diff": 1.732796726629837e-12,
+        "xi_needed_over_h0": 3.3338838601320055e-16,
+        "xi_needed_s_inv": 7.27783155847257e-34
+      },
+      "z_hadron": {
+        "integral_gauss_legendre": 3594081237566.284,
+        "integral_mean": 3594081237567.6313,
+        "integral_simpson": 3594081237568.9785,
+        "integrator_rel_diff": 7.496591644440506e-13,
+        "xi_needed_over_h0": 1.9050765821403212e-13,
+        "xi_needed_s_inv": 4.158761088413833e-31
+      },
+      "z_rec": {
+        "integral_gauss_legendre": 1961.3218084504172,
+        "integral_mean": 1961.3218084504274,
+        "integral_simpson": 1961.3218084504374,
+        "integrator_rel_diff": 1.0317662826803275e-14,
+        "xi_needed_over_h0": 0.0003491013035443468,
+        "xi_needed_s_inv": 7.620842808658488e-22
+      }
+    },
+    "dark_matter": {
+      "z_bbn": {
+        "integral_gauss_legendre": 27542001621.352325,
+        "integral_mean": 27542001621.355766,
+        "integral_simpson": 27542001621.359203,
+        "integrator_rel_diff": 2.497240129630945e-13,
+        "xi_needed_over_h0": 2.4860212028638145e-11,
+        "xi_needed_s_inv": 5.426956764030113e-29
+      },
+      "z_ew": {
+        "integral_gauss_legendre": 1.1017044997174108e+16,
+        "integral_mean": 1.1017044997183656e+16,
+        "integral_simpson": 1.1017044997193202e+16,
+        "integrator_rel_diff": 1.733132614495498e-12,
+        "xi_needed_over_h0": 6.21491516259608e-17,
+        "xi_needed_s_inv": 1.3567090996919283e-34
+      },
+      "z_hadron": {
+        "integral_gauss_legendre": 19279827827803.035,
+        "integral_mean": 19279827827810.273,
+        "integral_simpson": 19279827827817.51,
+        "integrator_rel_diff": 7.508657561304973e-13,
+        "xi_needed_over_h0": 3.551380261873249e-14,
+        "xi_needed_s_inv": 7.752623795651454e-32
+      },
+      "z_rec": {
+        "integral_gauss_legendre": 10521.171972018325,
+        "integral_mean": 10521.17197201838,
+        "integral_simpson": 10521.171972018434,
+        "integrator_rel_diff": 1.0373308648790536e-14,
+        "xi_needed_over_h0": 6.507830133572536e-05,
+        "xi_needed_s_inv": 1.420652113580754e-22
+      }
+    },
+    "neutrinos": {
+      "z_bbn": {
+        "integral_gauss_legendre": 1963181576726104.2,
+        "integral_mean": 1963181576730032.5,
+        "integral_simpson": 1963181576733961.0,
+        "integrator_rel_diff": 4.002049577640623e-12,
+        "xi_needed_over_h0": 3.4877059163343845e-16,
+        "xi_needed_s_inv": 7.613623404255251e-34
+      },
+      "z_ew": {
+        "integral_gauss_legendre": 3.141101257527271e+26,
+        "integral_mean": 3.141101257570828e+26,
+        "integral_simpson": 3.141101257614386e+26,
+        "integrator_rel_diff": 2.7733901685685304e-11,
+        "xi_needed_over_h0": 2.1798087481252133e-27,
+        "xi_needed_s_inv": 4.7584983653006184e-45
+      },
+      "z_hadron": {
+        "integral_gauss_legendre": 9.619622554293162e+20,
+        "integral_mean": 9.619622554350922e+20,
+        "integral_simpson": 9.619622554408681e+20,
+        "integrator_rel_diff": 1.200868285908552e-11,
+        "xi_needed_over_h0": 7.117742885767514e-22,
+        "xi_needed_s_inv": 1.5537953921730597e-39
+      },
+      "z_rec": {
+        "integral_gauss_legendre": 975.2334443499543,
+        "integral_mean": 975.2334443500033,
+        "integral_simpson": 975.2334443500523,
+        "integrator_rel_diff": 1.0048676517789456e-13,
+        "xi_needed_over_h0": 0.0007020883091805317,
+        "xi_needed_s_inv": 1.5326510063810089e-21
+      }
+    },
+    "photons": {
+      "z_bbn": {
+        "integral_gauss_legendre": 2837915388014752.5,
+        "integral_mean": 2837915388020433.0,
+        "integral_simpson": 2837915388026113.5,
+        "integrator_rel_diff": 4.003290601240244e-12,
+        "xi_needed_over_h0": 2.412686448969881e-16,
+        "xi_needed_s_inv": 5.266867808141602e-34
+      },
+      "z_ew": {
+        "integral_gauss_legendre": 4.540680138673087e+26,
+        "integral_mean": 4.540680138736053e+26,
+        "integral_simpson": 4.5406801387990193e+26,
+        "integrator_rel_diff": 2.7734295400211237e-11,
+        "xi_needed_over_h0": 1.5079238772158778e-27,
+        "xi_needed_s_inv": 3.291781130294533e-45
+      },
+      "z_hadron": {
+        "integral_gauss_legendre": 1.3905832856912105e+21,
+        "integral_mean": 1.39058328569956e+21,
+        "integral_simpson": 1.3905832857079096e+21,
+        "integrator_rel_diff": 1.2008699701506139e-11,
+        "xi_needed_over_h0": 4.923833092496494e-22,
+        "xi_needed_s_inv": 1.0748673130984139e-39
+      },
+      "z_rec": {
+        "integral_gauss_legendre": 1409.767711473127,
+        "integral_mean": 1409.7677114731982,
+        "integral_simpson": 1409.7677114732694,
+        "integrator_rel_diff": 1.0096409477183724e-13,
+        "xi_needed_over_h0": 0.00048568285003810504,
+        "xi_needed_s_inv": 1.0602402848179193e-21
+      }
+    }
+  },
+  "sensitivity": {
+    "csl_nucleon_mass_and_sys_edge": {
+      "amu_central_share_abs": 0.039979463450650815,
+      "proton_central_share_abs": 0.03940393430647428,
+      "proton_plus_1sigma_sys_share_abs": 0.040600410044525116
+    },
+    "exact_z_star_1089p92_xi_needed_s_inv": {
+      "baryons": 7.721218050872297e-22,
+      "dark_matter": 1.4393637316501097e-22,
+      "neutrinos": 1.5669865777705768e-21,
+      "photons": 1.083992564911625e-21
+    },
+    "massive_nu_0p06ev_xi_needed_s_inv": {
+      "z_bbn": 7.613623278096587e-34,
+      "z_ew": 4.7584983653004205e-45,
+      "z_hadron": 1.553795392136277e-39,
+      "z_rec": 1.51854367227738e-21
+    },
+    "planck2018_bao_xi_needed_s_inv": {
+      "baryons": {
+        "z_hadron": 4.212210189618827e-31,
+        "z_rec": 7.70406619552789e-22
+      },
+      "dark_matter": {
+        "z_hadron": 7.913999199803411e-32,
+        "z_rec": 1.4474580080762196e-22
+      },
+      "neutrinos": {
+        "z_hadron": 1.577282613177709e-39,
+        "z_rec": 1.5529478947983096e-21
+      },
+      "photons": {
+        "z_hadron": 1.0911150418924279e-39,
+        "z_rec": 1.07428104078055e-21
+      }
+    },
+    "quadrature_grid_refinement": {
+      "simpson_1000_gl4_250": {
+        "baryons_rel_diff": 3.0740184231825965e-09,
+        "baryons_z_hadron_xi_needed": 4.158761082023341e-31,
+        "photons_rel_diff": 4.91712282290799e-08,
+        "photons_z_hadron_xi_needed": 1.0748672866785977e-39
+      },
+      "simpson_16000_gl4_4000": {
+        "baryons_rel_diff": 4.75499651242483e-14,
+        "baryons_z_hadron_xi_needed": 4.158761088415297e-31,
+        "photons_rel_diff": 7.506615524149289e-13,
+        "photons_z_hadron_xi_needed": 1.0748673131044645e-39
+      },
+      "simpson_4000_gl4_1000": {
+        "baryons_rel_diff": 1.2008675763463662e-11,
+        "baryons_z_hadron_xi_needed": 4.158761088390424e-31,
+        "photons_rel_diff": 1.921386296483891e-10,
+        "photons_z_hadron_xi_needed": 1.0748673130016063e-39
+      },
+      "simpson_8000_gl4_2000": {
+        "baryons_rel_diff": 7.496591644440506e-13,
+        "baryons_z_hadron_xi_needed": 4.158761088413833e-31,
+        "photons_rel_diff": 1.2008699701506139e-11,
+        "photons_z_hadron_xi_needed": 1.0748673130984139e-39
+      }
+    },
+    "sm_gstar_steps_xi_needed_s_inv": {
+      "baryons": {
+        "z_bbn": 2.9111971912544185e-28,
+        "z_ew": 4.669923439911711e-34,
+        "z_hadron": 3.373992181836161e-31,
+        "z_rec": 7.620842808658488e-22
+      },
+      "dark_matter": {
+        "z_bbn": 5.426956764030113e-29,
+        "z_ew": 8.705515612568754e-35,
+        "z_hadron": 6.289683758972911e-32,
+        "z_rec": 1.420652113580754e-22
+      },
+      "neutrinos": {
+        "z_bbn": 7.613623404255251e-34,
+        "z_ew": 2.2148094850051233e-43,
+        "z_hadron": 1.2330529815265354e-38,
+        "z_rec": 1.5326510063810089e-21
+      },
+      "photons": {
+        "z_bbn": 5.266867808141602e-34,
+        "z_ew": 1.5321363024264256e-43,
+        "z_hadron": 8.531217409637437e-39,
+        "z_rec": 1.0602402848179193e-21
+      }
+    }
+  },
+  "verification": {
+    "analytic_benchmarks": {
+      "all_passed": true,
+      "cases": [
+        {
+          "exact": 24354.42224715173,
+          "gauss_legendre": 24354.422247151742,
+          "name": "pure_matter_universe_matter_sector",
+          "rel_err_gl4": 4.481295557135021e-16,
+          "rel_err_simpson": 2.6454581438953747e-13,
+          "simpson": 24354.422247158174,
+          "z_max": 1100.0
+        },
+        {
+          "exact": 16088971.336468438,
+          "gauss_legendre": 16088971.336468423,
+          "name": "pure_matter_universe_radiation_sector",
+          "rel_err_gl4": 9.2617239985204e-16,
+          "rel_err_simpson": 2.0392000813742292e-12,
+          "simpson": 16088971.336501246,
+          "z_max": 1100.0
+        },
+        {
+          "exact": 700000000000.0,
+          "gauss_legendre": 700000000000.0009,
+          "name": "pure_radiation_universe_matter_sector",
+          "rel_err_gl4": 1.220703125e-15,
+          "rel_err_simpson": 7.514299665178571e-13,
+          "simpson": 700000000000.526,
+          "z_max": 700000000000.0
+        },
+        {
+          "exact": 2.450000000007e+23,
+          "gauss_legendre": 2.4500000000070066e+23,
+          "name": "pure_radiation_universe_radiation_sector",
+          "rel_err_gl4": 2.739137306114623e-15,
+          "rel_err_simpson": 1.2010980130447316e-11,
+          "simpson": 2.450000000036427e+23,
+          "z_max": 700000000000.0
+        },
+        {
+          "exact": 4.61512051684126,
+          "gauss_legendre": 4.615120516841233,
+          "name": "pure_desitter_time_integral",
+          "rel_err_gl4": 5.773490094954381e-15,
+          "rel_err_simpson": 0.0,
+          "simpson": 4.61512051684126,
+          "z_max": 100.0
+        }
+      ],
+      "max_rel_err": 1.2010980130447316e-11
+    },
+    "integrator_target_met_1e_6": true,
+    "max_integrator_rel_diff": 2.7734295400211237e-11,
+    "planted_signal_controls": {
+      "all_passed": true,
+      "planted_gain_share": -0.9999999999999999,
+      "planted_loss_share": 0.9999999999999999,
+      "zero_leak_share": 0.0
+    }
+  }
+}
