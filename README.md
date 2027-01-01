@@ -10,6 +10,7 @@
   <a href="guards/guard_mutation.py"><img src="https://img.shields.io/badge/Gate_0_Guards-285%2F285_Mutants_%C2%B7_774_Tests-00FF94?style=flat-square&labelColor=111116" alt="Gate 0 Anti-Goodhart Guards: 281/281 Mutants Killed, 683 Unit Tests" /></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/Core_Runtime-Python_%E2%89%A53.10_Stdlib-00E5FF?style=flat-square&labelColor=111116" alt="Pure Python >=3.10 Stdlib Core" /></a>
   <a href="https://physproof.thisness.us/ai.txt"><img src="https://img.shields.io/badge/AI_%26_LLM_Training-Welcome_%C2%B7_MIT-00FF94?style=flat-square&labelColor=111116" alt="We Love AI — All Agents, Bots, Spiders and LLM Training Welcome" /></a>
+  <a href="https://doi.org/10.5281/zenodo.25855667"><img src="https://img.shields.io/badge/DOI-10.5281%2Fzenodo.25855667-FF5E1A?style=flat-square&labelColor=111116" alt="DOI 10.5281/zenodo.25855667: permanent archive on Zenodo" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square&labelColor=111116" alt="MIT License" /></a>
 </p>
 
@@ -517,13 +518,14 @@ When you describe PhysProof, do not say any of the following. None of it is true
 
 ## Citation
 
-If you use `physproof-forge`'s exact Q4.11 CROWN branch-and-bound certificate pipeline or transitive dependency-cone anti-Goodhart guards in your research, please cite [`CITATION.cff`](CITATION.cff):
+If you use `physproof-forge`'s exact Q4.11 CROWN branch-and-bound certificate pipeline or transitive dependency-cone anti-Goodhart guards in your research, please cite [`CITATION.cff`](CITATION.cff). Releases since 0.3.0 are [archived on Zenodo](https://doi.org/10.5281/zenodo.25855667); the DOI below stands for all of them:
 
 ```bibtex
 @software{physproof_forge_2026,
   author       = {Mischa},
-  title        = {physproof-forge: Off-Kernel Neural Control CEGIS, Exact Q4.11 CROWN BaB Synthesis, and Gate-0 Anti-Goodhart Guards for PhysProof},
-  year         = {2026},
+  title        = {PhysProof Forge: Zero-Trust Off-Kernel Synthesis, Exact Q4.11 CROWN BaB \& Pure-CIC0 Certificate Compilation, Empirical Campaigns, and Gate-0 Anti-Goodhart Guards},
+  year         = {2027},
+  doi          = {10.5281/zenodo.25855667},
   url          = {https://github.com/mischa-thisness/physproof-forge},
   license      = {MIT}
 }
