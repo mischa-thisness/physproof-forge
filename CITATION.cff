@@ -397,3 +397,27 @@ references:
     year: 2015
     doi: "10.1038/nature15759"
     scope: "E4 Bell-test provenance and clean-room dataset licensing boundary."
+  - type: unpublished
+    title: "Is dark energy nothing but counting noise? A converged Bayesian test of Everpresent Lambda (Model 1) with DESI DR2 and supernovae"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+        orcid: "https://orcid.org/0009-0007-6862-8864"
+    year: 2027
+    date-released: 2027-01-01
+    doi: "10.5281/zenodo.25858954"
+    url: "https://physproof.thisness.us/papers/dark-energy.pdf"
+    license: CC-BY-4.0
+    scope: "Companion unreviewed Zenodo preprint (CC BY 4.0) in the PhysProof Zenodo community reporting the tempered SMC Bayesian test of Everpresent Lambda Model 1 (concept DOI 10.5281/zenodo.25858953)."
+  - type: unpublished
+    title: "Two programs kept apart, proved down to the processor's Verilog text"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+        orcid: "https://orcid.org/0009-0007-6862-8864"
+    year: 2027
+    date-released: 2027-01-01
+    doi: "10.5281/zenodo.25858984"
+    url: "https://physproof.thisness.us/papers/two-programs-kept-apart.pdf"
+    license: CC-BY-4.0
+    scope: "Companion unreviewed Zenodo preprint (CC BY 4.0) in the PhysProof Zenodo community reporting Lean 4 noninterference and liveness proofs down to RISC-V Verilog text (concept DOI 10.5281/zenodo.25858983)."
