@@ -49,7 +49,7 @@ class TestCQGravityWindowComputation(unittest.TestCase):
         self.assertEqual(ts["best_all_incl_differential"], "Asenbaum '17")
         # Zero >2% FOM discrepancies across all 46 PRR 6, 033076 rows
         self.assertEqual(ts["prr_fom_audit_flagged_ids"], [])
-        # PRR fixed Monteiro '20 N, leaving only Cavendish 1798 order-of-magnitude benchmark flagged vs molar mass
+        # PRR updated Monteiro '20 N, leaving only Cavendish 1798 order-of-magnitude benchmark flagged vs molar mass
         self.assertEqual(ts["prr_n_molar_flagged_ids"], ["cavendish_1798"])
         self.assertIn("monteiro_20", ts["arxiv_v1_n_molar_flagged_ids"])
 
@@ -57,7 +57,7 @@ class TestCQGravityWindowComputation(unittest.TestCase):
         self.assertEqual(diff["only_changed_row"], "Monteiro '20")
         self.assertAlmostEqual(diff["prr_2024_fom"], 24.6, places=1)
         self.assertAlmostEqual(diff["arxiv_v1_fom"], 197.0, places=1)
-        self.assertAlmostEqual(diff["recomputed_prr_fom"], 24.6697, delta=0.1)
+        self.assertAlmostEqual(diff["recomputed_prr_fom"], 24.6721, delta=1e-3)
 
     def test_dual_formula_parity_under_1e_10(self) -> None:
         summary = self.raw["dual_formula_summary"]

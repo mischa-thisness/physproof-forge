@@ -1011,7 +1011,7 @@ def evaluate_all_model_versions(
             "kg s",
             "FOM_direct * (1e-1 / 1e14)", "1e-1 * (FOM_direct / FOM_cavendish)",
             v2_dir_pub_a, v2_dir_pub_b,
-            "Matches Janse Eq. (4) order-of-magnitude upper bound ~10^-16 kg s (exact 2.98e-16 kg s)",
+            "Matches Janse Eq. (4) order-of-magnitude upper bound ~10^-16 kg s (exact 2.97e-16 kg s)",
         )
     )
     v2_all_pub = fom_all * v2_pub_scale
@@ -1042,9 +1042,9 @@ def evaluate_all_model_versions(
             "Under Oppenheim/Janse's published order-of-magnitude normalization (Cavendish 1e14 -> 1e-1 kg s, "
             "lower bound 1e-25 kg s, Fig. 1 threshold FOM=1e-10 m^2/s^3): direct Earth (Gisler '22) leaves "
             "9.47 decades open (Janse Eq. (4) rounds to 1e-16..1e-25 = 9 decades), while differential Rb atom "
-            "interferometry (Asenbaum '17, 2.41e-11) drops 0.62 decades (4.15x) below 1e-10 — conditional on "
+            "interferometry (Asenbaum '17, 2.41e-11) drops 0.62 decades (4.14x) below 1e-10 — conditional on "
             "unresolved relative-motion & same-experiment applicability caveats. Note: exact SI with m_N=m_p "
-            "shifts upper bound up by 224x (see V2_exact_si_nucleon)."
+            "shifts upper bound up by 134.2x (see V2_exact_si_nucleon)."
         ),
         citations=("arXiv:2403.08912", "10.1103/PhysRevResearch.6.033076", "10.1038/s41467-023-43348-2"),
     )
@@ -1060,7 +1060,7 @@ def evaluate_all_model_versions(
             "V2 ultra-local discrete Cavendish upper bound (exact SI m_N=m_p, r_N=1 fm)", "kg s",
             "(FOM_cav * r_N^4) / (m_p * G^2)", "exp(ln(FOM) + 4*ln(r_N) - ln(m_p) - 2*ln(G))",
             v2_si_cav_a, v2_si_cav_b,
-            "224.5x higher than Nat. Commun. Eq. (46) printed 1e-1 kg s (which reflects heavy nucleus m_N~1e-25 kg)",
+            "134.2x higher than Nat. Commun. Eq. (46) printed 1e-1 kg s (which reflects heavy nucleus m_N~1e-25 kg)",
         )
     )
     v2_si_dir = (fom_dir * (r_n_m**4)) / (M_PROTON_SI * (g_val**2))
@@ -1109,7 +1109,7 @@ def evaluate_all_model_versions(
             "kg^2 s m^-1",
             "FOM_direct * (1e-9 / 1e14)", "1e-9 * (FOM_direct / FOM_cavendish)",
             v3_dir_pub_a, v3_dir_pub_b,
-            "Matches Janse Eq. (5) order-of-magnitude upper bound ~10^-24 (exact 2.98e-24 kg^2 s m^-1)",
+            "Matches Janse Eq. (5) order-of-magnitude upper bound ~10^-24 (exact 2.97e-24 kg^2 s m^-1)",
         )
     )
     v3_all_pub = fom_all * v3_pub_scale
@@ -1139,7 +1139,7 @@ def evaluate_all_model_versions(
         caveats=(
             "Under Oppenheim/Janse's published Eq. (47)/(5) scale (1e-9..1e-35, 26 decades at Cavendish, "
             "Fig. 1 threshold FOM=1e-12 m^2/s^3): survives in BOTH subsets — 11.47 decades open under direct "
-            "Earth (Gisler '22; Janse Eq. (5) rounds to 11 decades) and 1.38 decades (24.1x) open even under "
+            "Earth (Gisler '22; Janse Eq. (5) rounds to 11 decades) and 1.38 decades (24.2x) open even under "
             "differential Asenbaum '17. Under arXiv:2203.01982v1 lower bound (1e-40), 5 additional decades open."
         ),
         citations=("arXiv:2403.08912", "10.1103/PhysRevResearch.6.033076", "10.1038/s41467-023-43348-2"),
@@ -1187,9 +1187,9 @@ def evaluate_all_model_versions(
         caveats=(
             "Exact substitution into Nat. Commun. Eq. (47) with r_N=1 fm gives Cavendish upper 2.25e-11 (vs "
             "printed 1e-9) and lower N_lam M_lam^2/(R_lam lam) = 1e-34 (vs printed 1e-35), shifting FOM closure "
-            "up to 4.45e-10 m^2/s^3 (direct Earth Gisler '22 still leaves 8.83 decades open, while Asenbaum '17 "
+            "up to 4.45e-10 m^2/s^3 (direct Earth Gisler '22 still leaves 8.82 decades open, while Asenbaum '17 "
             "would cross by 1.27 decades). Replacing r_N=1 fm with real material nuclear radius r_N=1.2 A^(1/3) fm "
-            "(~3.3 fm for Si3N4, ~5.3 fm for Rb) multiplies r_N^3 by 35-250x and re-opens the window even for Asenbaum '17."
+            "(~3.3 fm for Si3N4, ~5.3 fm for Rb) multiplies r_N^3 by 35-148x and re-opens the window even for Asenbaum '17."
         ),
         citations=("arXiv:2403.08912", "10.1038/s41467-023-43348-2"),
     )
@@ -1544,7 +1544,7 @@ def compute_thermal_and_closure_targets(
             "Gisler '22 thermal-limited FOM_D2 (T=46 mK, f0=1.41 MHz, Q=2.41e9)", "m^2 s^-3",
             "(4 k_B T m omega_0 / Q) * N / m^2", "8 pi k_B T f_0 / (m_N_avg * Q)",
             fom_th_gis_a, fom_th_gis_b,
-            "Confirms Gisler '22 is thermally limited (sqrt(S_F^th) ~ 9.6 zN/sqrt(Hz))",
+            "Confirms Gisler '22 is thermally limited (sqrt(S_F^th) ~ 9.32 zN/sqrt(Hz))",
         )
     )
 
@@ -1630,16 +1630,18 @@ def compute_thermal_and_closure_targets(
             "Spaceborne drag-free Au-Pt test masses (ESA LISA Pathfinder / LISA Consortium)",
             arm,
             "Phys. Rev. Lett. 120, 061101 (2018); arXiv:2402.07571 (LISA Definition Study)",
-            "Differential + off-Earth L1/heliocentric Phi_b caveat; ~4.75 decades above V2 closure, ~6.75 above V3",
+            "Differential + off-Earth L1/heliocentric Phi_b caveat; ~5.25 decades above V2 closure, ~7.25 above V3",
         ),
         (
             "atom_interferometry_stanford_magis",
             "Long-baseline cold-atom interferometry (Stanford: Kasevich; Fermilab: MAGIS-100)",
             by_id["asenbaum_17"],
             "Phys. Rev. Lett. 118, 183602 (2017); arXiv:2104.02835 (MAGIS-100)",
-            "Differential phase-shift & same-experiment caveat; already 4.15x below published V2 Fig. 1 line, 24.1x above V3",
+            "Differential phase-shift & same-experiment caveat; already 4.14x below published V2 Fig. 1 line, 24.2x above V3",
         ),
     )
+
+    ped25_v2_tightening = (172_000.0 * AMU_SI / (160.0 / (2.0 * 0.983))) / OPP_V2_LOWER_GERLICH
 
     for pid, name, row, cit, note in platform_specs:
         m_n_avg = float(row["mean_nuclear_mass_kg"])
@@ -1648,7 +1650,7 @@ def compute_thermal_and_closure_targets(
         # Target acceleration ASD sqrt(S_a) = sqrt(FOM_target / N)
         req_sa_v2 = math.sqrt(OPP_V2_FOM_CLOSURE_FIG1 / n_used)
         req_sa_v3 = math.sqrt(OPP_V3_FOM_CLOSURE_FIG1 / n_used)
-        req_sa_v2_ped25 = math.sqrt((OPP_V2_FOM_CLOSURE_FIG1 * 35.09) / n_used)
+        req_sa_v2_ped25 = math.sqrt((OPP_V2_FOM_CLOSURE_FIG1 * ped25_v2_tightening) / n_used)
         req_q_over_tf_v2 = (8.0 * math.pi * KB_SI) / (m_n_avg * OPP_V2_FOM_CLOSURE_FIG1)
         req_q_over_tf_v3 = (8.0 * math.pi * KB_SI) / (m_n_avg * OPP_V3_FOM_CLOSURE_FIG1)
         closure_platforms.append(
