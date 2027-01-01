@@ -17,6 +17,7 @@ from campaigns.r8_teach_baselines import (
     ABSTENTION_DOMAIN_FRAC_GRID,
     AUTONOMOUS_RSI_DEFAULT_ENABLED,
     CORE_UBIQUITOUS_PRIMITIVES,
+    DEFAULT_PRIMITIVE_CONSTANTS,
     EPISTEMIC_LABEL,
     KERNEL_AUTHORITY,
     UBIQUITOUS_DOC_FREQ_THRESHOLD,
@@ -34,6 +35,7 @@ from campaigns.r8_teach_baselines import (
     anonymize_corpus_and_goal,
     anonymize_corpus_and_goals,
     assert_no_test_split_leakage,
+    build_module_imports_map,
     coerce_goal_record,
     compute_abstention_features,
     evaluate_finder,
@@ -569,7 +571,21 @@ class TestFiveBaselineFinders(unittest.TestCase):
                 self.assertTrue(all(n in causal_pool for n, _ in gated))
                 self.assertEqual(finder.rank(goal_dict, k=0), [])
 
-        # C4: `PhysProof.ThirdParty.*` is NOT hard-excluded (matches `r8_teach_extract.py` candidate pool)
+        # C4 + Minor Polish #1: `PhysProof.ThirdParty.*` is NOT hard-excluded;
+        # BOTH exact `"PhysProof.Validation"` and `"PhysProof.Validation.*"` ARE excluded!
+        corpus_with_exact_val = list(self.corpus) + [
+            PremiseRecord(
+                name="PhysProof.Validation.exact_val_cheat",
+                module="PhysProof.Validation",
+                kind="theorem",
+                statement="theorem exact_val_cheat : PhysProof.Quantum.chshWrapper x ≤ 3",
+                constants=("PhysProof.Quantum.chshWrapper",),
+                usage_count=900,
+            )
+        ]
+        for finder in (BM25Finder(corpus_with_exact_val), MostUsedFinder(corpus_with_exact_val)):
+            self.assertNotIn("PhysProof.Validation.exact_val_cheat", [n for n, _ in finder.rank(goal_dict, k=10)])
+
         tp_goal = GoalRecord(
             goal_id="tp_query",
             statement="theorem tp_query (x : Nat) : PhysProof.ThirdParty.External.thirdPartyEigenGap x > 0",
@@ -579,6 +595,118 @@ class TestFiveBaselineFinders(unittest.TestCase):
         for finder in (BM25Finder(self.corpus), NameMatchFinder(self.corpus), TwoStepSearchFinder(self.corpus)):
             names = [n for n, _ in finder.rank(tp_goal, k=5)]
             self.assertIn("PhysProof.ThirdParty.External.thirdPartySpectralLemma", names)
+
+    def test_cross_schema_teach1_jsonl_rhs_unfolding_and_causal_decl_index(self) -> None:
+        # V2-C1B: Feed verbatim `r8_teach_extract.py` `theorems.jsonl` + `defs.jsonl` dicts
+        # (type-only `statement`, `rhs_constants`, `module_imports`, `decl_index`, `type_graph`, `used_theorems`)
+        # into ALL 5 baselines!
+        defs_jsonl = [
+            {
+                "record_type": "def",
+                "module": "PhysProof.Quantum.RealDefs",
+                "name": "PhysProof.Quantum.realChshOp",
+                "kind": "def",
+                "decl_index": 0,
+                # Type-signature-only statement (does NOT mention `realInnerKernel`!)
+                "statement": "Nat → Nat",
+                "constants": ["Nat"],
+                "rhs_constants": ["PhysProof.Quantum.realInnerKernel"],
+                "module_imports": ["PhysProof.Quantum.RealBounds"],
+            },
+        ]
+        theorems_jsonl = [
+            {
+                "record_type": "theorem",
+                "module": "PhysProof.Quantum.RealBounds",
+                "name": "PhysProof.Quantum.realInnerKernel_bound",
+                "decl_kind": "thm",
+                "decl_index": 0,
+                "statement": "∀ (x : Nat), PhysProof.Quantum.realInnerKernel x ≤ 2",
+                "constants": ["PhysProof.Quantum.realInnerKernel", "Nat"],
+                "module_imports": [],
+                "type_graph": _sample_expr_graph("PhysProof.Quantum.realInnerKernel", "Nat"),
+                "used_theorems": [],
+                "usage_count": 15,
+            },
+            # Same-module earlier theorem (`decl_index = 1 < goal.decl_index = 3`) -> CAUSALLY ALLOWED!
+            {
+                "record_type": "theorem",
+                "module": "PhysProof.Quantum.RealApp",
+                "name": "PhysProof.Quantum.earlierSameModLemma",
+                "decl_kind": "defn_prop",
+                "decl_index": 1,
+                "statement": "∀ (x : Nat), PhysProof.Quantum.realChshOp x ≤ 4",
+                "constants": ["PhysProof.Quantum.realChshOp", "Nat"],
+                "module_imports": ["PhysProof.Quantum.RealDefs"],
+                "type_graph": _sample_expr_graph("PhysProof.Quantum.realChshOp", "Nat"),
+                "used_theorems": ["PhysProof.Quantum.realInnerKernel_bound"],
+                "usage_count": 20,
+            },
+            # Same-module later theorem (`decl_index = 5 >= goal.decl_index = 3`) -> MUST BE EXCLUDED CAUSALLY!
+            {
+                "record_type": "theorem",
+                "module": "PhysProof.Quantum.RealApp",
+                "name": "PhysProof.Quantum.futureSameModLemma",
+                "decl_kind": "thm",
+                "decl_index": 5,
+                "statement": "∀ (x : Nat), PhysProof.Quantum.realChshOp x ≤ 3",
+                "constants": ["PhysProof.Quantum.realChshOp", "Nat"],
+                "module_imports": ["PhysProof.Quantum.RealDefs"],
+                "type_graph": _sample_expr_graph("PhysProof.Quantum.realChshOp", "Nat"),
+                "used_theorems": ["PhysProof.Quantum.realInnerKernel_bound"],
+                "usage_count": 99,
+            },
+        ]
+        corpus = defs_jsonl + theorems_jsonl
+        goal_jsonl = {
+            "record_type": "theorem",
+            "module": "PhysProof.Quantum.RealApp",
+            "name": "PhysProof.Quantum.targetSameModGoal",
+            "decl_kind": "thm",
+            "decl_index": 3,
+            "statement": "∀ (x : Nat), PhysProof.Quantum.realChshOp x ≤ 3",
+            "constants": ["PhysProof.Quantum.realChshOp", "Nat"],
+            "module_imports": ["PhysProof.Quantum.RealDefs"],
+            "type_graph": _sample_expr_graph("PhysProof.Quantum.realChshOp", "Nat"),
+            "used_theorems": ["PhysProof.Quantum.realInnerKernel_bound", "PhysProof.Quantum.earlierSameModLemma"],
+            "split": "practice",
+        }
+
+        mod_map = build_module_imports_map(corpus)
+        self.assertEqual(mod_map["PhysProof.Quantum.RealDefs"], ("PhysProof.Quantum.RealBounds",))
+
+        # NO manual `module_imports=` passed: TwoStepSearchFinder builds it from `defs_jsonl`/`theorems_jsonl`!
+        two_step = TwoStepSearchFinder(corpus, expand_defs=True, max_depth=2)
+        trace = two_step.rank_with_trace(goal_jsonl, k=5)
+        ts_names = [n for n, _ in trace["ranked"]]
+        self.assertIn("PhysProof.Quantum.realInnerKernel_bound", ts_names)
+        self.assertIn("PhysProof.Quantum.realInnerKernel_bound", trace["pass2_hits"])
+        self.assertIn("PhysProof.Quantum.RealBounds", trace["scanned_modules"])
+        self.assertIn("PhysProof.Quantum.earlierSameModLemma", ts_names)
+        self.assertNotIn("PhysProof.Quantum.futureSameModLemma", ts_names)
+
+        # ALL 5 baselines respect same-module causal `decl_index` exclusion!
+        all_five = [
+            BM25Finder(corpus),
+            NameMatchFinder(corpus),
+            HybridBM25NameFinder(corpus),
+            two_step,
+            MostUsedFinder(corpus),
+        ]
+        for finder in all_five:
+            names = [n for n, _ in finder.rank(goal_jsonl, k=5)]
+            with self.subTest(finder=finder.name):
+                self.assertNotIn("PhysProof.Quantum.futureSameModLemma", names)
+                self.assertIn("PhysProof.Quantum.earlierSameModLemma", names)
+
+        # Anonymizer also anonymizes `rhs_constants` and strips `module_imports`/`decl_index`
+        anon = anonymize_corpus_and_goal(corpus, goal_jsonl, salt="cross-schema-anon")
+        self.assertIn("PhysProof.Quantum.realInnerKernel", anon.symbol_map)
+        anon_def = next(r for r in anon.corpus if r.kind == "def")
+        self.assertEqual(anon_def.rhs_constants, (anon.symbol_map["PhysProof.Quantum.realInnerKernel"],))
+        self.assertEqual(anon_def.module_imports, ())
+        self.assertIsNone(anon_def.decl_index)
+        self.assertIsNone(anon.goal.decl_index)
 
     def test_type_graph_only_extract_records_supported_across_finders(self) -> None:
         # C4: Records straight from `r8_teach_extract.py` (only `type_graph`, no `statement` string!)
@@ -657,7 +785,12 @@ class TestFiveBaselineFinders(unittest.TestCase):
         self.assertIn("bell", toks)
         self.assertIn("chsh", toks)
         self.assertIn("bound2", toks)
-        self.assertEqual(split_identifier_tokens("C_00042"), ["c_00042"])
+        # V2-M2B: shared 6-digit + UNK + binder atomic tokens preserved intact
+        self.assertEqual(split_identifier_tokens("C_000042"), ["c_000042"])
+        self.assertEqual(split_identifier_tokens("C_UNK"), ["c_unk"])
+        self.assertEqual(split_identifier_tokens("L_000007"), ["l_000007"])
+        self.assertEqual(split_identifier_tokens("L_UNK"), ["l_unk"])
+        self.assertEqual(split_identifier_tokens("v0"), ["v0"])
 
     def test_bm25_name_hybrid_and_most_used_beat_random(self) -> None:
         rand_r5 = self._random_baseline_recall(self.practice_goals, k=5)
@@ -772,10 +905,22 @@ class TestNameHiddenAnonymization(unittest.TestCase):
         self.assertEqual(b1.goal, b2.goal)
         self.assertEqual(b1.corpus, b2.corpus)
 
-        # Every non-primitive constant maps to C_00001..
+        # Shared contract with `teach-1`: 9 pure logical primitives only; `Nat` anonymized too!
+        self.assertEqual(
+            DEFAULT_PRIMITIVE_CONSTANTS,
+            frozenset({"Eq", "Iff", "And", "Or", "Not", "True", "False", "Exists", "HEq"}),
+        )
+        self.assertIn("Nat", b1.symbol_map)
+
+        # Every non-primitive constant maps to 1-based 6-digit `C_000001`.. and literals to `L_000001`..
         for orig, opaque in b1.symbol_map.items():
-            self.assertRegex(opaque, r"^C_\d{5,}$")
+            self.assertRegex(opaque, r"^C_\d{6}$")
             self.assertNotEqual(orig, opaque)
+        for orig_lit, opaque_lit in b1.lit_map.items():
+            self.assertRegex(opaque_lit, r"^L_\d{6}$")
+            self.assertNotEqual(orig_lit, opaque_lit)
+        self.assertIn("nat:42", b1.lit_map)
+        self.assertIn("str:PhysProof.Quantum.goalSecretString", b1.lit_map)
 
         # Unique qualified & short names align to the exact same opaque ID
         self.assertEqual(
@@ -876,13 +1021,40 @@ class TestNameHiddenAnonymization(unittest.TestCase):
         bundle = anonymize_corpus_and_goal(self.corpus, goal, salt="proj-leak-check")
         proj_nodes = [n for n in bundle.goal.expr_graph["nodes"] if n["kind"] == "proj"]
         self.assertEqual(len(proj_nodes), 1)
-        self.assertRegex(proj_nodes[0]["type_name"], r"^C_\d{5,}$")
+        self.assertRegex(proj_nodes[0]["type_name"], r"^C_\d{6}$")
         self.assertNotIn("PhysProof", proj_nodes[0]["type_name"])
+        lit_nodes = [n for n in bundle.goal.expr_graph["nodes"] if n["kind"] == "lit"]
+        self.assertEqual(len(lit_nodes), 2)
+        for ln in lit_nodes:
+            self.assertRegex(ln["value"], r"^L_\d{6}$")
         self.assertTrue(
             verify_expr_graph_isomorphism(
                 goal.expr_graph, bundle.goal.expr_graph, bundle.symbol_map, lit_map=bundle.lit_map
             )
         )
+
+    def test_anonymizer_wipes_unicode_binders_strict_implicit_and_primitives(self) -> None:
+        # V2-M2B: Unicode binders `α`, `ψ`, `L₁` and `⦃...⦄` strict-implicit binders MUST be alpha-renamed
+        # to `v0, v1, v2`, and `Nat`/`Int`/`Real`/`List`/`H` anonymized to `C_000001`..
+        uni_goal = GoalRecord(
+            goal_id="unicode_binder_goal",
+            theorem_name="unicode_spectral_thm",
+            source_module="PhysProof.Quantum.UnicodeMod",
+            statement="theorem unicode_spectral_thm : ∀ {α : Type} ⦃ψ : H⦄ (L₁ : List α), PhysProof.Quantum.bellOp ψ L₁ = 42",
+            constants=("PhysProof.Quantum.bellOp", "H", "List"),
+            split="practice",
+        )
+        bundle = anonymize_corpus_and_goal(self.corpus[:4], uni_goal, salt="unicode-salt")
+        anon_stmt = bundle.goal.statement
+        for leaked in ("α", "ψ", "L₁", "List", "bellOp", "PhysProof", "Quantum", "unicode_spectral_thm", "42"):
+            self.assertNotIn(leaked, anon_stmt)
+        self.assertIn("{v0 : Type}", anon_stmt)
+        self.assertIn("⦃v1 : C_", anon_stmt)
+        self.assertIn("(v2 : C_", anon_stmt)
+        self.assertIn("v1 v2", anon_stmt)
+        self.assertIn("L_", anon_stmt)
+        self.assertIn("List", bundle.symbol_map)
+        self.assertRegex(bundle.symbol_map["List"], r"^C_\d{6}$")
 
     def test_name_match_degrades_to_chance_when_names_hidden_while_bm25_retains_structure(self) -> None:
         goals = [
@@ -1021,13 +1193,21 @@ class TestAntiLeakageAndAbstention(unittest.TestCase):
         self.assertTrue(dec_ts.show_premises)
         self.assertGreater(len(twostep_gate.rank(pp_goal, k=5)), 0)
 
-        # Scale invariance check: multiplying all scores by 100.0 leaves `scale_invariant_confidence` unchanged
+        # Scale invariance & smoothness across zero check (Minor Polish #2):
+        # multiplying all scores by 100.0 leaves confidence unchanged, and dipping slightly below 0
+        # causes no discontinuous jump!
         raw_a = [("a", 0.92), ("b", 0.30), ("c", 0.05), ("d", 0.01), ("e", 0.01)]
         raw_b = [(n, s * 100.0) for n, s in raw_a]
         f_a = compute_abstention_features(pp_goal, raw_a)
         f_b = compute_abstention_features(pp_goal, raw_b)
         self.assertAlmostEqual(f_a.scale_invariant_confidence, f_b.scale_invariant_confidence, places=6)
         self.assertAlmostEqual(f_a.top1_zscore, f_b.top1_zscore, places=6)
+
+        cos_pos = [("a", 0.80), ("b", 0.20), ("c", 0.10), ("d", 0.05), ("e", 0.00)]
+        cos_neg = [("a", 0.80), ("b", 0.20), ("c", 0.10), ("d", 0.05), ("e", -0.01)]
+        f_pos = compute_abstention_features(pp_goal, cos_pos)
+        f_neg = compute_abstention_features(pp_goal, cos_neg)
+        self.assertLess(abs(f_pos.scale_invariant_confidence - f_neg.scale_invariant_confidence), 0.01)
 
         def dummy_neural_finder(_g: GoalRecord, _k: int) -> list[tuple[str, float]]:
             return raw_a
@@ -1192,12 +1372,23 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertLessEqual(cl_conc["ci_low"], 0.0)
         self.assertFalse(cl_conc["ci_gt_zero"])
 
-        # Positive control for T1/T2/T3 self-improvement gate + M5 receipt invariants + model policy
+        # Positive control for all-5-baselines T1 + 3-arm T2 (ungated+gated+stratum) + T3 (g1+g3_ctrl) + M5
+        all_five_baselines = {
+            "bm25": base,
+            "name_match": [max(0.0, x - 0.02) for x in base],
+            "hybrid_bm25_name": [min(1.0, x + 0.01) for x in base],
+            "two_step_search": [min(1.0, x + 0.02) for x in base],
+            "most_used": [max(0.0, x - 0.05) for x in base],
+        }
         report = evaluate_t1_t2_t3_gates(
             t1_candidate_scores=cand_t1,
-            t1_baseline_scores=base,
-            t2_b_wins=6,
+            t1_baselines=all_five_baselines,
+            t2_b_wins=10,
             t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
             g3_scores=g3,
             g1_scores=base,
             g3_ctrl_scores=g3_ctrl,
@@ -1207,6 +1398,12 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             n_boot=2000,
         )
         self.assertTrue(report["all_passed"])
+        self.assertTrue(report["t1_retrieval_gate"]["all_5_baselines_checked"])
+        self.assertTrue(report["t1_retrieval_gate"]["beats_all_baselines"])
+        self.assertTrue(report["t1_retrieval_gate"]["meets_t1_gate"])
+        self.assertIn("module_clustered_ci", report["t1_retrieval_gate"]["per_baseline"]["two_step_search"])
+        self.assertEqual(report["t2_solve_rate_gate"]["t2_classification"], "LEARNED_RETRIEVAL_WIN")
+        self.assertTrue(report["t2_solve_rate_gate"]["meets_t2_gate"])
         self.assertIn("t3_self_improvement_gate", report)
         self.assertNotIn("t3_abstention_or_delta_gate", report)
         self.assertTrue(report["t3_self_improvement_gate"]["meets_t3_gate"])
@@ -1215,13 +1412,77 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertEqual(report["kernel_authority"], KERNEL_AUTHORITY)
         self.assertFalse(report["autonomous_rsi_default_enabled"])
         self.assertEqual(report["prover_model"], "Gemini Neon (XHigh)")
-        self.assertIn("module_clustered_ci", report["t1_retrieval_gate"])
         self.assertIn("g3_vs_g3_ctrl_module_clustered_ci", report["t3_self_improvement_gate"])
         assert_zero_pii(json.dumps(report, sort_keys=True), context="test_t1_t2_t3")
 
         # Invalid cluster count fails closed
         with self.assertRaises(TeachBaselinesError):
             module_clustered_bootstrap_ci([0.5, 0.6], [0.4, 0.5], ["OnlyMod", "OnlyMod"])
+
+    def test_t2_abstention_gate_only_gain_rejected(self) -> None:
+        # V2-C2B negative control (also kills `r8_teach_t2_gated_arm_check_disabled` mutant):
+        # vs_ungated = 13-0 (p < 0.05), vs_gated = 1-0 (p = 1.0), physproof = 1, mathlib = 12
+        # -> MUST return `meets_t2_gate == False` and `t2_classification == "ABSTENTION_GATE_ONLY_GAIN"`!
+        g1 = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
+        g3 = [min(1.0, x + 0.12) for x in g1]
+        g3_ctrl = [min(1.0, x + 0.02) for x in g1]
+        report = evaluate_t1_t2_t3_gates(
+            t1_candidate_scores=g3,
+            t1_baseline_scores=g1,
+            t2_b_wins=13,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=1,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=1,
+            t2_mathlib_net_wins=12,
+            g3_scores=g3,
+            g1_scores=g1,
+            g3_ctrl_scores=g3_ctrl,
+            n_boot=2000,
+        )
+        self.assertTrue(report["t2_solve_rate_gate"]["beats_two_step_ungated"])
+        self.assertFalse(report["t2_solve_rate_gate"]["beats_two_step_gated"])
+        self.assertFalse(report["t2_solve_rate_gate"]["meets_t2_gate"])
+        self.assertEqual(report["t2_solve_rate_gate"]["t2_classification"], "ABSTENTION_GATE_ONLY_GAIN")
+        self.assertFalse(report["all_passed"])
+
+        # Stratum regression check: beating both arms overall while regressing on Mathlib (-1) or PhysProof (0) fails T2
+        for pp_net, ml_net in ((0, 8), (8, -1)):
+            rep_strat = evaluate_t1_t2_t3_gates(
+                t1_candidate_scores=g3,
+                t1_baseline_scores=g1,
+                t2_b_wins=10,
+                t2_c_losses=0,
+                t2_vs_gated_b_wins=8,
+                t2_vs_gated_c_losses=0,
+                t2_physproof_net_wins=pp_net,
+                t2_mathlib_net_wins=ml_net,
+                g3_scores=g3,
+                g1_scores=g1,
+                g3_ctrl_scores=g3_ctrl,
+                n_boot=1000,
+            )
+            self.assertFalse(rep_strat["t2_solve_rate_gate"]["meets_t2_gate"])
+            self.assertEqual(rep_strat["t2_solve_rate_gate"]["t2_classification"], "STRATUM_REGRESSION_BLOCKED")
+
+        # All-5-baselines T1 check fails if candidate fails even ONE baseline
+        rep_one_fail = evaluate_t1_t2_t3_gates(
+            t1_candidate_scores=g3,
+            t1_baselines={"bm25": g1, "name_match": g1, "hybrid_bm25_name": g1, "two_step_search": g3, "most_used": g1},
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            g3_scores=g3,
+            g1_scores=g1,
+            g3_ctrl_scores=g3_ctrl,
+            n_boot=1000,
+        )
+        self.assertFalse(rep_one_fail["t1_retrieval_gate"]["beats_all_baselines"])
+        self.assertFalse(rep_one_fail["t1_retrieval_gate"]["meets_t1_gate"])
+        self.assertFalse(rep_one_fail["all_passed"])
 
     def test_t3_self_improvement_gate_rejects_unbeaten_g3_ctrl_and_banned_models(self) -> None:
         # Negative control for `r8_teach_t3_ctrl_gate_disabled`:
@@ -1232,8 +1493,12 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         report = evaluate_t1_t2_t3_gates(
             t1_candidate_scores=g3,
             t1_baseline_scores=g1,
-            t2_b_wins=6,
+            t2_b_wins=10,
             t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
             g3_scores=g3,
             g1_scores=g1,
             g3_ctrl_scores=g3_ctrl_tied,
@@ -1251,8 +1516,12 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
                     evaluate_t1_t2_t3_gates(
                         t1_candidate_scores=g3,
                         t1_baseline_scores=g1,
-                        t2_b_wins=6,
+                        t2_b_wins=10,
                         t2_c_losses=0,
+                        t2_vs_gated_b_wins=7,
+                        t2_vs_gated_c_losses=0,
+                        t2_physproof_net_wins=5,
+                        t2_mathlib_net_wins=2,
                         g3_scores=g3,
                         g1_scores=g1,
                         g3_ctrl_scores=g1,

@@ -5470,6 +5470,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_baselines.TestNameHiddenAnonymization.test_anonymizer_blocks_proj_fvar_lit_and_binder_leaks",
         description="Disables proj.type_name anonymization in _rewrite_expr_graph allowing PhysProof type names to leak",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_t2_gated_arm_check_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor="    t2_passed = bool(beats_ungated and beats_gated and stratum_ok)",
+        replacement="    t2_passed = bool(beats_ungated and stratum_ok)  # mutant bypassed two_step_gated check",
+        positive_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_module_clustered_bootstrap_ci_and_positive_t1_t2_t3_gates",
+        negative_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_t2_abstention_gate_only_gain_rejected",
+        description="Disables T2 two_step_gated comparison allowing ABSTENTION_GATE_ONLY_GAIN to pass as a learned retrieval win",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_causal_decl_index_guard_disabled",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor="        if (\n            goal.source_module\n            and cand.module == goal.source_module\n            and goal.decl_index is not None\n            and cand.decl_index is not None\n            and cand.decl_index >= goal.decl_index\n        ):",
+        replacement="        if False and (\n            goal.source_module\n            and cand.module == goal.source_module\n            and goal.decl_index is not None\n            and cand.decl_index is not None\n            and cand.decl_index >= goal.decl_index\n        ):",
+        positive_test="tests.test_r8_teach_baselines.TestFiveBaselineFinders.test_uniform_rank_api_unified_exclusions_and_allowed_candidates",
+        negative_test="tests.test_r8_teach_baselines.TestFiveBaselineFinders.test_cross_schema_teach1_jsonl_rhs_unfolding_and_causal_decl_index",
+        description="Disables same-module causal decl_index exclusion allowing future same-module declarations to leak into premise rankings",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

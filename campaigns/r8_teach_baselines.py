@@ -78,9 +78,9 @@ FORBIDDEN_GOAL_KEYS: frozenset[str] = frozenset(
         "reference_proof",
     }
 )
-# Unified exclusion with `campaigns/r8_teach_extract.py`: exclude `PhysProof.Validation.*` only
-# so baselines and neural models share the exact same candidate pool (never dropping ThirdParty).
-FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation.",)
+# Unified exclusion with `campaigns/r8_teach_extract.py`: exclude `PhysProof.Validation`
+# and `PhysProof.Validation.*` only (never dropping `PhysProof.ThirdParty.*`).
+FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation",)
 
 DEF_LIKE_KINDS: frozenset[str] = frozenset({"def", "abbrev", "structure", "inductive", "class"})
 DOMAIN_ORIGINS: frozenset[str] = frozenset({"physproof", "tauceti"})
@@ -131,8 +131,14 @@ UBIQUITOUS_DOC_FREQ_THRESHOLD: float = 0.05  # > 5% of all theorems in snapshot
 ABSTENTION_DOMAIN_FRAC_GRID: tuple[float, ...] = (0.0, 0.05, 0.20)
 ABSTENTION_CONFIDENCE_GRID: tuple[float, ...] = (0.0, 0.05, 0.10, 0.15, 0.25, 0.35, 0.50, 0.70)
 
-# Core Lean logical/type/syntax primitives preserved by name-hidden anonymization
+# Shared anonymizer contract with `teach-1`: pure logical connectives only
+# (`Nat`, `Int`, `Real`, `List`, etc. are anonymized to `C_000001`.. too!).
 DEFAULT_PRIMITIVE_CONSTANTS: frozenset[str] = frozenset(
+    {"Eq", "Iff", "And", "Or", "Not", "True", "False", "Exists", "HEq"}
+)
+
+# Lean surface syntax keywords preserved ONLY when parsing/rewriting statement text (not Expr const nodes)
+_LEAN_SYNTAX_KEYWORDS: frozenset[str] = frozenset(
     {
         "theorem",
         "lemma",
@@ -160,31 +166,6 @@ DEFAULT_PRIMITIVE_CONSTANTS: frozenset[str] = frozenset(
         "Prop",
         "Type",
         "Sort",
-        "True",
-        "False",
-        "And",
-        "Or",
-        "Not",
-        "Eq",
-        "Ne",
-        "Iff",
-        "Exists",
-        "HEq",
-        "Nat",
-        "Int",
-        "Bool",
-        "Unit",
-        "PUnit",
-        "Empty",
-        "PEmpty",
-        "Prod",
-        "Sum",
-        "Sigma",
-        "Subtype",
-        "List",
-        "Option",
-        "Char",
-        "String",
     }
 )
 
@@ -305,30 +286,35 @@ _TWOSTEP_STOP_IDENTIFIERS: frozenset[str] = frozenset(
     }
 )
 
-_ANON_CONST_RE = re.compile(r"^C_\d{5,}$")
-_ANON_STR_LIT_RE = re.compile(r"^S_\d{5,}$")
+_ANON_CONST_RE = re.compile(r"^(?:C_\d{6}|C_UNK)$")
+_ANON_LIT_RE = re.compile(r"^(?:L_\d{6}|L_UNK)$")
 _ANON_BINDER_RE = re.compile(r"^v\d+$")
-_DOTTED_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*(?:\.[A-Za-z_][A-Za-z0-9_']*)*")
-_SIMPLE_IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_']*")
+_UNICODE_SUB_SUP = r"\u2070-\u209f\u00b2\u00b3\u00b9"
+_IDENT_START = r"[^\W\d]"
+_IDENT_CONT = rf"(?:\w|'|[₀-₉⁰-⁹ₐ-ₜ{_UNICODE_SUB_SUP}])"
+_IDENT_ATOM = rf"{_IDENT_START}{_IDENT_CONT}*"
+_DOTTED_IDENT_RE = re.compile(rf"{_IDENT_ATOM}(?:\.{_IDENT_ATOM})*")
+_SIMPLE_IDENT_RE = re.compile(_IDENT_ATOM)
 _MATH_SYMBOL_RE = re.compile(
-    r"(<->|->|<=|>=|!=|/\\|\\/|:=|[≤≥≠∀∃→↔∧∨¬∑∏∫∈∉⊆⊂∩∪‖⟨⟩⊗⊕∘∞ℝℂℕℤℚ#])"
+    r"(<->|->|<=|>=|!=|/\\|\\/|:=|[≤≥≠∀∃→↔∧∨¬∑∏∫∈∉⊆⊂∩∪‖⟨⟩⊗⊕∘∞#])"
 )
 _CAMEL_BOUNDARY_1_RE = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _DECL_HEADER_NAME_RE = re.compile(
-    r"^(\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
-    r"(theorem|lemma|def|abbrev|structure|inductive|class)\s+)([A-Za-z_][A-Za-z0-9_'.]*)\b"
+    rf"^(\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
+    rf"(theorem|lemma|def|abbrev|structure|inductive|class)\s+)({_IDENT_ATOM}(?:\.{_IDENT_ATOM})*)"
 )
 _GOAL_THM_HEADER_RE = re.compile(
-    r"^\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
-    r"(?:theorem|lemma)\s+[A-Za-z_][A-Za-z0-9_'.]*\b\s*"
+    rf"^\s*(?:@\[[^\]]+\]\s*)*(?:(?:noncomputable|private|protected|scoped|local)\s+)*"
+    rf"(?:theorem|lemma)\s+{_IDENT_ATOM}(?:\.{_IDENT_ATOM})*\s*"
 )
-_BINDER_GROUP_RE = re.compile(r"[\(\{\[]\s*([A-Za-z_][A-Za-z0-9_'\s]*?)\s*:")
+_BINDER_GROUP_RE = re.compile(rf"[\(\{{\[⦃]\s*({_IDENT_ATOM}(?:\s+{_IDENT_ATOM})*)\s*:")
 _QUANTIFIER_BINDER_RE = re.compile(
-    r"(?:∀|∃|\bforall\b|\bfun\b)\s+([A-Za-z_][A-Za-z0-9_'\s]*?)(?:\s*[:,⇒]|=>)"
+    rf"(?:∀|∃|\bforall\b|\bfun\b)\s+({_IDENT_ATOM}(?:\s+{_IDENT_ATOM})*)(?:\s*[:,⇒]|=>)"
 )
-_LET_BINDER_RE = re.compile(r"\blet\s+([A-Za-z_][A-Za-z0-9_']*)\b")
+_LET_BINDER_RE = re.compile(rf"\blet\s+({_IDENT_ATOM})")
 _STRING_LIT_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+_STANDALONE_NAT_LIT_RE = re.compile(r"(?<![\w.])\d+(?!\w)")
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +330,7 @@ class SplitLeakageError(TeachBaselinesError):
 
 def _is_forbidden_module(module_name: str) -> bool:
     mod = str(module_name or "").strip()
-    return any(mod.startswith(pref) for pref in FORBIDDEN_MODULE_PREFIXES)
+    return any(mod == pref or mod.startswith(pref + ".") for pref in FORBIDDEN_MODULE_PREFIXES)
 
 
 def _infer_origin(module_name: str, decl_name: str = "", library: str = "") -> str:
@@ -492,6 +478,9 @@ class PremiseRecord:
     kind: str = "theorem"
     statement: str = ""
     constants: tuple[str, ...] = ()
+    rhs_constants: tuple[str, ...] = ()
+    module_imports: tuple[str, ...] = ()
+    decl_index: int | None = None
     expr_graph: Mapping[str, Any] | None = None
     usage_count: int = 0
     is_ubiquitous: bool = False
@@ -517,6 +506,7 @@ class GoalRecord:
     source_module: str = ""
     imports: tuple[str, ...] = ()
     constants: tuple[str, ...] = ()
+    decl_index: int | None = None
     expr_graph: Mapping[str, Any] | None = None
     split: str = "practice"
     gold_premises: tuple[str, ...] = ()
@@ -527,13 +517,21 @@ class GoalRecord:
 
 def _normalize_decl_kind(raw_kind: str) -> str:
     k = str(raw_kind or "theorem").strip().lower()
-    if k in ("thm", "theorem"):
+    if k in ("thm", "theorem", "defn_prop"):
         return "theorem"
     if k == "lemma":
         return "lemma"
     if k in ("def", "defn", "definition"):
         return "def"
     return k or "theorem"
+
+
+def _coerce_optional_decl_index(raw: Any, *, context: str) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise TeachBaselinesError(f"{context}: decl_index must be a non-negative int (got {raw!r}).")
+    return int(raw)
 
 
 def _merge_explicit_and_graph_constants(
@@ -554,6 +552,32 @@ def _merge_explicit_and_graph_constants(
     return tuple(out)
 
 
+def build_module_imports_map(
+    records: Sequence[PremiseRecord | GoalRecord | Mapping[str, Any]],
+) -> dict[str, tuple[str, ...]]:
+    """Aggregate `module -> direct imports` from `theorems.jsonl` / `defs.jsonl` / record objects."""
+    by_mod: dict[str, set[str]] = {}
+    for rec in records:
+        if isinstance(rec, PremiseRecord):
+            mod = rec.module.strip()
+            imps = rec.module_imports
+        elif isinstance(rec, GoalRecord):
+            mod = rec.source_module.strip()
+            imps = rec.imports
+        elif isinstance(rec, Mapping):
+            mod = str(rec.get("module") or rec.get("source_module") or "").strip()
+            raw_imps = rec.get("module_imports") or rec.get("imports") or ()
+            imps = tuple(str(x).strip() for x in raw_imps if str(x).strip())
+        else:
+            continue
+        if mod and imps:
+            bucket = by_mod.setdefault(mod, set())
+            for imp in imps:
+                if imp and imp != mod:
+                    bucket.add(imp)
+    return {m: tuple(sorted(imps)) for m, imps in sorted(by_mod.items())}
+
+
 def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseRecord:
     """Normalize a `PremiseRecord` or dict (incl. `r8_teach_extract.py` records) into `PremiseRecord`."""
     if isinstance(obj, PremiseRecord):
@@ -566,6 +590,9 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
                 kind=obj.kind,
                 statement=stmt,
                 constants=merged_consts,
+                rhs_constants=obj.rhs_constants,
+                module_imports=obj.module_imports,
+                decl_index=obj.decl_index,
                 expr_graph=obj.expr_graph,
                 usage_count=obj.usage_count,
                 is_ubiquitous=obj.is_ubiquitous,
@@ -600,6 +627,11 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
         [str(c).strip() for c in raw_consts if str(c).strip()],
         expr_graph,
     )
+    raw_rhs = obj.get("rhs_constants") or ()
+    rhs_consts = tuple(dict.fromkeys(str(c).strip() for c in raw_rhs if str(c).strip()))
+    raw_mod_imps = obj.get("module_imports") or obj.get("imports") or ()
+    mod_imps = tuple(dict.fromkeys(str(x).strip() for x in raw_mod_imps if str(x).strip()))
+    decl_idx = _coerce_optional_decl_index(obj.get("decl_index"), context=f"premise:{name}")
     usage_count = int(obj.get("usage_count", 0) or 0)
     is_ubiquitous = bool(obj.get("is_ubiquitous", False))
     origin = str(
@@ -611,6 +643,9 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
         kind=kind,
         statement=stmt,
         constants=consts,
+        rhs_constants=rhs_consts,
+        module_imports=mod_imps,
+        decl_index=decl_idx,
         expr_graph=expr_graph,
         usage_count=usage_count,
         is_ubiquitous=is_ubiquitous,
@@ -631,6 +666,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
                 source_module=obj.source_module,
                 imports=obj.imports,
                 constants=merged_consts,
+                decl_index=obj.decl_index,
                 expr_graph=obj.expr_graph,
                 split=obj.split,
                 gold_premises=obj.gold_premises,
@@ -660,7 +696,8 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             or (full_name.rsplit(".", 1)[-1] if full_name else "")
         ).strip()
         src_mod = str(obj.get("source_module") or obj.get("module") or "").strip()
-        imports = tuple(str(x).strip() for x in (obj.get("imports") or ()) if str(x).strip())
+        raw_imports = obj.get("imports") or obj.get("module_imports") or ()
+        imports = tuple(dict.fromkeys(str(x).strip() for x in raw_imports if str(x).strip()))
         expr_graph = obj.get("type_graph")
         if expr_graph is None:
             expr_graph = obj.get("expr_graph")
@@ -671,6 +708,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             [str(x).strip() for x in raw_consts if str(x).strip()],
             expr_graph,
         )
+        decl_idx = _coerce_optional_decl_index(obj.get("decl_index"), context=f"goal:{gid}")
         split = str(obj.get("split") or "practice").strip().lower()
         raw_gold = (
             obj.get("gold_premises")
@@ -699,6 +737,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             source_module=src_mod,
             imports=imports,
             constants=consts,
+            decl_index=decl_idx,
             expr_graph=expr_graph,
             split=split,
             gold_premises=gold,
@@ -717,6 +756,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             source_module=str(getattr(obj, "source_module", "")),
             imports=tuple(str(x) for x in getattr(obj, "imports", ())),
             constants=(),
+            decl_index=None,
             expr_graph=None,
             split=str(getattr(obj, "split", "practice")).strip().lower(),
             gold_premises=(),
@@ -730,6 +770,12 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
 # ---------------------------------------------------------------------------
 # Tokenization (CamelCase + snake_case + dotted-name splitting)
 # ---------------------------------------------------------------------------
+def _is_atomic_anon_token(tok: str) -> bool:
+    return bool(
+        _ANON_CONST_RE.match(tok) or _ANON_LIT_RE.match(tok) or _ANON_BINDER_RE.match(tok)
+    )
+
+
 def split_identifier_tokens(
     ident: str,
     *,
@@ -738,13 +784,13 @@ def split_identifier_tokens(
 ) -> list[str]:
     """Split a Lean identifier on dots, underscores, primes, and CamelCase boundaries.
 
-    Preserves opaque anonymized constant IDs (`C_00001`) as atomic tokens so name-hidden
-    ablations never leak spurious shared `'c'` subtokens.
+    Preserves shared anonymizer atomic tokens (`C_000001`, `C_UNK`, `L_000001`, `L_UNK`,
+    `v0`, ...) without splitting on `_`.
     """
     raw = str(ident or "").strip()
     if not raw:
         return []
-    if _ANON_CONST_RE.match(raw) or _ANON_STR_LIT_RE.match(raw):
+    if _is_atomic_anon_token(raw):
         return [raw.lower()]
 
     tokens: list[str] = []
@@ -760,7 +806,7 @@ def split_identifier_tokens(
             tokens.append(leaf_low)
 
     for seg in dot_parts:
-        if _ANON_CONST_RE.match(seg) or _ANON_STR_LIT_RE.match(seg):
+        if _is_atomic_anon_token(seg):
             tokens.append(seg.lower())
             continue
         for sub in re.split(r"[_']+", seg):
@@ -907,6 +953,14 @@ class BasePremiseFinder:
                 and (not goal.source_module or cand.module == goal.source_module)
             ):
                 return True
+        if (
+            goal.source_module
+            and cand.module == goal.source_module
+            and goal.decl_index is not None
+            and cand.decl_index is not None
+            and cand.decl_index >= goal.decl_index
+        ):
+            return True
         if self.exclude_source_module and goal.source_module and cand.module == goal.source_module:
             return True
         return False
@@ -1360,9 +1414,21 @@ class TwoStepSearchFinder(BasePremiseFinder):
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
         )
+        # Auto-aggregate `module_imports` from corpus records (`theorems.jsonl` / `defs.jsonl`)
+        merged_imps: dict[str, set[str]] = {
+            m: set(imps) for m, imps in build_module_imports_map(self.corpus).items()
+        }
+        for m, imps in (module_imports or {}).items():
+            m_clean = str(m).strip()
+            if not m_clean:
+                continue
+            bucket = merged_imps.setdefault(m_clean, set())
+            for x in imps:
+                x_clean = str(x).strip()
+                if x_clean and x_clean != m_clean:
+                    bucket.add(x_clean)
         self.module_imports: dict[str, tuple[str, ...]] = {
-            str(m).strip(): tuple(str(x).strip() for x in imps if str(x).strip())
-            for m, imps in (module_imports or {}).items()
+            m: tuple(sorted(imps)) for m, imps in merged_imps.items()
         }
         self.max_depth: int = max(0, int(max_depth))
         self.expand_defs: bool = bool(expand_defs)
@@ -1422,6 +1488,20 @@ class TwoStepSearchFinder(BasePremiseFinder):
         visited: set[str] = set()
         scanned_modules: list[str] = []
         out: list[tuple[PremiseRecord, int]] = []
+
+        # When causal `decl_index` is present and `exclude_source_module` is False,
+        # also include earlier same-module declarations (`cand.decl_index < goal.decl_index`).
+        if (
+            not self.exclude_source_module
+            and forbidden_mod
+            and goal.decl_index is not None
+            and not _is_forbidden_module(forbidden_mod)
+        ):
+            visited.add(forbidden_mod)
+            scanned_modules.append(forbidden_mod)
+            for rec in self._by_module.get(forbidden_mod, ()):
+                if not self._is_excluded(rec, goal, allowed_pool):
+                    out.append((rec, 0))
 
         while queue:
             mod, depth = queue.popleft()
@@ -1553,14 +1633,29 @@ class TwoStepSearchFinder(BasePremiseFinder):
                     sn = h_rec.short_name
                     if sn not in _TWOSTEP_STOP_IDENTIFIERS and sn != goal.theorem_name and len(sn) >= 3:
                         exp_set.add(sn)
-                    # Unfold RHS distinctive identifiers from matched definitions/abbrevs & `type_graph`
+                    # Unfold RHS distinctive identifiers from matched definitions/abbrevs:
+                    # includes `rhs_constants` from real `defs.jsonl` (whose `statement` is type-only!),
+                    # plus `statement` and `constants` fallback.
                     rhs_tokens = set(_SIMPLE_IDENT_RE.findall(h_rec.statement)) | set(
                         _DOTTED_IDENT_RE.findall(h_rec.statement)
                     )
+                    explicit_rhs: set[str] = set()
+                    for c in h_rec.rhs_constants:
+                        explicit_rhs.add(c)
+                        if "." in c:
+                            explicit_rhs.add(c.rsplit(".", 1)[-1])
                     for c in h_rec.constants:
                         rhs_tokens.add(c)
                         if "." in c:
                             rhs_tokens.add(c.rsplit(".", 1)[-1])
+                    for tok in explicit_rhs:
+                        if (
+                            tok not in _TWOSTEP_STOP_IDENTIFIERS
+                            and tok != goal.theorem_name
+                            and tok != h_rec.short_name
+                            and tok != h_rec.name
+                        ):
+                            exp_set.add(tok)
                     for tok in rhs_tokens:
                         if (
                             tok not in _TWOSTEP_STOP_IDENTIFIERS
@@ -1832,16 +1927,13 @@ def _is_const_expr_node(node: Mapping[str, Any]) -> bool:
     return False
 
 
-def _is_str_lit_node(node: Mapping[str, Any]) -> bool:
-    if _expr_node_kind(node) != "lit":
-        return False
-    lk = str(node.get("lit_kind") or "").strip().lower()
-    if lk == "str":
-        return True
-    if lk == "nat":
-        return False
-    val = node.get("value", node.get("val"))
-    return isinstance(val, str) and not val.isdigit()
+def _is_lit_node(node: Mapping[str, Any]) -> bool:
+    return _expr_node_kind(node) == "lit"
+
+
+def _lit_key(node: Mapping[str, Any], raw_val: str) -> str:
+    lk = str(node.get("lit_kind") or ("nat" if raw_val.isdigit() else "str")).strip().lower()
+    return f"{lk}:{raw_val}"
 
 
 def _collect_expr_graph_symbols(
@@ -1866,11 +1958,11 @@ def _collect_expr_graph_symbols(
                 val = graph.get(key)
                 if isinstance(val, str) and val.strip() and val.strip() not in primitives:
                     const_out.add(val.strip())
-        elif _is_str_lit_node(graph):
+        elif _is_lit_node(graph):
             for key in ("value", "val"):
                 val = graph.get(key)
-                if isinstance(val, str):
-                    lit_out.add(val)
+                if val is not None:
+                    lit_out.add(_lit_key(graph, str(val)))
         for v in graph.values():
             _collect_expr_graph_symbols(v, const_out, lit_out, primitives)
     elif isinstance(graph, (list, tuple)):
@@ -1892,22 +1984,22 @@ def _rewrite_expr_graph(
         is_const = _is_const_expr_node(graph)
         is_proj = kind == "proj"
         is_fvar = kind == "fvar"
-        is_str_lit = _is_str_lit_node(graph)
+        is_lit = _is_lit_node(graph)
         is_binder = kind in ("lam", "foralle", "lete")
 
         new_dict: dict[str, Any] = {}
         for k, v in graph.items():
             if is_const and k in ("name", "const", "const_name", "value", "label") and isinstance(v, str):
                 clean = v.strip()
-                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, "C_UNK")
             elif is_proj and k == "type_name" and isinstance(v, str):
                 clean = v.strip()
-                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, "C_UNK")
             elif is_fvar and k in ("name", "fvar_name", "user_name") and isinstance(v, str):
                 clean = v.strip()
-                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, clean)
-            elif is_str_lit and k in ("value", "val") and isinstance(v, str):
-                new_dict[k] = lit_map.get(v, "S_00000")
+                new_dict[k] = clean if (clean in primitives or not clean) else symbol_map.get(clean, "C_UNK")
+            elif is_lit and k in ("value", "val") and v is not None:
+                new_dict[k] = lit_map.get(_lit_key(graph, str(v)), "L_UNK")
             elif is_binder and k in ("binder_name", "name", "var", "user_name") and isinstance(v, str):
                 idx = binder_state[0]
                 binder_state[0] += 1
@@ -1949,31 +2041,36 @@ def _rewrite_statement_constants(
             prefix = f"{lead}_"
         rest = text[m_hdr.end() :]
 
-    # First anonymize any embedded string literals in the statement
+    # Anonymize embedded string literals and standalone numeric literals to `L_000001`.. (`L_UNK`)
     def _sub_str_lit(m: re.Match[str]) -> str:
         raw_inner = m.group(0)[1:-1]
-        return f'"{lit_map.get(raw_inner, "S_00000")}"'
+        return f'"{lit_map.get(f"str:{raw_inner}", "L_UNK")}"'
 
     rest = _STRING_LIT_RE.sub(_sub_str_lit, rest)
+    rest = _STANDALONE_NAT_LIT_RE.sub(
+        lambda m: lit_map.get(f"nat:{m.group(0)}", "L_UNK"),
+        rest,
+    )
 
-    # Alpha-rename EVERY local binder in the statement to opaque `v0`, `v1`, ... so domain binder names cannot leak
+    preserved = primitives | _LEAN_SYNTAX_KEYWORDS
+    # Alpha-rename EVERY local binder (including Unicode `α`, `ψ`, `L₁`, `⦃...⦄`) to `v0`, `v1`, ...
     ordered_binders = [
         b for b in _extract_statement_binders_ordered(rest)
-        if b not in explicit_constants and b not in primitives
+        if b not in explicit_constants and b not in preserved and not _is_atomic_anon_token(b)
     ]
     binder_map: dict[str, str] = {b: f"v{idx}" for idx, b in enumerate(ordered_binders)}
 
     def _sub_ident(match: re.Match[str]) -> str:
         tok = match.group(0)
-        if _ANON_STR_LIT_RE.match(tok):
+        if _is_atomic_anon_token(tok):
             return tok
         if tok in binder_map:
             return binder_map[tok]
         if tok in symbol_map:
             return symbol_map[tok]
-        if tok in primitives:
+        if tok in preserved:
             return tok
-        return symbol_map.get(tok, tok)
+        return symbol_map.get(tok, "C_UNK")
 
     return prefix + _DOTTED_IDENT_RE.sub(_sub_ident, rest)
 
@@ -1987,37 +2084,41 @@ def anonymize_corpus_and_goals(
 ) -> AnonymizedMultiBundle:
     """Deterministically hide ALL non-primitive names, literals, binders, modules, and corpus order.
 
-    Guarantees (M2 zero-leakage control):
-      - Every non-primitive constant across corpus records, goal statements, `constants` lists,
-        `gold_premises`, `const` nodes, `proj.type_name`, and `fvar.name` maps consistently to
-        opaque IDs `C_00001`, `C_00002`, ... sorted by `SHA-256(f"{salt}:{name}")`.
-      - String literals in statements & `lit` graph nodes map to opaque `S_00001`, `S_00002`, ...
-      - Local binder names in statements & `lam`/`forallE`/`letE` nodes are alpha-renamed to `v0`, `v1`, ...
-      - Module strings, theorem names, `source_module`, `imports`, and `origin` tags are stripped.
-      - `anon_corpus` is deterministically shuffled via a `salt`-seeded RNG so corpus index order
-        never leaks `(library, module, name)` grouping.
+    Shared contract with `campaigns/r8_teach_extract.py` (V2-M2):
+      - Pure logical connectives (`DEFAULT_PRIMITIVE_CONSTANTS`) preserved; all other constants
+        (including `Nat`, `Int`, `Real`, `List`, `PhysProof.*`, `TauCeti.*`, `Mathlib.*`,
+        `rhs_constants`, `proj.type_name`, `fvar.name`) map to 1-based 6-digit `C_000001`..
+        (unknown `C_UNK`), ordered by `SHA-256(f"{salt}:{name}")`.
+      - All literals (both `str` and `nat` `lit` nodes + statement literals) map to 1-based
+        6-digit `L_000001`.. (unknown `L_UNK`), keyed by `"{lit_kind}:{raw_val}"`.
+      - Local binder names (including Unicode `α`, `ψ`, `L₁`, `⦃...⦄`) alpha-renamed to `v0`, `v1`, ...
+      - Module strings, `module_imports`, `decl_index`, theorem names, and `origin` tags stripped.
+      - `anon_corpus` deterministically shuffled via `salt`-derived seed.
       - `Expr` graphs remain strictly structurally isomorphic.
     """
     norm_corpus = [coerce_premise_record(p) for p in corpus]
     norm_goals = [coerce_goal_record(g) for g in goals]
     primitives = frozenset(primitive_constants)
+    stmt_preserved = primitives | _LEAN_SYNTAX_KEYWORDS
 
-    # Pass 1: Collect explicit constant names & string literals from records and Expr graphs.
+    # Pass 1: Collect explicit constant names & literals from records, `rhs_constants`, and Expr graphs.
     explicit_consts: set[str] = set()
-    all_str_lits: set[str] = set()
+    all_lits: set[str] = set()
 
     for rec in norm_corpus:
         if rec.name and rec.name not in primitives:
             explicit_consts.add(rec.name)
             if "." in rec.name and rec.short_name not in primitives:
                 explicit_consts.add(rec.short_name)
-        for c in rec.constants:
+        for c in (*rec.constants, *rec.rhs_constants):
             if c and c not in primitives:
                 explicit_consts.add(c)
         if rec.expr_graph is not None:
-            _collect_expr_graph_symbols(rec.expr_graph, explicit_consts, all_str_lits, primitives)
+            _collect_expr_graph_symbols(rec.expr_graph, explicit_consts, all_lits, primitives)
         for m in _STRING_LIT_RE.finditer(rec.statement):
-            all_str_lits.add(m.group(0)[1:-1])
+            all_lits.add(f"str:{m.group(0)[1:-1]}")
+        for m in _STANDALONE_NAT_LIT_RE.finditer(_STRING_LIT_RE.sub('""', rec.statement)):
+            all_lits.add(f"nat:{m.group(0)}")
 
     for g in norm_goals:
         for c in g.constants:
@@ -2031,9 +2132,11 @@ def anonymize_corpus_and_goals(
                 if ac and ac not in primitives:
                     explicit_consts.add(ac)
         if g.expr_graph is not None:
-            _collect_expr_graph_symbols(g.expr_graph, explicit_consts, all_str_lits, primitives)
+            _collect_expr_graph_symbols(g.expr_graph, explicit_consts, all_lits, primitives)
         for m in _STRING_LIT_RE.finditer(g.statement):
-            all_str_lits.add(m.group(0)[1:-1])
+            all_lits.add(f"str:{m.group(0)[1:-1]}")
+        for m in _STANDALONE_NAT_LIT_RE.finditer(_STRING_LIT_RE.sub('""', g.statement)):
+            all_lits.add(f"nat:{m.group(0)}")
 
     # Pass 2: Collect remaining non-primitive, non-binder identifiers from statements.
     all_consts: set[str] = set(explicit_consts)
@@ -2044,7 +2147,7 @@ def anonymize_corpus_and_goals(
         binders = _extract_statement_binders(body_no_lits) - explicit_consts
         for m in _DOTTED_IDENT_RE.finditer(body_no_lits):
             tok = m.group(0)
-            if tok in primitives or tok in binders:
+            if tok in stmt_preserved or tok in binders:
                 continue
             all_consts.add(tok)
 
@@ -2067,27 +2170,27 @@ def anonymize_corpus_and_goals(
         key=lambda c: (hashlib.sha256(f"{salt}:{c}".encode("utf-8")).hexdigest(), c),
     )
     symbol_map: dict[str, str] = {
-        orig: f"C_{idx:05d}" for idx, orig in enumerate(ordered_consts, start=1)
+        orig: f"C_{idx:06d}" for idx, orig in enumerate(ordered_consts, start=1)
     }
     inverse_map: dict[str, str] = {opaque: orig for orig, opaque in symbol_map.items()}
     for short_alias, full_canon in alias_to_canonical.items():
         symbol_map[short_alias] = symbol_map[full_canon]
     for short_name, fulls in short_to_fulls.items():
-        if len(fulls) == 1 and short_name not in primitives and short_name not in symbol_map:
+        if len(fulls) == 1 and short_name not in stmt_preserved and short_name not in symbol_map:
             symbol_map[short_name] = symbol_map[next(iter(fulls))]
 
     ordered_lits = sorted(
-        all_str_lits,
+        all_lits,
         key=lambda s: (hashlib.sha256(f"{salt}:lit:{s}".encode("utf-8")).hexdigest(), s),
     )
     lit_map: dict[str, str] = {
-        orig: f"S_{idx:05d}" for idx, orig in enumerate(ordered_lits, start=1)
+        orig: f"L_{idx:06d}" for idx, orig in enumerate(ordered_lits, start=1)
     }
     frozen_explicit = frozenset(explicit_consts)
 
     anon_corpus: list[PremiseRecord] = []
     for rec in norm_corpus:
-        anon_name = symbol_map.get(rec.name, rec.name)
+        anon_name = symbol_map.get(rec.name, "C_UNK") if rec.name not in primitives else rec.name
         anon_stmt = _rewrite_statement_constants(
             rec.statement,
             symbol_map,
@@ -2097,7 +2200,10 @@ def anonymize_corpus_and_goals(
             strip_decl_name=True,
         )
         anon_consts = tuple(
-            c if c in primitives else symbol_map.get(c, c) for c in rec.constants
+            c if c in primitives else symbol_map.get(c, "C_UNK") for c in rec.constants
+        )
+        anon_rhs = tuple(
+            c if c in primitives else symbol_map.get(c, "C_UNK") for c in rec.rhs_constants
         )
         anon_graph = (
             _rewrite_expr_graph(rec.expr_graph, symbol_map, lit_map, primitives)
@@ -2111,6 +2217,9 @@ def anonymize_corpus_and_goals(
                 kind=rec.kind,
                 statement=anon_stmt,
                 constants=anon_consts,
+                rhs_constants=anon_rhs,
+                module_imports=(),
+                decl_index=None,
                 expr_graph=anon_graph,
                 usage_count=rec.usage_count,
                 is_ubiquitous=rec.is_ubiquitous,
@@ -2135,13 +2244,13 @@ def anonymize_corpus_and_goals(
             strip_decl_name=True,
         )
         anon_consts = tuple(
-            c if c in primitives else symbol_map.get(c, c) for c in g.constants
+            c if c in primitives else symbol_map.get(c, "C_UNK") for c in g.constants
         )
         anon_gold = tuple(
-            gp if gp in primitives else symbol_map.get(gp, gp) for gp in g.gold_premises
+            gp if gp in primitives else symbol_map.get(gp, "C_UNK") for gp in g.gold_premises
         )
         anon_allowed = (
-            tuple(ac if ac in primitives else symbol_map.get(ac, ac) for ac in g.allowed_candidates)
+            tuple(ac if ac in primitives else symbol_map.get(ac, "C_UNK") for ac in g.allowed_candidates)
             if g.allowed_candidates is not None
             else None
         )
@@ -2152,13 +2261,14 @@ def anonymize_corpus_and_goals(
         )
         anon_goals.append(
             GoalRecord(
-                goal_id=f"G_{g_idx:05d}",
+                goal_id=f"G_{g_idx:06d}",
                 statement=anon_stmt,
                 theorem_name="",
                 full_name="",
                 source_module="",
                 imports=(),
                 constants=anon_consts,
+                decl_index=None,
                 expr_graph=anon_graph,
                 split=g.split,
                 gold_premises=anon_gold,
@@ -2220,7 +2330,7 @@ def verify_expr_graph_isomorphism(
         is_const = _is_const_expr_node(orig_graph)
         is_proj = kind == "proj"
         is_fvar = kind == "fvar"
-        is_str_lit = _is_str_lit_node(orig_graph)
+        is_lit = _is_lit_node(orig_graph)
         is_binder = kind in ("lam", "foralle", "lete")
 
         for k in orig_graph:
@@ -2247,10 +2357,10 @@ def verify_expr_graph_isomorphism(
                     return False
                 if clean and clean not in primitive_constants and not _ANON_CONST_RE.match(str(av)):
                     return False
-            elif is_str_lit and k in ("value", "val") and isinstance(ov, str):
-                if not isinstance(av, str) or not _ANON_STR_LIT_RE.match(av):
+            elif is_lit and k in ("value", "val") and ov is not None:
+                if not isinstance(av, str) or not _ANON_LIT_RE.match(av):
                     return False
-                if lit_map is not None and av != lit_map.get(ov):
+                if lit_map is not None and av != lit_map.get(_lit_key(orig_graph, str(ov))):
                     return False
             elif is_binder and k in ("binder_name", "name", "var", "user_name") and isinstance(ov, str):
                 if not isinstance(av, str) or not _ANON_BINDER_RE.match(av):
@@ -2343,10 +2453,11 @@ def compute_abstention_features(
     known = known_domain_constants | known_physproof_constants
 
     # 1. Fraction of PhysProof or TauCeti namespace constants in goal
+    skip_non_domain = DEFAULT_PRIMITIVE_CONSTANTS | _LEAN_SYNTAX_KEYWORDS | _STOP_TOKENS
     consts: list[str] = []
     seen_c: set[str] = set()
     for c in goal.constants:
-        if c and c not in DEFAULT_PRIMITIVE_CONSTANTS and c not in seen_c:
+        if c and c not in skip_non_domain and c not in seen_c:
             seen_c.add(c)
             consts.append(c)
     if not consts:
@@ -2354,7 +2465,7 @@ def compute_abstention_features(
         binders = _extract_statement_binders(body)
         for m in _DOTTED_IDENT_RE.finditer(body):
             tok = m.group(0)
-            if tok in DEFAULT_PRIMITIVE_CONSTANTS or tok in binders or tok in _STOP_TOKENS:
+            if tok in skip_non_domain or tok in binders:
                 continue
             if tok not in seen_c:
                 seen_c.add(tok)
@@ -2371,7 +2482,7 @@ def compute_abstention_features(
     else:
         domain_frac = 0.0
 
-    # 2. Score distribution features (top-1, top-1/top-5 margin, z-score, entropy, scale-invariant confidence)
+    # 2. Smooth, unified, scale-invariant score distribution features (no discontinuity at 0)
     top10 = [float(s) for _, s in raw_ranked[:10]]
     n_cand = len(top10)
     if n_cand == 0:
@@ -2405,19 +2516,22 @@ def compute_abstention_features(
         std_s = math.sqrt(var_s)
         zscore = ((top1 - mean_s) / std_s) if std_s > 1e-12 else 0.0
 
-        if all(s >= 0.0 for s in top10) and sum(top10) > 0.0:
-            total_s = sum(top10)
-            probs = [s / total_s for s in top10]
+        # Smooth damped-z-score softmax: C^infinity across positive cosines and negative logits,
+        # strictly scale-invariant (a * s -> identical probs), and immune to tiny jitter on flat scores.
+        max_abs = max(abs(s) for s in top10)
+        scale = math.hypot(std_s, 0.10 * max_abs)
+        if scale <= 1e-12:
+            probs = [1.0 / float(n_cand)] * n_cand
         else:
-            max_s = max(top10)
-            exps = [math.exp(max(-700.0, min(700.0, s - max_s))) for s in top10]
+            z_damped = [(s - mean_s) / scale for s in top10]
+            max_z = max(z_damped)
+            exps = [math.exp(max(-700.0, min(700.0, z - max_z))) for z in z_damped]
             sum_e = sum(exps)
             probs = [e / sum_e for e in exps]
 
         entropy_nats = -sum(p * math.log(p) for p in probs if p > 0.0)
         norm_entropy = min(1.0, max(0.0, entropy_nats / math.log(float(n_cand))))
         prob_margin = (probs[0] - probs[4]) if n_cand >= 5 else (probs[0] - probs[-1])
-        # Strictly scale-invariant confidence in [0, 1] across BM25, NameMatch, RRF, TwoStep, and neural scores
         confidence = min(1.0, max(0.0, 0.5 * (1.0 - norm_entropy) + 0.5 * prob_margin))
 
     return AbstentionFeatures(
@@ -3013,9 +3127,14 @@ def exact_mcnemar_two_sided(
 def evaluate_t1_t2_t3_gates(
     *,
     t1_candidate_scores: Sequence[float],
-    t1_baseline_scores: Sequence[float],
+    t1_baseline_scores: Sequence[float] | None = None,
+    t1_baselines: Mapping[str, Sequence[float]] | None = None,
     t2_b_wins: int,
     t2_c_losses: int,
+    t2_vs_gated_b_wins: int,
+    t2_vs_gated_c_losses: int,
+    t2_physproof_net_wins: int,
+    t2_mathlib_net_wins: int,
     g3_scores: Sequence[float],
     g1_scores: Sequence[float],
     g3_ctrl_scores: Sequence[float],
@@ -3025,11 +3144,17 @@ def evaluate_t1_t2_t3_gates(
     n_boot: int = 10000,
     seed: int = 20270101,
 ) -> dict[str, Any]:
-    """Bundle T1, T2, and T3 self-improvement gates (incl. `g3 - g3_ctrl > 0`) into a Class-C receipt.
+    """Bundle T1 (all-baselines), T2 (3-arm ungated+gated+stratum), and T3 (g1+g3_ctrl) into a Class-C receipt.
 
     Enforces:
-      - T1: `cand - base >= +5.0` pp AND 95% paired CI > 0 (+ module-clustered CI when `t1_modules` given).
-      - T2: exact two-sided McNemar `p < 0.05` with `b_wins > c_losses`.
+      - T1: `cand - base >= +5.0` pp AND 95% paired CI > 0 (+ module-clustered 95% CI > 0 when
+        `t1_modules` provided) against EVERY baseline in `t1_baselines` (all 5 simple baselines)
+        or single `t1_baseline_scores`.
+      - T2: exact two-sided McNemar `p < 0.05` against BOTH `two_step_ungated` (`t2_b_wins`,
+        `t2_c_losses`) AND `two_step_gated` (`t2_vs_gated_b_wins`, `t2_vs_gated_c_losses`), plus
+        stratum safety (`t2_physproof_net_wins > 0` and `t2_mathlib_net_wins >= 0`). Beating
+        `two_step_ungated` without beating `two_step_gated` is classified fail-closed as
+        `ABSTENTION_GATE_ONLY_GAIN` (`meets_t2_gate == False`).
       - T3 (`t3_self_improvement_gate`): BOTH `g3 - g1 >= +3.0` pp with 95% paired CI > 0 AND
         `g3 - g3_ctrl > 0` with 95% paired CI > 0 (+ module-clustered CIs when `t3_modules` given).
       - Mandatory Class-C receipt invariants (`epistemic_label == "computed_not_proved"`,
@@ -3043,25 +3168,114 @@ def evaluate_t1_t2_t3_gates(
         canonical_model = spec.canonical_id
         model_policy_dict = spec.to_dict()
 
-    t1 = paired_bootstrap_ci(
-        t1_candidate_scores, t1_baseline_scores, n_boot=n_boot, seed=seed, min_delta=T1_MIN_DELTA
-    )
-    t1_passed = bool(t1["meets_t1_gate"])
-    if t1_modules is not None:
-        t1_cluster = module_clustered_bootstrap_ci(
-            t1_candidate_scores,
-            t1_baseline_scores,
-            t1_modules,
-            n_boot=n_boot,
-            seed=seed + 100,
-            min_delta=T1_MIN_DELTA,
+    if isinstance(t2_physproof_net_wins, bool) or not isinstance(t2_physproof_net_wins, int):
+        raise TeachBaselinesError(f"t2_physproof_net_wins must be int (got {t2_physproof_net_wins!r}).")
+    if isinstance(t2_mathlib_net_wins, bool) or not isinstance(t2_mathlib_net_wins, int):
+        raise TeachBaselinesError(f"t2_mathlib_net_wins must be int (got {t2_mathlib_net_wins!r}).")
+
+    # --- T1: Retrieval gate (single baseline OR full all-5-baselines mapping) ---
+    if t1_baselines is not None:
+        if not t1_baselines:
+            raise TeachBaselinesError("t1_baselines mapping must be non-empty.")
+        per_baseline: dict[str, dict[str, Any]] = {}
+        worst_name = ""
+        worst_delta = float("inf")
+        all_t1_ok = True
+        for b_idx, (b_name, b_scores) in enumerate(sorted(t1_baselines.items())):
+            ci_thm = paired_bootstrap_ci(
+                t1_candidate_scores,
+                b_scores,
+                n_boot=n_boot,
+                seed=seed + b_idx,
+                min_delta=T1_MIN_DELTA,
+            )
+            ok_b = bool(ci_thm["meets_t1_gate"])
+            entry: dict[str, Any] = dict(ci_thm)
+            if t1_modules is not None:
+                ci_cl = module_clustered_bootstrap_ci(
+                    t1_candidate_scores,
+                    b_scores,
+                    t1_modules,
+                    n_boot=n_boot,
+                    seed=seed + 100 + b_idx,
+                    min_delta=T1_MIN_DELTA,
+                )
+                entry["module_clustered_ci"] = ci_cl
+                ok_b = bool(ok_b and ci_cl["meets_t1_gate"])
+            entry["passed"] = ok_b
+            per_baseline[str(b_name)] = entry
+            if not ok_b:
+                all_t1_ok = False
+            if ci_thm["observed_delta"] < worst_delta:
+                worst_delta = ci_thm["observed_delta"]
+                worst_name = str(b_name)
+
+        t1_passed = all_t1_ok
+        t1: dict[str, Any] = {
+            "n_baselines_checked": len(per_baseline),
+            "all_5_baselines_checked": len(per_baseline) >= 5,
+            "worst_baseline_name": worst_name,
+            "worst_delta_pp": round(worst_delta * 100.0, 4),
+            "beats_all_baselines": all_t1_ok,
+            "meets_t1_gate": t1_passed,
+            "per_baseline": per_baseline,
+        }
+    elif t1_baseline_scores is not None:
+        t1 = paired_bootstrap_ci(
+            t1_candidate_scores, t1_baseline_scores, n_boot=n_boot, seed=seed, min_delta=T1_MIN_DELTA
         )
-        t1["module_clustered_ci"] = t1_cluster
-        t1_passed = bool(t1_passed and t1_cluster["meets_t1_gate"])
+        t1_passed = bool(t1["meets_t1_gate"])
+        if t1_modules is not None:
+            t1_cluster = module_clustered_bootstrap_ci(
+                t1_candidate_scores,
+                t1_baseline_scores,
+                t1_modules,
+                n_boot=n_boot,
+                seed=seed + 100,
+                min_delta=T1_MIN_DELTA,
+            )
+            t1["module_clustered_ci"] = t1_cluster
+            t1_passed = bool(t1_passed and t1_cluster["meets_t1_gate"])
+            t1["meets_t1_gate"] = t1_passed
+    else:
+        raise TeachBaselinesError(
+            "evaluate_t1_t2_t3_gates requires either `t1_baselines` or `t1_baseline_scores`."
+        )
 
-    t2 = exact_mcnemar_two_sided(t2_b_wins, t2_c_losses, alpha=T2_ALPHA)
-    t2_passed = bool(t2["meets_t2_gate"])
+    # --- T2: 3-arm solve-rate gate (vs `two_step_ungated` AND vs `two_step_gated` + stratum safety) ---
+    mc_ungated = exact_mcnemar_two_sided(t2_b_wins, t2_c_losses, alpha=T2_ALPHA)
+    mc_gated = exact_mcnemar_two_sided(t2_vs_gated_b_wins, t2_vs_gated_c_losses, alpha=T2_ALPHA)
+    beats_ungated = bool(mc_ungated["meets_t2_gate"])
+    beats_gated = bool(mc_gated["meets_t2_gate"])
+    stratum_ok = bool(t2_physproof_net_wins > 0 and t2_mathlib_net_wins >= 0)
+    t2_passed = bool(beats_ungated and beats_gated and stratum_ok)
 
+    if t2_passed:
+        t2_classification = "LEARNED_RETRIEVAL_WIN"
+    elif beats_ungated and not beats_gated:
+        t2_classification = "ABSTENTION_GATE_ONLY_GAIN"
+    elif beats_ungated and beats_gated and not stratum_ok:
+        t2_classification = "STRATUM_REGRESSION_BLOCKED"
+    elif (t2_c_losses > t2_b_wins and mc_ungated["significant_at_alpha"]) or (
+        t2_vs_gated_c_losses > t2_vs_gated_b_wins and mc_gated["significant_at_alpha"]
+    ):
+        t2_classification = "PROVER_HURTS"
+    else:
+        t2_classification = "INCONCLUSIVE_OR_NO_GAIN"
+
+    t2: dict[str, Any] = {
+        "vs_two_step_ungated": mc_ungated,
+        "vs_two_step_gated": mc_gated,
+        "beats_two_step_ungated": beats_ungated,
+        "beats_two_step_gated": beats_gated,
+        "t2_physproof_net_wins": t2_physproof_net_wins,
+        "t2_mathlib_net_wins": t2_mathlib_net_wins,
+        "stratum_ok": stratum_ok,
+        "t2_classification": t2_classification,
+        "meets_t2_gate": t2_passed,
+    }
+
+    # --- T3: Self-improvement gate (`g3 - g1 >= 0.03` AND `g3 - g3_ctrl > 0`, 95% CIs > 0) ---
     t3_vs_g1 = paired_bootstrap_ci(
         g3_scores, g1_scores, n_boot=n_boot, seed=seed + 1, min_delta=T3_MIN_DELTA
     )
