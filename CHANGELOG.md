@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Simulation of Single Orders (`campaigns/map4b_single_order_discriminability.py`, `docs/research/2026-12-31_map4b_single_order_{plan,receipt}.md`):** how many random events tell a gently curved 4D spacetime from a flat one of the same volume, if only their order is known. With `Hτ = 0.5` about 41,000 events give 95% right answers (95% band 34,469 to 49,555). The plan was written down before the run, and the counts were compared with a second program on the processor. Computed, not proved.
+- **Table of Energy Losses (`campaigns/assume3b_energy_leak_table.py`, `docs/research/2026-12-31_assume3b_energy_leak_{plan,receipt}.md`):** how quickly baryons, photons, neutrinos or dark matter would have to lose energy so that the sum equals the measured cosmological term. The answer changes by 12 to 23 powers of ten with the moment at which the loss begins. Computed, not proved; it says nothing about whether such a loss exists.
+
+### Fixed
+- **Chip Test on the Outermost Part (`campaigns/metal_smt_silicon_fuzz.py`, `docs/research/2026-12-31_chip1_tt_um_yosys_{plan,receipt}.md`):** Yosys couldn't show that the unchanged top level equals itself, so its verdicts on planted faults there meant nothing. Without black boxes and with the asynchronous resets converted, all 11 parts pass the test with identical copies. Of 81 planted faults, 80 can't be shown equal. One ran out of time; it counts as undecided, so this run doesn't meet the strict limit, which stays as it was. A simulation notices all 81.
+- **Guards:** 23 more planted errors, 562 in all across 81 modules. A module count of 64 in the README was out of date.
+
 ## [0.3.0] - 2027-01-01
 
 The first version in the permanent archive on Zenodo. This section covers everything since 0.1.0, because the release 0.2.0 (16 December 2026) has no section of its own.
