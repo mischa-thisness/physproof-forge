@@ -149,7 +149,8 @@ CLAUDE_QUOTA_MIN_REMAINING_PCT: float = 30.0
 BENCH_SPLIT_SEED: str = "physproof-bench-arena-v1"
 FRONTIER_SPLIT_SEED: str = "physproof-bench-frontier-w2"
 
-# Canonical 11 protected PermanentSorryRegistry.lean modules (always verified live when PhysProof checkout is scanned).
+# The 10 modules of PermanentSorryRegistry.lean, and GaiaSimulation, which left it on 31 December 2026 when its last gap
+# was replaced by a proof and stays excluded here. A PhysProof checkout, if given, is read instead of this list.
 PROTECTED_PERMANENT_SORRY_MODULES: frozenset[str] = frozenset(
     {
         "PhysProof.Foundations.Awareness.Sun",

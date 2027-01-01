@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Chip Test on the Outermost Part (`campaigns/metal_smt_silicon_fuzz.py`, `docs/research/2026-12-31_chip1_tt_um_yosys_{plan,receipt}.md`):** Yosys couldn't show that the unchanged top level equals itself, so its verdicts on planted faults there meant nothing. Without black boxes and with the asynchronous resets converted, all 11 parts pass the test with identical copies. Of 81 planted faults, 80 can't be shown equal. One ran out of time; it counts as undecided, so this run doesn't meet the strict limit, which stays as it was. A simulation notices all 81.
+- **Open Gaps by Name (`campaigns/axiom_burndown_sim.py`, `tests/test_axiom_burndown_sim.py`):** PhysProof's list of files with a gap on purpose has 10 entries since 31 December, because the last empty statement in one file was replaced by a proof. The minimum goes from 11 to 10, and the test now compares all ten names.
 - **Guards:** 97 more planted errors, 636 in all across 86 modules. A module count of 64 in the README was out of date.
 
 ### Added (permanent archive, 1 January 2027)
