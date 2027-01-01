@@ -5506,6 +5506,24 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_extract.TestSnapshotAndMemoryScopeGuards.test_wrapper_script_commented_out_memory_max_rejected",
         description="Disables shell comment stripping in TEACH-1 wrapper MemoryMax guard",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_orphan_olean_guard_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor="    if orphan_oleans:\n        raise ProvenanceError(",
+        replacement="    if False and orphan_oleans:\n        raise ProvenanceError(",
+        positive_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_verify_olean_provenance_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestDisjointnessAndProvenanceGuards.test_verify_olean_provenance_rejects_orphan_olean_bad_manifest_and_bad_pkg_git",
+        description="Disables post-snapshot orphan .olean check in TEACH-1 verify_olean_provenance",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_provenance_required_guard_disabled",
+        rel_path="campaigns/r8_teach_extract.py",
+        anchor='    if not allow_unverified_smoke:\n        if not isinstance(prov, Mapping) or prov.get("schema") != PROVENANCE_SCHEMA:',
+        replacement='    if False and not allow_unverified_smoke:\n        if not isinstance(prov, Mapping) or prov.get("schema") != PROVENANCE_SCHEMA:',
+        positive_test="tests.test_r8_teach_extract.TestChunkingAndDatasetPackaging.test_package_dataset_requires_provenance_positive_control",
+        negative_test="tests.test_r8_teach_extract.TestChunkingAndDatasetPackaging.test_package_dataset_rejects_missing_provenance_by_default",
+        description="Disables mandatory canonical olean_provenance requirement in TEACH-1 validate_dataset_metadata",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

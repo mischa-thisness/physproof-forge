@@ -155,6 +155,13 @@ ALLOWED_DEF_KINDS: frozenset[str] = frozenset(
     {"def", "abbrev", "structure", "inductive", "class", "opaque"}
 )
 
+# Shared anonymizer token contract (aligned 1:1 with teach-2):
+# Pure logical connectives preserved verbatim; domain constants (Nat, Int, Real, List, ...)
+# anonymized to 1-based 6-digit `C_000001`.. (`C_UNK`); literals to `L_000001`.. (`L_UNK`).
+DEFAULT_PRIMITIVE_CONSTANTS: frozenset[str] = frozenset(
+    {"Eq", "Iff", "And", "Or", "Not", "True", "False", "Exists", "HEq"}
+)
+
 # Exact component-level auto-generated rules (mirrored verbatim in Lean script).
 _AUTOGEN_EXACT_COMPONENTS: frozenset[str] = frozenset(
     {
@@ -319,6 +326,38 @@ def is_auto_generated_constant(name: str) -> bool:
         if any(rx.match(comp) for rx in _AUTOGEN_COMPONENT_RES):
             return True
     return False
+
+
+def is_camel_case_inst_name(name: str) -> bool:
+    """Return True iff the last component is Lean's camelCase `inst<Upper>...` convention.
+
+    Explicitly requires an uppercase character immediately after `inst` so physics
+    terms like `instanton_action_pos` or `instability_growth_rate` are NEVER matched.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return False
+    lc = name.strip().rsplit(".", 1)[-1]
+    return lc.startswith("inst") and len(lc) > 4 and lc[4].isupper()
+
+
+def is_typeclass_instance_decl(
+    name: str,
+    decl_kind: str,
+    instance_names: frozenset[str] | set[str],
+) -> bool:
+    """Pure-Python reference matching Lean's V2-M1 instance filter.
+
+    - For theorems (`decl_kind == "thm"`): True ONLY if `name in instance_names`
+      (preserves `instanton_*`, `instability_*`, and real theorems concluding
+      `Finite`/`Nontrivial`/`IsProbabilityMeasure`).
+    - For definitions (`decl_kind in {"defn", "defn_prop", "axiom"}`): True iff
+      `name in instance_names` or `is_camel_case_inst_name(name)`.
+    """
+    if name in instance_names:
+        return True
+    if decl_kind == "thm":
+        return False
+    return is_camel_case_inst_name(name)
 
 
 def assert_no_autogen_leakage(
@@ -638,12 +677,16 @@ def build_global_anonymization_map(
     graphs: Sequence[Mapping[str, Any]],
     *,
     seed: int = 20270101,
+    preserve_primitives: frozenset[str] = DEFAULT_PRIMITIVE_CONSTANTS,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Build deterministic shuffled global bijective maps `(const_map, lit_map)` across a corpus.
 
-    Shuffling removes alphabetical / module-prefix ordering leaks from anonymous IDs
-    (`C_00000`, `C_00001`, ... and `L_00000`, `L_00001`, ...) for matched from-scratch
-    training on the all-names-hidden ablation (M2).
+    Shared contract aligned with `teach-2`:
+      - Pure logical connectives in `preserve_primitives` (`DEFAULT_PRIMITIVE_CONSTANTS`)
+        are preserved verbatim; all domain constants (`Nat`, `Int`, `Real`, `List`, ...)
+        are anonymized.
+      - Constant tokens are 1-based 6-digit `C_000001`, `C_000002`, ... (unknown `C_UNK`).
+      - Literal tokens (nat & string) are 1-based 6-digit `L_000001`, ... (unknown `L_UNK`).
     """
     consts: set[str] = set()
     lits: set[str] = set()
@@ -652,11 +695,17 @@ def build_global_anonymization_map(
         for node in g["nodes"]:
             k = node["kind"]
             if k == "const":
-                consts.add(str(node["name"]))
+                cname = str(node["name"])
+                if cname not in preserve_primitives:
+                    consts.add(cname)
             elif k == "proj":
-                consts.add(str(node["type_name"]))
+                tname = str(node["type_name"])
+                if tname not in preserve_primitives:
+                    consts.add(tname)
             elif k == "fvar" and "name" in node:
-                consts.add(str(node["name"]))
+                fname = str(node["name"])
+                if fname not in preserve_primitives:
+                    consts.add(fname)
             elif k == "lit":
                 lits.add(f"{node.get('lit_kind', 'unk')}:{node.get('value', '')}")
 
@@ -665,8 +714,8 @@ def build_global_anonymization_map(
     l_list = sorted(lits)
     rng.shuffle(c_list)
     rng.shuffle(l_list)
-    const_map = {raw: f"C_{i:06d}" for i, raw in enumerate(c_list)}
-    lit_map = {raw: f"L_{i:06d}" for i, raw in enumerate(l_list)}
+    const_map = {raw: f"C_{i:06d}" for i, raw in enumerate(c_list, start=1)}
+    lit_map = {raw: f"L_{i:06d}" for i, raw in enumerate(l_list, start=1)}
     return const_map, lit_map
 
 
@@ -676,25 +725,28 @@ def anonymize_expr_graph(
     const_map: dict[str, str] | None = None,
     lit_map: dict[str, str] | None = None,
     allow_extend: bool = True,
+    preserve_primitives: frozenset[str] = DEFAULT_PRIMITIVE_CONSTANTS,
 ) -> dict[str, Any]:
-    """Strip all constant, projection-type, fvar, literal, and binder identifiers.
+    """Strip domain constant, projection-type, fvar, literal, and binder identifiers.
 
-    Accepts an optional global bijective `const_map` (and `lit_map`) so a matched
-    from-scratch model can be trained and evaluated on globally consistent anonymous
-    tokens (matching `teach-2`). When `const_map` is omitted, creates a deterministic
-    local per-graph mapping. If `allow_extend=False`, unseen tokens map to `C_UNK` /
-    `L_UNK` without mutating the frozen map.
+    Shared contract aligned with `teach-2`:
+      - Pure logical connectives in `preserve_primitives` (`DEFAULT_PRIMITIVE_CONSTANTS`)
+        are preserved verbatim; domain constants (`Nat`, `Int`, `Real`, `List`, ...)
+        map to 1-based 6-digit `C_000001`.. (`C_UNK` when `allow_extend=False`).
+      - Numeric and string literals map to 1-based 6-digit `L_000001`.. (`L_UNK`).
     """
     validate_expr_graph(graph, context="anonymize_expr_graph")
     cmap: dict[str, str] = const_map if const_map is not None else {}
     lmap: dict[str, str] = lit_map if lit_map is not None else {}
 
     def anon_const(raw: str) -> str:
+        if raw in preserve_primitives:
+            return raw
         if raw in cmap:
             return cmap[raw]
         if not allow_extend:
             return "C_UNK"
-        tok = f"C_{len(cmap):06d}"
+        tok = f"C_{len(cmap) + 1:06d}"
         cmap[raw] = tok
         return tok
 
@@ -704,7 +756,7 @@ def anonymize_expr_graph(
             return lmap[key]
         if not allow_extend:
             return "L_UNK"
-        tok = f"L_{len(lmap):06d}"
+        tok = f"L_{len(lmap) + 1:06d}"
         lmap[key] = tok
         return tok
 
@@ -761,6 +813,10 @@ def validate_def_record(rec: Mapping[str, Any]) -> dict[str, Any]:
         raise ExprGraphValidationError(f"def {name} rhs_constants must be list[str]")
     out = dict(rec)
     out.pop("record_type", None)
+    decl_idx = rec.get("decl_index", 0)
+    if isinstance(decl_idx, bool) or not isinstance(decl_idx, int) or decl_idx < 0:
+        raise ExprGraphValidationError(f"def {name} invalid decl_index={decl_idx!r}")
+    out["decl_index"] = decl_idx
     out["library"] = rec.get("library") or classify_module_library(mod)
     out["constants"] = sorted(set(consts))
     out["rhs_constants"] = sorted(set(rhs))
@@ -792,6 +848,10 @@ def validate_have_step(
     ctx_count = step.get("local_ctx_binders_count", 0)
     if isinstance(ctx_count, bool) or not isinstance(ctx_count, int) or ctx_count < 0:
         raise ExprGraphValidationError(f"have_step invalid local_ctx_binders_count={ctx_count!r}")
+    if "parent_decl_index" in step and step["parent_decl_index"] is not None:
+        pdi = step["parent_decl_index"]
+        if isinstance(pdi, bool) or not isinstance(pdi, int) or pdi < 0:
+            raise ExprGraphValidationError(f"have_step invalid parent_decl_index={pdi!r}")
 
     hyps = step.get("local_hyps_exprs")
     if not isinstance(hyps, list):
@@ -992,6 +1052,47 @@ def verify_olean_provenance(
     if not oleans:
         raise ProvenanceError("no .olean files found under base_lake_dir/build/lib/lean/PhysProof")
 
+    # V2-M3: Reject any allowed PhysProof .olean lacking a matching .lean source at expected_commit
+    # (catches post-snapshot .olean caches containing modules newer than SNAPSHOT_COMMIT).
+    lean_lib_root = base_lake_dir / "build" / "lib" / "lean"
+    orphan_oleans: list[str] = []
+    for ol_path in oleans:
+        rel_no_ext = ol_path.relative_to(lean_lib_root).with_suffix("")
+        mod_name = ".".join(rel_no_ext.parts)
+        if not is_module_allowed(mod_name):
+            continue
+        expected_src = physproof_repo.joinpath(*rel_no_ext.parts).with_suffix(".lean")
+        if not expected_src.is_file():
+            orphan_oleans.append(mod_name)
+    if orphan_oleans:
+        raise ProvenanceError(
+            f"post-snapshot / orphan PhysProof .olean(s) without matching source at {expected_commit}: "
+            f"{orphan_oleans[:8]}"
+        )
+
+    # V2-M3: Verify base_lake_dir/packages/{TauCeti,mathlib} git HEADs whenever `.git` exists.
+    verified_package_git_revs: dict[str, str] = {}
+    for pkg_name, fallback_rev in (("TauCeti", SNAPSHOT_TAUCETI_REV), ("mathlib", SNAPSHOT_MATHLIB_REV)):
+        expected_pkg_rev = pkg_revs.get(pkg_name, fallback_rev).lower()
+        pkg_dir = base_lake_dir / "packages" / pkg_name
+        if (pkg_dir / ".git").exists():
+            p_head = subprocess.run(
+                ["git", "-C", str(pkg_dir), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if p_head.returncode != 0:
+                raise ProvenanceError(
+                    f"failed to read git HEAD for package {pkg_name}: {p_head.stderr.strip()}"
+                )
+            actual_pkg_rev = p_head.stdout.strip().lower()
+            if actual_pkg_rev != expected_pkg_rev:
+                raise ProvenanceError(
+                    f"package {pkg_name} git HEAD mismatch ({actual_pkg_rev} != {expected_pkg_rev})"
+                )
+            verified_package_git_revs[pkg_name] = actual_pkg_rev
+
     mtimes = [p.stat().st_mtime for p in oleans]
     stale_modules: list[str] = []
     missing_oleans: list[str] = []
@@ -1020,7 +1121,9 @@ def verify_olean_provenance(
         "lake_manifest_sha256": manifest_sha,
         "tauceti_rev": pkg_revs.get("TauCeti", ""),
         "mathlib_rev": pkg_revs.get("mathlib", ""),
+        "verified_package_git_revs": verified_package_git_revs,
         "physproof_olean_count": len(oleans),
+        "orphan_olean_count": 0,
         "oldest_olean_mtime_unix": int(min(mtimes)),
         "newest_olean_mtime_unix": int(max(mtimes)),
         "checked_sample_modules": len(checked_modules),
@@ -1625,30 +1728,36 @@ private def isPropReturningLam (modConstants : Std.HashMap Name ConstantInfo)
     | _ => break
   return isPropType modConstants env ctx cur 8 256
 
-private def isTypeclassInstance (classNames instanceNames : NameSet) (c : Name) (ty : Expr) : Bool :=
-  if instanceNames.contains c then
-    true
-  else if (lastComponent c).startsWith "inst" then
-    true
+-- V2-M1 FIX: camelCase `inst<Upper>...` check ONLY (never drops `instanton_*` or `instability_*`).
+private def isCamelCaseInstName (c : Name) : Bool :=
+  let lc := lastComponent c
+  if lc.startsWith "inst" then
+    match lc.toList.drop 4 with
+    | ch :: _ => ch.isUpper
+    | [] => false
   else
-    match typeResultHeadConst ty with
-    | some head => classNames.contains head
-    | none => false
+    false
+
+-- V2-M1 FIX:
+--  * For `.thmInfo`: ONLY `instanceNames.contains c` marks a theorem as a typeclass instance
+--    (never drops `instanton_*`, `instability_*`, or real theorems concluding `Finite`/`Nontrivial`/`IsProbabilityMeasure`).
+--  * For `.defnInfo` / `.axiomInfo`: `instanceNames.contains c || isCamelCaseInstName c`.
+private def isDefTypeclassInstance (instanceNames : NameSet) (c : Name) : Bool :=
+  instanceNames.contains c || isCamelCaseInstName c
 
 private def isPremiseCandidate (modConstants : Std.HashMap Name ConstantInfo)
-    (env : Environment) (classNames instanceNames : NameSet) (c : Name) : Bool :=
+    (env : Environment) (_classNames instanceNames : NameSet) (c : Name) : Bool :=
   if c == ``sorryAx then
     false
   else if instanceNames.contains c then
     false
   else
     match lookupConst modConstants env c with
-    | some (.thmInfo info) =>
-      !isTypeclassInstance classNames instanceNames c info.type
+    | some (.thmInfo _) => true
     | some (.axiomInfo a) =>
-      isPropType modConstants env #[] a.type && !isTypeclassInstance classNames instanceNames c a.type
+      isPropType modConstants env #[] a.type && !isDefTypeclassInstance instanceNames c
     | some (.defnInfo d) =>
-      isPropType modConstants env #[] d.type && !isTypeclassInstance classNames instanceNames c d.type
+      isPropType modConstants env #[] d.type && !isDefTypeclassInstance instanceNames c
     | _ => false
 
 -- Returns `(usedTheorems, lookedThroughAutogen, usesSorryAx)`
@@ -1967,6 +2076,20 @@ private unsafe def collectClassesAndInstances (env : Environment)
     instances := i'
   return (classes, instances)
 
+-- V2-C1 FIX: Extract exact source `(line, column)` positions from `Lean.declRangeExt` inside
+-- `ModuleData.entries` (since `constNames` in Lean 4.37.0 uses PHashMap bucket order in `.private`
+-- and `quickCmp` name order in `.exported`, NOT source elaboration order).
+private unsafe def collectDeclPositions
+    (parts : Array (ModuleData × CompactedRegion)) : Std.HashMap Name (Nat × Nat) := Id.run do
+  let mut posMap : Std.HashMap Name (Nat × Nat) := {}
+  for (md, _) in parts do
+    for (extName, arr) in md.entries do
+      if extName == `Lean.declRangeExt then
+        for entry in arr do
+          let pair : Name × Lean.DeclarationRanges := unsafeCast entry
+          posMap := posMap.insert pair.1 (pair.2.range.pos.line, pair.2.range.pos.column)
+  return posMap
+
 private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
     (maxNodes maxHaves : Nat) (hOut : IO.FS.Handle) : IO Unit := do
   let t0 ← IO.monoMsNow
@@ -1996,11 +2119,39 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
         let (_, s) ← importModulesCore mod0.imports (globalLevel := .private) |>.run
         finalizeImport s mod0.imports {} 0 false false (level := .private) (isModule := false)
     let (classNames, instanceNames) := collectClassesAndInstances env parts
+    let posMap := collectDeclPositions parts
     let mut modConstants : Std.HashMap Name ConstantInfo := {}
+    let mut fallbackOrder : Std.HashMap Name Nat := {}
+    let mut nextFallback : Nat := 0
     for partPair in parts do
       let partMod := partPair.1
       for name in partMod.constNames, ci in partMod.constants do
         modConstants := modConstants.insert name ci
+        if !fallbackOrder.contains name then
+          fallbackOrder := fallbackOrder.insert name nextFallback
+          nextFallback := nextFallback + 1
+
+    -- V2-C1: Build exact 0-based source elaboration `decl_index` from `Lean.declRangeExt`
+    -- `(line, column)` (falling back to prefix range, then deterministic fallback order).
+    let fallbackMap := fallbackOrder
+    let lookupPos (n : Name) : Nat × Nat :=
+      match posMap[n]? with
+      | some p => p
+      | none =>
+        match posMap[n.getPrefix]? with
+        | some p => p
+        | none => (1000000000, fallbackMap[n]?.getD 0)
+    let orderEntries := modConstants.toList.toArray.qsort fun a b =>
+      let pa := lookupPos a.1
+      let pb := lookupPos b.1
+      if pa.1 != pb.1 then Nat.blt pa.1 pb.1
+      else if pa.2 != pb.2 then Nat.blt pa.2 pb.2
+      else a.1.toString < b.1.toString
+    let mut declIndexMap : Std.HashMap Name Nat := {}
+    let mut nextDeclIdx : Nat := 0
+    for (n, _) in orderEntries do
+      declIndexMap := declIndexMap.insert n nextDeclIdx
+      nextDeclIdx := nextDeclIdx + 1
 
     let sortedEntries := modConstants.toList.toArray.qsort (fun a b => a.1.toString < b.1.toString)
     let mut thmCount : Nat := 0
@@ -2012,9 +2163,10 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
     for (name, ci) in sortedEntries do
       if isAutoGeneratedName name then
         continue
+      let declIdx := declIndexMap[name]?.getD 0
       match ci with
       | .thmInfo info =>
-        if isTypeclassInstance classNames instanceNames name info.type then
+        if instanceNames.contains name then
           skippedInstances := skippedInstances + 1
           continue
         let (usedThms, lookedAuto, hasSorry) := resolveUsedTheorems modConstants env classNames instanceNames name info.value
@@ -2027,6 +2179,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
           ("record_type", Json.str "theorem"),
           ("module", Json.str modNameStr),
           ("name", Json.str name.toString),
+          ("decl_index", toJson declIdx),
           ("decl_kind", Json.str "thm"),
           ("is_instance", Json.bool false),
           ("statement", Json.str stmtStr),
@@ -2046,6 +2199,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
               ("record_type", Json.str "have_step"),
               ("module", Json.str modNameStr),
               ("parent_theorem", Json.str name.toString),
+              ("parent_decl_index", toJson declIdx),
               ("step_index", toJson st.stepIndex),
               ("have_kind", Json.str st.haveKind),
               ("statement", Json.str st.goalStatement),
@@ -2059,7 +2213,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
             haveCount := haveCount + 1
 
       | .defnInfo info =>
-        if isTypeclassInstance classNames instanceNames name info.type then
+        if isDefTypeclassInstance instanceNames name then
           skippedInstances := skippedInstances + 1
           continue
         if isPropType modConstants env #[] info.type then
@@ -2073,6 +2227,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
             ("record_type", Json.str "theorem"),
             ("module", Json.str modNameStr),
             ("name", Json.str name.toString),
+            ("decl_index", toJson declIdx),
             ("decl_kind", Json.str "defn_prop"),
             ("is_instance", Json.bool false),
             ("statement", Json.str stmtStr),
@@ -2095,6 +2250,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
             ("record_type", Json.str "def"),
             ("module", Json.str modNameStr),
             ("name", Json.str name.toString),
+            ("decl_index", toJson declIdx),
             ("kind", Json.str dKind),
             ("statement", Json.str stmtStr),
             ("constants", Json.arr (typeConsts.map Json.str)),
@@ -2122,6 +2278,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
           ("record_type", Json.str "def"),
           ("module", Json.str modNameStr),
           ("name", Json.str name.toString),
+          ("decl_index", toJson declIdx),
           ("kind", Json.str dKind),
           ("statement", Json.str stmtStr),
           ("constants", Json.arr (typeConsts.map Json.str)),
@@ -2139,6 +2296,7 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
           ("record_type", Json.str "def"),
           ("module", Json.str modNameStr),
           ("name", Json.str name.toString),
+          ("decl_index", toJson declIdx),
           ("kind", Json.str "opaque"),
           ("statement", Json.str stmtStr),
           ("constants", Json.arr (typeConsts.map Json.str)),
@@ -2531,18 +2689,27 @@ def package_dataset(
     min_theorems_for_freq_filter: int = 1,
     frozen_ubiquitous_filter_path: Path | None = None,
     provenance: Mapping[str, Any] | None = None,
+    allow_unverified_smoke: bool = False,
     max_chunk_bytes: int = MAX_CHUNK_BYTES,
 ) -> dict[str, Any]:
-    """Package validated theorems, defs, and `have` steps into canonical JSONL + chunks."""
+    """Package validated theorems, defs, and `have` steps into canonical JSONL + chunks.
+
+    Requires verified `olean_provenance` by default (`allow_unverified_smoke=False`).
+    """
     clean_commit = validate_snapshot_commit(
         snapshot_commit,
         commit_unix_ts=snapshot_commit_unix_ts,
     )
+    if provenance is None and not allow_unverified_smoke:
+        raise ProvenanceError(
+            "canonical dataset packaging requires verified olean_provenance "
+            "(pass --physproof-repo or explicit allow_unverified_smoke=True for local smoke tests)"
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     checked_thms: list[dict[str, Any]] = []
     modules_seen: set[str] = set()
-    for raw in raw_theorem_records:
+    for fallback_idx, raw in enumerate(raw_theorem_records):
         rec = dict(raw)
         rec_commit = rec.get("source_commit", clean_commit)
         validate_snapshot_commit(
@@ -2564,7 +2731,11 @@ def package_dataset(
             uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
             context=f"theorem:{name}",
         )
+        decl_idx = rec.get("decl_index", fallback_idx)
+        if isinstance(decl_idx, bool) or not isinstance(decl_idx, int) or decl_idx < 0:
+            raise ExprGraphValidationError(f"theorem {name} invalid decl_index={decl_idx!r}")
         modules_seen.add(mod)
+        rec["decl_index"] = decl_idx
         rec["library"] = rec.get("library") or classify_module_library(mod)
         rec["source_commit"] = clean_commit
         rec["used_theorems_raw"] = sorted(set(raw_used))
@@ -2602,6 +2773,7 @@ def package_dataset(
                 "library": rec["library"],
                 "module": rec["module"],
                 "name": rec["name"],
+                "decl_index": rec["decl_index"],
                 "decl_kind": rec.get("decl_kind", "thm"),
                 "is_instance": False,
                 "source_commit": clean_commit,
@@ -2617,8 +2789,10 @@ def package_dataset(
     final_thms.sort(key=lambda r: (r["library"], r["module"], r["name"]))
 
     final_defs: list[dict[str, Any]] = []
-    for raw_d in raw_def_records:
+    for fallback_d_idx, raw_d in enumerate(raw_def_records):
         rec_d = dict(raw_d)
+        if "decl_index" not in rec_d:
+            rec_d["decl_index"] = fallback_d_idx
         rec_commit = rec_d.get("source_commit", clean_commit)
         validate_snapshot_commit(
             rec_commit,
@@ -2717,15 +2891,21 @@ def package_dataset(
     }
     if provenance is not None:
         metadata["olean_provenance"] = dict(provenance)
+    else:
+        metadata["unverified_smoke"] = True
 
-    validate_dataset_metadata(metadata)
+    validate_dataset_metadata(metadata, allow_unverified_smoke=allow_unverified_smoke)
     meta_path = out_dir / "dataset_metadata.json"
     meta_path.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return metadata
 
 
-def validate_dataset_metadata(metadata: Mapping[str, Any]) -> None:
-    """Fail-closed metadata validator enforcing epistemic, snapshot, and PII invariants."""
+def validate_dataset_metadata(
+    metadata: Mapping[str, Any],
+    *,
+    allow_unverified_smoke: bool = False,
+) -> None:
+    """Fail-closed metadata validator enforcing epistemic, snapshot, provenance, and PII invariants."""
     if metadata.get("schema") != SCHEMA_VERSION:
         raise TeachExtractError(f"unexpected metadata schema: {metadata.get('schema')!r}")
     if metadata.get("kernel_authority") != KERNEL_AUTHORITY:
@@ -2743,6 +2923,20 @@ def validate_dataset_metadata(metadata: Mapping[str, Any]) -> None:
         str(metadata.get("physproof_snapshot_commit", "")),
         commit_unix_ts=metadata.get("physproof_snapshot_commit_unix_ts"),
     )
+
+    prov = metadata.get("olean_provenance")
+    if not allow_unverified_smoke:
+        if not isinstance(prov, Mapping) or prov.get("schema") != PROVENANCE_SCHEMA:
+            raise ProvenanceError(
+                "dataset_metadata missing verified olean_provenance "
+                "(pass allow_unverified_smoke=True only for local smoke checks)"
+            )
+        if prov.get("physproof_commit") != metadata.get("physproof_snapshot_commit"):
+            raise ProvenanceError("olean_provenance.physproof_commit disagrees with snapshot commit")
+        if prov.get("lake_manifest_sha256") != SNAPSHOT_LAKE_MANIFEST_SHA256:
+            raise ProvenanceError("olean_provenance.lake_manifest_sha256 disagrees with pinned manifest")
+        if int(prov.get("orphan_olean_count", -1)) != 0:
+            raise ProvenanceError("olean_provenance reports nonzero or missing orphan_olean_count")
 
     uf = metadata.get("ubiquitous_filter")
     if not isinstance(uf, Mapping):
@@ -2991,7 +3185,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_ext.add_argument("--limit", type=int, default=0, help="Optional cap on number of modules")
     p_ext.add_argument("--base-lake", type=Path, default=_default_base_lake())
-    p_ext.add_argument("--physproof-repo", type=Path, default=None, help="Optional PhysProof checkout for provenance lock")
+    p_ext.add_argument("--physproof-repo", type=Path, default=None, help="PhysProof checkout for mandatory provenance lock")
+    p_ext.add_argument("--allow-unverified-smoke", action="store_true", help="Explicit opt-out from provenance lock for local smoke only")
     p_ext.add_argument("--out-dir", type=Path, default=_default_out_dir())
     p_ext.add_argument("--run-heavy", type=Path, default=_default_run_heavy())
     p_ext.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
@@ -3006,6 +3201,7 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg = sub.add_parser("package", help="Package completed per-module JSONLs into canonical dataset + chunks")
     p_pkg.add_argument("--out-dir", type=Path, default=_default_out_dir())
     p_pkg.add_argument("--physproof-repo", type=Path, default=None)
+    p_pkg.add_argument("--allow-unverified-smoke", action="store_true")
     p_pkg.add_argument("--base-lake", type=Path, default=_default_base_lake())
     p_pkg.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
     p_pkg.add_argument("--min-theorems-freq", type=int, default=100)
@@ -3033,6 +3229,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "extract":
+        if args.physproof_repo is None and not args.allow_unverified_smoke:
+            raise ProvenanceError(
+                "extract requires --physproof-repo for canonical provenance verification "
+                "(pass --allow-unverified-smoke only for local smoke tests)"
+            )
         modules: list[str] = list(args.module)
         if not modules:
             libs = args.libraries or ["PhysProof"]
@@ -3080,11 +3281,17 @@ def main(argv: list[str] | None = None) -> int:
                 min_theorems_for_freq_filter=args.min_theorems_freq,
                 frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
                 provenance=prov,
+                allow_unverified_smoke=args.allow_unverified_smoke,
             )
             print(json.dumps(meta, indent=2))
         return 0 if not state["failed"] else 1
 
     if args.cmd == "package":
+        if args.physproof_repo is None and not args.allow_unverified_smoke:
+            raise ProvenanceError(
+                "package requires --physproof-repo for canonical provenance verification "
+                "(pass --allow-unverified-smoke only for local smoke tests)"
+            )
         prov = None
         if args.physproof_repo is not None:
             prov = verify_olean_provenance(
@@ -3103,6 +3310,7 @@ def main(argv: list[str] | None = None) -> int:
             min_theorems_for_freq_filter=args.min_theorems_freq,
             frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
             provenance=prov,
+            allow_unverified_smoke=args.allow_unverified_smoke,
             max_chunk_bytes=args.max_chunk_bytes,
         )
         print(json.dumps(meta, indent=2))

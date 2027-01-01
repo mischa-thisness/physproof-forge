@@ -240,14 +240,53 @@ class TestExprGraphAndHaveSteps(unittest.TestCase):
 
     def test_global_bijective_anonymization_consistent_across_graphs(self) -> None:
         g1 = _make_sample_expr_graph()
-        g2 = _make_simple_const_graph("Nat")
+        g2 = {
+            "root": 0,
+            "node_count": 4,
+            "edge_count": 2,
+            "truncated": False,
+            "nodes": [
+                {"id": 0, "kind": "app"},
+                {"id": 1, "kind": "const", "name": "Eq"},
+                {"id": 2, "kind": "const", "name": "Nat"},
+                {"id": 3, "kind": "lit", "lit_kind": "str", "value": "hello"},
+            ],
+            "edges": [[0, 1, "app_fn"], [0, 2, "app_arg"]],
+        }
         g3 = _make_simple_const_graph("Unseen.Const")
         cmap, lmap = te.build_global_anonymization_map([g1, g2], seed=20270101)
+        # Pure logical connectives preserved verbatim; domain constants (Nat, Prod) anonymized 1-based.
+        self.assertNotIn("Eq", cmap)
+        self.assertIn("Nat", cmap)
+        self.assertIn("Prod", cmap)
+        self.assertTrue(all(v.startswith("C_") and v != "C_000000" for v in cmap.values()))
+        self.assertEqual(sorted(cmap.values()), ["C_000001", "C_000002"])
+        self.assertEqual(sorted(lmap.values()), ["L_000001", "L_000002"])
+
         a1 = te.anonymize_expr_graph(g1, const_map=cmap, lit_map=lmap, allow_extend=False)
         a2 = te.anonymize_expr_graph(g2, const_map=cmap, lit_map=lmap, allow_extend=False)
         a3 = te.anonymize_expr_graph(g3, const_map=cmap, lit_map=lmap, allow_extend=False)
-        self.assertEqual(a1["nodes"][1]["name"], a2["nodes"][0]["name"])
+        self.assertEqual(a2["nodes"][1]["name"], "Eq")  # logical primitive preserved
+        self.assertEqual(a1["nodes"][1]["name"], a2["nodes"][2]["name"])  # Nat consistent
         self.assertEqual(a3["nodes"][0]["name"], "C_UNK")
+        self.assertNotIn("hello", json.dumps(a2))
+
+    def test_v2_m1_typeclass_instance_filter_preserves_instanton_and_finite_theorems(self) -> None:
+        inst_names = frozenset({"Complex.instCompleteSpace", "fact_one_le_two_ennreal", "lp.completeSpace"})
+        # Real physics theorems starting with `inst` + lowercase or concluding a Prop-class MUST be kept.
+        self.assertFalse(te.is_camel_case_inst_name("PhysProof.Gauge.instanton_action_pos"))
+        self.assertFalse(te.is_camel_case_inst_name("PhysProof.Plasma.instability_growth_rate"))
+        self.assertTrue(te.is_camel_case_inst_name("PhysProof.Foo.instNonemptyFoo"))
+
+        self.assertFalse(te.is_typeclass_instance_decl("PhysProof.Gauge.instanton_action_pos", "thm", inst_names))
+        self.assertFalse(te.is_typeclass_instance_decl("PhysProof.Stats.finite_sample_space", "thm", inst_names))
+        self.assertFalse(te.is_typeclass_instance_decl("PhysProof.Foo.instNonemptyFoo", "thm", inst_names))
+
+        # Genuine registered instances and camelCase inst* defs MUST be dropped.
+        self.assertTrue(te.is_typeclass_instance_decl("Complex.instCompleteSpace", "thm", inst_names))
+        self.assertTrue(te.is_typeclass_instance_decl("fact_one_le_two_ennreal", "defn", inst_names))
+        self.assertTrue(te.is_typeclass_instance_decl("PhysProof.Foo.instNonemptyFoo", "defn", inst_names))
+        self.assertFalse(te.is_typeclass_instance_decl("PhysProof.Gauge.instanton_action", "defn", inst_names))
 
     def test_expr_graph_rejects_bad_edge_or_kind(self) -> None:
         bad_edge = _make_sample_expr_graph()
@@ -287,9 +326,13 @@ class TestExprGraphAndHaveSteps(unittest.TestCase):
         src = te.LEAN_EXTRACTOR_SOURCE
         self.assertIn("(unfoldFuel : Nat := 12) (binderFuel : Nat := 256)", src)
         self.assertIn("body unfoldFuel (binderFuel - 1)", src)
-        self.assertIn("isTypeclassInstance", src)
+        self.assertIn("isCamelCaseInstName", src)
+        self.assertIn("if instanceNames.contains name then", src)
+        self.assertIn("Lean.declRangeExt", src)
+        self.assertIn("collectDeclPositions", src)
+        self.assertIn('"decl_index", toJson declIdx', src)
         self.assertIn("skipped_sorry_theorems", src)
-        self.assertIn("record_type\", Json.str \"def\"", src)
+        self.assertIn('record_type", Json.str "def"', src)
 
 
 class TestDisjointnessAndProvenanceGuards(unittest.TestCase):
@@ -348,7 +391,7 @@ class TestDisjointnessAndProvenanceGuards(unittest.TestCase):
                 eval_manifest,
             )
 
-    def test_verify_olean_provenance_positive_and_negative_controls(self) -> None:
+    def test_verify_olean_provenance_positive_control(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             repo = root / "PhysProof"
@@ -395,17 +438,74 @@ class TestDisjointnessAndProvenanceGuards(unittest.TestCase):
             self.assertEqual(prov["physproof_commit"], commit)
             self.assertEqual(prov["lake_manifest_sha256"], m_sha)
             self.assertEqual(prov["tauceti_rev"], te.SNAPSHOT_TAUCETI_REV)
+            self.assertEqual(prov["orphan_olean_count"], 0)
 
-            # Wrong manifest sha -> fail-closed
+    def test_verify_olean_provenance_rejects_orphan_olean_bad_manifest_and_bad_pkg_git(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "PhysProof"
+            lake = root / "base-lake"
+            repo.mkdir()
+            (repo / "PhysProof").mkdir()
+            (repo / "PhysProof" / "Demo.lean").write_text("theorem demo : True := trivial\n", encoding="utf-8")
+            manifest = repo / "lake-manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "packages": [
+                            {"name": "TauCeti", "rev": te.SNAPSHOT_TAUCETI_REV},
+                            {"name": "mathlib", "rev": te.SNAPSHOT_MATHLIB_REV},
+                        ]
+                    }
+                ),
+                encoding="utf-8",
+            )
+            m_sha = te.sha256_file(manifest)
+
+            git_env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+                           GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com")
+            subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "snap"], check=True, env=git_env)
+            commit = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+
+            ol = lake / "build" / "lib" / "lean" / "PhysProof" / "Demo.olean"
+            ol.parent.mkdir(parents=True)
+            ol.write_bytes(b"olean-placeholder")
+
+            # 1. Wrong manifest sha -> fail-closed
             with self.assertRaises(te.ProvenanceError):
                 te.verify_olean_provenance(
-                    repo,
-                    lake,
-                    expected_commit=commit,
-                    expected_lake_manifest_sha256="0" * 64,
+                    repo, lake, expected_commit=commit, expected_lake_manifest_sha256="0" * 64
                 )
 
-            # Stale olean older than source -> fail-closed when required
+            # 2. Orphan post-snapshot .olean with no matching .lean in repo -> fail-closed
+            orphan = lake / "build" / "lib" / "lean" / "PhysProof" / "FuturePostSnapshot.olean"
+            orphan.write_bytes(b"future-olean")
+            with self.assertRaises(te.ProvenanceError) as ctx:
+                te.verify_olean_provenance(
+                    repo, lake, expected_commit=commit, expected_lake_manifest_sha256=m_sha
+                )
+            self.assertIn("orphan", str(ctx.exception).lower())
+            orphan.unlink()
+
+            # 3. Mismatched TauCeti package .git HEAD -> fail-closed
+            tau_pkg = lake / "packages" / "TauCeti"
+            tau_pkg.mkdir(parents=True)
+            (tau_pkg / "README.md").write_text("tau\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(tau_pkg), "init", "-q"], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(tau_pkg), "add", "."], check=True, env=git_env)
+            subprocess.run(["git", "-C", str(tau_pkg), "commit", "-q", "-m", "wrong-rev"], check=True, env=git_env)
+            with self.assertRaises(te.ProvenanceError) as ctx2:
+                te.verify_olean_provenance(
+                    repo, lake, expected_commit=commit, expected_lake_manifest_sha256=m_sha
+                )
+            self.assertIn("TauCeti", str(ctx2.exception))
+
+            # 4. Stale olean older than source -> fail-closed when required
+            subprocess.run(["rm", "-rf", str(tau_pkg)], check=True)
             os.utime(ol, (1000, 1000))
             with self.assertRaises(te.ProvenanceError):
                 te.verify_olean_provenance(
@@ -568,6 +668,102 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             with self.assertRaises(te.ChunkIntegrityError):
                 te.verify_and_reassemble_chunks(chunks_dir, root / "out.jsonl")
 
+    def _make_valid_provenance(self) -> dict:
+        return {
+            "schema": te.PROVENANCE_SCHEMA,
+            "physproof_commit": te.SNAPSHOT_COMMIT,
+            "lake_manifest_sha256": te.SNAPSHOT_LAKE_MANIFEST_SHA256,
+            "tauceti_rev": te.SNAPSHOT_TAUCETI_REV,
+            "mathlib_rev": te.SNAPSHOT_MATHLIB_REV,
+            "verified_package_git_revs": {},
+            "physproof_olean_count": 1,
+            "orphan_olean_count": 0,
+            "oldest_olean_mtime_unix": 1798000000,
+            "newest_olean_mtime_unix": 1798000001,
+            "checked_sample_modules": 1,
+            "stale_sample_modules_count": 0,
+            "stale_sample_modules": [],
+        }
+
+    def test_package_dataset_requires_provenance_positive_control(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "packaged_prov"
+            # Reverse-alphabetical names to verify decl_index preserves elaboration order even after sorting.
+            thms = [
+                {
+                    "module": "PhysProof.Foundations.BennettReversibility",
+                    "name": "PhysProof.Foundations.BennettReversibility.z_elaborated_first",
+                    "decl_index": 0,
+                    "decl_kind": "thm",
+                    "statement": "True",
+                    "module_imports": ["Mathlib.Data.List.FinRange"],
+                    "type_graph": _make_sample_expr_graph(),
+                    "used_theorems_raw": ["List.foldl_append"],
+                },
+                {
+                    "module": "PhysProof.Foundations.BennettReversibility",
+                    "name": "PhysProof.Foundations.BennettReversibility.a_elaborated_second",
+                    "decl_index": 1,
+                    "decl_kind": "thm",
+                    "statement": "True",
+                    "module_imports": ["Mathlib.Data.List.FinRange"],
+                    "type_graph": _make_simple_const_graph("Nat"),
+                    "used_theorems_raw": ["PhysProof.Foundations.BennettReversibility.z_elaborated_first"],
+                },
+            ]
+            defs = [
+                {
+                    "module": "PhysProof.Foundations.BennettReversibility",
+                    "name": "PhysProof.Foundations.BennettReversibility.runPermList",
+                    "decl_index": 0,
+                    "kind": "def",
+                    "statement": "List (Equiv.Perm α) → α → α",
+                    "constants": ["Equiv.Perm", "List"],
+                    "rhs_constants": ["List.foldl"],
+                    "module_imports": ["Mathlib.Data.List.FinRange"],
+                }
+            ]
+            meta = te.package_dataset(
+                thms,
+                [],
+                raw_def_records=defs,
+                out_dir=out_dir,
+                snapshot_commit=te.SNAPSHOT_COMMIT,
+                provenance=self._make_valid_provenance(),
+                min_theorems_for_freq_filter=100,
+                max_chunk_bytes=4096,
+            )
+            te.validate_dataset_metadata(meta)
+            rows = [json.loads(l) for l in (out_dir / "theorems.jsonl").read_text(encoding="utf-8").splitlines()]
+            # Sorted alphabetically in JSONL: a_elaborated_second comes before z_elaborated_first,
+            # while decl_index preserves exact elaboration order (z=0 < a=1)!
+            by_name = {r["name"].split(".")[-1]: r["decl_index"] for r in rows}
+            self.assertEqual(by_name, {"z_elaborated_first": 0, "a_elaborated_second": 1})
+
+    def test_package_dataset_rejects_missing_provenance_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            thms = [
+                {
+                    "module": "PhysProof.Foundations.BennettReversibility",
+                    "name": "PhysProof.Foundations.BennettReversibility.runPermList_append",
+                    "decl_index": 0,
+                    "type_graph": _make_simple_const_graph("Nat"),
+                    "used_theorems_raw": ["List.foldl_append"],
+                }
+            ]
+            with self.assertRaises(te.ProvenanceError):
+                te.package_dataset(thms, [], out_dir=Path(td) / "no_prov")
+
+            meta_no_prov = te.package_dataset(
+                thms,
+                [],
+                out_dir=Path(td) / "smoke_ok",
+                allow_unverified_smoke=True,
+                min_theorems_for_freq_filter=100,
+            )
+            with self.assertRaises(te.ProvenanceError):
+                te.validate_dataset_metadata(meta_no_prov, allow_unverified_smoke=False)
+
     def test_package_dataset_positive_and_negative_controls(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "packaged"
@@ -575,6 +771,7 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
                 {
                     "module": "PhysProof.Foundations.BennettReversibility",
                     "name": "PhysProof.Foundations.BennettReversibility.runPermList_append",
+                    "decl_index": 3,
                     "decl_kind": "thm",
                     "statement": "∀ {α : Type}, runPermList (L₁ ++ L₂) s = runPermList L₂ (runPermList L₁ s)",
                     "module_imports": ["Mathlib.Data.List.FinRange"],
@@ -587,6 +784,7 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
                 {
                     "module": "PhysProof.Foundations.BennettReversibility",
                     "name": "PhysProof.Foundations.BennettReversibility.runPermList",
+                    "decl_index": 1,
                     "kind": "def",
                     "statement": "List (Equiv.Perm α) → α → α",
                     "constants": ["Equiv.Perm", "List"],
@@ -612,6 +810,7 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
                 raw_def_records=defs,
                 out_dir=out_dir,
                 snapshot_commit=te.SNAPSHOT_COMMIT,
+                provenance=self._make_valid_provenance(),
                 min_theorems_for_freq_filter=100,
                 max_chunk_bytes=4096,
             )
@@ -623,13 +822,15 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             self.assertTrue((out_dir / "defs.jsonl").is_file())
             self.assertTrue((out_dir / "ubiquitous_filter.json").is_file())
 
-            # Verify emitted theorem has baseline-parity fields
             emitted = json.loads((out_dir / "theorems.jsonl").read_text(encoding="utf-8").strip())
+            self.assertEqual(emitted["decl_index"], 3)
             self.assertEqual(emitted["constants"], ["Nat", "Prod"])
             self.assertEqual(emitted["module_imports"], ["Mathlib.Data.List.FinRange"])
             self.assertIn("runPermList", emitted["statement"])
 
-            # Verify reassembly of packaged theorem & def chunks
+            emitted_def = json.loads((out_dir / "defs.jsonl").read_text(encoding="utf-8").strip())
+            self.assertEqual(emitted_def["decl_index"], 1)
+
             for kind in ("theorems", "defs", "have_steps"):
                 rebuilt = Path(td) / f"rebuilt_{kind}.jsonl"
                 res = te.verify_and_reassemble_chunks(out_dir / "chunks" / kind, rebuilt)
@@ -638,17 +839,23 @@ class TestChunkingAndDatasetPackaging(unittest.TestCase):
             # Negative control: reject post-snapshot record
             bad_thms = [dict(thms[0], source_commit="f" * 40)]
             with self.assertRaises(te.SnapshotLeakageError):
-                te.package_dataset(bad_thms, [], out_dir=Path(td) / "bad_snap")
+                te.package_dataset(
+                    bad_thms, [], out_dir=Path(td) / "bad_snap", provenance=self._make_valid_provenance()
+                )
 
             # Negative control: reject PhysProof.Validation.*
             bad_val = [dict(thms[0], module="PhysProof.Validation.RootGates")]
             with self.assertRaises(te.ExcludedModuleError):
-                te.package_dataset(bad_val, [], out_dir=Path(td) / "bad_val")
+                te.package_dataset(
+                    bad_val, [], out_dir=Path(td) / "bad_val", provenance=self._make_valid_provenance()
+                )
 
             # Negative control: reject sorryAx
             bad_sorry = [dict(thms[0], used_theorems_raw=["sorryAx"])]
             with self.assertRaises(te.SorryAxLeakageError):
-                te.package_dataset(bad_sorry, [], out_dir=Path(td) / "bad_sorry")
+                te.package_dataset(
+                    bad_sorry, [], out_dir=Path(td) / "bad_sorry", provenance=self._make_valid_provenance()
+                )
 
             # Negative control: reject metadata with nonzero kernel_authority or PII
             bad_meta_auth = dict(meta, kernel_authority=1)
