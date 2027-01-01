@@ -45,6 +45,7 @@ EXPECTED_COUNT_KEYS: frozenset[str] = frozenset(
         "exam_spacetime_families",
         "exam_non_spacetime_families",
         "total_exam_families",
+        "o3_dimensions",
         "trap4_twin_families",
         "supported_sizes",
     }
@@ -78,6 +79,7 @@ EXPECTED_RECEIPT_KEYS: frozenset[str] = frozenset(
         "trap1_matched_f2_verified",
         "trap2_permutation_and_blind_io_verified",
         "trap4_independence_verified",
+        "trap4_thousand_order_verified",
         "stdlib_only_verified",
     }
 )
@@ -113,6 +115,7 @@ class TestR8OrderExamSeal(unittest.TestCase):
             self.assertNotIsInstance(val, bool)
             self.assertGreater(val, 0)
         self.assertEqual(n_space + n_fake, n_total)
+        self.assertEqual(counts["o3_dimensions"], [2, 3, 4, 5])
         self.assertEqual(n_twins, 3)
         self.assertEqual(counts["supported_sizes"], [128, 256, 512, 1024, 2048])
 
@@ -175,6 +178,7 @@ class TestR8OrderExamSeal(unittest.TestCase):
             "trap1_matched_f2_verified",
             "trap2_permutation_and_blind_io_verified",
             "trap4_independence_verified",
+            "trap4_thousand_order_verified",
             "stdlib_only_verified",
         ):
             self.assertIs(receipt[flag], True, f"Receipt flag must be True: {flag}")

@@ -5,11 +5,17 @@
   "lane": "r8-order-1b",
   "epistemic_label": "computed_not_proved",
   "kernel_authority": 0,
-  "sealed_at_utc": "2027-01-01T21:02:22Z",
+  "sealed_at_utc": "2027-01-01T21:20:43Z",
   "counts": {
-    "exam_spacetime_families": 5,
+    "exam_spacetime_families": 18,
     "exam_non_spacetime_families": 13,
-    "total_exam_families": 18,
+    "total_exam_families": 31,
+    "o3_dimensions": [
+      2,
+      3,
+      4,
+      5
+    ],
     "trap4_twin_families": 3,
     "supported_sizes": [
       128,
@@ -22,27 +28,27 @@
   "sealed_files": [
     {
       "filename": "r8_order_exam_worlds.py",
-      "sha256": "658a0e59d2b2460fa959fcda258b5cd2b8d20ae6821809c521ada2af054d2a32",
-      "byte_size": 72890,
+      "sha256": "c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5",
+      "byte_size": 93167,
       "role": "sealed_exam_worlds"
     },
     {
       "filename": "trap4_twin_generators.py",
-      "sha256": "0175f7dd251db001c872543ca06eb41822ab85d90a86c1ee8dced502ceeb98d3",
-      "byte_size": 26586,
+      "sha256": "759c4effda010d9b42a8456e60bf319970cc157e167f5d92a1b842df0d04f0aa",
+      "byte_size": 34650,
       "role": "trap4_twin_generators"
     },
     {
       "filename": "test_r8_order_exam_worlds.py",
-      "sha256": "263a60f1ebf92dbd257b5c4dc6de75de1b3e140abcebfd9bd4e24691b31f04da",
-      "byte_size": 15719,
+      "sha256": "8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18",
+      "byte_size": 18571,
       "role": "sealed_exam_verification_suite"
     }
   ],
-  "bundle_sha256": "03280ca22cee09a01aaef8088ecab05eae8de830872ff346de23ac7283d0b4d8",
+  "bundle_sha256": "ea84ff0229bad36cb7238bbc7690cdfc9b23e1203e042ebc48da4a41e1ee6646",
   "verification_receipt": {
     "test_suite_passed": true,
-    "tests_run": 15,
+    "tests_run": 17,
     "tests_failed": 0,
     "tests_errors": 0,
     "dual_check_pairs_per_product": 10000,
@@ -51,6 +57,7 @@
     "trap1_matched_f2_verified": true,
     "trap2_permutation_and_blind_io_verified": true,
     "trap4_independence_verified": true,
+    "trap4_thousand_order_verified": true,
     "stdlib_only_verified": true
   }
 }
