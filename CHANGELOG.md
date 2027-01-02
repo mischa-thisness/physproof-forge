@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added (papers and ORCID iD, 1 January 2027)
 - **Papers, Archive and ORCID iD (`README.md`):** Mischa's ORCID iD, the two preprints and the DOIs of the four repositories, in the text that all of them share.
+- **Third Paper (`README.md`, `CITATION.cff`):** *What a proof checker does not check: an audit of our own Lean library* (Zenodo [`10.5281/zenodo.25883744`](https://doi.org/10.5281/zenodo.25883744)) is listed in the text that all repositories share. It is about `PhysProof`, not about this repository.
 
 ### Changed (title)
 - **Title (`CITATION.cff`, `.zenodo.json`):** "CROWN BaB and Pure-CIC0" instead of "CROWN BaB & Pure-CIC0", because ORCID shows the "&" as `&amp;`. The name of the repository and its DOI stay the same.
