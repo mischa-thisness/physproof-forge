@@ -113,6 +113,7 @@ class TestStage2SmokeResumeDualVerifyAndWatch(unittest.TestCase):
 
             self.assertEqual(res["schema"], "r9-swing-cart-stage2/v1")
             self.assertEqual(res["status"], "computed_not_proved")
+            self.assertEqual(res["checkpoint_rule"], "final_step_q411")
             self.assertEqual(len(res["runs"]), 4)
             self.assertIn("trig5_time", res["aggregates"])
             self.assertIn("trig5", res["aggregates"])
@@ -121,11 +122,16 @@ class TestStage2SmokeResumeDualVerifyAndWatch(unittest.TestCase):
                 for seed in (101, 202):
                     rk = f"{mode}_s{seed}"
                     self.assertIn(rk, res["runs"])
+                    self.assertEqual(res["runs"][rk]["checkpoint_rule"], "final_step_q411")
                     dv = res["runs"][rk]["dual_verification"]
                     self.assertEqual(dv["checker_b_bisection"]["checker_id"], "cartpole_checker_b")
                     self.assertIn("r_max_stage1", dv)
                     self.assertIn("r_max_checker_b", dv)
-                    self.assertEqual(dv["r_max_dual"], min(dv["r_max_stage1"], dv["r_max_checker_b"]))
+                    self.assertIn("r_dual_both_ok", dv)
+                    self.assertIn("stage1_at_dual", dv)
+                    self.assertIn("checker_b_at_dual", dv)
+                    expected_dual = min(dv["r_max_stage1"], dv["r_max_checker_b"]) if dv["r_dual_both_ok"] else 0.0
+                    self.assertEqual(dv["r_max_dual"], expected_dual)
                     self.assertEqual(dv["adversarial_trajectories"]["n_trajectories"], 80)
                     self.assertTrue((out_dir / f"stage2_q411_{rk}.json").exists())
                     self.assertTrue((out_dir / f"stage2_ckpt_{rk}.json").exists())

@@ -48,7 +48,19 @@ from control.r9_swing import exact_check_cart_b as cb
 KERNEL_AUTHORITY: int = 0
 DEFAULT_SEEDS: Tuple[int, ...] = (101, 202, 303)
 DEFAULT_CURRICULUM: Tuple[float, ...] = (0.005, 0.015, 0.025, 0.035)
+DEFAULT_WARMUP_STEPS: int = 3500
+DEFAULT_STAGE_STEPS: Tuple[int, ...] = (200, 200, 200, 200)
 DEFAULT_MODELS: Tuple[str, ...] = ("trig5_time", "trig5")
+
+
+def _stage_index_for_tube_step(t_idx: int, stage_steps: Sequence[int]) -> int:
+    """Deterministic curriculum stage index from fixed per-stage step counts."""
+    acc = 0
+    for idx, cnt in enumerate(stage_steps):
+        acc += cnt
+        if t_idx < acc:
+            return idx
+    return max(0, len(stage_steps) - 1)
 
 
 # ---------------------------------------------------------------------------
@@ -497,55 +509,77 @@ def _dual_verify_network(
     n_sub_b: int = 4,
     n_adv_trajectories: int = 1024,
     hold_continuation_steps: int = 32,
+    sensor_quant_err: float = 0.0,
 ) -> Dict[str, Any]:
-    """Evaluate a finalized Q4.11 checkpoint with BOTH ``cartpole_stage1`` AND ``exact_check_cart_b``."""
-    # Verifier A: cartpole_stage1.propagate_tube / find_max_start_radius
+    """Evaluate a finalized Q4.11 checkpoint with BOTH ``cartpole_stage1`` AND ``exact_check_cart_b``.
+
+    Guards against Girard sorting non-monotonicity by explicitly re-running BOTH Verifier A
+    (``cartpole_stage1.propagate_tube``) AND Verifier B (``exact_check_cart_b.propagate_tube_b``)
+    at ``r_dual = min(r_max_stage1, r_max_checker_b)`` and failing closed if either rejects ``r_dual``.
+    """
+    # Verifier A: cartpole_stage1.find_max_start_radius
     s1_zono = cs1.find_max_start_radius(
         net, phys, horizon, mode="zonotope", n_sub=2, bisect_iters=bisect_iters
     )
     r_s1 = float(s1_zono["r_max"])
-    s1_at_r = cs1.propagate_tube(
-        net, phys, (0.0, 0.0, math.pi, 0.0), (r_s1, r_s1, r_s1, r_s1), horizon, mode="zonotope", n_sub=2
-    )
 
-    # Verifier B: standalone pure-stdlib outward-rounded exact_check_cart_b
+    # Verifier B: standalone pure-stdlib outward-rounded exact_check_cart_b (strict Stage-2 contract)
     phys_b = cb.CartPoleSpecB(
         M=phys.M, m=phys.m, l=phys.l, g=phys.g, G_u=phys.G_u,
         b_x=phys.b_x, b_th=phys.b_th, dt=phys.dt,
         x_max=phys.x_max, u_max=phys.u_max, delta=phys.delta,
     )
     net_b = cb.Q411NetB.from_dict(net.to_dict(), strict_q411=True)
-    b_bis = cb.bisect_r_max_b(net_b, phys_b, horizon=horizon, bisect_iters=bisect_iters, n_sub=n_sub_b)
-    r_b = float(b_bis["r_max_zonotope"])
-    r_dual = min(r_s1, r_b)
-
-    b_at_dual = cb.propagate_tube_b(
-        net_b, phys_b, (0.0, 0.0, math.pi, 0.0), (r_dual, r_dual, r_dual, r_dual), horizon, n_sub=n_sub_b
+    b_bis = cb.bisect_r_max_b(
+        net_b, phys_b, horizon=horizon, bisect_iters=bisect_iters, n_sub=n_sub_b,
+        sensor_quant_err=sensor_quant_err,
+        max_params=3000, allowed_input_modes=("trig5", "trig5_time"), require_horizon_match=True,
     )
+    r_b = float(b_bis["r_max_zonotope"])
+    r_dual_cand = min(r_s1, r_b)
+
+    # Explicit dual re-verification at r_dual_cand in BOTH Verifier A and Verifier B
+    s1_at_dual = cs1.propagate_tube(
+        net, phys, (0.0, 0.0, math.pi, 0.0), (r_dual_cand, r_dual_cand, r_dual_cand, r_dual_cand),
+        horizon, mode="zonotope", n_sub=2, sensor_quant_err=sensor_quant_err,
+    )
+    b_at_dual = cb.propagate_tube_b(
+        net_b, phys_b, (0.0, 0.0, math.pi, 0.0), (r_dual_cand, r_dual_cand, r_dual_cand, r_dual_cand),
+        horizon, n_sub=n_sub_b, sensor_quant_err=sensor_quant_err,
+        max_params=3000, allowed_input_modes=("trig5", "trig5_time"), require_horizon_match=True,
+    )
+    r_dual_both_ok = bool(s1_at_dual.ok and b_at_dual.ok)
+    r_dual = r_dual_cand if r_dual_both_ok else 0.0
+
     adv = cb.run_adversarial_trajectories(
         net_b, phys_b, radius=r_dual, horizon=horizon,
         n_trajectories=n_adv_trajectories,
-        tube_report=b_at_dual if b_at_dual.ok else None,
-        hold_continuation_steps=hold_continuation_steps if b_at_dual.ok else 0,
+        tube_report=b_at_dual if r_dual_both_ok else None,
+        hold_continuation_steps=hold_continuation_steps if r_dual_both_ok else 0,
+        sensor_quant_err=sensor_quant_err,
+        max_params=3000, allowed_input_modes=("trig5", "trig5_time"), require_horizon_match=True,
     )
     return {
         "status": "computed_sound_float64_not_lean_proved",
         "input_mode": net.input_mode,
         "param_count": net.param_count(),
         "net_sha256": net.sha256(),
+        "sensor_quant_err": sensor_quant_err,
         "r_max_stage1": r_s1,
         "r_max_checker_b": r_b,
+        "r_dual_both_ok": r_dual_both_ok,
         "r_max_dual": r_dual,
-        "stage1_check": {
-            "ok": s1_at_r.ok,
-            "steps_taken": s1_at_r.steps_taken,
-            "peak_abs_x": s1_at_r.peak_abs_x,
-            "final_v_upper": s1_at_r.final_v_upper if math.isfinite(s1_at_r.final_v_upper) else None,
-            "min_v_upper": s1_at_r.min_v_upper if math.isfinite(s1_at_r.min_v_upper) else None,
+        "stage1_at_dual": {
+            "radius": r_dual_cand,
+            "ok": s1_at_dual.ok,
+            "steps_taken": s1_at_dual.steps_taken,
+            "peak_abs_x": s1_at_dual.peak_abs_x,
+            "final_v_upper": s1_at_dual.final_v_upper if math.isfinite(s1_at_dual.final_v_upper) else None,
+            "min_v_upper": s1_at_dual.min_v_upper if math.isfinite(s1_at_dual.min_v_upper) else None,
         },
         "checker_b_bisection": b_bis,
         "checker_b_at_dual": {
-            "radius": r_dual,
+            "radius": r_dual_cand,
             "ok": b_at_dual.ok,
             "steps_taken": b_at_dual.steps_taken,
             "peak_abs_x": b_at_dual.peak_abs_x,
@@ -566,29 +600,27 @@ def _train_stage2_single_stdlib(
     hidden: Tuple[int, ...],
     horizon: int,
     warmup_steps: int,
-    tube_steps: int,
+    stage_steps: Tuple[int, ...],
     curriculum_radii: Tuple[float, ...],
     ckpt_path: Optional[Path],
     resume: bool,
     watch: Optional[cs1.SwingCartWatch],
 ) -> Dict[str, Any]:
-    """Lightweight pure-stdlib fallback for fast CPU smoke testing (zero torch required)."""
+    """Lightweight pure-stdlib fallback for fast CPU smoke testing (deterministic final-step export)."""
+    _ = tvlqr_teacher
     rng = random.Random(seed)
     curr = RadiusCurriculum(stages=curriculum_radii, patience_advance=2)
     net = cs1._init_mlp_params_stdlib(
         hidden, 1, seed, phys.u_max, input_mode=input_mode, time_horizon=horizon
     ).snap_q411()
-    best_net = net
-    best_r_cert = 0.0
     step_done = 0
+    tube_steps = sum(stage_steps)
     total_steps = warmup_steps + tube_steps
     curve_r: List[List[float]] = []
 
     if resume and ckpt_path is not None and ckpt_path.exists():
         ck = cs1.load_checkpoint(ckpt_path)
         net = cs1.Q411SwingMLP.from_dict(ck["net"])
-        best_net = cs1.Q411SwingMLP.from_dict(ck["best_net"])
-        best_r_cert = float(ck.get("best_r_cert", 0.0))
         curr = RadiusCurriculum.from_dict(ck.get("curriculum", {}))
         step_done = int(ck.get("step_done", 0))
         curve_r = list(ck.get("curve_r_cert", []))
@@ -596,19 +628,22 @@ def _train_stage2_single_stdlib(
             rng.setstate(cs1._tupleize_rng_state(ck["rng_state"]))
 
     for step in range(step_done, total_steps):
+        if step >= warmup_steps:
+            st_i = _stage_index_for_tube_step(step - warmup_steps, stage_steps)
+            r_cur = curriculum_radii[min(st_i, len(curriculum_radii) - 1)]
+        else:
+            r_cur = curriculum_radii[0]
         sigma = 0.02 if step < warmup_steps else 0.01
         cand_w = [[[v + rng.gauss(0.0, sigma) for v in row] for row in W] for W in net.weights]
         cand_b = [[v + rng.gauss(0.0, sigma) for v in b] for b in net.biases]
         cand = cs1.Q411SwingMLP(cand_w, cand_b, phys.u_max, input_mode=input_mode, time_horizon=horizon).snap_q411()
-        # Evaluate tiny surrogate rollouts
-        sim_cand = cs1._eval_sim_success_rate(cand, phys, min(horizon, 32), curr.current_radius, n_trials=2, seed=seed + step)
-        sim_cur = cs1._eval_sim_success_rate(net, phys, min(horizon, 32), curr.current_radius, n_trials=2, seed=seed + step)
+        sim_cand = cs1._eval_sim_success_rate(cand, phys, min(horizon, 32), r_cur, n_trials=2, seed=seed + step)
+        sim_cur = cs1._eval_sim_success_rate(net, phys, min(horizon, 32), r_cur, n_trials=2, seed=seed + step)
         if sim_cand >= sim_cur:
             net = cand
-            best_net = cand
         cur_step = step + 1
         if cur_step == total_steps or cur_step % max(1, total_steps // 3) == 0:
-            curve_r.append([cur_step, round(best_r_cert, 6)])
+            curve_r.append([cur_step, 0.0])
             if watch is not None:
                 watch.tick(
                     f"s2 {input_mode} s{seed}",
@@ -617,8 +652,8 @@ def _train_stage2_single_stdlib(
                     num={
                         "mode": "cartpole",
                         "seed": seed,
-                        "r_cur": round(curr.current_radius, 5),
-                        "r_cert": round(best_r_cert, 5),
+                        "r_cur": round(r_cur, 5),
+                        "r_cert": 0.0,
                     },
                     now=(cur_step == total_steps),
                 )
@@ -632,8 +667,6 @@ def _train_stage2_single_stdlib(
                 "total_steps": total_steps,
                 "completed": (cur_step >= total_steps),
                 "net": net.to_dict(),
-                "best_net": best_net.to_dict(),
-                "best_r_cert": best_r_cert,
                 "curriculum": curr.to_dict(),
                 "curve_r_cert": curve_r[-32:],
                 "rng_state": rng.getstate(),
@@ -644,9 +677,10 @@ def _train_stage2_single_stdlib(
         "input_mode": input_mode,
         "seed": seed,
         "steps_completed": total_steps,
+        "checkpoint_rule": "final_step_q411",
         "curriculum": curr.to_dict(),
         "curve_r_cert": curve_r[-32:],
-        "network": best_net.snap_q411(),
+        "network": net.snap_q411(),
     }
 
 
@@ -660,7 +694,7 @@ def _train_stage2_single_torch(
     hidden: Tuple[int, ...],
     horizon: int,
     warmup_steps: int,
-    tube_steps: int,
+    stage_steps: Tuple[int, ...],
     curriculum_radii: Tuple[float, ...],
     device_str: str,
     ckpt_path: Optional[Path],
@@ -670,7 +704,11 @@ def _train_stage2_single_torch(
     probe_bisect_iters: int = 8,
     eval_probes: bool = True,
 ) -> Dict[str, Any]:
-    """PyTorch GPU/CPU Stage-2 trainer: Warmup -> Differentiable DeepZ Tube-Width Maximization."""
+    """PyTorch GPU/CPU Stage-2 trainer: Fixed Warmup -> Fixed 4-Stage DeepZ Tube-Width Maximization.
+
+    Deterministic final-checkpoint rule: strictly exports the final quantized Q4.11 weights
+    at ``step == warmup_steps + sum(stage_steps)`` (zero intermediate-epoch cherry-picking).
+    """
     dev = cs1._select_torch_device(torch_mod, device_str)
     prev_threads = torch_mod.get_num_threads()
     if dev.type == "cpu" and prev_threads > 4:
@@ -680,7 +718,7 @@ def _train_stage2_single_torch(
         return _train_stage2_single_torch_impl(
             torch_mod, dev, phys, tvlqr_teacher,
             input_mode=input_mode, seed=seed, hidden=hidden, horizon=horizon,
-            warmup_steps=warmup_steps, tube_steps=tube_steps,
+            warmup_steps=warmup_steps, stage_steps=stage_steps,
             curriculum_radii=curriculum_radii, ckpt_path=ckpt_path,
             ckpt_every_sec=ckpt_every_sec, resume=resume, watch=watch,
             probe_bisect_iters=probe_bisect_iters, eval_probes=eval_probes,
@@ -701,7 +739,7 @@ def _train_stage2_single_torch_impl(
     hidden: Tuple[int, ...],
     horizon: int,
     warmup_steps: int,
-    tube_steps: int,
+    stage_steps: Tuple[int, ...],
     curriculum_radii: Tuple[float, ...],
     ckpt_path: Optional[Path],
     ckpt_every_sec: float,
@@ -784,13 +822,11 @@ def _train_stage2_single_torch_impl(
         S_data = T_data = Uc_data = Ur_data = K_data = W_data = None
         S_nom_t = T_nom_t = U_nom_t = K_nom_t = R_nom_t = K_nom_n2 = None
 
+    tube_steps = sum(stage_steps)
     total_steps = warmup_steps + tube_steps
-    opt = torch_mod.optim.Adam(W_params + b_params, lr=8e-3 if warmup_steps > 0 else 1.5e-3)
+    opt = torch_mod.optim.Adam(W_params + b_params, lr=8e-3 if warmup_steps > 0 else 1.2e-3)
     curr = RadiusCurriculum(stages=curriculum_radii, patience_advance=3)
     step_done = 0
-    best_net = export_net()
-    best_r_cert = 0.0
-    best_min_v_ub = math.inf
     curve_r_cert: List[List[float]] = []
     curve_v_ub: List[List[float]] = []
 
@@ -812,10 +848,6 @@ def _train_stage2_single_torch_impl(
         if "torch_rng_state" in ck:
             torch_mod.set_rng_state(torch_mod.tensor(ck["torch_rng_state"], dtype=torch_mod.uint8))
         step_done = int(ck.get("step_done", 0))
-        best_net = cs1.Q411SwingMLP.from_dict(ck["best_net"])
-        best_r_cert = float(ck.get("best_r_cert", 0.0))
-        mv = ck.get("best_min_v_ub")
-        best_min_v_ub = float(mv) if mv is not None else math.inf
         curr = RadiusCurriculum.from_dict(ck.get("curriculum", {}))
         curve_r_cert = list(ck.get("curve_r_cert", []))
         curve_v_ub = list(ck.get("curve_v_ub", []))
@@ -830,25 +862,18 @@ def _train_stage2_single_torch_impl(
         for pg in opt.param_groups:
             pg["lr"] = val
 
-    def _probe_exact(cur_step_i: int, phase_name: str, loss_val: float) -> None:
-        nonlocal best_net, best_r_cert, best_min_v_ub
-        cand_net = export_net()
+    def _log_telemetry_probe(cur_step_i: int, phase_name: str, r_cur_val: float, loss_val: float) -> None:
+        """Diagnostic-only telemetry probe (never selects or overwrites the final checkpoint)."""
         r_cert = 0.0
         min_v_u = math.inf
         if eval_probes:
+            cand_net = export_net()
             rz = cs1.find_max_start_radius(
                 cand_net, phys, horizon, mode="zonotope", n_sub=2, bisect_iters=probe_bisect_iters
             )
             r_cert = float(rz["r_max"])
             mv = rz["diagnostics"].get("min_v_upper")
             min_v_u = float(mv) if (mv is not None and math.isfinite(mv)) else math.inf
-            curr.update_exact_probe(r_cert)
-            if (r_cert > best_r_cert) or (r_cert == best_r_cert and min_v_u < best_min_v_ub):
-                best_r_cert = r_cert
-                best_min_v_ub = min_v_u
-                best_net = cand_net
-        else:
-            best_net = cand_net
 
         curve_r_cert.append([cur_step_i, round(r_cert, 6)])
         if math.isfinite(min_v_u):
@@ -861,9 +886,8 @@ def _train_stage2_single_torch_impl(
                 num={
                     "mode": "cartpole",
                     "seed": seed,
-                    "r_cur": round(curr.current_radius, 5),
+                    "r_cur": round(r_cur_val, 5),
                     "r_cert": round(r_cert, 5),
-                    "best_r": round(best_r_cert, 5),
                     "loss": round(min(1e4, loss_val), 4),
                 },
             )
@@ -875,16 +899,13 @@ def _train_stage2_single_torch_impl(
 
     for step in range(step_done, total_steps):
         if step == warmup_steps and tube_steps > 0:
-            # Start Phase 2 from the best warmup checkpoint with fresh Adam moments
-            with torch_mod.no_grad():
-                for li in range(len(W_params)):
-                    W_params[li].copy_(torch_mod.tensor(best_net.weights[li], device=dev, dtype=torch_mod.float32))
-                    b_params[li].copy_(torch_mod.tensor(best_net.biases[li], device=dev, dtype=torch_mod.float32))
+            # Transition cleanly into Phase 2 on the exact step-warmup_steps weights with fresh Adam moments
             opt = torch_mod.optim.Adam(W_params + b_params, lr=1.2e-3)
 
         opt.zero_grad()
         if step < warmup_steps and has_teacher:
             phase_name = "warmup"
+            r_cur_val = curriculum_radii[0]
             _set_lr(_cosine_lr(step, warmup_steps, 8e-3, 3e-4))
             use_ste = step >= int(warmup_steps * 0.72)
             r_sc = 0.30 if step < int(warmup_steps * 0.35) else 0.65
@@ -913,31 +934,41 @@ def _train_stage2_single_torch_impl(
         else:
             phase_name = "tubemax"
             t_idx = max(0, step - warmup_steps)
+            st_idx = _stage_index_for_tube_step(t_idx, stage_steps)
+            r_stage = curriculum_radii[min(st_idx, len(curriculum_radii) - 1)]
+            # Anchor radius tracks strictly the training-loss surrogate (never verifier probes!)
+            r_anchor = min(r_stage, curr.current_radius)
+            r_cur_val = r_stage
             _set_lr(_cosine_lr(t_idx, max(1, tube_steps), 1.2e-3, 1e-4))
             use_ste = True
-            # Progressive radius curriculum with gentle lookahead stretch
-            r_train = curr.current_radius
-            if (t_idx % 2 == 1) and curr.best_r_cert >= 0.85 * r_train:
-                r_train = min(curriculum_radii[-1], max(r_train * 1.15, curr.next_radius))
 
-            roll = _diff_deepz_tube_rollout_torch(
+            roll_anchor = _diff_deepz_tube_rollout_torch(
                 torch_mod, W_params, b_params, phys, P_norm,
-                r_init=r_train, horizon=horizon, input_mode=input_mode,
+                r_init=r_anchor, horizon=horizon, input_mode=input_mode,
                 use_ste=use_ste, n_sub=2, max_gens=32,
             )
-            loss = roll["loss"]
+            if r_stage > r_anchor + 1e-9:
+                roll_stage = _diff_deepz_tube_rollout_torch(
+                    torch_mod, W_params, b_params, phys, P_norm,
+                    r_init=r_stage, horizon=horizon, input_mode=input_mode,
+                    use_ste=use_ste, n_sub=2, max_gens=32,
+                )
+                loss = 0.55 * roll_anchor["loss"] + 0.45 * roll_stage["loss"]
+                curr.update_surrogate(roll_anchor["min_v_norm"], roll_anchor["hit_wall"])
+            else:
+                loss = roll_anchor["loss"]
+                curr.update_surrogate(roll_anchor["min_v_norm"], roll_anchor["hit_wall"])
+
             if has_teacher and S_nom_t is not None:
-                # Mild TV-LQR anchor preventing nominal trajectory collapse while prioritizing tube width
                 u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
                     torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.55, input_mode, use_ste=use_ste
                 )
-                anchor = (
+                anchor_loss = (
                     0.35 * torch_mod.mean((u_c_dz - U_nom_t) ** 2)
                     + 0.20 * torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
                     + 1.50 * torch_mod.mean(u_err_dz ** 2 + 0.2 * u_err_dz)
                 )
-                loss = loss + (0.30 if input_mode == "trig5_time" else 0.15) * anchor
-            curr.update_surrogate(roll["min_v_norm"], roll["hit_wall"])
+                loss = loss + (0.30 if input_mode == "trig5_time" else 0.15) * anchor_loss
 
         loss.backward()
         torch_mod.nn.utils.clip_grad_norm_(W_params + b_params, 2.5 if phase_name == "tubemax" else 5.0)
@@ -952,7 +983,7 @@ def _train_stage2_single_torch_impl(
             or (step >= warmup_steps and (cur_step - warmup_steps) % probe_every_t == 0)
         )
         if should_probe:
-            _probe_exact(cur_step, phase_name, loss_val)
+            _log_telemetry_probe(cur_step, phase_name, r_cur_val, loss_val)
 
         now_t = time.monotonic()
         if ckpt_path is not None and (now_t - last_ckpt_t >= ckpt_every_sec or cur_step == total_steps):
@@ -977,9 +1008,6 @@ def _train_stage2_single_torch_impl(
                 "total_steps": total_steps,
                 "completed": (cur_step >= total_steps),
                 "net": export_net().to_dict(),
-                "best_net": best_net.to_dict(),
-                "best_r_cert": best_r_cert,
-                "best_min_v_ub": best_min_v_ub if math.isfinite(best_min_v_ub) else None,
                 "curriculum": curr.to_dict(),
                 "curve_r_cert": curve_r_cert[-32:],
                 "curve_v_ub": curve_v_ub[-32:],
@@ -988,15 +1016,17 @@ def _train_stage2_single_torch_impl(
             })
             last_ckpt_t = now_t
 
+    # Strictly deterministic final-step Q4.11 export (zero intermediate-epoch cherry-picking)
     return {
         "backend": f"torch_{dev.type}",
         "input_mode": input_mode,
         "seed": seed,
         "steps_completed": total_steps,
+        "checkpoint_rule": "final_step_q411",
         "curriculum": curr.to_dict(),
         "curve_r_cert": curve_r_cert[-32:],
         "curve_v_ub": curve_v_ub[-32:],
-        "network": best_net.snap_q411(),
+        "network": export_net(),
     }
 
 
@@ -1026,6 +1056,27 @@ def _aggregate_seed_stats(seed_entries: Sequence[Mapping[str, Any]], threshold: 
     }
 
 
+def _resolve_stage_steps(
+    curriculum_radii: Sequence[float],
+    stage_steps: Optional[Sequence[int]],
+    tube_steps: Optional[int],
+) -> Tuple[int, ...]:
+    n_stages = max(1, len(curriculum_radii))
+    if stage_steps is not None:
+        if len(stage_steps) != n_stages or any(int(s) < 0 for s in stage_steps):
+            raise ValueError(
+                f"stage_steps ({tuple(stage_steps)}) must have {n_stages} non-negative ints matching curriculum_radii"
+            )
+        return tuple(int(s) for s in stage_steps)
+    if tube_steps is not None:
+        base = max(0, int(tube_steps)) // n_stages
+        rem = max(0, int(tube_steps)) % n_stages
+        return tuple(base + (1 if i < rem else 0) for i in range(n_stages))
+    if n_stages == len(DEFAULT_STAGE_STEPS):
+        return DEFAULT_STAGE_STEPS
+    return tuple(200 for _ in range(n_stages))
+
+
 def run_stage2_pipeline(
     *,
     phys: cs1.CartPolePhysics,
@@ -1033,8 +1084,9 @@ def run_stage2_pipeline(
     seeds: Sequence[int] = DEFAULT_SEEDS,
     hidden: Tuple[int, ...] = (48, 48),
     horizon: int = 96,
-    warmup_steps: int = 3500,
-    tube_steps: int = 800,
+    warmup_steps: int = DEFAULT_WARMUP_STEPS,
+    stage_steps: Optional[Sequence[int]] = None,
+    tube_steps: Optional[int] = None,
     curriculum_radii: Tuple[float, ...] = DEFAULT_CURRICULUM,
     rival_json_path: Optional[Path] = None,
     rival_trials: int = 6,
@@ -1043,6 +1095,7 @@ def run_stage2_pipeline(
     n_sub_b: int = 4,
     n_adv_trajectories: int = 1024,
     hold_continuation_steps: int = 32,
+    sensor_quant_err: float = 0.0,
     verify_hold: bool = True,
     hold_max_cells: int = 4096,
     device: str = "auto",
@@ -1053,15 +1106,21 @@ def run_stage2_pipeline(
     eval_probes: bool = True,
 ) -> Dict[str, Any]:
     """Run full multi-seed Stage-2 CartPole DeepZ tube-width maximization & dual verification."""
+    eff_stage_steps = _resolve_stage_steps(curriculum_radii, stage_steps, tube_steps)
     results: Dict[str, Any] = {
         "schema": "r9-swing-cart-stage2/v1",
         "status": "computed_not_proved",
         "kernel_authority": KERNEL_AUTHORITY,
+        "checkpoint_rule": "final_step_q411",
         "physics": asdict(phys),
+        "sensor_quant_err": sensor_quant_err,
         "models_requested": list(models),
         "seeds_requested": list(seeds),
         "hidden": list(hidden),
         "horizon": horizon,
+        "warmup_steps": warmup_steps,
+        "stage_steps": list(eff_stage_steps),
+        "total_steps_per_seed": warmup_steps + sum(eff_stage_steps),
         "curriculum_radii": list(curriculum_radii),
         "runs": {},
         "aggregates": {},
@@ -1123,7 +1182,7 @@ def run_stage2_pipeline(
                 tr = _train_stage2_single_torch(
                     torch_mod, phys, rival_ctrl,
                     input_mode=mode, seed=seed, hidden=hidden, horizon=horizon,
-                    warmup_steps=warmup_steps, tube_steps=tube_steps,
+                    warmup_steps=warmup_steps, stage_steps=eff_stage_steps,
                     curriculum_radii=curriculum_radii, device_str=device,
                     ckpt_path=ckpt_file, ckpt_every_sec=ckpt_every_sec,
                     resume=resume, watch=watch,
@@ -1133,7 +1192,7 @@ def run_stage2_pipeline(
                 tr = _train_stage2_single_stdlib(
                     phys, rival_ctrl,
                     input_mode=mode, seed=seed, hidden=hidden, horizon=horizon,
-                    warmup_steps=warmup_steps, tube_steps=tube_steps,
+                    warmup_steps=warmup_steps, stage_steps=eff_stage_steps,
                     curriculum_radii=curriculum_radii, ckpt_path=ckpt_file,
                     resume=resume, watch=watch,
                 )
@@ -1148,6 +1207,7 @@ def run_stage2_pipeline(
                 n_sub_b=n_sub_b,
                 n_adv_trajectories=n_adv_trajectories,
                 hold_continuation_steps=hold_continuation_steps,
+                sensor_quant_err=sensor_quant_err,
             )
             elapsed_s = round(time.monotonic() - t0, 3)
             entry = {
@@ -1156,6 +1216,7 @@ def run_stage2_pipeline(
                 "seed": seed,
                 "backend": tr["backend"],
                 "steps_completed": tr["steps_completed"],
+                "checkpoint_rule": tr["checkpoint_rule"],
                 "curriculum": tr["curriculum"],
                 "curve_r_cert": tr.get("curve_r_cert", []),
                 "elapsed_s": elapsed_s,
@@ -1225,13 +1286,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--seeds", default="101,202,303", help="Fixed comma-separated integer seeds")
     ap.add_argument("--hidden", default="48,48", help="MLP hidden layer widths")
     ap.add_argument("--horizon", type=int, default=96)
-    ap.add_argument("--warmup-steps", type=int, default=3500)
-    ap.add_argument("--tube-steps", type=int, default=800)
+    ap.add_argument("--warmup-steps", type=int, default=DEFAULT_WARMUP_STEPS)
+    ap.add_argument("--stage-steps", default="200,200,200,200", help="Fixed steps per Phase-2 curriculum stage")
     ap.add_argument("--curriculum-radii", default="0.005,0.015,0.025,0.035")
     ap.add_argument("--rival-json", default="", help="Optional path to Stage-1 rival_tvlqr.json teacher")
     ap.add_argument("--bisect-iters", type=int, default=12)
     ap.add_argument("--n-sub-b", type=int, default=4)
     ap.add_argument("--n-adv", type=int, default=1024)
+    ap.add_argument("--sensor-quant-err", type=float, default=0.0)
     ap.add_argument("--u-max", type=float, default=1.5)
     ap.add_argument("--x-max", type=float, default=2.4)
     ap.add_argument("--delta", type=float, default=0.005)
@@ -1258,8 +1320,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.smoke:
         hidden: Tuple[int, ...] = (8, 8)
         horizon = 24
-        warmup_steps = 3
-        tube_steps = 3
+        warmup_steps = 4
+        stage_steps: Tuple[int, ...] = tuple(1 for _ in curriculum)
         rival_trials = 1
         ilqr_iters = 4
         bisect_iters = 3
@@ -1274,7 +1336,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         hidden = _parse_int_tuple(args.hidden)
         horizon = args.horizon
         warmup_steps = args.warmup_steps
-        tube_steps = args.tube_steps
+        stage_steps = _parse_int_tuple(args.stage_steps)
         rival_trials = 6
         ilqr_iters = 25
         bisect_iters = args.bisect_iters
@@ -1297,7 +1359,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         hidden=hidden,
         horizon=horizon,
         warmup_steps=warmup_steps,
-        tube_steps=tube_steps,
+        stage_steps=stage_steps,
         curriculum_radii=curriculum,
         rival_json_path=rival_json,
         rival_trials=rival_trials,
@@ -1306,6 +1368,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         n_sub_b=n_sub_b,
         n_adv_trajectories=n_adv,
         hold_continuation_steps=hold_cont,
+        sensor_quant_err=args.sensor_quant_err,
         verify_hold=verify_hold,
         hold_max_cells=hold_max_cells,
         device=device,
@@ -1318,6 +1381,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(json.dumps({
         "schema": res["schema"],
         "status": res["status"],
+        "checkpoint_rule": res["checkpoint_rule"],
         "models": res["models_requested"],
         "seeds": res["seeds_requested"],
         "aggregates": res["aggregates"],

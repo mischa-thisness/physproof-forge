@@ -346,14 +346,18 @@ def lyapunov_v_point(s: Sequence[float], spec: UprightBasinSpecB = UPRIGHT_SPEC)
     return acc
 
 
-def lyapunov_v_iv(box: Sequence[IvB], k_turn: int, spec: UprightBasinSpecB = UPRIGHT_SPEC) -> IvB:
-    """Outward-rounded upper/lower interval of ``V(s)`` over shifted 4D interval box."""
+def lyapunov_v_box_upper(box: Sequence[IvB], k_turn: int, spec: UprightBasinSpecB = UPRIGHT_SPEC) -> float:
+    """Outward-rounded upper bound on ``max_{s in box} V(s_w)`` for a single winding ``k_turn``.
+
+    Fails closed (returns ``math.inf``) if the shifted angle interval straddles the ``+-pi`` branch cut.
+    """
     shift_iv = _scaled_two_pi_iv(k_turn)
     bs = (box[0], box[1], ivb_sub(box[2], shift_iv), box[3])
+    if not (bs[2].lo > -PI_LO and bs[2].hi < PI_LO):
+        return math.inf
     P = spec.p_mat
-    # Exact convex quadratic max on a box is attained at one of the 16 corners; compute outward-rounded corners
+    # Convex quadratic max on an axis-aligned box is attained at one of its 16 corners
     hi_max = 0.0
-    lo_min = math.inf
     for x0 in (bs[0].lo, bs[0].hi):
         for x1 in (bs[1].lo, bs[1].hi):
             for x2 in (bs[2].lo, bs[2].hi):
@@ -367,8 +371,7 @@ def lyapunov_v_iv(box: Sequence[IvB], k_turn: int, spec: UprightBasinSpecB = UPR
                             row_sum = ivb_add(row_sum, ivb_scale(float(row[j]), v[j]))
                         tot = ivb_add(tot, ivb_mul(v[i], row_sum))
                     hi_max = max(hi_max, tot.hi)
-                    lo_min = min(lo_min, tot.lo)
-    return IvB(max(0.0, lo_min), hi_max)
+    return hi_max
 
 
 # ---------------------------------------------------------------------------
@@ -587,9 +590,16 @@ class ZonotopeB:
         return ZonotopeB(self.center, kept)
 
     def lyapunov_upper(self, spec: UprightBasinSpecB = UPRIGHT_SPEC) -> float:
-        """Strict outward-rounded upper bound on ``max_{s in Z} V(s_w)`` (Higham Theorem 3.1 + IvB)."""
+        """Strict outward-rounded upper bound on ``max_{s in Z} V(s_w)`` (Higham Theorem 3.1 + IvB).
+
+        Fails closed (returns ``math.inf``) if the wrapped angle hull straddles ``+-pi``.
+        """
         k_turn = int(round(self.center[2] / (2.0 * math.pi)))
         shift_iv = _scaled_two_pi_iv(k_turn)
+        hull = self.hull()
+        th_shifted_hull = ivb_sub(hull[2], shift_iv)
+        if not (th_shifted_hull.lo > -PI_LO and th_shifted_hull.hi < PI_LO):
+            return math.inf
         c_iv = (
             ivb_pt(self.center[0]),
             ivb_pt(self.center[1]),
@@ -657,7 +667,7 @@ class ZonotopeB:
                 quad_ub = _rd_up(quad_ub + (ub_jl if j == l else _rd_up(2.0 * ub_jl)))
 
         zono_ub = _rd_up(c_pc.hi + _rd_up(lin_ub + quad_ub))
-        box_ub = lyapunov_v_iv(self.hull(), k_turn, spec).hi
+        box_ub = lyapunov_v_box_upper(hull, k_turn, spec)
         return min(zono_ub, box_ub)
 
 
@@ -965,6 +975,11 @@ class Q411NetB:
             shift_iv = _scaled_two_pi_iv(k_turn)
             th_c_iv = ivb_sub(ivb_pt(s_aff[2].c), shift_iv)
             th_shifted = AffineB(th_c_iv.mid(), list(s_aff[2].g), _rd_up(s_aff[2].err + th_c_iv.rad()))
+            th_bd = th_shifted.bounds()
+            if not (th_bd.lo > -PI_LO and th_bd.hi < PI_LO):
+                raise ValueError(
+                    f"raw4 angle zonotope straddles +-pi branch cut: [{th_bd.lo}, {th_bd.hi}]"
+                )
             h: List[AffineB] = [s_aff[0], s_aff[1], th_shifted, s_aff[3]]
         else:
             sin_raw, cos_raw = affine_trig_sin_cos_b(s_aff[2])
@@ -1103,12 +1118,49 @@ class TVLQRNetB:
 
     @staticmethod
     def from_dict(d: Mapping[str, Any]) -> "TVLQRNetB":
+        def _chk_num(val: Any, label: str) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise Q411ValidationError(f"TVLQR {label} is not numeric: {val!r}")
+            fval = float(val)
+            if not math.isfinite(fval):
+                raise Q411ValidationError(f"TVLQR {label} is not finite: {val!r}")
+            return fval
+
+        u_max = _chk_num(d["u_max"], "u_max")
+        if u_max <= 0.0:
+            raise Q411ValidationError(f"TVLQR u_max must be positive, got {u_max!r}")
+
+        raw_hg = d["hold_gain"]
+        if not isinstance(raw_hg, (list, tuple)) or len(raw_hg) != 4:
+            raise Q411ValidationError("TVLQR hold_gain must have length 4")
+        hold_gain = tuple(_chk_num(v, f"hold_gain[{i}]") for i, v in enumerate(raw_hg))
+
+        raw_u = d["u_nom"]
+        raw_s = d["s_nom"]
+        raw_k = d["gains_K"]
+        if not isinstance(raw_u, list) or not isinstance(raw_s, list) or not isinstance(raw_k, list):
+            raise Q411ValidationError("TVLQR s_nom, u_nom, gains_K must be lists")
+        if len(raw_s) != len(raw_u) + 1 or len(raw_k) != len(raw_u):
+            raise Q411ValidationError(
+                f"TVLQR array length mismatch: len(s_nom)={len(raw_s)}, len(u_nom)={len(raw_u)}, len(gains_K)={len(raw_k)}"
+            )
+        u_nom = [_chk_num(u, f"u_nom[{t}]") for t, u in enumerate(raw_u)]
+        s_nom: List[Tuple[float, float, float, float]] = []
+        for t, s in enumerate(raw_s):
+            if not isinstance(s, (list, tuple)) or len(s) != 4:
+                raise Q411ValidationError(f"TVLQR s_nom[{t}] must have length 4")
+            s_nom.append(tuple(_chk_num(v, f"s_nom[{t}][{i}]") for i, v in enumerate(s)))  # type: ignore[arg-type]
+        gains_K: List[Tuple[float, float, float, float]] = []
+        for t, k_row in enumerate(raw_k):
+            if not isinstance(k_row, (list, tuple)) or len(k_row) != 4:
+                raise Q411ValidationError(f"TVLQR gains_K[{t}] must have length 4")
+            gains_K.append(tuple(_chk_num(v, f"gains_K[{t}][{i}]") for i, v in enumerate(k_row)))  # type: ignore[arg-type]
         return TVLQRNetB(
-            s_nom=[tuple(float(v) for v in s) for s in d["s_nom"]],  # type: ignore[misc]
-            u_nom=[float(u) for u in d["u_nom"]],
-            gains_K=[tuple(float(v) for v in k) for k in d["gains_K"]],  # type: ignore[misc]
-            u_max=float(d["u_max"]),
-            hold_gain=tuple(float(v) for v in d["hold_gain"]),  # type: ignore[arg-type]
+            s_nom=s_nom,
+            u_nom=u_nom,
+            gains_K=gains_K,
+            u_max=u_max,
+            hold_gain=hold_gain,  # type: ignore[arg-type]
         )
 
     def eval_point(self, s: Sequence[float], step_idx: int = 0) -> float:
@@ -1139,12 +1191,18 @@ class TVLQRNetB:
             dc_iv = [ivb_sub(ivb_pt(z.center[i]), ivb_pt(sn[i])) for i in range(4)]
         else:
             k_turn = int(round(z.center[2] / (2.0 * math.pi)))
+            shift_iv = _scaled_two_pi_iv(k_turn)
+            th_hull_shifted = ivb_sub(z.hull()[2], shift_iv)
+            if not (th_hull_shifted.lo > -PI_LO and th_hull_shifted.hi < PI_LO):
+                raise ValueError(
+                    f"TVLQR hold angle zonotope straddles +-pi branch cut: [{th_hull_shifted.lo}, {th_hull_shifted.hi}]"
+                )
             K = self.hold_gain
             u_ref = 0.0
             dc_iv = [
                 ivb_pt(z.center[0]),
                 ivb_pt(z.center[1]),
-                ivb_sub(ivb_pt(z.center[2]), _scaled_two_pi_iv(k_turn)),
+                ivb_sub(ivb_pt(z.center[2]), shift_iv),
                 ivb_pt(z.center[3]),
             ]
         u_c_iv = ivb_pt(u_ref)
@@ -1169,13 +1227,51 @@ class TVLQRNetB:
         return affine_clamp_b(AffineB(u_c_iv.mid(), u_g, err_acc), self.u_max)
 
 
+def _validate_controller_contract(
+    controller: Any,
+    phys: CartPoleSpecB,
+    *,
+    horizon: Optional[int] = None,
+    max_params: Optional[int] = None,
+    allowed_input_modes: Optional[Sequence[str]] = None,
+    require_horizon_match: bool = False,
+    u_max_limit: Optional[float] = None,
+) -> None:
+    """Fail-closed contract guard enforcing actuator limits, parameter cap, input mode, and horizon."""
+    limit = float(phys.u_max if u_max_limit is None else u_max_limit)
+    if not math.isfinite(limit) or limit <= 0.0:
+        raise Q411ValidationError(f"Invalid actuator limit: {limit!r}")
+    ctrl_u_max = getattr(controller, "u_max", None)
+    if isinstance(ctrl_u_max, bool) or not isinstance(ctrl_u_max, (int, float)) or not math.isfinite(float(ctrl_u_max)):
+        raise Q411ValidationError(f"Controller missing finite u_max attribute: {ctrl_u_max!r}")
+    ctrl_u_f = float(ctrl_u_max)
+    if ctrl_u_f <= 0.0 or ctrl_u_f > limit:
+        raise Q411ValidationError(
+            f"Controller u_max={ctrl_u_f!r} violates allowed actuator limit (0, {limit!r}]"
+        )
+    if isinstance(controller, Q411NetB):
+        if max_params is not None and controller.param_count() > max_params:
+            raise Q411ValidationError(
+                f"Controller param_count={controller.param_count()} exceeds max_params={max_params}"
+            )
+        if allowed_input_modes is not None and controller.input_mode not in allowed_input_modes:
+            raise Q411ValidationError(
+                f"Controller input_mode={controller.input_mode!r} not in allowed {tuple(allowed_input_modes)!r}"
+            )
+        if require_horizon_match and horizon is not None and controller.input_mode == "trig5_time":
+            if controller.time_horizon != horizon:
+                raise Q411ValidationError(
+                    f"trig5_time controller time_horizon={controller.time_horizon} != verification horizon={horizon}"
+                )
+
+
 # ---------------------------------------------------------------------------
 # 6. Independent Taylor-2 + Picard-Lindelof Zonotope ODE Propagator
 # ---------------------------------------------------------------------------
 def _trapezoidal_quadratic_ref(
     c0: Tuple[float, float, float, float],
     u_c: float,
-    tau: float,
+    tau_iv: IvB,
     phys: CartPoleSpecB,
     consts: Mapping[str, IvB],
     n_defect_sub: int = 4,
@@ -1192,12 +1288,13 @@ def _trapezoidal_quadratic_ref(
     Zero RK4 and zero cubic Hermite polynomials are used; any approximation error in ``c1``
     enters ``r(t)`` identically and is rigorously enclosed.
     """
+    tau_mid = tau_iv.mid()
     f0 = cartpole_rhs_point(c0, u_c, phys)
     # 4 fixed-point iterations for trapezoidal endpoint c1 ~ c0 + (tau/2)*(f0 + f(c1))
-    c1_est = tuple(c0[i] + tau * f0[i] for i in range(4))
+    c1_est = tuple(c0[i] + tau_mid * f0[i] for i in range(4))
     for _ in range(4):
         f1_est = cartpole_rhs_point(c1_est, u_c, phys)
-        c1_est = tuple(c0[i] + 0.5 * tau * (f0[i] + f1_est[i]) for i in range(4))
+        c1_est = tuple(c0[i] + 0.5 * tau_mid * (f0[i] + f1_est[i]) for i in range(4))
     f1 = cartpole_rhs_point(c1_est, u_c, phys)
 
     # Exact quadratic coefficients in normalized s = t / tau in [0, 1]:
@@ -1205,7 +1302,6 @@ def _trapezoidal_quadratic_ref(
     # q'(t) = (a1 + 2*a2*s) / tau = f0 + (f1 - f0)*s
     # q''(t) = (f1 - f0) / tau  (constant!)
     df = [ivb_sub(ivb_pt(f1[i]), ivb_pt(f0[i])) for i in range(4)]
-    tau_iv = ivb_pt(tau)
     half_tau_iv = ivb_scale(0.5, tau_iv)
     inv_tau_iv = ivb_div(IV_ONE, tau_iv)
 
@@ -1232,7 +1328,7 @@ def _trapezoidal_quadratic_ref(
         s2_iv = ivb_sq(s_iv)
         s_mid_iv = _frac_to_iv(Fraction(2 * j + 1, 2 * n_defect_sub))
         s_mid2_iv = ivb_sq(s_mid_iv)
-        half_dt_hi = _rd_up(0.5 * tau / float(n_defect_sub))
+        half_dt_hi = _rd_up(0.5 * tau_iv.hi / float(n_defect_sub))
         dt_iv = IvB(-half_dt_hi, half_dt_hi)
 
         q_sub = [ivb_add(ivb_add(a0_iv[i], ivb_mul(a1_iv[i], s_iv)), ivb_mul(a2_iv[i], s2_iv)) for i in range(4)]
@@ -1366,12 +1462,13 @@ def step_taylor2_zonotope_b(
     """
     c_map = consts if consts is not None else phys.exact_iv_constants()
     step_dt = phys.dt if dt is None else dt
-    tau = step_dt / float(n_sub)
-    tau_iv = ivb_pt(tau)
+    tau_iv = _frac_to_iv(Fraction(str(step_dt)) / n_sub)
+    tau_hi = tau_iv.hi
     half_tau2_iv = ivb_scale(0.5, ivb_sq(tau_iv))
     sixth_tau3_hi = _rd_up(ivb_mul(tau_iv, ivb_sq(tau_iv)).hi / 6.0)
     quarter_tau2_hi = _rd_up(0.25 * ivb_sq(tau_iv).hi)
-    d_iv = IvB(-phys.delta, phys.delta)
+    delta_hi = _frac_to_iv(Fraction(str(phys.delta))).hi if phys.delta > 0.0 else 0.0
+    d_iv = IvB(-delta_hi, delta_hi)
 
     cur_z = ZonotopeB(z.center, list(z.gens))
     u_c = u_aff.c
@@ -1391,9 +1488,9 @@ def step_taylor2_zonotope_b(
         u_dev = IvB(_rd_dn(u_bd.lo - u_c), _rd_up(u_bd.hi - u_c))
 
         q_tau_iv, q_mid_pt, q_hull, r_hull = _trapezoidal_quadratic_ref(
-            cur_z.center, u_c, tau, phys, c_map, n_defect_sub=4
+            cur_z.center, u_c, tau_iv, phys, c_map, n_defect_sub=4
         )
-        pic = _picard_validate_strict_b(e0_box, q_hull, r_hull, u_c, u_dev, d_iv, tau, c_map)
+        pic = _picard_validate_strict_b(e0_box, q_hull, r_hull, u_c, u_dev, d_iv, tau_hi, c_map)
         if pic is None:
             return None
         E_box, B_box, Edot_box, J_iv, Bu_iv = pic
@@ -1505,17 +1602,17 @@ def step_taylor2_zonotope_b(
                     rem_acc[i] = _rd_up(rem_acc[i] + _rd_up(D2_rad[i] * u_err))
             new_gens.append((g_u[0], g_u[1], g_u[2], g_u[3]))
 
-        # Rank-1 average disturbance generator D2 * delta + exact (tau^2 / 4) * delta * |J_c * B_c|
+        # Rank-1 average disturbance generator D2 * delta_hi + exact (tau^2 / 4) * delta_hi * |J_c * B_c|
         # bound for arbitrary measurable time-varying d(t) in [-delta, delta]
-        if phys.delta > 0.0:
+        if delta_hi > 0.0:
             g_d = [0.0, 0.0, 0.0, 0.0]
             for i in range(4):
-                p_iv = ivb_mul(ivb_pt(D2_mid[i]), ivb_pt(phys.delta))
+                p_iv = ivb_mul(ivb_pt(D2_mid[i]), ivb_pt(delta_hi))
                 g_d[i] = p_iv.mid()
                 rem_acc[i] = _rd_up(rem_acc[i] + p_iv.rad())
                 if D2_rad[i] > 0.0:
-                    rem_acc[i] = _rd_up(rem_acc[i] + _rd_up(D2_rad[i] * phys.delta))
-                var_i = _rd_up(_rd_up(quarter_tau2_hi * phys.delta) * JB_iv[i].abs_max())
+                    rem_acc[i] = _rd_up(rem_acc[i] + _rd_up(D2_rad[i] * delta_hi))
+                var_i = _rd_up(_rd_up(quarter_tau2_hi * delta_hi) * JB_iv[i].abs_max())
                 rem_acc[i] = _rd_up(rem_acc[i] + var_i)
             new_gens.append((g_d[0], g_d[1], g_d[2], g_d[3]))
 
@@ -1581,11 +1678,30 @@ def propagate_tube_b(
     sensor_quant_err: float = 0.0,
     stop_on_reach: bool = True,
     tamper_rem_scale: float = 1.0,
+    max_params: Optional[int] = None,
+    allowed_input_modes: Optional[Sequence[str]] = None,
+    require_horizon_match: bool = False,
 ) -> TubeReportB:
     """Propagate a 4D start box through the true nonlinear CartPole ODE via Checker B."""
+    _validate_controller_contract(
+        controller, phys,
+        horizon=horizon,
+        max_params=max_params,
+        allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
+    )
+    if not math.isfinite(sensor_quant_err) or sensor_quant_err < 0.0:
+        raise ValueError(f"sensor_quant_err must be finite and >= 0, got {sensor_quant_err!r}")
+
+    # Widen angle start radius by outward pi rounding error whenever centered at +-pi
+    eff_radii = [abs(float(r)) for r in start_radii]
+    if abs(abs(float(start_center[2])) - math.pi) < 1e-12:
+        pi_pad = _rd_up(max(PI_HI - math.pi, math.pi - PI_LO))
+        eff_radii[2] = _rd_up(eff_radii[2] + pi_pad)
+
     consts = phys.exact_iv_constants()
-    z = ZonotopeB.from_center_radii(start_center, start_radii)
-    init_rad = z.max_radius()
+    z = ZonotopeB.from_center_radii(start_center, eff_radii)
+    init_rad = max(abs(float(r)) for r in start_radii)
     hull0 = z.hull()
     peak_x = hull0[0].abs_max()
     min_v = z.lyapunov_upper()
@@ -1659,14 +1775,28 @@ def bisect_r_max_b(
     target_v_limit: float = float(UPRIGHT_SPEC.basin_c),
     n_sub: int = 4,
     max_gens: int = 96,
+    sensor_quant_err: float = 0.0,
     tamper_rem_scale: float = 1.0,
+    max_params: Optional[int] = None,
+    allowed_input_modes: Optional[Sequence[str]] = None,
+    require_horizon_match: bool = False,
 ) -> Dict[str, Any]:
     """Bisect the largest start-box radius ``r_max_zonotope`` independently verified by Checker B."""
+    _validate_controller_contract(
+        controller, phys,
+        horizon=horizon,
+        max_params=max_params,
+        allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
+    )
+
     def _chk(r: float) -> TubeReportB:
         return propagate_tube_b(
             controller, phys, start_center, (r, r, r, r), horizon,
             target_v_limit=target_v_limit, n_sub=n_sub, max_gens=max_gens,
-            tamper_rem_scale=tamper_rem_scale,
+            sensor_quant_err=sensor_quant_err, tamper_rem_scale=tamper_rem_scale,
+            max_params=max_params, allowed_input_modes=allowed_input_modes,
+            require_horizon_match=require_horizon_match,
         )
 
     res0 = _chk(0.0)
@@ -1791,6 +1921,10 @@ def quad_diff_upper_b(
 
     k_turn = int(round(z_cur.center[2] / (2.0 * math.pi)))
     shift_iv = _scaled_two_pi_iv(k_turn)
+    th_cur_sh = ivb_sub(z_cur.hull()[2], shift_iv)
+    th_nxt_sh = ivb_sub(z_next.hull()[2], shift_iv)
+    if not (th_cur_sh.lo > -PI_LO and th_cur_sh.hi < PI_LO and th_nxt_sh.lo > -PI_LO and th_nxt_sh.hi < PI_LO):
+        return math.inf
     c0 = (
         ivb_pt(z_cur.center[0]),
         ivb_pt(z_cur.center[1]),
@@ -1892,13 +2026,27 @@ def verify_upright_hold_b(
     """Independent outward-rounded nonlinear upright-hold verifier for the shipped 49-weight Lean net."""
     phys = phys or CartPoleSpecB()
     ctrl = hold_controller if hold_controller is not None else Q411NetB.from_shipped_lean(spec)
-    consts = phys.exact_iv_constants()
+    # Upright hold contract uses the Lean upright clamp (4.0) strictly isolated to upright hold
+    hold_u_limit = spec.u_clamp_q20 / float(Q20_SCALE)
+    _validate_controller_contract(ctrl, phys, u_max_limit=hold_u_limit)
 
-    lam_min = float(spec.lam_min_q20)
-    z_rad = math.sqrt((c_hold * 1.05) / lam_min)
-    z_trap_rad = min(0.5 * z_rad, math.sqrt((c_trap * 0.62) / (4.0 * lam_min)))
-    T_real = [[spec.t_mat[i][j] / float(Q20_SCALE) for j in range(4)] for i in range(4)]
+    if not (math.isfinite(c_trap) and math.isfinite(c_hold) and 0.0 < c_trap <= c_hold):
+        raise ValueError(f"Invalid upright basin levels: require 0 < c_trap ({c_trap}) <= c_hold ({c_hold})")
+
     P = spec.p_mat
+    for i in range(4):
+        for j in range(4):
+            if P[i][j] != P[j][i]:
+                raise ValueError(f"Lyapunov matrix P is not symmetric at ({i},{j})")
+    p_iv_mat = [[ivb_pt(float(P[i][j])) for j in range(4)] for i in range(4)]
+    if not _is_spd_4x4_iv(p_iv_mat):
+        raise ValueError("Lyapunov matrix P failed outward-rounded SPD self-certification")
+
+    consts = phys.exact_iv_constants()
+    lam_min = float(spec.lam_min_q20)
+    if not math.isfinite(lam_min) or lam_min <= 0.0:
+        raise ValueError(f"Invalid lam_min_q20: {lam_min!r}")
+    T_real = [[spec.t_mat[i][j] / float(Q20_SCALE) for j in range(4)] for i in range(4)]
 
     # Outward-rounded P_z = T^T P T for strict lower bound on V(T z)
     pt_iv = [
@@ -1924,6 +2072,22 @@ def verify_upright_hold_b(
             for k in range(4):
                 acc = ivb_add(acc, ivb_mul(ivb_pt(T_real[k][i]), pt_iv[k][j]))
             pz_iv[i][j] = acc
+
+    # Fail-closed self-certification: prove T^T P T - lam_min * I is rigorously SPD
+    pz_minus_lam = [
+        [
+            ivb_sub(pz_iv[i][j], ivb_pt(lam_min)) if i == j else pz_iv[i][j]
+            for j in range(4)
+        ]
+        for i in range(4)
+    ]
+    if not _is_spd_4x4_iv(pz_minus_lam):
+        raise ValueError(
+            f"lam_min_q20={spec.lam_min_q20} failed outward-rounded SPD self-certification (T^T P T - lam_min*I not SPD)"
+        )
+
+    z_rad = _rd_up(math.sqrt(_rd_up(_rd_up(c_hold * 1.05) / lam_min)))
+    z_trap_rad = min(0.5 * z_rad, math.sqrt((c_trap * 0.62) / (4.0 * lam_min)))
 
     def _z_cell_to_zono(z_lo: Sequence[float], z_hi: Sequence[float]) -> ZonotopeB:
         zc = [0.5 * (z_lo[j] + z_hi[j]) for j in range(4)]
@@ -2114,22 +2278,37 @@ def run_adversarial_trajectories(
     target_v_limit: float = float(UPRIGHT_SPEC.basin_c),
     tube_report: Optional[TubeReportB] = None,
     hold_continuation_steps: int = 0,
+    sensor_quant_err: float = 0.0,
     seed: int = 20270102,
+    max_params: Optional[int] = None,
+    allowed_input_modes: Optional[Sequence[str]] = None,
+    require_horizon_match: bool = False,
 ) -> Dict[str, Any]:
     """Run ``>= 1,000`` adversarial corner + boundary + random trajectories under ``+-delta``.
 
-    Checks track-wall safety, terminal Lyapunov arrival, optional strict containment inside
-    ``tube_report.step_hulls``, and optional post-handover continuation under the shipped
-    49-weight Lean upright controller.
+    Checks actuator limit compliance, track-wall safety, exact handover-step Lyapunov arrival
+    (when ``tube_report`` is supplied), strict containment inside ``tube_report.step_hulls``,
+    and optional post-handover continuation under the shipped 49-weight Lean upright controller.
     """
+    _validate_controller_contract(
+        controller, phys,
+        horizon=horizon,
+        max_params=max_params,
+        allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
+    )
+    if not math.isfinite(sensor_quant_err) or sensor_quant_err < 0.0:
+        raise ValueError(f"sensor_quant_err must be finite and >= 0, got {sensor_quant_err!r}")
+
     rng = random.Random(seed)
     n_sub = 8
     d = phys.delta
+    # Post-handover upright hold uses the shipped 49-weight Lean controller (Lean clamp 4.0 isolated here)
     hold_ctrl = Q411NetB.from_shipped_lean() if hold_continuation_steps > 0 else None
 
     # Build initial states + disturbance mode specs:
     # 1. All 16 corners x 4 extremal disturbance profiles = 64 deterministic corner runs
-    # 2. 16 face centers x 2 disturbance profiles = 32 boundary runs
+    # 2. 8 face centers x 2 disturbance profiles = 16 boundary runs
     # 3. Remaining random interior/boundary runs with random bang-bang switching +-delta
     specs: List[Tuple[Tuple[float, float, float, float], str]] = []
     for mask in range(16):
@@ -2165,7 +2344,11 @@ def run_adversarial_trajectories(
     worst_arrival_v = 0.0
     worst_post_hold_v = 0.0
 
-    check_horizon = tube_report.steps_taken if (tube_report is not None and tube_report.ok) else horizon
+    has_fixed_handover = (tube_report is not None and tube_report.ok)
+    check_horizon = tube_report.steps_taken if has_fixed_handover else horizon
+    handover_k_turn: Optional[int] = None
+    if has_fixed_handover and tube_report is not None and tube_report.step_hulls:
+        handover_k_turn = int(round(tube_report.step_hulls[-1][2].mid() / (2.0 * math.pi)))
 
     for s0, d_mode in specs:
         s = s0
@@ -2173,7 +2356,7 @@ def run_adversarial_trajectories(
         traj_tube_bad = False
         traj_peak_x = abs(s[0])
         min_v = lyapunov_v_point(s)
-        reached_step: Optional[int] = 0 if min_v <= target_v_limit else None
+        reached_any = (min_v <= target_v_limit)
 
         if tube_report is not None and tube_report.step_hulls:
             h0 = tube_report.step_hulls[0]
@@ -2181,7 +2364,13 @@ def run_adversarial_trajectories(
                 traj_tube_bad = True
 
         for k in range(check_horizon):
-            u = controller.eval_point(s, step_idx=k)
+            if sensor_quant_err > 0.0:
+                s_sensed = tuple(s[i] + rng.choice((-sensor_quant_err, sensor_quant_err)) for i in range(4))
+            else:
+                s_sensed = s
+            u = controller.eval_point(s_sensed, step_idx=k)
+            if abs(u) > phys.u_max + 1e-12:
+                raise Q411ValidationError(f"Swing-up control |u|={abs(u)} exceeded phys.u_max={phys.u_max}")
             if d_mode == "const_pos":
                 d_sub = [d] * n_sub
             elif d_mode == "const_neg":
@@ -2206,9 +2395,9 @@ def run_adversarial_trajectories(
 
             vk = lyapunov_v_point(s)
             min_v = min(min_v, vk)
-            if reached_step is None and vk <= target_v_limit:
-                reached_step = k + 1
-                if tube_report is None:
+            if not reached_any and vk <= target_v_limit:
+                reached_any = True
+                if not has_fixed_handover:
                     break
 
         worst_peak_x = max(worst_peak_x, traj_peak_x)
@@ -2216,25 +2405,42 @@ def run_adversarial_trajectories(
             wall_escapes += 1
         if traj_tube_bad:
             tube_escapes += 1
-        if reached_step is None:
-            basin_misses += 1
-            worst_arrival_v = max(worst_arrival_v, min_v)
+
+        if has_fixed_handover:
+            # Verify arrival at the EXACT handover step `check_horizon` with single winding `handover_k_turn`
+            v_handover = lyapunov_v_point(s)
+            same_winding = True
+            if handover_k_turn is not None:
+                same_winding = abs(s[2] - 2.0 * math.pi * handover_k_turn) < PI_LO
+            arrived_ok = (v_handover <= target_v_limit) and same_winding
+            worst_arrival_v = max(worst_arrival_v, v_handover)
         else:
-            worst_arrival_v = max(worst_arrival_v, lyapunov_v_point(s) if tube_report is not None else min_v)
-            if hold_ctrl is not None and not traj_wall_bad:
-                s_h = s
-                h_bad = False
-                for _ in range(hold_continuation_steps):
-                    u_h = hold_ctrl.eval_point(s_h, step_idx=0)
-                    d_sub_h = [d if rng.random() < 0.5 else -d for _ in range(n_sub)]
-                    s_h, px_h = _rk4_step_high_order(s_h, u_h, phys, d_sub_h)
-                    vh = lyapunov_v_point(s_h)
-                    worst_post_hold_v = max(worst_post_hold_v, vh)
-                    if px_h > phys.x_max or vh > target_v_limit:
-                        h_bad = True
-                        break
-                if h_bad:
-                    hold_escapes += 1
+            arrived_ok = reached_any
+            worst_arrival_v = max(worst_arrival_v, min_v)
+
+        if not arrived_ok:
+            basin_misses += 1
+        elif hold_ctrl is not None and not traj_wall_bad:
+            s_h = s
+            h_bad = False
+            q_hold = 1.0 / float(Q20_SCALE)
+            for _ in range(hold_continuation_steps):
+                s_h_q = (
+                    math.floor(s_h[0] * Q20_SCALE) * q_hold,
+                    math.floor(s_h[1] * Q20_SCALE) * q_hold,
+                    math.floor(wrap_angle_pi_b(s_h[2]) * Q20_SCALE) * q_hold,
+                    math.floor(s_h[3] * Q20_SCALE) * q_hold,
+                )
+                u_h = hold_ctrl.eval_point(s_h_q, step_idx=0)
+                d_sub_h = [d if rng.random() < 0.5 else -d for _ in range(n_sub)]
+                s_h, px_h = _rk4_step_high_order(s_h, u_h, phys, d_sub_h)
+                vh = lyapunov_v_point(s_h)
+                worst_post_hold_v = max(worst_post_hold_v, vh)
+                if px_h > phys.x_max or vh > target_v_limit:
+                    h_bad = True
+                    break
+            if h_bad:
+                hold_escapes += 1
 
     total_escapes = wall_escapes + basin_misses + tube_escapes + hold_escapes
     return {
@@ -2242,6 +2448,7 @@ def run_adversarial_trajectories(
         "n_trajectories": len(specs),
         "radius": radius,
         "delta": phys.delta,
+        "sensor_quant_err": sensor_quant_err,
         "horizon_checked": check_horizon,
         "wall_escapes": wall_escapes,
         "basin_misses": basin_misses,
@@ -2277,21 +2484,44 @@ def verify_controller_artifact(
     n_sub: int = 4,
     n_adv_trajectories: int = 1024,
     hold_continuation_steps: int = 32,
+    sensor_quant_err: float = 0.0,
     strict_q411: bool = True,
+    max_params: Optional[int] = None,
+    allowed_input_modes: Optional[Sequence[str]] = None,
+    require_horizon_match: bool = True,
 ) -> Dict[str, Any]:
     """Run full independent Checker B verification + adversarial trajectory audit on a saved JSON."""
     phys = phys or CartPoleSpecB()
     ctrl = load_controller_b(path, strict_q411=strict_q411)
-    bis = bisect_r_max_b(ctrl, phys, horizon=horizon, bisect_iters=bisect_iters, n_sub=n_sub)
+    _validate_controller_contract(
+        ctrl, phys,
+        horizon=horizon,
+        max_params=max_params,
+        allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
+    )
+    bis = bisect_r_max_b(
+        ctrl, phys, horizon=horizon, bisect_iters=bisect_iters, n_sub=n_sub,
+        sensor_quant_err=sensor_quant_err,
+        max_params=max_params,
+        allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
+    )
     r_eval = test_radius if test_radius is not None else float(bis["r_max_zonotope"])
     tube_at_r = propagate_tube_b(
-        ctrl, phys, (0.0, 0.0, math.pi, 0.0), (r_eval, r_eval, r_eval, r_eval), horizon, n_sub=n_sub
+        ctrl, phys, (0.0, 0.0, math.pi, 0.0), (r_eval, r_eval, r_eval, r_eval), horizon,
+        n_sub=n_sub, sensor_quant_err=sensor_quant_err,
+        max_params=max_params, allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
     )
     adv = run_adversarial_trajectories(
         ctrl, phys, radius=r_eval, horizon=horizon,
         n_trajectories=n_adv_trajectories,
         tube_report=tube_at_r if tube_at_r.ok else None,
         hold_continuation_steps=hold_continuation_steps if tube_at_r.ok else 0,
+        sensor_quant_err=sensor_quant_err,
+        max_params=max_params, allowed_input_modes=allowed_input_modes,
+        require_horizon_match=require_horizon_match,
     )
     return {
         "checker_id": CHECKER_ID,
@@ -2300,6 +2530,7 @@ def verify_controller_artifact(
         "param_count": ctrl.param_count() if isinstance(ctrl, Q411NetB) else None,
         "net_sha256": ctrl.sha256() if isinstance(ctrl, Q411NetB) else None,
         "physics": asdict(phys),
+        "sensor_quant_err": sensor_quant_err,
         "bisection": bis,
         "fixed_radius_check": {
             "radius": r_eval,
@@ -2326,6 +2557,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--n-sub", type=int, default=4)
     ap.add_argument("--bisect-iters", type=int, default=12)
     ap.add_argument("--n-adv", type=int, default=1024)
+    ap.add_argument("--sensor-quant-err", type=float, default=0.0)
+    ap.add_argument("--max-params", type=int, default=0, help="Optional parameter cap (>0 enforces fail-closed)")
+    ap.add_argument("--stage2-strict", action="store_true", help="Enforce Stage-2 Q4.11 rules (<=3000 params, trig5/trig5_time)")
     ap.add_argument("--check-upright-hold", action="store_true", help="Also verify shipped 49-weight upright hold")
     ap.add_argument("--hold-max-cells", type=int, default=4096)
     args = ap.parse_args(argv)
@@ -2335,6 +2569,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.controller:
         t0 = time.monotonic()
         r_fixed = None if args.radius < 0.0 else args.radius
+        max_p = 3000 if args.stage2_strict else (args.max_params if args.max_params > 0 else None)
+        allowed_m = ("trig5", "trig5_time") if args.stage2_strict else None
         out["controller_audit"] = verify_controller_artifact(
             Path(args.controller), phys,
             horizon=args.horizon,
@@ -2342,6 +2578,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             bisect_iters=args.bisect_iters,
             n_sub=args.n_sub,
             n_adv_trajectories=args.n_adv,
+            sensor_quant_err=args.sensor_quant_err,
+            max_params=max_p,
+            allowed_input_modes=allowed_m,
+            require_horizon_match=True,
         )
         out["controller_audit"]["elapsed_s"] = round(time.monotonic() - t0, 3)
     if args.check_upright_hold:

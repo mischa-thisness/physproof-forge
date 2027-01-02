@@ -339,6 +339,157 @@ class TestCheckerBPlantedFaultNegativeControls(unittest.TestCase):
         assert res is not None
         self.assertLess(res[0].lyapunov_upper(), cb.UPRIGHT_SPEC.c_trap)
 
+    def test_7_u_max_cheat_bypass_rejected(self) -> None:
+        """Critic regression #1: controller claiming u_max=10.0 > phys.u_max=1.5 is rejected fail-closed."""
+        phys = cb.CartPoleSpecB(u_max=1.5, delta=0.005)
+        cheat_net = _make_q411_mlp(5, (4,), seed=9, input_mode="trig5", u_max=10.0)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.propagate_tube_b(cheat_net, phys, horizon=8, n_sub=2)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.bisect_r_max_b(cheat_net, phys, horizon=8, bisect_iters=2, n_sub=2)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.run_adversarial_trajectories(cheat_net, phys, radius=0.0, horizon=8, n_trajectories=4)
+
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "cheat_umax10.json"
+            p.write_text(
+                json.dumps({
+                    "weights": cheat_net.weights,
+                    "biases": cheat_net.biases,
+                    "u_max": 10.0,
+                    "input_mode": "trig5",
+                    "time_horizon": 96,
+                    "policy_kind": "continuous",
+                }),
+                encoding="utf-8",
+            )
+            with self.assertRaises(cb.Q411ValidationError):
+                cb.verify_controller_artifact(p, phys, horizon=96, bisect_iters=2, n_sub=2, n_adv_trajectories=4)
+
+        # Upright hold rejects u_max > 4.0 while accepting Lean contract u_max = 4.0
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.verify_upright_hold_b(hold_controller=_ConstantCtrlB(0.0, u_max=5.0), phys=phys, max_cells=16)
+
+    def test_8_branch_cut_guards_fail_closed(self) -> None:
+        """Critic regression #2 & #3: +-pi branch-cut straddling fails closed everywhere; no unsound corner min."""
+        z_cut = cb.ZonotopeB.from_center_radii((0.0, 0.0, math.pi, 0.0), (0.01, 0.01, 0.05, 0.01))
+        self.assertTrue(math.isinf(z_cut.lyapunov_upper()))
+        self.assertTrue(math.isinf(cb.lyapunov_v_box_upper(z_cut.hull(), 0)))
+        self.assertTrue(math.isinf(cb.quad_diff_upper_b(z_cut, z_cut, 0.985)))
+        self.assertFalse(hasattr(cb, "lyapunov_v_iv"))
+
+        shipped = cb.Q411NetB.from_shipped_lean()
+        with self.assertRaises(ValueError):
+            shipped.eval_deepz(z_cut, step_idx=0)
+
+        tv = cb.TVLQRNetB(
+            s_nom=[(0.0, 0.0, 0.0, 0.0)],
+            u_nom=[],
+            gains_K=[],
+            u_max=1.5,
+            hold_gain=(1.0, 1.0, 5.0, 1.0),
+        )
+        with self.assertRaises(ValueError):
+            tv.eval_deepz(z_cut, step_idx=0)
+
+    def test_9_lam_min_and_p_mat_self_certification_rejects_forged_spec(self) -> None:
+        """Critic regression #4: inflated lam_min_q20, invalid c_trap > c_hold, or non-SPD P rejected fail-closed."""
+        phys = cb.CartPoleSpecB(delta=0.005)
+        forged_lam = cb.UprightBasinSpecB(lam_min_q20=cb.UPRIGHT_SPEC.lam_min_q20 * 2)
+        with self.assertRaises(ValueError):
+            cb.verify_upright_hold_b(phys=phys, max_cells=32, spec=forged_lam)
+
+        with self.assertRaises(ValueError):
+            cb.verify_upright_hold_b(phys=phys, c_hold=20000.0, c_trap=30000.0, max_cells=32)
+
+        forged_p = cb.UprightBasinSpecB(
+            p_mat=(
+                (100, 0, 0, 0),
+                (1, 100, 0, 0),
+                (0, 0, 100, 0),
+                (0, 0, 0, 100),
+            )
+        )
+        with self.assertRaises(ValueError):
+            cb.verify_upright_hold_b(phys=phys, max_cells=32, spec=forged_p)
+
+    def test_10_handover_step_check_catches_mid_swing_dip_exit(self) -> None:
+        """Critic regression #5: adversarial audit checks exact handover step V(s_n), not earlier dip."""
+        phys = cb.CartPoleSpecB(u_max=1.5, delta=0.005)
+        ctrl = _ConstantCtrlB(1.5, u_max=1.5)
+        # Start AT upright (V = 0 <= 107,374 at step 0), then hard u=+1.5 drives state far outside basin by step 10
+        wide = cb.IvB(-10.0, 10.0)
+        up_th = cb.IvB(-0.5, 0.5)
+        fake_hulls = [(wide, wide, up_th, wide) for _ in range(11)]
+        fake_tube = cb.TubeReportB(
+            ok=True,
+            radius=0.0,
+            reached_upright_basin=True,
+            hit_track_wall=False,
+            diverged=False,
+            steps_taken=10,
+            peak_abs_x=1.0,
+            final_v_upper=1000.0,
+            min_v_upper=0.0,
+            final_radii=(0.1, 0.1, 0.1, 0.1),
+            step_hulls=fake_hulls,
+            intersample_hulls=[],
+        )
+        adv = cb.run_adversarial_trajectories(
+            ctrl, phys, radius=0.0, horizon=10, n_trajectories=16,
+            start_center=(0.0, 0.0, 0.0, 0.0), tube_report=fake_tube,
+        )
+        self.assertGreater(adv["basin_misses"], 0)
+        self.assertFalse(adv["zero_escapes"])
+
+    def test_11_stage2_contract_tvlqr_validation_and_sensor_quant_err(self) -> None:
+        """Critic regression #6: param cap, horizon match, mode guard, TV-LQR validation, sensor_quant_err."""
+        phys = cb.CartPoleSpecB(u_max=1.5, delta=0.005)
+        big_net = _make_q411_mlp(6, (60, 60), seed=3, input_mode="trig5_time", u_max=1.5)
+        self.assertGreater(big_net.param_count(), 3000)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.propagate_tube_b(big_net, phys, horizon=96, max_params=3000)
+
+        small_time = _make_q411_mlp(6, (4,), seed=4, input_mode="trig5_time", u_max=1.5)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.propagate_tube_b(small_time, phys, horizon=64, require_horizon_match=True)
+
+        shipped = cb.Q411NetB.from_shipped_lean()
+        phys4 = cb.CartPoleSpecB(u_max=4.0, delta=0.005)
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.propagate_tube_b(shipped, phys4, horizon=4, allowed_input_modes=("trig5", "trig5_time"))
+
+        # Malformed TV-LQR JSON rejected
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.TVLQRNetB.from_dict({
+                "u_max": 1.5,
+                "hold_gain": [1.0, 1.0, 1.0, 1.0],
+                "s_nom": [[0.0, 0.0, 0.0, 0.0]],
+                "u_nom": [0.0],  # mismatch: len(s_nom) should be 2
+                "gains_K": [[0.0, 0.0, 0.0, 0.0]],
+            })
+        with self.assertRaises(cb.Q411ValidationError):
+            cb.TVLQRNetB.from_dict({
+                "u_max": 1.5,
+                "hold_gain": [1.0, float("nan"), 1.0, 1.0],
+                "s_nom": [[0.0, 0.0, 0.0, 0.0]],
+                "u_nom": [],
+                "gains_K": [],
+            })
+
+        # sensor_quant_err > 0 widens propagated tube cleanly
+        net_s = _make_q411_mlp(5, (8,), seed=5, input_mode="trig5", u_max=1.5)
+        rep_q0 = cb.propagate_tube_b(
+            net_s, phys, (0.0, 0.0, math.pi, 0.0), (0.001,) * 4, horizon=4, n_sub=2,
+            sensor_quant_err=0.0, stop_on_reach=False,
+        )
+        rep_q1 = cb.propagate_tube_b(
+            net_s, phys, (0.0, 0.0, math.pi, 0.0), (0.001,) * 4, horizon=4, n_sub=2,
+            sensor_quant_err=0.01, stop_on_reach=False,
+        )
+        self.assertGreater(max(rep_q1.final_radii), max(rep_q0.final_radii))
+
 
 if __name__ == "__main__":
     unittest.main()
