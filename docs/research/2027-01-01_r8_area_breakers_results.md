@@ -106,12 +106,12 @@ Every FP64 matrix solve ran under `PrecisionGuardConfig` (`max_rel_err = 1e-8`, 
 
 | Spot Check | Matrix / Size | Precision (`dps`) | `S_fp64` | `S_mpmath` | Relative Diff |
 | :--- | :--- | :-: | :---: | :---: | :---: |
-| `nc1_3d_massless_boson_L6` | 3D $6^3$ parity blocks | 50 | `4.791845674321` | `4.791845674321` | `2.087e-14` |
-| `nc2_2d_gapped_boson_m1p0_L12` | 2D $12^2$ parity blocks | 50 | `1.124379578196` | `1.124379578196` | `2.672e-14` |
-| `nc3_1d_gapped_fermion_m0p5_L32` | 1D $32 \times 32$ | 50 | `0.894745661467` | `0.894745661467` | `3.226e-15` |
-| `family_1_3d_fermion_mu0_L6` | 3D $6^3$ parity blocks | 50 | `56.690878566031` | `56.690878566031` | `1.507e-15` |
+| `nc1_3d_massless_boson_L6` | 3D $6^3$ parity blocks | 50 | `4.809321242835` | `4.809321242835` | `2.087e-14` |
+| `nc2_2d_gapped_boson_m1p0_L12` | 2D $12^2$ parity blocks | 50 | `1.196475490752` | `1.196475490752` | `2.672e-14` |
+| `nc3_1d_gapped_fermion_m0p5_L32` | 1D $32 \times 32$ | 50 | `0.894746392512` | `0.894746392512` | `3.226e-15` |
+| `family_1_3d_fermion_mu0_L6` | 3D $6^3$ parity blocks | 50 | `56.572104756614` | `56.572104756614` | `1.507e-15` |
 | `family_2_1d_rainbow_h0p5_L32` | 1D $L=32$ $H_+$ vs 80-digit QL | 80 | `4.114389422021` | `4.114389422021` | `5.613e-15` |
-| `family_3_random_xx_delta4_N64_L16` | 1D $N=64, L=16$ ($\delta=4$) | 50 | `0.238670581643` | `0.238670581643` | `1.009e-13` |
+| `family_3_random_xx_delta4_N64_L16` | 1D $N=64, L=16$ ($\delta=4$) | 50 | `0.238670581624` | `0.238670581624` | `1.009e-13` |
 | `family_4_kitaev_alpha0p5_L24` | 1D $48 \times 48$ Majorana | 50 | `0.696184184089` | `0.696184184089` | `8.293e-15` |
 | `family_5_3d_thermal_massless_boson_T1_L6` | 3D $6^3$ parity blocks ($T=1$) | 50 | `85.444820926966` | `85.444820926966` | `0.000e+00` |
 | `family_6_1d_boson_quench_L16_even_block` | 1D $16 \times 16$ general $2n$ cov | 50 | `7.059473223368` | `7.059473223368` | `1.761e-15` |
@@ -119,6 +119,7 @@ Every FP64 matrix solve ran under `PrecisionGuardConfig` (`max_rel_err = 1e-8`, 
 | `family_8_motzkin_s2_n2048` | Exact big-int counts ($n = 2048$) | 50 | `34.049944040065` | `34.049944040047` | `5.353e-13` |
 
 - **Maximum relative difference across all 11 spot checks:** **`5.353e-13`**.
+- **Table provenance & correction note:** This entire 11-row table is generated directly from `campaigns/receipts/r8_area_breakers_raw.json` (`mpmath_spot_checks`, SHA-256 `0e45de329c562ec1eb3068bfecd32b7e1941c9590a9db00e5472f3a1ec3adfcd`, unchanged since initial `AREA-2` commit `6406a0a`). In draft commits `6406a0a` and `f4d3ed8`, the table had been transcribed manually rather than generated from the JSON receipt, introducing five mismatched `S_fp64`/`S_mpmath` entries (`nc1_3d_massless_boson_L6`, `nc2_2d_gapped_boson_m1p0_L12`, `nc3_1d_gapped_fermion_m0p5_L32`, `family_1_3d_fermion_mu0_L6`, and `family_3_random_xx_delta4_N64_L16`) that did not appear in any committed receipt while all 11 `Relative Diff` entries and the other 6 rows matched the receipt. Regenerating the table programmatically from the receipt corrects all five rows.
 
 ---
 
