@@ -190,6 +190,85 @@ class TestJacobianAndIntervalSoundness(unittest.TestCase):
             ud = net_disc.eval_point(s)
             self.assertTrue(ud_b.contains(ud), f"Discrete MLP output {ud} escaped [{ud_b.lo}, {ud_b.hi}]")
 
+    def test_trig5_time_zonotope_soundness_corners_and_exact_time(self) -> None:
+        """Verify trig5_time (6D input with exact constant t/H) zonotope soundness against Monte Carlo corners."""
+        # Exact parameter counts for Stage-1 V2 architectures (48x48)
+        net_a_48 = cs1._init_mlp_params_stdlib((48, 48), 1, seed=1, u_max=1.5, input_mode="trig5")
+        net_b_48 = cs1._init_mlp_params_stdlib((48, 48), 1, seed=1, u_max=1.5, input_mode="trig5_time", time_horizon=96)
+        self.assertEqual(net_a_48.param_count(), 2689)
+        self.assertEqual(net_b_48.param_count(), 2737)
+
+        rng = random.Random(2027)
+        phys = cs1.CartPolePhysics(u_max=1.5, x_max=2.4, delta=0.005)
+        net_t = cs1._init_mlp_params_stdlib(
+            (16, 16), 1, seed=19, u_max=phys.u_max, input_mode="trig5_time", time_horizon=96
+        ).snap_q411()
+        # Round-trip serialization preserves input_mode and time_horizon
+        net_t2 = cs1.Q411SwingMLP.from_dict(net_t.to_dict())
+        self.assertEqual(net_t2.input_mode, "trig5_time")
+        self.assertEqual(net_t2.time_horizon, 96)
+
+        c0 = (0.08, -0.15, 2.6, -0.4)
+        r0 = (0.03, 0.05, 0.04, 0.06)
+        z = cs1.Zonotope4.from_center_radii(c0, r0)
+        hull = z.interval_hull()
+        for step_k in (0, 24, 48, 72, 95, 110):
+            u_aff = net_t.eval_zonotope(z, step_idx=step_k)
+            ub = u_aff.bounds()
+            for idx in range(120):
+                if idx < 16:
+                    s = tuple(hull[i].lo if ((idx >> i) & 1) == 0 else hull[i].hi for i in range(4))
+                else:
+                    s = tuple(rng.uniform(hull[i].lo, hull[i].hi) for i in range(4))
+                u_pt = net_t.eval_point(s, step_idx=step_k)
+                self.assertTrue(
+                    ub.contains(u_pt),
+                    f"trig5_time output {u_pt} escaped [{ub.lo}, {ub.hi}] at step {step_k}",
+                )
+
+        # Verify multi-step ODE tube soundness with trig5_time against 64 corner + random trajectories
+        z_cur = cs1.Zonotope4.from_center_radii((0.02, -0.05, math.pi - 0.1, 0.1), (0.015, 0.02, 0.015, 0.02))
+        z_hulls = []
+        n_steps = 8
+        for k in range(n_steps):
+            u_z = net_t.eval_zonotope(z_cur, step_idx=k)
+            res = cs1.step_zonotope_ode_sound(z_cur, u_z, phys, n_sub=2, max_gens=64)
+            self.assertIsNotNone(res)
+            assert res is not None
+            z_cur, _ = res
+            z_hulls.append(z_cur.interval_hull())
+
+        escapes = 0
+        init_hull = cs1.Zonotope4.from_center_radii((0.02, -0.05, math.pi - 0.1, 0.1), (0.015, 0.02, 0.015, 0.02)).interval_hull()
+        for traj_i in range(64):
+            if traj_i < 16:
+                s = tuple(init_hull[i].lo if ((traj_i >> i) & 1) == 0 else init_hull[i].hi for i in range(4))
+            else:
+                s = tuple(rng.uniform(init_hull[i].lo, init_hull[i].hi) for i in range(4))
+            for k in range(n_steps):
+                u = net_t.eval_point(s, step_idx=k)
+                d_val = phys.delta if (traj_i % 3 == 0) else (-phys.delta if (traj_i % 3 == 1) else rng.uniform(-phys.delta, phys.delta))
+                s = cs1.true_cartpole_step_rk4(s, u, phys, d_const=d_val, n_sub=6)
+                if not all(z_hulls[k][i].contains(s[i]) for i in range(4)):
+                    escapes += 1
+        self.assertEqual(escapes, 0, f"trig5_time zonotope tube had {escapes} trajectory escapes!")
+
+        # Verify strictly active / strictly dead neurons introduce ZERO ReLU crossing error
+        pure_aff_net = cs1.Q411SwingMLP(
+            weights=[
+                [[0.5, 0.0, 0.0, 0.0, 0.0, 0.25], [0.5, 0.0, 0.0, 0.0, 0.0, -0.25]],
+                [[1.0, -1.0]],
+            ],
+            biases=[[5.0, -5.0], [0.0]],  # neuron 0 strictly active (>0), neuron 1 strictly dead (<0)
+            u_max=10.0,
+            input_mode="trig5_time",
+            time_horizon=96,
+        )
+        z_small = cs1.Zonotope4.from_center_radii((0.1, 0.0, 0.0, 0.0), (0.01, 0.01, 0.01, 0.01))
+        u_pure = pure_aff_net.eval_zonotope(z_small, step_idx=48)
+        self.assertLess(u_pure.err, 1e-11)
+        self.assertAlmostEqual(u_pure.c, 0.5 * 0.1 + 0.25 * 0.5 + 5.0, places=9)
+
 
 class TestBoxAndZonotopeTubeSoundness(unittest.TestCase):
     def test_sound_enclosure_against_120_adversarial_trajectories(self) -> None:
@@ -423,6 +502,30 @@ class TestRivalTVLQRAndCheckpointing(unittest.TestCase):
             loaded = cs1.load_checkpoint(inf_path)
             self.assertEqual(loaded, {"a": None, "b": None, "c": None, "ok": 1.5})
 
+    def test_tvlqr_tube_dataset_and_phase_parser(self) -> None:
+        phys = cs1.CartPolePhysics(u_max=1.5, x_max=2.4, delta=0.005)
+        rival = cs1.build_tvlqr_rival(phys, horizon=64, tuning_trials=1, ilqr_iters=10, bisect_iters=3)
+        ctrl = rival["controller"]
+        ctrl_rt = cs1.TVLQRController.from_dict(ctrl.to_dict())
+        self.assertEqual(len(ctrl_rt.u_nom), len(ctrl.u_nom))
+        self.assertEqual(ctrl_rt.hold_gain, ctrl.hold_gain)
+
+        ds = cs1.generate_tvlqr_tube_dataset(
+            ctrl_rt, phys, n_per_step_radius=2, n_rollouts=12, n_upright_samples=100, seed=7
+        )
+        self.assertGreater(ds["n_samples"], 1000)
+        self.assertEqual(len(ds["states"]), ds["n_samples"])
+        self.assertEqual(len(ds["t_norms"]), ds["n_samples"])
+        self.assertEqual(len(ds["gains_k"]), ds["n_samples"])
+        self.assertTrue(all(0.0 <= tn <= 1.0 for tn in ds["t_norms"]))
+        self.assertTrue(all(-phys.u_max <= uc <= phys.u_max for uc in ds["u_clamped"]))
+
+        self.assertEqual(cs1._parse_phases("all"), ("grid", "rival", "train", "tube"))
+        self.assertEqual(cs1._parse_phases("audit"), ())
+        self.assertEqual(cs1._parse_phases("rival,train,tube"), ("rival", "train", "tube"))
+        with self.assertRaises(ValueError):
+            cs1._parse_phases("rival,unknown_phase")
+
 
 class TestWatchLinesAndSmokeCLI(unittest.TestCase):
     def test_watch_line_validator_accepts_good_and_rejects_bad(self) -> None:
@@ -528,6 +631,31 @@ class TestOptionalTorchCPUSmoke(unittest.TestCase):
             )
             self.assertEqual(r2["backend"], "torch_cpu")
             self.assertEqual(r2["steps_completed"], 4)
+
+    def test_torch_exact_deepz_matches_python_eval_zonotope(self) -> None:
+        torch = cs1._try_import_torch()
+        assert torch is not None
+        for mode in ("trig5", "trig5_time"):
+            net = cs1._init_mlp_params_stdlib(
+                (12, 12), 1, seed=23, u_max=10.0, input_mode=mode, time_horizon=96
+            ).snap_q411()
+            W_p = [torch.tensor(W, dtype=torch.float32) for W in net.weights]
+            b_p = [torch.tensor(b, dtype=torch.float32) for b in net.biases]
+            c0 = (0.12, -0.35, 1.85, -1.2)
+            r0 = (0.015, 0.025, 0.018, 0.03)
+            step_k = 36
+            z = cs1.Zonotope4.from_center_radii(c0, r0)
+            u_py = net.eval_zonotope(z, step_idx=step_k)
+            s_c = torch.tensor([c0], dtype=torch.float32)
+            t_c = torch.tensor([[step_k / 96.0]], dtype=torch.float32)
+            rad_s = torch.tensor([r0], dtype=torch.float32)
+            u_c_t, J_eff_t, u_err_t = cs1._exact_deepz_batch_torch(
+                torch, W_p, b_p, s_c, t_c, rad_s, mode, use_ste=False
+            )
+            self.assertAlmostEqual(float(u_c_t[0].item()), u_py.c, delta=1e-4)
+            self.assertAlmostEqual(float(u_err_t[0].item()), u_py.err, delta=1e-3)
+            for ax in range(4):
+                self.assertAlmostEqual(float(J_eff_t[0, ax].item()) * r0[ax], u_py.g[ax], delta=1e-4)
 
 
 if __name__ == "__main__":

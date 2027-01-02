@@ -986,11 +986,14 @@ def aff_clamp(a: AffScalar, u_max: float) -> AffScalar:
     new_err = _up(lam * a.err + e_chord + g_round)
     cand = AffScalar(new_c, new_g, new_err)
 
-    # If the chord relaxation is wider than the trivial sound box [-u_max, u_max], fall back to [-u_max, u_max]
+    # If the chord relaxation is wider than the full actuator range [-u_max, u_max],
+    # fall back to the exact clamped output interval [y_lo, y_hi] (strictly tighter and sound).
     cb = cand.bounds()
     if cb.lo < -u_max - 1e-9 or cb.hi > u_max + 1e-9:
         if cb.rad() >= u_max:
-            return AffScalar(0.0, [0.0] * len(a.g), u_max)
+            y_mid = 0.5 * (y_lo + y_hi)
+            y_rad = _up(0.5 * (y_hi - y_lo))
+            return AffScalar(y_mid, [0.0] * len(a.g), y_rad)
     return cand
 
 
@@ -1404,7 +1407,8 @@ def step_box_ode_sound(
 # ---------------------------------------------------------------------------
 @dataclass
 class Q411SwingMLP:
-    """Compact Q4.11-compatible MLP with smooth trig features phi(s) = (x, xd, sin(th), cos(th), thd).
+    """Compact Q4.11-compatible MLP supporting autonomous ``trig5`` (5D), phase-indexed
+    ``trig5_time`` (6D with exact constant ``t/H``), and ``raw4`` (4D shipped upright net).
 
     Supports both continuous-output (out_dim=1, clamped to [-u_max, u_max]) and
     discrete-action classifier (out_dim=K, argmax over discrete forces).
@@ -1415,7 +1419,8 @@ class Q411SwingMLP:
     u_max: float
     policy_kind: str = "continuous"    # "continuous" | "discrete"
     discrete_forces: Tuple[float, ...] = ()
-    input_mode: str = "trig5"          # "trig5" = (x, xd, sin th, cos th, thd) | "raw4" = (x, xd, th, thd)
+    input_mode: str = "trig5"          # "trig5" | "trig5_time" | "raw4"
+    time_horizon: int = 96             # H for trig5_time feature t_norm = min(1, step_idx / H)
 
     def param_count(self) -> int:
         return sum(len(row) for W in self.weights for row in W) + sum(len(b) for b in self.biases)
@@ -1428,6 +1433,7 @@ class Q411SwingMLP:
             policy_kind=self.policy_kind,
             discrete_forces=self.discrete_forces,
             input_mode=self.input_mode,
+            time_horizon=self.time_horizon,
         )
 
     def sha256(self) -> str:
@@ -1442,6 +1448,7 @@ class Q411SwingMLP:
             "policy_kind": self.policy_kind,
             "discrete_forces": list(self.discrete_forces),
             "input_mode": self.input_mode,
+            "time_horizon": self.time_horizon,
             "param_count": self.param_count(),
         }
 
@@ -1454,6 +1461,7 @@ class Q411SwingMLP:
             policy_kind=str(d.get("policy_kind", "continuous")),
             discrete_forces=tuple(float(v) for v in d.get("discrete_forces", ())),
             input_mode=str(d.get("input_mode", "trig5")),
+            time_horizon=int(d.get("time_horizon", 96)),
         )
 
     @staticmethod
@@ -1469,16 +1477,21 @@ class Q411SwingMLP:
             u_max=contract.u_clamp_q20 / Q_SCALE,
             policy_kind="continuous",
             input_mode="raw4",
+            time_horizon=96,
         )
 
-    def _features_point(self, s: Sequence[float]) -> List[float]:
+    def _time_norm(self, step_idx: int) -> float:
+        return min(1.0, max(0.0, float(step_idx) / float(max(1, self.time_horizon))))
+
+    def _features_point(self, s: Sequence[float], step_idx: int = 0) -> List[float]:
         if self.input_mode == "raw4":
             return [s[0], s[1], wrap_angle_pi(s[2]), s[3]]
+        if self.input_mode == "trig5_time":
+            return [s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3], self._time_norm(step_idx)]
         return [s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3]]
 
     def eval_point(self, s: Sequence[float], step_idx: int = 0) -> float:
-        _ = step_idx
-        h = self._features_point(s)
+        h = self._features_point(s, step_idx=step_idx)
         n_layers = len(self.weights)
         for li, (W, b) in enumerate(zip(self.weights, self.biases)):
             nxt = [sum(row[j] * h[j] for j in range(len(h))) + b[i] for i, row in enumerate(W)]
@@ -1497,43 +1510,114 @@ class Q411SwingMLP:
         step_idx: int = 0,
         sensor_quant_err: float = 0.0,
     ) -> AffScalar:
-        """Sound first-order zonotope evaluation through the Q4.11 MLP (preserves state-control correlation)."""
-        _ = step_idx
+        """Sound first-order DeepZ zonotope evaluation through the Q4.11 MLP.
+
+        Tracks shared internal noise symbols for sensor quantization, sin/cos Lagrange
+        remainders, and crossing ReLUs across hidden layers (canceling correlated errors
+        across subsequent linear layers), while keeping strictly active/dead neurons exact
+        affine with ZERO new generators and ``t/H`` exact constant with ZERO uncertainty.
+        """
         ng = len(z.gens)
-        s_aff = [
-            AffScalar(z.center[i], [z.gens[j][i] for j in range(ng)], sensor_quant_err)
-            for i in range(4)
-        ]
+        n_syms = ng
+        extra_q = 4 if sensor_quant_err > 0.0 else 0
+        n_syms += extra_q
+        s_aff: List[AffScalar] = []
+        for i in range(4):
+            g_i = [z.gens[j][i] for j in range(ng)]
+            if extra_q:
+                g_i.extend([0.0, 0.0, 0.0, 0.0])
+                g_i[ng + i] = sensor_quant_err
+            s_aff.append(AffScalar(z.center[i], g_i, 0.0))
+
         if self.input_mode == "raw4":
             k_turn = round(z.center[2] / (2.0 * math.pi))
             th_shifted = AffScalar(s_aff[2].c - 2.0 * math.pi * k_turn, list(s_aff[2].g), s_aff[2].err)
             h: List[AffScalar] = [s_aff[0], s_aff[1], th_shifted, s_aff[3]]
         else:
-            sin_a, cos_a = aff_trig_sin_cos(s_aff[2])
-            h = [s_aff[0], s_aff[1], sin_a, cos_a, s_aff[3]]
+            sin_raw, cos_raw = aff_trig_sin_cos(s_aff[2])
+            # Promote trig Lagrange remainders into 2 shared internal symbols (eta_sin, eta_cos)
+            n_syms += 2
+            s0 = AffScalar(s_aff[0].c, s_aff[0].g + [0.0, 0.0], s_aff[0].err)
+            s1 = AffScalar(s_aff[1].c, s_aff[1].g + [0.0, 0.0], s_aff[1].err)
+            s3 = AffScalar(s_aff[3].c, s_aff[3].g + [0.0, 0.0], s_aff[3].err)
+            sin_a = AffScalar(sin_raw.c, sin_raw.g + [sin_raw.err, 0.0], 0.0)
+            cos_a = AffScalar(cos_raw.c, cos_raw.g + [0.0, cos_raw.err], 0.0)
+            if self.input_mode == "trig5_time":
+                t_norm = self._time_norm(step_idx)
+                h = [s0, s1, sin_a, cos_a, s3, AffScalar(t_norm, [0.0] * n_syms, 0.0)]
+            else:
+                h = [s0, s1, sin_a, cos_a, s3]
 
+        alive = [True] * len(h)
         n_layers = len(self.weights)
         for li, (W, b) in enumerate(zip(self.weights, self.biases)):
-            nxt: List[AffScalar] = []
+            active_prev = [j for j in range(len(h)) if alive[j]]
+            pre_list: List[AffScalar] = []
             for i, row in enumerate(W):
                 c_val = b[i]
-                g_val = [0.0] * ng
+                g_val = [0.0] * n_syms
                 err_val = 0.0
-                for j, w_ij in enumerate(row):
-                    c_val += w_ij * h[j].c
-                    for g_idx in range(ng):
-                        g_val[g_idx] += w_ij * h[j].g[g_idx]
-                    err_val = _up(err_val + abs(w_ij) * h[j].err)
+                for j in active_prev:
+                    w_ij = row[j]
+                    if w_ij == 0.0:
+                        continue
+                    hj = h[j]
+                    c_val += w_ij * hj.c
+                    hj_g = hj.g
+                    for m in range(n_syms):
+                        g_val[m] += w_ij * hj_g[m]
+                    if hj.err != 0.0:
+                        err_val = _up(err_val + abs(w_ij) * hj.err)
                 # Outward rounding guard for float dot product
                 err_val = _up(err_val + 1e-13 * (abs(c_val) + 1.0))
-                aff = AffScalar(c_val, g_val, err_val)
-                if li < n_layers - 1:
-                    aff = aff_relu(aff)
-                nxt.append(aff)
-            h = nxt
+                pre_list.append(AffScalar(c_val, g_val, err_val))
+
+            if li < n_layers - 1:
+                nxt: List[AffScalar] = []
+                nxt_alive: List[bool] = []
+                cross_info: List[Tuple[int, float]] = []
+                for i, aff in enumerate(pre_list):
+                    bd = aff.bounds()
+                    if bd.lo >= 0.0:
+                        # Strictly active: exact affine, ZERO new generator
+                        nxt.append(aff)
+                        nxt_alive.append(True)
+                    elif bd.hi <= 0.0:
+                        # Strictly dead: exact zero, ZERO new generator
+                        nxt.append(AffScalar(0.0, [], 0.0))
+                        nxt_alive.append(False)
+                    else:
+                        # Crossing ReLU: exact deepZ chord + ONE fresh shared symbol eta_i
+                        denom = bd.hi - bd.lo
+                        lam = bd.hi / denom
+                        mu = -0.5 * lam * bd.lo
+                        e_tri = _up(max(
+                            abs(0.0 - (lam * bd.lo + mu)),
+                            abs(0.0 - mu),
+                            abs(bd.hi - (lam * bd.hi + mu)),
+                        ))
+                        new_g = [lam * gj for gj in aff.g]
+                        g_round = _up(sum(abs(gj) * 1e-14 for gj in new_g))
+                        nxt.append(AffScalar(lam * aff.c + mu, new_g, _up(lam * aff.err + g_round)))
+                        nxt_alive.append(True)
+                        cross_info.append((i, e_tri))
+                n_cross = len(cross_info)
+                if n_cross > 0:
+                    pad_zeros = [0.0] * n_cross
+                    for idx_n, is_live in enumerate(nxt_alive):
+                        if is_live:
+                            nxt[idx_n].g.extend(pad_zeros)
+                    for c_idx, (ni, e_tri) in enumerate(cross_info):
+                        nxt[ni].g[n_syms + c_idx] = e_tri
+                    n_syms += n_cross
+                h = nxt
+                alive = nxt_alive
+            else:
+                h = pre_list
+                alive = [True] * len(h)
 
         if self.policy_kind == "discrete":
-            # Action k is reachable iff for every j != k, max(L_k - L_j) >= 0 (cancelling shared generators!)
+            # Action k is reachable iff for every j != k, max(L_k - L_j) >= 0 (cancelling ALL shared symbols!)
             reachable_u: List[float] = []
             K = len(h)
             for k in range(K):
@@ -1543,8 +1627,8 @@ class Q411SwingMLP:
                         continue
                     diff_c = h[k].c - h[j].c
                     diff_r = _up(h[k].err + h[j].err)
-                    for g_idx in range(ng):
-                        diff_r = _up(diff_r + abs(h[k].g[g_idx] - h[j].g[g_idx]))
+                    for m in range(n_syms):
+                        diff_r = _up(diff_r + abs(h[k].g[m] - h[j].g[m]))
                     if diff_c + diff_r < 0.0:
                         can_win = False
                         break
@@ -1555,7 +1639,13 @@ class Q411SwingMLP:
             u_iv = Iv(min(reachable_u), max(reachable_u))
             return AffScalar(u_iv.mid(), [0.0] * ng, u_iv.rad())
 
-        return aff_clamp(h[0], self.u_max)
+        out = h[0]
+        # Collapse internal MLP-only noise symbols [ng .. n_syms-1] into scalar independent error u_err
+        u_err = out.err
+        for m in range(ng, n_syms):
+            u_err = _up(u_err + abs(out.g[m]))
+        u_raw = AffScalar(out.c, out.g[:ng], u_err)
+        return aff_clamp(u_raw, self.u_max)
 
 
 @dataclass
@@ -1612,6 +1702,16 @@ class TVLQRController:
             "u_nom": list(self.u_nom),
             "gains_K": [list(k) for k in self.gains_K],
         }
+
+    @staticmethod
+    def from_dict(d: Mapping[str, Any]) -> "TVLQRController":
+        return TVLQRController(
+            s_nom=[tuple(float(v) for v in s) for s in d["s_nom"]],  # type: ignore[misc]
+            u_nom=[float(u) for u in d["u_nom"]],
+            gains_K=[tuple(float(v) for v in k) for k in d["gains_K"]],  # type: ignore[misc]
+            u_max=float(d["u_max"]),
+            hold_gain=tuple(float(v) for v in d["hold_gain"]),  # type: ignore[arg-type]
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -2863,9 +2963,12 @@ def _init_mlp_params_stdlib(
     u_max: float,
     policy_kind: str = "continuous",
     discrete_forces: Tuple[float, ...] = (),
+    input_mode: str = "trig5",
+    time_horizon: int = 96,
 ) -> Q411SwingMLP:
     rng = random.Random(seed)
-    dims = [5, *hidden, out_dim]
+    in_dim = 4 if input_mode == "raw4" else (6 if input_mode == "trig5_time" else 5)
+    dims = [in_dim, *hidden, out_dim]
     weights: List[List[List[float]]] = []
     biases: List[List[float]] = []
     for d_in, d_out in zip(dims[:-1], dims[1:]):
@@ -2878,8 +2981,219 @@ def _init_mlp_params_stdlib(
         u_max=u_max,
         policy_kind=policy_kind,
         discrete_forces=discrete_forces,
-        input_mode="trig5",
+        input_mode=input_mode,
+        time_horizon=time_horizon,
     )
+
+
+def _detect_prewindup_loop_start(
+    tvlqr: TVLQRController,
+    threshold: float = 0.05,
+    max_step: int = 14,
+) -> int:
+    """Detect if a TV-LQR nominal trajectory has a short initial pre-windup loop returning near s_nom[0].
+
+    Returns the latest index ``t <= max_step`` within ``threshold`` of ``s_nom[0]`` (0 if none),
+    avoiding contradictory multi-valued autonomous labels right around hanging still ``(0, 0, pi, 0)``.
+    """
+    H = len(tvlqr.u_nom)
+    if H < 4 or len(tvlqr.s_nom) < 2:
+        return 0
+    s0 = tvlqr.s_nom[0]
+    t_start = 0
+    for t in range(1, min(max_step, H - 1)):
+        dist = math.sqrt(sum((tvlqr.s_nom[t][i] - s0[i]) ** 2 for i in range(4)))
+        if dist < threshold:
+            t_start = t
+    return t_start
+
+
+def _compute_tvlqr_tube_radii(
+    tvlqr: TVLQRController,
+    phys: CartPolePhysics,
+    r0_candidates: Sequence[float] = (0.015, 0.008, 0.003),
+) -> List[Tuple[float, float, float, float]]:
+    """Compute per-step TV-LQR zonotope radii along t = 0..H-1 for tube-scaled sampling & DeepZ regularization."""
+    H = len(tvlqr.u_nom)
+    for r0 in r0_candidates:
+        z = Zonotope4.from_center_radii(tvlqr.s_nom[0], (r0, r0, r0, r0))
+        rads: List[Tuple[float, float, float, float]] = []
+        ok = True
+        for k in range(H):
+            rk = z.radii()
+            rads.append((
+                max(0.003, min(0.20, rk[0])),
+                max(0.005, min(0.35, rk[1])),
+                max(0.003, min(0.20, rk[2])),
+                max(0.006, min(0.45, rk[3])),
+            ))
+            u_aff = tvlqr.eval_zonotope(z, step_idx=k)
+            res = step_zonotope_ode_sound(z, u_aff, phys, n_sub=2, max_gens=64)
+            if res is None:
+                ok = False
+                break
+            z, _ = res
+        if ok and len(rads) == H:
+            return rads
+    return [(0.015, 0.03, 0.015, 0.045) for _ in range(H)]
+
+
+def generate_tvlqr_tube_dataset(
+    tvlqr: TVLQRController,
+    phys: CartPolePhysics,
+    *,
+    radii: Sequence[float] = (0.002, 0.008, 0.02, 0.04, 0.08),
+    n_per_step_radius: int = 12,
+    n_rollouts: int = 160,
+    n_upright_samples: int = 1500,
+    seed: int = 42,
+    t_start: int = 0,
+    ref_rads: Optional[Sequence[Tuple[float, float, float, float]]] = None,
+) -> Dict[str, Any]:
+    """Generate ~20,000-35,000 off-trajectory TV-LQR tube feedback samples ``(state, t/H, u, u_raw, K, weight)``.
+
+    Combines:
+      1. Exact nominal trajectory points ``s_nom[t]`` (upweighted).
+      2. Multi-radius local perturbations across ``radii`` (both isotropic and coordinate-scaled)
+         plus TV-LQR zonotope-scaled tube perturbations around every step ``t = t_start .. H-1``.
+      3. DAgger-style perturbed closed-loop TV-LQR rollouts capturing the true stretched tube manifold
+         under continuous disturbance ``|d| <= phys.delta`` through ``H + 16`` steps (incl. upright hold).
+      4. Direct upright hold basin samples around ``(0, 0, 0, 0)`` under ``tvlqr.hold_gain``.
+    """
+    H = len(tvlqr.u_nom)
+    rng = random.Random(seed)
+    tube_rads = list(ref_rads) if ref_rads is not None else _compute_tvlqr_tube_radii(tvlqr, phys)
+
+    states: List[List[float]] = []
+    t_norms: List[float] = []
+    u_clamped: List[float] = []
+    u_raw: List[float] = []
+    gains_k: List[List[float]] = []
+    weights: List[float] = []
+
+    coord_scale = (1.0, 1.5, 1.0, 2.0)
+
+    # 1. Exact nominal points + 2. Multi-radius & tube-scaled local perturbations
+    for t in range(t_start, H):
+        sn = tvlqr.s_nom[t]
+        un = tvlqr.u_nom[t]
+        Kt = tvlqr.gains_K[t]
+        tn = float(t) / float(max(1, H))
+        u_c_nom = max(-phys.u_max, min(phys.u_max, un))
+        for _ in range(6):
+            states.append([sn[0], sn[1], sn[2], sn[3]])
+            t_norms.append(tn)
+            u_clamped.append(u_c_nom)
+            u_raw.append(un)
+            gains_k.append([Kt[0], Kt[1], Kt[2], Kt[3]])
+            weights.append(3.5)
+
+        for r in radii:
+            w_r = 2.0 if r <= 0.02 else 0.75
+            for j in range(n_per_step_radius):
+                sc = (1.0, 1.0, 1.0, 1.0) if (j % 2 == 0) else coord_scale
+                ds = [rng.uniform(-r * sc[i], r * sc[i]) for i in range(4)]
+                s = [sn[i] + ds[i] for i in range(4)]
+                ur = un - (Kt[0] * ds[0] + Kt[1] * ds[1] + Kt[2] * ds[2] + Kt[3] * ds[3])
+                uc = max(-phys.u_max, min(phys.u_max, ur))
+                states.append(s)
+                t_norms.append(tn)
+                u_clamped.append(uc)
+                u_raw.append(ur)
+                gains_k.append([Kt[0], Kt[1], Kt[2], Kt[3]])
+                weights.append(w_r)
+
+        rr = tube_rads[t]
+        for mult in (0.25, 0.7, 1.25):
+            w_m = 2.2 if mult <= 0.75 else 1.0
+            for _ in range(10):
+                ds = [rng.uniform(-rr[i] * mult, rr[i] * mult) for i in range(4)]
+                s = [sn[i] + ds[i] for i in range(4)]
+                ur = un - (Kt[0] * ds[0] + Kt[1] * ds[1] + Kt[2] * ds[2] + Kt[3] * ds[3])
+                uc = max(-phys.u_max, min(phys.u_max, ur))
+                states.append(s)
+                t_norms.append(tn)
+                u_clamped.append(uc)
+                u_raw.append(ur)
+                gains_k.append([Kt[0], Kt[1], Kt[2], Kt[3]])
+                weights.append(w_m)
+
+    # 3. DAgger-style perturbed TV-LQR rollouts (actual tube occupancy)
+    base_start = tvlqr.s_nom[t_start]
+    rollouts_kept = 0
+    for ri in range(n_rollouts):
+        if ri < 16:
+            r0 = 0.02
+            s_cur = tuple(
+                base_start[i] + (-r0 if ((ri >> i) & 1) == 0 else r0) for i in range(4)
+            )
+        else:
+            r0 = rng.choice((0.003, 0.008, 0.015, 0.025, 0.035, 0.05))
+            s_cur = tuple(base_start[i] + rng.uniform(-r0, r0) for i in range(4))
+        buf: List[Tuple[List[float], float, float, float, List[float]]] = []
+        ok_roll = True
+        for k in range(t_start, H + 16):
+            if k < H:
+                sn = tvlqr.s_nom[k]
+                un = tvlqr.u_nom[k]
+                Kt = tvlqr.gains_K[k]
+                ds = [s_cur[i] - sn[i] for i in range(4)]
+                tn = float(k) / float(max(1, H))
+            else:
+                k_turn = round(s_cur[2] / (2.0 * math.pi))
+                un = 0.0
+                Kt = tvlqr.hold_gain
+                ds = [s_cur[0], s_cur[1], s_cur[2] - 2.0 * math.pi * k_turn, s_cur[3]]
+                tn = 1.0
+            ur = un - (Kt[0] * ds[0] + Kt[1] * ds[1] + Kt[2] * ds[2] + Kt[3] * ds[3])
+            uc = max(-phys.u_max, min(phys.u_max, ur))
+            buf.append(([s_cur[0], s_cur[1], s_cur[2], s_cur[3]], tn, uc, ur, [Kt[0], Kt[1], Kt[2], Kt[3]]))
+            d_val = rng.uniform(-phys.delta, phys.delta)
+            s_cur = true_cartpole_step_rk4(s_cur, uc, phys, d_const=d_val, n_sub=2)
+            if abs(s_cur[0]) > phys.x_max:
+                ok_roll = False
+                break
+        if ok_roll and lean_cartpole_energy(s_cur) <= LEAN_CONTRACT.cartpole_c * 3.5:
+            rollouts_kept += 1
+            for s_it, tn_it, uc_it, ur_it, k_it in buf:
+                states.append(s_it)
+                t_norms.append(tn_it)
+                u_clamped.append(uc_it)
+                u_raw.append(ur_it)
+                gains_k.append(k_it)
+                weights.append(2.5)
+
+    # 4. Direct upright hold region around (0, 0, 0, 0) at t_norm = 1.0
+    Kh = tvlqr.hold_gain
+    for _ in range(n_upright_samples):
+        r_u = rng.choice((0.02, 0.05, 0.12, 0.20))
+        s = [
+            rng.uniform(-r_u, r_u),
+            rng.uniform(-r_u * 2.5, r_u * 2.5),
+            rng.uniform(-r_u, r_u),
+            rng.uniform(-r_u * 3.5, r_u * 3.5),
+        ]
+        ur = -(Kh[0] * s[0] + Kh[1] * s[1] + Kh[2] * s[2] + Kh[3] * s[3])
+        uc = max(-phys.u_max, min(phys.u_max, ur))
+        states.append(s)
+        t_norms.append(1.0)
+        u_clamped.append(uc)
+        u_raw.append(ur)
+        gains_k.append([Kh[0], Kh[1], Kh[2], Kh[3]])
+        weights.append(1.5)
+
+    return {
+        "states": states,
+        "t_norms": t_norms,
+        "u_clamped": u_clamped,
+        "u_raw": u_raw,
+        "gains_k": gains_k,
+        "weights": weights,
+        "ref_rads": tube_rads,
+        "t_start": t_start,
+        "rollouts_kept": rollouts_kept,
+        "n_samples": len(states),
+    }
 
 
 def train_swingup_network(
@@ -2888,39 +3202,51 @@ def train_swingup_network(
     table_states: Sequence[Sequence[float]],
     table_u: Sequence[float],
     demo_traj: Optional[Tuple[Sequence[Tuple[float, float, float, float]], Sequence[float]]] = None,
-    hidden: Tuple[int, ...] = (24, 24),
+    tvlqr_teacher: Optional[TVLQRController] = None,
+    hidden: Tuple[int, ...] = (48, 48),
+    input_mode: str = "trig5",
     bc_steps: int = 400,
     rollout_steps: int = 400,
+    polish_steps: int = 0,
     horizon: int = 96,
     train_box_r: float = 0.01,
+    jac_weight: float = 2.5,
+    deepz_weight: float = 6.0,
+    l1_weight: float = 3e-5,
+    eval_zonotope_probes: bool = True,
     seed: int = 1,
     device: str = "auto",
     ckpt_path: Optional[Path] = None,
-    ckpt_every_sec: float = 1200.0,
+    ckpt_every_sec: float = 300.0,
     resume: bool = False,
     watch: Optional["SwingCartWatch"] = None,
     rival_r_max: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Phase (b): Train compact Q4.11 neural controller via table imitation + differentiable rollout
-    with tube-contraction regularization and atomic checkpoint/resume.
+    """Phase (b): Train compact Q4.11 neural controller (``trig5`` or ``trig5_time``) via
+    off-trajectory TV-LQR tube imitation + Jacobian & Exact Differentiable DeepZ matching +
+    anchored differentiable rollout fine-tuning + optional autonomous DeepZ polishing, with
+    compact atomic checkpoint/resume.
     """
     torch_mod = _try_import_torch()
     if torch_mod is not None and device != "stdlib":
         return _train_swingup_torch(
             torch_mod, phys,
             table_states=table_states, table_u=table_u, demo_traj=demo_traj,
-            hidden=hidden, bc_steps=bc_steps, rollout_steps=rollout_steps,
-            horizon=horizon, train_box_r=train_box_r, seed=seed, device_str=device,
+            tvlqr_teacher=tvlqr_teacher, hidden=hidden, input_mode=input_mode,
+            bc_steps=bc_steps, rollout_steps=rollout_steps, polish_steps=polish_steps,
+            horizon=horizon, train_box_r=train_box_r, jac_weight=jac_weight,
+            deepz_weight=deepz_weight, l1_weight=l1_weight,
+            eval_zonotope_probes=eval_zonotope_probes, seed=seed, device_str=device,
             ckpt_path=ckpt_path, ckpt_every_sec=ckpt_every_sec, resume=resume,
             watch=watch, rival_r_max=rival_r_max,
         )
     return _train_swingup_stdlib(
         phys,
         table_states=table_states, table_u=table_u, demo_traj=demo_traj,
-        hidden=hidden, bc_steps=bc_steps, rollout_steps=rollout_steps,
-        horizon=horizon, train_box_r=train_box_r, seed=seed,
-        ckpt_path=ckpt_path, ckpt_every_sec=ckpt_every_sec, resume=resume,
-        watch=watch, rival_r_max=rival_r_max,
+        tvlqr_teacher=tvlqr_teacher, hidden=hidden, input_mode=input_mode,
+        bc_steps=bc_steps, rollout_steps=rollout_steps, horizon=horizon,
+        train_box_r=train_box_r, seed=seed, ckpt_path=ckpt_path,
+        ckpt_every_sec=ckpt_every_sec, resume=resume, watch=watch, rival_r_max=rival_r_max,
     )
 
 
@@ -2930,7 +3256,9 @@ def _train_swingup_stdlib(
     table_states: Sequence[Sequence[float]],
     table_u: Sequence[float],
     demo_traj: Optional[Tuple[Sequence[Tuple[float, float, float, float]], Sequence[float]]],
+    tvlqr_teacher: Optional[TVLQRController],
     hidden: Tuple[int, ...],
+    input_mode: str,
     bc_steps: int,
     rollout_steps: int,
     horizon: int,
@@ -2943,19 +3271,38 @@ def _train_swingup_stdlib(
     rival_r_max: Optional[float],
 ) -> Dict[str, Any]:
     """Pure-stdlib exact deterministic trainer (used for --smoke / bare-Python verification & resume tests)."""
-    # Combine coarse table + nominal demo demonstrations for supervised warm-start
     X_data: List[List[float]] = []
     Y_data: List[float] = []
+
+    def _feat(s: Sequence[float], t_norm: float) -> List[float]:
+        if input_mode == "trig5_time":
+            return [s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3], t_norm]
+        return [s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3]]
+
     for s, u in zip(table_states, table_u):
-        X_data.append([s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3]])
+        X_data.append(_feat(s, 0.5))
         Y_data.append(max(-phys.u_max, min(phys.u_max, float(u))))
-    if demo_traj is not None:
+    if tvlqr_teacher is not None:
+        H_t = max(1, len(tvlqr_teacher.u_nom))
+        rng_ds = random.Random(seed + 13)
+        for t_i, (sn, un, Kt) in enumerate(zip(tvlqr_teacher.s_nom[:-1], tvlqr_teacher.u_nom, tvlqr_teacher.gains_K)):
+            tn = float(t_i) / float(H_t)
+            X_data.append(_feat(sn, tn))
+            Y_data.append(max(-phys.u_max, min(phys.u_max, float(un))))
+            for r in (0.005, 0.02):
+                ds = [rng_ds.uniform(-r, r) for _ in range(4)]
+                s_p = [sn[i] + ds[i] for i in range(4)]
+                u_p = un - sum(Kt[i] * ds[i] for i in range(4))
+                X_data.append(_feat(s_p, tn))
+                Y_data.append(max(-phys.u_max, min(phys.u_max, u_p)))
+    elif demo_traj is not None:
         s_nom, u_nom = demo_traj
-        for s, u in zip(s_nom[:-1], u_nom):
-            X_data.append([s[0], s[1], math.sin(s[2]), math.cos(s[2]), s[3]])
+        H_d = max(1, len(u_nom))
+        for t_i, (s, u) in enumerate(zip(s_nom[:-1], u_nom)):
+            X_data.append(_feat(s, float(t_i) / float(H_d)))
             Y_data.append(max(-phys.u_max, min(phys.u_max, float(u))))
     if not X_data:
-        X_data = [[0.0, 0.0, 0.0, -1.0, 0.0]]
+        X_data = [_feat((0.0, 0.0, math.pi, 0.0), 0.0)]
         Y_data = [0.0]
 
     total_steps = bc_steps + rollout_steps
@@ -2971,7 +3318,7 @@ def _train_swingup_stdlib(
         best_loss = float(ck["best_loss"])
         best_net = Q411SwingMLP.from_dict(ck["best_net"])
     else:
-        net = _init_mlp_params_stdlib(hidden, 1, seed, phys.u_max)
+        net = _init_mlp_params_stdlib(hidden, 1, seed, phys.u_max, input_mode=input_mode, time_horizon=horizon)
         rng = random.Random(seed + 10007)
         step_done = 0
         curve_sim = []
@@ -2987,7 +3334,6 @@ def _train_swingup_stdlib(
     # Simple pure-stdlib SGD backprop on MLP (BC phase) + finite-diff ES/rollout refinement (rollout phase)
     for step in range(step_done, total_steps):
         if step < bc_steps:
-            # Mini-batch SGD backprop on MSE loss against table + demo
             bsz = min(32, n_data)
             idxs = [rng.randrange(n_data) for _ in range(bsz)]
             gW = [[[0.0 for _ in row] for row in W] for W in net.weights]
@@ -3008,7 +3354,6 @@ def _train_swingup_stdlib(
                 pred = max(-phys.u_max, min(phys.u_max, acts[-1][0]))
                 err = pred - Y_data[idx]
                 batch_loss += 0.5 * err * err
-                # Backprop
                 delta_v = [err / bsz] if abs(acts[-1][0]) < phys.u_max else [0.1 * err / bsz]
                 for li in range(n_layers - 1, -1, -1):
                     h_prev = acts[li]
@@ -3031,20 +3376,18 @@ def _train_swingup_stdlib(
                         net.weights[li][i][j] -= lr * max(-5.0, min(5.0, gW[li][i][j]))
             loss_val = batch_loss / bsz
         else:
-            # Rollout + perturbation-contraction stochastic hill-climb step in pure stdlib
             def eval_rollout_obj(cand: Q411SwingMLP, s0_list: Sequence[Tuple[float, float, float, float]]) -> float:
                 trajs = []
                 total_obj = 0.0
                 for s0 in s0_list:
                     sc = s0
                     wall = 0.0
-                    for _ in range(min(horizon, 48)):
-                        u = cand.eval_point(sc)
+                    for k_r in range(min(horizon, 48)):
+                        u = cand.eval_point(sc, step_idx=k_r)
                         sc = true_cartpole_step_rk4(sc, u, phys, n_sub=2)
                         wall += max(0.0, abs(sc[0]) - 0.85 * phys.x_max) ** 2
                     trajs.append(sc)
                     total_obj += math.log1p(lean_cartpole_energy(sc) / float(LEAN_CONTRACT.cartpole_c)) + 5.0 * wall
-                # Tube-contraction penalty: spread across perturbed starts
                 if len(trajs) >= 2:
                     nom_t = trajs[0]
                     spread = sum(
@@ -3066,7 +3409,7 @@ def _train_swingup_stdlib(
             sigma = 0.02
             cand_w = [[[v + rng.gauss(0.0, sigma) for v in row] for row in W] for W in net.weights]
             cand_b = [[v + rng.gauss(0.0, sigma) for v in b] for b in net.biases]
-            cand_net = Q411SwingMLP(cand_w, cand_b, phys.u_max)
+            cand_net = Q411SwingMLP(cand_w, cand_b, phys.u_max, input_mode=input_mode, time_horizon=horizon)
             cand_obj = eval_rollout_obj(cand_net, s0_batch)
             if cand_obj < base_obj:
                 net = cand_net
@@ -3086,7 +3429,7 @@ def _train_swingup_stdlib(
             curve_sure.append([cur_step, 0.0])
             if watch is not None:
                 watch.tick(
-                    "train bc" if step < bc_steps else "train rollout",
+                    f"train {input_mode}",
                     cur_step,
                     total_steps,
                     num={"mode": "cartpole", "loss": round(loss_val, 5), "sim_rate": round(sim_ok, 3)},
@@ -3095,8 +3438,10 @@ def _train_swingup_stdlib(
         now_t = time.monotonic()
         if ckpt_path is not None and (now_t - last_ckpt_t >= ckpt_every_sec or cur_step == total_steps):
             save_checkpoint_atomic(ckpt_path, {
-                "schema": "r9-swing-cart-s1-ckpt/v1",
+                "schema": "r9-swing-cart-s1-ckpt/v2",
                 "backend": "stdlib",
+                "input_mode": input_mode,
+                "time_horizon": horizon,
                 "step_done": cur_step,
                 "total_steps": total_steps,
                 "seed": seed,
@@ -3115,7 +3460,10 @@ def _train_swingup_stdlib(
     return {
         "status": "computed_not_proved",
         "backend": "stdlib_cpu",
+        "input_mode": input_mode,
+        "time_horizon": horizon,
         "steps_completed": total_steps,
+        "dataset_size": n_data,
         "param_count": q_net.param_count(),
         "best_loss": best_loss,
         "sim_success_rate": sim_rate,
@@ -3127,6 +3475,88 @@ def _train_swingup_stdlib(
     }
 
 
+def _exact_deepz_batch_torch(
+    torch_mod: Any,
+    W_params: Sequence[Any],
+    b_params: Sequence[Any],
+    s_c: Any,
+    t_c: Any,
+    rad_s: Any,
+    input_mode: str,
+    use_ste: bool = True,
+) -> Tuple[Any, Any, Any]:
+    """Exact vectorized differentiable DeepZ zonotope pass through an L-layer ReLU MLP.
+
+    Computes ``(u_center (B,), J_eff (B, 4), u_err_deepz (B,))`` matching ``Q411SwingMLP.eval_zonotope``
+    on axis-aligned tube radii ``rad_s``, tracking all trig Lagrange remainder symbols and all
+    hidden-layer crossing-ReLU symbols with exact BLAS matrix multiplication.
+    """
+    def qste(x: Any) -> Any:
+        q = torch_mod.clamp(torch_mod.round(x * float(Q11_SCALE)), -32768.0, 32767.0) / float(Q11_SCALE)
+        return x + (q - x).detach()
+
+    B = s_c.shape[0]
+    sin_c = torch_mod.sin(s_c[:, 2])
+    cos_c = torch_mod.cos(s_c[:, 2])
+    r_th = rad_s[:, 2]
+    rem_trig = 0.5 * r_th * r_th
+
+    if input_mode == "trig5_time":
+        c = torch_mod.stack([s_c[:, 0], s_c[:, 1], sin_c, cos_c, s_c[:, 3], t_c[:, 0]], dim=-1)
+        in_dim = 6
+    else:
+        c = torch_mod.stack([s_c[:, 0], s_c[:, 1], sin_c, cos_c, s_c[:, 3]], dim=-1)
+        in_dim = 5
+
+    # Generator tensor G has shape (B, n_syms, d_cur): 4 state axes + 2 trig remainders
+    G = torch_mod.zeros((B, 6, in_dim), dtype=s_c.dtype, device=s_c.device)
+    G[:, 0, 0] = rad_s[:, 0]
+    G[:, 1, 1] = rad_s[:, 1]
+    G[:, 2, 2] = cos_c * rad_s[:, 2]
+    G[:, 2, 3] = -sin_c * rad_s[:, 2]
+    G[:, 3, 4] = rad_s[:, 3]
+    G[:, 4, 2] = rem_trig
+    G[:, 5, 3] = rem_trig
+
+    n_layers = len(W_params)
+    last_e = None
+    for li in range(n_layers):
+        Wl = qste(W_params[li]) if use_ste else W_params[li]
+        bl = qste(b_params[li]) if use_ste else b_params[li]
+        if li < n_layers - 1:
+            c = c @ Wl.T + bl
+            G = G @ Wl.T  # (B, n_syms, H_l)
+            rad = G.abs().sum(dim=1)
+            lo = c - rad
+            hi = c + rad
+            neg_lo = torch_mod.relu(-lo)
+            pos_hi = torch_mod.relu(hi)
+            e_tri = 0.5 * (neg_lo * pos_hi) / (hi - lo + 1e-7)
+            lam = torch_mod.where(
+                lo >= 0.0,
+                torch_mod.ones_like(lo),
+                torch_mod.where(hi <= 0.0, torch_mod.zeros_like(lo), pos_hi / (hi - lo + 1e-7)),
+            )
+            c = torch_mod.where(lo >= 0.0, c, torch_mod.where(hi <= 0.0, torch_mod.zeros_like(c), lam * c + e_tri))
+            G = G * lam.unsqueeze(1)
+            if li < n_layers - 2:
+                G_e = torch_mod.diag_embed(e_tri)  # (B, H_l, H_l)
+                G = torch_mod.cat([G, G_e], dim=1)
+            else:
+                last_e = e_tri
+        else:
+            w_out = Wl[0]  # (H_last,)
+            u_c = c @ w_out + bl[0]
+            G_out = G @ w_out  # (B, n_syms)
+            J_eff = G_out[:, :4] / torch_mod.clamp(rad_s, min=1e-6)
+            u_err = G_out[:, 4:].abs().sum(dim=-1)
+            if last_e is not None:
+                u_err = u_err + (w_out.abs() * last_e).sum(dim=-1)
+            return u_c, J_eff, u_err
+
+    raise RuntimeError("MLP must have at least one layer")
+
+
 def _train_swingup_torch(
     torch_mod: Any,
     phys: CartPolePhysics,
@@ -3134,11 +3564,18 @@ def _train_swingup_torch(
     table_states: Sequence[Sequence[float]],
     table_u: Sequence[float],
     demo_traj: Optional[Tuple[Sequence[Tuple[float, float, float, float]], Sequence[float]]],
+    tvlqr_teacher: Optional[TVLQRController],
     hidden: Tuple[int, ...],
+    input_mode: str,
     bc_steps: int,
     rollout_steps: int,
+    polish_steps: int,
     horizon: int,
     train_box_r: float,
+    jac_weight: float,
+    deepz_weight: float,
+    l1_weight: float,
+    eval_zonotope_probes: bool,
     seed: int,
     device_str: str,
     ckpt_path: Optional[Path],
@@ -3147,17 +3584,73 @@ def _train_swingup_torch(
     watch: Optional["SwingCartWatch"],
     rival_r_max: Optional[float],
 ) -> Dict[str, Any]:
-    """PyTorch float32 GPU/CPU trainer with Q4.11 STE, differentiable RK4 rollout & tube-contraction loss."""
+    """PyTorch float32 GPU/CPU trainer with TV-LQR tube data, Jacobian & Exact Differentiable DeepZ
+    regularization, anchored RK4 rollout fine-tuning, autonomous Stage-3 DeepZ polishing, Q4.11 STE,
+    and compact atomic checkpoint/resume.
+    """
     dev = _select_torch_device(torch_mod, device_str)
+    prev_threads = torch_mod.get_num_threads()
+    if dev.type == "cpu" and prev_threads > 4:
+        torch_mod.set_num_threads(4)
+
+    try:
+        return _train_swingup_torch_impl(
+            torch_mod, dev, phys,
+            table_states=table_states, table_u=table_u, demo_traj=demo_traj,
+            tvlqr_teacher=tvlqr_teacher, hidden=hidden, input_mode=input_mode,
+            bc_steps=bc_steps, rollout_steps=rollout_steps, polish_steps=polish_steps,
+            horizon=horizon, train_box_r=train_box_r, jac_weight=jac_weight,
+            deepz_weight=deepz_weight, l1_weight=l1_weight,
+            eval_zonotope_probes=eval_zonotope_probes, seed=seed,
+            ckpt_path=ckpt_path, ckpt_every_sec=ckpt_every_sec, resume=resume,
+            watch=watch, rival_r_max=rival_r_max,
+        )
+    finally:
+        if dev.type == "cpu" and prev_threads > 4:
+            torch_mod.set_num_threads(prev_threads)
+
+
+def _train_swingup_torch_impl(
+    torch_mod: Any,
+    dev: Any,
+    phys: CartPolePhysics,
+    *,
+    table_states: Sequence[Sequence[float]],
+    table_u: Sequence[float],
+    demo_traj: Optional[Tuple[Sequence[Tuple[float, float, float, float]], Sequence[float]]],
+    tvlqr_teacher: Optional[TVLQRController],
+    hidden: Tuple[int, ...],
+    input_mode: str,
+    bc_steps: int,
+    rollout_steps: int,
+    polish_steps: int,
+    horizon: int,
+    train_box_r: float,
+    jac_weight: float,
+    deepz_weight: float,
+    l1_weight: float,
+    eval_zonotope_probes: bool,
+    seed: int,
+    ckpt_path: Optional[Path],
+    ckpt_every_sec: float,
+    resume: bool,
+    watch: Optional["SwingCartWatch"],
+    rival_r_max: Optional[float],
+) -> Dict[str, Any]:
     torch_mod.manual_seed(seed)
 
-    # Build MLP parameter tensors
-    dims = [5, *hidden, 1]
-    W_params = []
-    b_params = []
-    for d_in, d_out in zip(dims[:-1], dims[1:]):
+    in_dim = 6 if input_mode == "trig5_time" else 5
+    dims = [in_dim, *hidden, 1]
+    W_params: List[Any] = []
+    b_params: List[Any] = []
+    for li, (d_in, d_out) in enumerate(zip(dims[:-1], dims[1:])):
         w = torch_mod.randn((d_out, d_in), device=dev, dtype=torch_mod.float32) * math.sqrt(2.0 / d_in)
         b = torch_mod.zeros((d_out,), device=dev, dtype=torch_mod.float32)
+        if li == 0 and tvlqr_teacher is not None:
+            with torch_mod.no_grad():
+                if input_mode == "trig5_time":
+                    w[:, 5] *= 5.0
+                b.uniform_(-2.0, 2.0)
         w.requires_grad_(True)
         b.requires_grad_(True)
         W_params.append(w)
@@ -3167,10 +3660,15 @@ def _train_swingup_torch(
         q = torch_mod.clamp(torch_mod.round(t * float(Q11_SCALE)), -32768.0, 32767.0) / float(Q11_SCALE)
         return t + (q - t).detach()
 
-    def forward_batch(s_b: Any, use_ste: bool = True) -> Any:
-        feats = torch_mod.stack([
-            s_b[:, 0], s_b[:, 1], torch_mod.sin(s_b[:, 2]), torch_mod.cos(s_b[:, 2]), s_b[:, 3]
-        ], dim=-1)
+    def forward_raw(s_b: Any, t_b: Any, use_ste: bool = True) -> Any:
+        if input_mode == "trig5_time":
+            feats = torch_mod.stack([
+                s_b[:, 0], s_b[:, 1], torch_mod.sin(s_b[:, 2]), torch_mod.cos(s_b[:, 2]), s_b[:, 3], t_b[:, 0]
+            ], dim=-1)
+        else:
+            feats = torch_mod.stack([
+                s_b[:, 0], s_b[:, 1], torch_mod.sin(s_b[:, 2]), torch_mod.cos(s_b[:, 2]), s_b[:, 3]
+            ], dim=-1)
         h = feats
         for li in range(len(W_params)):
             W = q411_ste(W_params[li]) if use_ste else W_params[li]
@@ -3178,20 +3676,26 @@ def _train_swingup_torch(
             h = h @ W.T + b
             if li < len(W_params) - 1:
                 h = torch_mod.relu(h)
-        return torch_mod.clamp(h.squeeze(-1), -phys.u_max, phys.u_max)
+        return h.squeeze(-1)
 
     def export_net() -> Q411SwingMLP:
         return Q411SwingMLP(
             weights=[w.detach().cpu().tolist() for w in W_params],
             biases=[b.detach().cpu().tolist() for b in b_params],
             u_max=phys.u_max,
+            input_mode=input_mode,
+            time_horizon=horizon,
         ).snap_q411()
 
-    opt = torch_mod.optim.Adam(W_params + b_params, lr=3e-3)
-    total_steps = bc_steps + rollout_steps
+    eff_polish = polish_steps if (tvlqr_teacher is not None and input_mode == "trig5") else 0
+    total_steps = bc_steps + rollout_steps + eff_polish
+    base_lr = 8e-3 if tvlqr_teacher is not None else 3e-3
+    opt = torch_mod.optim.Adam(W_params + b_params, lr=base_lr)
+
     step_done = 0
     best_loss = math.inf
     best_net = export_net()
+    best_probe_rank: Tuple[float, float, float] = (-1.0, -1.0, -1e30)  # (r_max_zono, sim_rate, -min_v_upper)
     curve_sim: List[List[float]] = []
     curve_sure: List[List[float]] = []
     loss_history: List[float] = []
@@ -3214,34 +3718,99 @@ def _train_swingup_torch(
         if "torch_rng_state" in ck:
             torch_mod.set_rng_state(torch_mod.tensor(ck["torch_rng_state"], dtype=torch_mod.uint8))
         step_done = int(ck["step_done"])
-        best_loss = float(ck["best_loss"])
+        best_loss = float(ck["best_loss"]) if ck.get("best_loss") is not None else math.inf
         best_net = Q411SwingMLP.from_dict(ck["best_net"])
+        if isinstance(ck.get("best_probe_rank"), list) and len(ck["best_probe_rank"]) == 3:
+            bpr = ck["best_probe_rank"]
+            best_probe_rank = (
+                float(bpr[0]) if bpr[0] is not None else -1.0,
+                float(bpr[1]) if bpr[1] is not None else -1.0,
+                float(bpr[2]) if bpr[2] is not None else -1e30,
+            )
         curve_sim = list(ck["curve_sim"])
         curve_sure = list(ck["curve_sure"])
         loss_history = list(ck["loss_history"])
 
-    # Supervised dataset: coarse DP table + upweighted nominal demonstrations
-    s_all: List[List[float]] = [list(s) for s in table_states]
-    u_all: List[float] = [float(u) for u in table_u]
-    if demo_traj is not None:
-        s_nom, u_nom = demo_traj
-        for _ in range(max(1, len(s_all) // max(1, len(u_nom) * 4))):
-            for s, u in zip(s_nom[:-1], u_nom):
-                s_all.append(list(s))
-                u_all.append(float(u))
-    if not s_all:
-        s_all = [[0.0, 0.0, math.pi, 0.0]]
-        u_all = [0.0]
+    # Build supervised dataset: rich TV-LQR off-trajectory tube + any coarse DP table points
+    has_tvlqr = tvlqr_teacher is not None
+    t_start = 0
+    t_anch = 0
+    ref_rads: List[Tuple[float, float, float, float]] = [(0.015, 0.03, 0.015, 0.045) for _ in range(horizon)]
+    if tvlqr_teacher is not None:
+        H_t = len(tvlqr_teacher.u_nom)
+        t_start = _detect_prewindup_loop_start(tvlqr_teacher) if input_mode == "trig5" else 0
+        t_anch = min(H_t - 1, t_start + 6) if (input_mode == "trig5" and rollout_steps > 0) else t_start
+        ds = generate_tvlqr_tube_dataset(tvlqr_teacher, phys, seed=seed + 41, t_start=t_start)
+        ref_rads = list(ds["ref_rads"])
+        s_all: List[List[float]] = ds["states"]
+        t_all: List[float] = ds["t_norms"]
+        uc_all: List[float] = ds["u_clamped"]
+        ur_all: List[float] = ds["u_raw"]
+        k_all: List[List[float]] = ds["gains_k"]
+        w_all: List[float] = ds["weights"]
+        # Append any coarse DP table states as mild auxiliary coverage
+        for s_dp, u_dp in zip(table_states[:4000], table_u[:4000]):
+            s_all.append(list(s_dp))
+            t_all.append(0.5)
+            uc_val = max(-phys.u_max, min(phys.u_max, float(u_dp)))
+            uc_all.append(uc_val)
+            ur_all.append(uc_val)
+            k_all.append([0.0, 0.0, 0.0, 0.0])
+            w_all.append(0.3)
+
+        S_nom_t = torch_mod.tensor(tvlqr_teacher.s_nom[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+        T_nom_t = torch_mod.tensor(
+            [float(t) / float(max(1, H_t)) for t in range(t_anch, H_t)], device=dev, dtype=torch_mod.float32
+        ).unsqueeze(-1)
+        U_nom_t = torch_mod.tensor(tvlqr_teacher.u_nom[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+        K_nom_t = torch_mod.tensor(tvlqr_teacher.gains_K[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+        R_nom_t = torch_mod.tensor(ref_rads[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+        K_nom_n2 = torch_mod.sum(K_nom_t ** 2, dim=-1) + 4.0
+        R_full_t = torch_mod.tensor(ref_rads[:horizon], device=dev, dtype=torch_mod.float32)
+        s_launch_tgt = torch_mod.tensor(
+            tvlqr_teacher.s_nom[min(H_t - 1, t_start + 8)], device=dev, dtype=torch_mod.float32
+        )
+    else:
+        s_all = [list(s) for s in table_states]
+        t_all = [0.5] * len(s_all)
+        uc_all = [max(-phys.u_max, min(phys.u_max, float(u))) for u in table_u]
+        ur_all = list(uc_all)
+        k_all = [[0.0, 0.0, 0.0, 0.0] for _ in s_all]
+        w_all = [1.0] * len(s_all)
+        if demo_traj is not None:
+            s_nom, u_nom = demo_traj
+            H_d = max(1, len(u_nom))
+            for _ in range(max(1, len(s_all) // max(1, H_d * 4))):
+                for ti, (s, u) in enumerate(zip(s_nom[:-1], u_nom)):
+                    s_all.append(list(s))
+                    t_all.append(float(ti) / float(H_d))
+                    uc_val = max(-phys.u_max, min(phys.u_max, float(u)))
+                    uc_all.append(uc_val)
+                    ur_all.append(uc_val)
+                    k_all.append([0.0, 0.0, 0.0, 0.0])
+                    w_all.append(1.0)
+        if not s_all:
+            s_all = [[0.0, 0.0, math.pi, 0.0]]
+            t_all = [0.0]
+            uc_all = [0.0]
+            ur_all = [0.0]
+            k_all = [[0.0, 0.0, 0.0, 0.0]]
+            w_all = [1.0]
+        S_nom_t = T_nom_t = U_nom_t = K_nom_t = R_nom_t = K_nom_n2 = R_full_t = s_launch_tgt = None
 
     S_data = torch_mod.tensor(s_all, device=dev, dtype=torch_mod.float32)
-    U_data = torch_mod.tensor(u_all, device=dev, dtype=torch_mod.float32)
+    T_data = torch_mod.tensor(t_all, device=dev, dtype=torch_mod.float32).unsqueeze(-1)
+    Uc_data = torch_mod.tensor(uc_all, device=dev, dtype=torch_mod.float32)
+    Ur_data = torch_mod.tensor(ur_all, device=dev, dtype=torch_mod.float32)
+    K_data = torch_mod.tensor(k_all, device=dev, dtype=torch_mod.float32)
+    W_data = torch_mod.tensor(w_all, device=dev, dtype=torch_mod.float32)
     P_t = torch_mod.tensor(LEAN_CONTRACT.p_mat, device=dev, dtype=torch_mod.float32) / float(LEAN_CONTRACT.cartpole_c)
 
     tot = phys.total_mass
     ml = phys.m * phys.l
     mu = phys.m / tot
 
-    def step_diff_rk4(st: Any, u_b: Any, n_sub: int = 2) -> Any:
+    def step_diff_rk4(st: Any, u_b: Any, n_sub: int = 1) -> Any:
         h = phys.dt / n_sub
         x, xd, th, thd = st[:, 0], st[:, 1], st[:, 2], st[:, 3]
 
@@ -3265,93 +3834,372 @@ def _train_swingup_torch(
             thd = thd + (h / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3])
         return torch_mod.stack([x, xd, th, thd], dim=-1)
 
+    def _cosine_lr(cur_i: int, span: int, lr_hi: float, lr_lo: float) -> float:
+        if span <= 1:
+            return lr_lo
+        frac = min(1.0, max(0.0, float(cur_i) / float(span - 1)))
+        return lr_lo + 0.5 * (lr_hi - lr_lo) * (1.0 + math.cos(math.pi * frac))
+
+    def _set_lr(val: float) -> None:
+        for pg in opt.param_groups:
+            pg["lr"] = val
+
+    def _probe_and_update_best(cur_step_i: int, phase_label: str, loss_v: float) -> None:
+        nonlocal best_net, best_probe_rank
+        cur_net = export_net()
+        sim_ok = _eval_sim_success_rate(cur_net, phys, horizon, train_box_r, n_trials=24, seed=seed + cur_step_i)
+        r_sure = 0.0
+        min_v_u = math.inf
+        probe_path: List[Tuple[float, float, float, float]] = []
+        if eval_zonotope_probes:
+            if sim_ok >= 0.5:
+                rz = find_max_start_radius(cur_net, phys, horizon, mode="zonotope", n_sub=2, bisect_iters=6)
+                r_sure = float(rz["r_max"])
+                mv = rz["diagnostics"].get("min_v_upper")
+                min_v_u = float(mv) if (mv is not None and math.isfinite(mv)) else 1e30
+                probe_path = list(rz.get("best_path", []))
+            else:
+                tp = propagate_tube(
+                    cur_net, phys, (0.0, 0.0, math.pi, 0.0), (0.0,) * 4, horizon,
+                    mode="zonotope", n_sub=2, max_gens=32,
+                )
+                r_sure = 0.0
+                min_v_u = tp.min_v_upper if math.isfinite(tp.min_v_upper) else 1e30
+                probe_path = list(tp.center_path)
+
+        rank = (r_sure, sim_ok, -min_v_u)
+        if has_tvlqr and rank > best_probe_rank:
+            best_probe_rank = rank
+            best_net = cur_net
+
+        curve_sim.append([cur_step_i, round(sim_ok, 4)])
+        curve_sure.append([cur_step_i, round(r_sure, 6)])
+        if watch is not None:
+            watch.tick(
+                phase_label,
+                cur_step_i,
+                total_steps,
+                num={
+                    "mode": "cartpole",
+                    "loss": round(loss_v, 5),
+                    "sim_rate": round(sim_ok, 3),
+                    "sure_r": round(r_sure, 5),
+                },
+            )
+            watch.state(
+                phase_label,
+                cur_step_i,
+                total_steps,
+                num={
+                    "mode": "cartpole",
+                    "loss": round(loss_v, 5),
+                    "sim_rate": round(sim_ok, 3),
+                    "sure_r": round(r_sure, 5),
+                    **({"rival_r": round(rival_r_max, 5)} if rival_r_max is not None else {}),
+                },
+                series={
+                    "path": [[t, x, th, u] for t, x, th, u in probe_path],
+                    "curve_sim": curve_sim[-32:],
+                    "curve_sure": curve_sure[-32:],
+                },
+                note=f"cartpole stage 1 {input_mode} training",
+            )
+
+    # State for optional Stage-3 autonomous polishing
+    polish_ready = False
+    polish_active = False
+    P_S_nom = P_U_nom = P_K_nom = P_R_nom = P_K_n2 = None
+    P_S_tube = P_Uc_tube = P_Ur_tube = P_W_tube = None
+    dagger_done = False
+
+    def _prepare_stage3_polish() -> None:
+        nonlocal polish_ready, polish_active, P_S_nom, P_U_nom, P_K_nom, P_R_nom, P_K_n2
+        nonlocal P_S_tube, P_Uc_tube, P_Ur_tube, P_W_tube, opt
+        polish_ready = True
+        cur_net = best_net if best_probe_rank[1] >= 0.5 else export_net()
+        # Roll out the autonomous controller from (0, 0, pi, 0) to extract its OWN non-looping trajectory
+        s_own: List[Tuple[float, float, float, float]] = [(0.0, 0.0, math.pi, 0.0)]
+        u_own: List[float] = []
+        min_v_own = math.inf
+        ok_own = True
+        for k_p in range(horizon):
+            uk = cur_net.eval_point(s_own[-1], step_idx=k_p)
+            u_own.append(uk)
+            sn = true_cartpole_step_rk4(s_own[-1], uk, phys, d_const=0.0, n_sub=2)
+            s_own.append(sn)
+            if abs(sn[0]) > phys.x_max:
+                ok_own = False
+                break
+            min_v_own = min(min_v_own, lean_cartpole_energy(sn))
+        if not ok_own or min_v_own > LEAN_CONTRACT.cartpole_c * 4.0:
+            polish_active = False
+            return
+
+        # Compute smooth TV-LQR feedback gains along the autonomous network's OWN trajectory!
+        own_tvlqr = compute_tvlqr_gains(
+            s_own, u_own, phys, q_diag=(2.0, 1.0, 8.0, 2.0), r_val=0.5, qf_scale=25.0
+        )
+        own_rads = _compute_tvlqr_tube_radii(own_tvlqr, phys)
+        own_ds = generate_tvlqr_tube_dataset(
+            own_tvlqr, phys,
+            radii=(0.002, 0.008, 0.02, 0.04),
+            n_per_step_radius=8,
+            n_rollouts=80,
+            n_upright_samples=800,
+            seed=seed + 777,
+            t_start=0,
+            ref_rads=own_rads,
+        )
+        P_S_nom = torch_mod.tensor(s_own[:horizon], device=dev, dtype=torch_mod.float32)
+        P_U_nom = torch_mod.tensor(u_own, device=dev, dtype=torch_mod.float32)
+        P_K_nom = torch_mod.tensor(own_tvlqr.gains_K, device=dev, dtype=torch_mod.float32)
+        P_R_nom = torch_mod.tensor(own_rads, device=dev, dtype=torch_mod.float32)
+        P_K_n2 = torch_mod.sum(P_K_nom ** 2, dim=-1) + 4.0
+        P_S_tube = torch_mod.tensor(own_ds["states"], device=dev, dtype=torch_mod.float32)
+        P_Uc_tube = torch_mod.tensor(own_ds["u_clamped"], device=dev, dtype=torch_mod.float32)
+        P_Ur_tube = torch_mod.tensor(own_ds["u_raw"], device=dev, dtype=torch_mod.float32)
+        P_W_tube = torch_mod.tensor(own_ds["weights"], device=dev, dtype=torch_mod.float32)
+        # Load cur_net weights and reset Adam for clean Stage-3 polishing
+        with torch_mod.no_grad():
+            for li in range(len(W_params)):
+                W_params[li].copy_(torch_mod.tensor(cur_net.weights[li], device=dev, dtype=torch_mod.float32))
+                b_params[li].copy_(torch_mod.tensor(cur_net.biases[li], device=dev, dtype=torch_mod.float32))
+        opt = torch_mod.optim.Adam(W_params + b_params, lr=2.5e-3)
+        polish_active = True
+
     last_ckpt_t = time.monotonic()
-    n_data = S_data.shape[0]
-    bsz_bc = min(512, n_data)
+    bsz_bc = min(256 if has_tvlqr else 512, S_data.shape[0])
+    probe_interval = max(1, total_steps // 6)
 
     for step in range(step_done, total_steps):
+        # Stage transitions
+        if has_tvlqr and step == bc_steps and rollout_steps > 0:
+            opt = torch_mod.optim.Adam(W_params + b_params, lr=1.5e-3)
+        if eff_polish > 0 and step >= bc_steps + rollout_steps and not polish_ready:
+            _prepare_stage3_polish()
+
+        # On-policy DAgger relabeling mid-way through BC for phase-indexed trig5_time
+        if (
+            has_tvlqr
+            and tvlqr_teacher is not None
+            and input_mode == "trig5_time"
+            and not dagger_done
+            and bc_steps >= 800
+            and step == int(bc_steps * 0.55)
+        ):
+            dagger_done = True
+            cur_net = export_net()
+            rng_dg = random.Random(seed + 555)
+            H_t = len(tvlqr_teacher.u_nom)
+            nS: List[List[float]] = []
+            nT: List[float] = []
+            nUc: List[float] = []
+            nUr: List[float] = []
+            nK: List[List[float]] = []
+            nW: List[float] = []
+            for _ in range(60):
+                r0 = rng_dg.choice((0.0, 0.005, 0.01, 0.02, 0.03, 0.04))
+                s_c = (
+                    rng_dg.uniform(-r0, r0),
+                    rng_dg.uniform(-r0, r0),
+                    math.pi + rng_dg.uniform(-r0, r0),
+                    rng_dg.uniform(-r0, r0),
+                )
+                for k_d in range(H_t):
+                    sn = tvlqr_teacher.s_nom[k_d]
+                    un = tvlqr_teacher.u_nom[k_d]
+                    Kt = tvlqr_teacher.gains_K[k_d]
+                    ds_v = [s_c[i] - sn[i] for i in range(4)]
+                    if max(abs(v) for v in ds_v) < 0.65:
+                        ur = un - sum(Kt[i] * ds_v[i] for i in range(4))
+                        uc = max(-phys.u_max, min(phys.u_max, ur))
+                        nS.append([s_c[0], s_c[1], s_c[2], s_c[3]])
+                        nT.append(float(k_d) / float(max(1, H_t)))
+                        nUc.append(uc)
+                        nUr.append(ur)
+                        nK.append([Kt[0], Kt[1], Kt[2], Kt[3]])
+                        nW.append(3.5)
+                    u_st = cur_net.eval_point(s_c, step_idx=k_d)
+                    s_c = true_cartpole_step_rk4(s_c, u_st, phys, d_const=rng_dg.uniform(-phys.delta, phys.delta), n_sub=2)
+                    if abs(s_c[0]) > phys.x_max:
+                        break
+            if nS:
+                cap = 8000
+                S_data = torch_mod.cat([S_data, torch_mod.tensor(nS[:cap], device=dev, dtype=torch_mod.float32)], dim=0)
+                T_data = torch_mod.cat([T_data, torch_mod.tensor(nT[:cap], device=dev, dtype=torch_mod.float32).unsqueeze(-1)], dim=0)
+                Uc_data = torch_mod.cat([Uc_data, torch_mod.tensor(nUc[:cap], device=dev, dtype=torch_mod.float32)], dim=0)
+                Ur_data = torch_mod.cat([Ur_data, torch_mod.tensor(nUr[:cap], device=dev, dtype=torch_mod.float32)], dim=0)
+                K_data = torch_mod.cat([K_data, torch_mod.tensor(nK[:cap], device=dev, dtype=torch_mod.float32)], dim=0)
+                W_data = torch_mod.cat([W_data, torch_mod.tensor(nW[:cap], device=dev, dtype=torch_mod.float32)], dim=0)
+
         opt.zero_grad()
         if step < bc_steps:
-            idx = torch_mod.randint(0, n_data, (bsz_bc,), device=dev)
-            pred = forward_batch(S_data[idx], use_ste=(step >= bc_steps // 2))
-            loss = torch_mod.mean((pred - U_data[idx]) ** 2)
-        else:
-            # Rollout batch: 1 nominal start + 15 perturbed starts inside start box with disturbance
-            B = 16
-            pert = (torch_mod.rand((B, 4), device=dev) * 2.0 - 1.0) * train_box_r
+            phase_label = f"train bc {input_mode}"
+            if has_tvlqr:
+                _set_lr(_cosine_lr(step, bc_steps, base_lr, 1e-4 if rollout_steps == 0 else 5e-4))
+                use_ste = (rollout_steps == 0) and (step >= int(bc_steps * 0.78))
+                r_scale = (
+                    0.50 if input_mode == "trig5"
+                    else (0.25 if step < int(bc_steps * 0.25) else (0.55 if step < int(bc_steps * 0.55) else 0.75))
+                )
+                u_c_dz, J_eff, u_err_dz = _exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * r_scale, input_mode, use_ste=use_ste
+                )
+                loss_nom_u = torch_mod.mean((u_c_dz - U_nom_t) ** 2)
+                loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                w_err = 0.5 if step < int(bc_steps * 0.18) else deepz_weight
+                loss_err = (
+                    torch_mod.mean(u_err_dz ** 2)
+                    + 0.3 * torch_mod.mean(u_err_dz)
+                    + 25.0 * torch_mod.mean(torch_mod.relu(u_err_dz - 0.002) ** 2)
+                )
+
+                idx = torch_mod.randint(0, S_data.shape[0], (bsz_bc,), device=dev)
+                sb, tb, uc, ur, kb, wb = S_data[idx], T_data[idx], Uc_data[idx], Ur_data[idx], K_data[idx], W_data[idx]
+                u_raw = forward_raw(sb, tb, use_ste=use_ste)
+                unsat = (ur.abs() < 0.98 * phys.u_max).float()
+                sat = 1.0 - unsat
+                sgn_u = torch_mod.sign(uc)
+                loss_val = torch_mod.mean(wb * (
+                    unsat * (u_raw - ur) ** 2
+                    + sat * (
+                        torch_mod.relu(phys.u_max + 0.04 - sgn_u * u_raw) ** 2
+                        + 0.05 * torch_mod.relu(u_raw.abs() - 3.0 * phys.u_max) ** 2
+                    )
+                ))
+                # Directional finite-difference Jacobian matching on tube batch (zero double-backprop overhead)
+                v_dir = torch_mod.randn_like(sb)
+                v_dir = v_dir / (torch_mod.norm(v_dir, dim=-1, keepdim=True) + 1e-8)
+                eps_fd = 0.004
+                fd_dir = (forward_raw(sb + eps_fd * v_dir, tb, use_ste=use_ste) - forward_raw(sb - eps_fd * v_dir, tb, use_ste=use_ste)) / (2.0 * eps_fd)
+                tgt_dir = -torch_mod.sum(kb * v_dir, dim=-1)
+                k_mask = (torch_mod.sum(kb ** 2, dim=-1) > 1e-4).float() * unsat
+                k_b_n2 = torch_mod.sum(kb ** 2, dim=-1) + 4.0
+                loss_jac_b = torch_mod.sum(wb * k_mask * ((fd_dir - tgt_dir) ** 2) / k_b_n2) / torch_mod.clamp(torch_mod.sum(wb * k_mask), min=1.0)
+
+                loss_l1 = sum(w.abs().mean() for w in W_params) / len(W_params)
+                loss = (
+                    10.0 * loss_nom_u
+                    + jac_weight * (1.6 * loss_nom_j + 0.4 * loss_jac_b)
+                    + w_err * loss_err
+                    + 0.6 * loss_val
+                    + l1_weight * loss_l1
+                )
+            else:
+                idx = torch_mod.randint(0, S_data.shape[0], (bsz_bc,), device=dev)
+                pred = torch_mod.clamp(forward_raw(S_data[idx], T_data[idx], use_ste=(step >= bc_steps // 2)), -phys.u_max, phys.u_max)
+                loss = torch_mod.mean((pred - Uc_data[idx]) ** 2)
+        elif step < bc_steps + rollout_steps:
+            phase_label = f"train rollout {input_mode}"
+            r_step = step - bc_steps
+            if has_tvlqr:
+                _set_lr(_cosine_lr(r_step, rollout_steps, 1.5e-3, 1e-4))
+            use_ste = (not has_tvlqr) or (r_step >= int(rollout_steps * 0.70))
+            B = 32 if (has_tvlqr and horizon >= 48) else 16
+            r_b = (0.012 if r_step < rollout_steps // 2 else max(0.015, train_box_r)) if has_tvlqr else train_box_r
+            pert = (torch_mod.rand((B, 4), device=dev) * 2.0 - 1.0) * r_b
             pert[0] = 0.0
             st = pert.clone()
             st[:, 2] = st[:, 2] + math.pi
             wall_pen = torch_mod.tensor(0.0, device=dev)
             spread_pen = torch_mod.tensor(0.0, device=dev)
-            for _ in range(horizon):
-                u_b = forward_batch(st, use_ste=True)
+            v_tail = torch_mod.tensor(0.0, device=dev)
+            tail_start = max(0, horizon - 16)
+            tail_count = horizon - tail_start
+            launch_loss = torch_mod.tensor(0.0, device=dev)
+            traj_nom_list: List[Any] = []
+            for k_r in range(horizon):
+                t_col = torch_mod.full((B, 1), min(1.0, float(k_r) / float(max(1, horizon))), device=dev, dtype=torch_mod.float32)
+                u_b = torch_mod.clamp(forward_raw(st, t_col, use_ste=use_ste), -phys.u_max, phys.u_max)
                 dist = (torch_mod.rand((B,), device=dev) * 2.0 - 1.0) * phys.delta
-                st = step_diff_rk4(st, u_b + dist, n_sub=2)
+                st = step_diff_rk4(st, u_b + dist, n_sub=1 if has_tvlqr else 2)
                 wall_pen = wall_pen + torch_mod.mean(torch_mod.relu(st[:, 0].abs() - 0.85 * phys.x_max) ** 2)
-                # Tube-contraction regularization: penalize spread around nominal trajectory
-                diff = st[1:] - st[0:1]
-                spread_pen = spread_pen + torch_mod.mean(diff ** 2)
-            # Terminal Lyapunov energy (theta wrapped)
-            th_w = torch_mod.atan2(torch_mod.sin(st[:, 2]), torch_mod.cos(st[:, 2]))
-            st_w = torch_mod.stack([st[:, 0], st[:, 1], th_w, st[:, 3]], dim=-1)
-            v_norm = torch_mod.einsum("bi,ij,bj->b", st_w, P_t, st_w)
-            loss = torch_mod.mean(torch_mod.log1p(v_norm)) + 5.0 * (wall_pen / horizon) + 3.0 * (spread_pen / horizon)
+                if k_r >= 4:
+                    spread_pen = spread_pen + torch_mod.mean((st[1:] - st[0:1]) ** 2)
+                if k_r >= tail_start:
+                    th_w = torch_mod.atan2(torch_mod.sin(st[:, 2]), torch_mod.cos(st[:, 2]))
+                    st_w = torch_mod.stack([st[:, 0], st[:, 1], th_w, st[:, 3]], dim=-1)
+                    v_norm = torch_mod.einsum("bi,ij,bj->b", st_w, P_t, st_w)
+                    v_tail = v_tail + torch_mod.mean(torch_mod.log1p(v_norm))
+                if has_tvlqr and input_mode == "trig5" and k_r == min(8, horizon - 1):
+                    launch_loss = torch_mod.mean((st - s_launch_tgt) ** 2)
+                if has_tvlqr:
+                    traj_nom_list.append(st[0].detach())
+
+            loss = (v_tail / float(max(1, tail_count))) + 5.0 * (wall_pen / float(horizon)) + 1.8 * (spread_pen / float(horizon))
+            if has_tvlqr:
+                w_launch = 0.25 if r_step < rollout_steps // 2 else 0.05
+                loss = loss + w_launch * launch_loss
+                traj_t = torch_mod.stack(traj_nom_list, dim=0)
+                t_full = torch_mod.linspace(0.0, 1.0, horizon, device=dev, dtype=torch_mod.float32).unsqueeze(-1)
+                _, _, u_err_traj = _exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, traj_t, t_full, R_full_t * 0.5, input_mode, use_ste=use_ste
+                )
+                u_c_dz, J_eff, _ = _exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.5, input_mode, use_ste=use_ste
+                )
+                loss_anch = torch_mod.mean((u_c_dz - U_nom_t) ** 2) + 0.5 * torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                loss = loss + 0.35 * loss_anch + 3.0 * torch_mod.mean(u_err_traj ** 2 + 0.2 * u_err_traj)
+        else:
+            phase_label = f"train polish {input_mode}"
+            if not polish_active:
+                loss_history.append(best_loss if math.isfinite(best_loss) else 0.0)
+                break
+            p_step = step - (bc_steps + rollout_steps)
+            _set_lr(_cosine_lr(p_step, eff_polish, 2.5e-3, 1e-4))
+            use_ste = (p_step >= int(eff_polish * 0.70))
+            r_sc_p = 0.35 if p_step < eff_polish // 3 else 0.65
+            t_dummy = torch_mod.zeros((P_S_nom.shape[0], 1), device=dev, dtype=torch_mod.float32)
+            u_c_dz, J_eff, u_err_dz = _exact_deepz_batch_torch(
+                torch_mod, W_params, b_params, P_S_nom, t_dummy, P_R_nom * r_sc_p, input_mode, use_ste=use_ste
+            )
+            loss_nom_u = torch_mod.mean((u_c_dz - P_U_nom) ** 2)
+            loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + P_K_nom) ** 2, dim=-1) / P_K_n2)
+            loss_err = (
+                torch_mod.mean(u_err_dz ** 2)
+                + 0.3 * torch_mod.mean(u_err_dz)
+                + 25.0 * torch_mod.mean(torch_mod.relu(u_err_dz - 0.002) ** 2)
+            )
+            idx_p = torch_mod.randint(0, P_S_tube.shape[0], (min(256, P_S_tube.shape[0]),), device=dev)
+            sb_p, uc_p, ur_p, wb_p = P_S_tube[idx_p], P_Uc_tube[idx_p], P_Ur_tube[idx_p], P_W_tube[idx_p]
+            tb_p = torch_mod.zeros((sb_p.shape[0], 1), device=dev, dtype=torch_mod.float32)
+            u_raw_p = forward_raw(sb_p, tb_p, use_ste=use_ste)
+            unsat_p = (ur_p.abs() < 0.98 * phys.u_max).float()
+            sat_p = 1.0 - unsat_p
+            sgn_p = torch_mod.sign(uc_p)
+            loss_val_p = torch_mod.mean(wb_p * (
+                unsat_p * (u_raw_p - ur_p) ** 2
+                + sat_p * (torch_mod.relu(phys.u_max + 0.04 - sgn_p * u_raw_p) ** 2 + 0.05 * torch_mod.relu(u_raw_p.abs() - 3.0 * phys.u_max) ** 2)
+            ))
+            loss_l1 = sum(w.abs().mean() for w in W_params) / len(W_params)
+            loss = 10.0 * loss_nom_u + jac_weight * 1.6 * loss_nom_j + deepz_weight * loss_err + 0.6 * loss_val_p + l1_weight * loss_l1
 
         loss.backward()
-        torch_mod.nn.utils.clip_grad_norm_(W_params + b_params, 2.0)
+        torch_mod.nn.utils.clip_grad_norm_(W_params + b_params, 5.0 if step < bc_steps or step >= bc_steps + rollout_steps else 3.0)
         opt.step()
         loss_val = float(loss.item())
         loss_history.append(loss_val)
 
-        if step >= bc_steps and loss_val < best_loss:
-            best_loss = loss_val
-            best_net = export_net()
-        elif step < bc_steps and rollout_steps == 0 and loss_val < best_loss:
-            best_loss = loss_val
-            best_net = export_net()
+        if not has_tvlqr:
+            if step >= bc_steps and loss_val < best_loss:
+                best_loss = loss_val
+                best_net = export_net()
+            elif step < bc_steps and rollout_steps == 0 and loss_val < best_loss:
+                best_loss = loss_val
+                best_net = export_net()
+        else:
+            if loss_val < best_loss:
+                best_loss = loss_val
 
         cur_step = step + 1
-        if cur_step == total_steps or cur_step % max(1, total_steps // 10) == 0:
-            cur_net = export_net()
-            sim_ok = _eval_sim_success_rate(cur_net, phys, horizon, train_box_r, n_trials=16, seed=seed + cur_step)
-            tube_probe = propagate_tube(
-                cur_net, phys, (0.0, 0.0, math.pi, 0.0), (train_box_r,) * 4, horizon,
-                mode="zonotope", n_sub=2, max_gens=24,
-            )
-            sure_val = train_box_r if tube_probe.ok else 0.0
-            curve_sim.append([cur_step, round(sim_ok, 4)])
-            curve_sure.append([cur_step, round(sure_val, 6)])
-            if watch is not None:
-                watch.tick(
-                    "train bc" if step < bc_steps else "train rollout",
-                    cur_step,
-                    total_steps,
-                    num={
-                        "mode": "cartpole",
-                        "loss": round(loss_val, 5),
-                        "sim_rate": round(sim_ok, 3),
-                        "sure_r": round(sure_val, 5),
-                    },
-                )
-                watch.state(
-                    "train rollout" if step >= bc_steps else "train bc",
-                    cur_step,
-                    total_steps,
-                    num={
-                        "mode": "cartpole",
-                        "loss": round(loss_val, 5),
-                        "sim_rate": round(sim_ok, 3),
-                        "sure_r": round(sure_val, 5),
-                        **({"rival_r": round(rival_r_max, 5)} if rival_r_max is not None else {}),
-                    },
-                    series={
-                        "path": [[t, x, th, u] for t, x, th, u in tube_probe.center_path],
-                        "curve_sim": curve_sim[-32:],
-                        "curve_sure": curve_sure[-32:],
-                    },
-                    note="cartpole stage 1 training progress",
-                )
+        should_probe = (
+            cur_step == total_steps
+            or cur_step == bc_steps
+            or (rollout_steps > 0 and cur_step == bc_steps + rollout_steps)
+            or (cur_step % probe_interval == 0)
+        )
+        if should_probe:
+            _probe_and_update_best(cur_step, phase_label, loss_val)
 
         now_t = time.monotonic()
         if ckpt_path is not None and (now_t - last_ckpt_t >= ckpt_every_sec or cur_step == total_steps):
@@ -3368,13 +4216,16 @@ def _train_swingup_torch(
                 else:
                     opt_state_json.append(None)
             save_checkpoint_atomic(ckpt_path, {
-                "schema": "r9-swing-cart-s1-ckpt/v1",
+                "schema": "r9-swing-cart-s1-ckpt/v2",
                 "backend": f"torch_{dev.type}",
+                "input_mode": input_mode,
+                "time_horizon": horizon,
                 "step_done": cur_step,
                 "total_steps": total_steps,
                 "seed": seed,
                 "net": export_net().to_dict(),
                 "best_net": best_net.to_dict(),
+                "best_probe_rank": list(best_probe_rank),
                 "best_loss": best_loss,
                 "loss_history": loss_history[-64:],
                 "curve_sim": curve_sim[-32:],
@@ -3386,13 +4237,21 @@ def _train_swingup_torch(
 
     q_net = best_net.snap_q411()
     sim_rate = _eval_sim_success_rate(q_net, phys, horizon, train_box_r, n_trials=32, seed=seed + 999)
+    sim_rate_0 = _eval_sim_success_rate(q_net, phys, horizon, 0.0, n_trials=16, seed=seed + 998)
+    sim_rate_02 = _eval_sim_success_rate(q_net, phys, horizon, 0.02, n_trials=32, seed=seed + 997)
     return {
         "status": "computed_not_proved",
         "backend": f"torch_{dev.type}",
+        "input_mode": input_mode,
+        "time_horizon": horizon,
         "steps_completed": total_steps,
+        "dataset_size": int(S_data.shape[0]),
         "param_count": q_net.param_count(),
         "best_loss": best_loss,
         "sim_success_rate": sim_rate,
+        "sim_success_rate_r0": sim_rate_0,
+        "sim_success_rate_r002": sim_rate_02,
+        "probe_best_r_zonotope": max(0.0, best_probe_rank[0]),
         "net_sha256": q_net.sha256(),
         "curve_sim": curve_sim[-32:],
         "curve_sure": curve_sure[-32:],
@@ -3671,14 +4530,27 @@ def run_stage1_pipeline(
     watch: Optional[SwingCartWatch],
     hold_max_cells: int = 512,
     hold_max_depth: int = 10,
+    models: Sequence[str] = ("trig5", "trig5_time"),
+    bc_steps_time: Optional[int] = None,
+    polish_steps_auto: int = 0,
+    rival_json_path: Optional[Path] = None,
+    eval_zonotope_probes: bool = True,
 ) -> Dict[str, Any]:
-    """Run requested Stage-1 measurement phases and return structured diagnostics."""
+    """Run requested Stage-1 measurement phases for both Model A (autonomous ``trig5``) and
+    Model B (phase-indexed ``trig5_time``), flushing compact atomic checkpoints after each phase.
+    """
     results: Dict[str, Any] = {
-        "schema": "r9-swing-cart-stage1/v1",
+        "schema": "r9-swing-cart-stage1/v2",
         "status": "computed_not_proved",
         "physics": asdict(phys),
         "phases_requested": list(phases),
+        "models_requested": list(models),
     }
+
+    def _flush_summary() -> None:
+        if out_dir is not None:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            save_checkpoint_atomic(out_dir / "stage1_summary.json", results)
 
     # Always run Lean contract & model-mismatch diagnostic first
     mismatch = analyze_lean_handover_mismatch(phys, n_samples=1000 if hold_max_cells <= 128 else 4000, seed=seed)
@@ -3700,10 +4572,12 @@ def run_stage1_pipeline(
         "lqr_hold": hold_lqr,
         "shipped_lean_net_hold": hold_shipped,
     }
+    _flush_summary()
 
     dp_res: Optional[Dict[str, Any]] = None
     rival_res: Optional[Dict[str, Any]] = None
-    train_res: Optional[Dict[str, Any]] = None
+    rival_ctrl: Optional[TVLQRController] = None
+    trained_models: Dict[str, Dict[str, Any]] = {}
 
     if "grid" in phases:
         dp_res = run_coarse_grid_dp(
@@ -3715,6 +4589,7 @@ def run_stage1_pipeline(
             watch=watch,
         )
         results["grid_dp"] = {k: v for k, v in dp_res.items() if k not in ("table_states", "table_u")}
+        _flush_summary()
         if watch is not None:
             watch.state(
                 "grid dp",
@@ -3738,9 +4613,14 @@ def run_stage1_pipeline(
             ilqr_iters=ilqr_iters,
             bisect_iters=bisect_iters,
         )
+        rival_ctrl = rival_res["controller"]
         results["rival_tvlqr"] = {
             k: v for k, v in rival_res.items() if k not in ("controller", "best_path")
         }
+        if out_dir is not None:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            save_checkpoint_atomic(out_dir / "rival_tvlqr.json", rival_ctrl.to_dict())
+        _flush_summary()
         if watch is not None:
             watch.state(
                 "rival tvlqr",
@@ -3756,90 +4636,198 @@ def run_stage1_pipeline(
                 note="classical nominal swing with tvlqr tube",
                 now=True,
             )
+    elif rival_json_path is not None and rival_json_path.exists():
+        rival_ctrl = TVLQRController.from_dict(load_checkpoint(rival_json_path))
+        rival_zono = find_max_start_radius(rival_ctrl, phys, horizon, mode="zonotope", bisect_iters=bisect_iters)
+        rival_box = find_max_start_radius(rival_ctrl, phys, horizon, mode="box", bisect_iters=bisect_iters)
+        rival_res = {
+            "status": "computed_not_proved",
+            "loaded_from_artifact": True,
+            "horizon": len(rival_ctrl.u_nom),
+            "r_max_zonotope": rival_zono["r_max"],
+            "r_max_box": rival_box["r_max"],
+            "zonotope_result": {k: v for k, v in rival_zono.items() if k != "best_path"},
+            "box_result": {k: v for k, v in rival_box.items() if k != "best_path"},
+            "controller": rival_ctrl,
+        }
+        results["rival_tvlqr"] = {k: v for k, v in rival_res.items() if k != "controller"}
+        _flush_summary()
+
+    model_label_map = {
+        "trig5": "model_a_trig5",
+        "trig5_time": "model_b_trig5_time",
+    }
 
     if "train" in phases:
         t_states = dp_res["table_states"] if dp_res is not None else []
         t_u = dp_res["table_u"] if dp_res is not None else []
-        demo_traj = None
-        if rival_res is not None:
-            rc: TVLQRController = rival_res["controller"]
-            demo_traj = (rc.s_nom, rc.u_nom)
-        ckpt_path = (out_dir / "cartpole_stage1_ckpt.json") if out_dir is not None else None
-        train_res = train_swingup_network(
-            phys,
-            table_states=t_states,
-            table_u=t_u,
-            demo_traj=demo_traj,
-            hidden=hidden,
-            bc_steps=bc_steps,
-            rollout_steps=rollout_steps,
-            horizon=horizon,
-            train_box_r=train_box_r,
-            seed=seed,
-            device=device,
-            ckpt_path=ckpt_path,
-            ckpt_every_sec=ckpt_every_sec,
-            resume=resume,
-            watch=watch,
-            rival_r_max=rival_res["r_max_zonotope"] if rival_res is not None else None,
+        demo_traj = (rival_ctrl.s_nom, rival_ctrl.u_nom) if rival_ctrl is not None else None
+        rival_r_ref = rival_res["r_max_zonotope"] if rival_res is not None else None
+
+        for m_idx, mode in enumerate(models):
+            m_key = model_label_map.get(mode, mode)
+            ckpt_file = (out_dir / f"cartpole_stage1_ckpt_{m_key}.json") if out_dir is not None else None
+            if mode == "trig5_time":
+                m_bc = bc_steps_time if bc_steps_time is not None else max(bc_steps, bc_steps + rollout_steps)
+                m_roll = 0 if (rival_ctrl is not None and device != "stdlib") else rollout_steps
+                m_pol = 0
+            else:
+                m_bc = bc_steps
+                m_roll = rollout_steps
+                m_pol = polish_steps_auto
+
+            tr = train_swingup_network(
+                phys,
+                table_states=t_states,
+                table_u=t_u,
+                demo_traj=demo_traj,
+                tvlqr_teacher=rival_ctrl,
+                hidden=hidden,
+                input_mode=mode,
+                bc_steps=m_bc,
+                rollout_steps=m_roll,
+                polish_steps=m_pol,
+                horizon=horizon,
+                train_box_r=train_box_r,
+                eval_zonotope_probes=eval_zonotope_probes,
+                seed=seed + m_idx * 17,
+                device=device,
+                ckpt_path=ckpt_file,
+                ckpt_every_sec=ckpt_every_sec,
+                resume=resume,
+                watch=watch,
+                rival_r_max=rival_r_ref,
+            )
+            trained_models[m_key] = tr
+            if out_dir is not None:
+                out_dir.mkdir(parents=True, exist_ok=True)
+                save_checkpoint_atomic(out_dir / f"trained_q411_{m_key}.json", tr["network"].to_dict())
+
+        results["train_q411_models"] = {
+            mk: {k: v for k, v in tr.items() if k != "network"}
+            for mk, tr in trained_models.items()
+        }
+        # Pick primary model for top-level backward-compatible `train_q411` summary
+        best_mk = max(
+            trained_models.keys(),
+            key=lambda mk: (
+                float(trained_models[mk].get("probe_best_r_zonotope", 0.0)),
+                float(trained_models[mk].get("sim_success_rate", 0.0)),
+                1 if mk == "model_b_trig5_time" else 0,
+            ),
         )
-        results["train_q411"] = {k: v for k, v in train_res.items() if k != "network"}
+        best_tr = trained_models[best_mk]
+        results["train_q411"] = {
+            **{k: v for k, v in best_tr.items() if k != "network"},
+            "best_model": best_mk,
+        }
+        if out_dir is not None:
+            save_checkpoint_atomic(out_dir / "trained_q411_net.json", best_tr["network"].to_dict())
+        _flush_summary()
 
     if "tube" in phases:
-        net_for_tube: Optional[Q411SwingMLP] = train_res["network"] if train_res is not None else None
-        if net_for_tube is None:
-            net_for_tube = _init_mlp_params_stdlib(hidden, 1, seed, phys.u_max).snap_q411()
-        nn_zono = find_max_start_radius(
-            net_for_tube, phys, horizon, mode="zonotope", bisect_iters=bisect_iters
+        nets_for_tube: Dict[str, Q411SwingMLP] = {}
+        if trained_models:
+            for mk, tr in trained_models.items():
+                nets_for_tube[mk] = tr["network"]
+        else:
+            for m_idx, mode in enumerate(models):
+                mk = model_label_map.get(mode, mode)
+                nets_for_tube[mk] = _init_mlp_params_stdlib(
+                    hidden, 1, seed + m_idx * 17, phys.u_max, input_mode=mode, time_horizon=horizon
+                ).snap_q411()
+
+        tube_models: Dict[str, Dict[str, Any]] = {}
+        tube_paths: Dict[str, List[Tuple[float, float, float, float]]] = {}
+        for mk, net_m in nets_for_tube.items():
+            nn_zono = find_max_start_radius(
+                net_m, phys, horizon, mode="zonotope", bisect_iters=bisect_iters
+            )
+            nn_box = find_max_start_radius(
+                net_m, phys, horizon, mode="box", bisect_iters=bisect_iters
+            )
+            tube_models[mk] = {
+                "input_mode": net_m.input_mode,
+                "param_count": net_m.param_count(),
+                "r_max_zonotope": nn_zono["r_max"],
+                "r_max_box": nn_box["r_max"],
+                "zonotope_result": {k: v for k, v in nn_zono.items() if k != "best_path"},
+                "box_result": {k: v for k, v in nn_box.items() if k != "best_path"},
+            }
+            tube_paths[mk] = list(nn_zono["best_path"])
+
+        best_tmk = max(
+            tube_models.keys(),
+            key=lambda mk: (
+                float(tube_models[mk]["r_max_zonotope"]),
+                float(trained_models.get(mk, {}).get("sim_success_rate", 0.0)),
+                1 if mk == "model_b_trig5_time" else 0,
+            ),
         )
-        nn_box = find_max_start_radius(
-            net_for_tube, phys, horizon, mode="box", bisect_iters=bisect_iters
-        )
+        results["tube_neural_models"] = tube_models
         results["tube_neural"] = {
-            "r_max_zonotope": nn_zono["r_max"],
-            "r_max_box": nn_box["r_max"],
-            "zonotope_result": {k: v for k, v in nn_zono.items() if k != "best_path"},
-            "box_result": {k: v for k, v in nn_box.items() if k != "best_path"},
+            "best_model": best_tmk,
+            "r_max_zonotope": tube_models[best_tmk]["r_max_zonotope"],
+            "r_max_box": tube_models[best_tmk]["r_max_box"],
+            "zonotope_result": tube_models[best_tmk]["zonotope_result"],
+            "box_result": tube_models[best_tmk]["box_result"],
+            **{mk: tube_models[mk] for mk in tube_models},
         }
+        # Keep top-level trained_q411_net.json and train_q411 aligned with tube winner
+        if trained_models and best_tmk in trained_models:
+            results["train_q411"] = {
+                **{k: v for k, v in trained_models[best_tmk].items() if k != "network"},
+                "best_model": best_tmk,
+            }
+            if out_dir is not None:
+                save_checkpoint_atomic(out_dir / "trained_q411_net.json", trained_models[best_tmk]["network"].to_dict())
+        _flush_summary()
+
         if watch is not None:
+            w_num: Dict[str, Any] = {
+                "mode": "cartpole",
+                "nn_r_zono": round(tube_models[best_tmk]["r_max_zonotope"], 6),
+                "nn_r_box": round(tube_models[best_tmk]["r_max_box"], 6),
+                "rival_r_zono": round(rival_res["r_max_zonotope"], 6) if rival_res is not None else 0.0,
+            }
+            if "model_a_trig5" in tube_models:
+                w_num["nn_a_r_zono"] = round(tube_models["model_a_trig5"]["r_max_zonotope"], 6)
+            if "model_b_trig5_time" in tube_models:
+                w_num["nn_b_r_zono"] = round(tube_models["model_b_trig5_time"]["r_max_zonotope"], 6)
+            win_tr = trained_models.get(best_tmk)
             watch.state(
                 "tube check",
                 1,
                 1,
-                num={
-                    "mode": "cartpole",
-                    "nn_r_zono": round(nn_zono["r_max"], 6),
-                    "nn_r_box": round(nn_box["r_max"], 6),
-                    "rival_r_zono": round(rival_res["r_max_zonotope"], 6) if rival_res is not None else 0.0,
-                },
+                num=w_num,
                 series={
-                    "path": [[t, x, th, u] for t, x, th, u in nn_zono["best_path"]],
-                    "curve_sim": train_res["curve_sim"] if train_res is not None else [],
-                    "curve_sure": train_res["curve_sure"] if train_res is not None else [],
+                    "path": [[t, x, th, u] for t, x, th, u in tube_paths[best_tmk]],
+                    "curve_sim": win_tr["curve_sim"] if win_tr is not None else [],
+                    "curve_sure": win_tr["curve_sure"] if win_tr is not None else [],
                 },
                 note="stage 1 sound tube measurement complete",
                 now=True,
             )
 
-    if out_dir is not None:
-        out_dir.mkdir(parents=True, exist_ok=True)
-        save_checkpoint_atomic(out_dir / "stage1_summary.json", results)
-        if train_res is not None:
-            save_checkpoint_atomic(out_dir / "trained_q411_net.json", train_res["network"].to_dict())
-        if rival_res is not None:
-            save_checkpoint_atomic(out_dir / "rival_tvlqr.json", rival_res["controller"].to_dict())
+    _flush_summary()
 
     if watch is not None:
+        end_num: Dict[str, Any] = {
+            "mode": "cartpole",
+            "nn_r_zono": round(results.get("tube_neural", {}).get("r_max_zonotope", 0.0), 6),
+            "rival_r_zono": round(results.get("rival_tvlqr", {}).get("r_max_zonotope", 0.0), 6),
+        }
+        t_models = results.get("tube_neural_models", {})
+        if "model_a_trig5" in t_models:
+            end_num["nn_a_r_zono"] = round(t_models["model_a_trig5"]["r_max_zonotope"], 6)
+        if "model_b_trig5_time" in t_models:
+            end_num["nn_b_r_zono"] = round(t_models["model_b_trig5_time"]["r_max_zonotope"], 6)
         watch.end(
             "done",
             part="stage1 complete",
             done=1,
             of=1,
-            num={
-                "mode": "cartpole",
-                "nn_r_zono": round(results.get("tube_neural", {}).get("r_max_zonotope", 0.0), 6),
-                "rival_r_zono": round(results.get("rival_tvlqr", {}).get("r_max_zonotope", 0.0), 6),
-            },
+            num=end_num,
             note="stage 1 cartpole run finished",
         )
     return results
@@ -3849,21 +4837,47 @@ def _parse_int_tuple(text: str) -> Tuple[int, ...]:
     return tuple(int(p.strip()) for p in text.split(",") if p.strip())
 
 
+def _parse_phases(text: str) -> Tuple[str, ...]:
+    raw = text.strip().lower()
+    if raw == "all":
+        return ("grid", "rival", "train", "tube")
+    if raw == "audit":
+        return ()
+    valid = {"grid", "rival", "train", "tube"}
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    if not parts or any(p not in valid for p in parts):
+        raise ValueError(f"Invalid --phase {text!r}; expected 'all', 'audit', or comma-separated subset of {sorted(valid)}")
+    return tuple(parts)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="PhysProof R9 SWING CartPole 4D Stage-1 Measurement")
-    ap.add_argument("--phase", choices=("all", "grid", "train", "tube", "rival", "audit"), default="all")
+    ap.add_argument(
+        "--phase",
+        default="all",
+        help="Phases to run: 'all', 'audit', or comma-separated subset of grid,rival,train,tube",
+    )
+    ap.add_argument(
+        "--models",
+        choices=("both", "trig5", "trig5_time"),
+        default="both",
+        help="Neural controller interfaces to train/verify: Model A (trig5), Model B (trig5_time), or both",
+    )
     ap.add_argument("--smoke", action="store_true", help="Fast CPU-only end-to-end smoke run (< 5 s)")
-    ap.add_argument("--stage1-full", action="store_true", help="Full Colab L4/G4 Stage-1 measurement preset")
+    ap.add_argument("--stage1-full", action="store_true", help="Full Colab GPU Stage-1 measurement preset")
     ap.add_argument("--device", choices=("auto", "cpu", "cuda", "stdlib"), default="auto")
     ap.add_argument("--grid-shape", default="15,15,36,21", help="4D coarse DP grid nx,nxd,nth,nthd")
     ap.add_argument("--n-actions", type=int, default=9)
     ap.add_argument("--dp-rounds", type=int, default=160)
-    ap.add_argument("--hidden", default="24,24", help="MLP hidden layer widths")
-    ap.add_argument("--bc-steps", type=int, default=800)
-    ap.add_argument("--rollout-steps", type=int, default=600)
+    ap.add_argument("--hidden", default="48,48", help="MLP hidden layer widths")
+    ap.add_argument("--bc-steps", type=int, default=3500)
+    ap.add_argument("--bc-steps-time", type=int, default=0, help="Override BC steps for trig5_time (0 = auto)")
+    ap.add_argument("--rollout-steps", type=int, default=300)
+    ap.add_argument("--polish-steps", type=int, default=2000, help="Stage-3 DeepZ polishing steps for autonomous trig5")
     ap.add_argument("--horizon", type=int, default=96)
     ap.add_argument("--train-box-r", type=float, default=0.01)
     ap.add_argument("--rival-trials", type=int, default=6)
+    ap.add_argument("--rival-json", default="", help="Optional path to precomputed rival_tvlqr.json teacher")
     ap.add_argument("--ilqr-iters", type=int, default=25)
     ap.add_argument("--bisect-iters", type=int, default=12)
     ap.add_argument("--u-max", type=float, default=1.5)
@@ -3871,7 +4885,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--delta", type=float, default=0.005)
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--out-dir", default="", help="Output directory for summary & checkpoints")
-    ap.add_argument("--ckpt-every-sec", type=float, default=1200.0)
+    ap.add_argument("--ckpt-every-sec", type=float, default=300.0)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--run-id", default="swing-cart-01")
     ap.add_argument("--plan", default="ed9ef04f1")
@@ -3884,25 +4898,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
 
     phys = CartPolePhysics(u_max=args.u_max, x_max=args.x_max, delta=args.delta)
-    if args.phase == "all":
-        phases = ("grid", "rival", "train", "tube")
-    elif args.phase == "audit":
-        phases = ()
-    else:
-        phases = (args.phase,)
+    phases = _parse_phases(args.phase)
+    models = ("trig5", "trig5_time") if args.models == "both" else (args.models,)
 
     if args.smoke:
         grid_shape = (5, 5, 8, 5)
         dp_rounds = 12
         hidden = (8, 8)
-        bc_steps = 8
-        rollout_steps = 4
+        bc_steps = 6
+        bc_steps_time: Optional[int] = 6
+        rollout_steps = 3
+        polish_steps_auto = 0
         horizon = 64
         rival_trials = 1
         ilqr_iters = 6
         bisect_iters = 4
         hold_max_cells = 64
         hold_max_depth = 6
+        eval_zonotope_probes = False
         device = "stdlib" if args.device == "auto" else args.device
     elif args.stage1_full:
         grid_shape = _parse_int_tuple(args.grid_shape)
@@ -3910,14 +4923,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise ValueError("--grid-shape must have 4 comma-separated integers")
         dp_rounds = max(args.dp_rounds, 200)
         hidden = _parse_int_tuple(args.hidden)
-        bc_steps = max(args.bc_steps, 1200)
-        rollout_steps = max(args.rollout_steps, 800)
+        bc_steps = max(args.bc_steps, 3500)
+        bc_steps_time = args.bc_steps_time if args.bc_steps_time > 0 else max(args.bc_steps, 7000)
+        rollout_steps = max(args.rollout_steps, 350)
+        polish_steps_auto = max(args.polish_steps, 2500)
         horizon = args.horizon
         rival_trials = max(args.rival_trials, 6)
         ilqr_iters = max(args.ilqr_iters, 30)
         bisect_iters = max(args.bisect_iters, 12)
         hold_max_cells = 4096
         hold_max_depth = 18
+        eval_zonotope_probes = True
         device = args.device
     else:
         grid_shape = _parse_int_tuple(args.grid_shape)
@@ -3926,16 +4942,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dp_rounds = args.dp_rounds
         hidden = _parse_int_tuple(args.hidden)
         bc_steps = args.bc_steps
+        bc_steps_time = args.bc_steps_time if args.bc_steps_time > 0 else None
         rollout_steps = args.rollout_steps
+        polish_steps_auto = args.polish_steps
         horizon = args.horizon
         rival_trials = args.rival_trials
         ilqr_iters = args.ilqr_iters
         bisect_iters = args.bisect_iters
         hold_max_cells = 512
         hold_max_depth = 10
+        eval_zonotope_probes = True
         device = args.device
 
     out_dir = Path(args.out_dir) if args.out_dir else None
+    rival_json_path = Path(args.rival_json) if args.rival_json else None
     watch = None if args.no_watch else SwingCartWatch(run=args.run_id, plan=args.plan)
 
     res = run_stage1_pipeline(
@@ -3946,10 +4966,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         dp_rounds=dp_rounds,
         hidden=hidden,
         bc_steps=bc_steps,
+        bc_steps_time=bc_steps_time,
         rollout_steps=rollout_steps,
+        polish_steps_auto=polish_steps_auto,
         horizon=horizon,
         train_box_r=args.train_box_r,
         rival_trials=rival_trials,
+        rival_json_path=rival_json_path,
         ilqr_iters=ilqr_iters,
         bisect_iters=bisect_iters,
         seed=args.seed,
@@ -3960,7 +4983,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         watch=watch,
         hold_max_cells=hold_max_cells,
         hold_max_depth=hold_max_depth,
+        models=models,
+        eval_zonotope_probes=eval_zonotope_probes,
     )
+    t_models = res.get("tube_neural_models", {})
+    tr_models = res.get("train_q411_models", {})
     print(json.dumps({
         "status": res["status"],
         "constant_match_exact": res["lean_handover_audit"]["constant_match_exact"],
@@ -3968,8 +4995,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "nonlinear_hold_verified": res["nonlinear_upright_hold_audit"]["hold_verified"],
         "rival_r_max_zonotope": res.get("rival_tvlqr", {}).get("r_max_zonotope"),
         "rival_r_max_box": res.get("rival_tvlqr", {}).get("r_max_box"),
+        "nn_best_model": res.get("tube_neural", {}).get("best_model"),
         "nn_r_max_zonotope": res.get("tube_neural", {}).get("r_max_zonotope"),
         "nn_r_max_box": res.get("tube_neural", {}).get("r_max_box"),
+        "model_a_trig5_sim_rate": tr_models.get("model_a_trig5", {}).get("sim_success_rate"),
+        "model_a_trig5_r_max_zonotope": t_models.get("model_a_trig5", {}).get("r_max_zonotope"),
+        "model_a_trig5_r_max_box": t_models.get("model_a_trig5", {}).get("r_max_box"),
+        "model_b_trig5_time_sim_rate": tr_models.get("model_b_trig5_time", {}).get("sim_success_rate"),
+        "model_b_trig5_time_r_max_zonotope": t_models.get("model_b_trig5_time", {}).get("r_max_zonotope"),
+        "model_b_trig5_time_r_max_box": t_models.get("model_b_trig5_time", {}).get("r_max_box"),
     }, sort_keys=True), flush=True)
     return 0
 
