@@ -49,6 +49,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from campaigns.r8_teach_baselines import (
+    ALL_BASELINE_NAMES,
     AbstentionGate,
     AbstentionThresholds,
     BM25Finder,
@@ -58,6 +59,9 @@ from campaigns.r8_teach_baselines import (
     MostUsedFinder,
     NameMatchFinder,
     PremiseRecord,
+    SameFileTop10Finder,
+    T3_MIN_NEW_THEOREMS_G2,
+    T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
     TwoStepSearchFinder,
     _is_forbidden_module,
     _strip_goal_decl_header,
@@ -82,7 +86,9 @@ from campaigns.r8_teach_extract import (
     assert_module_allowed,
     assert_no_autogen_leakage,
     assert_no_sorry_ax,
+    assert_no_tactic_meta_leakage,
     build_global_anonymization_map,
+    load_ubiquitous_filter,
     validate_expr_graph,
     validate_snapshot_commit,
 )
@@ -632,6 +638,54 @@ def assert_generation_parity(
         )
 
 
+def check_t3_generation_floor(
+    generation: str,
+    *,
+    added_theorems_count: int,
+    cumulative_added_theorems: int | None = None,
+    min_g2: int = T3_MIN_NEW_THEOREMS_G2,
+    min_g3: int = T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
+) -> dict[str, Any]:
+    """Fail-closed T3 floor check before launching G2/G2_ctrl/G3/G3_ctrl GPU training.
+
+    Requires `>= 50` newly proved theorems in `G2`/`G2_ctrl` and `>= 100` cumulative
+    newly proved theorems by `G3`/`G3_ctrl`. When unmet, returns
+    `status = "not_tested_insufficient_new_theorems"` and `skip_gpu_training = True`.
+    """
+    if generation == "G1":
+        return {
+            "generation": generation,
+            "status": "not_applicable_g1",
+            "meets_floor": True,
+            "skip_gpu_training": False,
+            "added_theorems_count": int(added_theorems_count),
+            "required_floor": 0,
+        }
+    if generation in ("G2", "G2_ctrl"):
+        meets = int(added_theorems_count) >= int(min_g2)
+        return {
+            "generation": generation,
+            "status": "ok" if meets else "not_tested_insufficient_new_theorems",
+            "meets_floor": meets,
+            "skip_gpu_training": not meets,
+            "added_theorems_count": int(added_theorems_count),
+            "required_floor": int(min_g2),
+        }
+    if generation in ("G3", "G3_ctrl"):
+        cum = int(cumulative_added_theorems) if cumulative_added_theorems is not None else int(added_theorems_count)
+        meets = cum >= int(min_g3)
+        return {
+            "generation": generation,
+            "status": "ok" if meets else "not_tested_insufficient_new_theorems",
+            "meets_floor": meets,
+            "skip_gpu_training": not meets,
+            "added_theorems_count": int(added_theorems_count),
+            "cumulative_added_theorems": cum,
+            "required_floor": int(min_g3),
+        }
+    raise TeachModelsError(f"Unsupported generation={generation!r}")
+
+
 # ---------------------------------------------------------------------------
 # Pure-Stdlib Data Loading, Module-Grouped Splits & Fallback Expr Graph Builder
 # ---------------------------------------------------------------------------
@@ -801,6 +855,17 @@ def load_jsonl_records(path: Path) -> list[dict[str, Any]]:
     return out
 
 
+def load_tactic_meta_constants_from_dir(data_dir: Path) -> frozenset[str]:
+    """Load locked `tactic_meta_constants` from `data_dir/ubiquitous_filter.json` when present."""
+    uf_path = data_dir / "ubiquitous_filter.json"
+    if not uf_path.is_file():
+        return frozenset()
+    uf_data, _sha = load_ubiquitous_filter(uf_path)
+    return frozenset(
+        str(c).strip() for c in (uf_data.get("tactic_meta_constants") or ()) if str(c).strip()
+    )
+
+
 def load_teach_dataset(
     data_dir: Path,
     *,
@@ -815,6 +880,7 @@ def load_teach_dataset(
     theorems = load_jsonl_records(thms_path)
     defs = load_jsonl_records(defs_path) if defs_path.is_file() else []
     haves = load_jsonl_records(haves_path) if (include_haves and haves_path.is_file()) else []
+    tactic_meta_set = load_tactic_meta_constants_from_dir(data_dir)
 
     if validate_records:
         for rec in theorems:
@@ -826,6 +892,11 @@ def load_teach_dataset(
             assert_no_sorry_ax(
                 used,
                 uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
+                context=f"load_theorem:{rec.get('name', '?')}",
+            )
+            assert_no_tactic_meta_leakage(
+                used,
+                tactic_meta_constants=tactic_meta_set,
                 context=f"load_theorem:{rec.get('name', '?')}",
             )
             if isinstance(rec.get("type_graph"), Mapping):
@@ -841,6 +912,11 @@ def load_teach_dataset(
             assert_no_sorry_ax(
                 used_h,
                 uses_sorry_ax=bool(hrec.get("uses_sorry_ax", False)),
+                context=f"load_have:{hrec.get('parent_theorem', '?')}",
+            )
+            assert_no_tactic_meta_leakage(
+                used_h,
+                tactic_meta_constants=tactic_meta_set,
                 context=f"load_have:{hrec.get('parent_theorem', '?')}",
             )
             if isinstance(hrec.get("have_goal_type_expr"), Mapping):
@@ -2469,12 +2545,45 @@ def _unpack_optimizer_state(opt_state: dict[str, Any], device: Any) -> dict[str,
     }
 
 
+def _atomic_write_text(out_path: Path, content: str) -> int:
+    """Write UTF-8 text to a `.tmp` sibling, fsync, and atomically `os.replace` into place."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(out_path.name + ".tmp")
+    data = content.encode("utf-8")
+    try:
+        with tmp_path.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(out_path))
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    return len(data)
+
+
 def _atomic_torch_save(payload: dict[str, Any], out_path: Path) -> int:
+    """Save a PyTorch checkpoint to a `.tmp` sibling, fsync, and atomically `os.replace` into place."""
     torch = _require_torch()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_name(out_path.name + ".tmp")
-    torch.save(payload, str(tmp_path))
-    os.replace(str(tmp_path), str(out_path))
+    try:
+        with tmp_path.open("wb") as fh:
+            torch.save(payload, fh)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(str(tmp_path), str(out_path))
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
     return int(out_path.stat().st_size)
 
 
@@ -2673,12 +2782,14 @@ class NeuralPremiseFinder(BasePremiseFinder):
         anon_lit_map: Mapping[str, str] | None = None,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
         checkpoint_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         torch = _require_torch()
         self.model = model
@@ -2707,6 +2818,7 @@ class NeuralPremiseFinder(BasePremiseFinder):
         encode_batch_size: int = 256,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
         expected_snapshot_commit: str = SNAPSHOT_COMMIT,
     ) -> NeuralPremiseFinder:
         torch = _require_torch()
@@ -2727,6 +2839,7 @@ class NeuralPremiseFinder(BasePremiseFinder):
             anon_lit_map=loaded.get("anon_lit_map"),
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
             checkpoint_metadata=loaded["metadata"],
         )
 
@@ -3023,6 +3136,8 @@ def train_premise_finder(
     parity_reference_summary: Mapping[str, Any] | None = None,
     max_extra_theorems: int | None = None,
     max_extra_haves: int | None = None,
+    cumulative_added_theorems: int | None = None,
+    allow_small_smoke_generation: bool = False,
     generation: str = "G1",
     snapshot_commit: str = SNAPSHOT_COMMIT,
     anonymized: bool = False,
@@ -3086,6 +3201,36 @@ def train_premise_finder(
     val_haves_raw = splits["val_haves"]
     extra_thms = splits["extra_theorems"]
     extra_haves = splits["extra_haves"]
+
+    # Fail-closed T3 minimum added-theorem floor (`>= 50` in G2, `>= 100` cumulative by G3).
+    if generation in ("G2", "G2_ctrl", "G3", "G3_ctrl") and not allow_small_smoke_generation:
+        t3_floor = check_t3_generation_floor(
+            generation,
+            added_theorems_count=len(extra_thms),
+            cumulative_added_theorems=cumulative_added_theorems,
+        )
+        if not t3_floor["meets_floor"]:
+            skipped_summary: dict[str, Any] = {
+                "schema": TRAIN_SUMMARY_SCHEMA,
+                "status": "not_tested_insufficient_new_theorems",
+                "skipped_gpu_training": True,
+                "epistemic_label": EPISTEMIC_LABEL,
+                "kernel_authority": KERNEL_AUTHORITY,
+                "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
+                "is_prover_model": IS_PROVER_MODEL,
+                "role": MODEL_ROLE,
+                "arch": arch,
+                "generation": generation,
+                "anonymized": bool(anonymized),
+                "corpus_snapshot_commit": snapshot_commit,
+                "extra_theorems_count": len(extra_thms),
+                "extra_haves_count": len(extra_haves),
+                "t3_floor": t3_floor,
+            }
+            skipped_text = json.dumps(skipped_summary, indent=2, sort_keys=True) + "\n"
+            assert_zero_pii(skipped_text, context="r8_teach_models_t3_skipped_summary")
+            _atomic_write_text(out_dir / "train_summary.json", skipped_text)
+            return skipped_summary
 
     if parity_reference_summary is not None:
         assert_generation_parity(
@@ -3598,10 +3743,10 @@ def train_premise_finder(
 
     summary_text = json.dumps(summary, indent=2, sort_keys=True) + "\n"
     assert_zero_pii(summary_text, context="r8_teach_models_train_summary")
-    (out_dir / "train_summary.json").write_text(summary_text, encoding="utf-8")
-    (out_dir / "vocab.json").write_text(
+    _atomic_write_text(out_dir / "train_summary.json", summary_text)
+    _atomic_write_text(
+        out_dir / "vocab.json",
         json.dumps(vocab.to_dict(), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
     )
     return summary
 
@@ -3638,6 +3783,8 @@ def _cmd_train(args: argparse.Namespace) -> int:
         parity_reference_summary=parity_ref,
         max_extra_theorems=args.max_extra_theorems,
         max_extra_haves=args.max_extra_haves,
+        cumulative_added_theorems=args.cumulative_added_theorems,
+        allow_small_smoke_generation=args.allow_small_smoke_generation,
         generation=args.generation,
         snapshot_commit=args.snapshot_commit,
         out_dir=args.out_dir,
@@ -3677,11 +3824,13 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         include_haves=False,
         validate_records=True,
     )
+    tactic_meta_set = load_tactic_meta_constants_from_dir(args.data_dir)
     goals = load_jsonl_records(args.goals_jsonl) if args.goals_jsonl else theorems
     finder = NeuralPremiseFinder.from_checkpoint(
         args.checkpoint,
         theorems,
         device=args.device,
+        tactic_meta_constants=tactic_meta_set,
         expected_snapshot_commit=args.snapshot_commit,
     )
     if args.abstention_practice_jsonl is not None:
@@ -3693,7 +3842,12 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         gate_cal = None
         active_finder = finder
 
-    neural_res = evaluate_finder(active_finder, goals, k=args.k)
+    neural_res = evaluate_finder(
+        active_finder,
+        goals,
+        k=args.k,
+        tactic_meta_constants=tactic_meta_set,
+    )
     report: dict[str, Any] = {
         "schema": EVAL_SUMMARY_SCHEMA,
         "epistemic_label": EPISTEMIC_LABEL,
@@ -3703,6 +3857,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         "anonymized": bool(finder.vocab.anonymized),
         "checkpoint_filename": args.checkpoint.name,
         "k": int(args.k),
+        "tactic_meta_filtered": True,
+        "required_baselines": list(ALL_BASELINE_NAMES),
         "neural": neural_res,
     }
     if gate_cal is not None:
@@ -3711,20 +3867,32 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     if args.compare_baselines:
         full_corpus = list(theorems) + list(defs)
         baselines = {
-            "bm25": BM25Finder(full_corpus),
-            "name_match": NameMatchFinder(full_corpus),
-            "hybrid_bm25_name": HybridBM25NameFinder(full_corpus),
-            "two_step_search": TwoStepSearchFinder(full_corpus),
-            "most_used": MostUsedFinder(full_corpus),
+            "bm25": BM25Finder(full_corpus, tactic_meta_constants=tactic_meta_set),
+            "name_match": NameMatchFinder(full_corpus, tactic_meta_constants=tactic_meta_set),
+            "hybrid_bm25_name": HybridBM25NameFinder(full_corpus, tactic_meta_constants=tactic_meta_set),
+            "two_step_search": TwoStepSearchFinder(full_corpus, tactic_meta_constants=tactic_meta_set),
+            "most_used": MostUsedFinder(full_corpus, tactic_meta_constants=tactic_meta_set),
+            "same_file_top10": SameFileTop10Finder(
+                full_corpus,
+                earlier_theorems=goals,
+                tactic_meta_constants=tactic_meta_set,
+            ),
         }
         base_reports: dict[str, Any] = {}
         mods = neural_res["evaluated_modules"]
         distinct_mods = len(set(mods))
         for bname, bfinder in baselines.items():
-            bres = evaluate_finder(bfinder, goals, k=args.k)
+            bres = evaluate_finder(
+                bfinder,
+                goals,
+                k=args.k,
+                tactic_meta_constants=tactic_meta_set,
+            )
             entry: dict[str, Any] = {
                 "mean_recall_at_k": bres["mean_recall_at_k"],
                 "mean_mrr": bres["mean_mrr"],
+                "legacy_unfiltered_mean_recall_at_k": bres["legacy_unfiltered_mean_recall_at_k"],
+                "legacy_unfiltered_n_goals": bres["legacy_unfiltered_n_goals"],
             }
             if neural_res["n_goals"] > 0 and len(bres["per_goal_recall"]) == len(neural_res["per_goal_recall"]):
                 entry["paired_bootstrap_ci"] = paired_bootstrap_ci(
@@ -3747,8 +3915,7 @@ def _cmd_eval(args: argparse.Namespace) -> int:
     text = json.dumps(report, indent=2, sort_keys=True) + "\n"
     assert_zero_pii(text, context="r8_teach_models_eval_report")
     if args.out_json is not None:
-        args.out_json.parent.mkdir(parents=True, exist_ok=True)
-        args.out_json.write_text(text, encoding="utf-8")
+        _atomic_write_text(args.out_json, text)
     print(text)
     return 0
 
@@ -3759,11 +3926,13 @@ def _cmd_score(args: argparse.Namespace) -> int:
         include_haves=False,
         validate_records=True,
     )
+    tactic_meta_set = load_tactic_meta_constants_from_dir(args.data_dir)
     goals = load_jsonl_records(args.goals_jsonl)
     finder = NeuralPremiseFinder.from_checkpoint(
         args.checkpoint,
         theorems,
         device=args.device,
+        tactic_meta_constants=tactic_meta_set,
         expected_snapshot_commit=args.snapshot_commit,
     )
     gate: AbstentionGate | None = None
@@ -3802,8 +3971,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
 
     out_text = "\n".join(rows) + ("\n" if rows else "")
     if args.out_jsonl is not None:
-        args.out_jsonl.parent.mkdir(parents=True, exist_ok=True)
-        args.out_jsonl.write_text(out_text, encoding="utf-8")
+        _atomic_write_text(args.out_jsonl, out_text)
     else:
         sys.stdout.write(out_text)
     return 0
@@ -3867,6 +4035,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--parity-reference-summary", type=Path, default=None)
     p_tr.add_argument("--max-extra-theorems", type=int, default=None)
     p_tr.add_argument("--max-extra-haves", type=int, default=None)
+    p_tr.add_argument("--cumulative-added-theorems", type=int, default=None)
+    p_tr.add_argument("--allow-small-smoke-generation", action="store_true")
     p_tr.add_argument("--resume", type=Path, default=None)
     p_tr.add_argument("--init-from", type=Path, default=None)
     p_tr.add_argument("--ckpt-every", type=int, default=200)

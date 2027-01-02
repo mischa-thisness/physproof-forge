@@ -6,7 +6,7 @@ Pure Python >= 3.10 standard-library harness (`pyproject.toml` dependencies = `[
 `AUTONOMOUS_RSI_DEFAULT_ENABLED == False`). Zero third-party imports, zero PII.
 
 Implements:
-  1. Five uniform premise-retrieval baselines
+  1. Six uniform premise-retrieval baselines
      (`.rank(goal_record, k=10, *, allowed_candidates=None) -> list[tuple[str, float]]`):
        - `BM25Finder`: classic Okapi BM25 (`k1=1.5, b=0.75`) over tokenized statement
          identifiers/symbols & `type_graph`/`expr_graph` constants (CamelCase + snake_case +
@@ -20,12 +20,16 @@ Implements:
          constant fallback).
        - `MostUsedFinder`: global training-snapshot popularity baseline aligned with
          `campaigns/r8_teach_extract.py` (29 `CORE_UBIQUITOUS_PRIMITIVES` + `> 5%` snapshot
-         doc-freq cutoff, plus optional explicit ubiquitous manifest).
+         doc-freq cutoff + `Mathlib.Tactic*`/`Mathlib.Meta*` exclusion).
+       - `SameFileTop10Finder`: causal same-file usage-frequency baseline ranking premises
+         strictly by usage in earlier theorems of the same Lean file (`other.decl_index <
+         query.decl_index`, deterministic tie-break by global count then alphabetical name;
+         zero future-theorem leakage; returns `[]` gracefully on standalone exam files).
   2. Name-hidden ("anonymized") ablation wrapper (`anonymize_corpus_and_goal` /
      `anonymize_corpus_and_goals` + `verify_expr_graph_isomorphism`):
        - Deterministically maps every non-primitive constant across statements, constant
          lists, `const` nodes, `proj.type_name`, `fvar.name`, string `lit` values, and
-         local binder names to opaque IDs (`C_00001..`, `S_00001..`, `v0..`), strips
+         local binder names to opaque IDs (`C_000001..`, `L_000001..`, `v0..`), strips
          module/theorem/origin strings, deterministically shuffles `anon_corpus` order,
          and preserves strict `Expr` graph isomorphism.
   3. Abstention gate ("When to Show Nothing", `AbstentionGate`):
@@ -34,12 +38,17 @@ Implements:
          `PhysProof`/`TauCeti` domain-constant fraction, with low-DoF 2-parameter calibration
          (`<= 25` candidate settings) evaluated via leave-one-out CV strictly on practice.
   4. Pre-registered exact statistical evaluators:
-       - `recall_at_k`, `mrr`, `evaluate_finder` (excludes `gold == []` and `sorryAx` records
-         from Recall@k/MRR means while reporting exact exclusion counts)
+       - `recall_at_k`, `mrr`, `evaluate_finder` (excludes `gold == []`, `sorryAx`, and
+         `Mathlib.Tactic*`/`Mathlib.Meta*` premises from primary Recall@k/MRR while also
+         reporting the old unfiltered legacy counts and metrics)
+       - `deduplicate_t1_against_train`, `assert_t1_type_graph_dedup`, `select_t1_cutoff_commit`,
+         `check_t3_added_theorem_floor`
        - `paired_bootstrap_ci` and `module_clustered_bootstrap_ci` (theorem-level + module-clustered)
        - `exact_mcnemar_two_sided` (exact parity with Round 7 `5-1 -> 0.21875`, `6-0 -> 0.03125`)
-       - `evaluate_t1_t2_t3_gates` (T1, T2, and T3 `g3 - g1 >= 0.03` & `g3 - g3_ctrl > 0` with
-         paired 95% CIs > 0, mandatory Class-C receipt tags, and model-policy enforcement).
+       - `evaluate_t1_t2_t3_gates` (fail-closed T1 across all 6 baselines + `>= 25` files +
+         `type_graph` dedup + tactic/meta filter; 4-arm T2 with `no_search` + `two_step_ungated` +
+         `two_step_gated` + `neural_gated`; T3 `>= 50` G2 / `>= 100` G3 added-theorem floor +
+         `g3 - g1 >= 0.03` & `g3 - g3_ctrl > 0` with paired 95% CIs > 0).
   5. Fail-closed anti-leakage firewall (`assert_no_test_split_leakage`, `SplitLeakageError`).
 """
 from __future__ import annotations
@@ -54,6 +63,13 @@ import random
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from campaigns.r8_teach_extract import (
+    SNAPSHOT_COMMIT,
+    TACTIC_META_MODULE_PREFIXES,
+    compute_normalized_type_graph_hash,
+    is_tactic_meta_constant,
+    is_tactic_meta_module,
+)
 from guards.model_policy import assert_physproof_model_allowed
 from guards.pple_receipt import assert_zero_pii
 
@@ -78,17 +94,53 @@ FORBIDDEN_GOAL_KEYS: frozenset[str] = frozenset(
         "reference_proof",
     }
 )
-# Unified exclusion with `campaigns/r8_teach_extract.py`: exclude `PhysProof.Validation`
-# and `PhysProof.Validation.*` only (never dropping `PhysProof.ThirdParty.*`).
-FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation",)
+# Unified exclusion with `campaigns/r8_teach_extract.py`: exclude `PhysProof.Validation*`,
+# `Mathlib.Tactic*`, and `Mathlib.Meta*` (never dropping `PhysProof.ThirdParty.*`).
+FORBIDDEN_MODULE_PREFIXES: tuple[str, ...] = (
+    "PhysProof.Validation",
+    *TACTIC_META_MODULE_PREFIXES,
+)
 
 DEF_LIKE_KINDS: frozenset[str] = frozenset({"def", "abbrev", "structure", "inductive", "class"})
 DOMAIN_ORIGINS: frozenset[str] = frozenset({"physproof", "tauceti"})
 
-# Pre-registered Round 8 TEACH thresholds (T1, T2, T3)
+# All 6 simple competitors required on T1 (BM25, NameMatch, BM25+Name, TwoStepSearch, MostUsed, SameFileTop10)
+ALL_BASELINE_NAMES: tuple[str, ...] = (
+    "bm25",
+    "name_match",
+    "hybrid_bm25_name",
+    "two_step_search",
+    "most_used",
+    "same_file_top10",
+)
+ALL_BASELINE_DISPLAY_NAMES: dict[str, str] = {
+    "bm25": "BM25",
+    "name_match": "NameMatch",
+    "hybrid_bm25_name": "BM25+Name",
+    "two_step_search": "TwoStepSearch",
+    "most_used": "MostUsed",
+    "same_file_top10": "SameFileTop10",
+}
+
+# Pre-registered Round 8 TEACH thresholds, cutoffs, and arms (T1, T2, T3)
 T1_MIN_DELTA: float = 0.05  # >= +5.0 percentage points
-T3_MIN_DELTA: float = 0.03  # >= +3.0 percentage points
+T1_SNAPSHOT_COMMIT: str = SNAPSHOT_COMMIT
+T1_CUTOFF_ISO: str = "2027-01-04T00:00:00Z"
+T1_CUTOFF_UNIX_TS: int = 1799020800
+T1_MIN_DISTINCT_FILES: int = 25
+
 T2_ALPHA: float = 0.05
+T2_REQUIRED_ARMS: tuple[str, ...] = (
+    "no_search",
+    "two_step_ungated",
+    "two_step_gated",
+    "neural_gated",
+)
+
+T3_MIN_DELTA: float = 0.03  # >= +3.0 percentage points
+T3_MIN_NEW_THEOREMS_G2: int = 50
+T3_MIN_NEW_THEOREMS_G3_CUMULATIVE: int = 100
+T3_NON_EXAM_DONATING_LANES: tuple[str, ...] = ("ORDER-5", "AREA-5", "AREA-6")
 
 # Exact 29 core ubiquitous primitives aligned verbatim with `campaigns/r8_teach_extract.py`
 CORE_UBIQUITOUS_PRIMITIVES: frozenset[str] = frozenset(
@@ -485,6 +537,7 @@ class PremiseRecord:
     usage_count: int = 0
     is_ubiquitous: bool = False
     origin: str = ""
+    used_theorems: tuple[str, ...] = ()
 
     @property
     def short_name(self) -> str:
@@ -510,6 +563,7 @@ class GoalRecord:
     expr_graph: Mapping[str, Any] | None = None
     split: str = "practice"
     gold_premises: tuple[str, ...] = ()
+    gold_premises_with_tactic_helpers: tuple[str, ...] = ()
     tier: str = "standard"
     allowed_candidates: tuple[str, ...] | None = None
     has_sorry: bool = False
@@ -597,6 +651,7 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
                 usage_count=obj.usage_count,
                 is_ubiquitous=obj.is_ubiquitous,
                 origin=obj.origin,
+                used_theorems=obj.used_theorems,
             )
         return obj
     if not isinstance(obj, Mapping):
@@ -637,6 +692,10 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
     origin = str(
         obj.get("origin") or _infer_origin(module, name, library=str(obj.get("library") or ""))
     ).strip()
+    raw_used = obj.get("used_theorems")
+    if raw_used is None:
+        raw_used = obj.get("gold_premises") or ()
+    used_theorems = tuple(dict.fromkeys(str(x).strip() for x in (raw_used or ()) if str(x).strip()))
     return PremiseRecord(
         name=name,
         module=module,
@@ -650,6 +709,7 @@ def coerce_premise_record(obj: PremiseRecord | Mapping[str, Any]) -> PremiseReco
         usage_count=usage_count,
         is_ubiquitous=is_ubiquitous,
         origin=origin,
+        used_theorems=used_theorems,
     )
 
 
@@ -670,6 +730,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
                 expr_graph=obj.expr_graph,
                 split=obj.split,
                 gold_premises=obj.gold_premises,
+                gold_premises_with_tactic_helpers=obj.gold_premises_with_tactic_helpers,
                 tier=obj.tier,
                 allowed_candidates=obj.allowed_candidates,
                 has_sorry=obj.has_sorry,
@@ -720,6 +781,14 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             )
         )
         gold = tuple(str(x).strip() for x in (raw_gold or ()) if str(x).strip())
+        raw_legacy_gold = (
+            obj.get("gold_premises_with_tactic_helpers")
+            if obj.get("gold_premises_with_tactic_helpers") is not None
+            else obj.get("used_theorems_with_tactic_helpers")
+        )
+        legacy_gold = tuple(
+            str(x).strip() for x in (raw_legacy_gold or ()) if str(x).strip()
+        )
         tier = str(obj.get("tier") or "standard").strip()
         raw_allowed = obj.get("allowed_candidates")
         allowed_cands = (
@@ -741,6 +810,7 @@ def coerce_goal_record(obj: GoalRecord | Mapping[str, Any] | Any) -> GoalRecord:
             expr_graph=expr_graph,
             split=split,
             gold_premises=gold,
+            gold_premises_with_tactic_helpers=legacy_gold,
             tier=tier,
             allowed_candidates=allowed_cands,
             has_sorry=has_sorry,
@@ -894,14 +964,15 @@ def _extract_goal_exact_idents(goal: GoalRecord) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# Base Finder & Five Simple Premise-Search Baselines
+# Base Finder & Six Simple Premise-Search Baselines
 # ---------------------------------------------------------------------------
 class BasePremiseFinder:
     """Common interface for all Round 8 TEACH premise finders.
 
-    All five finders share identical default `exclude_source_module=False`, identical
-    `PhysProof.Validation.*`-only hard exclusion, and explicit causal candidate-pool
-    filtering via `allowed_candidates`.
+    All six finders share identical default `exclude_source_module=False`, identical
+    `PhysProof.Validation*` / `Mathlib.Tactic*` / `Mathlib.Meta*` hard exclusion,
+    explicit `tactic_meta_constants` exclusion, and causal candidate-pool filtering via
+    `allowed_candidates`.
     """
 
     name: str = "base"
@@ -912,6 +983,7 @@ class BasePremiseFinder:
         *,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
         self.corpus: tuple[PremiseRecord, ...] = tuple(coerce_premise_record(p) for p in corpus)
         self.exclude_source_module: bool = bool(exclude_source_module)
@@ -919,6 +991,9 @@ class BasePremiseFinder:
             frozenset(str(c).strip() for c in allowed_candidates if str(c).strip())
             if allowed_candidates is not None
             else None
+        )
+        self.tactic_meta_constants: frozenset[str] = frozenset(
+            str(c).strip() for c in (tactic_meta_constants or ()) if str(c).strip()
         )
 
     def _resolve_allowed_pool(
@@ -939,6 +1014,8 @@ class BasePremiseFinder:
         allowed_pool: frozenset[str] | None = None,
     ) -> bool:
         if _is_forbidden_module(cand.module) or _is_forbidden_module(cand.name):
+            return True
+        if cand.name in self.tactic_meta_constants:
             return True
         if allowed_pool is not None and cand.name not in allowed_pool:
             return True
@@ -988,11 +1065,13 @@ class BM25Finder(BasePremiseFinder):
         b: float = 0.75,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         if k1 < 0.0 or not (0.0 <= b <= 1.0):
             raise TeachBaselinesError(f"Invalid BM25 parameters: k1={k1!r}, b={b!r}")
@@ -1089,11 +1168,13 @@ class NameMatchFinder(BasePremiseFinder):
         w_namespace: float = 0.15,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         self.w_jaccard: float = float(w_jaccard)
         self.w_ident: float = float(w_ident)
@@ -1225,11 +1306,13 @@ class HybridBM25NameFinder(BasePremiseFinder):
         b: float = 0.75,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         if fusion_mode not in ("rrf", "linear"):
             raise TeachBaselinesError(
@@ -1249,11 +1332,13 @@ class HybridBM25NameFinder(BasePremiseFinder):
             b=b,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         self.name_match = NameMatchFinder(
             self.corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         self.calibrated: bool = False
         self.calibration_summary: dict[str, Any] = {}
@@ -1408,11 +1493,13 @@ class TwoStepSearchFinder(BasePremiseFinder):
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
         strict_imports: bool = False,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
         )
         # Auto-aggregate `module_imports` from corpus records (`theorems.jsonl` / `defs.jsonl`)
         merged_imps: dict[str, set[str]] = {
@@ -1757,20 +1844,26 @@ class MostUsedFinder(BasePremiseFinder):
         min_theorems_for_freq_filter: int = 20,
         exclude_source_module: bool = False,
         allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
     ) -> None:
+        tm_set: set[str] = {str(c).strip() for c in (tactic_meta_constants or ()) if str(c).strip()}
+        ubiq_set: set[str] = set(ubiquitous)
+        if ubiquitous_manifest is not None:
+            for key in ("dropped_all", "core_primitives", "freq_dropped", "tactic_meta_constants"):
+                for item in ubiquitous_manifest.get(key) or ():
+                    if isinstance(item, str) and item.strip():
+                        ubiq_set.add(item.strip())
+                        if key == "tactic_meta_constants":
+                            tm_set.add(item.strip())
+            if "doc_freq_threshold" in ubiquitous_manifest:
+                max_doc_freq_ratio = float(ubiquitous_manifest["doc_freq_threshold"])
+
         super().__init__(
             corpus,
             exclude_source_module=exclude_source_module,
             allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tm_set,
         )
-        ubiq_set: set[str] = set(ubiquitous)
-        if ubiquitous_manifest is not None:
-            for key in ("dropped_all", "core_primitives", "freq_dropped"):
-                for item in ubiquitous_manifest.get(key) or ():
-                    if isinstance(item, str) and item.strip():
-                        ubiq_set.add(item.strip())
-            if "doc_freq_threshold" in ubiquitous_manifest:
-                max_doc_freq_ratio = float(ubiquitous_manifest["doc_freq_threshold"])
 
         self.ubiquitous: frozenset[str] = frozenset(ubiq_set)
         self.max_doc_freq_ratio: float = float(max_doc_freq_ratio)
@@ -1864,6 +1957,191 @@ class MostUsedFinder(BasePremiseFinder):
             if len(out) >= k:
                 break
         return out
+
+
+class SameFileTop10Finder(BasePremiseFinder):
+    """6th simple baseline: ranks premises by usage frequency in strictly earlier theorems of the SAME Lean file.
+
+    Causal ordering uses `other.decl_index < query.decl_index` (from `Lean.declRangeExt`),
+    with deterministic tie-breaking by global training-snapshot usage count then alphabetical
+    name (zero future-theorem leakage). At exam time (`T2`), standalone goal files with no
+    strictly earlier theorems return `[]` gracefully (0-score fallback).
+    """
+
+    name: str = "same_file_top10"
+
+    def __init__(
+        self,
+        corpus: Sequence[PremiseRecord | Mapping[str, Any]],
+        *,
+        earlier_theorems: Sequence[GoalRecord | PremiseRecord | Mapping[str, Any]] | None = None,
+        global_usage_counts: Mapping[str, int] | None = None,
+        ubiquitous: frozenset[str] = CORE_UBIQUITOUS_PRIMITIVES,
+        ubiquitous_manifest: Mapping[str, Any] | None = None,
+        exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
+    ) -> None:
+        tm_set: set[str] = {str(c).strip() for c in (tactic_meta_constants or ()) if str(c).strip()}
+        ubiq_set: set[str] = set(ubiquitous)
+        if ubiquitous_manifest is not None:
+            for key in ("dropped_all", "core_primitives", "freq_dropped", "tactic_meta_constants"):
+                for item in ubiquitous_manifest.get(key) or ():
+                    if isinstance(item, str) and item.strip():
+                        ubiq_set.add(item.strip())
+                        if key == "tactic_meta_constants":
+                            tm_set.add(item.strip())
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tm_set,
+        )
+        self.ubiquitous: frozenset[str] = frozenset(ubiq_set)
+        self._corpus_by_name: dict[str, PremiseRecord] = {rec.name: rec for rec in self.corpus}
+
+        # Deterministic global tie-break counts from explicit map, PremiseRecord.usage_count, and corpus used_theorems.
+        gcounts: Counter[str] = Counter()
+        for rec in self.corpus:
+            if rec.usage_count > 0:
+                gcounts[rec.name] = max(gcounts[rec.name], int(rec.usage_count))
+            for prem in set(rec.used_theorems):
+                gcounts[prem] += 1
+        if global_usage_counts is not None:
+            for k_name, cnt in global_usage_counts.items():
+                gcounts[str(k_name).strip()] = max(0, int(cnt))
+        self.global_usage_counts: dict[str, int] = dict(gcounts)
+
+        # Index per-module theorem premise histories: module -> list[(decl_index, name, used_theorems)]
+        by_mod: dict[str, list[tuple[int, str, tuple[str, ...]]]] = {}
+        seen_mod_decl: set[tuple[str, str]] = set()
+
+        def _add_history(mod: str, name: str, decl_idx: int | None, used: Sequence[str], has_sorry: bool) -> None:
+            m = mod.strip()
+            n = name.strip()
+            if not m or _is_forbidden_module(m) or decl_idx is None or has_sorry:
+                return
+            if (m, n) in seen_mod_decl:
+                return
+            cleaned_used = tuple(
+                sorted(
+                    {
+                        str(p).strip()
+                        for p in used
+                        if str(p).strip()
+                        and str(p).strip() not in self.ubiquitous
+                        and not _is_forbidden_module(str(p).strip())
+                        and not is_tactic_meta_constant(
+                            str(p).strip(), tactic_meta_constants=self.tactic_meta_constants
+                        )
+                    }
+                )
+            )
+            seen_mod_decl.add((m, n))
+            by_mod.setdefault(m, []).append((int(decl_idx), n, cleaned_used))
+
+        for rec in self.corpus:
+            if rec.used_theorems:
+                _add_history(
+                    rec.module,
+                    rec.name,
+                    rec.decl_index,
+                    rec.used_theorems,
+                    has_sorry=("sorryAx" in rec.used_theorems),
+                )
+
+        for raw in earlier_theorems or ():
+            if isinstance(raw, PremiseRecord):
+                _add_history(
+                    raw.module,
+                    raw.name,
+                    raw.decl_index,
+                    raw.used_theorems,
+                    has_sorry=("sorryAx" in raw.used_theorems),
+                )
+            elif isinstance(raw, GoalRecord):
+                _add_history(
+                    raw.source_module,
+                    raw.full_name or raw.theorem_name or raw.goal_id,
+                    raw.decl_index,
+                    raw.gold_premises,
+                    has_sorry=raw.has_sorry,
+                )
+            elif isinstance(raw, Mapping):
+                mod = str(raw.get("module") or raw.get("source_module") or "")
+                nm = str(raw.get("name") or raw.get("full_name") or raw.get("goal_id") or "")
+                didx = _coerce_optional_decl_index(raw.get("decl_index"), context=f"same_file_history:{nm}")
+                used_raw = (
+                    raw.get("used_theorems")
+                    if raw.get("used_theorems") is not None
+                    else raw.get("gold_premises", ())
+                )
+                used_seq = [str(x).strip() for x in (used_raw or ()) if str(x).strip()]
+                has_s = bool(raw.get("has_sorry", False) or raw.get("uses_sorry_ax", False) or ("sorryAx" in used_seq))
+                _add_history(mod, nm, didx, used_seq, has_sorry=has_s)
+
+        for m in by_mod:
+            by_mod[m].sort(key=lambda item: (item[0], item[1]))
+        self._file_history_by_module: dict[str, tuple[tuple[int, str, tuple[str, ...]], ...]] = {
+            m: tuple(items) for m, items in by_mod.items()
+        }
+
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        if k <= 0:
+            return []
+        goal = coerce_goal_record(goal_record)
+        query_mod = goal.source_module.strip()
+        if not query_mod or _is_forbidden_module(query_mod) or goal.decl_index is None:
+            return []
+        history = self._file_history_by_module.get(query_mod)
+        if not history:
+            return []
+
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
+        same_file_counts: Counter[str] = Counter()
+        for other_decl_idx, other_name, other_used in history:
+            # Strict causal guard: ONLY strictly earlier theorems of the SAME Lean file!
+            if other_decl_idx >= goal.decl_index:
+                continue
+            if (goal.full_name and other_name == goal.full_name) or (
+                goal.theorem_name and other_name == goal.theorem_name
+            ):
+                continue
+            for prem in other_used:
+                if prem in self.ubiquitous or prem in self.tactic_meta_constants:
+                    continue
+                if _is_forbidden_module(prem):
+                    continue
+                cand_rec = self._corpus_by_name.get(prem)
+                if cand_rec is not None:
+                    if cand_rec.is_ubiquitous or self._is_excluded(cand_rec, goal, allowed_pool):
+                        continue
+                else:
+                    if allowed_pool is not None and prem not in allowed_pool:
+                        continue
+                    if (goal.full_name and prem == goal.full_name) or (
+                        goal.theorem_name and prem == goal.theorem_name
+                    ):
+                        continue
+                same_file_counts[prem] += 1
+
+        if not same_file_counts:
+            return []
+
+        ranked = sorted(
+            same_file_counts.items(),
+            key=lambda kv: (-kv[1], -self.global_usage_counts.get(kv[0], 0), kv[0]),
+        )
+        return [(name, round(float(cnt), 8)) for name, cnt in ranked[:k]]
+
+
+SameFileTop10 = SameFileTop10Finder
 
 
 # ---------------------------------------------------------------------------
@@ -2836,62 +3114,311 @@ def mrr(
     return 0.0
 
 
+def filter_tactic_meta_premises(
+    premises: Iterable[str],
+    *,
+    tactic_meta_constants: frozenset[str] | set[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Split a premise sequence into `(kept_premises, dropped_tactic_meta_premises)`."""
+    kept: list[str] = []
+    dropped: list[str] = []
+    seen: set[str] = set()
+    for raw in premises:
+        clean = str(raw).strip()
+        if not clean or clean in seen:
+            continue
+        seen.add(clean)
+        if is_tactic_meta_constant(
+            clean,
+            tactic_meta_constants=tactic_meta_constants,
+            const_to_module=const_to_module,
+        ):
+            dropped.append(clean)
+        else:
+            kept.append(clean)
+    return kept, dropped
+
+
+def _record_type_graph_hash(rec: Any) -> str:
+    if isinstance(rec, Mapping):
+        explicit = str(rec.get("type_graph_sha256", "")).strip().lower()
+        if explicit:
+            return explicit
+        graph = rec.get("type_graph") or rec.get("expr_graph") or rec.get("have_goal_type_expr")
+        if isinstance(graph, Mapping) and graph.get("nodes"):
+            return compute_normalized_type_graph_hash(graph)
+        return ""
+    if isinstance(rec, (GoalRecord, PremiseRecord)):
+        if isinstance(rec.expr_graph, Mapping) and rec.expr_graph.get("nodes"):
+            return compute_normalized_type_graph_hash(rec.expr_graph)
+    return ""
+
+
+def collect_normalized_type_graph_hashes(records: Sequence[Any]) -> frozenset[str]:
+    """Collect normalized `type_graph` SHA-256 hashes across a corpus/split."""
+    out: set[str] = set()
+    for rec in records:
+        h = _record_type_graph_hash(rec)
+        if h:
+            out.add(h)
+    return frozenset(out)
+
+
+def deduplicate_t1_against_train(
+    t1_records: Sequence[Any],
+    train_records: Sequence[Any] = (),
+    *,
+    train_type_graph_hashes: Iterable[str] | None = None,
+) -> tuple[list[Any], list[dict[str, str]]]:
+    """Drop any T1 theorem whose normalized `type_graph` hash already appeared in training."""
+    train_hashes: set[str] = {
+        str(h).strip().lower() for h in (train_type_graph_hashes or ()) if str(h).strip()
+    }
+    train_hashes.update(collect_normalized_type_graph_hashes(train_records))
+
+    kept: list[Any] = []
+    dropped: list[dict[str, str]] = []
+    for idx, rec in enumerate(t1_records):
+        h = _record_type_graph_hash(rec)
+        if h and h in train_hashes:
+            if isinstance(rec, Mapping):
+                gid = str(rec.get("name") or rec.get("goal_id") or f"t1_{idx}")
+                mod = str(rec.get("module") or rec.get("source_module") or "")
+            elif isinstance(rec, GoalRecord):
+                gid = rec.full_name or rec.goal_id
+                mod = rec.source_module
+            else:
+                gid = f"t1_{idx}"
+                mod = ""
+            dropped.append({"goal_id": gid, "module": mod, "type_graph_sha256": h})
+        else:
+            kept.append(rec)
+    return kept, dropped
+
+
+def assert_t1_type_graph_dedup(
+    t1_records: Sequence[Any],
+    train_records: Sequence[Any] = (),
+    *,
+    train_type_graph_hashes: Iterable[str] | None = None,
+    context: str = "t1_eval",
+) -> dict[str, Any]:
+    """Fail-closed guard: reject any T1 record whose normalized `type_graph` hash overlaps training."""
+    kept, dropped = deduplicate_t1_against_train(
+        t1_records,
+        train_records,
+        train_type_graph_hashes=train_type_graph_hashes,
+    )
+    if dropped:
+        raise SplitLeakageError(
+            f"{context}: T1 type_graph overlap with training dataset ({len(dropped)} duplicate(s)): "
+            f"{[d['goal_id'] for d in dropped[:8]]}"
+        )
+    return {
+        "ok": True,
+        "checked_count": len(kept),
+        "overlap_count": 0,
+    }
+
+
+def select_t1_cutoff_commit(
+    commit_history: Sequence[Mapping[str, Any]],
+    *,
+    min_distinct_files: int = T1_MIN_DISTINCT_FILES,
+    cutoff_unix_ts: int = T1_CUTOFF_UNIX_TS,
+    snapshot_commit: str = T1_SNAPSHOT_COMMIT,
+) -> dict[str, Any]:
+    """Deterministically apply the pre-registered T1 closing cutoff on post-snapshot `main` commits.
+
+    Includes all non-Validation, non-Tactic/Meta `PhysProof` files touched strictly after
+    `snapshot_commit` up to and including the FIRST `main` commit reaching `>= min_distinct_files`
+    (`25`) distinct files OR `cutoff_unix_ts` (`2027-01-04T00:00:00Z`), whichever comes first.
+    Fails closed with `status = "not_tested_insufficient_files"` if fewer than `25` distinct
+    files exist at the cutoff.
+    """
+    if isinstance(min_distinct_files, bool) or not isinstance(min_distinct_files, int) or min_distinct_files < 1:
+        raise TeachBaselinesError(f"min_distinct_files must be a positive int (got {min_distinct_files!r}).")
+
+    distinct_files: set[str] = set()
+    closing_commit = ""
+    closing_unix_ts: int | None = None
+    commits_included = 0
+    cutoff_reason = "reached_time_cutoff_insufficient_files"
+
+    for row in commit_history:
+        sha = str(row.get("commit", "")).strip().lower()
+        if not sha or sha == snapshot_commit.lower():
+            continue
+        ts = int(row.get("unix_ts", 0))
+        if ts > cutoff_unix_ts:
+            break
+        commits_included += 1
+        closing_commit = sha
+        closing_unix_ts = ts
+        for mod in row.get("new_non_validation_files", row.get("files", ())):
+            m = str(mod).strip()
+            if m and not _is_forbidden_module(m):
+                distinct_files.add(m)
+        if len(distinct_files) >= min_distinct_files:
+            cutoff_reason = "reached_min_files"
+            break
+
+    sufficient = len(distinct_files) >= min_distinct_files
+    status = "ready" if sufficient else "not_tested_insufficient_files"
+    return {
+        "status": status,
+        "sufficient_files": sufficient,
+        "cutoff_reason": cutoff_reason,
+        "snapshot_commit": snapshot_commit,
+        "cutoff_iso": T1_CUTOFF_ISO,
+        "cutoff_unix_ts": cutoff_unix_ts,
+        "min_distinct_files": min_distinct_files,
+        "distinct_files_count": len(distinct_files),
+        "distinct_files": sorted(distinct_files),
+        "commits_included": commits_included,
+        "closing_commit": closing_commit,
+        "closing_unix_ts": closing_unix_ts,
+    }
+
+
+def check_t3_added_theorem_floor(
+    *,
+    g2_added_theorems: int | None,
+    g3_cumulative_added_theorems: int | None,
+    min_g2: int = T3_MIN_NEW_THEOREMS_G2,
+    min_g3: int = T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
+) -> dict[str, Any]:
+    """Fail-closed T3 floor check: requires >= 50 new theorems in G2 and >= 100 cumulative by G3."""
+    if isinstance(g2_added_theorems, bool) or isinstance(g3_cumulative_added_theorems, bool):
+        raise TeachBaselinesError("T3 added theorem counts must be integers, not bool.")
+    g2_val = int(g2_added_theorems) if g2_added_theorems is not None else 0
+    g3_val = int(g3_cumulative_added_theorems) if g3_cumulative_added_theorems is not None else 0
+    meets_g2 = (g2_added_theorems is not None) and (g2_val >= int(min_g2))
+    meets_g3 = (g3_cumulative_added_theorems is not None) and (g3_val >= int(min_g3))
+    meets_floor = bool(meets_g2 and meets_g3)
+    status = "ok" if meets_floor else "not_tested_insufficient_new_theorems"
+    return {
+        "status": status,
+        "meets_floor": meets_floor,
+        "skip_gpu_training": not meets_floor,
+        "g2_added_theorems": g2_added_theorems,
+        "g3_cumulative_added_theorems": g3_cumulative_added_theorems,
+        "min_g2_theorems": int(min_g2),
+        "min_g3_cumulative_theorems": int(min_g3),
+        "meets_g2_floor": meets_g2,
+        "meets_g3_floor": meets_g3,
+    }
+
+
 def evaluate_finder(
     finder: Any,
     goals: Sequence[GoalRecord | Mapping[str, Any]],
     *,
     k: int = 10,
     allowed_candidates_by_goal: Mapping[str, Iterable[str]] | None = None,
+    tactic_meta_constants: Iterable[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
+    filter_tactic_meta_gold: bool = True,
 ) -> dict[str, Any]:
-    """Evaluate any finder, excluding `gold == []` and `sorryAx` records from Recall@k/MRR means."""
+    """Evaluate any finder, excluding `gold == []`, `sorryAx`, and `Mathlib.Tactic*`/`Mathlib.Meta*`.
+
+    Always reports BOTH the primary filtered metrics/counts (tactic/meta excluded) AND the
+    old unfiltered-for-tactic-helpers legacy counts/metrics (`legacy_unfiltered_*`).
+    """
     norm_goals = [coerce_goal_record(g) for g in goals]
     if not norm_goals:
         raise TeachBaselinesError("evaluate_finder requires at least one goal.")
 
+    tm_set: frozenset[str] = frozenset(
+        str(c).strip() for c in (tactic_meta_constants or ()) if str(c).strip()
+    )
+    if hasattr(finder, "tactic_meta_constants"):
+        tm_set = tm_set | frozenset(getattr(finder, "tactic_meta_constants", ()))
+
     recalls: list[float] = []
     mrrs: list[float] = []
+    legacy_recalls: list[float] = []
+    legacy_mrrs: list[float] = []
     evaluated_goal_ids: list[str] = []
     evaluated_modules: list[str] = []
     excluded_goal_ids: list[str] = []
     excluded_empty_gold_count = 0
     excluded_sorry_count = 0
+    excluded_tactic_meta_module_count = 0
+    tactic_meta_gold_dropped_total = 0
+    filtered_gold_premise_count = 0
+    legacy_unfiltered_gold_premise_count = 0
     abstained = 0
 
     for g in norm_goals:
+        if g.source_module and is_tactic_meta_module(g.source_module):
+            excluded_tactic_meta_module_count += 1
+            excluded_goal_ids.append(g.goal_id)
+            continue
         is_sorry = bool(g.has_sorry or ("sorryAx" in g.gold_premises) or ("sorryAx" in g.constants))
-        is_empty_gold = len(g.gold_premises) == 0
         if is_sorry:
             excluded_sorry_count += 1
             excluded_goal_ids.append(g.goal_id)
             continue
-        if is_empty_gold:
-            excluded_empty_gold_count += 1
-            excluded_goal_ids.append(g.goal_id)
-            continue
+
+        legacy_gold = (
+            list(g.gold_premises_with_tactic_helpers)
+            if g.gold_premises_with_tactic_helpers
+            else list(g.gold_premises)
+        )
+        if filter_tactic_meta_gold:
+            filtered_gold, dropped_tm = filter_tactic_meta_premises(
+                g.gold_premises,
+                tactic_meta_constants=tm_set,
+                const_to_module=const_to_module,
+            )
+            tactic_meta_gold_dropped_total += len(dropped_tm)
+        else:
+            filtered_gold = list(g.gold_premises)
 
         goal_allowed = (
             allowed_candidates_by_goal.get(g.goal_id)
             if allowed_candidates_by_goal is not None
             else None
         )
-        if hasattr(finder, "rank"):
-            if goal_allowed is not None:
-                preds = finder.rank(g, k=k, allowed_candidates=goal_allowed)
+        preds: list[tuple[str, float]] | None = None
+        if legacy_gold or filtered_gold:
+            if hasattr(finder, "rank"):
+                if goal_allowed is not None:
+                    preds = finder.rank(g, k=k, allowed_candidates=goal_allowed)
+                else:
+                    preds = finder.rank(g, k=k)
             else:
-                preds = finder.rank(g, k=k)
-        else:
-            preds = finder(g, k)
+                preds = finder(g, k)
+
+        if legacy_gold:
+            assert preds is not None
+            legacy_unfiltered_gold_premise_count += len(legacy_gold)
+            legacy_recalls.append(recall_at_k(preds, legacy_gold, k=k))
+            legacy_mrrs.append(mrr(preds, legacy_gold))
+
+        if len(filtered_gold) == 0:
+            excluded_empty_gold_count += 1
+            excluded_goal_ids.append(g.goal_id)
+            continue
+
+        assert preds is not None
         if not preds:
             abstained += 1
-        recalls.append(recall_at_k(preds, g.gold_premises, k=k))
-        mrrs.append(mrr(preds, g.gold_premises))
+        filtered_gold_premise_count += len(filtered_gold)
+        recalls.append(recall_at_k(preds, filtered_gold, k=k))
+        mrrs.append(mrr(preds, filtered_gold))
         evaluated_goal_ids.append(g.goal_id)
         evaluated_modules.append(g.source_module or g.goal_id)
 
     n_eval = len(recalls)
+    n_legacy = len(legacy_recalls)
     mean_rec = round(sum(recalls) / float(n_eval), 6) if n_eval else 0.0
     mean_m = round(sum(mrrs) / float(n_eval), 6) if n_eval else 0.0
     abst_rate = round(abstained / float(n_eval), 6) if n_eval else 0.0
+    legacy_mean_rec = round(sum(legacy_recalls) / float(n_legacy), 6) if n_legacy else 0.0
+    legacy_mean_m = round(sum(legacy_mrrs) / float(n_legacy), 6) if n_legacy else 0.0
 
     return {
         "finder": getattr(finder, "name", type(finder).__name__),
@@ -2899,6 +3426,14 @@ def evaluate_finder(
         "n_goals": n_eval,
         "excluded_empty_gold_count": excluded_empty_gold_count,
         "excluded_sorry_count": excluded_sorry_count,
+        "excluded_tactic_meta_module_count": excluded_tactic_meta_module_count,
+        "tactic_meta_filtered": bool(filter_tactic_meta_gold),
+        "tactic_meta_gold_dropped_total": tactic_meta_gold_dropped_total,
+        "filtered_gold_premise_count": filtered_gold_premise_count,
+        "legacy_unfiltered_n_goals": n_legacy,
+        "legacy_unfiltered_gold_premise_count": legacy_unfiltered_gold_premise_count,
+        "legacy_unfiltered_mean_recall_at_k": legacy_mean_rec,
+        "legacy_unfiltered_mean_mrr": legacy_mean_m,
         "excluded_goal_ids": excluded_goal_ids,
         "evaluated_goal_ids": evaluated_goal_ids,
         "evaluated_modules": evaluated_modules,
@@ -3129,6 +3664,13 @@ def evaluate_t1_t2_t3_gates(
     t1_candidate_scores: Sequence[float],
     t1_baseline_scores: Sequence[float] | None = None,
     t1_baselines: Mapping[str, Sequence[float]] | None = None,
+    t1_modules: Sequence[str] | None = None,
+    min_t1_files: int = T1_MIN_DISTINCT_FILES,
+    t1_type_graph_dedup_verified: bool = False,
+    tactic_meta_filtered: bool = False,
+    t1_legacy_unfiltered_summary: Mapping[str, Any] | None = None,
+    t2_vs_no_search_b_wins: int,
+    t2_vs_no_search_c_losses: int,
     t2_b_wins: int,
     t2_c_losses: int,
     t2_vs_gated_b_wins: int,
@@ -3138,24 +3680,33 @@ def evaluate_t1_t2_t3_gates(
     g3_scores: Sequence[float],
     g1_scores: Sequence[float],
     g3_ctrl_scores: Sequence[float],
-    t1_modules: Sequence[str] | None = None,
     t3_modules: Sequence[str] | None = None,
+    t3_g2_added_theorems: int | None = None,
+    t3_g3_cumulative_added_theorems: int | None = None,
+    min_t3_g2_theorems: int = T3_MIN_NEW_THEOREMS_G2,
+    min_t3_g3_theorems: int = T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
     prover_model: str | None = None,
     n_boot: int = 10000,
     seed: int = 20270101,
 ) -> dict[str, Any]:
-    """Bundle T1 (all-baselines), T2 (3-arm ungated+gated+stratum), and T3 (g1+g3_ctrl) into a Class-C receipt.
+    """Bundle T1 (fail-closed all-6-baselines), T2 (4-arm), and T3 (floor + ctrl) into a Class-C receipt.
 
-    Enforces:
-      - T1: `cand - base >= +5.0` pp AND 95% paired CI > 0 (+ module-clustered 95% CI > 0 when
-        `t1_modules` provided) against EVERY baseline in `t1_baselines` (all 5 simple baselines)
-        or single `t1_baseline_scores`.
-      - T2: exact two-sided McNemar `p < 0.05` against BOTH `two_step_ungated` (`t2_b_wins`,
-        `t2_c_losses`) AND `two_step_gated` (`t2_vs_gated_b_wins`, `t2_vs_gated_c_losses`), plus
-        stratum safety (`t2_physproof_net_wins > 0` and `t2_mathlib_net_wins >= 0`). Beating
-        `two_step_ungated` without beating `two_step_gated` is classified fail-closed as
-        `ABSTENTION_GATE_ONLY_GAIN` (`meets_t2_gate == False`).
-      - T3 (`t3_self_improvement_gate`): BOTH `g3 - g1 >= +3.0` pp with 95% paired CI > 0 AND
+    Enforces fail-closed:
+      - T1: `cand - base >= +5.0` pp AND both theorem-level and module-clustered 95% paired
+        CIs > 0 against EVERY ONE of the 6 required baselines (`ALL_BASELINE_NAMES`), with
+        `t1_modules` present and covering `>= min_t1_files` (`25` default; else
+        `status = "not_tested_insufficient_files"`), `t1_type_graph_dedup_verified == True`,
+        and `tactic_meta_filtered == True`.
+      - T2 (4 interleaved arms: `no_search`, `two_step_ungated`, `two_step_gated`,
+        `neural_gated`): exact two-sided McNemar `p < 0.05` against ALL THREE control arms
+        (`no_search`, `two_step_ungated`, `two_step_gated`), plus stratum safety
+        (`t2_physproof_net_wins > 0` and `t2_mathlib_net_wins >= 0`). Beating `two_step_*`
+        without beating `no_search` at `p < 0.05` is classified `BEATS_OLD_SEARCH_NOT_NO_SEARCH`
+        (`meets_t2_gate == False`); beating `no_search` and `two_step_ungated` without beating
+        `two_step_gated` is classified `ABSTENTION_GATE_ONLY_GAIN` (`meets_t2_gate == False`).
+      - T3 (`t3_self_improvement_gate`): requires `>= 50` newly proved theorems in `G2` and
+        `>= 100` cumulative by `G3` (else `status = "not_tested_insufficient_new_theorems"` and
+        `meets_t3_gate == False`), AND `g3 - g1 >= +3.0` pp with 95% paired CI > 0 AND
         `g3 - g3_ctrl > 0` with 95% paired CI > 0 (+ module-clustered CIs when `t3_modules` given).
       - Mandatory Class-C receipt invariants (`epistemic_label == "computed_not_proved"`,
         `kernel_authority == 0`, `autonomous_rsi_default_enabled == False`) and fail-closed
@@ -3172,100 +3723,177 @@ def evaluate_t1_t2_t3_gates(
         raise TeachBaselinesError(f"t2_physproof_net_wins must be int (got {t2_physproof_net_wins!r}).")
     if isinstance(t2_mathlib_net_wins, bool) or not isinstance(t2_mathlib_net_wins, int):
         raise TeachBaselinesError(f"t2_mathlib_net_wins must be int (got {t2_mathlib_net_wins!r}).")
+    if isinstance(min_t1_files, bool) or not isinstance(min_t1_files, int) or min_t1_files < 1:
+        raise TeachBaselinesError(f"min_t1_files must be a positive int (got {min_t1_files!r}).")
 
-    # --- T1: Retrieval gate (single baseline OR full all-5-baselines mapping) ---
+    # --- T1: Fail-closed retrieval gate (all 6 baselines + >=25 files + dedup + tactic/meta filter) ---
     if t1_baselines is not None:
         if not t1_baselines:
             raise TeachBaselinesError("t1_baselines mapping must be non-empty.")
-        per_baseline: dict[str, dict[str, Any]] = {}
-        worst_name = ""
-        worst_delta = float("inf")
-        all_t1_ok = True
-        for b_idx, (b_name, b_scores) in enumerate(sorted(t1_baselines.items())):
-            ci_thm = paired_bootstrap_ci(
-                t1_candidate_scores,
-                b_scores,
-                n_boot=n_boot,
-                seed=seed + b_idx,
-                min_delta=T1_MIN_DELTA,
-            )
-            ok_b = bool(ci_thm["meets_t1_gate"])
-            entry: dict[str, Any] = dict(ci_thm)
-            if t1_modules is not None:
-                ci_cl = module_clustered_bootstrap_ci(
-                    t1_candidate_scores,
-                    b_scores,
-                    t1_modules,
-                    n_boot=n_boot,
-                    seed=seed + 100 + b_idx,
-                    min_delta=T1_MIN_DELTA,
-                )
-                entry["module_clustered_ci"] = ci_cl
-                ok_b = bool(ok_b and ci_cl["meets_t1_gate"])
-            entry["passed"] = ok_b
-            per_baseline[str(b_name)] = entry
-            if not ok_b:
-                all_t1_ok = False
-            if ci_thm["observed_delta"] < worst_delta:
-                worst_delta = ci_thm["observed_delta"]
-                worst_name = str(b_name)
-
-        t1_passed = all_t1_ok
-        t1: dict[str, Any] = {
-            "n_baselines_checked": len(per_baseline),
-            "all_5_baselines_checked": len(per_baseline) >= 5,
-            "worst_baseline_name": worst_name,
-            "worst_delta_pp": round(worst_delta * 100.0, 4),
-            "beats_all_baselines": all_t1_ok,
-            "meets_t1_gate": t1_passed,
-            "per_baseline": per_baseline,
-        }
+        provided_baselines: dict[str, Sequence[float]] = {str(k): v for k, v in t1_baselines.items()}
     elif t1_baseline_scores is not None:
-        t1 = paired_bootstrap_ci(
-            t1_candidate_scores, t1_baseline_scores, n_boot=n_boot, seed=seed, min_delta=T1_MIN_DELTA
-        )
-        t1_passed = bool(t1["meets_t1_gate"])
-        if t1_modules is not None:
-            t1_cluster = module_clustered_bootstrap_ci(
-                t1_candidate_scores,
-                t1_baseline_scores,
-                t1_modules,
-                n_boot=n_boot,
-                seed=seed + 100,
-                min_delta=T1_MIN_DELTA,
-            )
-            t1["module_clustered_ci"] = t1_cluster
-            t1_passed = bool(t1_passed and t1_cluster["meets_t1_gate"])
-            t1["meets_t1_gate"] = t1_passed
+        provided_baselines = {"single_baseline": t1_baseline_scores}
     else:
         raise TeachBaselinesError(
-            "evaluate_t1_t2_t3_gates requires either `t1_baselines` or `t1_baseline_scores`."
+            "evaluate_t1_t2_t3_gates requires `t1_baselines` covering all 6 ALL_BASELINE_NAMES."
         )
 
-    # --- T2: 3-arm solve-rate gate (vs `two_step_ungated` AND vs `two_step_gated` + stratum safety) ---
+    t1_failure_reasons: list[str] = []
+    required_baselines = set(ALL_BASELINE_NAMES)
+    missing_baselines = sorted(required_baselines - set(provided_baselines.keys()))
+    all_6_baselines_checked = len(missing_baselines) == 0
+    if not all_6_baselines_checked:
+        t1_failure_reasons.append(f"missing_required_baselines:{missing_baselines}")
+
+    t1_modules_missing = t1_modules is None or len(t1_modules) == 0
+    distinct_t1_files: list[str] = []
+    if not t1_modules_missing:
+        assert t1_modules is not None
+        if len(t1_modules) != len(t1_candidate_scores):
+            raise TeachBaselinesError(
+                f"t1_modules length ({len(t1_modules)}) != t1_candidate_scores length ({len(t1_candidate_scores)})."
+            )
+        distinct_t1_files = sorted(
+            {
+                str(m).strip()
+                for m in t1_modules
+                if str(m).strip() and not _is_forbidden_module(str(m).strip())
+            }
+        )
+    t1_distinct_files_count = len(distinct_t1_files)
+    t1_sufficient_files = (not t1_modules_missing) and (t1_distinct_files_count >= min_t1_files)
+    if t1_modules_missing:
+        t1_failure_reasons.append("missing_t1_modules")
+    elif not t1_sufficient_files:
+        t1_failure_reasons.append(
+            f"insufficient_t1_files:{t1_distinct_files_count}<{min_t1_files}"
+        )
+
+    if t1_type_graph_dedup_verified is not True:
+        t1_failure_reasons.append("t1_type_graph_dedup_not_verified")
+    if tactic_meta_filtered is not True:
+        t1_failure_reasons.append("tactic_meta_not_filtered")
+
+    per_baseline: dict[str, dict[str, Any]] = {}
+    worst_name = ""
+    worst_delta = float("inf")
+    all_t1_ok = True
+    can_cluster = (not t1_modules_missing) and (t1_distinct_files_count >= 2)
+    for b_idx, (b_name, b_scores) in enumerate(sorted(provided_baselines.items())):
+        ci_thm = paired_bootstrap_ci(
+            t1_candidate_scores,
+            b_scores,
+            n_boot=n_boot,
+            seed=seed + b_idx,
+            min_delta=T1_MIN_DELTA,
+        )
+        ok_b = bool(ci_thm["meets_t1_gate"])
+        entry: dict[str, Any] = dict(ci_thm)
+        if can_cluster:
+            assert t1_modules is not None
+            ci_cl = module_clustered_bootstrap_ci(
+                t1_candidate_scores,
+                b_scores,
+                t1_modules,
+                n_boot=n_boot,
+                seed=seed + 100 + b_idx,
+                min_delta=T1_MIN_DELTA,
+            )
+            entry["module_clustered_ci"] = ci_cl
+            ok_b = bool(ok_b and ci_cl["meets_t1_gate"])
+        else:
+            ok_b = False
+        entry["passed"] = ok_b
+        per_baseline[b_name] = entry
+        if not ok_b:
+            all_t1_ok = False
+        if ci_thm["observed_delta"] < worst_delta:
+            worst_delta = ci_thm["observed_delta"]
+            worst_name = b_name
+
+    t1_passed = bool(all_t1_ok)
+    if not all_6_baselines_checked:
+        t1_passed = False
+    if not t1_sufficient_files:
+        t1_passed = False
+    if t1_type_graph_dedup_verified is not True:
+        t1_passed = False
+    if tactic_meta_filtered is not True:
+        t1_passed = False
+
+    if (not t1_modules_missing) and (not t1_sufficient_files):
+        t1_status = "not_tested_insufficient_files"
+    elif t1_modules_missing:
+        t1_status = "not_tested_missing_modules"
+    elif not all_6_baselines_checked:
+        t1_status = "incomplete_baselines"
+    elif t1_type_graph_dedup_verified is not True:
+        t1_status = "unverified_type_graph_dedup"
+    elif tactic_meta_filtered is not True:
+        t1_status = "unfiltered_tactic_meta"
+    elif t1_passed:
+        t1_status = "passed"
+    else:
+        t1_status = "failed"
+
+    t1: dict[str, Any] = {
+        "status": t1_status,
+        "n_baselines_checked": len(per_baseline),
+        "required_baselines": list(ALL_BASELINE_NAMES),
+        "missing_baselines": missing_baselines,
+        "all_6_baselines_checked": all_6_baselines_checked,
+        "t1_distinct_files_count": t1_distinct_files_count,
+        "min_t1_files": min_t1_files,
+        "t1_sufficient_files": t1_sufficient_files,
+        "t1_type_graph_dedup_verified": bool(t1_type_graph_dedup_verified is True),
+        "tactic_meta_filtered": bool(tactic_meta_filtered is True),
+        "t1_cutoff_commit_start": T1_SNAPSHOT_COMMIT,
+        "t1_cutoff_iso": T1_CUTOFF_ISO,
+        "failure_reasons": t1_failure_reasons,
+        "worst_baseline_name": worst_name,
+        "worst_delta_pp": round(worst_delta * 100.0, 4),
+        "beats_all_baselines": bool(all_t1_ok and all_6_baselines_checked),
+        "meets_t1_gate": t1_passed,
+        "per_baseline": per_baseline,
+    }
+    if t1_legacy_unfiltered_summary is not None:
+        t1["legacy_unfiltered_summary"] = dict(t1_legacy_unfiltered_summary)
+
+    # --- T2: 4-arm solve-rate gate (vs `no_search`, `two_step_ungated`, `two_step_gated` + stratum) ---
+    mc_no_search = exact_mcnemar_two_sided(
+        t2_vs_no_search_b_wins, t2_vs_no_search_c_losses, alpha=T2_ALPHA
+    )
     mc_ungated = exact_mcnemar_two_sided(t2_b_wins, t2_c_losses, alpha=T2_ALPHA)
     mc_gated = exact_mcnemar_two_sided(t2_vs_gated_b_wins, t2_vs_gated_c_losses, alpha=T2_ALPHA)
+    beats_no_search = bool(mc_no_search["meets_t2_gate"])
     beats_ungated = bool(mc_ungated["meets_t2_gate"])
     beats_gated = bool(mc_gated["meets_t2_gate"])
     stratum_ok = bool(t2_physproof_net_wins > 0 and t2_mathlib_net_wins >= 0)
-    t2_passed = bool(beats_ungated and beats_gated and stratum_ok)
+    t2_passed = bool(beats_no_search and beats_ungated and beats_gated and stratum_ok)
 
     if t2_passed:
         t2_classification = "LEARNED_RETRIEVAL_WIN"
-    elif beats_ungated and not beats_gated:
+    elif (beats_ungated or beats_gated) and not beats_no_search:
+        t2_classification = "BEATS_OLD_SEARCH_NOT_NO_SEARCH"
+    elif beats_no_search and beats_ungated and not beats_gated:
         t2_classification = "ABSTENTION_GATE_ONLY_GAIN"
-    elif beats_ungated and beats_gated and not stratum_ok:
+    elif beats_no_search and beats_ungated and beats_gated and not stratum_ok:
         t2_classification = "STRATUM_REGRESSION_BLOCKED"
-    elif (t2_c_losses > t2_b_wins and mc_ungated["significant_at_alpha"]) or (
-        t2_vs_gated_c_losses > t2_vs_gated_b_wins and mc_gated["significant_at_alpha"]
+    elif (
+        (t2_vs_no_search_c_losses > t2_vs_no_search_b_wins and mc_no_search["significant_at_alpha"])
+        or (t2_c_losses > t2_b_wins and mc_ungated["significant_at_alpha"])
+        or (t2_vs_gated_c_losses > t2_vs_gated_b_wins and mc_gated["significant_at_alpha"])
     ):
         t2_classification = "PROVER_HURTS"
     else:
         t2_classification = "INCONCLUSIVE_OR_NO_GAIN"
 
     t2: dict[str, Any] = {
+        "required_arms": list(T2_REQUIRED_ARMS),
+        "vs_no_search": mc_no_search,
         "vs_two_step_ungated": mc_ungated,
         "vs_two_step_gated": mc_gated,
+        "beats_no_search": beats_no_search,
         "beats_two_step_ungated": beats_ungated,
         "beats_two_step_gated": beats_gated,
         "t2_physproof_net_wins": t2_physproof_net_wins,
@@ -3275,7 +3903,13 @@ def evaluate_t1_t2_t3_gates(
         "meets_t2_gate": t2_passed,
     }
 
-    # --- T3: Self-improvement gate (`g3 - g1 >= 0.03` AND `g3 - g3_ctrl > 0`, 95% CIs > 0) ---
+    # --- T3: Self-improvement gate (`>=50` G2 / `>=100` G3 floor + `g3 - g1 >= 0.03` + `g3 - g3_ctrl > 0`) ---
+    t3_floor = check_t3_added_theorem_floor(
+        g2_added_theorems=t3_g2_added_theorems,
+        g3_cumulative_added_theorems=t3_g3_cumulative_added_theorems,
+        min_g2=min_t3_g2_theorems,
+        min_g3=min_t3_g3_theorems,
+    )
     t3_vs_g1 = paired_bootstrap_ci(
         g3_scores, g1_scores, n_boot=n_boot, seed=seed + 1, min_delta=T3_MIN_DELTA
     )
@@ -3286,6 +3920,9 @@ def evaluate_t1_t2_t3_gates(
     t3_passed = bool(t3_vs_g1["meets_t3_gate"] and t3_ctrl_beats)
 
     t3_gate: dict[str, Any] = {
+        "status": "passed" if (t3_passed and t3_floor["meets_floor"]) else ("not_tested_insufficient_new_theorems" if not t3_floor["meets_floor"] else "failed"),
+        "added_theorem_floor": t3_floor,
+        "skip_gpu_training": t3_floor["skip_gpu_training"],
         "g3_vs_g1": t3_vs_g1,
         "g3_vs_g3_ctrl": t3_vs_ctrl,
         "beats_g1_by_3pp_ci_gt_zero": bool(t3_vs_g1["meets_t3_gate"]),
@@ -3307,7 +3944,13 @@ def evaluate_t1_t2_t3_gates(
             and t3_ctrl_cl["observed_delta"] > 0.0
             and t3_ctrl_cl["ci_gt_zero"]
         )
-        t3_gate["meets_t3_gate"] = t3_passed
+    if not t3_floor["meets_floor"]:
+        t3_passed = False
+    t3_gate["meets_t3_gate"] = t3_passed
+    if t3_floor["meets_floor"]:
+        t3_gate["status"] = "passed" if t3_passed else "failed"
+    else:
+        t3_gate["status"] = "not_tested_insufficient_new_theorems"
 
     report: dict[str, Any] = {
         "schema": SCHEMA_R8_TEACH_BASELINES,
@@ -3347,14 +3990,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
         "core_ubiquitous_primitives_count": len(CORE_UBIQUITOUS_PRIMITIVES),
         "ubiquitous_doc_freq_threshold": UBIQUITOUS_DOC_FREQ_THRESHOLD,
+        "tactic_meta_module_prefixes": list(TACTIC_META_MODULE_PREFIXES),
+        "t1_min_distinct_files": T1_MIN_DISTINCT_FILES,
+        "t1_cutoff_iso": T1_CUTOFF_ISO,
+        "t2_required_arms": list(T2_REQUIRED_ARMS),
+        "t3_min_new_theorems_g2": T3_MIN_NEW_THEOREMS_G2,
+        "t3_min_new_theorems_g3_cumulative": T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
         "abstention_grid_size": len(ABSTENTION_DOMAIN_FRAC_GRID) * len(ABSTENTION_CONFIDENCE_GRID),
-        "finders": [
-            BM25Finder.name,
-            NameMatchFinder.name,
-            HybridBM25NameFinder.name,
-            TwoStepSearchFinder.name,
-            MostUsedFinder.name,
-        ],
+        "finders": list(ALL_BASELINE_NAMES),
         "reference_mcnemar_5_1": exact_mcnemar_two_sided(5, 1),
         "reference_mcnemar_6_0": exact_mcnemar_two_sided(6, 0),
     }

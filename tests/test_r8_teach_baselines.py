@@ -15,11 +15,18 @@ import unittest
 from campaigns.r8_teach_baselines import (
     ABSTENTION_CONFIDENCE_GRID,
     ABSTENTION_DOMAIN_FRAC_GRID,
+    ALL_BASELINE_NAMES,
     AUTONOMOUS_RSI_DEFAULT_ENABLED,
     CORE_UBIQUITOUS_PRIMITIVES,
     DEFAULT_PRIMITIVE_CONSTANTS,
     EPISTEMIC_LABEL,
     KERNEL_AUTHORITY,
+    T1_CUTOFF_ISO,
+    T1_CUTOFF_UNIX_TS,
+    T1_MIN_DISTINCT_FILES,
+    T2_REQUIRED_ARMS,
+    T3_MIN_NEW_THEOREMS_G2,
+    T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
     UBIQUITOUS_DOC_FREQ_THRESHOLD,
     AbstentionGate,
     AbstentionThresholds,
@@ -29,23 +36,29 @@ from campaigns.r8_teach_baselines import (
     MostUsedFinder,
     NameMatchFinder,
     PremiseRecord,
+    SameFileTop10Finder,
     SplitLeakageError,
     TeachBaselinesError,
     TwoStepSearchFinder,
     anonymize_corpus_and_goal,
     anonymize_corpus_and_goals,
     assert_no_test_split_leakage,
+    assert_t1_type_graph_dedup,
     build_module_imports_map,
+    check_t3_added_theorem_floor,
     coerce_goal_record,
     compute_abstention_features,
+    deduplicate_t1_against_train,
     evaluate_finder,
     evaluate_t1_t2_t3_gates,
     exact_mcnemar_two_sided,
+    filter_tactic_meta_premises,
     main as baselines_cli_main,
     module_clustered_bootstrap_ci,
     mrr,
     paired_bootstrap_ci,
     recall_at_k,
+    select_t1_cutoff_commit,
     split_identifier_tokens,
     verify_expr_graph_isomorphism,
 )
@@ -1347,8 +1360,8 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             exact_mcnemar_two_sided(5, 1, alpha=1.2)
 
     def test_module_clustered_bootstrap_ci_and_positive_t1_t2_t3_gates(self) -> None:
-        base = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
-        modules = [f"PhysProof.Mod{i % 5}" for i in range(len(base))]
+        base = [0.40, 0.50, 0.30, 0.45, 0.55] * 10  # 50 goals across 25 distinct modules
+        modules = [f"PhysProof.Mod{i % 25:02d}" for i in range(len(base))]
         cand_t1 = [min(1.0, x + 0.12) for x in base]
         g3_ctrl = [min(1.0, x + 0.02) for x in base]
         g3 = [min(1.0, x + 0.07) for x in base]
@@ -1360,29 +1373,39 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertTrue(ci1["meets_t1_gate"])
 
         cl1 = module_clustered_bootstrap_ci(cand_t1, base, modules, n_boot=5000, seed=12345)
-        self.assertEqual(cl1["n_clusters"], 5)
+        self.assertEqual(cl1["n_clusters"], 25)
         self.assertAlmostEqual(cl1["observed_delta"], ci1["observed_delta"], places=6)
         self.assertTrue(cl1["ci_gt_zero"])
         self.assertTrue(cl1["meets_t1_gate"])
 
         # Concentrated lift in only 1 of 5 modules has wider module-clustered CI crossing 0
+        small_mods = [f"PhysProof.Mod{i % 5}" for i in range(20)]
         conc_a = [1.0 if i % 5 == 0 else 0.5 for i in range(20)]
         conc_b = [0.5] * 20
-        cl_conc = module_clustered_bootstrap_ci(conc_a, conc_b, modules, n_boot=5000, seed=7)
+        cl_conc = module_clustered_bootstrap_ci(conc_a, conc_b, small_mods, n_boot=5000, seed=7)
         self.assertLessEqual(cl_conc["ci_low"], 0.0)
         self.assertFalse(cl_conc["ci_gt_zero"])
 
-        # Positive control for all-5-baselines T1 + 3-arm T2 (ungated+gated+stratum) + T3 (g1+g3_ctrl) + M5
-        all_five_baselines = {
+        # Positive control for all-6-baselines T1 (>=25 files, dedup, tactic/meta filtered)
+        # + 4-arm T2 (no_search + two_step_ungated + two_step_gated + stratum)
+        # + T3 (>=50 G2 / >=100 G3 + g1 + g3_ctrl) + M5
+        all_six_baselines = {
             "bm25": base,
             "name_match": [max(0.0, x - 0.02) for x in base],
             "hybrid_bm25_name": [min(1.0, x + 0.01) for x in base],
             "two_step_search": [min(1.0, x + 0.02) for x in base],
             "most_used": [max(0.0, x - 0.05) for x in base],
+            "same_file_top10": [min(1.0, x + 0.03) for x in base],
         }
+        self.assertEqual(set(all_six_baselines.keys()), set(ALL_BASELINE_NAMES))
         report = evaluate_t1_t2_t3_gates(
             t1_candidate_scores=cand_t1,
-            t1_baselines=all_five_baselines,
+            t1_baselines=all_six_baselines,
+            t1_modules=modules,
+            t1_type_graph_dedup_verified=True,
+            tactic_meta_filtered=True,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
             t2_b_wins=10,
             t2_c_losses=0,
             t2_vs_gated_b_wins=7,
@@ -1392,20 +1415,28 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             g3_scores=g3,
             g1_scores=base,
             g3_ctrl_scores=g3_ctrl,
-            t1_modules=modules,
             t3_modules=modules,
+            t3_g2_added_theorems=T3_MIN_NEW_THEOREMS_G2,
+            t3_g3_cumulative_added_theorems=T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
             prover_model="Gemini Neon (XHigh)",
             n_boot=2000,
         )
         self.assertTrue(report["all_passed"])
-        self.assertTrue(report["t1_retrieval_gate"]["all_5_baselines_checked"])
+        self.assertEqual(report["t1_retrieval_gate"]["status"], "passed")
+        self.assertTrue(report["t1_retrieval_gate"]["all_6_baselines_checked"])
+        self.assertEqual(report["t1_retrieval_gate"]["t1_distinct_files_count"], 25)
+        self.assertTrue(report["t1_retrieval_gate"]["t1_sufficient_files"])
+        self.assertTrue(report["t1_retrieval_gate"]["t1_type_graph_dedup_verified"])
+        self.assertTrue(report["t1_retrieval_gate"]["tactic_meta_filtered"])
         self.assertTrue(report["t1_retrieval_gate"]["beats_all_baselines"])
         self.assertTrue(report["t1_retrieval_gate"]["meets_t1_gate"])
-        self.assertIn("module_clustered_ci", report["t1_retrieval_gate"]["per_baseline"]["two_step_search"])
+        self.assertIn("module_clustered_ci", report["t1_retrieval_gate"]["per_baseline"]["same_file_top10"])
+        self.assertEqual(report["t2_solve_rate_gate"]["required_arms"], list(T2_REQUIRED_ARMS))
+        self.assertTrue(report["t2_solve_rate_gate"]["beats_no_search"])
         self.assertEqual(report["t2_solve_rate_gate"]["t2_classification"], "LEARNED_RETRIEVAL_WIN")
         self.assertTrue(report["t2_solve_rate_gate"]["meets_t2_gate"])
         self.assertIn("t3_self_improvement_gate", report)
-        self.assertNotIn("t3_abstention_or_delta_gate", report)
+        self.assertEqual(report["t3_self_improvement_gate"]["status"], "passed")
         self.assertTrue(report["t3_self_improvement_gate"]["meets_t3_gate"])
         self.assertTrue(report["t3_self_improvement_gate"]["beats_g3_ctrl_ci_gt_zero"])
         self.assertEqual(report["epistemic_label"], EPISTEMIC_LABEL)
@@ -1419,89 +1450,318 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         with self.assertRaises(TeachBaselinesError):
             module_clustered_bootstrap_ci([0.5, 0.6], [0.4, 0.5], ["OnlyMod", "OnlyMod"])
 
-    def test_t2_abstention_gate_only_gain_rejected(self) -> None:
-        # V2-C2B negative control (also kills `r8_teach_t2_gated_arm_check_disabled` mutant):
-        # vs_ungated = 13-0 (p < 0.05), vs_gated = 1-0 (p = 1.0), physproof = 1, mathlib = 12
-        # -> MUST return `meets_t2_gate == False` and `t2_classification == "ABSTENTION_GATE_ONLY_GAIN"`!
-        g1 = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
+    def _valid_t1_t3_kwargs(self) -> dict:
+        g1 = [0.40, 0.50, 0.30, 0.45, 0.55] * 10
         g3 = [min(1.0, x + 0.12) for x in g1]
         g3_ctrl = [min(1.0, x + 0.02) for x in g1]
+        mods = [f"PhysProof.Mod{i % 25:02d}" for i in range(len(g1))]
+        baselines = {name: list(g1) for name in ALL_BASELINE_NAMES}
+        return {
+            "t1_candidate_scores": g3,
+            "t1_baselines": baselines,
+            "t1_modules": mods,
+            "t1_type_graph_dedup_verified": True,
+            "tactic_meta_filtered": True,
+            "g3_scores": g3,
+            "g1_scores": g1,
+            "g3_ctrl_scores": g3_ctrl,
+            "t3_modules": mods,
+            "t3_g2_added_theorems": 50,
+            "t3_g3_cumulative_added_theorems": 100,
+        }
+
+    def test_t2_abstention_gate_only_gain_rejected(self) -> None:
+        # V2-C2B negative control (also kills `r8_teach_t2_gated_arm_check_disabled` mutant):
+        # vs_no_search = 11-0 (p < 0.05), vs_ungated = 13-0 (p < 0.05), vs_gated = 1-0 (p = 1.0)
+        # -> MUST return `meets_t2_gate == False` and `t2_classification == "ABSTENTION_GATE_ONLY_GAIN"`!
+        kw = self._valid_t1_t3_kwargs()
         report = evaluate_t1_t2_t3_gates(
-            t1_candidate_scores=g3,
-            t1_baseline_scores=g1,
+            **kw,
+            t2_vs_no_search_b_wins=11,
+            t2_vs_no_search_c_losses=0,
             t2_b_wins=13,
             t2_c_losses=0,
             t2_vs_gated_b_wins=1,
             t2_vs_gated_c_losses=0,
             t2_physproof_net_wins=1,
             t2_mathlib_net_wins=12,
-            g3_scores=g3,
-            g1_scores=g1,
-            g3_ctrl_scores=g3_ctrl,
-            n_boot=2000,
+            n_boot=1000,
         )
+        self.assertTrue(report["t2_solve_rate_gate"]["beats_no_search"])
         self.assertTrue(report["t2_solve_rate_gate"]["beats_two_step_ungated"])
         self.assertFalse(report["t2_solve_rate_gate"]["beats_two_step_gated"])
         self.assertFalse(report["t2_solve_rate_gate"]["meets_t2_gate"])
         self.assertEqual(report["t2_solve_rate_gate"]["t2_classification"], "ABSTENTION_GATE_ONLY_GAIN")
         self.assertFalse(report["all_passed"])
 
-        # Stratum regression check: beating both arms overall while regressing on Mathlib (-1) or PhysProof (0) fails T2
+        # Stratum regression check: beating all 3 control arms while regressing on Mathlib (-1) or PhysProof (0) fails T2
         for pp_net, ml_net in ((0, 8), (8, -1)):
             rep_strat = evaluate_t1_t2_t3_gates(
-                t1_candidate_scores=g3,
-                t1_baseline_scores=g1,
+                **kw,
+                t2_vs_no_search_b_wins=10,
+                t2_vs_no_search_c_losses=0,
                 t2_b_wins=10,
                 t2_c_losses=0,
                 t2_vs_gated_b_wins=8,
                 t2_vs_gated_c_losses=0,
                 t2_physproof_net_wins=pp_net,
                 t2_mathlib_net_wins=ml_net,
-                g3_scores=g3,
-                g1_scores=g1,
-                g3_ctrl_scores=g3_ctrl,
                 n_boot=1000,
             )
             self.assertFalse(rep_strat["t2_solve_rate_gate"]["meets_t2_gate"])
             self.assertEqual(rep_strat["t2_solve_rate_gate"]["t2_classification"], "STRATUM_REGRESSION_BLOCKED")
 
-        # All-5-baselines T1 check fails if candidate fails even ONE baseline
+        # All-6-baselines T1 check fails if candidate fails even ONE baseline (e.g. same_file_top10)
+        kw_one_fail = self._valid_t1_t3_kwargs()
+        kw_one_fail["t1_baselines"]["same_file_top10"] = list(kw_one_fail["t1_candidate_scores"])
         rep_one_fail = evaluate_t1_t2_t3_gates(
-            t1_candidate_scores=g3,
-            t1_baselines={"bm25": g1, "name_match": g1, "hybrid_bm25_name": g1, "two_step_search": g3, "most_used": g1},
+            **kw_one_fail,
+            t2_vs_no_search_b_wins=10,
+            t2_vs_no_search_c_losses=0,
             t2_b_wins=10,
             t2_c_losses=0,
             t2_vs_gated_b_wins=7,
             t2_vs_gated_c_losses=0,
             t2_physproof_net_wins=5,
             t2_mathlib_net_wins=2,
-            g3_scores=g3,
-            g1_scores=g1,
-            g3_ctrl_scores=g3_ctrl,
             n_boot=1000,
         )
         self.assertFalse(rep_one_fail["t1_retrieval_gate"]["beats_all_baselines"])
         self.assertFalse(rep_one_fail["t1_retrieval_gate"]["meets_t1_gate"])
         self.assertFalse(rep_one_fail["all_passed"])
 
-    def test_t3_self_improvement_gate_rejects_unbeaten_g3_ctrl_and_banned_models(self) -> None:
-        # Negative control for `r8_teach_t3_ctrl_gate_disabled`:
-        # `g3` beats `g1` by +10 pp, BUT `g3_ctrl` ALSO achieves +10 pp (no real self-improvement!) -> MUST FAIL T3!
-        g1 = [0.40, 0.50, 0.30, 0.45, 0.55, 0.35, 0.60, 0.40, 0.50, 0.45] * 2
-        g3 = [min(1.0, x + 0.10) for x in g1]
-        g3_ctrl_tied = list(g3)
+    def test_t2_beats_old_search_not_no_search_rejected(self) -> None:
+        # Negative control for 4th arm `no_search` (kills `r8_teach_t2_no_search_arm_check_disabled`):
+        # beats two_step_ungated (10-0) AND two_step_gated (8-0) with p < 0.05, BUT fails to beat
+        # no_search (2-1, p = 1.0) -> MUST classify as BEATS_OLD_SEARCH_NOT_NO_SEARCH (NOT T2 YES!).
+        kw = self._valid_t1_t3_kwargs()
         report = evaluate_t1_t2_t3_gates(
-            t1_candidate_scores=g3,
-            t1_baseline_scores=g1,
+            **kw,
+            t2_vs_no_search_b_wins=2,
+            t2_vs_no_search_c_losses=1,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=8,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=1000,
+        )
+        self.assertFalse(report["t2_solve_rate_gate"]["beats_no_search"])
+        self.assertTrue(report["t2_solve_rate_gate"]["beats_two_step_ungated"])
+        self.assertTrue(report["t2_solve_rate_gate"]["beats_two_step_gated"])
+        self.assertFalse(report["t2_solve_rate_gate"]["meets_t2_gate"])
+        self.assertEqual(
+            report["t2_solve_rate_gate"]["t2_classification"],
+            "BEATS_OLD_SEARCH_NOT_NO_SEARCH",
+        )
+        self.assertFalse(report["all_passed"])
+
+    def test_t1_fail_closed_rejects_missing_baselines_missing_or_few_files_dedup_and_tactic_meta(self) -> None:
+        # (a) Missing 1 of 6 baselines (`same_file_top10`) fails closed!
+        kw_5 = self._valid_t1_t3_kwargs()
+        del kw_5["t1_baselines"]["same_file_top10"]
+        rep_5 = evaluate_t1_t2_t3_gates(
+            **kw_5,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
             t2_b_wins=10,
             t2_c_losses=0,
             t2_vs_gated_b_wins=7,
             t2_vs_gated_c_losses=0,
             t2_physproof_net_wins=5,
             t2_mathlib_net_wins=2,
-            g3_scores=g3,
-            g1_scores=g1,
-            g3_ctrl_scores=g3_ctrl_tied,
+            n_boot=500,
+        )
+        self.assertFalse(rep_5["t1_retrieval_gate"]["all_6_baselines_checked"])
+        self.assertEqual(rep_5["t1_retrieval_gate"]["missing_baselines"], ["same_file_top10"])
+        self.assertEqual(rep_5["t1_retrieval_gate"]["status"], "incomplete_baselines")
+        self.assertFalse(rep_5["t1_retrieval_gate"]["meets_t1_gate"])
+        self.assertFalse(rep_5["all_passed"])
+
+        # (b) Missing `t1_modules=None` fails closed!
+        kw_nomod = self._valid_t1_t3_kwargs()
+        kw_nomod["t1_modules"] = None
+        rep_nomod = evaluate_t1_t2_t3_gates(
+            **kw_nomod,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=500,
+        )
+        self.assertEqual(rep_nomod["t1_retrieval_gate"]["status"], "not_tested_missing_modules")
+        self.assertFalse(rep_nomod["t1_retrieval_gate"]["t1_sufficient_files"])
+        self.assertFalse(rep_nomod["t1_retrieval_gate"]["meets_t1_gate"])
+
+        # (c) Fewer than 25 distinct non-Validation files (e.g. 10 files) fails closed as `not_tested_insufficient_files`!
+        kw_few = self._valid_t1_t3_kwargs()
+        kw_few["t1_modules"] = [f"PhysProof.Mod{i % 10:02d}" for i in range(len(kw_few["t1_candidate_scores"]))]
+        rep_few = evaluate_t1_t2_t3_gates(
+            **kw_few,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=500,
+        )
+        self.assertEqual(rep_few["t1_retrieval_gate"]["status"], "not_tested_insufficient_files")
+        self.assertEqual(rep_few["t1_retrieval_gate"]["t1_distinct_files_count"], 10)
+        self.assertFalse(rep_few["t1_retrieval_gate"]["t1_sufficient_files"])
+        self.assertFalse(rep_few["t1_retrieval_gate"]["meets_t1_gate"])
+
+        # (d) `t1_type_graph_dedup_verified=False` fails closed!
+        kw_nodedup = self._valid_t1_t3_kwargs()
+        kw_nodedup["t1_type_graph_dedup_verified"] = False
+        rep_nodedup = evaluate_t1_t2_t3_gates(
+            **kw_nodedup,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=500,
+        )
+        self.assertEqual(rep_nodedup["t1_retrieval_gate"]["status"], "unverified_type_graph_dedup")
+        self.assertFalse(rep_nodedup["t1_retrieval_gate"]["meets_t1_gate"])
+
+        # (e) `tactic_meta_filtered=False` fails closed!
+        kw_notm = self._valid_t1_t3_kwargs()
+        kw_notm["tactic_meta_filtered"] = False
+        rep_notm = evaluate_t1_t2_t3_gates(
+            **kw_notm,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=500,
+        )
+        self.assertEqual(rep_notm["t1_retrieval_gate"]["status"], "unfiltered_tactic_meta")
+        self.assertFalse(rep_notm["t1_retrieval_gate"]["meets_t1_gate"])
+
+    def test_t1_cutoff_commit_and_type_graph_dedup_helpers(self) -> None:
+        # Reaches >= 25 non-Validation files before 2027-01-04T00:00:00Z -> stops at first commit reaching 25
+        commits_enough = [
+            {
+                "commit": "a" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 3600,
+                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(15)]
+                + ["PhysProof.Validation.RootGates", "Mathlib.Tactic.Ring"],
+            },
+            {
+                "commit": "b" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 1800,
+                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(15, 27)],
+            },
+            {
+                "commit": "c" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 600,
+                "new_non_validation_files": ["PhysProof.New99"],
+            },
+        ]
+        res_ok = select_t1_cutoff_commit(commits_enough)
+        self.assertEqual(res_ok["status"], "ready")
+        self.assertEqual(res_ok["cutoff_reason"], "reached_min_files")
+        self.assertEqual(res_ok["closing_commit"], "b" * 40)
+        self.assertEqual(res_ok["distinct_files_count"], 27)
+        self.assertNotIn("PhysProof.New99", res_ok["distinct_files"])
+
+        # Reaches time cutoff with only 12 distinct files -> fail-closed `not_tested_insufficient_files`
+        commits_few = [
+            {
+                "commit": "d" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 100,
+                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(12)],
+            },
+            {
+                "commit": "e" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS + 100,  # strictly past cutoff -> ignored
+                "new_non_validation_files": [f"PhysProof.Late{i:02d}" for i in range(30)],
+            },
+        ]
+        res_few = select_t1_cutoff_commit(commits_few)
+        self.assertEqual(res_few["status"], "not_tested_insufficient_files")
+        self.assertEqual(res_few["distinct_files_count"], 12)
+
+        # type_graph deduplication against training
+        g_dup = _sample_expr_graph("PhysProof.A", "PhysProof.B")
+        g_fresh = _sample_expr_graph("PhysProof.FreshX", "PhysProof.FreshY")
+        train_recs = [{"name": "Train.t0", "module": "PhysProof.Train", "type_graph": g_dup}]
+        t1_recs = [
+            {"name": "T1.dup", "module": "PhysProof.New01", "type_graph": g_dup},
+            {"name": "T1.fresh", "module": "PhysProof.New02", "type_graph": g_fresh},
+        ]
+        kept, dropped = deduplicate_t1_against_train(t1_recs, train_recs)
+        self.assertEqual([r["name"] for r in kept], ["T1.fresh"])
+        self.assertEqual([d["goal_id"] for d in dropped], ["T1.dup"])
+        assert_t1_type_graph_dedup(kept, train_recs)
+        with self.assertRaises(SplitLeakageError):
+            assert_t1_type_graph_dedup(t1_recs, train_recs)
+
+    def test_t3_added_theorem_floor_fail_closed(self) -> None:
+        # < 50 G2 or < 100 cumulative G3 -> `not_tested_insufficient_new_theorems` and `meets_t3_gate == False`
+        self.assertTrue(check_t3_added_theorem_floor(g2_added_theorems=50, g3_cumulative_added_theorems=100)["meets_floor"])
+        for bad_g2, bad_g3 in ((49, 100), (50, 99), (None, 120), (60, None)):
+            chk = check_t3_added_theorem_floor(
+                g2_added_theorems=bad_g2,
+                g3_cumulative_added_theorems=bad_g3,
+            )
+            self.assertEqual(chk["status"], "not_tested_insufficient_new_theorems")
+            self.assertFalse(chk["meets_floor"])
+            self.assertTrue(chk["skip_gpu_training"])
+
+        kw = self._valid_t1_t3_kwargs()
+        kw["t3_g2_added_theorems"] = 49
+        kw["t3_g3_cumulative_added_theorems"] = 90
+        rep = evaluate_t1_t2_t3_gates(
+            **kw,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
+            n_boot=500,
+        )
+        self.assertEqual(rep["t3_self_improvement_gate"]["status"], "not_tested_insufficient_new_theorems")
+        self.assertTrue(rep["t3_self_improvement_gate"]["skip_gpu_training"])
+        self.assertFalse(rep["t3_self_improvement_gate"]["meets_t3_gate"])
+        self.assertFalse(rep["all_passed"])
+
+    def test_t3_self_improvement_gate_rejects_unbeaten_g3_ctrl_and_banned_models(self) -> None:
+        # Negative control for `r8_teach_t3_ctrl_gate_disabled`:
+        # `g3` beats `g1` by +12 pp, BUT `g3_ctrl` ALSO achieves +12 pp (no real self-improvement!) -> MUST FAIL T3!
+        # Keep `t3_modules=None` on this first call so the theorem-level `t3_ctrl_beats` guard is isolated cleanly.
+        kw = self._valid_t1_t3_kwargs()
+        kw["g3_ctrl_scores"] = list(kw["g3_scores"])
+        kw["t3_modules"] = None
+        report = evaluate_t1_t2_t3_gates(
+            **kw,
+            t2_vs_no_search_b_wins=9,
+            t2_vs_no_search_c_losses=0,
+            t2_b_wins=10,
+            t2_c_losses=0,
+            t2_vs_gated_b_wins=7,
+            t2_vs_gated_c_losses=0,
+            t2_physproof_net_wins=5,
+            t2_mathlib_net_wins=2,
             n_boot=2000,
         )
         self.assertTrue(report["t3_self_improvement_gate"]["beats_g1_by_3pp_ci_gt_zero"])
@@ -1514,17 +1774,15 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             with self.subTest(bad_model=bad_model):
                 with self.assertRaises(ModelPolicyViolationError):
                     evaluate_t1_t2_t3_gates(
-                        t1_candidate_scores=g3,
-                        t1_baseline_scores=g1,
+                        **kw,
+                        t2_vs_no_search_b_wins=9,
+                        t2_vs_no_search_c_losses=0,
                         t2_b_wins=10,
                         t2_c_losses=0,
                         t2_vs_gated_b_wins=7,
                         t2_vs_gated_c_losses=0,
                         t2_physproof_net_wins=5,
                         t2_mathlib_net_wins=2,
-                        g3_scores=g3,
-                        g1_scores=g1,
-                        g3_ctrl_scores=g1,
                         prover_model=bad_model,
                         n_boot=500,
                     )
@@ -1538,6 +1796,156 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
             paired_bootstrap_ci([math.nan, 0.5], [0.5, 0.5])
         with self.assertRaises(TeachBaselinesError):
             paired_bootstrap_ci([True, False], [0.0, 1.0])  # type: ignore[list-item]
+
+    def test_same_file_top10_causal_ordering_tiebreak_and_exam_fallback(self) -> None:
+        corpus = [
+            PremiseRecord(name="PhysProof.Defs.lemma_a", module="PhysProof.Defs", usage_count=5),
+            PremiseRecord(name="PhysProof.Defs.lemma_b", module="PhysProof.Defs", usage_count=50),
+            PremiseRecord(name="PhysProof.Defs.lemma_c", module="PhysProof.Defs", usage_count=10),
+            PremiseRecord(name="PhysProof.Defs.future_secret", module="PhysProof.Defs", usage_count=99),
+            PremiseRecord(
+                name="Mathlib.Tactic.Ring.Common.mul_pf_left",
+                module="Mathlib.Tactic.Ring.Common",
+                usage_count=500,
+            ),
+            PremiseRecord(
+                name="Ring.hidden_tactic_helper",
+                module="Mathlib.Algebra.Ring.Basic",
+                usage_count=400,
+            ),
+        ]
+        file_history = [
+            {
+                "module": "PhysProof.Quantum.FileA",
+                "name": "PhysProof.Quantum.FileA.t0",
+                "decl_index": 0,
+                "used_theorems": [
+                    "PhysProof.Defs.lemma_a",
+                    "PhysProof.Defs.lemma_c",
+                    "Mathlib.Tactic.Ring.Common.mul_pf_left",
+                    "Ring.hidden_tactic_helper",
+                ],
+            },
+            {
+                "module": "PhysProof.Quantum.FileA",
+                "name": "PhysProof.Quantum.FileA.t1",
+                "decl_index": 1,
+                "used_theorems": ["PhysProof.Defs.lemma_a", "PhysProof.Defs.lemma_b"],
+            },
+            {
+                "module": "PhysProof.Quantum.FileA",
+                "name": "PhysProof.Quantum.FileA.t_future",
+                "decl_index": 5,
+                "used_theorems": ["PhysProof.Defs.future_secret"],
+            },
+        ]
+        finder = SameFileTop10Finder(
+            corpus,
+            earlier_theorems=file_history,
+            tactic_meta_constants={"Ring.hidden_tactic_helper"},
+        )
+        # Query at decl_index=3 sees ONLY t0 (0) and t1 (1), NEVER t_future (5)!
+        q = GoalRecord(
+            goal_id="q_mid",
+            full_name="PhysProof.Quantum.FileA.t3",
+            source_module="PhysProof.Quantum.FileA",
+            decl_index=3,
+        )
+        ranked = finder.rank(q, k=10)
+        # lemma_a used 2x; lemma_b & lemma_c used 1x each -> tie-broken by global usage (50 > 10)
+        self.assertEqual(
+            [n for n, _ in ranked],
+            ["PhysProof.Defs.lemma_a", "PhysProof.Defs.lemma_b", "PhysProof.Defs.lemma_c"],
+        )
+        self.assertNotIn("PhysProof.Defs.future_secret", [n for n, _ in ranked])
+        self.assertNotIn("Mathlib.Tactic.Ring.Common.mul_pf_left", [n for n, _ in ranked])
+        self.assertNotIn("Ring.hidden_tactic_helper", [n for n, _ in ranked])
+
+        # Standalone exam goal (decl_index=None or new file with no earlier theorems) returns [] gracefully
+        exam_q = GoalRecord(
+            goal_id="exam_standalone",
+            source_module="PhysProof.Exam.Standalone01",
+            decl_index=None,
+        )
+        self.assertEqual(finder.rank(exam_q, k=10), [])
+        first_in_file = GoalRecord(
+            goal_id="q_first",
+            source_module="PhysProof.Quantum.FileA",
+            decl_index=0,
+        )
+        self.assertEqual(finder.rank(first_in_file, k=10), [])
+
+        # All 6 finders exclude Mathlib.Tactic.* / Mathlib.Meta.* and tactic_meta_constants
+        for bfinder in (
+            BM25Finder(corpus, tactic_meta_constants={"Ring.hidden_tactic_helper"}),
+            NameMatchFinder(corpus, tactic_meta_constants={"Ring.hidden_tactic_helper"}),
+            HybridBM25NameFinder(corpus, tactic_meta_constants={"Ring.hidden_tactic_helper"}),
+            TwoStepSearchFinder(corpus, tactic_meta_constants={"Ring.hidden_tactic_helper"}),
+            MostUsedFinder(corpus, tactic_meta_constants={"Ring.hidden_tactic_helper"}),
+            finder,
+        ):
+            res = bfinder.rank(
+                GoalRecord(
+                    goal_id="tm_probe",
+                    statement="theorem tm_probe : Mathlib.Tactic.Ring.Common.mul_pf_left ∧ Ring.hidden_tactic_helper",
+                    constants=("Mathlib.Tactic.Ring.Common.mul_pf_left", "Ring.hidden_tactic_helper"),
+                    source_module="PhysProof.Quantum.FileA",
+                    decl_index=3,
+                ),
+                k=10,
+            )
+            names = [n for n, _ in res]
+            self.assertNotIn("Mathlib.Tactic.Ring.Common.mul_pf_left", names)
+            self.assertNotIn("Ring.hidden_tactic_helper", names)
+
+    def test_evaluate_finder_drops_tactic_meta_and_reports_legacy_unfiltered(self) -> None:
+        kept, dropped = filter_tactic_meta_premises(
+            [
+                "PhysProof.Quantum.real_thm",
+                "Mathlib.Tactic.Ring.Common.mul_pf_left",
+                "Ring.non_prefix_helper",
+            ],
+            tactic_meta_constants={"Ring.non_prefix_helper"},
+        )
+        self.assertEqual(kept, ["PhysProof.Quantum.real_thm"])
+        self.assertEqual(
+            dropped,
+            ["Mathlib.Tactic.Ring.Common.mul_pf_left", "Ring.non_prefix_helper"],
+        )
+
+        # Dummy finder returns ONLY tactic helpers -> 0.0 filtered Recall@10, >0.0 legacy unfiltered Recall@10!
+        dummy = lambda _g, _k: [("Mathlib.Tactic.Ring.Common.mul_pf_left", 1.0)]
+        goals = [
+            GoalRecord(
+                goal_id="g_mixed",
+                source_module="PhysProof.Demo",
+                gold_premises=(
+                    "PhysProof.Quantum.real_thm",
+                    "Mathlib.Tactic.Ring.Common.mul_pf_left",
+                ),
+            ),
+            GoalRecord(
+                goal_id="g_tactic_only",
+                source_module="PhysProof.Demo",
+                gold_premises=("Mathlib.Tactic.Ring.Common.mul_pf_left",),
+            ),
+            GoalRecord(
+                goal_id="g_tactic_mod",
+                source_module="Mathlib.Tactic.Ring.Common",
+                gold_premises=("PhysProof.Quantum.real_thm",),
+            ),
+        ]
+        ev = evaluate_finder(dummy, goals, k=10)
+        self.assertTrue(ev["tactic_meta_filtered"])
+        self.assertEqual(ev["excluded_tactic_meta_module_count"], 1)
+        self.assertEqual(ev["tactic_meta_gold_dropped_total"], 2)
+        self.assertEqual(ev["n_goals"], 1)
+        self.assertEqual(ev["filtered_gold_premise_count"], 1)
+        self.assertEqual(ev["mean_recall_at_k"], 0.0)
+        # Old unfiltered legacy count & score ALWAYS ALSO reported!
+        self.assertEqual(ev["legacy_unfiltered_n_goals"], 2)
+        self.assertEqual(ev["legacy_unfiltered_gold_premise_count"], 3)
+        self.assertAlmostEqual(ev["legacy_unfiltered_mean_recall_at_k"], 0.75, places=6)
 
     def test_cli_dry_run_branch_is_real(self) -> None:
         # Minor #2: no flag prints usage/help (NOT dry-run JSON); `--dry-run` prints JSON receipt
@@ -1557,6 +1965,12 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertEqual(parsed["kernel_authority"], 0)
         self.assertFalse(parsed["autonomous_rsi_default_enabled"])
         self.assertEqual(parsed["core_ubiquitous_primitives_count"], 29)
+        self.assertEqual(parsed["finders"], list(ALL_BASELINE_NAMES))
+        self.assertEqual(parsed["t1_min_distinct_files"], T1_MIN_DISTINCT_FILES)
+        self.assertEqual(parsed["t1_cutoff_iso"], T1_CUTOFF_ISO)
+        self.assertEqual(parsed["t2_required_arms"], list(T2_REQUIRED_ARMS))
+        self.assertEqual(parsed["t3_min_new_theorems_g2"], T3_MIN_NEW_THEOREMS_G2)
+        self.assertEqual(parsed["t3_min_new_theorems_g3_cumulative"], T3_MIN_NEW_THEOREMS_G3_CUMULATIVE)
         self.assertLessEqual(parsed["abstention_grid_size"], 25)
         assert_zero_pii(buf_dry.getvalue(), context="test_cli_dry_run")
 

@@ -217,6 +217,186 @@ class TestUbiquitousFilterAndAllowlist(unittest.TestCase):
                 ],
             )
 
+    def test_tactic_meta_exclusion_positive_control(self) -> None:
+        self.assertTrue(te.is_module_allowed("Mathlib.Algebra.Ring.Basic"))
+        self.assertTrue(te.is_module_allowed("PhysProof.Foundations.BennettReversibility"))
+        self.assertFalse(te.is_tactic_meta_module("Mathlib.Algebra.Ring.Basic"))
+        te.assert_no_tactic_meta_leakage(
+            ["List.foldl_append", "Real.log_le_sub_one_of_pos"],
+            tactic_meta_constants={"Ring.mul_pf_left"},
+            const_to_module={"Nat.ring_helper": "Mathlib.Tactic.Ring.Common"},
+            context="positive_control",
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # Verify .olean discovery splits regular Mathlib vs Mathlib.Tactic*/Mathlib.Meta*
+            m_root = td_p / "packages" / "mathlib" / ".lake" / "build" / "lib" / "lean" / "Mathlib"
+            (m_root / "Algebra").mkdir(parents=True)
+            (m_root / "Tactic" / "Ring").mkdir(parents=True)
+            (m_root / "Meta").mkdir(parents=True)
+            (m_root / "Algebra" / "Basic.olean").write_bytes(b"")
+            (m_root / "Tactic.olean").write_bytes(b"")
+            (m_root / "Tactic" / "Ring" / "Common.olean").write_bytes(b"")
+            (m_root / "Meta" / "NormNum.olean").write_bytes(b"")
+
+            allowed_math = te.discover_modules_in_cache(td_p, libraries=("Mathlib",))
+            self.assertEqual(allowed_math, ["Mathlib.Algebra.Basic"])
+            tm_mods = te.discover_tactic_meta_modules_in_cache(td_p)
+            self.assertEqual(
+                tm_mods,
+                ["Mathlib.Meta.NormNum", "Mathlib.Tactic", "Mathlib.Tactic.Ring.Common"],
+            )
+
+            # Verify build_tactic_meta_constant_set merges JSON dump + defs/theorems + const_to_module
+            dump_path = td_p / "tm_dump.jsonl"
+            dump_path.write_text(
+                json.dumps({"name": "Ring.mul_pf_left", "module": "Mathlib.Tactic.Ring.Common"}) + "\n"
+                + json.dumps({"name": "Nat.norm_num_add", "module": "Mathlib.Meta.NormNum"}) + "\n",
+                encoding="utf-8",
+            )
+            tm_consts, tm_sha = te.build_tactic_meta_constant_set(
+                def_records=[{"name": "Linarith.aux_lem", "module": "Mathlib.Tactic.Linarith"}],
+                const_to_module={"Positivity.core_lem": "Mathlib.Tactic.Positivity"},
+                olean_dump_path=dump_path,
+            )
+            self.assertEqual(
+                tm_consts,
+                ("Linarith.aux_lem", "Nat.norm_num_add", "Positivity.core_lem", "Ring.mul_pf_left"),
+            )
+            self.assertEqual(len(tm_sha), 64)
+
+            # Verify package_dataset drops tactic/meta from used_theorems & locks SHA-256 in ubiquitous_filter.json,
+            # while preserving used_theorems_with_tactic_helpers for secondary legacy reporting!
+            out_dir = td_p / "pkg"
+            thms = [
+                {
+                    "module": "PhysProof.Foundations.Demo",
+                    "name": "PhysProof.Foundations.Demo.real_thm",
+                    "decl_index": 0,
+                    "type_graph": _make_simple_const_graph("Nat"),
+                    "used_theorems_raw": [
+                        "List.foldl_append",
+                        "Mathlib.Tactic.Ring.Common.mul_pf_left",
+                        "Ring.mul_pf_left",
+                        "Eq.refl",
+                    ],
+                }
+            ]
+            meta = te.package_dataset(
+                thms,
+                [],
+                out_dir=out_dir,
+                tactic_meta_constants_path=dump_path,
+                min_theorems_for_freq_filter=100,
+                allow_unverified_smoke=True,
+            )
+            self.assertEqual(meta["tactic_meta_module_prefixes"], ["Mathlib.Tactic", "Mathlib.Meta"])
+            self.assertEqual(meta["total_used_theorems_filtered"], 1)
+            self.assertEqual(meta["total_used_theorems_with_tactic_helpers"], 3)
+            self.assertEqual(meta["total_tactic_meta_premises_dropped"], 2)
+
+            emitted = json.loads((out_dir / "theorems.jsonl").read_text(encoding="utf-8").strip())
+            self.assertEqual(emitted["used_theorems"], ["List.foldl_append"])
+            self.assertEqual(
+                emitted["used_theorems_with_tactic_helpers"],
+                ["List.foldl_append", "Mathlib.Tactic.Ring.Common.mul_pf_left", "Ring.mul_pf_left"],
+            )
+            self.assertEqual(emitted["tactic_meta_dropped_count"], 2)
+
+            uf_data, _ = te.load_ubiquitous_filter(out_dir / "ubiquitous_filter.json")
+            self.assertIn("Ring.mul_pf_left", uf_data["tactic_meta_constants"])
+            self.assertIn("Mathlib.Tactic.Ring.Common.mul_pf_left", uf_data["tactic_meta_constants"])
+            self.assertEqual(len(uf_data["tactic_meta_constants_sha256"]), 64)
+
+            # Verify Lean dump template + scoped dump command
+            self.assertIn("dumpTacticMetaConstants", te.LEAN_EXTRACTOR_SOURCE)
+            self.assertIn("--dump-tactic-meta-constants", te.LEAN_EXTRACTOR_SOURCE)
+            self.assertIn("--modules-file", te.LEAN_EXTRACTOR_SOURCE)
+            cmd = te.build_scoped_tactic_meta_dump_command(
+                "/usr/bin/lean",
+                td_p / "script.lean",
+                out_jsonl=td_p / "out.jsonl",
+                modules_file=td_p / "mods.txt",
+            )
+            self.assertIn("--dump-tactic-meta-constants", cmd)
+
+    def test_tactic_meta_exclusion_rejects_modules_and_leaked_premises(self) -> None:
+        for bad_mod in (
+            "Mathlib.Tactic",
+            "Mathlib.Tactic.Ring.Common",
+            "Mathlib.Meta",
+            "Mathlib.Meta.NormNum",
+        ):
+            self.assertTrue(te.is_tactic_meta_module(bad_mod))
+            self.assertFalse(te.is_module_allowed(bad_mod))
+            with self.assertRaises(te.ExcludedModuleError):
+                te.assert_module_allowed(bad_mod)
+
+        # Prefix-matched tactic/meta constant rejected fail-closed
+        with self.assertRaises(te.TacticMetaLeakageError):
+            te.assert_no_tactic_meta_leakage(
+                ["List.foldl_append", "Mathlib.Tactic.Ring.Common.mul_pf_left"],
+                context="prefix_leak",
+            )
+        with self.assertRaises(te.TacticMetaLeakageError):
+            te.assert_no_tactic_meta_leakage(
+                ["Mathlib.Meta.NormNum.evalAdd"],
+                context="meta_prefix_leak",
+            )
+
+        # Non-prefix constant defined in Mathlib.Tactic.* rejected via tactic_meta_constants / const_to_module
+        with self.assertRaises(te.TacticMetaLeakageError):
+            te.assert_no_tactic_meta_leakage(
+                ["Ring.mul_pf_left"],
+                tactic_meta_constants={"Ring.mul_pf_left"},
+                context="non_prefix_set_leak",
+            )
+        with self.assertRaises(te.TacticMetaLeakageError):
+            te.assert_no_tactic_meta_leakage(
+                ["Nat.ring_helper"],
+                const_to_module={"Nat.ring_helper": "Mathlib.Tactic.Ring.Common"},
+                context="non_prefix_map_leak",
+            )
+
+        # Tampered tactic_meta_constants_sha256 rejected by load_ubiquitous_filter
+        with tempfile.TemporaryDirectory() as td:
+            uf_path = Path(td) / "ubiquitous_filter.json"
+            spec = te.compute_ubiquitous_filter(
+                [
+                    {
+                        "library": "PhysProof",
+                        "module": "PhysProof.Demo",
+                        "name": "PhysProof.Demo.t0",
+                        "type_graph": _make_simple_const_graph(),
+                        "used_theorems_raw": ["Mathlib.Tactic.Ring.Common.mul_pf_left"],
+                    }
+                ]
+            )
+            te.save_ubiquitous_filter(spec, uf_path)
+            raw = json.loads(uf_path.read_text(encoding="utf-8"))
+            raw["tactic_meta_constants_sha256"] = "0" * 64
+            uf_path.write_text(json.dumps(raw), encoding="utf-8")
+            with self.assertRaises(te.TeachExtractError):
+                te.load_ubiquitous_filter(uf_path)
+
+            # Theorem from Mathlib.Tactic.* rejected by package_dataset
+            with self.assertRaises(te.ExcludedModuleError):
+                te.package_dataset(
+                    [
+                        {
+                            "module": "Mathlib.Tactic.Ring.Common",
+                            "name": "Mathlib.Tactic.Ring.Common.mul_pf_left",
+                            "decl_index": 0,
+                            "type_graph": _make_simple_const_graph(),
+                            "used_theorems_raw": [],
+                        }
+                    ],
+                    [],
+                    out_dir=Path(td) / "bad_tm",
+                    allow_unverified_smoke=True,
+                )
+
 
 class TestExprGraphAndHaveSteps(unittest.TestCase):
     def test_expr_graph_validates_and_anonymizes_all_names_hidden(self) -> None:

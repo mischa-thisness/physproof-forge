@@ -1,7 +1,7 @@
 # Round 8 TEACH Pre-Registered Plan: From-Scratch Lean 4 Premise Selection, Abstention Gating, and Manual Generation Progression
 
-- **Job / Lane:** `TEACH` (`TEACH-1` through `TEACH-6`; plan authored in `TEACH-1`, revised after blind plan review by `teach-plan-critic` prior to any training run or exam opening)
-- **Repository / Branch:** `physproof-forge`, branch `gemini/r8-teach-1`
+- **Job / Lane:** `TEACH` (`TEACH-1` through `TEACH-6`; plan authored in `TEACH-1`, revised after blind plan review by `teach-plan-critic` and Claude's 2027-01-01 15:35 PT plan review prior to any training run, hash lock, or exam opening)
+- **Repository / Branch:** `physproof-forge`, branch `gemini/r8-teach-3` (joined from `gemini/r8-teach-1` + `gemini/r8-teach-2`)
 - **Date Pre-Registered:** `2027-01-01` (committed and pushed **before** any model trains or any sealed exam goal is opened)
 - **Pinned `PhysProof` Snapshot Commit:** `1ab3fce0f79c294402562f657bef16579d23e6bf` (`2027-01-01T11:42:34-08:00`, unix timestamp `1798832554`)
 - **Pinned `lake-manifest.json` SHA-256:** `de01a3a34c36d3d9f083bfb0d469223c3ad5c9575bc095d72bac31216c4c7126` (locking `TauCeti` at `5eceea9073037a033fd61c84f586d182422eb7f2` and `mathlib` at `b19a33db3379b26e9dd8e640ee93c4f0548fca0a`)
@@ -17,7 +17,7 @@
 
 ### 1.1 Primary Question
 
-> Can a small from-scratch premise-selection model (`<= 10M` weights, trained without downloaded weights or ready-made language models) learn which earlier theorems in `PhysProof`, `TauCeti`, and `Mathlib` a proof needs, raise blind proving success on sealed goals under a fixed `Gemini Neon (XHigh)` budget (beating both ungated and identically gated two-step search), and gain further across manually promoted generations (`G1 -> G2 -> G3`) when trained on subsequent Lean-checked proofs?
+> Can a small from-scratch premise-selection model (`<= 10M` weights, trained without downloaded weights or ready-made language models) learn which earlier theorems in `PhysProof`, `TauCeti`, and `Mathlib` (excluding `Mathlib.Tactic.*` and `Mathlib.Meta.*` tactic helpers) a proof needs, raise blind proving success on sealed goals under a fixed `Gemini Neon (XHigh)` budget (beating no-search, ungated two-step search, and identically gated two-step search), and gain further across manually promoted generations (`G1 -> G2 -> G3`) when trained on subsequent Lean-checked proofs?
 
 ### 1.2 Grounding in Opened Prior Work & Internal Baseline
 
@@ -48,8 +48,8 @@ Implementation: [`campaigns/r8_teach_extract.py`](../../campaigns/r8_teach_extra
   4. `.olean` mtime bounds and any stale-vs-source modules are recorded in `dataset_metadata.json`.
 - **Hard temporal boundary:** Training for `G1` uses **strictly nothing newer** than `1ab3fce0f79c294402562f657bef16579d23e6bf` (enforced fail-closed by `validate_snapshot_commit`).
 - **Unified candidate & module allowlist (identical across `TEACH-1`, `TEACH-2`, `TEACH-3`, `TEACH-5`):**
-  - **`PhysProof.Validation` and `PhysProof.Validation.*` are excluded everywhere** (enforced fail-closed by `assert_module_allowed`).
-  - **`PhysProof.ThirdParty.*` is included everywhere** alongside all non-Validation `PhysProof.*`, `TauCeti.*`, and `Mathlib.*` modules.
+  - **`PhysProof.Validation`, `PhysProof.Validation.*`, `Mathlib.Tactic`, `Mathlib.Tactic.*`, `Mathlib.Meta`, and `Mathlib.Meta.*` are excluded everywhere** (enforced fail-closed by `assert_module_allowed` and `FORBIDDEN_MODULE_PREFIXES`).
+  - **`PhysProof.ThirdParty.*` is included everywhere** alongside all non-Validation `PhysProof.*`, `TauCeti.*`, and non-Tactic/non-Meta `Mathlib.*` modules.
 - **Module-by-module `.exported` memory safety:** Every extraction invocation loads one module's `.olean` / `.olean.server` / `.olean.private` parts (`readModuleDataParts`), imports dependencies strictly at `OLeanLevel.exported` (`importModulesCore mod.imports (globalLevel := .exported)`), and runs inside a fail-closed cgroup cap (`systemd-run --user --scope -p MemoryMax=12G -p MemorySwapMax=0`, validated by `validate_memory_scoped_command`, which strips shell `# ...` comments before token parsing). Prebuilt `.olean` caches (`~/.cache/physproof-r6/base-lake`, `~/.cache/physproof-r5/base-lake`) are strictly read-only.
 - **Local storage & `<= 8 MiB` chunked transfer:** Extracted JSONL datasets stay strictly local under `~/.cache/physproof-r8/teach-data/` (never committed to git). `chunk_file` splits `theorems.jsonl`, `defs.jsonl`, and `have_steps.jsonl` into pieces strictly `<= 8,388,608` bytes (`8 MiB`) with per-chunk SHA-256 manifests (`chunks_manifest.json`) checked fail-closed on reassembly (`verify_and_reassemble_chunks`).
 
@@ -82,29 +82,39 @@ A constant is classified as auto-generated (`is_auto_generated_constant`) iff an
 
 Component-level matching intentionally preserves real mathematical declarations whose identifiers contain substrings such as `eq_` or `aux` (e.g., `Nat.eq_zero_of_le_zero`, `casimirLamoreauxTest_consistent`).
 
-### 2.4 Unified Multi-Library Ubiquitous-Lemma Filter (`C4`, `C6`)
+### 2.4 Unified Multi-Library Ubiquitous-Lemma & `Mathlib.Tactic`/`Mathlib.Meta` Filter (`C4`, `C6`, Claude 15:35 PT Review #1)
 
-Computed **once** over the unified multi-library snapshot (`PhysProof + TauCeti + Mathlib`, excluding `PhysProof.Validation.*`), written to `ubiquitous_filter.json`, and locked by `UBIQUITOUS_FILTER_SHA256` across every baseline, neural model, `T1` evaluation, and `T3` evaluation:
+Computed **once** over the unified multi-library snapshot (`PhysProof + TauCeti + Mathlib`, excluding `PhysProof.Validation.*`, `Mathlib.Tactic.*`, and `Mathlib.Meta.*`), written to `ubiquitous_filter.json`, and locked by `UBIQUITOUS_FILTER_SHA256` (plus `TACTIC_META_CONSTANTS_SHA256`) across every baseline, neural model, `T1` evaluation, and `T3` evaluation:
 1. **Static core primitive list (`29` constants):**
    `{Eq, Eq.refl, Eq.symm, Eq.trans, Eq.mp, Eq.mpr, Eq.ndrec, Eq.rec, congrArg, congrFun, congr, propext, Classical.choice, Quot.sound, id, Function.comp, And, Or, Not, Iff, Exists, True, False, True.intro, False.elim, rfl, of_eq_true, eq_true, id_eq}`.
 2. **Corpus document-frequency cutoff:** Any constant appearing in strictly **`> 5%`** (`doc_freq / total_theorems > 0.05`) of all theorems in the unified snapshot.
+3. **`Mathlib.Tactic.*` & `Mathlib.Meta.*` exclusion in BOTH training AND scoring (while preserving the old unfiltered count):**
+   - Independent sampling on `35` `PhysProof` files (`751` theorems) showed ~`49%` of raw premise targets were tactic-inserted helpers (such as `Mathlib.Tactic.Ring.Common.mul_pf_left`), letting a fixed 10-helper list gain `+4.7` pp Recall@10.
+   - Every query/candidate theorem whose own `module` is `Mathlib.Tactic`, `Mathlib.Tactic.*`, `Mathlib.Meta`, or `Mathlib.Meta.*` is excluded everywhere.
+   - Every constant whose defining module starts with `Mathlib.Tactic` or `Mathlib.Meta` is collected into a deterministic `tactic_meta_constants` set via `build_tactic_meta_constant_set` — combining the extracted `theorems.jsonl`+`defs.jsonl` `name -> module` map, a fast `< 30 s` `.olean` header scan (`r8_teach_extract.py dump-tactic-meta-constants` / `--dump-tactic-meta-constants` via `readModuleDataParts`, catching tactic helpers defined in `Mathlib.Tactic.*` even under `Nat.*` or `Ring.*` namespaces without re-extracting already extracted modules), and prefix fallback (`Mathlib.Tactic.*` / `Mathlib.Meta.*`) — and locked (`tactic_meta_constants`, count, and `tactic_meta_constants_sha256`) inside `ubiquitous_filter.json`.
+   - `tactic_meta_constants` are stripped from BOTH `used_theorems` training targets (`assert_no_tactic_meta_leakage`) AND `T1`/`T3` scoring gold sets (`evaluate_finder`), while preserving `used_theorems_with_tactic_helpers` on theorem records and ALWAYS ALSO reporting the old unfiltered-for-tactic-helpers counts and Recall@10 (`legacy_unfiltered_*`) alongside the primary filtered score.
 
 ---
 
 ## 3. Competitors, From-Scratch Models, Splits, Hard Negatives & Controls (`TEACH-2`, `TEACH-3`)
 
-### 3.1 Five Simple Competitors & Unified `T1` Evaluation Policy (`C4`, `M4`)
+### 3.1 Six Simple Competitors & Unified `T1` Evaluation Policy (`C4`, `M4`, Claude 15:35 PT Review #2, #3, #6)
 
-Every learned model is benchmarked directly against **all five** simple baselines using the identical `theorems.jsonl` + `defs.jsonl` + `ubiquitous_filter.json` index:
-1. **BM25** lexical search over `statement` and `constants`,
-2. **Name matching** (exact and segmented identifier/namespace overlap),
-3. **BM25 + Name matching** (calibrated lexical + identifier hybrid),
-4. **Present two-step search** (2-hop definition/dependency expansion using `defs.jsonl` `rhs_constants` and `module_imports`),
-5. **Most-used theorems prior** (global unified-snapshot document-frequency ranking).
+Every learned model is benchmarked directly against **all six** simple baselines (`ALL_BASELINE_NAMES`) using the identical `theorems.jsonl` + `defs.jsonl` + `ubiquitous_filter.json` index (with `Mathlib.Tactic.*` / `Mathlib.Meta.*` excluded):
+1. **BM25** (`bm25`): lexical search over `statement` and `constants`,
+2. **Name matching** (`name_match`): exact and segmented identifier/namespace overlap,
+3. **BM25 + Name matching** (`hybrid_bm25_name`): calibrated lexical + identifier hybrid,
+4. **Present two-step search** (`two_step_search`): 2-hop definition/dependency expansion using `defs.jsonl` `rhs_constants` and `module_imports`,
+5. **Most-used theorems prior** (`most_used`): global unified-snapshot document-frequency ranking,
+6. **Same-file top-10 prior** (`same_file_top10`, `SameFileTop10Finder`): ranks candidate premises by how frequently they are used by **strictly earlier theorems of the SAME Lean file** (`other.module == query.source_module` and `other.decl_index < query.decl_index`, using causal `decl_index` ordering from `Lean.declRangeExt`, deterministic tie-break by global count then alphabetical name; strictly zero future-theorem leakage). At exam time (`T2`), uses strictly earlier theorems of the same file ONLY (returning empty / 0-score gracefully on standalone goal files with no earlier theorems).
 
-- **Unified causal exclusion on `T1`:** When scoring any post-snapshot theorem `t`, exclude `t` itself, any theorem declared later in the same module, and any declaration outside `t`'s transitive import cone.
-- **Empty-gold and `sorryAx` accounting on `T1`:** Exclude post-snapshot theorems with `gold == []` (zero non-ubiquitous premises) or `sorryAx` contamination from `T1` Recall@10, and report the exact excluded counts transparently in the `T1` receipt.
-- **Module-clustered uncertainty (`M4`):** Report **both** theorem-level paired bootstrap 95% CIs **and** module-clustered paired bootstrap 95% CIs (`10,000` resamples) on `(Neural - Baseline)` for **every one** of the 5 simple baselines.
+- **Pre-registered `T1` closing cutoff & minimum file count (`>= 25` distinct files):**
+  - "Theorems newer than the snapshot (`1ab3fce0f79c294402562f657bef16579d23e6bf`)" is fixed deterministically (`select_t1_cutoff_commit`) as: all `sorryAx`-free, non-empty-gold, non-`PhysProof.Validation.*`, non-`Mathlib.Tactic.*`/`Mathlib.Meta.*` theorems on `PhysProof` `main` strictly after `1ab3fce0f79c294402562f657bef16579d23e6bf` up to and including the **first `main` commit reaching `>= 25` distinct non-Validation `PhysProof` files OR `2027-01-04T00:00:00Z`**, whichever comes first.
+  - If fewer than **`25`** distinct non-Validation `PhysProof` files exist at the cutoff, `T1` MUST fail closed and output `status = "not_tested_insufficient_files"` (never passing on ~10 files).
+- **`T1` `type_graph` deduplication against training (`deduplicate_t1_against_train` / `assert_t1_type_graph_dedup`):** Drop any `T1` theorem whose normalized `type_graph` SHA-256 hash already appeared in the training dataset (identical to the `T3` dedup firewall).
+- **Unified causal exclusion on `T1`:** When scoring any post-snapshot theorem `t`, exclude `t` itself, any theorem declared at or after `t` in the same module (`decl_index >= t.decl_index`), any `PhysProof.Validation.*` / `Mathlib.Tactic.*` / `Mathlib.Meta.*` premise, and any declaration outside `t`'s transitive import cone.
+- **Empty-gold, `sorryAx`, and dual filtered/unfiltered accounting on `T1`:** Exclude post-snapshot theorems with `gold == []` (after tactic/meta filtering) or `sorryAx` contamination from primary `T1` Recall@10, report the exact excluded counts, and ALWAYS ALSO report the old unfiltered-for-tactic-helpers premise count and Recall@10 (`legacy_unfiltered_*`).
+- **Module-clustered uncertainty & fail-closed gate (`M4`, Review #6):** Report **both** theorem-level paired bootstrap 95% CIs **and** module-clustered paired bootstrap 95% CIs (`10,000` resamples) on `(Neural - Baseline)` for **every one** of the `6` simple baselines. `evaluate_t1_t2_t3_gates` fails closed (`meets_t1_gate == False`) whenever any of the `6` required baselines is missing, `t1_modules` is missing or has `< 25` distinct files, `t1_type_graph_dedup_verified` is not `True`, or `tactic_meta_filtered` is not `True`.
 
 ### 3.2 From-Scratch Neural Models & Mechanical Guards (`TEACH-3`, `M3`, `M5`)
 
@@ -122,6 +132,7 @@ Every learned model is benchmarked directly against **all five** simple baseline
   - Calibrate **`<= 2` scalar parameters** (score threshold and/or margin threshold) on the `40` practice goals — **no high-DoF grid search** (explicitly rejecting 4,096-combo sweeps that overfit `n = 40`).
   - Explicitly recognizes custom definitions in **both `PhysProof` and `TauCeti`** namespaces alongside `Mathlib`.
   - The identical low-DoF abstention gate architecture is also calibrated on the same `40` practice goals for `TwoStepSearch + AbstentionGate` (creating the mandatory `C3` control arm in `T2`).
+- **Atomic checkpoint & metadata writes (Review #7):** Every `torch.save` checkpoint and every JSON/JSONL metadata write in `campaigns/r8_teach_models.py` writes to a sibling `.tmp` file, calls `fsync`, and atomically `os.replace(tmp, path)` so `colab_gpu.py`'s `cp -al` snapshots never capture a half-written checkpoint or metadata file.
 - **Pre-registered training seeds:** `3` fixed seeds (`20270101`, `20270102`, `20270103`); all failed or cut-off runs are reported alongside completed runs.
 
 ### 3.3 Mandatory Scientific Controls (`C2`, `M2`)
@@ -142,18 +153,21 @@ Every learned model is benchmarked directly against **all five** simple baseline
 
 ## 4. Sealed 160-Goal Benchmark, Pre-Eval Freeze, Blind Exam & Manual Generations (`TEACH-4`, `TEACH-5`, `TEACH-6`)
 
-### 4.1 Sealed 160 Goals (`TEACH-4`) & `T3` Contamination Firewall (`C1`)
+### 4.1 Sealed 160 Goals (`TEACH-4`), Training vs Exam Allocation & `T3` Floor (`C1`, Review #4)
 
 - **Size & split:** **160** goals not present in any library, authored across 4 workers:
   - **40 practice goals** (used for low-DoF abstention calibration and Stage-1 verification),
-  - **120 sealed exam goals**: **80 `PhysProof`** goals (requiring `PhysProof` definitions, with up to `40` drawn from real lemmas needed by `ORDER-5`, `AREA-5`, and `AREA-6`) + **40 `Mathlib`-only** goals.
+  - **120 sealed exam goals**: **80 `PhysProof`** goals (requiring `PhysProof` definitions, authored freshly as standalone unseen lemmas) + **40 `Mathlib`-only** goals.
+- **Strict training-vs-exam allocation (Review #4):**
+  - **`ORDER-5`, `AREA-5` (already proved on public branch since 2027-01-01 15:21 PT -> zero exam goals!), and `AREA-6` (plus any other Round 8 Lean lanes) donate ZERO exam goals** and go strictly to `G2`/`G3` training (alongside Lean-verified proofs harvested from non-exam proving runs disjoint from `exam_120` and `T3_eval`).
 - **Disjointness & quality gates:**
-  - Practice and exam goals come from **disjoint modules**; zero overlap with retired `ENGINE-1` `benchmark40`.
+  - Practice and exam goals come from **disjoint modules**; zero overlap with retired `ENGINE-1` `benchmark40` and zero overlap with `ORDER-5`, `AREA-5`, `AREA-6`, or any other Round 8 Lean lane.
   - Every goal compiles cleanly under Lean `v4.37.0` with `sorry`, has been checked against counterexamples, and has been proved once by an author worker who takes no further part in training or evaluation.
   - Both `PRACTICE_40_GOALS_SHA256` and `SEALED_EXAM_120_GOALS_SHA256` are committed and pushed **before** `G1` trains; the exam file stays sealed under `round8/exam/` until `TEACH-5` opens it once.
-- **`T3` evaluation set & contamination firewall (`C1`):**
-  - The **`T3` evaluation set** is explicitly hash-locked before `G1` trains (`T3_EVAL_GOALS_SHA256`): it consists of the pre-`G1` sealed exam goals whose modules and donating lanes are strictly excluded from all `G2`/`G3` training additions (specifically, `G2` and `G3` MUST exclude all modules and lanes donating goals to the `T3` eval set, including `ORDER-5`/`AREA-5`/`AREA-6` if those lanes donate goals to `T3`!).
+- **`T3` evaluation set, contamination firewall & minimum added-theorem floor (`C1`, Review #4):**
+  - The **`T3` evaluation set** is explicitly hash-locked before `G1` trains (`T3_EVAL_GOALS_SHA256`): it consists of pre-`G1` sealed goals strictly disjoint from every `G2`/`G3` training source (including `ORDER-5`, `AREA-5`, `AREA-6`, and non-exam proving runs).
   - Every candidate `G2`/`G3` training addition (theorems, `have` steps, and mined hard negatives) MUST pass fail-closed `assert_disjoint_from_t3_eval(extra_records, t3_eval_manifest)` blocking any overlap on `goal_names`, `modules`, `donating_lanes`, or normalized `type_graph` SHA-256 hashes.
+  - **Fail-closed minimum added-theorem floor (`check_t3_added_theorem_floor` / `check_t3_generation_floor`):** `T3` requires at least **`50`** newly proved theorems in `G2` and **`>= 100`** cumulative newly proved theorems by `G3` (disjoint from `T3_eval` and `exam_120` by module, name, and normalized `type_graph` hash). If fewer than `100` cumulative new theorems are available, `T3` MUST output `"not_tested_insufficient_new_theorems"` and skip `G2`/`G3`/`G3_ctrl` GPU training!
 - **Statistical power context (`n = 120`, exact two-sided McNemar):**
   - At `25%` wins vs `5%` losses: `98%` power; at `20%` vs `8%`: `65%`; at `15%` vs `8%`: `29%`. Non-significance (`p >= 0.05`) is reported honestly as undecided at `n = 120`.
 
@@ -167,15 +181,16 @@ Before scoring final `T1` or opening `round8/exam/` for `TEACH-5`, the lead MUST
 - `VOCAB_SHA256`, and
 - `UBIQUITOUS_FILTER_SHA256`.
 
-### 4.3 Blind Proving Exam (`TEACH-5`) & Execution Hygiene (`C3`, `C7`)
+### 4.3 Blind Proving Exam (`TEACH-5`) & Execution Hygiene (`C3`, `C7`, Review #5)
 
-- **Pre-exam harness prerequisite (`#s` filter fix):** Before `TEACH-5` starts, fix the static prefilter in `forge/prover_swarm.py` (`_TOPLEVEL_EXTRA_CMD_RE`) that falsely rejects Mathlib's `Finset` cardinality notation `#s`.
-- **Three paired arms (all sharing the identical patched `physproof-forge` commit, retrieval cutoff `k`, proof-stripped snippet format, and prompt token cap):**
-  1. `two_step_ungated`: present two-step search (primary baseline from Round 8 spec),
-  2. `two_step_gated` (`C3` control): present two-step search + identically practice-calibrated low-DoF abstention gate,
-  3. `neural_gated` (treatment): frozen primary learned finder + practice-calibrated low-DoF abstention gate.
+- **Pre-exam harness prerequisite (`#s` filter fix):** Before `TEACH-5` starts, fix the static prefilter in `forge/prover_swarm.py` (`_TOPLEVEL_EXTRA_CMD_RE`) that falsely rejects Mathlib's `Finset` cardinality notation `#s` (fixed and mutation-tested).
+- **Four interleaved paired arms (all sharing the identical patched `physproof-forge` commit, retrieval cutoff `k`, proof-stripped snippet format, and prompt token cap):**
+  1. `no_search` (Review #5 zero-retrieval control): prover with ZERO premise search / empty retrieval packet,
+  2. `two_step_ungated`: present two-step search (`TwoStepSearchFinder`, ungated),
+  3. `two_step_gated` (`C3` control): present two-step search + identically practice-calibrated low-DoF `AbstentionGate`,
+  4. `neural_gated` (treatment): frozen primary learned finder + practice-calibrated low-DoF `AbstentionGate`.
 - **Execution hygiene (`C7`):**
-  - **Interleaved randomized per-goal arm ordering:** For each goal `g`, run the paired arms back-to-back in a pre-registered randomized order (seeded by `20270101`) to remove time-of-day and backend-drift confounders.
+  - **Interleaved randomized per-goal arm ordering:** For each goal `g`, run all 4 paired arms back-to-back in a pre-registered randomized order (seeded by `20270101`) to remove time-of-day and backend-drift confounders.
   - **Bounded infrastructure retry + worst-case sensitivity:** Allow up to `2` retries strictly for transient infrastructure failures (network/5xx/rate-limit, logged transparently). If any infrastructure failure remains unresolved, publish both the primary score and a **worst-case sensitivity analysis** counting every unresolved infrastructure failure against `neural_gated`.
   - **Prover model & isolation:** `Gemini Neon (XHigh)` (`run_scope="standard"`, validated by `guards/model_policy.py` and logged on every attempt of every arm), `<= 3` rounds per goal, fresh isolated solver workers seeing only one goal file and their arm's retrieval packet.
   - **Kernel check:** Stock Lean `v4.37.0` typechecking with statement-header SHA-256 pinning and clean `#print axioms` (`{propext, Classical.choice, Quot.sound}` or `{}` for `zero_axiom`).
@@ -183,27 +198,27 @@ Before scoring final `T1` or opening `round8/exam/` for `TEACH-5`, the lead MUST
 ### 4.4 Manual Generation Promotion (`TEACH-6`)
 
 `autonomous_rsi_default_enabled == false` is strictly enforced throughout:
-1. **`G1`:** Trained strictly on the pinned snapshot (`1ab3fce0f79c294402562f657bef16579d23e6bf`, excluding the pre-reserved `Mathlib` reservoir). Lead evaluates `G1` and manually decides whether to launch `G2`.
-2. **`G2` / `G2_ctrl` (manual lead launch):** `G2` adds Lean-checked post-snapshot proofs passing `assert_disjoint_from_t3_eval` + mined hard negatives from `G1`; `G2_ctrl` adds the exact matched count of theorems and `have` steps from the pre-reserved `Mathlib` reservoir under identical optimization budget. Lead inspects before launching `G3`.
-3. **`G3` / `G3_ctrl` (manual lead launch):** Same matched manual protocol on post-`G2` Lean-checked proofs vs the pre-reserved `Mathlib` reservoir. Lead evaluates `T3` on the pre-`G1` sealed `T3` eval set against the **identical frozen pre-`G1` candidate index**.
+1. **`G1`:** Trained strictly on the pinned snapshot (`1ab3fce0f79c294402562f657bef16579d23e6bf`, excluding the pre-reserved `Mathlib` reservoir and `Mathlib.Tactic*`/`Mathlib.Meta*`). Lead evaluates `G1` and manually decides whether to launch `G2`.
+2. **`G2` / `G2_ctrl` (manual lead launch, `>= 50` added-theorem floor):** Requires at least `50` newly proved theorems (from `ORDER-5`/`AREA-5`/`AREA-6` and non-exam proving runs passing `assert_disjoint_from_t3_eval`) and at least `100` cumulative new theorems projected/available by `G3` (otherwise `T3` outputs `"not_tested_insufficient_new_theorems"` and skips `G2`/`G3`/`G3_ctrl` GPU training). `G2` adds those Lean-checked proofs + mined hard negatives from `G1`; `G2_ctrl` adds the exact matched count of theorems and `have` steps from the pre-reserved `Mathlib` reservoir under identical optimization budget. Lead inspects before launching `G3`.
+3. **`G3` / `G3_ctrl` (manual lead launch, `>= 100` cumulative added-theorem floor):** Same matched manual protocol on cumulative `>= 100` newly proved theorems vs the pre-reserved `Mathlib` reservoir. Lead evaluates `T3` on the pre-`G1` sealed `T3` eval set against the **identical frozen pre-`G1` candidate index** (with `Mathlib.Tactic*`/`Mathlib.Meta*` excluded and old unfiltered counts also reported).
 
 ---
 
-## 5. Pre-Registered Pass Marks (`T1`, `T2`, `T3` — Verbatim + Critic Closures)
+## 5. Pre-Registered Pass Marks (`T1`, `T2`, `T3` — Verbatim + Critic & 15:35 PT Closures)
 
 All three marks are fixed before training begins. Any later modification must keep the original mark visible with timestamp and reason.
 
 | Mark | Pre-Registered Pass Criterion (Counts as **YES** iff all clauses hold) |
 | :--- | :--- |
-| **`T1` finding** | On all `sorryAx`-free, non-empty-gold `PhysProof` theorems newer than the snapshot (`1ab3fce0f79c294402562f657bef16579d23e6bf`, excluding `PhysProof.Validation.*`, causal import exclusion applied), the frozen primary model's Recall@10 is **`>= +5` percentage points** above **every one** of the `5` simple search competitors (`BM25`, `NameMatch`, `BM25+Name`, `TwoStepSearch`, `MostUsed`), **and** both theorem-level and module-clustered paired 95% confidence intervals lie strictly **`> 0`**. |
-| **`T2` proving** | On the **120 sealed exam goals** (`Gemini Neon (XHigh)`, `<= 3` rounds per goal, `#s` filter bug fixed, interleaved back-to-back arm order), `neural_gated` beats **BOTH** `two_step_ungated` **AND** the identically practice-calibrated `two_step_gated` control with exact two-sided paired McNemar **`p < 0.05`** on **both** comparisons, **and** achieves **strictly positive net wins (`> 0`)** on the **`80 PhysProof`** stratum **and** **non-negative net wins (`>= 0`)** on the **`40 Mathlib`** stratum (both strata reported separately). If `neural_gated` beats `two_step_ungated` at `p < 0.05` but does **not** beat `two_step_gated` at `p < 0.05`, the pre-registered verdict is **`ABSTENTION_GATE_ONLY_GAIN`** (not a neural-finder `T2` YES). |
-| **`T3` learning from itself** | On the pre-`G1` sealed, contamination-checked `T3` eval set scored against the **identical frozen pre-`G1` candidate index**, **`G3` Recall@10 is `>= +3` percentage points above `G1`** with paired 95% CI strictly **`> 0`**, **and** **`G3` beats the matched `Mathlib`-reservoir control `G3_ctrl`** with paired 95% CI on `(G3 - G3_ctrl)` strictly **`> 0`** (optional secondary `T2`-protocol proving solve rate on the same set reported alongside). |
+| **`T1` finding** | On all `sorryAx`-free, non-empty-gold, non-`PhysProof.Validation.*`, `type_graph`-deduplicated `PhysProof` theorems on `main` strictly after `1ab3fce0f79c294402562f657bef16579d23e6bf` up to and including the first `main` commit reaching `>= 25` distinct non-Validation `PhysProof` files OR `2027-01-04T00:00:00Z` whichever comes first (with `Mathlib.Tactic.*`/`Mathlib.Meta.*` premises excluded and old unfiltered counts also reported; failing closed as `status = "not_tested_insufficient_files"` if `< 25` distinct files exist at cutoff), the frozen primary model's Recall@10 is **`>= +5` percentage points** above **every one** of the **`6`** simple search competitors (`BM25`, `NameMatch`, `BM25+Name`, `TwoStepSearch`, `MostUsed`, `SameFileTop10`), **and** both theorem-level and module-clustered paired 95% confidence intervals lie strictly **`> 0`**. |
+| **`T2` proving** | On the **120 sealed exam goals** (`Gemini Neon (XHigh)`, `<= 3` rounds per goal, `#s` filter bug fixed, 4 interleaved back-to-back arms), `neural_gated` beats **ALL THREE** control arms — **`no_search`**, **`two_step_ungated`**, **AND** the identically practice-calibrated **`two_step_gated`** control — with exact two-sided paired McNemar **`p < 0.05`** on **all three** comparisons, **and** achieves **strictly positive net wins (`> 0`)** on the **`80 PhysProof`** stratum **and** **non-negative net wins (`>= 0`)** on the **`40 Mathlib`** stratum (both strata reported separately). If `neural_gated` beats `two_step_*` without beating `no_search` at `p < 0.05`, the pre-registered verdict is **`BEATS_OLD_SEARCH_NOT_NO_SEARCH`** (not `T2` YES); if it beats `no_search` and `two_step_ungated` at `p < 0.05` without beating `two_step_gated` at `p < 0.05`, the verdict is **`ABSTENTION_GATE_ONLY_GAIN`** (not `T2` YES). |
+| **`T3` learning from itself** | Requires **`>= 50`** newly proved theorems in `G2` and **`>= 100`** cumulative newly proved theorems by `G3` (from `ORDER-5`/`AREA-5`/`AREA-6` and non-exam proving runs, strictly disjoint from `T3_eval` and `exam_120` by module/name/`type_graph`; otherwise outputs `"not_tested_insufficient_new_theorems"` and skips `G2`/`G3`/`G3_ctrl` GPU training). On the pre-`G1` sealed, contamination-checked `T3` eval set scored against the **identical frozen pre-`G1` candidate index** (`Mathlib.Tactic.*`/`Mathlib.Meta.*` excluded), **`G3` Recall@10 is `>= +3` percentage points above `G1`** with paired 95% CI strictly **`> 0`**, **and** **`G3` beats the matched `Mathlib`-reservoir control `G3_ctrl`** with paired 95% CI on `(G3 - G3_ctrl)` strictly **`> 0`** (optional secondary `T2`-protocol proving solve rate on the same set reported alongside). |
 
 ### Decision & Reporting Rules
 
-- **`T2` decides engine adoption.** If `T1` is YES and `T2` is NO, the required conclusion is: *"It finds the theorems better, and we cannot show that it proves more."* If `neural_gated` beats `two_step_ungated` at `p < 0.05` without beating `two_step_gated` at `p < 0.05`, the required classification is **`ABSTENTION_GATE_ONLY_GAIN`** (attributing the gain to the abstention gate rather than learned premise retrieval, NOT a neural-finder `T2` YES).
+- **`T2` decides engine adoption.** If `T1` is YES and `T2` is NO, the required conclusion is: *"It finds the theorems better, and we cannot show that it proves more."* If `neural_gated` beats `two_step_*` without beating `no_search` at `p < 0.05`, the required classification is **`BEATS_OLD_SEARCH_NOT_NO_SEARCH`** (NOT `T2` YES). If `neural_gated` beats `no_search` and `two_step_ungated` at `p < 0.05` without beating `two_step_gated` at `p < 0.05`, the required classification is **`ABSTENTION_GATE_ONLY_GAIN`** (attributing the gain to the abstention gate rather than learned premise retrieval, NOT `T2` YES).
 - Never claim the system "improves itself" unless **`T3` is YES**.
-- A clear NO on `T1`, `T2`, or `T3` is a complete, publishable result reported with the same rigor as a YES, including per-stratum (`80 PhysProof` vs `40 Mathlib`) numbers, abstention rates, matched anonymized-from-scratch ablation numbers, worst-case infra-failure sensitivity, and every failed or aborted run.
+- A clear NO (or fail-closed `"not_tested_insufficient_files"` / `"not_tested_insufficient_new_theorems"`) on `T1`, `T2`, or `T3` is a complete, publishable result reported with the same rigor as a YES, including per-stratum (`80 PhysProof` vs `40 Mathlib`) numbers, filtered vs legacy unfiltered-tactic-helper counts, abstention rates, matched anonymized-from-scratch ablation numbers, worst-case infra-failure sensitivity, and every failed or aborted run.
 - If `T2` is YES, propose the learned finder for `physproof-forge` engine integration; Claude reviews and decides at landing.
 
 ---
@@ -222,6 +237,7 @@ All three marks are fixed before training begins. Any later modification must ke
 | `DEFS_JSONL_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_FROM_dataset_metadata.json_BEFORE_FIRST_TRAIN>` |
 | `HAVE_STEPS_JSONL_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_FROM_dataset_metadata.json_BEFORE_FIRST_TRAIN>` |
 | `UBIQUITOUS_FILTER_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_FROM_ubiquitous_filter.json_BEFORE_FIRST_TRAIN>` |
+| `TACTIC_META_CONSTANTS_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_OF_Mathlib_Tactic_Meta_CONSTANTS_BEFORE_FIRST_TRAIN>` |
 | `MATHLIB_RESERVOIR_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_OF_HELD_OUT_MATHLIB_RESERVOIR_BEFORE_FIRST_TRAIN>` |
 | `PRACTICE_40_GOALS_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_FROM_TEACH4_PRACTICE_SEAL_BEFORE_FIRST_TRAIN>` |
 | `SEALED_EXAM_120_GOALS_SHA256` | Pre-`G1` Train | `PENDING` | `<FILL_64_HEX_FROM_TEACH4_EXAM_SEAL_BEFORE_FIRST_TRAIN>` |
@@ -235,7 +251,7 @@ All three marks are fixed before training begins. Any later modification must ke
 - **Stage CU estimates (pre-trial estimates under Mischa's Round 8 existing-CU approval; updated after `RUN-1` measured rates):**
   - Stage 1 (end-to-end 1/10-scale pipeline & trap checks): `100 CU`
   - Stage 2 (architecture sweep, hard negatives, abstention gate, matched anonymized-from-scratch ablation, `G2`/`G2_ctrl`): `400 CU`
-  - Stage 3 (final models, blind 120-goal 3-arm exam, `G3`/`G3_ctrl`): `200 CU`
+  - Stage 3 (final models, blind 120-goal 4-arm exam, `G3`/`G3_ctrl`): `200 CU`
   - Total estimated budget: `700 CU` (stop-and-report at the end of every stage and whenever a stage reaches `1.5x` its estimate).
 
 ---
@@ -246,8 +262,9 @@ Every dataset build, split, and receipt must pass all mechanical fail-closed gua
 
 1. **Zero Auto-Generated Answer Leakage (`assert_no_autogen_leakage`):** Rejects any theorem or `have`-step answer list containing a Lean compiler-generated or `_private` constant.
 2. **Zero `sorryAx` Leakage (`assert_no_sorry_ax`):** Rejects any theorem or `have`-step record tainted by `sorryAx` directly or via looked-through helpers.
-3. **Unified Module Allowlist (`assert_module_allowed`):** Excludes `PhysProof.Validation.*` everywhere while including `PhysProof.ThirdParty.*`, other `PhysProof.*`, `TauCeti.*`, and `Mathlib.*`.
+3. **Unified Module Allowlist & `Mathlib.Tactic*`/`Mathlib.Meta*` Exclusion (`assert_module_allowed`, `assert_no_tactic_meta_leakage`):** Excludes `PhysProof.Validation.*`, `Mathlib.Tactic.*`, and `Mathlib.Meta.*` modules and target premises everywhere while including `PhysProof.ThirdParty.*`, other `PhysProof.*`, `TauCeti.*`, and non-tactic/meta `Mathlib.*`, and preserving old unfiltered counts for secondary reporting.
 4. **Snapshot Commit & `.olean` Provenance Lock (`validate_snapshot_commit`, `verify_olean_provenance`):** Rejects missing, malformed, mismatched, or post-snapshot (`> 1798832554`) commits and enforces exact `lake-manifest.json` SHA-256 (`de01a3a3...`).
-5. **Module-Grouped `train`/`val` & `T3` Disjointness (`assert_disjoint_modules`, `assert_disjoint_from_t3_eval`):** Blocks sibling-theorem / `have`-step leakage across `train`/`val` and blocks any `G2`/`G3` record overlapping `T3` goal names, modules, donating lanes, or normalized `type_graph` hashes.
-6. **Memory-Capped Local Extraction Scope (`validate_memory_scoped_command`):** Strips shell `# ...` comments before token checks and rejects any unscoped `lean --run` call lacking `systemd-run --user --scope` with `MemoryMax<=12G` and `MemorySwapMax=0`.
-7. **Chunk Integrity, Metadata & Zero-PII (`chunk_file`, `verify_and_reassemble_chunks`, `validate_dataset_metadata`, `guards.spdx_audit`):** Enforces `<= 8 MiB` chunks, contiguous indices, exact per-chunk & full SHA-256 checks, `kernel_authority == 0`, `epistemic_label == "computed_not_proved"`, `autonomous_rsi_default_enabled == False`, locked `ubiquitous_filter_sha256`, `pyproject.toml` `dependencies == []`, and `assert_zero_pii`.
+5. **Module-Grouped `train`/`val`, `T1` `type_graph` Dedup & `T3` Disjointness (`assert_disjoint_modules`, `assert_t1_type_graph_dedup`, `assert_disjoint_from_t3_eval`):** Blocks sibling-theorem / `have`-step leakage across `train`/`val`, drops any `T1` theorem whose normalized `type_graph` hash overlaps training, and blocks any `G2`/`G3` record overlapping `T3` goal names, modules, donating lanes, or normalized `type_graph` hashes.
+6. **Fail-Closed `T1`/`T2`/`T3` Gate Evaluator (`evaluate_t1_t2_t3_gates`):** Rejects `< 6` baselines, missing `t1_modules` or `< 25` distinct `T1` files (`status = "not_tested_insufficient_files"`), unverified `T1` `type_graph` dedup, unfiltered tactic/meta targets, missing/unbeaten `no_search` or `two_step_gated` arms in `T2`, and `< 50` (`G2`) / `< 100` (`G3` cumulative) added theorems in `T3` (`status = "not_tested_insufficient_new_theorems"`).
+7. **Memory-Capped Local Extraction Scope & Atomic Checkpoints (`validate_memory_scoped_command`, `_atomic_torch_save`, `_atomic_write_text`):** Strips shell `# ...` comments before token checks, rejects any unscoped `lean --run` call lacking `systemd-run --user --scope` with `MemoryMax<=12G` and `MemorySwapMax=0`, and writes every checkpoint and JSON metadata artifact via `.tmp` + `fsync` + atomic `os.replace`.
+8. **Chunk Integrity, Metadata & Zero-PII (`chunk_file`, `verify_and_reassemble_chunks`, `validate_dataset_metadata`, `guards.spdx_audit`):** Enforces `<= 8 MiB` chunks, contiguous indices, exact per-chunk & full SHA-256 checks, `kernel_authority == 0`, `epistemic_label == "computed_not_proved"`, `autonomous_rsi_default_enabled == False`, locked `ubiquitous_filter_sha256` & `tactic_meta_constants_sha256`, `pyproject.toml` `dependencies == []`, and `assert_zero_pii`.

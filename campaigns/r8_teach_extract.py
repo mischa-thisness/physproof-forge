@@ -4,8 +4,10 @@
 Extracts deterministic premise-selection training datasets from prebuilt Lean 4
 (`leanprover/lean4:v4.37.0`) `.olean` / `.olean.private` files across `PhysProof`
 (excluding `PhysProof.Validation.*`, including `PhysProof.ThirdParty.*`), `TauCeti`,
-and `Mathlib`, strictly module-by-module at `.exported` import level inside a
-`MemoryMax=12G` / `MemorySwapMax=0` cgroup scope (preventing whole-library 24 GB OOMs).
+and `Mathlib` (excluding `Mathlib.Tactic.*` and `Mathlib.Meta.*` modules and
+tactic-inserted helper constants), strictly module-by-module at `.exported` import
+level inside a `MemoryMax=12G` / `MemorySwapMax=0` cgroup scope (preventing
+whole-library 24 GB OOMs).
 
 Architecture & Non-Negotiable Invariants:
   - Pure Python >= 3.10 standard library (`pyproject.toml` dependencies == `[]`).
@@ -25,9 +27,11 @@ Architecture & Non-Negotiable Invariants:
     `module_imports`) alongside `type_graph`, and `defs.jsonl` exports non-`Prop`
     `def`/`abbrev`/`structure`/`inductive`/`class` signatures + `rhs_constants`.
   - Auto-generated Lean constants are looked through recursively and NEVER emitted
-    as target answers; the fixed ubiquitous-lemma filter drops the 29 core primitives
-    plus every constant appearing in strictly `> 5%` of the unified multi-library
-    snapshot (`ubiquitous_filter.json` SHA-256 locked).
+    as target answers; the fixed ubiquitous-lemma filter drops the 29 core primitives,
+    every constant appearing in strictly `> 5%` of the unified multi-library snapshot,
+    and every premise defined in `Mathlib.Tactic.*` / `Mathlib.Meta.*` (`tactic_meta_constants`
+    locked with SHA-256 inside `ubiquitous_filter.json`), while preserving
+    `used_theorems_with_tactic_helpers` for secondary legacy reporting.
   - Dataset files are chunked to `<= 8 MiB` with per-chunk SHA-256 manifests and
     fail-closed reassembly verification for Colab transfer.
 """
@@ -47,7 +51,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from guards.pple_receipt import assert_zero_pii
 
@@ -58,6 +62,7 @@ SCHEMA_VERSION = "physproof-r8-teach-extract/v1"
 CHUNKS_MANIFEST_SCHEMA = "physproof-r8-teach-chunks/v1"
 EXTRACTION_STATE_SCHEMA = "physproof-r8-teach-state/v1"
 UBIQUITOUS_FILTER_SCHEMA = "physproof-r8-teach-ubiquitous-filter/v1"
+TACTIC_META_CONSTANTS_SCHEMA = "physproof-r8-teach-tactic-meta-constants/v1"
 PROVENANCE_SCHEMA = "physproof-r8-teach-olean-provenance/v1"
 
 SNAPSHOT_COMMIT = "1ab3fce0f79c294402562f657bef16579d23e6bf"
@@ -82,7 +87,11 @@ DEFAULT_MAX_HAVE_STEPS_PER_THEOREM = 128
 UBIQUITOUS_DOC_FREQ_THRESHOLD = 0.05  # > 5% of all theorems in unified snapshot
 
 ALLOWED_LIBRARIES: frozenset[str] = frozenset({"PhysProof", "TauCeti", "Mathlib"})
-EXCLUDED_MODULE_PREFIXES: tuple[str, ...] = ("PhysProof.Validation",)
+TACTIC_META_MODULE_PREFIXES: tuple[str, ...] = ("Mathlib.Tactic", "Mathlib.Meta")
+EXCLUDED_MODULE_PREFIXES: tuple[str, ...] = (
+    "PhysProof.Validation",
+    *TACTIC_META_MODULE_PREFIXES,
+)
 
 CORE_UBIQUITOUS_PRIMITIVES: frozenset[str] = frozenset(
     {
@@ -236,7 +245,11 @@ class SorryAxLeakageError(TeachExtractError):
 
 
 class ExcludedModuleError(TeachExtractError):
-    """Raised if a disallowed module (e.g. `PhysProof.Validation.*`) is supplied."""
+    """Raised if a disallowed module (e.g. `PhysProof.Validation.*`, `Mathlib.Tactic.*`, `Mathlib.Meta.*`) is supplied."""
+
+
+class TacticMetaLeakageError(TeachExtractError):
+    """Raised if a `Mathlib.Tactic.*` or `Mathlib.Meta.*` premise leaks into emitted training/scoring targets."""
 
 
 class SnapshotLeakageError(TeachExtractError):
@@ -268,14 +281,75 @@ class ExprGraphValidationError(TeachExtractError):
 
 
 # ---------------------------------------------------------------------------
-# Unified Module Allowlist (`PhysProof.Validation.*` excluded; `ThirdParty.*` included)
+# Unified Module Allowlist (`PhysProof.Validation.*` & `Mathlib.{Tactic,Meta}.*` excluded)
 # ---------------------------------------------------------------------------
+def is_tactic_meta_module(module_name: str) -> bool:
+    """Return True iff `module_name` is `Mathlib.Tactic`, `Mathlib.Meta`, or any submodule thereof."""
+    if not isinstance(module_name, str):
+        return False
+    m = module_name.strip()
+    if not m:
+        return False
+    return any(m == pref or m.startswith(pref + ".") for pref in TACTIC_META_MODULE_PREFIXES)
+
+
+def is_tactic_meta_constant(
+    name: str,
+    *,
+    tactic_meta_constants: frozenset[str] | set[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True iff `name` is a tactic/meta helper defined in `Mathlib.Tactic.*` or `Mathlib.Meta.*`.
+
+    Checks in order:
+      1. Explicit `tactic_meta_constants` membership (catches helpers living under non-`Mathlib.Tactic`
+         namespaces such as `Nat.*` or `Ring.*` that are defined inside `Mathlib.Tactic.*` `.olean`s),
+      2. `const_to_module` lookup against `is_tactic_meta_module`,
+      3. Prefix fallback (`Mathlib.Tactic` / `Mathlib.Tactic.*` / `Mathlib.Meta` / `Mathlib.Meta.*`).
+    """
+    if not isinstance(name, str):
+        return False
+    s = name.strip()
+    if not s:
+        return False
+    if tactic_meta_constants is not None and s in tactic_meta_constants:
+        return True
+    if const_to_module is not None:
+        mod = const_to_module.get(s, "")
+        if mod and is_tactic_meta_module(mod):
+            return True
+    return any(s == pref or s.startswith(pref + ".") for pref in TACTIC_META_MODULE_PREFIXES)
+
+
+def assert_no_tactic_meta_leakage(
+    answers: Sequence[str],
+    *,
+    tactic_meta_constants: frozenset[str] | set[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
+    context: str = "theorem_answers",
+) -> None:
+    """Fail-closed guard: reject any emitted target answer defined in `Mathlib.Tactic.*` or `Mathlib.Meta.*`."""
+    leaked_tactic_meta = [
+        c
+        for c in answers
+        if is_tactic_meta_constant(
+            c,
+            tactic_meta_constants=tactic_meta_constants,
+            const_to_module=const_to_module,
+        )
+    ]
+    if leaked_tactic_meta:
+        raise TacticMetaLeakageError(
+            f"Mathlib.Tactic/Mathlib.Meta premise leakage in {context}: {leaked_tactic_meta[:8]}"
+        )
+
+
 def is_module_allowed(module_name: str) -> bool:
     """Return True iff `module_name` is permitted by the unified Round-8 TEACH allowlist.
 
-    Excludes `PhysProof.Validation` and `PhysProof.Validation.*` everywhere,
-    while keeping `PhysProof.ThirdParty.*`, other `PhysProof.*`, `TauCeti.*`,
-    and `Mathlib.*` included consistently across TEACH-1/2/3/5.
+    Excludes `PhysProof.Validation*`, `Mathlib.Tactic*`, and `Mathlib.Meta*` everywhere,
+    while keeping `PhysProof.ThirdParty.*`, other `PhysProof.*`, `TauCeti.*`, and non-tactic/meta
+    `Mathlib.*` included consistently across TEACH-1/2/3/5.
     """
     if not isinstance(module_name, str):
         return False
@@ -294,7 +368,7 @@ def assert_module_allowed(module_name: str, *, context: str = "module") -> None:
     if not is_module_allowed(module_name):
         raise ExcludedModuleError(
             f"{context}: module {module_name!r} is excluded by unified TEACH allowlist "
-            f"(PhysProof.Validation.* excluded; allowed roots: {sorted(ALLOWED_LIBRARIES)})"
+            f"(excluded prefixes: {list(EXCLUDED_MODULE_PREFIXES)}; allowed roots: {sorted(ALLOWED_LIBRARIES)})"
         )
 
 
@@ -437,8 +511,82 @@ def resolve_premises_with_lookthrough(
 
 
 # ---------------------------------------------------------------------------
-# Fixed Unified Multi-Library Ubiquitous-Lemma Filter
+# Fixed Unified Multi-Library Ubiquitous-Lemma & Tactic/Meta Filter
 # ---------------------------------------------------------------------------
+def build_tactic_meta_constant_set(
+    *,
+    theorem_records: Sequence[Mapping[str, Any]] = (),
+    def_records: Sequence[Mapping[str, Any]] = (),
+    extra_constants: Iterable[str] = (),
+    const_to_module: Mapping[str, str] | None = None,
+    olean_dump_path: Path | None = None,
+) -> tuple[tuple[str, ...], str]:
+    """Build deterministic sorted `tactic_meta_constants` + SHA-256 across all sources.
+
+    Collects every constant defined in a `Mathlib.Tactic*` or `Mathlib.Meta*` module
+    from:
+      1. `theorem_records` and `def_records` (`name -> module` map),
+      2. optional `const_to_module` mapping,
+      3. optional `extra_constants` (e.g. from Lean `.olean` scans),
+      4. optional `olean_dump_path` JSON or JSONL emitted by `--dump-tactic-meta-constants`.
+    """
+    found: set[str] = set()
+    for rec in (*theorem_records, *def_records):
+        name = str(rec.get("name", "")).strip()
+        mod = str(rec.get("module", "")).strip()
+        if name and is_tactic_meta_module(mod):
+            found.add(name)
+    if const_to_module is not None:
+        for name, mod in const_to_module.items():
+            clean = str(name).strip()
+            if clean and is_tactic_meta_module(str(mod)):
+                found.add(clean)
+    for c in extra_constants:
+        clean = str(c).strip()
+        if clean:
+            found.add(clean)
+    if olean_dump_path is not None:
+        if not olean_dump_path.is_file():
+            raise TeachExtractError(f"tactic/meta constants file not found: {olean_dump_path.name}")
+        text = olean_dump_path.read_text(encoding="utf-8").strip()
+        if text:
+            parsed_single: Any = None
+            if text.startswith("{"):
+                try:
+                    parsed_single = json.loads(text)
+                except json.JSONDecodeError:
+                    parsed_single = None
+            if isinstance(parsed_single, Mapping):
+                for c in parsed_single.get("tactic_meta_constants", ()):
+                    if isinstance(c, str) and c.strip():
+                        found.add(c.strip())
+                c2m = parsed_single.get("const_to_module")
+                if isinstance(c2m, Mapping):
+                    for name, mod in c2m.items():
+                        clean = str(name).strip()
+                        if clean and is_tactic_meta_module(str(mod)):
+                            found.add(clean)
+                if "name" in parsed_single and is_tactic_meta_module(str(parsed_single.get("module", ""))):
+                    found.add(str(parsed_single["name"]).strip())
+            else:
+                for ln in text.splitlines():
+                    s = ln.strip()
+                    if not s:
+                        continue
+                    if s.startswith("{"):
+                        obj = json.loads(s)
+                        nm = str(obj.get("name", "")).strip()
+                        md = str(obj.get("module", "")).strip()
+                        if nm and (not md or is_tactic_meta_module(md)):
+                            found.add(nm)
+                    else:
+                        found.add(s)
+
+    sorted_consts = tuple(sorted(found))
+    canonical = json.dumps(list(sorted_consts), separators=(",", ":")).encode("utf-8")
+    return sorted_consts, sha256_bytes(canonical)
+
+
 @dataclass(frozen=True)
 class UbiquitousFilterSpec:
     core_primitives: tuple[str, ...]
@@ -450,6 +598,9 @@ class UbiquitousFilterSpec:
     freq_dropped: tuple[str, ...]
     dropped_all: tuple[str, ...]
     top_doc_freqs: tuple[tuple[str, int], ...]
+    tactic_meta_module_prefixes: tuple[str, ...] = TACTIC_META_MODULE_PREFIXES
+    tactic_meta_constants: tuple[str, ...] = ()
+    tactic_meta_constants_sha256: str = hashlib.sha256(b"[]").hexdigest()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -463,6 +614,10 @@ class UbiquitousFilterSpec:
             "libraries_included": list(self.libraries_included),
             "freq_dropped": list(self.freq_dropped),
             "freq_dropped_count": len(self.freq_dropped),
+            "tactic_meta_module_prefixes": list(self.tactic_meta_module_prefixes),
+            "tactic_meta_constants": list(self.tactic_meta_constants),
+            "tactic_meta_constants_count": len(self.tactic_meta_constants),
+            "tactic_meta_constants_sha256": self.tactic_meta_constants_sha256,
             "total_dropped_count": len(self.dropped_all),
             "dropped_all": list(self.dropped_all),
             "top_doc_freqs": [{"name": n, "doc_freq": c} for n, c in self.top_doc_freqs],
@@ -476,22 +631,37 @@ class UbiquitousFilterSpec:
 def compute_ubiquitous_filter(
     theorem_records: Sequence[Mapping[str, Any]],
     *,
+    def_records: Sequence[Mapping[str, Any]] = (),
+    tactic_meta_constants: Iterable[str] = (),
+    const_to_module: Mapping[str, str] | None = None,
+    olean_dump_path: Path | None = None,
     doc_freq_threshold: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
     min_theorems_for_freq_filter: int = 1,
 ) -> UbiquitousFilterSpec:
-    """Compute the deterministic ubiquitous-lemma filter ONCE over a unified snapshot.
+    """Compute the deterministic ubiquitous-lemma + tactic/meta filter ONCE over a unified snapshot.
 
     Drops:
-      1. Every constant in `CORE_UBIQUITOUS_PRIMITIVES`, AND
+      1. Every constant in `CORE_UBIQUITOUS_PRIMITIVES`,
       2. Every constant appearing in strictly `> doc_freq_threshold` (default `> 5%`)
          of all theorems in `theorem_records` (across all included libraries:
          `PhysProof + TauCeti + Mathlib`) when
-         `len(theorem_records) >= min_theorems_for_freq_filter`.
+         `len(theorem_records) >= min_theorems_for_freq_filter`, AND
+      3. Every constant defined in `Mathlib.Tactic.*` or `Mathlib.Meta.*` (via
+         `tactic_meta_constants`, `const_to_module`, `.olean` scan dump, or prefix fallback).
     """
     if not (0.0 < doc_freq_threshold <= 1.0):
         raise TeachExtractError(
             f"doc_freq_threshold must be in (0, 1], got {doc_freq_threshold!r}"
         )
+    base_tm, _ = build_tactic_meta_constant_set(
+        theorem_records=theorem_records,
+        def_records=def_records,
+        extra_constants=tactic_meta_constants,
+        const_to_module=const_to_module,
+        olean_dump_path=olean_dump_path,
+    )
+    tm_set: set[str] = set(base_tm)
+
     total = len(theorem_records)
     counts: Counter[str] = Counter()
     libs: set[str] = set()
@@ -508,6 +678,9 @@ def compute_ubiquitous_filter(
         if lib:
             libs.add(str(lib))
         for c in set(raw_used):
+            if is_tactic_meta_constant(c, tactic_meta_constants=tm_set, const_to_module=const_to_module):
+                tm_set.add(c)
+                continue
             if c not in CORE_UBIQUITOUS_PRIMITIVES:
                 counts[c] += 1
 
@@ -519,7 +692,9 @@ def compute_ubiquitous_filter(
     else:
         freq_dropped = []
 
-    dropped_all = sorted(CORE_UBIQUITOUS_PRIMITIVES | set(freq_dropped))
+    tm_sorted = tuple(sorted(tm_set))
+    tm_sha = sha256_bytes(json.dumps(list(tm_sorted), separators=(",", ":")).encode("utf-8"))
+    dropped_all = sorted(CORE_UBIQUITOUS_PRIMITIVES | set(freq_dropped) | tm_set)
     top_df = tuple(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:25])
     return UbiquitousFilterSpec(
         core_primitives=tuple(sorted(CORE_UBIQUITOUS_PRIMITIVES)),
@@ -531,6 +706,9 @@ def compute_ubiquitous_filter(
         freq_dropped=tuple(freq_dropped),
         dropped_all=tuple(dropped_all),
         top_doc_freqs=top_df,
+        tactic_meta_module_prefixes=TACTIC_META_MODULE_PREFIXES,
+        tactic_meta_constants=tm_sorted,
+        tactic_meta_constants_sha256=tm_sha,
     )
 
 
@@ -558,6 +736,16 @@ def load_ubiquitous_filter(path: Path, *, expected_sha256: str | None = None) ->
     core = set(data.get("core_primitives", ()))
     if not CORE_UBIQUITOUS_PRIMITIVES.issubset(core):
         raise TeachExtractError("loaded ubiquitous filter missing core primitives")
+    if "tactic_meta_constants" in data:
+        tm_list = data.get("tactic_meta_constants")
+        if not isinstance(tm_list, list) or not all(isinstance(x, str) for x in tm_list):
+            raise TeachExtractError("loaded ubiquitous filter has malformed tactic_meta_constants")
+        expected_tm_sha = sha256_bytes(json.dumps(sorted(set(tm_list)), separators=(",", ":")).encode("utf-8"))
+        recorded_tm_sha = str(data.get("tactic_meta_constants_sha256", ""))
+        if recorded_tm_sha != expected_tm_sha:
+            raise TeachExtractError(
+                f"ubiquitous_filter tactic_meta_constants_sha256 mismatch ({recorded_tm_sha} != {expected_tm_sha})"
+            )
     return data, actual_sha
 
 
@@ -565,12 +753,32 @@ def apply_ubiquitous_filter(
     answers: Sequence[str],
     dropped_set: frozenset[str] | set[str],
     *,
+    tactic_meta_constants: frozenset[str] | set[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
     context: str = "filtered_answers",
 ) -> list[str]:
-    """Filter ubiquitous lemmas and enforce zero auto-generated / sorryAx leakage."""
+    """Filter ubiquitous + Mathlib.Tactic/Meta lemmas and enforce zero leakage."""
     assert_no_autogen_leakage(answers, context=context)
     assert_no_sorry_ax(answers, context=context)
-    return sorted({c for c in answers if c not in dropped_set})
+    out = sorted(
+        {
+            c
+            for c in answers
+            if c not in dropped_set
+            and not is_tactic_meta_constant(
+                c,
+                tactic_meta_constants=tactic_meta_constants,
+                const_to_module=const_to_module,
+            )
+        }
+    )
+    assert_no_tactic_meta_leakage(
+        out,
+        tactic_meta_constants=tactic_meta_constants,
+        const_to_module=const_to_module,
+        context=context,
+    )
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -827,6 +1035,8 @@ def validate_have_step(
     step: Mapping[str, Any],
     *,
     dropped_ubiquitous: frozenset[str] | set[str] | None = None,
+    tactic_meta_constants: frozenset[str] | set[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Validate and canonicalize an extracted intermediate `have` step record."""
     if not isinstance(step, Mapping):
@@ -878,7 +1088,13 @@ def validate_have_step(
     )
 
     used_filtered = (
-        apply_ubiquitous_filter(raw_used, dropped_ubiquitous, context=f"have_step:{parent}[{step_idx}]")
+        apply_ubiquitous_filter(
+            raw_used,
+            dropped_ubiquitous,
+            tactic_meta_constants=tactic_meta_constants,
+            const_to_module=const_to_module,
+            context=f"have_step:{parent}[{step_idx}]",
+        )
         if dropped_ubiquitous is not None
         else sorted(set(raw_used))
     )
@@ -1295,6 +1511,45 @@ def build_scoped_extract_command(
             *inner,
         ]
 
+    validate_memory_scoped_command(argv)
+    return argv
+
+
+def build_scoped_tactic_meta_dump_command(
+    lean_bin: Path | str,
+    extractor_script: Path | str,
+    *,
+    out_jsonl: Path | str,
+    modules_file: Path | str,
+    run_heavy_script: Path | str | None = None,
+    memory_max: str = DEFAULT_MEMORY_MAX,
+) -> list[str]:
+    """Build and validate a memory-scoped Lean `.olean` scan for `Mathlib.Tactic*`/`Mathlib.Meta*` constants."""
+    inner: list[str] = [
+        str(lean_bin),
+        "--run",
+        str(extractor_script),
+        "--dump-tactic-meta-constants",
+        "--out",
+        str(out_jsonl),
+        "--modules-file",
+        str(modules_file),
+    ]
+    if run_heavy_script is not None:
+        argv = [str(run_heavy_script), *inner]
+    else:
+        argv = [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "-q",
+            "-p",
+            f"MemoryMax={memory_max}",
+            "-p",
+            f"MemorySwapMax={DEFAULT_MEMORY_SWAP_MAX}",
+            "--",
+            *inner,
+        ]
     validate_memory_scoped_command(argv)
     return argv
 
@@ -2327,11 +2582,37 @@ private unsafe def extractOneModule (modNameStr : String) (extractHaves : Bool)
     ]
     hOut.putStrLn (Json.compress summaryJson)
 
+private unsafe def dumpTacticMetaConstants (modules : Array String) (hOut : IO.FS.Handle) : IO Unit := do
+  let mut seen : NameSet := {}
+  for modNameStr in modules do
+    let modName := modNameStr.toName
+    let mFile ← findOLean modName
+    let mut fnames := #[mFile]
+    let sFile := OLeanLevel.server.adjustFileName mFile
+    if (← sFile.pathExists) then
+      fnames := fnames.push sFile
+      let pFile := OLeanLevel.private.adjustFileName mFile
+      if (← pFile.pathExists) then
+        fnames := fnames.push pFile
+    let parts ← readModuleDataParts fnames
+    for partPair in parts do
+      let partMod := partPair.1
+      for name in partMod.constNames do
+        if !isAutoGeneratedName name && !seen.contains name then
+          seen := seen.insert name
+          let recJson := Json.mkObj [
+            ("name", Json.str name.toString),
+            ("module", Json.str modNameStr)
+          ]
+          hOut.putStrLn (Json.compress recJson)
+
 end TeachExtract
 
 unsafe def main (args : List String) : IO Unit := do
   initSearchPath (← findSysroot)
   let mut outPath : String := ""
+  let mut modulesFile : String := ""
+  let mut dumpTacticMeta : Bool := false
   let mut extractHaves : Bool := false
   let mut maxNodes : Nat := 1024
   let mut maxHaves : Nat := 128
@@ -2343,6 +2624,12 @@ unsafe def main (args : List String) : IO Unit := do
     if a == "--out" && i + 1 < argv.size then
       outPath := argv[i + 1]!
       i := i + 2
+    else if a == "--modules-file" && i + 1 < argv.size then
+      modulesFile := argv[i + 1]!
+      i := i + 2
+    else if a == "--dump-tactic-meta-constants" then
+      dumpTacticMeta := true
+      i := i + 1
     else if a == "--extract-haves" then
       extractHaves := true
       i := i + 1
@@ -2355,13 +2642,22 @@ unsafe def main (args : List String) : IO Unit := do
     else
       modules := modules.push a
       i := i + 1
+  if !modulesFile.isEmpty then
+    let txt ← IO.FS.readFile modulesFile
+    for rawLine in txt.splitOn "\n" do
+      let s := rawLine.trim
+      if !s.isEmpty then
+        modules := modules.push s
   if outPath.isEmpty then
     throw <| IO.userError "missing --out <jsonl_path>"
   if modules.isEmpty then
     throw <| IO.userError "no target modules specified"
   let hOut ← IO.FS.Handle.mk outPath .write
-  for m in modules do
-    TeachExtract.extractOneModule m extractHaves maxNodes maxHaves hOut
+  if dumpTacticMeta then
+    TeachExtract.dumpTacticMetaConstants modules hOut
+  else
+    for m in modules do
+      TeachExtract.extractOneModule m extractHaves maxNodes maxHaves hOut
   hOut.flush
 '''
 
@@ -2452,6 +2748,124 @@ def discover_modules_in_cache(
             if (mod.startswith(f"{lib}.") or mod == lib) and is_module_allowed(mod):
                 found.add(mod)
     return sorted(found)
+
+
+def discover_tactic_meta_modules_in_cache(base_lake_dir: Path) -> list[str]:
+    """Enumerate all `Mathlib.Tactic*` and `Mathlib.Meta*` `.olean` module names in read-only cache."""
+    mathlib_root = (
+        base_lake_dir / "packages" / "mathlib" / ".lake" / "build" / "lib" / "lean" / "Mathlib"
+    )
+    if not mathlib_root.is_dir():
+        return []
+    found: set[str] = set()
+    for sub_name in ("Tactic", "Meta"):
+        top_olean = mathlib_root / f"{sub_name}.olean"
+        if top_olean.is_file():
+            found.add(f"Mathlib.{sub_name}")
+        sub_dir = mathlib_root / sub_name
+        if sub_dir.is_dir():
+            for olean in sorted(sub_dir.rglob("*.olean")):
+                rel = olean.relative_to(mathlib_root.parent).with_suffix("")
+                mod = ".".join(rel.parts)
+                if is_tactic_meta_module(mod):
+                    found.add(mod)
+    return sorted(found)
+
+
+def dump_tactic_meta_constants_live(
+    base_lake_dir: Path,
+    out_json: Path,
+    *,
+    run_heavy_script: Path | None = None,
+    lean_bin: Path | None = None,
+    timeout_s: int = 180,
+    batch_size: int = 200,
+) -> dict[str, Any]:
+    """Scan all `Mathlib.Tactic*` and `Mathlib.Meta*` `.olean` headers via `readModuleDataParts`.
+
+    Avoids importing dependency trees (`importModulesCore` is NOT called), finishes in seconds
+    inside the `MemoryMax=12G` cgroup scope, and catches 100% of tactic/meta helpers even when
+    defined under non-`Mathlib.Tactic` namespaces (such as `Nat.*` or `Ring.*`).
+    """
+    modules = discover_tactic_meta_modules_in_cache(base_lake_dir)
+    if not modules:
+        raise TeachExtractError(
+            "no Mathlib.Tactic* or Mathlib.Meta* .olean files found under base-lake cache"
+        )
+    lean_exe = lean_bin or resolve_lean_toolchain_bin()
+    lean_path = build_readonly_lean_path(base_lake_dir)
+    tmp_root = Path(os.environ.get("TMPDIR") or (Path.home() / ".cache" / "physproof-r8" / "tmp"))
+    tmp_root.mkdir(parents=True, exist_ok=True)
+
+    const_to_module: dict[str, str] = {}
+    t0 = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="r8-teach-tm-", dir=str(tmp_root)) as td:
+        td_p = Path(td)
+        script_path = td_p / "TeachExtractModule.lean"
+        script_path.write_text(LEAN_EXTRACTOR_SOURCE, encoding="utf-8")
+        env = os.environ.copy()
+        env["PATH"] = f"{lean_exe.parent}{os.pathsep}{env.get('PATH', '')}"
+        env["LEAN_PATH"] = lean_path
+        env["LEAN_NUM_THREADS"] = "1"
+        env["TMPDIR"] = str(tmp_root)
+
+        step = max(1, int(batch_size))
+        for b_idx, start in enumerate(range(0, len(modules), step)):
+            batch = modules[start : start + step]
+            mods_file = td_p / f"modules_{b_idx}.txt"
+            mods_file.write_text("\n".join(batch) + "\n", encoding="utf-8")
+            tmp_out = td_p / f"tactic_meta_{b_idx}.jsonl"
+            argv = build_scoped_tactic_meta_dump_command(
+                lean_exe,
+                script_path,
+                out_jsonl=tmp_out,
+                modules_file=mods_file,
+                run_heavy_script=run_heavy_script,
+            )
+            proc = subprocess.run(
+                argv,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+            if proc.returncode != 0 or not tmp_out.is_file():
+                combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+                raise TeachExtractError(
+                    f"dump_tactic_meta_constants_live failed (rc={proc.returncode}): {combined[-800:]}"
+                )
+            with tmp_out.open("r", encoding="utf-8") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if not s:
+                        continue
+                    obj = json.loads(s)
+                    nm = str(obj.get("name", "")).strip()
+                    md = str(obj.get("module", "")).strip()
+                    if nm and is_tactic_meta_module(md) and nm not in const_to_module:
+                        const_to_module[nm] = md
+
+    sorted_consts, tm_sha = build_tactic_meta_constant_set(const_to_module=const_to_module)
+    payload: dict[str, Any] = {
+        "schema": TACTIC_META_CONSTANTS_SCHEMA,
+        "kernel_authority": KERNEL_AUTHORITY,
+        "epistemic_label": EPISTEMIC_LABEL,
+        "tactic_meta_module_prefixes": list(TACTIC_META_MODULE_PREFIXES),
+        "scanned_modules_count": len(modules),
+        "tactic_meta_constants_count": len(sorted_consts),
+        "tactic_meta_constants_sha256": tm_sha,
+        "tactic_meta_constants": list(sorted_consts),
+        "const_to_module": dict(sorted(const_to_module.items())),
+        "wall_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+    text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    assert_zero_pii(text, context="tactic_meta_constants_dump")
+    out_json.parent.mkdir(parents=True, exist_ok=True)
+    tmp_final = out_json.with_name(out_json.name + ".tmp")
+    tmp_final.write_text(text, encoding="utf-8")
+    os.replace(str(tmp_final), str(out_json))
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -2688,6 +3102,9 @@ def package_dataset(
     doc_freq_threshold: float = UBIQUITOUS_DOC_FREQ_THRESHOLD,
     min_theorems_for_freq_filter: int = 1,
     frozen_ubiquitous_filter_path: Path | None = None,
+    tactic_meta_constants: Iterable[str] = (),
+    tactic_meta_constants_path: Path | None = None,
+    const_to_module: Mapping[str, str] | None = None,
     provenance: Mapping[str, Any] | None = None,
     allow_unverified_smoke: bool = False,
     max_chunk_bytes: int = MAX_CHUNK_BYTES,
@@ -2695,6 +3112,8 @@ def package_dataset(
     """Package validated theorems, defs, and `have` steps into canonical JSONL + chunks.
 
     Requires verified `olean_provenance` by default (`allow_unverified_smoke=False`).
+    Excludes `Mathlib.Tactic.*` and `Mathlib.Meta.*` modules and target premises while
+    preserving `used_theorems_with_tactic_helpers` for secondary legacy reporting.
     """
     clean_commit = validate_snapshot_commit(
         snapshot_commit,
@@ -2750,24 +3169,50 @@ def package_dataset(
     if frozen_ubiquitous_filter_path is not None:
         ubiq_dict, ubiq_sha = load_ubiquitous_filter(frozen_ubiquitous_filter_path)
         dropped_set = frozenset(ubiq_dict.get("dropped_all", ()))
+        tm_set = frozenset(ubiq_dict.get("tactic_meta_constants", ())) | frozenset(
+            build_tactic_meta_constant_set(
+                extra_constants=tactic_meta_constants,
+                const_to_module=const_to_module,
+                olean_dump_path=tactic_meta_constants_path,
+            )[0]
+        )
         shutil.copyfile(frozen_ubiquitous_filter_path, ubiq_path)
     else:
         ubiq_spec = compute_ubiquitous_filter(
             checked_thms,
+            def_records=raw_def_records,
+            tactic_meta_constants=tactic_meta_constants,
+            const_to_module=const_to_module,
+            olean_dump_path=tactic_meta_constants_path,
             doc_freq_threshold=doc_freq_threshold,
             min_theorems_for_freq_filter=min_theorems_for_freq_filter,
         )
         ubiq_dict = ubiq_spec.to_dict()
         ubiq_sha = save_ubiquitous_filter(ubiq_spec, ubiq_path)
         dropped_set = frozenset(ubiq_spec.dropped_all)
+        tm_set = frozenset(ubiq_spec.tactic_meta_constants)
+
+    legacy_dropped_set = CORE_UBIQUITOUS_PRIMITIVES | frozenset(ubiq_dict.get("freq_dropped", ()))
+    total_filtered_premises = 0
+    total_with_tactic_helpers_premises = 0
+    total_tactic_meta_dropped = 0
 
     final_thms: list[dict[str, Any]] = []
     for rec in checked_thms:
         filtered = apply_ubiquitous_filter(
             rec["used_theorems_raw"],
             dropped_set,
+            tactic_meta_constants=tm_set,
+            const_to_module=const_to_module,
             context=f"theorem:{rec['name']}",
         )
+        with_tactic_helpers = sorted(
+            {c for c in rec["used_theorems_raw"] if c not in legacy_dropped_set}
+        )
+        dropped_tm_count = max(0, len(with_tactic_helpers) - len(filtered))
+        total_filtered_premises += len(filtered)
+        total_with_tactic_helpers_premises += len(with_tactic_helpers)
+        total_tactic_meta_dropped += dropped_tm_count
         final_thms.append(
             {
                 "library": rec["library"],
@@ -2782,6 +3227,8 @@ def package_dataset(
                 "module_imports": rec["module_imports"],
                 "type_graph": rec["type_graph"],
                 "used_theorems": filtered,
+                "used_theorems_with_tactic_helpers": with_tactic_helpers,
+                "tactic_meta_dropped_count": dropped_tm_count,
                 "used_theorems_unfiltered_count": len(rec["used_theorems_raw"]),
                 "looked_through_autogen_count": len(rec.get("looked_through_autogen", ())),
             }
@@ -2813,7 +3260,12 @@ def package_dataset(
             rec_commit,
             commit_unix_ts=rec_h.get("source_commit_unix_ts"),
         )
-        validated_h = validate_have_step(rec_h, dropped_ubiquitous=dropped_set)
+        validated_h = validate_have_step(
+            rec_h,
+            dropped_ubiquitous=dropped_set,
+            tactic_meta_constants=tm_set,
+            const_to_module=const_to_module,
+        )
         validated_h["source_commit"] = clean_commit
         validated_h.pop("record_type", None)
         modules_seen.add(str(validated_h["module"]))
@@ -2864,6 +3316,12 @@ def package_dataset(
         "physproof_snapshot_commit_unix_ts": SNAPSHOT_COMMIT_UNIX_TS,
         "lake_manifest_sha256": SNAPSHOT_LAKE_MANIFEST_SHA256,
         "excluded_module_prefixes": list(EXCLUDED_MODULE_PREFIXES),
+        "tactic_meta_module_prefixes": list(TACTIC_META_MODULE_PREFIXES),
+        "tactic_meta_constants_count": int(ubiq_dict.get("tactic_meta_constants_count", 0)),
+        "tactic_meta_constants_sha256": str(ubiq_dict.get("tactic_meta_constants_sha256", "")),
+        "total_used_theorems_filtered": total_filtered_premises,
+        "total_used_theorems_with_tactic_helpers": total_with_tactic_helpers_premises,
+        "total_tactic_meta_premises_dropped": total_tactic_meta_dropped,
         "thirdparty_included": True,
         "total_modules": len(modules_seen),
         "failed_modules_count": len(failed_modules),
@@ -2952,6 +3410,14 @@ def validate_dataset_metadata(
     uf_sha = str(metadata.get("ubiquitous_filter_sha256", ""))
     if not _SHA256_HEX_RE.match(uf_sha):
         raise TeachExtractError(f"invalid ubiquitous_filter_sha256: {uf_sha!r}")
+    tm_prefs = set(uf.get("tactic_meta_module_prefixes", ()))
+    if not set(TACTIC_META_MODULE_PREFIXES).issubset(tm_prefs):
+        raise TeachExtractError(
+            f"ubiquitous_filter missing tactic_meta_module_prefixes {list(TACTIC_META_MODULE_PREFIXES)}"
+        )
+    tm_sha = str(uf.get("tactic_meta_constants_sha256", ""))
+    if not _SHA256_HEX_RE.match(tm_sha):
+        raise TeachExtractError(f"invalid tactic_meta_constants_sha256: {tm_sha!r}")
 
     max_cb = metadata.get("max_chunk_bytes")
     if isinstance(max_cb, bool) or not isinstance(max_cb, int) or max_cb <= 0 or max_cb > MAX_CHUNK_BYTES:
@@ -3195,6 +3661,7 @@ def main(argv: list[str] | None = None) -> int:
     p_ext.add_argument("--max-haves", type=int, default=DEFAULT_MAX_HAVE_STEPS_PER_THEOREM)
     p_ext.add_argument("--min-theorems-freq", type=int, default=100)
     p_ext.add_argument("--ubiquitous-filter-json", type=Path, default=None)
+    p_ext.add_argument("--tactic-meta-constants", type=Path, default=None)
     p_ext.add_argument("--timeout-s", type=int, default=300)
     p_ext.add_argument("--no-package", action="store_true")
 
@@ -3206,7 +3673,18 @@ def main(argv: list[str] | None = None) -> int:
     p_pkg.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
     p_pkg.add_argument("--min-theorems-freq", type=int, default=100)
     p_pkg.add_argument("--ubiquitous-filter-json", type=Path, default=None)
+    p_pkg.add_argument("--tactic-meta-constants", type=Path, default=None)
     p_pkg.add_argument("--max-chunk-bytes", type=int, default=MAX_CHUNK_BYTES)
+
+    p_tm = sub.add_parser(
+        "dump-tactic-meta-constants",
+        help="Fast .olean header scan dumping all constants defined in Mathlib.Tactic* and Mathlib.Meta*",
+    )
+    p_tm.add_argument("--base-lake", type=Path, default=_default_base_lake())
+    p_tm.add_argument("--out-json", type=Path, required=True)
+    p_tm.add_argument("--run-heavy", type=Path, default=_default_run_heavy())
+    p_tm.add_argument("--batch-size", type=int, default=200)
+    p_tm.add_argument("--timeout-s", type=int, default=180)
 
     p_prov = sub.add_parser("verify-provenance", help="Verify PhysProof commit + lake-manifest.json + base-lake .oleans")
     p_prov.add_argument("--physproof-repo", type=Path, required=True)
@@ -3218,6 +3696,18 @@ def main(argv: list[str] | None = None) -> int:
     p_ver.add_argument("--out-file", type=Path, required=True)
 
     args = parser.parse_args(argv)
+
+    if args.cmd == "dump-tactic-meta-constants":
+        res = dump_tactic_meta_constants_live(
+            args.base_lake,
+            args.out_json,
+            run_heavy_script=args.run_heavy,
+            timeout_s=args.timeout_s,
+            batch_size=args.batch_size,
+        )
+        summary = {k: v for k, v in res.items() if k not in ("tactic_meta_constants", "const_to_module")}
+        print(json.dumps(summary, indent=2, sort_keys=True))
+        return 0
 
     if args.cmd == "verify-provenance":
         prov = verify_olean_provenance(
@@ -3280,6 +3770,7 @@ def main(argv: list[str] | None = None) -> int:
                 failed_modules=failed,
                 min_theorems_for_freq_filter=args.min_theorems_freq,
                 frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
+                tactic_meta_constants_path=args.tactic_meta_constants,
                 provenance=prov,
                 allow_unverified_smoke=args.allow_unverified_smoke,
             )
@@ -3309,6 +3800,7 @@ def main(argv: list[str] | None = None) -> int:
             failed_modules=failed,
             min_theorems_for_freq_filter=args.min_theorems_freq,
             frozen_ubiquitous_filter_path=args.ubiquitous_filter_json,
+            tactic_meta_constants_path=args.tactic_meta_constants,
             provenance=prov,
             allow_unverified_smoke=args.allow_unverified_smoke,
             max_chunk_bytes=args.max_chunk_bytes,

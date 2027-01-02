@@ -25,11 +25,15 @@ from campaigns.r8_teach_baselines import (
 )
 from campaigns.r8_teach_extract import (
     SNAPSHOT_COMMIT,
+    ExcludedModuleError,
     SnapshotLeakageError,
     SplitLeakageError,
     T3ContaminationError,
+    TacticMetaLeakageError,
     anonymize_expr_graph,
     build_global_anonymization_map,
+    compute_ubiquitous_filter,
+    save_ubiquitous_filter,
     validate_expr_graph,
 )
 from campaigns.r8_teach_models import (
@@ -50,12 +54,14 @@ from campaigns.r8_teach_models import (
     SnapshotVocab,
     TorchUnavailableError,
     TransformerConfig,
+    _atomic_write_text,
     assert_anonymized_vocab_clean,
     assert_from_scratch_checkpoint_guard,
     assert_from_scratch_source_clean,
     assert_generation_parity,
     build_fallback_expr_graph,
     build_model,
+    check_t3_generation_floor,
     compute_vocab_sha256,
     count_batchnorm_layers,
     count_model_trainable_params,
@@ -65,6 +71,7 @@ from campaigns.r8_teach_models import (
     is_torch_available,
     linearize_expr_graph,
     load_checkpoint,
+    load_teach_dataset,
     main as models_cli_main,
     prepare_training_splits,
     save_checkpoint,
@@ -725,6 +732,95 @@ class TestVocabEncodingHardNegativesAndSplits(unittest.TestCase):
         self.assertEqual(payload["epistemic_label"], "computed_not_proved")
         self.assertTrue(payload["source_ast_guard"]["ok"])
 
+    def test_atomic_write_text_and_zero_non_atomic_writes_in_models(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="pp-r8-atomic-") as td:
+            target = Path(td) / "train_summary.json"
+            _atomic_write_text(target, '{"step":1}\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"step":1}\n')
+            self.assertFalse(target.with_name(target.name + ".tmp").exists())
+
+            # Failed replace preserves prior target file intact and cleans up `.tmp`
+            with mock.patch("os.replace", side_effect=OSError("simulated crash")):
+                with self.assertRaises(OSError):
+                    _atomic_write_text(target, '{"step":2}\n')
+            self.assertEqual(target.read_text(encoding="utf-8"), '{"step":1}\n')
+            self.assertFalse(target.with_name(target.name + ".tmp").exists())
+
+        # Static audit: zero direct `.write_text(` or `.write_bytes(` calls in campaigns/r8_teach_models.py
+        src = (REPO_ROOT / "campaigns" / "r8_teach_models.py").read_text(encoding="utf-8")
+        self.assertNotIn(".write_text(", src)
+        self.assertNotIn(".write_bytes(", src)
+        self.assertIn("os.replace(str(tmp_path), str(out_path))", src)
+        self.assertIn("os.fsync(fh.fileno())", src)
+
+    def test_load_teach_dataset_rejects_tactic_meta_module_and_premise_leak(self) -> None:
+        theorems, defs, haves = build_synthetic_32_theorem_corpus()
+        with tempfile.TemporaryDirectory(prefix="pp-r8-tm-") as td:
+            data_dir = Path(td)
+            spec = compute_ubiquitous_filter(
+                theorems,
+                tactic_meta_constants=["Ring.mul_pf_left"],
+                min_theorems_for_freq_filter=100,
+            )
+            save_ubiquitous_filter(spec, data_dir / "ubiquitous_filter.json")
+            (data_dir / "theorems.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in theorems) + "\n", encoding="utf-8"
+            )
+            (data_dir / "defs.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in defs) + "\n", encoding="utf-8"
+            )
+            (data_dir / "have_steps.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in haves) + "\n", encoding="utf-8"
+            )
+            loaded_t, _, _ = load_teach_dataset(data_dir, validate_records=True)
+            self.assertEqual(len(loaded_t), len(theorems))
+
+            # Prefix tactic helper leaked in used_theorems -> rejected fail-closed
+            bad_thms = list(theorems)
+            bad_thms[0] = dict(bad_thms[0], used_theorems=["Mathlib.Tactic.Ring.Common.mul_pf_left"])
+            (data_dir / "theorems.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in bad_thms) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(TacticMetaLeakageError):
+                load_teach_dataset(data_dir, validate_records=True)
+
+            # Non-prefix helper listed in ubiquitous_filter.json -> rejected fail-closed
+            bad_thms[0] = dict(theorems[0], used_theorems=["Ring.mul_pf_left"])
+            (data_dir / "theorems.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in bad_thms) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(TacticMetaLeakageError):
+                load_teach_dataset(data_dir, validate_records=True)
+
+            # Module starting with Mathlib.Tactic -> rejected fail-closed
+            bad_thms[0] = dict(theorems[0], module="Mathlib.Tactic.Ring.Common", used_theorems=[])
+            (data_dir / "theorems.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in bad_thms) + "\n", encoding="utf-8"
+            )
+            with self.assertRaises(ExcludedModuleError):
+                load_teach_dataset(data_dir, validate_records=True)
+
+    def test_t3_generation_floor_skips_insufficient_g2_and_g3(self) -> None:
+        g2_low = check_t3_generation_floor("G2", added_theorems_count=49)
+        self.assertEqual(g2_low["status"], "not_tested_insufficient_new_theorems")
+        self.assertFalse(g2_low["meets_floor"])
+        self.assertTrue(g2_low["skip_gpu_training"])
+
+        g2_ok = check_t3_generation_floor("G2", added_theorems_count=50)
+        self.assertEqual(g2_ok["status"], "ok")
+        self.assertTrue(g2_ok["meets_floor"])
+        self.assertFalse(g2_ok["skip_gpu_training"])
+
+        g3_low = check_t3_generation_floor("G3", added_theorems_count=40, cumulative_added_theorems=99)
+        self.assertEqual(g3_low["status"], "not_tested_insufficient_new_theorems")
+        self.assertFalse(g3_low["meets_floor"])
+        self.assertTrue(g3_low["skip_gpu_training"])
+
+        g3_ok = check_t3_generation_floor("G3", added_theorems_count=50, cumulative_added_theorems=100)
+        self.assertEqual(g3_ok["status"], "ok")
+        self.assertTrue(g3_ok["meets_floor"])
+        self.assertFalse(g3_ok["skip_gpu_training"])
+
 
 # ---------------------------------------------------------------------------
 # 2. PyTorch / GPU Architecture, Invariance, Resume & Overfit Tests
@@ -1053,6 +1149,7 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
                     str(out_g2),
                     "--generation",
                     "G2",
+                    "--allow-small-smoke-generation",
                     "--extra-train-jsonl",
                     str(extra_g2),
                     "--steps",
@@ -1087,6 +1184,7 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
                     str(out_ctrl),
                     "--generation",
                     "G2_ctrl",
+                    "--allow-small-smoke-generation",
                     "--extra-train-jsonl",
                     str(extra_g2_ctrl),
                     "--parity-reference-summary",
@@ -1132,6 +1230,7 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
             self.assertEqual(ev_data["kernel_authority"], 0)
             self.assertIn("bm25", ev_data["baselines"])
             self.assertIn("two_step_search", ev_data["baselines"])
+            self.assertIn("same_file_top10", ev_data["baselines"])
 
             score_out = td_p / "scores.jsonl"
             goals_file = td_p / "goals.jsonl"
