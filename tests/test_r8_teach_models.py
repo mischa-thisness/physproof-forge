@@ -21,6 +21,9 @@ from unittest import mock
 from campaigns.r8_teach_baselines import (
     AbstentionGate,
     GoalRecord,
+    SplitLeakageError as BaselinesSplitLeakageError,
+    coerce_goal_record,
+    coerce_premise_record,
     evaluate_finder,
 )
 from campaigns.r8_teach_extract import (
@@ -42,16 +45,22 @@ from campaigns.r8_teach_models import (
     EPISTEMIC_LABEL,
     FROM_SCRATCH_WEIGHT_ORIGIN,
     GNNConfig,
+    HybridRerankerConfig,
+    HybridRerankerPremiseFinder,
     IS_PROVER_MODEL,
     KERNEL_AUTHORITY,
     MAX_PARAMS,
     MODEL_ROLE,
+    NUM_PAIRWISE_FEATURES,
+    PAIRWISE_FEATURE_NAMES,
+    SAME_FILE_FEATURE_INDICES,
     AnonymizedLeakageError,
     FromScratchGuardError,
     HardNegativeMiner,
     NeuralPremiseFinder,
     ParityGuardError,
     SnapshotVocab,
+    StageACandidateRetriever,
     TorchUnavailableError,
     TransformerConfig,
     _atomic_write_text,
@@ -59,18 +68,23 @@ from campaigns.r8_teach_models import (
     assert_from_scratch_checkpoint_guard,
     assert_from_scratch_source_clean,
     assert_generation_parity,
+    assert_hybrid_same_file_features_clean,
+    assert_stage_a_pool_causal,
     build_fallback_expr_graph,
     build_model,
     check_t3_generation_floor,
+    compute_pairwise_features,
     compute_vocab_sha256,
     count_batchnorm_layers,
     count_model_trainable_params,
     encode_expr_graph,
     encode_record_for_arch,
+    extract_expr_structural_summary,
     fuse_have_step_expr_graph,
     is_torch_available,
     linearize_expr_graph,
     load_checkpoint,
+    load_premise_finder_from_checkpoint,
     load_teach_dataset,
     main as models_cli_main,
     prepare_training_splits,
@@ -821,6 +835,160 @@ class TestVocabEncodingHardNegativesAndSplits(unittest.TestCase):
         self.assertTrue(g3_ok["meets_floor"])
         self.assertFalse(g3_ok["skip_gpu_training"])
 
+    def test_hybrid_reranker_stage_a_causal_guard_positive_control(self) -> None:
+        theorems, defs, _haves = build_synthetic_32_theorem_corpus()
+        retriever = StageACandidateRetriever(
+            list(theorems) + list(defs),
+            earlier_theorems=theorems,
+            anonymized=False,
+        )
+        target = next(t for t in theorems if t["module"].endswith("EntropyA") and t["decl_index"] == 5)
+        cands = retriever.retrieve_candidates(target, pool_size=16)
+        self.assertGreater(len(cands), 0)
+        assert_stage_a_pool_causal(target, cands)
+        # Verify strictly causal same-module earlier declarations and exact normalized distance
+        for c in cands:
+            self.assertEqual(len(c.features), NUM_PAIRWISE_FEATURES)
+            if c.premise.module == target["module"]:
+                self.assertLess(c.premise.decl_index, target["decl_index"])
+                self.assertEqual(c.features[18], 1.0)
+                expected_dist = (target["decl_index"] - c.premise.decl_index) / float(max(1, target["decl_index"]))
+                self.assertAlmostEqual(c.features[19], expected_dist, places=6)
+
+    def test_hybrid_reranker_stage_a_causal_guard_rejects_future_self_and_tactic_meta(self) -> None:
+        theorems, _defs, _haves = build_synthetic_32_theorem_corpus()
+        target = next(t for t in theorems if t["module"].endswith("EntropyA") and t["decl_index"] == 4)
+        future_same_mod = next(t for t in theorems if t["module"].endswith("EntropyA") and t["decl_index"] == 5)
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_stage_a_pool_causal(target, [future_same_mod])
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_stage_a_pool_causal(target, [target])
+        tactic_cand = dict(theorems[0], name="Ring.mul_pf_left")
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_stage_a_pool_causal(
+                target,
+                [tactic_cand],
+                tactic_meta_constants=frozenset({"Ring.mul_pf_left"}),
+            )
+
+    def test_hybrid_reranker_standalone_and_same_file_zero_guard_positive_and_negative(self) -> None:
+        theorems, defs, _haves = build_synthetic_32_theorem_corpus()
+        retriever = StageACandidateRetriever(
+            list(theorems) + list(defs),
+            earlier_theorems=theorems,
+            anonymized=False,
+        )
+        # Standalone exam goal (no source_module, decl_index=None) -> all same-file features MUST be 0.0
+        standalone_goal = GoalRecord(
+            goal_id="exam_standalone_001",
+            statement="theorem exam_standalone_001 (s : PhysProof.Quantum.DensityState) : PhysProof.Quantum.EntropyOp s ≥ 0",
+            source_module="",
+            theorem_name="exam_standalone_001",
+            full_name="exam_standalone_001",
+            imports=("PhysProof.Quantum.EntropyA",),
+            constants=("PhysProof.Quantum.DensityState", "PhysProof.Quantum.EntropyOp"),
+            decl_index=None,
+            expr_graph=theorems[0]["type_graph"],
+        )
+        cands_standalone = retriever.retrieve_candidates(standalone_goal, pool_size=12)
+        self.assertGreater(len(cands_standalone), 0)
+        for c in cands_standalone:
+            for sf_idx in SAME_FILE_FEATURE_INDICES:
+                self.assertEqual(c.features[sf_idx], 0.0)
+            assert_hybrid_same_file_features_clean(
+                c.features,
+                anonymized=False,
+                disable_same_file_features=False,
+                is_standalone_goal=True,
+                is_same_module_earlier=False,
+            )
+
+        # In-file goal with disable_same_file_features=True -> all same-file features MUST be 0.0
+        in_file_target = next(t for t in theorems if t["module"].endswith("EntropyA") and t["decl_index"] == 5)
+        cands_disabled = retriever.retrieve_candidates(
+            in_file_target,
+            pool_size=12,
+            disable_same_file_features=True,
+        )
+        self.assertGreater(len(cands_disabled), 0)
+        for c in cands_disabled:
+            for sf_idx in SAME_FILE_FEATURE_INDICES:
+                self.assertEqual(c.features[sf_idx], 0.0)
+
+        # Negative controls: tampering any same-file feature to nonzero under standalone/disabled/anon MUST fail closed
+        tampered = list(cands_standalone[0].features)
+        tampered[18] = 1.0
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_hybrid_same_file_features_clean(
+                tampered,
+                anonymized=False,
+                disable_same_file_features=False,
+                is_standalone_goal=True,
+                is_same_module_earlier=False,
+            )
+        tampered_sf = list(cands_disabled[0].features)
+        tampered_sf[20] = 0.5
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_hybrid_same_file_features_clean(
+                tampered_sf,
+                anonymized=False,
+                disable_same_file_features=True,
+                is_standalone_goal=False,
+                is_same_module_earlier=False,
+            )
+        with self.assertRaises(BaselinesSplitLeakageError):
+            assert_hybrid_same_file_features_clean(
+                tampered_sf,
+                anonymized=True,
+                disable_same_file_features=False,
+                is_standalone_goal=False,
+                is_same_module_earlier=False,
+            )
+
+    def test_hybrid_reranker_config_and_checkpoint_guard_positive_and_negative(self) -> None:
+        vocab, meta = _valid_vocab_and_metadata("hybrid_reranker")
+        cfg = HybridRerankerConfig(vocab_size=vocab["vocab_size"])
+        meta_ok = dict(meta, config=cfg.to_dict())
+        res = assert_from_scratch_checkpoint_guard(meta_ok, vocab=vocab)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["arch"], "hybrid_reranker")
+
+        with self.assertRaises(FromScratchGuardError):
+            HybridRerankerConfig(vocab_size=128, pair_feat_dim=NUM_PAIRWISE_FEATURES - 1)
+        with self.assertRaises(FromScratchGuardError):
+            HybridRerankerConfig(vocab_size=128, same_file_dropout_p=1.5)
+
+        bad_pfd = dict(meta, config=dict(cfg.to_dict(), pair_feat_dim=7))
+        with self.assertRaises(FromScratchGuardError):
+            assert_from_scratch_checkpoint_guard(bad_pfd, vocab=vocab)
+
+        bad_sfd = dict(meta, config=dict(cfg.to_dict(), same_file_dropout_p=-0.1))
+        with self.assertRaises(FromScratchGuardError):
+            assert_from_scratch_checkpoint_guard(bad_sfd, vocab=vocab)
+
+    def test_expr_structural_summary_and_pairwise_collapse_match_features(self) -> None:
+        theorems, _defs, _haves = build_synthetic_32_theorem_corpus()
+        g_rec = coerce_goal_record(theorems[2])
+        c_same = coerce_premise_record(theorems[0])
+        c_diff = coerce_premise_record(theorems[8])
+        gs = extract_expr_structural_summary(g_rec.expr_graph, g_rec.constants)
+        cs_same = extract_expr_structural_summary(c_same.expr_graph, c_same.constants)
+        cs_diff = extract_expr_structural_summary(c_diff.expr_graph, c_diff.constants)
+        self.assertEqual(gs.head_const, "PhysProof.Quantum.EntropyOp")
+        self.assertEqual(cs_same.head_const, "PhysProof.Quantum.EntropyOp")
+        self.assertNotEqual(cs_diff.head_const, gs.head_const)
+
+        f_same = compute_pairwise_features(
+            g_rec, c_same, goal_summary=gs, cand_summary=cs_same, const_idf={}
+        )
+        f_diff = compute_pairwise_features(
+            g_rec, c_diff, goal_summary=gs, cand_summary=cs_diff, const_idf={}
+        )
+        self.assertEqual(len(f_same), len(PAIRWISE_FEATURE_NAMES))
+        self.assertEqual(f_same[0], 1.0)  # exact_head_const_match
+        self.assertEqual(f_diff[0], 0.0)
+        self.assertGreater(f_same[3], f_diff[3])  # goal_consts_in_cand_concl_frac
+
 
 # ---------------------------------------------------------------------------
 # 2. PyTorch / GPU Architecture, Invariance, Resume & Overfit Tests
@@ -849,6 +1017,7 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
             for arch, cfg in (
                 ("gnn", GNNConfig(vocab_size=vocab.size)),
                 ("transformer", TransformerConfig(vocab_size=vocab.size)),
+                ("hybrid_reranker", HybridRerankerConfig(vocab_size=vocab.size)),
             ):
                 model = build_model(arch, cfg)
                 n_params = count_model_trainable_params(model)
@@ -944,12 +1113,16 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
             for arch, cfg in (
                 ("gnn", GNNConfig(vocab_size=vocab.size, d_model=96, emb_dim=64, num_layers=3)),
                 ("transformer", TransformerConfig(vocab_size=vocab.size, d_model=96, emb_dim=64, num_layers=3, n_heads=4, d_ff=192)),
+                ("hybrid_reranker", HybridRerankerConfig(vocab_size=vocab.size, d_model=96, emb_dim=64, num_layers=3, rerank_hidden_dim=128)),
             ):
                 model = build_model(arch, cfg).to(dev)
                 encoded = [encode_record_for_arch(arch, r, vocab, config=cfg) for r in sample_recs]
                 inv = verify_single_vs_batch_invariance(model, encoded, device=dev, tol=1e-5)
                 self.assertTrue(inv["ok"])
                 self.assertLess(inv["max_diff"], 1e-5, msg=f"{arch} on {dev_name}: {inv}")
+                if arch == "hybrid_reranker":
+                    self.assertIn("rerank_max_diff", inv)
+                    self.assertLess(inv["rerank_max_diff"], 1e-5)
 
     def test_gnn_overfit_32_theorems_standard_and_anonymized(self) -> None:
         theorems, _defs, haves = build_synthetic_32_theorem_corpus()
@@ -1004,7 +1177,7 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
                         have_steps=haves,
                         out_dir=out_dir,
                         anonymized=anonymized,
-                        epochs=40,
+                        epochs=50,
                         batch_size=16,
                         lr=2e-3,
                         hard_negatives=4,
@@ -1257,6 +1430,120 @@ class TestNeuralModelsTrainingAndResume(unittest.TestCase):
             scored_lines = [json.loads(ln) for ln in score_out.read_text(encoding="utf-8").splitlines() if ln.strip()]
             self.assertEqual(len(scored_lines), 3)
             self.assertEqual(len(scored_lines[0]["ranked"]), 5)
+
+    def test_hybrid_reranker_overfit_32_theorems_std_anon_standalone_and_amp(self) -> None:
+        import torch
+
+        theorems, defs, haves = build_synthetic_32_theorem_corpus()
+        for anonymized in (False, True):
+            with self.subTest(arch="hybrid_reranker", anonymized=anonymized):
+                with tempfile.TemporaryDirectory(prefix=f"pp-r8-hr-{anonymized}-") as td:
+                    out_dir = Path(td)
+                    summary = train_premise_finder(
+                        arch="hybrid_reranker",
+                        theorems=theorems,
+                        defs=defs,
+                        have_steps=haves,
+                        out_dir=out_dir,
+                        anonymized=anonymized,
+                        epochs=25,
+                        batch_size=16,
+                        lr=2e-3,
+                        seed=20270101,
+                        d_model=96,
+                        emb_dim=64,
+                        num_layers=2,
+                        rerank_hidden_dim=128,
+                        dropout=0.0,
+                        use_amp=True,
+                        overfit_train=True,
+                        device="auto",
+                    )
+                    self.assertEqual(summary["arch"], "hybrid_reranker")
+                    self.assertLessEqual(summary["param_count"], MAX_PARAMS)
+                    self.assertEqual(summary["batchnorm_layer_count"], 0)
+                    self.assertEqual(summary["amp_enabled"], bool(torch.cuda.is_available()))
+                    self.assertLess(summary["single_vs_batch_invariance"]["max_diff"], 1e-5)
+                    self.assertGreater(
+                        summary["eval_recall_at_5"],
+                        0.90,
+                        msg=f"HybridReranker anonymized={anonymized} Recall@5={summary['eval_recall_at_5']}",
+                    )
+
+                    # Reload cleanly into HybridRerankerPremiseFinder (both full and standalone-no-same-file!)
+                    finder = load_premise_finder_from_checkpoint(
+                        out_dir / "ckpt_best.pt",
+                        list(theorems) + list(defs),
+                        earlier_theorems=theorems,
+                    )
+                    self.assertIsInstance(finder, HybridRerankerPremiseFinder)
+                    ev_targets = [t for t in theorems if t["used_theorems"]]
+                    eval_res = evaluate_finder(finder, ev_targets, k=5)
+                    self.assertGreater(eval_res["mean_recall_at_k"], 0.90)
+
+                    # Standalone exam ablation (disable_same_file_features=True) & AbstentionGate
+                    finder_standalone = load_premise_finder_from_checkpoint(
+                        out_dir / "ckpt_best.pt",
+                        list(theorems) + list(defs),
+                        earlier_theorems=None,
+                        disable_same_file_features=True,
+                    )
+                    eval_standalone = evaluate_finder(finder_standalone, ev_targets, k=5)
+                    self.assertGreater(eval_standalone["mean_recall_at_k"], 0.85)
+
+                    gate = AbstentionGate(finder_standalone)
+                    dec = gate.decide(ev_targets[0], k=5)
+                    self.assertEqual(len(dec.features.__dict__), 8)
+
+    def test_amp_flag_clean_noop_on_cpu_and_enabled_on_cuda_for_all_archs(self) -> None:
+        import torch
+
+        theorems, defs, _haves = build_synthetic_32_theorem_corpus()
+        for arch in ("gnn", "transformer", "hybrid_reranker"):
+            with self.subTest(arch=arch):
+                with tempfile.TemporaryDirectory(prefix=f"pp-r8-amp-{arch}-") as td:
+                    out_cpu = Path(td) / "cpu"
+                    s_cpu = train_premise_finder(
+                        arch=arch,
+                        theorems=theorems,
+                        defs=defs,
+                        out_dir=out_cpu,
+                        max_steps=2,
+                        batch_size=8,
+                        d_model=64,
+                        emb_dim=32,
+                        num_layers=2,
+                        n_heads=4,
+                        d_ff=128,
+                        rerank_hidden_dim=64,
+                        use_amp=True,
+                        device="cpu",
+                        overfit_train=True,
+                    )
+                    self.assertFalse(s_cpu["amp_enabled"])
+                    self.assertEqual(s_cpu["total_steps"], 2)
+
+                    if torch.cuda.is_available():
+                        out_gpu = Path(td) / "gpu"
+                        s_gpu = train_premise_finder(
+                            arch=arch,
+                            theorems=theorems,
+                            defs=defs,
+                            out_dir=out_gpu,
+                            max_steps=2,
+                            batch_size=8,
+                            d_model=64,
+                            emb_dim=32,
+                            num_layers=2,
+                            n_heads=4,
+                            d_ff=128,
+                            rerank_hidden_dim=64,
+                            use_amp=True,
+                            device="cuda",
+                            overfit_train=True,
+                        )
+                        self.assertTrue(s_gpu["amp_enabled"])
+                        self.assertEqual(s_gpu["total_steps"], 2)
 
 
 if __name__ == "__main__":

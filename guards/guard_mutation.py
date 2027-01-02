@@ -5769,6 +5769,33 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_generation_parity_guard_rejects_mismatched_counts_or_steps",
         description="Disables G2_ctrl/G3_ctrl exact sample/hyperparameter parity guard in assert_generation_parity",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_models_stage_a_future_decl_guard_disabled",
+        rel_path="campaigns/r8_teach_models.py",
+        anchor="            and cand.decl_index >= g_didx\n        ):\n            raise SplitLeakageError(",
+        replacement="            and False and cand.decl_index >= g_didx\n        ):\n            raise SplitLeakageError(",
+        positive_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_hybrid_reranker_stage_a_causal_guard_positive_control",
+        negative_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_hybrid_reranker_stage_a_causal_guard_rejects_future_self_and_tactic_meta",
+        description="Disables non-causal future/same-index same-module candidate rejection in assert_stage_a_pool_causal",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_models_hybrid_standalone_same_file_guard_disabled",
+        rel_path="campaigns/r8_teach_models.py",
+        anchor="    if anonymized or disable_same_file_features or is_standalone_goal:\n        if any(abs(float(features[idx])) > 0.0 for idx in SAME_FILE_FEATURE_INDICES):",
+        replacement="    if False and (anonymized or disable_same_file_features or is_standalone_goal):\n        if any(abs(float(features[idx])) > 0.0 for idx in SAME_FILE_FEATURE_INDICES):",
+        positive_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_hybrid_reranker_stage_a_causal_guard_positive_control",
+        negative_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_hybrid_reranker_standalone_and_same_file_zero_guard_positive_and_negative",
+        description="Disables fail-closed zero same-file feature check under standalone/disabled/anonymized modes in assert_hybrid_same_file_features_clean",
+    ),
+    GuardMutant(
+        mutant_id="r8_teach_models_hybrid_pair_feat_dim_guard_disabled",
+        rel_path="campaigns/r8_teach_models.py",
+        anchor="        if isinstance(pfd, bool) or not isinstance(pfd, int) or pfd != NUM_PAIRWISE_FEATURES:\n            raise FromScratchGuardError(",
+        replacement="        if False and (isinstance(pfd, bool) or not isinstance(pfd, int) or pfd != NUM_PAIRWISE_FEATURES):\n            raise FromScratchGuardError(",
+        positive_test="tests.test_r8_teach_models.TestFromScratchMechanicalGuards.test_valid_checkpoint_metadata_positive_control",
+        negative_test="tests.test_r8_teach_models.TestVocabEncodingHardNegativesAndSplits.test_hybrid_reranker_config_and_checkpoint_guard_positive_and_negative",
+        description="Disables hybrid_reranker pair_feat_dim check in assert_from_scratch_checkpoint_guard",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

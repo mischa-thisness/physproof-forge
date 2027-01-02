@@ -36,6 +36,7 @@ import argparse
 import ast
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass
+import gc
 import hashlib
 import importlib
 import json
@@ -47,6 +48,7 @@ import re
 import sys
 import time
 from typing import Any, Callable, Iterable, Mapping, Sequence
+import zlib
 
 from campaigns.r8_teach_baselines import (
     ALL_BASELINE_NAMES,
@@ -54,21 +56,25 @@ from campaigns.r8_teach_baselines import (
     AbstentionThresholds,
     BM25Finder,
     BasePremiseFinder,
+    DEF_LIKE_KINDS,
     GoalRecord,
     HybridBM25NameFinder,
     MostUsedFinder,
     NameMatchFinder,
     PremiseRecord,
     SameFileTop10Finder,
+    SplitLeakageError,
     T3_MIN_NEW_THEOREMS_G2,
     T3_MIN_NEW_THEOREMS_G3_CUMULATIVE,
     TwoStepSearchFinder,
+    _extract_module_prefixes,
     _is_forbidden_module,
     _strip_goal_decl_header,
     assert_no_test_split_leakage,
     coerce_goal_record,
     coerce_premise_record,
     evaluate_finder,
+    extract_namespace_prefixes,
     module_clustered_bootstrap_ci,
     paired_bootstrap_ci,
     recall_at_k,
@@ -111,7 +117,7 @@ AUTONOMOUS_RSI_DEFAULT_ENABLED: bool = False
 IS_PROVER_MODEL: bool = False
 MODEL_ROLE: str = "off_kernel_premise_retriever"
 
-SUPPORTED_ARCHS: tuple[str, ...] = ("gnn", "transformer")
+SUPPORTED_ARCHS: tuple[str, ...] = ("gnn", "transformer", "hybrid_reranker")
 SUPPORTED_GENERATIONS: tuple[str, ...] = ("G1", "G2", "G2_ctrl", "G3", "G3_ctrl")
 PRE_REGISTERED_SEEDS: tuple[int, ...] = (20270101, 20270102, 20270103)
 
@@ -119,6 +125,44 @@ DEFAULT_SINGLE_VS_BATCH_TOL: float = 1e-5
 DEFAULT_MAX_NODE_SUBTOKENS: int = 6
 DEFAULT_MAX_EXPR_NODES: int = 512
 DEFAULT_MAX_SEQ_LEN: int = 256
+DEFAULT_RERANKER_POOL_SIZE: int = 128
+DEFAULT_SAME_FILE_DROPOUT_P: float = 0.5
+
+# Canonical 22 pairwise structural + symbolic features for `LeanExprHybridReranker`
+# (strictly causal, per-pair order-invariant, zero BatchNorm).
+PAIRWISE_FEATURE_NAMES: tuple[str, ...] = (
+    # Group 1: Structural Lean.Expr / Directed Collapse-Match AST features (0..8)
+    "exact_head_const_match",
+    "goal_head_in_cand_concl",
+    "cand_head_in_goal_consts",
+    "goal_consts_in_cand_concl_frac",
+    "cand_concl_in_goal_frac",
+    "cand_hyps_in_goal_ctx_frac",
+    "const_idf_overlap_frac",
+    "depth_ratio",
+    "size_log_ratio",
+    # Group 2: Multi-signal lexical & 2-hop definition features (9..15)
+    "bm25_log1p",
+    "bm25_norm",
+    "two_step_log1p",
+    "two_step_is_pass2",
+    "name_subtoken_jaccard",
+    "namespace_overlap",
+    "is_direct_import",
+    # Group 3: Global training-only prior & declaration kind (16..17)
+    "global_usage_log1p",
+    "is_def_or_struct",
+    # Group 4: Strictly causal same-file context (18..21; strictly 0 on standalone exam / anon / dropout)
+    "is_same_module",
+    "same_file_rel_dist",
+    "same_file_used_log1p",
+    "same_file_used_frac",
+)
+NUM_PAIRWISE_FEATURES: int = len(PAIRWISE_FEATURE_NAMES)
+SAME_FILE_FEATURE_INDICES: tuple[int, ...] = (18, 19, 20, 21)
+_RELATIONAL_HEAD_CONSTS: frozenset[str] = frozenset(
+    {"Eq", "Iff", "Ne", "HEq", "LE.le", "LT.lt", "GE.ge", "GT.gt", "HasSubset.Subset", "Membership.mem"}
+)
 
 # Canonical node kinds (0 = pad)
 ORDERED_NODE_KINDS: tuple[str, ...] = (
@@ -545,6 +589,19 @@ def assert_from_scratch_checkpoint_guard(
             f"{context}: batchnorm_layer_count must be strictly 0 (got {bn_count!r})"
         )
 
+    if arch == "hybrid_reranker" and isinstance(metadata.get("config"), Mapping):
+        hr_cfg = metadata["config"]
+        pfd = hr_cfg.get("pair_feat_dim", NUM_PAIRWISE_FEATURES)
+        if isinstance(pfd, bool) or not isinstance(pfd, int) or pfd != NUM_PAIRWISE_FEATURES:
+            raise FromScratchGuardError(
+                f"{context}: hybrid_reranker pair_feat_dim must equal {NUM_PAIRWISE_FEATURES} (got {pfd!r})"
+            )
+        sfd = hr_cfg.get("same_file_dropout_p", DEFAULT_SAME_FILE_DROPOUT_P)
+        if isinstance(sfd, bool) or not isinstance(sfd, (int, float)) or not (0.0 <= float(sfd) <= 1.0):
+            raise FromScratchGuardError(
+                f"{context}: hybrid_reranker same_file_dropout_p must lie in [0, 1] (got {sfd!r})"
+            )
+
     if state_dict is not None:
         bn_keys = [
             str(k)
@@ -738,6 +795,21 @@ def build_fallback_expr_graph(
     }
 
 
+def _pack_expr_graph(graph: Mapping[str, Any]) -> bytes:
+    """Compactly zlib-compress a validated `Lean.Expr` graph dict (cuts CPython RAM ~25x)."""
+    return zlib.compress(json.dumps(graph, separators=(",", ":")).encode("utf-8"), level=1)
+
+
+def _unpack_expr_graph(raw: Any) -> Mapping[str, Any] | None:
+    """Transparently unpack a `Lean.Expr` graph from either a dict or zlib-compressed bytes."""
+    if isinstance(raw, Mapping):
+        return raw
+    if isinstance(raw, (bytes, bytearray)):
+        obj = json.loads(zlib.decompress(raw).decode("utf-8"))
+        return obj if isinstance(obj, Mapping) else None
+    return None
+
+
 def fuse_have_step_expr_graph(
     have_record: Mapping[str, Any],
     *,
@@ -745,7 +817,7 @@ def fuse_have_step_expr_graph(
     max_nodes: int = DEFAULT_MAX_EXPR_NODES,
 ) -> dict[str, Any]:
     """Fuse `have_goal_type_expr` and trailing `local_hyps_exprs` into one valid `Lean.Expr` graph."""
-    goal_g = have_record.get("have_goal_type_expr")
+    goal_g = _unpack_expr_graph(have_record.get("have_goal_type_expr"))
     if not isinstance(goal_g, Mapping) or not goal_g.get("nodes"):
         return build_fallback_expr_graph(
             str(have_record.get("statement", "")),
@@ -753,11 +825,12 @@ def fuse_have_step_expr_graph(
             max_nodes=max_nodes,
         )
     validate_expr_graph(goal_g, context="fuse_have_step_goal")
-    hyps = [
-        h
-        for h in (have_record.get("local_hyps_exprs") or ())
-        if isinstance(h, Mapping) and isinstance(h.get("type_graph"), Mapping) and h["type_graph"].get("nodes")
-    ]
+    hyps: list[dict[str, Any]] = []
+    for h in have_record.get("local_hyps_exprs") or ():
+        if isinstance(h, Mapping):
+            hg = _unpack_expr_graph(h.get("type_graph"))
+            if isinstance(hg, Mapping) and hg.get("nodes"):
+                hyps.append({"type_graph": hg})
     if not hyps:
         return dict(goal_g)
 
@@ -871,59 +944,93 @@ def load_teach_dataset(
     *,
     include_haves: bool = True,
     validate_records: bool = True,
+    compact_graphs: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Load `(theorems, defs, have_steps)` from a packaged TEACH-1 directory (fail-closed)."""
     thms_path = data_dir / "theorems.jsonl"
     defs_path = data_dir / "defs.jsonl"
     haves_path = data_dir / "have_steps.jsonl"
-
-    theorems = load_jsonl_records(thms_path)
-    defs = load_jsonl_records(defs_path) if defs_path.is_file() else []
-    haves = load_jsonl_records(haves_path) if (include_haves and haves_path.is_file()) else []
     tactic_meta_set = load_tactic_meta_constants_from_dir(data_dir)
 
-    if validate_records:
-        for rec in theorems:
-            mod = str(rec.get("module", ""))
-            if mod:
-                assert_module_allowed(mod, context=f"load_theorem:{rec.get('name', '?')}")
-            used = rec.get("used_theorems", rec.get("used_theorems_raw", ()))
-            assert_no_autogen_leakage(used, context=f"load_theorem:{rec.get('name', '?')}")
-            assert_no_sorry_ax(
-                used,
-                uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
-                context=f"load_theorem:{rec.get('name', '?')}",
-            )
-            assert_no_tactic_meta_leakage(
-                used,
-                tactic_meta_constants=tactic_meta_set,
-                context=f"load_theorem:{rec.get('name', '?')}",
-            )
-            if isinstance(rec.get("type_graph"), Mapping):
-                validate_expr_graph(rec["type_graph"], context=f"load_theorem:{rec.get('name', '?')}")
-            if "split" in rec:
-                assert_no_test_split_leakage([rec], context="load_teach_dataset")
-        for hrec in haves:
-            mod = str(hrec.get("module", ""))
-            if mod:
-                assert_module_allowed(mod, context=f"load_have:{hrec.get('parent_theorem', '?')}")
-            used_h = hrec.get("used_theorems_in_have_proof", ())
-            assert_no_autogen_leakage(used_h, context=f"load_have:{hrec.get('parent_theorem', '?')}")
-            assert_no_sorry_ax(
-                used_h,
-                uses_sorry_ax=bool(hrec.get("uses_sorry_ax", False)),
-                context=f"load_have:{hrec.get('parent_theorem', '?')}",
-            )
-            assert_no_tactic_meta_leakage(
-                used_h,
-                tactic_meta_constants=tactic_meta_set,
-                context=f"load_have:{hrec.get('parent_theorem', '?')}",
-            )
-            if isinstance(hrec.get("have_goal_type_expr"), Mapping):
-                validate_expr_graph(
-                    hrec["have_goal_type_expr"],
-                    context=f"load_have:{hrec.get('parent_theorem', '?')}",
+    if not thms_path.is_file():
+        raise TeachModelsError(f"JSONL file not found: {thms_path.name}")
+
+    theorems: list[dict[str, Any]] = []
+    with thms_path.open("r", encoding="utf-8") as fh:
+        for ln, raw in enumerate(fh, start=1):
+            s = raw.strip()
+            if not s:
+                continue
+            try:
+                rec = json.loads(s)
+            except json.JSONDecodeError as exc:
+                raise TeachModelsError(f"{thms_path.name}:{ln}: invalid JSON: {exc}") from exc
+            if not isinstance(rec, dict):
+                raise TeachModelsError(f"{thms_path.name}:{ln}: expected JSON object")
+            if validate_records:
+                mod = str(rec.get("module", ""))
+                if mod:
+                    assert_module_allowed(mod, context=f"load_theorem:{rec.get('name', '?')}")
+                used = rec.get("used_theorems", rec.get("used_theorems_raw", ()))
+                assert_no_autogen_leakage(used, context=f"load_theorem:{rec.get('name', '?')}")
+                assert_no_sorry_ax(
+                    used,
+                    uses_sorry_ax=bool(rec.get("uses_sorry_ax", False)),
+                    context=f"load_theorem:{rec.get('name', '?')}",
                 )
+                assert_no_tactic_meta_leakage(
+                    used,
+                    tactic_meta_constants=tactic_meta_set,
+                    context=f"load_theorem:{rec.get('name', '?')}",
+                )
+                if isinstance(rec.get("type_graph"), Mapping):
+                    validate_expr_graph(rec["type_graph"], context=f"load_theorem:{rec.get('name', '?')}")
+                if "split" in rec:
+                    assert_no_test_split_leakage([rec], context="load_teach_dataset")
+            if compact_graphs and isinstance(rec.get("type_graph"), Mapping):
+                rec["type_graph"] = _pack_expr_graph(rec["type_graph"])
+            theorems.append(rec)
+
+    defs = load_jsonl_records(defs_path) if defs_path.is_file() else []
+    haves: list[dict[str, Any]] = []
+    if include_haves and haves_path.is_file():
+        with haves_path.open("r", encoding="utf-8") as fh:
+            for ln, raw in enumerate(fh, start=1):
+                s = raw.strip()
+                if not s:
+                    continue
+                try:
+                    hrec = json.loads(s)
+                except json.JSONDecodeError as exc:
+                    raise TeachModelsError(f"{haves_path.name}:{ln}: invalid JSON: {exc}") from exc
+                if not isinstance(hrec, dict):
+                    raise TeachModelsError(f"{haves_path.name}:{ln}: expected JSON object")
+                if validate_records:
+                    mod = str(hrec.get("module", ""))
+                    if mod:
+                        assert_module_allowed(mod, context=f"load_have:{hrec.get('parent_theorem', '?')}")
+                    used_h = hrec.get("used_theorems_in_have_proof", ())
+                    assert_no_autogen_leakage(used_h, context=f"load_have:{hrec.get('parent_theorem', '?')}")
+                    assert_no_sorry_ax(
+                        used_h,
+                        uses_sorry_ax=bool(hrec.get("uses_sorry_ax", False)),
+                        context=f"load_have:{hrec.get('parent_theorem', '?')}",
+                    )
+                    assert_no_tactic_meta_leakage(
+                        used_h,
+                        tactic_meta_constants=tactic_meta_set,
+                        context=f"load_have:{hrec.get('parent_theorem', '?')}",
+                    )
+                    if isinstance(hrec.get("have_goal_type_expr"), Mapping):
+                        validate_expr_graph(
+                            hrec["have_goal_type_expr"],
+                            context=f"load_have:{hrec.get('parent_theorem', '?')}",
+                        )
+                if compact_graphs and isinstance(hrec.get("have_goal_type_expr"), Mapping):
+                    fused_g = fuse_have_step_expr_graph(hrec)
+                    hrec["have_goal_type_expr"] = _pack_expr_graph(fused_g)
+                    hrec["local_hyps_exprs"] = []
+                haves.append(hrec)
     return theorems, defs, haves
 
 
@@ -1178,7 +1285,7 @@ class SnapshotVocab:
         doc_freq: Counter[str] = Counter()
         for rec in records:
             seen_doc: set[str] = set()
-            graph = rec.get("type_graph") or rec.get("have_goal_type_expr")
+            graph = _unpack_expr_graph(rec.get("type_graph") or rec.get("have_goal_type_expr"))
             if isinstance(graph, Mapping) and graph.get("nodes"):
                 for node in graph["nodes"]:
                     for tok in _extract_node_token_strings(node, anonymized=anonymized):
@@ -1304,18 +1411,18 @@ def _get_record_expr_graph(
 ) -> dict[str, Any]:
     """Extract or synthesize a `Lean.Expr` graph from any theorem, premise, goal, or have-step."""
     if isinstance(rec, PremiseRecord):
-        raw_g = rec.expr_graph
+        raw_g = _unpack_expr_graph(rec.expr_graph)
         stmt = rec.statement
         consts: Sequence[str] = rec.constants
     elif isinstance(rec, GoalRecord):
-        raw_g = rec.expr_graph
+        raw_g = _unpack_expr_graph(rec.expr_graph)
         stmt = rec.statement
         consts = rec.constants
     elif isinstance(rec, Mapping):
         if "have_goal_type_expr" in rec:
             raw_g = fuse_have_step_expr_graph(rec, max_nodes=max_nodes)
         else:
-            raw_g = rec.get("type_graph") or rec.get("expr_graph")
+            raw_g = _unpack_expr_graph(rec.get("type_graph") or rec.get("expr_graph"))
         stmt = str(rec.get("statement", ""))
         consts = rec.get("constants", ()) or ()
     else:
@@ -1815,6 +1922,1090 @@ class TransformerConfig:
         return asdict(self)
 
 
+@dataclass(frozen=True)
+class HybridRerankerConfig:
+    vocab_size: int
+    emb_dim: int = 128
+    d_model: int = 192
+    num_layers: int = 4
+    num_bases: int = 6
+    num_relations: int = NUM_RELATIONS
+    dropout: float = 0.1
+    max_nodes: int = DEFAULT_MAX_EXPR_NODES
+    max_node_subtokens: int = DEFAULT_MAX_NODE_SUBTOKENS
+    pair_feat_dim: int = NUM_PAIRWISE_FEATURES
+    rerank_hidden_dim: int = 256
+    candidate_pool_size: int = DEFAULT_RERANKER_POOL_SIZE
+    same_file_dropout_p: float = DEFAULT_SAME_FILE_DROPOUT_P
+
+    def __post_init__(self) -> None:
+        if isinstance(self.pair_feat_dim, bool) or int(self.pair_feat_dim) != NUM_PAIRWISE_FEATURES:
+            raise FromScratchGuardError(
+                f"HybridRerankerConfig.pair_feat_dim must equal {NUM_PAIRWISE_FEATURES}, "
+                f"got {self.pair_feat_dim!r}"
+            )
+        if isinstance(self.same_file_dropout_p, bool) or not (0.0 <= float(self.same_file_dropout_p) <= 1.0):
+            raise FromScratchGuardError(
+                f"HybridRerankerConfig.same_file_dropout_p must lie in [0, 1], "
+                f"got {self.same_file_dropout_p!r}"
+            )
+        if isinstance(self.candidate_pool_size, bool) or int(self.candidate_pool_size) < 1:
+            raise TeachModelsError(
+                f"HybridRerankerConfig.candidate_pool_size must be >= 1, got {self.candidate_pool_size!r}"
+            )
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------
+# Pure-Stdlib Stage-A Multi-Signal Causal Retriever & Pairwise Feature Engine
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class ExprStructuralSummary:
+    """Compact structural AST summary of a `Lean.Expr` graph for directed collapse-match features."""
+
+    head_const: str
+    conclusion_head_consts: frozenset[str]
+    conclusion_consts: frozenset[str]
+    hyp_consts: frozenset[str]
+    all_consts: frozenset[str]
+    node_count: int
+    depth: int
+    forall_depth: int
+
+
+def extract_expr_structural_summary(
+    graph: Mapping[str, Any] | bytes | None,
+    constants: Sequence[str] = (),
+    *,
+    anonymized: bool = False,
+) -> ExprStructuralSummary:
+    """Extract conclusion head, conclusion constants, hypothesis constants, and depth from `type_graph`."""
+    unpacked = _unpack_expr_graph(graph)
+    if not isinstance(unpacked, Mapping) or not unpacked.get("nodes"):
+        clean_c = frozenset(
+            str(c).strip()
+            for c in constants
+            if str(c).strip() and str(c).strip() not in DEFAULT_PRIMITIVE_CONSTANTS
+        )
+        head = min(clean_c) if clean_c else ""
+        return ExprStructuralSummary(
+            head_const=head,
+            conclusion_head_consts=frozenset({head}) if head else frozenset(),
+            conclusion_consts=clean_c,
+            hyp_consts=frozenset(),
+            all_consts=clean_c,
+            node_count=max(1, len(clean_c)),
+            depth=1,
+            forall_depth=0,
+        )
+
+    nodes = unpacked["nodes"]
+    n = len(nodes)
+    edges = unpacked.get("edges", ())
+    children_by_type: list[dict[str, list[int]]] = [defaultdict(list) for _ in range(n)]
+    children_all: list[list[int]] = [[] for _ in range(n)]
+    for e in edges:
+        s, d, et = int(e[0]), int(e[1]), str(e[2])
+        if 0 <= s < n and 0 <= d < n:
+            children_by_type[s][et].append(d)
+            children_all[s].append(d)
+
+    root = int(unpacked.get("root", 0))
+    if not (0 <= root < n):
+        root = 0
+
+    def _node_const(u: int) -> str:
+        nd = nodes[u]
+        k = str(nd.get("kind", ""))
+        if k in ("const", "fvar"):
+            nm = str(nd.get("name", "")).strip()
+        elif k == "proj":
+            nm = str(nd.get("type_name", "")).strip()
+        else:
+            return ""
+        if not nm:
+            return ""
+        if anonymized and nm not in DEFAULT_PRIMITIVE_CONSTANTS and not _ANON_CONST_TOKEN_RE.match(nm):
+            return "C_UNK"
+        return nm
+
+    def _leftmost_app_head(u: int) -> tuple[str, list[int]]:
+        """Walk `app_fn` down to leftmost head constant, collecting `app_arg` children along spine."""
+        cur = u
+        seen: set[int] = set()
+        args: list[int] = []
+        while cur not in seen and 0 <= cur < n:
+            seen.add(cur)
+            nd = nodes[cur]
+            if str(nd.get("kind", "")) == "app":
+                args.extend(children_by_type[cur].get("app_arg", ()))
+                fns = children_by_type[cur].get("app_fn", ())
+                if fns:
+                    cur = fns[0]
+                    continue
+            break
+        return _node_const(cur), args
+
+    def _collect_subtree_consts(start_nodes: Sequence[int]) -> frozenset[str]:
+        stack = list(start_nodes)
+        visited: set[int] = set()
+        out: set[str] = set()
+        while stack:
+            u = stack.pop()
+            if u in visited or not (0 <= u < n):
+                continue
+            visited.add(u)
+            nm = _node_const(u)
+            if nm and nm not in DEFAULT_PRIMITIVE_CONSTANTS:
+                out.add(nm)
+            for v in children_all[u]:
+                if v not in visited:
+                    stack.append(v)
+        return frozenset(out)
+
+    # Peel leading `forallE` / `letE` binders to separate hypotheses from conclusion
+    cur = root
+    hyp_roots: list[int] = []
+    seen_spine: set[int] = set()
+    forall_depth = 0
+    while cur not in seen_spine and 0 <= cur < n:
+        seen_spine.add(cur)
+        k = str(nodes[cur].get("kind", ""))
+        if k == "forallE":
+            forall_depth += 1
+            hyp_roots.extend(children_by_type[cur].get("forall_dom", ()))
+            bodies = children_by_type[cur].get("forall_body", ())
+            if bodies:
+                cur = bodies[0]
+                continue
+            break
+        if k == "letE":
+            hyp_roots.extend(children_by_type[cur].get("let_type", ()))
+            bodies = children_by_type[cur].get("let_body", ())
+            if bodies:
+                cur = bodies[0]
+                continue
+            break
+        break
+
+    concl_root = cur
+    outer_head, spine_args = _leftmost_app_head(concl_root)
+    concl_heads: set[str] = set()
+    if outer_head:
+        concl_heads.add(outer_head)
+    # For relational conclusions (e.g. `Eq (f x) y`, `LE.le (g x) b`), also extract operand head constants
+    if outer_head in _RELATIONAL_HEAD_CONSTS or not outer_head:
+        for arg_u in spine_args:
+            ah, _ = _leftmost_app_head(arg_u)
+            if ah and ah not in DEFAULT_PRIMITIVE_CONSTANTS:
+                concl_heads.add(ah)
+    head_const = outer_head
+    if head_const in DEFAULT_PRIMITIVE_CONSTANTS:
+        non_prim_heads = sorted(h for h in concl_heads if h not in DEFAULT_PRIMITIVE_CONSTANTS)
+        if non_prim_heads:
+            head_const = non_prim_heads[0]
+
+    concl_consts = _collect_subtree_consts([concl_root])
+    hyp_consts = _collect_subtree_consts(hyp_roots) if hyp_roots else frozenset()
+    all_consts = concl_consts | hyp_consts
+    if not all_consts and constants:
+        all_consts = frozenset(
+            str(c).strip()
+            for c in constants
+            if str(c).strip() and str(c).strip() not in DEFAULT_PRIMITIVE_CONSTANTS
+        )
+        concl_consts = all_consts
+
+    # BFS depth from root
+    depths = [-1] * n
+    depths[root] = 0
+    q = [root]
+    head_q = 0
+    max_depth = 0
+    while head_q < len(q):
+        u = q[head_q]
+        head_q += 1
+        du = depths[u]
+        if du > max_depth:
+            max_depth = du
+        for v in children_all[u]:
+            if depths[v] == -1:
+                depths[v] = du + 1
+                q.append(v)
+
+    return ExprStructuralSummary(
+        head_const=head_const,
+        conclusion_head_consts=frozenset(concl_heads),
+        conclusion_consts=concl_consts,
+        hyp_consts=hyp_consts,
+        all_consts=all_consts,
+        node_count=n,
+        depth=max(1, max_depth),
+        forall_depth=forall_depth,
+    )
+
+
+@dataclass(frozen=True)
+class StageACandidate:
+    """Single causal candidate returned by `StageACandidateRetriever`."""
+
+    premise: PremiseRecord
+    corpus_idx: int | None
+    bm25_score: float
+    goal_bm25_scale: float
+    two_step_score: float
+    two_step_is_pass2: bool
+    same_file_usage_count: int
+    n_earlier_same_file_theorems: int
+    features: tuple[float, ...]
+
+
+def assert_stage_a_pool_causal(
+    goal: GoalRecord | Mapping[str, Any],
+    candidates: Sequence[StageACandidate | PremiseRecord | Mapping[str, Any]],
+    *,
+    tactic_meta_constants: frozenset[str] = frozenset(),
+    context: str = "stage_a_pool",
+) -> None:
+    """Fail-closed guard ensuring a Stage-A candidate pool has zero future/self/tactic-meta leakage."""
+    g = coerce_goal_record(goal)
+    g_mod = g.source_module.strip()
+    g_didx = g.decl_index
+
+    for item in candidates:
+        if isinstance(item, StageACandidate):
+            cand = item.premise
+        else:
+            cand = coerce_premise_record(item)
+        if _is_forbidden_module(cand.module) or _is_forbidden_module(cand.name):
+            raise SplitLeakageError(
+                f"{context}: forbidden module/name candidate {cand.name!r} (module={cand.module!r})"
+            )
+        if cand.name in tactic_meta_constants:
+            raise SplitLeakageError(
+                f"{context}: tactic/meta candidate leaked into Stage-A pool: {cand.name!r}"
+            )
+        if (g.full_name and cand.name == g.full_name) or (g.theorem_name and cand.name == g.theorem_name):
+            raise SplitLeakageError(
+                f"{context}: self-theorem candidate leaked into Stage-A pool: {cand.name!r}"
+            )
+        if (
+            g_mod
+            and cand.module == g_mod
+            and g_didx is not None
+            and cand.decl_index is not None
+            and cand.decl_index >= g_didx
+        ):
+            raise SplitLeakageError(
+                f"{context}: non-causal same-module future/same-index candidate {cand.name!r} "
+                f"(cand.decl_index={cand.decl_index} >= goal.decl_index={g_didx})"
+            )
+
+
+def assert_hybrid_same_file_features_clean(
+    features: Sequence[float],
+    *,
+    anonymized: bool,
+    disable_same_file_features: bool,
+    is_standalone_goal: bool,
+    is_same_module_earlier: bool,
+    context: str = "hybrid_pairwise_features",
+) -> None:
+    """Fail-closed guard ensuring same-file features are strictly 0 whenever forbidden or standalone."""
+    if len(features) != NUM_PAIRWISE_FEATURES:
+        raise FromScratchGuardError(
+            f"{context}: expected {NUM_PAIRWISE_FEATURES} pairwise features, got {len(features)}"
+        )
+    if anonymized or disable_same_file_features or is_standalone_goal:
+        if any(abs(float(features[idx])) > 0.0 for idx in SAME_FILE_FEATURE_INDICES):
+            raise SplitLeakageError(
+                f"{context}: non-zero same-file features under anonymized={anonymized}, "
+                f"disable_same_file_features={disable_same_file_features}, "
+                f"is_standalone_goal={is_standalone_goal}"
+            )
+    if not is_same_module_earlier:
+        if abs(float(features[18])) > 0.0 or abs(float(features[19])) > 0.0:
+            raise SplitLeakageError(
+                f"{context}: non-zero is_same_module/same_file_rel_dist for non-same-module-earlier pair"
+            )
+
+
+def compute_pairwise_features(
+    goal: GoalRecord,
+    cand: PremiseRecord,
+    *,
+    goal_summary: ExprStructuralSummary,
+    cand_summary: ExprStructuralSummary,
+    const_idf: Mapping[str, float],
+    default_const_idf: float = 4.0,
+    goal_subtokens: frozenset[str] = frozenset(),
+    cand_subtokens: frozenset[str] = frozenset(),
+    goal_namespaces: frozenset[str] = frozenset(),
+    cand_namespaces: frozenset[str] = frozenset(),
+    goal_imports: frozenset[str] = frozenset(),
+    bm25_score: float = 0.0,
+    goal_bm25_scale: float = 1.0,
+    two_step_score: float = 0.0,
+    two_step_is_pass2: bool = False,
+    same_file_usage_count: int = 0,
+    n_earlier_same_file_theorems: int = 0,
+    global_train_usage_count: int = 0,
+    anonymized: bool = False,
+    disable_same_file_features: bool = False,
+) -> tuple[float, ...]:
+    """Compute canonical 22-dim strictly causal, per-pair order-invariant structural + symbolic features."""
+    # Group 1: Structural Lean.Expr / Directed Collapse-Match AST features (active in std & anon)
+    g_head = goal_summary.head_const
+    c_head = cand_summary.head_const
+    exact_head = (
+        1.0
+        if (
+            (g_head and c_head and g_head == c_head)
+            or bool(
+                (goal_summary.conclusion_head_consts - DEFAULT_PRIMITIVE_CONSTANTS)
+                & (cand_summary.conclusion_head_consts - DEFAULT_PRIMITIVE_CONSTANTS)
+            )
+        )
+        else 0.0
+    )
+    goal_head_in_cand_concl = (
+        1.0 if (g_head and (g_head in cand_summary.conclusion_consts or g_head in cand_summary.conclusion_head_consts)) else 0.0
+    )
+    cand_head_in_goal_consts = (
+        1.0 if (c_head and (c_head in goal_summary.all_consts or c_head in goal_summary.conclusion_head_consts)) else 0.0
+    )
+
+    g_consts = goal_summary.all_consts
+    c_concl = cand_summary.conclusion_consts
+    c_hyps = cand_summary.hyp_consts
+    c_all = cand_summary.all_consts
+
+    goal_consts_in_cand_concl = (
+        len(g_consts & c_concl) / float(len(g_consts)) if g_consts else 0.0
+    )
+    cand_concl_in_goal = (
+        len(c_concl & g_consts) / float(len(c_concl)) if c_concl else 0.0
+    )
+    cand_hyps_in_goal = (
+        len(c_hyps & g_consts) / float(len(c_hyps)) if c_hyps else 0.5
+    )
+
+    inter_c = g_consts & c_all
+    if inter_c:
+        union_c = g_consts | c_all
+        num_idf = sum(const_idf.get(c, default_const_idf) for c in inter_c)
+        den_idf = sum(const_idf.get(c, default_const_idf) for c in union_c)
+        const_idf_overlap = (num_idf / den_idf) if den_idf > 0.0 else 0.0
+    else:
+        const_idf_overlap = 0.0
+
+    g_d = max(1, goal_summary.depth)
+    c_d = max(1, cand_summary.depth)
+    depth_ratio = min(g_d, c_d) / float(max(g_d, c_d))
+    size_log_ratio = math.tanh(
+        (math.log1p(max(1, cand_summary.node_count)) - math.log1p(max(1, goal_summary.node_count))) / 2.0
+    )
+
+    # Group 2: Multi-signal lexical & 2-hop definition features
+    bm25_pos = max(0.0, float(bm25_score))
+    bm25_log1p = math.log1p(bm25_pos) / 5.0
+    bm25_norm = min(2.0, bm25_pos / max(1.0, float(goal_bm25_scale)))
+
+    if anonymized:
+        two_step_log1p = 0.0
+        ts_pass2_f = 0.0
+        name_jacc = 0.0
+        ns_overlap = 0.0
+        is_direct_imp = 0.0
+    else:
+        two_step_log1p = math.log1p(max(0.0, float(two_step_score))) / 5.0
+        ts_pass2_f = 1.0 if (two_step_is_pass2 and two_step_score > 0.0) else 0.0
+        if goal_subtokens and cand_subtokens:
+            inter_s = len(goal_subtokens & cand_subtokens)
+            name_jacc = inter_s / float(len(goal_subtokens | cand_subtokens)) if inter_s else 0.0
+        else:
+            name_jacc = 0.0
+        if goal_namespaces and cand_namespaces:
+            inter_ns = len(goal_namespaces & cand_namespaces)
+            ns_overlap = inter_ns / float(len(goal_namespaces | cand_namespaces)) if inter_ns else 0.0
+        else:
+            ns_overlap = 0.0
+        is_direct_imp = 1.0 if (cand.module and cand.module in goal_imports) else 0.0
+
+    # Group 3: Global training-only prior & declaration kind
+    global_usage_log1p = math.log1p(max(0, int(global_train_usage_count))) / 6.0
+    is_def_or_struct = 1.0 if cand.kind in DEF_LIKE_KINDS else 0.0
+
+    # Group 4: Strictly causal same-file context (zeroed on standalone exam / anon / disabled)
+    g_mod = goal.source_module.strip()
+    is_standalone = (not g_mod) or (goal.decl_index is None)
+    is_same_mod_earlier = (
+        (not anonymized)
+        and (not disable_same_file_features)
+        and (not is_standalone)
+        and bool(cand.module)
+        and cand.module == g_mod
+        and cand.decl_index is not None
+        and int(cand.decl_index) < int(goal.decl_index)  # strict causal order
+    )
+    if is_same_mod_earlier:
+        assert goal.decl_index is not None and cand.decl_index is not None
+        is_same_mod_f = 1.0
+        same_file_rel_dist = float(int(goal.decl_index) - int(cand.decl_index)) / float(max(1, int(goal.decl_index)))
+    else:
+        is_same_mod_f = 0.0
+        same_file_rel_dist = 0.0
+
+    if anonymized or disable_same_file_features or is_standalone:
+        sf_used_log1p = 0.0
+        sf_used_frac = 0.0
+    else:
+        sf_cnt = max(0, int(same_file_usage_count))
+        sf_used_log1p = math.log1p(sf_cnt) / 4.0
+        sf_used_frac = min(1.0, sf_cnt / float(max(1, int(n_earlier_same_file_theorems)))) if sf_cnt > 0 else 0.0
+
+    feats = (
+        exact_head,
+        goal_head_in_cand_concl,
+        cand_head_in_goal_consts,
+        goal_consts_in_cand_concl,
+        cand_concl_in_goal,
+        cand_hyps_in_goal,
+        const_idf_overlap,
+        depth_ratio,
+        size_log_ratio,
+        bm25_log1p,
+        bm25_norm,
+        two_step_log1p,
+        ts_pass2_f,
+        name_jacc,
+        ns_overlap,
+        is_direct_imp,
+        global_usage_log1p,
+        is_def_or_struct,
+        is_same_mod_f,
+        same_file_rel_dist,
+        sf_used_log1p,
+        sf_used_frac,
+    )
+    assert_hybrid_same_file_features_clean(
+        feats,
+        anonymized=anonymized,
+        disable_same_file_features=disable_same_file_features,
+        is_standalone_goal=is_standalone,
+        is_same_module_earlier=is_same_mod_earlier,
+    )
+    return feats
+
+
+class _CachedTwoStepSearchFinder(TwoStepSearchFinder):
+    """Exact `TwoStepSearchFinder` caching `_record_sig_idents` per declaration (~10x faster Stage-A)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._sig_idents_cache: dict[str, set[str]] = {
+            rec.name: super(_CachedTwoStepSearchFinder, self)._record_sig_idents(rec)
+            for rec in self.corpus
+        }
+
+    def _record_sig_idents(self, rec: PremiseRecord) -> set[str]:
+        cached = self._sig_idents_cache.get(rec.name)
+        if cached is not None:
+            return cached
+        val = super()._record_sig_idents(rec)
+        self._sig_idents_cache[rec.name] = val
+        return val
+
+
+class StageACandidateRetriever(BasePremiseFinder):
+    """Multi-signal strictly causal Stage-A candidate pool generator for `LeanExprHybridReranker`.
+
+    Combines deterministic causal retrieval signals:
+      1. Exact Okapi BM25 (`k1=1.5, b=0.75`; sparse PyTorch matrix acceleration when torch is
+         available on large corpora, exact pure-stdlib posting fallback otherwise; opaque
+         non-primitive graph constants ONLY in `--anonymized` mode).
+      2. `TwoStepSearchFinder` 2-hop definition/dependency expansion (disabled in `--anonymized` mode).
+      3. Causal `SameFileTop10Finder` + earlier same-module declarations (`decl_index < goal.decl_index`;
+         disabled on standalone exam goals, `--anonymized`, or `disable_same_file_features=True`).
+      4. Fast identifier subtoken overlap (disabled in `--anonymized` mode).
+      5. Optional dense `LeanExprTypedGNN` scores.
+    """
+
+    name: str = "stage_a_multi_signal"
+
+    def __init__(
+        self,
+        corpus: Sequence[PremiseRecord | Mapping[str, Any]],
+        *,
+        earlier_theorems: Sequence[GoalRecord | PremiseRecord | Mapping[str, Any]] | None = None,
+        train_usage_counts: Mapping[str, int] | None = None,
+        anonymized: bool = False,
+        allow_external_same_file: bool = True,
+        exclude_defs_from_pool: bool = True,
+        exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
+        k1: float = 1.5,
+        b: float = 0.75,
+        prebuilt_cand_summaries: Sequence[ExprStructuralSummary] | None = None,
+    ) -> None:
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
+        )
+        self.anonymized: bool = bool(anonymized)
+        self.allow_external_same_file: bool = bool(allow_external_same_file)
+        self.exclude_defs_from_pool: bool = bool(exclude_defs_from_pool)
+        self.k1: float = float(k1)
+        self.b: float = float(b)
+        self.name_to_idx: dict[str, int] = {rec.name: i for i, rec in enumerate(self.corpus)}
+        self.train_usage_counts: dict[str, int] = {
+            str(k): max(0, int(v)) for k, v in (train_usage_counts or {}).items()
+        }
+
+        # Precompute compact AST summaries, constant IDF, BM25 index, subtokens, namespaces
+        self.cand_summaries: list[ExprStructuralSummary] = []
+        self.cand_subtokens: list[frozenset[str]] = []
+        self.cand_namespaces: list[frozenset[str]] = []
+
+        const_df: Counter[str] = Counter()
+        bm25_tok2id: dict[str, int] = {}
+        bm25_doc_tfs: list[Counter[str]] = []
+        bm25_doc_lens: list[int] = []
+        bm25_df: Counter[str] = Counter()
+        subtok_inv: dict[str, list[int]] = defaultdict(list)
+
+        for idx, rec in enumerate(self.corpus):
+            if prebuilt_cand_summaries is not None and idx < len(prebuilt_cand_summaries):
+                summ = prebuilt_cand_summaries[idx]
+            else:
+                summ = extract_expr_structural_summary(
+                    rec.expr_graph,
+                    rec.constants,
+                    anonymized=self.anonymized,
+                )
+            self.cand_summaries.append(summ)
+            for c in summ.all_consts:
+                const_df[c] += 1
+
+            if self.anonymized:
+                # Strictly anonymized graph constants ONLY (zero statement/name/module text!)
+                toks = [c for c in summ.all_consts if c not in DEFAULT_PRIMITIVE_CONSTANTS]
+                if not toks:
+                    toks = [c for c in rec.constants if c not in DEFAULT_PRIMITIVE_CONSTANTS]
+                self.cand_subtokens.append(frozenset())
+                self.cand_namespaces.append(frozenset())
+            else:
+                parts: list[str] = []
+                if rec.statement:
+                    parts.append(
+                        _strip_goal_decl_header(rec.statement)
+                        if rec.kind in ("theorem", "lemma")
+                        else rec.statement
+                    )
+                if rec.constants:
+                    parts.append(" ".join(rec.constants))
+                if not parts:
+                    parts.append(rec.name)
+                toks = tokenize_lean_text(" ".join(parts))
+
+                stoks = set(split_identifier_tokens(rec.name, include_full=False, drop_stopwords=True))
+                if rec.module:
+                    stoks.update(split_identifier_tokens(rec.module, include_full=False, drop_stopwords=True))
+                fstoks = frozenset(stoks)
+                self.cand_subtokens.append(fstoks)
+                ns = extract_namespace_prefixes([rec.name]) | _extract_module_prefixes(rec.module)
+                self.cand_namespaces.append(frozenset(ns))
+                if not (_is_forbidden_module(rec.module) or _is_forbidden_module(rec.name)):
+                    for st in fstoks:
+                        if len(subtok_inv[st]) < 512:
+                            subtok_inv[st].append(idx)
+
+            tf = Counter(toks)
+            bm25_doc_tfs.append(tf)
+            bm25_doc_lens.append(sum(tf.values()))
+            for t in tf:
+                bm25_df[t] += 1
+                if t not in bm25_tok2id:
+                    bm25_tok2id[t] = len(bm25_tok2id)
+
+        n_docs = len(self.corpus)
+        self.const_idf: dict[str, float] = {
+            c: math.log((n_docs + 1.0) / (freq + 1.0)) + 1.0 for c, freq in const_df.items()
+        }
+        self.default_const_idf: float = math.log(n_docs + 1.0) + 1.0
+        self._subtok_inv: dict[str, list[int]] = dict(subtok_inv)
+
+        self._bm25_tok2id: dict[str, int] = bm25_tok2id
+        self._bm25_n_vocab: int = len(bm25_tok2id)
+        avgdl = (sum(bm25_doc_lens) / float(n_docs)) if n_docs else 1.0
+        if avgdl <= 0.0:
+            avgdl = 1.0
+        self._bm25_avgdl: float = avgdl
+        self._bm25_idf: dict[str, float] = {
+            t: math.log(((n_docs - freq + 0.5) / (freq + 0.5)) + 1.0)
+            for t, freq in bm25_df.items()
+        }
+        self._bm25_doc_tfs: list[Counter[str]] = bm25_doc_tfs
+        self._bm25_doc_lens: list[int] = bm25_doc_lens
+
+        # Optional sparse PyTorch BM25 matrix for fast exact batch/single retrieval on large corpora
+        self._bm25_sparse_mat: Any = None
+        if n_docs > 256 and self._bm25_n_vocab > 0 and is_torch_available():
+            torch = _require_torch()
+            rows: list[int] = []
+            cols: list[int] = []
+            vals: list[float] = []
+            for idx, tf in enumerate(bm25_doc_tfs):
+                dl = bm25_doc_lens[idx]
+                if dl == 0:
+                    continue
+                db = self.k1 * (1.0 - self.b + self.b * (dl / avgdl))
+                for tok, f in tf.items():
+                    ti = self._bm25_idf[tok]
+                    if ti <= 0.0:
+                        continue
+                    rows.append(idx)
+                    cols.append(bm25_tok2id[tok])
+                    vals.append(ti * ((f * (self.k1 + 1.0)) / (f + db)))
+            if vals:
+                self._bm25_sparse_mat = torch.sparse_coo_tensor(
+                    torch.tensor([rows, cols], dtype=torch.long),
+                    torch.tensor(vals, dtype=torch.float32),
+                    size=(n_docs, self._bm25_n_vocab),
+                ).coalesce()
+
+        # Same-module declaration index sorted by (decl_index, idx)
+        by_mod: dict[str, list[tuple[int, int]]] = defaultdict(list)
+        for idx, rec in enumerate(self.corpus):
+            if rec.module and not _is_forbidden_module(rec.module) and rec.decl_index is not None:
+                by_mod[rec.module].append((int(rec.decl_index), idx))
+        self._by_module: dict[str, list[tuple[int, int]]] = {
+            m: sorted(items) for m, items in by_mod.items()
+        }
+
+        # Standard-mode `TwoStepSearchFinder` + causal `SameFileTop10Finder`
+        self.two_step: TwoStepSearchFinder | None = None
+        self.same_file: SameFileTop10Finder | None = None
+        if not self.anonymized and self.corpus:
+            self.two_step = _CachedTwoStepSearchFinder(
+                self.corpus,
+                exclude_source_module=exclude_source_module,
+                allowed_candidates=allowed_candidates,
+                tactic_meta_constants=self.tactic_meta_constants,
+            )
+            self.same_file = SameFileTop10Finder(
+                self.corpus,
+                earlier_theorems=earlier_theorems,
+                global_usage_counts=self.train_usage_counts if self.train_usage_counts else None,
+                exclude_source_module=exclude_source_module,
+                allowed_candidates=allowed_candidates,
+                tactic_meta_constants=self.tactic_meta_constants,
+            )
+
+    def _goal_bm25_tokens(self, goal: GoalRecord, goal_summary: ExprStructuralSummary) -> Counter[str]:
+        if self.anonymized:
+            toks = [c for c in goal_summary.all_consts if c not in DEFAULT_PRIMITIVE_CONSTANTS]
+            if not toks:
+                toks = [c for c in goal.constants if c not in DEFAULT_PRIMITIVE_CONSTANTS]
+            return Counter(toks)
+        body = _strip_goal_decl_header(goal.statement)
+        q_src = body + (" " + " ".join(goal.constants) if goal.constants else "")
+        return Counter(tokenize_lean_text(q_src))
+
+    def _bm25_scale(self, q_tokens: Counter[str]) -> float:
+        sc = sum(qf * self._bm25_idf.get(t, 0.0) for t, qf in q_tokens.items())
+        return max(1.0, float(sc))
+
+    def _bm25_pair_score(self, q_tokens: Counter[str], cand_idx: int) -> float:
+        tf = self._bm25_doc_tfs[cand_idx]
+        dl = self._bm25_doc_lens[cand_idx]
+        if dl == 0 or not q_tokens:
+            return 0.0
+        db = self.k1 * (1.0 - self.b + self.b * (dl / self._bm25_avgdl))
+        score = 0.0
+        for tok, qf in q_tokens.items():
+            f = tf.get(tok, 0)
+            if f <= 0:
+                continue
+            ti = self._bm25_idf.get(tok, 0.0)
+            if ti > 0.0:
+                score += qf * ti * ((f * (self.k1 + 1.0)) / (f + db))
+        return score
+
+    def _is_pool_excluded(
+        self,
+        cand: PremiseRecord,
+        goal: GoalRecord,
+        allowed_pool: frozenset[str] | None,
+    ) -> bool:
+        if self.exclude_defs_from_pool and cand.kind in DEF_LIKE_KINDS:
+            return True
+        return self._is_excluded(cand, goal, allowed_pool)
+
+    def _bm25_top_single(
+        self,
+        goal: GoalRecord,
+        q_tokens: Counter[str],
+        top_k: int,
+        allowed_pool: frozenset[str] | None,
+    ) -> dict[int, float]:
+        if not q_tokens or not self.corpus:
+            return {}
+        if self._bm25_sparse_mat is not None and allowed_pool is None:
+            torch = _require_torch()
+            q_vec = torch.zeros((self._bm25_n_vocab, 1), dtype=torch.float32)
+            has_any = False
+            for tok, qf in q_tokens.items():
+                tid = self._bm25_tok2id.get(tok)
+                if tid is not None:
+                    q_vec[tid, 0] = float(qf)
+                    has_any = True
+            if not has_any:
+                return {}
+            scores = torch.sparse.mm(self._bm25_sparse_mat, q_vec).squeeze(1)
+            k_pull = min(len(self.corpus), max(top_k + 64, 220))
+            vals, idxs = torch.topk(scores, k=k_pull, largest=True, sorted=True)
+            out: dict[int, float] = {}
+            for sc, idx in zip(vals.tolist(), idxs.tolist()):
+                if sc <= 0.0:
+                    break
+                if self._is_pool_excluded(self.corpus[idx], goal, allowed_pool):
+                    continue
+                out[idx] = float(sc)
+                if len(out) >= top_k:
+                    break
+            return out
+
+        scored: list[tuple[float, int]] = []
+        for idx, cand in enumerate(self.corpus):
+            if self._is_pool_excluded(cand, goal, allowed_pool):
+                continue
+            sc = self._bm25_pair_score(q_tokens, idx)
+            if sc > 0.0:
+                scored.append((sc, idx))
+        scored.sort(key=lambda x: (-x[0], self.corpus[x[1]].name))
+        return {idx: sc for sc, idx in scored[:top_k]}
+
+    def precompute_bm25_batch(
+        self,
+        goals: Sequence[GoalRecord],
+        goal_summaries: Sequence[ExprStructuralSummary],
+        *,
+        top_k: int = 128,
+        batch_size: int = 256,
+    ) -> list[dict[int, float]]:
+        """Compute exact BM25 top-`top_k` candidate index maps in fast batches."""
+        if not goals:
+            return []
+        if self._bm25_sparse_mat is None:
+            return [
+                self._bm25_top_single(g, self._goal_bm25_tokens(g, gs), top_k, None)
+                for g, gs in zip(goals, goal_summaries)
+            ]
+        torch = _require_torch()
+        results: list[dict[int, float]] = []
+        k_pull = min(len(self.corpus), max(top_k + 64, 220))
+        for start in range(0, len(goals), batch_size):
+            g_chunk = goals[start : start + batch_size]
+            s_chunk = goal_summaries[start : start + batch_size]
+            Q = torch.zeros((self._bm25_n_vocab, len(g_chunk)), dtype=torch.float32)
+            for j, (g, gs) in enumerate(zip(g_chunk, s_chunk)):
+                for tok, qf in self._goal_bm25_tokens(g, gs).items():
+                    tid = self._bm25_tok2id.get(tok)
+                    if tid is not None:
+                        Q[tid, j] = float(qf)
+            S = torch.sparse.mm(self._bm25_sparse_mat, Q)
+            vals_top, idxs_top = torch.topk(S, k=k_pull, dim=0, largest=True, sorted=True)
+            for j, g in enumerate(g_chunk):
+                out: dict[int, float] = {}
+                for sc, idx in zip(vals_top[:, j].tolist(), idxs_top[:, j].tolist()):
+                    if sc <= 0.0:
+                        break
+                    if self._is_pool_excluded(self.corpus[idx], g, None):
+                        continue
+                    out[idx] = float(sc)
+                    if len(out) >= top_k:
+                        break
+                results.append(out)
+        return results
+
+    def _same_file_earlier_stats(self, goal: GoalRecord) -> tuple[dict[str, int], int]:
+        """Return `(usage_count_by_premise_name, n_earlier_theorems)` strictly for `decl_index < goal.decl_index`."""
+        if self.anonymized or self.same_file is None:
+            return {}, 0
+        q_mod = goal.source_module.strip()
+        if not q_mod or _is_forbidden_module(q_mod) or goal.decl_index is None:
+            return {}, 0
+        history = self.same_file._file_history_by_module.get(q_mod)
+        if not history:
+            return {}, 0
+        counts: Counter[str] = Counter()
+        n_earlier = 0
+        for other_didx, other_name, other_used in history:
+            if other_didx >= goal.decl_index:
+                continue
+            if (goal.full_name and other_name == goal.full_name) or (
+                goal.theorem_name and other_name == goal.theorem_name
+            ):
+                continue
+            n_earlier += 1
+            for prem in other_used:
+                if prem in self.same_file.ubiquitous or prem in self.tactic_meta_constants:
+                    continue
+                if _is_forbidden_module(prem):
+                    continue
+                if (goal.full_name and prem == goal.full_name) or (
+                    goal.theorem_name and prem == goal.theorem_name
+                ):
+                    continue
+                counts[prem] += 1
+        return dict(counts), n_earlier
+
+    def retrieve_candidates(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        *,
+        pool_size: int = DEFAULT_RERANKER_POOL_SIZE,
+        goal_summary: ExprStructuralSummary | None = None,
+        precomputed_bm25: Mapping[int, float] | None = None,
+        allowed_candidates: Iterable[str] | None = None,
+        disable_same_file_features: bool = False,
+        dense_top_candidates: Sequence[tuple[str, float]] = (),
+        forced_candidate_names: Sequence[str] = (),
+    ) -> list[StageACandidate]:
+        """Retrieve deterministic causal Stage-A pool + 22-dim pairwise feature vectors."""
+        goal = coerce_goal_record(goal_record)
+        if pool_size <= 0 or not self.corpus:
+            return []
+        allowed_pool = self._resolve_allowed_pool(goal, allowed_candidates)
+        g_summ = goal_summary or extract_expr_structural_summary(
+            goal.expr_graph,
+            goal.constants,
+            anonymized=self.anonymized,
+        )
+        q_tokens = self._goal_bm25_tokens(goal, g_summ)
+        bm25_scale = self._bm25_scale(q_tokens)
+
+        if precomputed_bm25 is not None and allowed_pool is None:
+            bm25_map = dict(precomputed_bm25)
+        else:
+            bm25_map = self._bm25_top_single(goal, q_tokens, top_k=max(pool_size, 96), allowed_pool=allowed_pool)
+
+        # Two-step search (standard mode only)
+        ts_scores: dict[str, float] = {}
+        ts_pass2_set: set[str] = set()
+        ts_ordered: list[str] = []
+        if not self.anonymized and self.two_step is not None:
+            trace = self.two_step.rank_with_trace(
+                goal,
+                k=min(max(48, pool_size // 2), 64),
+                allowed_candidates=allowed_pool,
+            )
+            ts_pass2_set = set(trace["pass2_hits"])
+            for cname, sc in trace["ranked"]:
+                ts_scores[cname] = float(sc)
+                c_idx_ts = self.name_to_idx.get(cname)
+                if c_idx_ts is not None and not self._is_pool_excluded(self.corpus[c_idx_ts], goal, allowed_pool):
+                    ts_ordered.append(cname)
+
+        # NameMatch subtoken candidates (standard mode only)
+        goal_subtokens: frozenset[str] = frozenset()
+        goal_namespaces: frozenset[str] = frozenset()
+        goal_imports: frozenset[str] = frozenset()
+        name_top_idxs: list[int] = []
+        if not self.anonymized:
+            body_stmt = _strip_goal_decl_header(goal.statement)
+            stoks: set[str] = set()
+            for c in goal.constants:
+                stoks.update(split_identifier_tokens(c, include_full=False, drop_stopwords=True))
+            for tok in tokenize_lean_text(body_stmt, include_full_idents=False, include_symbols=False):
+                stoks.add(tok)
+            goal_subtokens = frozenset(stoks)
+            gns = extract_namespace_prefixes(goal.constants)
+            for imp in goal.imports:
+                gns |= _extract_module_prefixes(imp)
+            goal_namespaces = frozenset(gns)
+            goal_imports = frozenset(imp.strip() for imp in goal.imports if imp.strip())
+
+            ov_counts: Counter[int] = Counter()
+            for st in goal_subtokens:
+                for idx in self._subtok_inv.get(st, ()):
+                    ov_counts[idx] += 1
+            for idx, _cnt in ov_counts.most_common(48):
+                if not self._is_pool_excluded(self.corpus[idx], goal, allowed_pool):
+                    name_top_idxs.append(idx)
+
+        # Causal same-file candidates (strictly disabled on standalone exam / anon / disable_same_file_features)
+        sf_counts: dict[str, int] = {}
+        n_earlier_sf = 0
+        sf_ordered: list[str] = []
+        earlier_mod_idxs: list[int] = []
+        q_mod = goal.source_module.strip()
+        is_standalone = (not q_mod) or (goal.decl_index is None)
+        if not self.anonymized and not disable_same_file_features and not is_standalone:
+            sf_counts, n_earlier_sf = self._same_file_earlier_stats(goal)
+            sf_ranked = sorted(
+                sf_counts.items(),
+                key=lambda kv: (-kv[1], -self.train_usage_counts.get(kv[0], 0), kv[0]),
+            )
+            for cname, _cnt in sf_ranked[:32]:
+                c_idx = self.name_to_idx.get(cname)
+                if c_idx is not None:
+                    if self._is_excluded(self.corpus[c_idx], goal, allowed_pool):
+                        continue
+                    sf_ordered.append(cname)
+                elif self.allow_external_same_file:
+                    if allowed_pool is not None and cname not in allowed_pool:
+                        continue
+                    if cname in self.tactic_meta_constants or _is_forbidden_module(cname):
+                        continue
+                    sf_ordered.append(cname)
+            if q_mod in self._by_module and goal.decl_index is not None:
+                for d_idx, c_idx in reversed(self._by_module[q_mod]):
+                    if d_idx < goal.decl_index:
+                        if not self._is_pool_excluded(self.corpus[c_idx], goal, allowed_pool):
+                            earlier_mod_idxs.append(c_idx)
+                        if len(earlier_mod_idxs) >= 24:
+                            break
+
+        # Deterministic union preserving recall headroom across all signals
+        ordered_names: list[str] = []
+        seen_names: set[str] = set()
+
+        def _push_name(nm: str) -> None:
+            if nm and nm not in seen_names:
+                seen_names.add(nm)
+                ordered_names.append(nm)
+
+        for nm in forced_candidate_names:
+            c_idx = self.name_to_idx.get(nm)
+            if c_idx is not None and not self._is_excluded(self.corpus[c_idx], goal, allowed_pool):
+                _push_name(nm)
+            elif (
+                c_idx is None
+                and self.allow_external_same_file
+                and not self.anonymized
+                and not disable_same_file_features
+                and nm in sf_counts
+                and nm not in self.tactic_meta_constants
+                and not _is_forbidden_module(nm)
+            ):
+                _push_name(nm)
+
+        for nm in sf_ordered[:32]:
+            _push_name(nm)
+        for idx in earlier_mod_idxs[:20]:
+            _push_name(self.corpus[idx].name)
+        for nm in ts_ordered[:48]:
+            _push_name(nm)
+        for nm, _sc in dense_top_candidates[:32]:
+            c_idx = self.name_to_idx.get(nm)
+            if c_idx is not None and not self._is_excluded(self.corpus[c_idx], goal, allowed_pool):
+                _push_name(nm)
+        for idx, _sc in sorted(bm25_map.items(), key=lambda kv: (-kv[1], self.corpus[kv[0]].name)):
+            _push_name(self.corpus[idx].name)
+            if len(ordered_names) >= pool_size:
+                break
+        if len(ordered_names) < pool_size:
+            for idx in name_top_idxs:
+                _push_name(self.corpus[idx].name)
+                if len(ordered_names) >= pool_size:
+                    break
+
+        ordered_names = ordered_names[:pool_size]
+
+        out_cands: list[StageACandidate] = []
+        for nm in ordered_names:
+            c_idx = self.name_to_idx.get(nm)
+            if c_idx is not None:
+                cand = self.corpus[c_idx]
+                c_summ = self.cand_summaries[c_idx]
+                c_stoks = self.cand_subtokens[c_idx]
+                c_ns = self.cand_namespaces[c_idx]
+                bm_sc = bm25_map.get(c_idx)
+                if bm_sc is None:
+                    bm_sc = self._bm25_pair_score(q_tokens, c_idx)
+            else:
+                # Minimal deterministic external SameFile fallback record (only when allow_external_same_file=True)
+                cand = PremiseRecord(
+                    name=nm,
+                    statement=nm,
+                    kind="theorem",
+                    module="",
+                    constants=(nm,),
+                    expr_graph=build_fallback_expr_graph(nm, (nm,), max_nodes=16),
+                )
+                c_summ = extract_expr_structural_summary(cand.expr_graph, cand.constants, anonymized=self.anonymized)
+                c_stoks = frozenset(split_identifier_tokens(nm, include_full=False, drop_stopwords=True))
+                c_ns = frozenset(extract_namespace_prefixes([nm]))
+                bm_sc = 0.0
+
+            ts_sc = ts_scores.get(nm, 0.0)
+            sf_cnt = sf_counts.get(nm, 0)
+            feats = compute_pairwise_features(
+                goal,
+                cand,
+                goal_summary=g_summ,
+                cand_summary=c_summ,
+                const_idf=self.const_idf,
+                default_const_idf=self.default_const_idf,
+                goal_subtokens=goal_subtokens,
+                cand_subtokens=c_stoks,
+                goal_namespaces=goal_namespaces,
+                cand_namespaces=c_ns,
+                goal_imports=goal_imports,
+                bm25_score=bm_sc,
+                goal_bm25_scale=bm25_scale,
+                two_step_score=ts_sc,
+                two_step_is_pass2=(nm in ts_pass2_set),
+                same_file_usage_count=sf_cnt,
+                n_earlier_same_file_theorems=n_earlier_sf,
+                global_train_usage_count=self.train_usage_counts.get(nm, 0),
+                anonymized=self.anonymized,
+                disable_same_file_features=disable_same_file_features,
+            )
+            out_cands.append(
+                StageACandidate(
+                    premise=cand,
+                    corpus_idx=c_idx,
+                    bm25_score=float(bm_sc),
+                    goal_bm25_scale=float(bm25_scale),
+                    two_step_score=float(ts_sc),
+                    two_step_is_pass2=(nm in ts_pass2_set),
+                    same_file_usage_count=int(sf_cnt),
+                    n_earlier_same_file_theorems=int(n_earlier_sf),
+                    features=feats,
+                )
+            )
+
+        assert_stage_a_pool_causal(
+            goal,
+            out_cands,
+            tactic_meta_constants=self.tactic_meta_constants,
+            context="StageACandidateRetriever.retrieve_candidates",
+        )
+        return out_cands
+
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        cands = self.retrieve_candidates(
+            goal_record,
+            pool_size=max(k, 16),
+            allowed_candidates=allowed_candidates,
+        )
+        return [(c.premise.name, round(float(len(cands) - i), 8)) for i, c in enumerate(cands[:k])]
+
+
 # ---------------------------------------------------------------------------
 # Lazily Constructed PyTorch Architectures (ZERO BatchNorm, <= 10M Params)
 # ---------------------------------------------------------------------------
@@ -1878,27 +3069,28 @@ def _build_gnn_class(torch: Any) -> type:
                 logits = (q * k).sum(dim=-1) / math.sqrt(float(self.attn_dim))
                 logits = F.leaky_relu(logits + self.rel_attn_bias[edge_rel], negative_slope=0.2)
 
-                # Numerically stable per-destination softmax (zero cross-graph coupling)
+                # Numerically stable per-destination softmax in float32 (FP16-safe, zero cross-graph coupling)
+                logits_f = logits.float()
                 max_per_dst = torch.full(
                     (num_nodes,),
                     -1e9,
-                    dtype=logits.dtype,
+                    dtype=torch.float32,
                     device=logits.device,
                 )
-                max_per_dst.scatter_reduce_(0, edge_dst, logits, reduce="amax", include_self=False)
-                exp_w = torch.exp((logits - max_per_dst[edge_dst]).clamp(min=-30.0, max=0.0))
-                denom = torch.zeros((num_nodes,), dtype=exp_w.dtype, device=exp_w.device)
+                max_per_dst.scatter_reduce_(0, edge_dst, logits_f, reduce="amax", include_self=False)
+                exp_w = torch.exp((logits_f - max_per_dst[edge_dst]).clamp(min=-30.0, max=0.0))
+                denom = torch.zeros((num_nodes,), dtype=torch.float32, device=exp_w.device)
                 denom.index_add_(0, edge_dst, exp_w)
-                alpha = exp_w / denom[edge_dst].clamp(min=1e-9)
+                alpha = (exp_w / denom[edge_dst].clamp(min=1e-9)).to(dtype=x.dtype)
 
                 # Basis-decomposed message passing accumulated in O(E * d) peak memory
                 agg = torch.zeros_like(x)
-                coeffs = self.rel_coeff[edge_rel]  # [E, num_bases]
+                coeffs = self.rel_coeff[edge_rel].to(dtype=x.dtype)  # [E, num_bases]
                 for b_idx in range(self.num_bases):
-                    x_b = x @ self.bases[b_idx]  # [N, d]
+                    x_b = x @ self.bases[b_idx].to(dtype=x.dtype)  # [N, d]
                     w_b = (alpha * coeffs[:, b_idx]).unsqueeze(-1)
                     agg.index_add_(0, edge_dst, w_b * x_b[edge_src])
-                agg.index_add_(0, edge_dst, alpha.unsqueeze(-1) * self.rel_bias[edge_rel])
+                agg.index_add_(0, edge_dst, alpha.unsqueeze(-1) * self.rel_bias[edge_rel].to(dtype=x.dtype))
             else:
                 agg = torch.zeros_like(x)
 
@@ -1979,8 +3171,19 @@ def _build_gnn_class(torch: Any) -> type:
             edge_src = batch["edge_src"]
             edge_dst = batch["edge_dst"]
             edge_rel = batch["edge_rel"]
+            use_ckpt = bool(self.training and h.requires_grad and edge_src.numel() > 90_000)
             for layer in self.layers:
-                h = layer(h, edge_src, edge_dst, edge_rel)
+                if use_ckpt:
+                    h = torch.utils.checkpoint.checkpoint(
+                        layer,
+                        h,
+                        edge_src,
+                        edge_dst,
+                        edge_rel,
+                        use_reentrant=False,
+                    )
+                else:
+                    h = layer(h, edge_src, edge_dst, edge_rel)
             h = self.out_norm(h)
 
             graph_ids = batch["graph_ids"]  # [N]
@@ -1988,38 +3191,39 @@ def _build_gnn_class(torch: Any) -> type:
             num_graphs = int(root_indices.size(0))
             d = h.size(-1)
 
-            # 1. Root pooling
-            h_root = h[root_indices]
+            # 1. Root pooling (compute graph pooling in float32 for FP16/AMP safety)
+            h_f = h.float()
+            h_root = h_f[root_indices]
 
             # 2. Per-graph masked attention pooling (zero cross-graph coupling)
-            attn_logits = self.pool_attn(h).squeeze(-1)
-            g_max = torch.full((num_graphs,), -1e9, dtype=attn_logits.dtype, device=attn_logits.device)
+            attn_logits = self.pool_attn(h).squeeze(-1).float()
+            g_max = torch.full((num_graphs,), -1e9, dtype=torch.float32, device=attn_logits.device)
             g_max.scatter_reduce_(0, graph_ids, attn_logits, reduce="amax", include_self=False)
             exp_a = torch.exp((attn_logits - g_max[graph_ids]).clamp(min=-30.0, max=0.0))
-            g_sum = torch.zeros((num_graphs,), dtype=exp_a.dtype, device=exp_a.device)
+            g_sum = torch.zeros((num_graphs,), dtype=torch.float32, device=exp_a.device)
             g_sum.index_add_(0, graph_ids, exp_a)
             weights = exp_a / g_sum[graph_ids].clamp(min=1e-9)
-            h_attn = torch.zeros((num_graphs, d), dtype=h.dtype, device=h.device)
-            h_attn.index_add_(0, graph_ids, weights.unsqueeze(-1) * h)
+            h_attn = torch.zeros((num_graphs, d), dtype=torch.float32, device=h.device)
+            h_attn.index_add_(0, graph_ids, weights.unsqueeze(-1) * h_f)
 
             # 3. Per-graph mean pooling
-            counts = torch.zeros((num_graphs,), dtype=h.dtype, device=h.device)
-            counts.index_add_(0, graph_ids, torch.ones_like(graph_ids, dtype=h.dtype))
-            h_mean = torch.zeros((num_graphs, d), dtype=h.dtype, device=h.device)
-            h_mean.index_add_(0, graph_ids, h)
+            counts = torch.zeros((num_graphs,), dtype=torch.float32, device=h.device)
+            counts.index_add_(0, graph_ids, torch.ones_like(graph_ids, dtype=torch.float32))
+            h_mean = torch.zeros((num_graphs, d), dtype=torch.float32, device=h.device)
+            h_mean.index_add_(0, graph_ids, h_f)
             h_mean = h_mean / counts.clamp(min=1.0).unsqueeze(-1)
 
             # 4. Per-graph max pooling
-            h_max = torch.full((num_graphs, d), -1e9, dtype=h.dtype, device=h.device)
+            h_max = torch.full((num_graphs, d), -1e9, dtype=torch.float32, device=h.device)
             h_max.scatter_reduce_(
                 0,
                 graph_ids.unsqueeze(-1).expand(-1, d),
-                h,
+                h_f,
                 reduce="amax",
                 include_self=False,
             )
 
-            fused = self.pool_fuse(torch.cat([h_root, h_attn, h_mean, h_max], dim=-1))
+            fused = self.pool_fuse(torch.cat([h_root, h_attn, h_mean, h_max], dim=-1).to(dtype=h.dtype))
             return fused
 
         def encode_goal(self, batch: Mapping[str, Any]) -> Any:
@@ -2099,10 +3303,10 @@ def _build_transformer_class(torch: Any) -> type:
             q = _apply_rope(q, cos, sin)
             k = _apply_rope(k, cos, sin)
 
-            scores = torch.matmul(q, k.transpose(-2, -1)) / math.sqrt(float(self.head_dim))
+            scores = torch.matmul(q, k.transpose(-2, -1)).float() / math.sqrt(float(self.head_dim))
             key_mask = pad_mask[:, None, None, :]  # [B, 1, 1, T]
             scores = scores.masked_fill(~key_mask, -1e9)
-            attn = torch.softmax(scores, dim=-1)
+            attn = torch.softmax(scores, dim=-1).to(dtype=v.dtype)
             attn = self.attn_drop(attn)
 
             out = torch.matmul(attn, v).transpose(1, 2).contiguous().view(b, t, d)
@@ -2187,9 +3391,9 @@ def _build_transformer_class(torch: Any) -> type:
             # 1. CLS token (position 0)
             h_cls = x[:, 0, :]
 
-            # 2. Masked attention pooling
-            logits = self.pool_attn(x).squeeze(-1).masked_fill(~pad_mask, -1e9)
-            weights = torch.softmax(logits, dim=-1)
+            # 2. Masked attention pooling (float32 softmax for FP16/AMP safety)
+            logits = self.pool_attn(x).squeeze(-1).float().masked_fill(~pad_mask, -1e9)
+            weights = torch.softmax(logits, dim=-1).to(dtype=x.dtype)
             h_attn = (weights.unsqueeze(-1) * x).sum(dim=1)
 
             # 3. Masked mean pooling
@@ -2213,11 +3417,104 @@ def _build_transformer_class(torch: Any) -> type:
     return LeanExprMiniTransformer
 
 
+def _build_hybrid_reranker_class(torch: Any) -> type:
+    nn = torch.nn
+    gnn_cls = _build_gnn_class(torch)
+
+    class LeanExprHybridReranker(nn.Module):
+        """From-scratch Stage-2 Typed-Edge GNN + Pairwise Structural/Symbolic Reranker (`<= 10M` weights).
+
+        Strictly zero downloaded weights and strictly zero BatchNorm (`LayerNorm` only,
+        per-sample / per-pair) guaranteeing `< 1e-5` single-vs-batch invariance across both
+        dual-encoder embeddings and pairwise reranking scores.
+        """
+
+        arch: str = "hybrid_reranker"
+
+        def __init__(self, config: HybridRerankerConfig) -> None:
+            super().__init__()
+            self.config = config
+            d = config.d_model
+            h_dim = config.rerank_hidden_dim
+            p_dim = config.pair_feat_dim
+
+            gnn_cfg = GNNConfig(
+                vocab_size=config.vocab_size,
+                emb_dim=config.emb_dim,
+                d_model=config.d_model,
+                num_layers=config.num_layers,
+                num_bases=config.num_bases,
+                num_relations=config.num_relations,
+                dropout=config.dropout,
+                max_nodes=config.max_nodes,
+                max_node_subtokens=config.max_node_subtokens,
+            )
+            self.gnn = gnn_cls(gnn_cfg)
+
+            dense_proj_dim = max(64, h_dim // 2)
+            sym_proj_dim = 64
+            self.dense_interact = nn.Sequential(
+                nn.Linear(d * 2, dense_proj_dim),
+                nn.LayerNorm(dense_proj_dim),
+                nn.GELU(),
+                nn.Dropout(config.dropout),
+            )
+            self.sym_proj = nn.Sequential(
+                nn.Linear(p_dim, sym_proj_dim),
+                nn.LayerNorm(sym_proj_dim),
+                nn.GELU(),
+            )
+            joint_in = dense_proj_dim + sym_proj_dim + 2 + p_dim
+            self.scorer_mlp = nn.Sequential(
+                nn.Linear(joint_in, h_dim),
+                nn.LayerNorm(h_dim),
+                nn.GELU(),
+                nn.Dropout(config.dropout),
+                nn.Linear(h_dim, dense_proj_dim),
+                nn.LayerNorm(dense_proj_dim),
+                nn.GELU(),
+                nn.Linear(dense_proj_dim, 1),
+            )
+            self.linear_skip = nn.Linear(2 + p_dim, 1)
+
+        def encode_goal(self, batch: Mapping[str, Any]) -> Any:
+            return self.gnn.encode_goal(batch)
+
+        def encode_premise(self, batch: Mapping[str, Any]) -> Any:
+            return self.gnn.encode_premise(batch)
+
+        def logit_scale(self) -> Any:
+            return self.gnn.logit_scale()
+
+        def score_pairs(self, z_goal: Any, z_cand: Any, pair_feats: Any) -> Any:
+            """Score `[N, d]` goal-candidate pairs with `[N, pair_feat_dim]` causal features -> `[N]` logits."""
+            z_g = z_goal.float()
+            z_c = z_cand.float()
+            pf = pair_feats.to(device=z_g.device, dtype=torch.float32)
+
+            cos_sim = (z_g * z_c).sum(dim=-1, keepdim=True)
+            l2_dist = torch.sqrt((z_g - z_c).pow(2).sum(dim=-1, keepdim=True).clamp(min=1e-8))
+            hadamard = z_g * z_c
+            abs_diff = (z_g - z_c).abs()
+
+            dense_in = torch.cat([hadamard, abs_diff], dim=-1).to(dtype=z_goal.dtype)
+            d_proj = self.dense_interact(dense_in).float()
+            s_proj = self.sym_proj(pf.to(dtype=z_goal.dtype)).float()
+
+            joint = torch.cat([d_proj, s_proj, cos_sim, l2_dist, pf], dim=-1).to(dtype=z_goal.dtype)
+            mlp_logit = self.scorer_mlp(joint).squeeze(-1).float()
+            skip_in = torch.cat([cos_sim, l2_dist, pf], dim=-1).to(dtype=z_goal.dtype)
+            skip_logit = self.linear_skip(skip_in).squeeze(-1).float()
+            return mlp_logit + skip_logit
+
+    return LeanExprHybridReranker
+
+
 def build_model(
     arch: str,
-    config: GNNConfig | TransformerConfig | Mapping[str, Any],
+    config: GNNConfig | TransformerConfig | HybridRerankerConfig | Mapping[str, Any],
 ) -> Any:
-    """Instantiate `LeanExprTypedGNN` or `LeanExprMiniTransformer` strictly from random init."""
+    """Instantiate `LeanExprTypedGNN`, `LeanExprMiniTransformer`, or `LeanExprHybridReranker` from random init."""
     torch = _require_torch()
     arch_norm = str(arch).strip().lower()
     if arch_norm == "gnn":
@@ -2227,6 +3524,10 @@ def build_model(
     if arch_norm == "transformer":
         cfg = config if isinstance(config, TransformerConfig) else TransformerConfig(**dict(config))
         cls = _build_transformer_class(torch)
+        return cls(cfg)
+    if arch_norm == "hybrid_reranker":
+        cfg = config if isinstance(config, HybridRerankerConfig) else HybridRerankerConfig(**dict(config))
+        cls = _build_hybrid_reranker_class(torch)
         return cls(cfg)
     raise TeachModelsError(f"Unsupported arch={arch!r}; expected one of {SUPPORTED_ARCHS}")
 
@@ -2336,7 +3637,7 @@ def encode_record_for_arch(
         lit_map=lit_map,
         max_nodes=max_nodes,
     )
-    if arch == "gnn":
+    if arch in ("gnn", "hybrid_reranker"):
         return encode_expr_graph(
             graph,
             vocab,
@@ -2360,7 +3661,7 @@ def encode_record_for_arch(
 
 
 def collate_for_arch(arch: str, items: Sequence[Any], device: Any) -> dict[str, Any]:
-    if arch == "gnn":
+    if arch in ("gnn", "hybrid_reranker"):
         return collate_encoded_graphs(items, device)
     if arch == "transformer":
         return collate_encoded_sequences(items, device)
@@ -2391,20 +3692,20 @@ def multi_positive_contrastive_loss(
     torch = _require_torch()
     F = torch.nn.functional
 
-    logits = logit_scale * torch.matmul(goal_embs, cand_embs.transpose(0, 1))  # [B, C]
+    logits = (logit_scale.float() * torch.matmul(goal_embs.float(), cand_embs.float().transpose(0, 1)))  # [B, C]
     neg_logits = logits.masked_fill(~valid_neg_mask, -1e9)
     # Log-sum-exp over all valid negatives for each row: [B, 1]
     has_neg = valid_neg_mask.any(dim=-1, keepdim=True)
     neg_lse = torch.where(
         has_neg,
         torch.logsumexp(neg_logits, dim=-1, keepdim=True),
-        torch.full((logits.size(0), 1), -1e9, dtype=logits.dtype, device=logits.device),
+        torch.full((logits.size(0), 1), -1e9, dtype=torch.float32, device=logits.device),
     )
 
     # For each positive (i, j): -log( exp(s_ij) / (exp(s_ij) + sum_{k in Neg(i)} exp(s_ik)) )
     # = softplus(neg_lse_i - s_ij)
     pair_nce = F.softplus(neg_lse - logits)
-    pos_f = pos_mask.to(dtype=logits.dtype)
+    pos_f = pos_mask.to(dtype=torch.float32)
     pos_counts = pos_f.sum(dim=-1).clamp(min=1.0)
     nce_loss = ((pair_nce * pos_f).sum(dim=-1) / pos_counts).mean()
 
@@ -2413,9 +3714,9 @@ def multi_positive_contrastive_loss(
 
     # Calibrated BCE on positives + hardest valid negatives (helps AbstentionGate score separation)
     # Center cosine margin at 0.35 so positives push toward >0.5 and negatives push toward <0.1
-    margin_logits = (logits - logit_scale * 0.35).clamp(min=-30.0, max=30.0)
+    margin_logits = (logits - logit_scale.float() * 0.35).clamp(min=-30.0, max=30.0)
     pos_bce = (F.softplus(-margin_logits) * pos_f).sum(dim=-1) / pos_counts
-    neg_f = valid_neg_mask.to(dtype=logits.dtype)
+    neg_f = valid_neg_mask.to(dtype=torch.float32)
     # Weight harder negatives higher via detached softmax attention over negatives
     hard_w = torch.softmax(neg_logits.detach(), dim=-1) * neg_f
     hard_w = hard_w / hard_w.sum(dim=-1, keepdim=True).clamp(min=1e-9)
@@ -2423,6 +3724,55 @@ def multi_positive_contrastive_loss(
     bce_loss = 0.5 * (pos_bce + neg_bce).mean()
 
     return (1.0 - bce_weight) * nce_loss + bce_weight * bce_loss
+
+
+def hybrid_reranker_loss(
+    logits: Any,
+    pos_mask: Any,
+    valid_neg_mask: Any,
+    *,
+    listwise_weight: float = 0.55,
+    nce_weight: float = 0.25,
+    bce_weight: float = 0.20,
+) -> Any:
+    """Listwise softmax cross-entropy + multi-positive InfoNCE + hard-negative BCE in float32."""
+    torch = _require_torch()
+    F = torch.nn.functional
+
+    s = logits.float()
+    valid_any = pos_mask | valid_neg_mask
+    masked_s = s.masked_fill(~valid_any, -1e9)
+    pos_f = pos_mask.to(dtype=torch.float32)
+    pos_counts = pos_f.sum(dim=-1)
+    has_pos = pos_counts > 0.0
+    safe_pos_counts = pos_counts.clamp(min=1.0)
+
+    log_probs = F.log_softmax(masked_s, dim=-1)
+    target_dist = pos_f / safe_pos_counts.unsqueeze(-1)
+    lw_per_row = -(target_dist * log_probs.masked_fill(~pos_mask, 0.0)).sum(dim=-1)
+    lw_loss = (lw_per_row * has_pos.to(dtype=torch.float32)).sum() / has_pos.to(dtype=torch.float32).sum().clamp(min=1.0)
+
+    neg_s = s.masked_fill(~valid_neg_mask, -1e9)
+    has_neg = valid_neg_mask.any(dim=-1, keepdim=True)
+    neg_lse = torch.where(
+        has_neg,
+        torch.logsumexp(neg_s, dim=-1, keepdim=True),
+        torch.full((s.size(0), 1), -1e9, dtype=torch.float32, device=s.device),
+    )
+    pair_nce = F.softplus(neg_lse - s)
+    nce_per_row = (pair_nce * pos_f).sum(dim=-1) / safe_pos_counts
+    nce_loss = (nce_per_row * has_pos.to(dtype=torch.float32)).sum() / has_pos.to(dtype=torch.float32).sum().clamp(min=1.0)
+
+    clamped_s = s.clamp(min=-30.0, max=30.0)
+    pos_bce = (F.softplus(-clamped_s) * pos_f).sum(dim=-1) / safe_pos_counts
+    neg_f = valid_neg_mask.to(dtype=torch.float32)
+    hard_w = torch.softmax(neg_s.detach(), dim=-1) * neg_f
+    hard_w = hard_w / hard_w.sum(dim=-1, keepdim=True).clamp(min=1e-9)
+    neg_bce = (F.softplus(clamped_s) * hard_w).sum(dim=-1)
+    bce_per_row = 0.5 * (pos_bce + neg_bce)
+    bce_loss = (bce_per_row * has_pos.to(dtype=torch.float32)).sum() / has_pos.to(dtype=torch.float32).sum().clamp(min=1.0)
+
+    return listwise_weight * lw_loss + nce_weight * nce_loss + bce_weight * bce_loss
 
 
 # ---------------------------------------------------------------------------
@@ -2466,7 +3816,28 @@ def verify_single_vs_batch_invariance(
 
             goal_max_diff = float((g_batched - g_cat).abs().max().item())
             prem_max_diff = float((p_batched - p_cat).abs().max().item())
-            max_diff = max(goal_max_diff, prem_max_diff)
+            rerank_max_diff = 0.0
+            if arch == "hybrid_reranker" and hasattr(model, "score_pairs"):
+                n_it = len(encoded_items)
+                pfd = int(getattr(model.config, "pair_feat_dim", NUM_PAIRWISE_FEATURES))
+                gen = torch.Generator(device="cpu").manual_seed(20270101)
+                pf_cpu = torch.rand((n_it, pfd), generator=gen, dtype=torch.float32)
+                s_batched = model.score_pairs(
+                    g_batched.to(device),
+                    p_batched.to(device),
+                    pf_cpu.to(device),
+                ).cpu()
+                s_singles = [
+                    model.score_pairs(
+                        g_singles[i].to(device),
+                        p_singles[i].to(device),
+                        pf_cpu[i : i + 1].to(device),
+                    ).cpu()
+                    for i in range(n_it)
+                ]
+                s_cat = torch.cat(s_singles, dim=0)
+                rerank_max_diff = float((s_batched - s_cat).abs().max().item())
+            max_diff = max(goal_max_diff, prem_max_diff, rerank_max_diff)
     finally:
         if hasattr(torch.backends.cuda, "matmul"):
             torch.backends.cuda.matmul.allow_tf32 = prev_tf32_mm
@@ -2480,7 +3851,7 @@ def verify_single_vs_batch_invariance(
         raise FromScratchGuardError(
             f"Single-vs-batch invariance FAILED for arch={arch}: max_diff={max_diff:.3e} >= tol={tol:.3e}"
         )
-    return {
+    out_inv: dict[str, Any] = {
         "ok": True,
         "arch": arch,
         "n_items": len(encoded_items),
@@ -2489,6 +3860,9 @@ def verify_single_vs_batch_invariance(
         "max_diff": max_diff,
         "tol": float(tol),
     }
+    if arch == "hybrid_reranker":
+        out_inv["rerank_max_diff"] = rerank_max_diff
+    return out_inv
 
 
 # ---------------------------------------------------------------------------
@@ -2592,7 +3966,7 @@ def build_checkpoint_metadata(
     arch: str,
     model: Any,
     vocab: SnapshotVocab,
-    config: GNNConfig | TransformerConfig,
+    config: GNNConfig | TransformerConfig | HybridRerankerConfig,
     snapshot_commit: str = SNAPSHOT_COMMIT,
     generation: str = "G1",
     seed: int = 20270101,
@@ -2639,12 +4013,13 @@ def save_checkpoint(
     arch: str,
     model: Any,
     vocab: SnapshotVocab,
-    config: GNNConfig | TransformerConfig,
+    config: GNNConfig | TransformerConfig | HybridRerankerConfig,
     metadata: Mapping[str, Any],
     optimizer: Any | None = None,
     scheduler: Any | None = None,
     anon_const_map: Mapping[str, str] | None = None,
     anon_lit_map: Mapping[str, str] | None = None,
+    train_usage_counts: Mapping[str, int] | None = None,
     rng_state: Mapping[str, Any] | None = None,
     compress_optimizer_bf16: bool = True,
 ) -> dict[str, Any]:
@@ -2676,6 +4051,8 @@ def save_checkpoint(
         payload["anon_const_map"] = dict(anon_const_map)
     if anon_lit_map is not None:
         payload["anon_lit_map"] = dict(anon_lit_map)
+    if train_usage_counts is not None:
+        payload["train_usage_counts"] = {str(k): int(v) for k, v in train_usage_counts.items()}
     if rng_state is not None:
         payload["rng_state"] = dict(rng_state)
 
@@ -2717,7 +4094,14 @@ def load_checkpoint(
     )
     vocab = SnapshotVocab.from_dict(vocab_dict)
     arch = str(metadata["arch"])
-    cfg = GNNConfig(**cfg_dict) if arch == "gnn" else TransformerConfig(**cfg_dict)
+    if arch == "gnn":
+        cfg: GNNConfig | TransformerConfig | HybridRerankerConfig = GNNConfig(**cfg_dict)
+    elif arch == "transformer":
+        cfg = TransformerConfig(**cfg_dict)
+    elif arch == "hybrid_reranker":
+        cfg = HybridRerankerConfig(**cfg_dict)
+    else:
+        raise FromScratchGuardError(f"Unsupported checkpoint arch={arch!r}")
     model = build_model(arch, cfg)
     model.load_state_dict(sd, strict=True)
     model.to(device)
@@ -2740,6 +4124,7 @@ def load_checkpoint(
         "scheduler_state_dict": payload.get("scheduler_state_dict"),
         "anon_const_map": payload.get("anon_const_map"),
         "anon_lit_map": payload.get("anon_lit_map"),
+        "train_usage_counts": payload.get("train_usage_counts"),
         "rng_state": payload.get("rng_state"),
         "checkpoint_sha256": _sha256_file(ckpt_path),
     }
@@ -2784,6 +4169,8 @@ class NeuralPremiseFinder(BasePremiseFinder):
         allowed_candidates: Iterable[str] | None = None,
         tactic_meta_constants: Iterable[str] | None = None,
         checkpoint_metadata: Mapping[str, Any] | None = None,
+        prebuilt_stage_a: StageACandidateRetriever | None = None,
+        prebuilt_encoded_premises: Sequence[EncodedGraph] | None = None,
     ) -> None:
         super().__init__(
             corpus,
@@ -2963,6 +4350,429 @@ class NeuralPremiseFinder(BasePremiseFinder):
         return out
 
 
+class HybridRerankerPremiseFinder(BasePremiseFinder):
+    """Stage-2 from-scratch `LeanExprHybridReranker` finder (Stage-A causal pool -> Stage-B GNN+pair reranker).
+
+    Compatible 1:1 with `r8_teach_baselines.py::evaluate_finder` and `AbstentionGate`.
+    Supports `disable_same_file_features=True` for standalone `exam_120` (`T2`) ablation
+    and `allow_external_same_file=False` for strict in-corpus-only evaluation.
+    """
+
+    name: str = "neural_hybrid_reranker"
+
+    def __init__(
+        self,
+        corpus: Sequence[PremiseRecord | Mapping[str, Any]],
+        *,
+        model: Any,
+        vocab: SnapshotVocab,
+        config: HybridRerankerConfig,
+        earlier_theorems: Sequence[GoalRecord | PremiseRecord | Mapping[str, Any]] | None = None,
+        train_usage_counts: Mapping[str, int] | None = None,
+        device: Any | None = None,
+        encode_batch_size: int = 256,
+        pool_size: int | None = None,
+        disable_same_file_features: bool = False,
+        allow_external_same_file: bool = True,
+        anon_const_map: Mapping[str, str] | None = None,
+        anon_lit_map: Mapping[str, str] | None = None,
+        exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
+        checkpoint_metadata: Mapping[str, Any] | None = None,
+        prebuilt_stage_a: StageACandidateRetriever | None = None,
+        prebuilt_encoded_premises: Sequence[EncodedGraph] | None = None,
+    ) -> None:
+        super().__init__(
+            corpus,
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
+        )
+        torch = _require_torch()
+        self.model = model
+        self.vocab = vocab
+        self.config = config
+        self.arch: str = "hybrid_reranker"
+        self.name = "neural_hybrid_reranker"
+        self.device = device if device is not None else next(model.parameters()).device
+        self.encode_batch_size: int = max(1, int(encode_batch_size))
+        self.pool_size: int = int(pool_size if pool_size is not None else config.candidate_pool_size)
+        self.disable_same_file_features: bool = bool(disable_same_file_features)
+        self.allow_external_same_file: bool = bool(allow_external_same_file)
+        self.anon_const_map: dict[str, str] | None = dict(anon_const_map) if anon_const_map is not None else None
+        self.anon_lit_map: dict[str, str] | None = dict(anon_lit_map) if anon_lit_map is not None else None
+        self.checkpoint_metadata: dict[str, Any] = dict(checkpoint_metadata or {})
+        self._torch = torch
+
+        if prebuilt_stage_a is not None:
+            self.stage_a = prebuilt_stage_a
+        else:
+            # If anonymized, ensure corpus records passed to Stage-A carry anonymized graphs/constants
+            stage_a_corpus: list[PremiseRecord] = []
+            if self.vocab.anonymized:
+                for rec in self.corpus:
+                    ag = _get_record_expr_graph(
+                        rec,
+                        anonymized=True,
+                        const_map=self.anon_const_map,
+                        lit_map=self.anon_lit_map,
+                        max_nodes=self.config.max_nodes,
+                    )
+                    anon_consts = tuple(
+                        sorted(
+                            {
+                                str(nd["name"])
+                                for nd in ag["nodes"]
+                                if nd.get("kind") in ("const", "fvar") and nd.get("name")
+                            }
+                            | {
+                                str(nd["type_name"])
+                                for nd in ag["nodes"]
+                                if nd.get("kind") == "proj" and nd.get("type_name")
+                            }
+                        )
+                    )
+                    stage_a_corpus.append(
+                        PremiseRecord(
+                            name=rec.name,
+                            statement="",
+                            kind=rec.kind,
+                            module=rec.module,
+                            origin=rec.origin,
+                            constants=anon_consts,
+                            rhs_constants=(),
+                            module_imports=(),
+                            decl_index=rec.decl_index,
+                            used_theorems=rec.used_theorems,
+                            expr_graph=ag,
+                            is_ubiquitous=rec.is_ubiquitous,
+                            usage_count=rec.usage_count,
+                        )
+                    )
+            else:
+                stage_a_corpus = list(self.corpus)
+
+            self.stage_a = StageACandidateRetriever(
+                stage_a_corpus,
+                earlier_theorems=None if (self.vocab.anonymized or self.disable_same_file_features) else earlier_theorems,
+                train_usage_counts=train_usage_counts,
+                anonymized=self.vocab.anonymized,
+                allow_external_same_file=self.allow_external_same_file,
+                exclude_source_module=exclude_source_module,
+                allowed_candidates=allowed_candidates,
+                tactic_meta_constants=tactic_meta_constants,
+            )
+
+        self.model.to(self.device)
+        self.model.eval()
+        self._premise_embs: Any = self._encode_premises(self.corpus, prebuilt_encoded=prebuilt_encoded_premises)
+        self._ext_emb_cache: dict[str, Any] = {}
+        self._precomputed_bm25: dict[tuple[str, str, int | None], dict[int, float]] = {}
+
+    @classmethod
+    def from_checkpoint(
+        cls,
+        ckpt_path: Path,
+        corpus: Sequence[PremiseRecord | Mapping[str, Any]],
+        *,
+        earlier_theorems: Sequence[GoalRecord | PremiseRecord | Mapping[str, Any]] | None = None,
+        device: Any | None = None,
+        encode_batch_size: int = 256,
+        pool_size: int | None = None,
+        disable_same_file_features: bool = False,
+        allow_external_same_file: bool = True,
+        exclude_source_module: bool = False,
+        allowed_candidates: Iterable[str] | None = None,
+        tactic_meta_constants: Iterable[str] | None = None,
+        expected_snapshot_commit: str = SNAPSHOT_COMMIT,
+    ) -> HybridRerankerPremiseFinder:
+        torch = _require_torch()
+        resolved_dev = _resolve_device(device or "auto", torch)
+        loaded = load_checkpoint(
+            ckpt_path,
+            device=resolved_dev,
+            expected_snapshot_commit=expected_snapshot_commit,
+        )
+        if loaded["metadata"]["arch"] != "hybrid_reranker":
+            raise TeachModelsError(
+                f"Expected hybrid_reranker checkpoint, got arch={loaded['metadata']['arch']!r}"
+            )
+        return cls(
+            corpus,
+            model=loaded["model"],
+            vocab=loaded["vocab"],
+            config=loaded["config"],
+            earlier_theorems=earlier_theorems,
+            train_usage_counts=loaded.get("train_usage_counts"),
+            device=resolved_dev,
+            encode_batch_size=encode_batch_size,
+            pool_size=pool_size,
+            disable_same_file_features=disable_same_file_features,
+            allow_external_same_file=allow_external_same_file,
+            anon_const_map=loaded.get("anon_const_map"),
+            anon_lit_map=loaded.get("anon_lit_map"),
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
+            checkpoint_metadata=loaded["metadata"],
+        )
+
+    def _encode_premises(
+        self,
+        records: Sequence[PremiseRecord | Mapping[str, Any]],
+        *,
+        prebuilt_encoded: Sequence[EncodedGraph] | None = None,
+    ) -> Any:
+        torch = self._torch
+        if not records:
+            return torch.empty((0, int(self.config.d_model)), dtype=torch.float32, device=self.device)
+        encoded = (
+            list(prebuilt_encoded)
+            if prebuilt_encoded is not None
+            else [
+                encode_record_for_arch(
+                    "hybrid_reranker",
+                    rec,
+                    self.vocab,
+                    config=self.config,
+                    const_map=self.anon_const_map,
+                    lit_map=self.anon_lit_map,
+                )
+                for rec in records
+            ]
+        )
+        chunks: list[Any] = []
+        self.model.eval()
+        prev_tf32_mm = getattr(torch.backends.cuda.matmul, "allow_tf32", False)
+        prev_tf32_cudnn = getattr(torch.backends.cudnn, "allow_tf32", False)
+        try:
+            if hasattr(torch.backends.cuda, "matmul"):
+                torch.backends.cuda.matmul.allow_tf32 = False
+            if hasattr(torch.backends.cudnn, "allow_tf32"):
+                torch.backends.cudnn.allow_tf32 = False
+            with torch.no_grad():
+                for start in range(0, len(encoded), self.encode_batch_size):
+                    batch_in = collate_encoded_graphs(encoded[start : start + self.encode_batch_size], self.device)
+                    chunks.append(self.model.encode_premise(batch_in).to(dtype=torch.float32))
+        finally:
+            if hasattr(torch.backends.cuda, "matmul"):
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32_mm
+            if hasattr(torch.backends.cudnn, "allow_tf32"):
+                torch.backends.cudnn.allow_tf32 = prev_tf32_cudnn
+        return torch.cat(chunks, dim=0)
+
+    def _prepare_goal_for_stage_a(self, goal: GoalRecord) -> tuple[GoalRecord, ExprStructuralSummary]:
+        if not self.vocab.anonymized:
+            gs = extract_expr_structural_summary(goal.expr_graph, goal.constants, anonymized=False)
+            return goal, gs
+        ag = _get_record_expr_graph(
+            goal,
+            anonymized=True,
+            const_map=self.anon_const_map,
+            lit_map=self.anon_lit_map,
+            max_nodes=self.config.max_nodes,
+        )
+        anon_consts = tuple(
+            sorted(
+                {
+                    str(nd["name"])
+                    for nd in ag["nodes"]
+                    if nd.get("kind") in ("const", "fvar") and nd.get("name")
+                }
+                | {
+                    str(nd["type_name"])
+                    for nd in ag["nodes"]
+                    if nd.get("kind") == "proj" and nd.get("type_name")
+                }
+            )
+        )
+        anon_goal = GoalRecord(
+            goal_id=goal.goal_id,
+            statement="",
+            source_module=goal.source_module,
+            theorem_name=goal.theorem_name,
+            full_name=goal.full_name,
+            imports=(),
+            constants=anon_consts,
+            gold_premises=goal.gold_premises,
+            gold_premises_with_tactic_helpers=goal.gold_premises_with_tactic_helpers,
+            decl_index=goal.decl_index,
+            split=goal.split,
+            expr_graph=ag,
+            allowed_candidates=goal.allowed_candidates,
+            has_sorry=goal.has_sorry,
+        )
+        gs = extract_expr_structural_summary(ag, anon_consts, anonymized=True)
+        return anon_goal, gs
+
+    def precompute_bm25_for_goals(self, goals: Sequence[GoalRecord | Mapping[str, Any]]) -> None:
+        """Batch-precompute exact Stage-A BM25 pools for fast `evaluate_finder` sweeps."""
+        norm_goals: list[GoalRecord] = []
+        summaries: list[ExprStructuralSummary] = []
+        keys: list[tuple[str, str, int | None]] = []
+        for raw_g in goals:
+            g_raw = coerce_goal_record(raw_g)
+            g_eff, gs = self._prepare_goal_for_stage_a(g_raw)
+            norm_goals.append(g_eff)
+            summaries.append(gs)
+            keys.append((g_raw.goal_id, g_raw.source_module, g_raw.decl_index))
+        bm25_list = self.stage_a.precompute_bm25_batch(norm_goals, summaries, top_k=max(self.pool_size, 128))
+        self._precomputed_bm25 = {k: v for k, v in zip(keys, bm25_list)}
+
+    def rank_with_stage_a_pool(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> tuple[list[tuple[str, float]], list[StageACandidate]]:
+        if k <= 0 or not self.corpus:
+            return [], []
+        torch = self._torch
+        g_raw = coerce_goal_record(goal_record)
+        g_eff, g_summ = self._prepare_goal_for_stage_a(g_raw)
+        key = (g_raw.goal_id, g_raw.source_module, g_raw.decl_index)
+        pre_bm = self._precomputed_bm25.get(key) if allowed_candidates is None else None
+
+        cands = self.stage_a.retrieve_candidates(
+            g_eff,
+            pool_size=self.pool_size,
+            goal_summary=g_summ,
+            precomputed_bm25=pre_bm,
+            allowed_candidates=allowed_candidates,
+            disable_same_file_features=self.disable_same_file_features,
+        )
+        if not cands:
+            return [], []
+
+        enc_g = encode_record_for_arch(
+            "hybrid_reranker",
+            g_eff,
+            self.vocab,
+            config=self.config,
+            const_map=self.anon_const_map,
+            lit_map=self.anon_lit_map,
+        )
+        self.model.eval()
+        prev_tf32_mm = getattr(torch.backends.cuda.matmul, "allow_tf32", False)
+        prev_tf32_cudnn = getattr(torch.backends.cudnn, "allow_tf32", False)
+        try:
+            if hasattr(torch.backends.cuda, "matmul"):
+                torch.backends.cuda.matmul.allow_tf32 = False
+            if hasattr(torch.backends.cudnn, "allow_tf32"):
+                torch.backends.cudnn.allow_tf32 = False
+            with torch.no_grad():
+                g_in = collate_encoded_graphs([enc_g], self.device)
+                z_g = self.model.encode_goal(g_in).to(dtype=torch.float32)  # [1, d]
+
+                cand_vecs: list[Any] = []
+                for c in cands:
+                    if c.corpus_idx is not None:
+                        cand_vecs.append(self._premise_embs[c.corpus_idx])
+                    else:
+                        ext_v = self._ext_emb_cache.get(c.premise.name)
+                        if ext_v is None:
+                            enc_ext = encode_record_for_arch(
+                                "hybrid_reranker",
+                                c.premise,
+                                self.vocab,
+                                config=self.config,
+                                const_map=self.anon_const_map,
+                                lit_map=self.anon_lit_map,
+                            )
+                            ext_in = collate_encoded_graphs([enc_ext], self.device)
+                            ext_v = self.model.encode_premise(ext_in).to(dtype=torch.float32)[0]
+                            self._ext_emb_cache[c.premise.name] = ext_v
+                        cand_vecs.append(ext_v)
+
+                z_c = torch.stack(cand_vecs, dim=0)  # [M, d]
+                z_g_rep = z_g.expand(z_c.size(0), -1)
+                pf_t = torch.tensor([c.features for c in cands], dtype=torch.float32, device=self.device)
+                logits = self.model.score_pairs(z_g_rep, z_c, pf_t).cpu().tolist()
+        finally:
+            if hasattr(torch.backends.cuda, "matmul"):
+                torch.backends.cuda.matmul.allow_tf32 = prev_tf32_mm
+            if hasattr(torch.backends.cudnn, "allow_tf32"):
+                torch.backends.cudnn.allow_tf32 = prev_tf32_cudnn
+
+        scored = sorted(
+            ((float(sc), c.premise.name) for sc, c in zip(logits, cands)),
+            key=lambda item: (-item[0], item[1]),
+        )
+        return [(nm, round(sc, 8)) for sc, nm in scored[:k]], cands
+
+    def rank(
+        self,
+        goal_record: GoalRecord | Mapping[str, Any],
+        k: int = 10,
+        *,
+        allowed_candidates: Iterable[str] | None = None,
+    ) -> list[tuple[str, float]]:
+        ranked, _cands = self.rank_with_stage_a_pool(goal_record, k=k, allowed_candidates=allowed_candidates)
+        return ranked
+
+
+def load_premise_finder_from_checkpoint(
+    ckpt_path: Path,
+    corpus: Sequence[PremiseRecord | Mapping[str, Any]],
+    *,
+    earlier_theorems: Sequence[GoalRecord | PremiseRecord | Mapping[str, Any]] | None = None,
+    device: Any | None = None,
+    encode_batch_size: int = 256,
+    pool_size: int | None = None,
+    disable_same_file_features: bool = False,
+    allow_external_same_file: bool = True,
+    exclude_source_module: bool = False,
+    allowed_candidates: Iterable[str] | None = None,
+    tactic_meta_constants: Iterable[str] | None = None,
+    expected_snapshot_commit: str = SNAPSHOT_COMMIT,
+) -> NeuralPremiseFinder | HybridRerankerPremiseFinder:
+    """Load either `NeuralPremiseFinder` (`gnn`/`transformer`) or `HybridRerankerPremiseFinder` cleanly."""
+    torch = _require_torch()
+    resolved_dev = _resolve_device(device or "auto", torch)
+    loaded = load_checkpoint(
+        ckpt_path,
+        device=resolved_dev,
+        expected_snapshot_commit=expected_snapshot_commit,
+    )
+    arch = str(loaded["metadata"]["arch"])
+    if arch == "hybrid_reranker":
+        return HybridRerankerPremiseFinder(
+            corpus,
+            model=loaded["model"],
+            vocab=loaded["vocab"],
+            config=loaded["config"],
+            earlier_theorems=earlier_theorems,
+            train_usage_counts=loaded.get("train_usage_counts"),
+            device=resolved_dev,
+            encode_batch_size=encode_batch_size,
+            pool_size=pool_size,
+            disable_same_file_features=disable_same_file_features,
+            allow_external_same_file=allow_external_same_file,
+            anon_const_map=loaded.get("anon_const_map"),
+            anon_lit_map=loaded.get("anon_lit_map"),
+            exclude_source_module=exclude_source_module,
+            allowed_candidates=allowed_candidates,
+            tactic_meta_constants=tactic_meta_constants,
+            checkpoint_metadata=loaded["metadata"],
+        )
+    return NeuralPremiseFinder(
+        corpus,
+        model=loaded["model"],
+        vocab=loaded["vocab"],
+        config=loaded["config"],
+        device=resolved_dev,
+        encode_batch_size=encode_batch_size,
+        anon_const_map=loaded.get("anon_const_map"),
+        anon_lit_map=loaded.get("anon_lit_map"),
+        exclude_source_module=exclude_source_module,
+        allowed_candidates=allowed_candidates,
+        tactic_meta_constants=tactic_meta_constants,
+        checkpoint_metadata=loaded["metadata"],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Training Pipeline (Resumable, Wall-Time Safe, Anonymized & Parity Controls)
 # ---------------------------------------------------------------------------
@@ -3017,32 +4827,59 @@ def _prepare_anonymized_records(
     const_map: dict[str, str] | None = None,
     lit_map: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, str], dict[str, str]]:
-    """Apply `r8_teach_extract.py`'s shared global bijective anonymizer across theorems & haves."""
-    graphs: list[dict[str, Any]] = []
-    for rec in theorems:
-        g = rec.get("type_graph")
+    """Apply `r8_teach_extract.py`'s shared global bijective anonymizer across theorems & haves.
+
+    Streams zlib-packed graphs transparently when inputs are compact so RAM stays minimal.
+    """
+    keep_packed = any(isinstance(r.get("type_graph"), (bytes, bytearray)) for r in theorems)
+
+    def _rec_graph(rec: Mapping[str, Any]) -> dict[str, Any]:
+        g = _unpack_expr_graph(rec.get("type_graph"))
         if isinstance(g, Mapping) and g.get("nodes"):
-            graphs.append(dict(g))
-        else:
-            graphs.append(build_fallback_expr_graph(str(rec.get("statement", "")), rec.get("constants", ())))
-    for hrec in have_steps:
-        graphs.append(fuse_have_step_expr_graph(hrec))
+            return dict(g)
+        return build_fallback_expr_graph(str(rec.get("statement", "")), rec.get("constants", ()))
 
     if const_map is None or lit_map is None:
-        cmap, lmap = build_global_anonymization_map(
-            graphs,
-            seed=seed,
-            preserve_primitives=DEFAULT_PRIMITIVE_CONSTANTS,
-        )
+        # Collect unique non-primitive constants and literals in a single streaming pass (no 3 GiB dict list!)
+        consts_seen: set[str] = set()
+        lits_seen: set[str] = set()
+
+        def _scan_graph(g: Mapping[str, Any]) -> None:
+            for nd in g.get("nodes", ()):
+                k = str(nd.get("kind", ""))
+                if k in ("const", "fvar"):
+                    nm = str(nd.get("name", "")).strip()
+                    if nm and nm not in DEFAULT_PRIMITIVE_CONSTANTS:
+                        consts_seen.add(nm)
+                elif k == "proj":
+                    tn = str(nd.get("type_name", "")).strip()
+                    if tn and tn not in DEFAULT_PRIMITIVE_CONSTANTS:
+                        consts_seen.add(tn)
+                elif k == "lit":
+                    val = str(nd.get("value", ""))
+                    lk = str(nd.get("lit_kind", "unk"))
+                    lits_seen.add(f"{lk}:{val}")
+
+        for rec in theorems:
+            _scan_graph(_rec_graph(rec))
+        for hrec in have_steps:
+            _scan_graph(fuse_have_step_expr_graph(hrec))
+
+        rng_m = random.Random(int(seed))
+        sorted_c = sorted(consts_seen)
+        rng_m.shuffle(sorted_c)
+        cmap = {c: f"C_{i:06d}" for i, c in enumerate(sorted_c, start=1)}
+        sorted_l = sorted(lits_seen)
+        rng_m.shuffle(sorted_l)
+        lmap = {lv: f"L_{i:06d}" for i, lv in enumerate(sorted_l, start=1)}
     else:
         cmap = dict(const_map)
         lmap = dict(lit_map)
 
-    # Also ensure every theorem name & gold premise maps consistently into `C_000001..` if needed for graph constants
     anon_thms: list[dict[str, Any]] = []
-    for rec, raw_g in zip(theorems, graphs[: len(theorems)]):
+    for rec in theorems:
         ag = anonymize_expr_graph(
-            raw_g,
+            _rec_graph(rec),
             const_map=cmap,
             lit_map=lmap,
             allow_extend=False,
@@ -3061,16 +4898,16 @@ def _prepare_anonymized_records(
             }
         )
         cp = dict(rec)
-        cp["type_graph"] = ag
+        cp["type_graph"] = _pack_expr_graph(ag) if keep_packed else ag
         cp["constants"] = anon_consts
         cp["statement"] = ""
         cp["names_hidden"] = True
         anon_thms.append(cp)
 
     anon_haves: list[dict[str, Any]] = []
-    for hrec, raw_g in zip(have_steps, graphs[len(theorems) :]):
+    for hrec in have_steps:
         ag = anonymize_expr_graph(
-            raw_g,
+            fuse_have_step_expr_graph(hrec),
             const_map=cmap,
             lit_map=lmap,
             allow_extend=False,
@@ -3089,7 +4926,7 @@ def _prepare_anonymized_records(
             }
         )
         cp = dict(hrec)
-        cp["have_goal_type_expr"] = ag
+        cp["have_goal_type_expr"] = _pack_expr_graph(ag) if keep_packed else ag
         cp["local_hyps_exprs"] = []
         cp["constants"] = anon_consts
         cp["statement"] = ""
@@ -3130,6 +4967,7 @@ def train_premise_finder(
     arch: str,
     theorems: Sequence[Mapping[str, Any]],
     out_dir: Path,
+    defs: Sequence[Mapping[str, Any]] = (),
     have_steps: Sequence[Mapping[str, Any]] = (),
     extra_train_records: Sequence[Mapping[str, Any]] = (),
     t3_eval_manifest: Mapping[str, Any] | None = None,
@@ -3153,6 +4991,7 @@ def train_premise_finder(
     ckpt_every: int = 200,
     max_minutes: float | None = None,
     device: str = "auto",
+    use_amp: bool = False,
     resume_path: Path | None = None,
     init_from_path: Path | None = None,
     d_model: int = 192,
@@ -3165,9 +5004,13 @@ def train_premise_finder(
     max_vocab_size: int = 16_384,
     max_nodes: int = DEFAULT_MAX_EXPR_NODES,
     max_seq_len: int = DEFAULT_MAX_SEQ_LEN,
+    rerank_hidden_dim: int = 256,
+    candidate_pool_size: int = DEFAULT_RERANKER_POOL_SIZE,
+    same_file_dropout_p: float = DEFAULT_SAME_FILE_DROPOUT_P,
+    train_pool_k: int = 24,
     overfit_train: bool = False,
 ) -> dict[str, Any]:
-    """Train a from-scratch `LeanExprTypedGNN` or `LeanExprMiniTransformer` with full guards & resume."""
+    """Train a from-scratch GNN, Transformer, or Hybrid Reranker premise finder with full guards & resume."""
     t_wall_start = time.perf_counter()
     torch = _require_torch()
 
@@ -3314,10 +5157,23 @@ def train_premise_finder(
         val_haves = val_haves_raw
 
     # 6. Build or restore deterministic training-split vocabulary
+    train_usage_counts: dict[str, int] | None = None
+    if arch == "hybrid_reranker":
+        u_cnt: Counter[str] = Counter()
+        for r in train_thms:
+            for p in set(r.get("used_theorems", r.get("used_theorems_raw", ()))):
+                u_cnt[str(p)] += 1
+        for h in train_haves:
+            for p in set(h.get("used_theorems_in_have_proof", ())):
+                u_cnt[str(p)] += 1
+        train_usage_counts = dict(u_cnt)
+
     if resumed_payload is not None:
         vocab: SnapshotVocab = resumed_payload["vocab"]
-        config: GNNConfig | TransformerConfig = resumed_payload["config"]
+        config: GNNConfig | TransformerConfig | HybridRerankerConfig = resumed_payload["config"]
         model = resumed_payload["model"]
+        if resumed_payload.get("train_usage_counts") is not None:
+            train_usage_counts = dict(resumed_payload["train_usage_counts"])
     else:
         vocab = SnapshotVocab.build_from_records(
             train_thms + train_haves,
@@ -3334,7 +5190,7 @@ def train_premise_finder(
                 dropout=dropout,
                 max_nodes=max_nodes,
             )
-        else:
+        elif arch == "transformer":
             config = TransformerConfig(
                 vocab_size=vocab.size,
                 emb_dim=emb_dim,
@@ -3344,6 +5200,20 @@ def train_premise_finder(
                 d_ff=d_ff,
                 dropout=dropout,
                 max_seq_len=max_seq_len,
+            )
+        else:
+            config = HybridRerankerConfig(
+                vocab_size=vocab.size,
+                emb_dim=emb_dim,
+                d_model=d_model,
+                num_layers=4 if num_layers is None else int(num_layers),
+                num_bases=num_bases,
+                dropout=dropout,
+                max_nodes=max_nodes,
+                pair_feat_dim=NUM_PAIRWISE_FEATURES,
+                rerank_hidden_dim=int(rerank_hidden_dim),
+                candidate_pool_size=int(candidate_pool_size),
+                same_file_dropout_p=float(same_file_dropout_p),
             )
         model = build_model(arch, config).to(dev)
 
@@ -3369,54 +5239,201 @@ def train_premise_finder(
         context="pre_training_guard",
     )
 
-    # 8. Pre-encode corpus premises & training examples
-    corpus_records = [coerce_premise_record(r) for r in all_theorems]
+    # 8. Pre-encode corpus premises & training examples (unpacking each graph once!)
+    corpus_source_recs: list[Mapping[str, Any]] = (
+        list(all_theorems) + ([] if anonymized else list(defs))
+        if arch == "hybrid_reranker"
+        else list(all_theorems)
+    )
+    corpus_records = [coerce_premise_record(r) for r in corpus_source_recs]
     premise_name_to_idx = {rec.name: i for i, rec in enumerate(corpus_records)}
-    encoded_premises = [
-        encode_record_for_arch(
-            arch,
-            r,
-            vocab,
-            config=config,
-            const_map=anon_const_map,
-            lit_map=anon_lit_map,
-        )
-        for r in all_theorems
-    ]
+    encoded_premises: list[Any] = []
+    precomputed_cand_summaries: list[ExprStructuralSummary] | None = [] if arch == "hybrid_reranker" else None
+    cfg_dict_enc = config.to_dict() if hasattr(config, "to_dict") else dict(config)
+    max_nodes_enc = int(cfg_dict_enc.get("max_nodes", DEFAULT_MAX_EXPR_NODES))
+    max_sub_enc = int(cfg_dict_enc.get("max_node_subtokens", DEFAULT_MAX_NODE_SUBTOKENS))
+    for r in corpus_source_recs:
+        if arch == "hybrid_reranker":
+            g_unp = _get_record_expr_graph(
+                r,
+                anonymized=vocab.anonymized,
+                const_map=anon_const_map,
+                lit_map=anon_lit_map,
+                max_nodes=max_nodes_enc,
+            )
+            encoded_premises.append(
+                encode_expr_graph(g_unp, vocab, max_nodes=max_nodes_enc, max_node_subtokens=max_sub_enc)
+            )
+            assert precomputed_cand_summaries is not None
+            precomputed_cand_summaries.append(
+                extract_expr_structural_summary(g_unp, r.get("constants", ()), anonymized=vocab.anonymized)
+            )
+        else:
+            encoded_premises.append(
+                encode_record_for_arch(
+                    arch,
+                    r,
+                    vocab,
+                    config=config,
+                    const_map=anon_const_map,
+                    lit_map=anon_lit_map,
+                )
+            )
 
     train_examples = _build_training_examples(train_thms, train_haves, premise_name_to_idx)
     if not train_examples:
         raise TeachModelsError("No trainable examples with non-empty in-corpus gold premises found")
 
-    encoded_train_goals = [
-        encode_record_for_arch(
-            arch,
-            ex["record"],
-            vocab,
-            config=config,
-            const_map=anon_const_map,
-            lit_map=anon_lit_map,
-        )
-        for ex in train_examples
-    ]
-
-    # 9. Hard-negative mining across training examples
-    miner = HardNegativeMiner(corpus_records, anonymized=anonymized)
-    mined_negs_per_ex: list[list[int]] = []
-    mine_stats = Counter()
+    encoded_train_goals: list[Any] = []
     for ex in train_examples:
-        mined = miner.mine_for_goal(
-            ex["record"],
-            gold_premises=ex["gold_names"],
-            num_negatives=max(hard_negatives * 2, 4) if hard_negatives > 0 else 0,
-            rng=py_rng,
+        if ex["kind"] == "theorem":
+            p_idx_reuse = premise_name_to_idx.get(str(ex["record"].get("name", "")))
+            if p_idx_reuse is not None:
+                encoded_train_goals.append(encoded_premises[p_idx_reuse])
+                continue
+        encoded_train_goals.append(
+            encode_record_for_arch(
+                arch,
+                ex["record"],
+                vocab,
+                config=config,
+                const_map=anon_const_map,
+                lit_map=anon_lit_map,
+            )
         )
-        mined_negs_per_ex.append(mined["negatives"])
-        mine_stats["same_module"] += len(mined["same_module"])
-        mine_stats["similar_name"] += len(mined["similar_name"])
-        mine_stats["baseline_distractors"] += len(mined["baseline_distractors"])
 
-    # 10. Optimizer, LR schedule & exact resume state restoration
+    # 9. Hard-negative mining (dual-encoder) OR Stage-A causal candidate pooling (hybrid_reranker)
+    mine_stats: Counter[str] = Counter()
+    mined_negs_per_ex: list[list[int]] = []
+    rerank_train_pools: list[dict[str, Any]] = []
+    ext_encoded_graphs: dict[str, EncodedGraph] = {}
+
+    if arch == "hybrid_reranker":
+        # Train & val modules are strictly disjoint, so one StageACandidateRetriever serves both cleanly!
+        stage_a_shared = StageACandidateRetriever(
+            corpus_records,
+            earlier_theorems=None if anonymized else all_theorems,
+            train_usage_counts=train_usage_counts,
+            anonymized=anonymized,
+            allow_external_same_file=(not anonymized),
+            prebuilt_cand_summaries=precomputed_cand_summaries,
+        )
+        train_goal_objs = [coerce_goal_record(ex["record"]) for ex in train_examples]
+        train_goal_summs: list[ExprStructuralSummary] = []
+        for ex, g in zip(train_examples, train_goal_objs):
+            if ex["kind"] == "theorem":
+                p_idx_reuse = premise_name_to_idx.get(str(ex["record"].get("name", "")))
+                if p_idx_reuse is not None and precomputed_cand_summaries is not None:
+                    train_goal_summs.append(precomputed_cand_summaries[p_idx_reuse])
+                    continue
+            train_goal_summs.append(
+                extract_expr_structural_summary(g.expr_graph, g.constants, anonymized=anonymized)
+            )
+        pre_bm25_train = stage_a_shared.precompute_bm25_batch(
+            train_goal_objs,
+            train_goal_summs,
+            top_k=max(int(getattr(config, "candidate_pool_size", DEFAULT_RERANKER_POOL_SIZE)), 128),
+        )
+        train_stage_a_k = max(int(getattr(config, "candidate_pool_size", DEFAULT_RERANKER_POOL_SIZE)), 128)
+        rerank_filtered_examples: list[dict[str, Any]] = []
+        rerank_filtered_goals: list[Any] = []
+        for ex, enc_g, g_obj, g_summ, pre_bm in zip(
+            train_examples, encoded_train_goals, train_goal_objs, train_goal_summs, pre_bm25_train
+        ):
+            all_gold_raw = (
+                ex["record"].get("used_theorems", ex["record"].get("used_theorems_raw", ()))
+                if ex["kind"] == "theorem"
+                else ex["record"].get("used_theorems_in_have_proof", ())
+            )
+            all_gold_set = frozenset(str(p).strip() for p in all_gold_raw if str(p).strip())
+            # STRICT ZERO SELECTION BIAS: never force out-of-pool positives into Stage-A reranker training!
+            # Train strictly on natural Stage-A top-M candidate pools matching eval distribution 1:1.
+            cands = stage_a_shared.retrieve_candidates(
+                g_obj,
+                pool_size=train_stage_a_k,
+                goal_summary=g_summ,
+                precomputed_bm25=pre_bm,
+                forced_candidate_names=(),
+            )
+            entries: list[tuple[int | None, str, bool, tuple[float, ...], bool]] = []
+            has_natural_pos = False
+            for c in cands:
+                is_pos = c.premise.name in all_gold_set
+                if is_pos:
+                    has_natural_pos = True
+                # Non-same-file signal exists if candidate came from BM25, TwoStep, or NameMatch (in-corpus)
+                has_non_sf = (
+                    c.corpus_idx is not None
+                    and (c.bm25_score > 0.0 or c.two_step_score > 0.0 or c.features[13] > 0.0 or anonymized)
+                )
+                if c.corpus_idx is None and c.premise.name not in ext_encoded_graphs:
+                    ext_encoded_graphs[c.premise.name] = encode_record_for_arch(
+                        "hybrid_reranker",
+                        c.premise,
+                        vocab,
+                        config=config,
+                        const_map=anon_const_map,
+                        lit_map=anon_lit_map,
+                    )
+                entries.append((c.corpus_idx, c.premise.name, is_pos, c.features, has_non_sf))
+            if has_natural_pos and len(entries) >= 2:
+                for _ci, _nm, is_pos, feats_e, has_non_sf in entries:
+                    if not is_pos:
+                        if feats_e[18] > 0.0 or feats_e[20] > 0.0:
+                            mine_stats["same_module"] += 1
+                        elif feats_e[11] > 0.0:
+                            mine_stats["two_step_distractors"] += 1
+                        else:
+                            mine_stats["baseline_distractors"] += 1
+                rerank_filtered_examples.append(ex)
+                rerank_filtered_goals.append(enc_g)
+                rerank_train_pools.append({"entries": entries, "in_corp_golds": list(ex["gold_names"])})
+
+        # Fallback only for degenerate tiny toy datasets where natural Stage-A missed every positive
+        if not rerank_train_pools:
+            for ex, enc_g, g_obj, g_summ, pre_bm in zip(
+                train_examples, encoded_train_goals, train_goal_objs, train_goal_summs, pre_bm25_train
+            ):
+                in_corp_golds = list(ex["gold_names"])
+                cands = stage_a_shared.retrieve_candidates(
+                    g_obj,
+                    pool_size=train_stage_a_k,
+                    goal_summary=g_summ,
+                    precomputed_bm25=pre_bm,
+                    forced_candidate_names=in_corp_golds[:4],
+                )
+                gold_set = frozenset(in_corp_golds)
+                entries = [
+                    (c.corpus_idx, c.premise.name, c.premise.name in gold_set, c.features, c.corpus_idx is not None)
+                    for c in cands
+                ]
+                if any(e[2] for e in entries):
+                    rerank_filtered_examples.append(ex)
+                    rerank_filtered_goals.append(enc_g)
+                    rerank_train_pools.append({"entries": entries, "in_corp_golds": in_corp_golds})
+
+        train_examples = rerank_filtered_examples
+        encoded_train_goals = rerank_filtered_goals
+        del train_goal_objs, train_goal_summs, pre_bm25_train
+        gc.collect()
+    else:
+        stage_a_shared = None
+        miner = HardNegativeMiner(corpus_records, anonymized=anonymized)
+        for ex in train_examples:
+            mined = miner.mine_for_goal(
+                ex["record"],
+                gold_premises=ex["gold_names"],
+                num_negatives=max(hard_negatives * 2, 4) if hard_negatives > 0 else 0,
+                rng=py_rng,
+            )
+            mined_negs_per_ex.append(mined["negatives"])
+            mine_stats["same_module"] += len(mined["same_module"])
+            mine_stats["similar_name"] += len(mined["similar_name"])
+            mine_stats["baseline_distractors"] += len(mined["baseline_distractors"])
+
+    # 10. Optimizer, LR schedule, optional CUDA FP16 AMP GradScaler & exact resume restoration
+    amp_active: bool = bool(use_amp and dev.type == "cuda")
+    scaler = torch.amp.GradScaler("cuda", enabled=amp_active) if amp_active else None
     steps_per_epoch = max(1, math.ceil(len(train_examples) / float(max(1, batch_size))))
     target_total_steps = int(max_steps) if max_steps is not None else int(epochs) * steps_per_epoch
     optimizer = torch.optim.AdamW(model.parameters(), lr=float(lr), weight_decay=float(weight_decay))
@@ -3450,22 +5467,57 @@ def train_premise_finder(
     ckpt_latest_path = out_dir / "ckpt_latest.pt"
     ckpt_best_path = out_dir / "ckpt_best.pt"
     eval_goals = val_thms if (val_thms and not overfit_train) else train_thms
+    eval_eligible_sample = [g for g in eval_goals if g.get("used_theorems")][:256]
+    eval_prebuilt_stage_a: StageACandidateRetriever | None = None
+    eval_pre_bm25_cache: dict[tuple[str, str, int | None], dict[int, float]] = {}
+    if arch == "hybrid_reranker" and eval_eligible_sample:
+        eval_prebuilt_stage_a = stage_a_shared
+        assert eval_prebuilt_stage_a is not None
+        g_objs_ev = [coerce_goal_record(g) for g in eval_eligible_sample]
+        g_summs_ev = [
+            extract_expr_structural_summary(g.expr_graph, g.constants, anonymized=anonymized)
+            for g in g_objs_ev
+        ]
+        bm_list_ev = eval_prebuilt_stage_a.precompute_bm25_batch(
+            g_objs_ev,
+            g_summs_ev,
+            top_k=max(int(getattr(config, "candidate_pool_size", DEFAULT_RERANKER_POOL_SIZE)), 128),
+        )
+        eval_pre_bm25_cache = {
+            (g.goal_id, g.source_module, g.decl_index): bm
+            for g, bm in zip(g_objs_ev, bm_list_ev)
+        }
 
     def _quick_eval_recall(k_val: int = 10) -> tuple[float, float]:
-        finder = NeuralPremiseFinder(
-            all_theorems,
-            model=model,
-            vocab=vocab,
-            config=config,
-            device=dev,
-            anon_const_map=anon_const_map,
-            anon_lit_map=anon_lit_map,
-        )
-        eligible = [g for g in eval_goals if g.get("used_theorems")]
-        if not eligible:
+        if not eval_eligible_sample:
             return 0.0, 0.0
-        sample = eligible[: min(len(eligible), 256)]
-        res = evaluate_finder(finder, sample, k=k_val)
+        if arch == "hybrid_reranker":
+            assert isinstance(config, HybridRerankerConfig)
+            finder: Any = HybridRerankerPremiseFinder(
+                corpus_source_recs,
+                model=model,
+                vocab=vocab,
+                config=config,
+                earlier_theorems=all_theorems,
+                train_usage_counts=train_usage_counts,
+                device=dev,
+                anon_const_map=anon_const_map,
+                anon_lit_map=anon_lit_map,
+                prebuilt_stage_a=eval_prebuilt_stage_a,
+                prebuilt_encoded_premises=encoded_premises,
+            )
+            finder._precomputed_bm25 = dict(eval_pre_bm25_cache)
+        else:
+            finder = NeuralPremiseFinder(
+                all_theorems,
+                model=model,
+                vocab=vocab,
+                config=config,
+                device=dev,
+                anon_const_map=anon_const_map,
+                anon_lit_map=anon_lit_map,
+            )
+        res = evaluate_finder(finder, eval_eligible_sample, k=k_val)
         return float(res["mean_recall_at_k"]), float(res["mean_mrr"])
 
     # 11. Training loop with wall-clock cutoff and periodic atomic checkpointing
@@ -3497,60 +5549,206 @@ def train_premise_finder(
             batch_indices = order[b_start : b_start + batch_size]
             goal_batch_items = [encoded_train_goals[i] for i in batch_indices]
 
-            # Build deduplicated candidate premise pool for this mini-batch:
-            # 1 sampled positive per goal + up to `hard_negatives` mined hard negatives per goal
-            cand_corpus_indices: list[int] = []
-            cand_seen: set[int] = set()
-            for i in batch_indices:
-                ex = train_examples[i]
-                pos_name = py_rng.choice(ex["gold_names"])
-                p_idx = premise_name_to_idx[pos_name]
-                if p_idx not in cand_seen:
-                    cand_seen.add(p_idx)
-                    cand_corpus_indices.append(p_idx)
-                negs = mined_negs_per_ex[i]
-                if hard_negatives > 0 and negs:
-                    pick = negs if len(negs) <= hard_negatives else py_rng.sample(negs, hard_negatives)
-                    for n_idx in pick:
-                        if n_idx not in cand_seen:
-                            cand_seen.add(n_idx)
-                            cand_corpus_indices.append(n_idx)
-
-            cand_items = [encoded_premises[idx] for idx in cand_corpus_indices]
-            cand_names = [corpus_records[idx].name for idx in cand_corpus_indices]
-
-            pos_rows: list[list[bool]] = []
-            neg_rows: list[list[bool]] = []
-            for i in batch_indices:
-                golds_set = set(train_examples[i]["gold_names"])
-                self_name = str(
-                    train_examples[i]["record"].get("name")
-                    or train_examples[i]["record"].get("parent_theorem")
-                    or ""
-                )
-                pos_rows.append([cn in golds_set for cn in cand_names])
-                neg_rows.append([(cn not in golds_set) and (cn != self_name) for cn in cand_names])
-
-            goal_in = collate_for_arch(arch, goal_batch_items, dev)
-            cand_in = collate_for_arch(arch, cand_items, dev)
-            pos_mask_t = torch.tensor(pos_rows, dtype=torch.bool, device=dev)
-            neg_mask_t = torch.tensor(neg_rows, dtype=torch.bool, device=dev)
-
             optimizer.zero_grad(set_to_none=True)
-            z_g = model.encode_goal(goal_in)
-            z_c = model.encode_premise(cand_in)
-            loss = multi_positive_contrastive_loss(
-                z_g,
-                z_c,
-                pos_mask_t,
-                neg_mask_t,
-                model.logit_scale(),
-                bce_weight=bce_weight,
-            )
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            optimizer.step()
-            scheduler.step()
+
+            if arch == "hybrid_reranker":
+                assert isinstance(config, HybridRerankerConfig)
+                # Build per-goal candidate lists with same-file feature dropout (`p = config.same_file_dropout_p`)
+                unique_keys: list[tuple[int | None, str]] = []
+                unique_key_to_local: dict[tuple[int | None, str], int] = {}
+                per_goal_rows: list[list[tuple[int, bool, tuple[float, ...]]]] = []
+                aux_pos_sets: list[set[str]] = []
+                aux_self_names: list[str] = []
+
+                for i in batch_indices:
+                    pool_info = rerank_train_pools[i]
+                    entries = pool_info["entries"]
+                    want_drop_sf = (not anonymized) and (py_rng.random() < float(config.same_file_dropout_p))
+                    drop_sf = False
+                    if want_drop_sf:
+                        # Standalone-exam simulation without selection bias: restrict strictly to candidates
+                        # surfaced by non-same-file signals (`e[4] == has_non_sf`) AND zero all same-file features!
+                        cand_src = [e for e in entries if e[4]]
+                        pos_e = [e for e in cand_src if e[2]]
+                        neg_e = [e for e in cand_src if not e[2]]
+                        if pos_e and neg_e:
+                            drop_sf = True
+                        else:
+                            pos_e = [e for e in entries if e[2]]
+                            neg_e = [e for e in entries if not e[2]]
+                    else:
+                        pos_e = [e for e in entries if e[2]]
+                        neg_e = [e for e in entries if not e[2]]
+
+                    chosen_pos = pos_e[:4] if len(pos_e) <= 4 else py_rng.sample(pos_e, 4)
+                    n_neg_want = max(1, int(train_pool_k) - len(chosen_pos))
+                    # Sample negatives UNIFORMLY across the natural Stage-A top-M candidate pool
+                    # (every candidate in Stage-A top-M is already a hard distractor; uniform
+                    # sampling avoids rank-dependent Bayes log-odds bias against top-32 features).
+                    picked_neg = neg_e if len(neg_e) <= n_neg_want else py_rng.sample(neg_e, n_neg_want)
+                    chosen = chosen_pos + picked_neg
+
+                    row_items: list[tuple[int, bool, tuple[float, ...]]] = []
+                    for c_idx, c_name, is_pos, raw_feats, _has_sf in chosen:
+                        uk = (c_idx, c_name)
+                        loc = unique_key_to_local.get(uk)
+                        if loc is None:
+                            loc = len(unique_keys)
+                            unique_key_to_local[uk] = loc
+                            unique_keys.append(uk)
+                        if drop_sf or anonymized:
+                            flist = list(raw_feats)
+                            for sf_idx in SAME_FILE_FEATURE_INDICES:
+                                flist[sf_idx] = 0.0
+                            eff_feats = tuple(flist)
+                        else:
+                            eff_feats = raw_feats
+                        row_items.append((loc, is_pos, eff_feats))
+                    per_goal_rows.append(row_items)
+                    aux_pos_sets.append(set(train_examples[i]["gold_names"]))
+                    aux_self_names.append(
+                        str(
+                            train_examples[i]["record"].get("name")
+                            or train_examples[i]["record"].get("parent_theorem")
+                            or ""
+                        )
+                    )
+
+                unique_cand_graphs = [
+                    encoded_premises[c_idx] if c_idx is not None else ext_encoded_graphs[c_name]
+                    for c_idx, c_name in unique_keys
+                ]
+                goal_in = collate_encoded_graphs(goal_batch_items, dev)
+                cand_in = collate_encoded_graphs(unique_cand_graphs, dev)
+
+                max_k = max((len(r) for r in per_goal_rows), default=1)
+                pair_g_idxs: list[int] = []
+                pair_c_idxs: list[int] = []
+                pair_feats_list: list[tuple[float, ...]] = []
+                pair_slot_cols: list[int] = []
+                pos_rows_rr = [[False] * max_k for _ in range(len(batch_indices))]
+                neg_rows_rr = [[False] * max_k for _ in range(len(batch_indices))]
+
+                for g_row_i, row_items in enumerate(per_goal_rows):
+                    for col_j, (loc_c, is_pos, eff_feats) in enumerate(row_items):
+                        pair_g_idxs.append(g_row_i)
+                        pair_c_idxs.append(loc_c)
+                        pair_feats_list.append(eff_feats)
+                        pair_slot_cols.append(col_j)
+                        if is_pos:
+                            pos_rows_rr[g_row_i][col_j] = True
+                        else:
+                            neg_rows_rr[g_row_i][col_j] = True
+
+                pair_g_t = torch.tensor(pair_g_idxs, dtype=torch.long, device=dev)
+                pair_c_t = torch.tensor(pair_c_idxs, dtype=torch.long, device=dev)
+                pair_col_t = torch.tensor(pair_slot_cols, dtype=torch.long, device=dev)
+                pair_pf_t = torch.tensor(pair_feats_list, dtype=torch.float32, device=dev)
+                pos_mask_rr = torch.tensor(pos_rows_rr, dtype=torch.bool, device=dev)
+                neg_mask_rr = torch.tensor(neg_rows_rr, dtype=torch.bool, device=dev)
+
+                # Auxiliary dual-encoder contrastive masks over unique in-batch candidates
+                u_names = [nm for _ci, nm in unique_keys]
+                aux_pos_mask = torch.tensor(
+                    [[nm in gset for nm in u_names] for gset in aux_pos_sets],
+                    dtype=torch.bool,
+                    device=dev,
+                )
+                aux_neg_mask = torch.tensor(
+                    [
+                        [(nm not in gset) and (nm != sname) for nm in u_names]
+                        for gset, sname in zip(aux_pos_sets, aux_self_names)
+                    ],
+                    dtype=torch.bool,
+                    device=dev,
+                )
+
+                with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=amp_active):
+                    z_g = model.encode_goal(goal_in)
+                    z_c = model.encode_premise(cand_in)
+                    pair_logits = model.score_pairs(z_g[pair_g_t], z_c[pair_c_t], pair_pf_t)
+
+                scores_2d = torch.full((len(batch_indices), max_k), -1e9, dtype=torch.float32, device=dev)
+                scores_2d[pair_g_t, pair_col_t] = pair_logits.float()
+                rr_loss = hybrid_reranker_loss(scores_2d, pos_mask_rr, neg_mask_rr)
+                if aux_pos_mask.any():
+                    aux_loss = multi_positive_contrastive_loss(
+                        z_g,
+                        z_c,
+                        aux_pos_mask,
+                        aux_neg_mask,
+                        model.logit_scale(),
+                        bce_weight=bce_weight,
+                    )
+                    loss = 0.80 * rr_loss + 0.20 * aux_loss
+                else:
+                    loss = rr_loss
+            else:
+                # Build deduplicated candidate premise pool for this mini-batch:
+                # 1 sampled positive per goal + up to `hard_negatives` mined hard negatives per goal
+                cand_corpus_indices: list[int] = []
+                cand_seen: set[int] = set()
+                for i in batch_indices:
+                    ex = train_examples[i]
+                    pos_name = py_rng.choice(ex["gold_names"])
+                    p_idx = premise_name_to_idx[pos_name]
+                    if p_idx not in cand_seen:
+                        cand_seen.add(p_idx)
+                        cand_corpus_indices.append(p_idx)
+                    negs = mined_negs_per_ex[i]
+                    if hard_negatives > 0 and negs:
+                        pick = negs if len(negs) <= hard_negatives else py_rng.sample(negs, hard_negatives)
+                        for n_idx in pick:
+                            if n_idx not in cand_seen:
+                                cand_seen.add(n_idx)
+                                cand_corpus_indices.append(n_idx)
+
+                cand_items = [encoded_premises[idx] for idx in cand_corpus_indices]
+                cand_names = [corpus_records[idx].name for idx in cand_corpus_indices]
+
+                pos_rows: list[list[bool]] = []
+                neg_rows: list[list[bool]] = []
+                for i in batch_indices:
+                    golds_set = set(train_examples[i]["gold_names"])
+                    self_name = str(
+                        train_examples[i]["record"].get("name")
+                        or train_examples[i]["record"].get("parent_theorem")
+                        or ""
+                    )
+                    pos_rows.append([cn in golds_set for cn in cand_names])
+                    neg_rows.append([(cn not in golds_set) and (cn != self_name) for cn in cand_names])
+
+                goal_in = collate_for_arch(arch, goal_batch_items, dev)
+                cand_in = collate_for_arch(arch, cand_items, dev)
+                pos_mask_t = torch.tensor(pos_rows, dtype=torch.bool, device=dev)
+                neg_mask_t = torch.tensor(neg_rows, dtype=torch.bool, device=dev)
+
+                with torch.amp.autocast(device_type="cuda", dtype=torch.float16, enabled=amp_active):
+                    z_g = model.encode_goal(goal_in)
+                    z_c = model.encode_premise(cand_in)
+                loss = multi_positive_contrastive_loss(
+                    z_g,
+                    z_c,
+                    pos_mask_t,
+                    neg_mask_t,
+                    model.logit_scale(),
+                    bce_weight=bce_weight,
+                )
+
+            if scaler is not None:
+                scale_before = float(scaler.get_scale())
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimizer)
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                scaler.step(optimizer)
+                scaler.update()
+                if float(scaler.get_scale()) >= scale_before:
+                    scheduler.step()
+            else:
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+                optimizer.step()
+                scheduler.step()
 
             global_step += 1
             loss_val = float(loss.detach().cpu().item())
@@ -3581,6 +5779,7 @@ def train_premise_finder(
                     scheduler=scheduler,
                     anon_const_map=anon_const_map,
                     anon_lit_map=anon_lit_map,
+                    train_usage_counts=train_usage_counts,
                     rng_state=_capture_rng_state(py_rng, torch),
                 )
 
@@ -3615,6 +5814,7 @@ def train_premise_finder(
                 scheduler=None,
                 anon_const_map=anon_const_map,
                 anon_lit_map=anon_lit_map,
+                train_usage_counts=train_usage_counts,
             )
 
     # 12. Always save final `ckpt_latest.pt` (and `ckpt_best.pt` if never written e.g. early wall stop)
@@ -3646,6 +5846,7 @@ def train_premise_finder(
             scheduler=None,
             anon_const_map=anon_const_map,
             anon_lit_map=anon_lit_map,
+            train_usage_counts=train_usage_counts,
         )
     else:
         best_info = {
@@ -3679,6 +5880,7 @@ def train_premise_finder(
         scheduler=scheduler,
         anon_const_map=anon_const_map,
         anon_lit_map=anon_lit_map,
+        train_usage_counts=train_usage_counts,
         rng_state=_capture_rng_state(py_rng, torch),
     )
 
@@ -3701,6 +5903,7 @@ def train_premise_finder(
         "arch": arch,
         "generation": generation,
         "anonymized": bool(anonymized),
+        "amp_enabled": bool(amp_active),
         "pretrained": False,
         "weight_origin": FROM_SCRATCH_WEIGHT_ORIGIN,
         "corpus_snapshot_commit": snapshot_commit,
@@ -3755,10 +5958,11 @@ def train_premise_finder(
 # CLI Entrypoint (`python3 -m campaigns.r8_teach_models train|eval|score|check-guards`)
 # ---------------------------------------------------------------------------
 def _cmd_train(args: argparse.Namespace) -> int:
-    theorems, _defs, haves = load_teach_dataset(
+    theorems, defs, haves = load_teach_dataset(
         args.data_dir,
         include_haves=args.include_haves,
         validate_records=True,
+        compact_graphs=True,
     )
     extra_records: list[dict[str, Any]] = []
     for p in args.extra_train_jsonl:
@@ -3777,6 +5981,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
     summary = train_premise_finder(
         arch=args.arch,
         theorems=theorems,
+        defs=defs,
         have_steps=haves,
         extra_train_records=extra_records,
         t3_eval_manifest=t3_manifest,
@@ -3800,6 +6005,7 @@ def _cmd_train(args: argparse.Namespace) -> int:
         ckpt_every=args.ckpt_every,
         max_minutes=args.max_minutes,
         device=args.device,
+        use_amp=args.amp,
         resume_path=args.resume,
         init_from_path=args.init_from,
         d_model=args.d_model,
@@ -3812,6 +6018,10 @@ def _cmd_train(args: argparse.Namespace) -> int:
         max_vocab_size=args.max_vocab_size,
         max_nodes=args.max_nodes,
         max_seq_len=args.max_seq_len,
+        rerank_hidden_dim=args.rerank_hidden_dim,
+        candidate_pool_size=args.candidate_pool_size,
+        same_file_dropout_p=args.same_file_dropout,
+        train_pool_k=args.train_pool_k,
         overfit_train=args.overfit_train,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))
@@ -3823,16 +6033,36 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         args.data_dir,
         include_haves=False,
         validate_records=True,
+        compact_graphs=True,
     )
     tactic_meta_set = load_tactic_meta_constants_from_dir(args.data_dir)
-    goals = load_jsonl_records(args.goals_jsonl) if args.goals_jsonl else theorems
-    finder = NeuralPremiseFinder.from_checkpoint(
+    if args.goals_jsonl:
+        goals = load_jsonl_records(args.goals_jsonl)
+    elif args.val_split_only:
+        _tr_t, val_t, _tr_h, _va_h = split_records_by_module(
+            theorems,
+            [],
+            val_fraction=args.val_fraction,
+            seed=args.seed,
+        )
+        goals = val_t
+    else:
+        goals = theorems
+
+    eval_corpus = list(theorems) + list(defs)
+    finder = load_premise_finder_from_checkpoint(
         args.checkpoint,
-        theorems,
+        eval_corpus,
+        earlier_theorems=theorems,
         device=args.device,
+        pool_size=args.candidate_pool_size,
+        disable_same_file_features=args.disable_same_file_features,
+        allow_external_same_file=(not args.no_external_same_file),
         tactic_meta_constants=tactic_meta_set,
         expected_snapshot_commit=args.snapshot_commit,
     )
+    if isinstance(finder, HybridRerankerPremiseFinder):
+        finder.precompute_bm25_for_goals(goals)
     if args.abstention_practice_jsonl is not None:
         practice = load_jsonl_records(args.abstention_practice_jsonl)
         gate = AbstentionGate(finder)
@@ -3855,6 +6085,8 @@ def _cmd_eval(args: argparse.Namespace) -> int:
         "autonomous_rsi_default_enabled": AUTONOMOUS_RSI_DEFAULT_ENABLED,
         "arch": finder.arch,
         "anonymized": bool(finder.vocab.anonymized),
+        "disable_same_file_features": bool(args.disable_same_file_features),
+        "val_split_only": bool(args.val_split_only),
         "checkpoint_filename": args.checkpoint.name,
         "k": int(args.k),
         "tactic_meta_filtered": True,
@@ -3921,20 +6153,25 @@ def _cmd_eval(args: argparse.Namespace) -> int:
 
 
 def _cmd_score(args: argparse.Namespace) -> int:
-    theorems, _defs, _haves = load_teach_dataset(
+    theorems, defs, _haves = load_teach_dataset(
         args.data_dir,
         include_haves=False,
         validate_records=True,
     )
     tactic_meta_set = load_tactic_meta_constants_from_dir(args.data_dir)
     goals = load_jsonl_records(args.goals_jsonl)
-    finder = NeuralPremiseFinder.from_checkpoint(
+    finder = load_premise_finder_from_checkpoint(
         args.checkpoint,
-        theorems,
+        list(theorems) + list(defs),
+        earlier_theorems=None if args.disable_same_file_features else theorems,
         device=args.device,
+        pool_size=args.candidate_pool_size,
+        disable_same_file_features=args.disable_same_file_features,
         tactic_meta_constants=tactic_meta_set,
         expected_snapshot_commit=args.snapshot_commit,
     )
+    if isinstance(finder, HybridRerankerPremiseFinder):
+        finder.precompute_bm25_for_goals(goals)
     gate: AbstentionGate | None = None
     if args.abstention_thresholds_json is not None:
         t_raw = json.loads(args.abstention_thresholds_json.read_text(encoding="utf-8"))
@@ -4012,11 +6249,11 @@ def _cmd_check_guards(args: argparse.Namespace) -> int:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Round 8 TEACH-3 from-scratch <=10M neural premise finders (GNN + Transformer)"
+        description="Round 8 TEACH-3 from-scratch <=10M neural premise finders (GNN + Transformer + Hybrid Reranker)"
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_tr = sub.add_parser("train", help="Train from-scratch GNN or Transformer premise finder")
+    p_tr = sub.add_parser("train", help="Train from-scratch GNN, Transformer, or Hybrid Reranker premise finder")
     p_tr.add_argument("--arch", required=True, choices=SUPPORTED_ARCHS)
     p_tr.add_argument("--data-dir", type=Path, required=True)
     p_tr.add_argument("--out-dir", type=Path, required=True)
@@ -4029,6 +6266,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--val-fraction", type=float, default=0.1)
     p_tr.add_argument("--seed", type=int, default=20270101)
     p_tr.add_argument("--anonymized", action="store_true")
+    p_tr.add_argument("--amp", action="store_true", help="Enable FP16 mixed precision on CUDA (no-op on CPU)")
     p_tr.add_argument("--generation", default="G1", choices=SUPPORTED_GENERATIONS)
     p_tr.add_argument("--extra-train-jsonl", type=Path, action="append", default=[])
     p_tr.add_argument("--t3-eval-manifest", type=Path, default=None)
@@ -4055,16 +6293,25 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_tr.add_argument("--max-vocab-size", type=int, default=16_384)
     p_tr.add_argument("--max-nodes", type=int, default=DEFAULT_MAX_EXPR_NODES)
     p_tr.add_argument("--max-seq-len", type=int, default=DEFAULT_MAX_SEQ_LEN)
+    p_tr.add_argument("--rerank-hidden-dim", type=int, default=256)
+    p_tr.add_argument("--candidate-pool-size", type=int, default=DEFAULT_RERANKER_POOL_SIZE)
+    p_tr.add_argument("--same-file-dropout", type=float, default=DEFAULT_SAME_FILE_DROPOUT_P)
+    p_tr.add_argument("--train-pool-k", type=int, default=24)
 
     p_ev = sub.add_parser("eval", help="Evaluate a trained checkpoint on goals (+ optional baselines)")
     p_ev.add_argument("--checkpoint", type=Path, required=True)
     p_ev.add_argument("--data-dir", type=Path, required=True)
     p_ev.add_argument("--goals-jsonl", type=Path, default=None)
+    p_ev.add_argument("--val-split-only", action="store_true")
+    p_ev.add_argument("--val-fraction", type=float, default=0.1)
     p_ev.add_argument("--k", type=int, default=10)
     p_ev.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     p_ev.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
     p_ev.add_argument("--compare-baselines", action="store_true")
     p_ev.add_argument("--abstention-practice-jsonl", type=Path, default=None)
+    p_ev.add_argument("--candidate-pool-size", type=int, default=None)
+    p_ev.add_argument("--disable-same-file-features", action="store_true")
+    p_ev.add_argument("--no-external-same-file", action="store_true")
     p_ev.add_argument("--n-boot", type=int, default=10000)
     p_ev.add_argument("--seed", type=int, default=20270101)
     p_ev.add_argument("--out-json", type=Path, default=None)
@@ -4076,6 +6323,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p_sc.add_argument("--k", type=int, default=10)
     p_sc.add_argument("--device", default="auto", choices=("auto", "cuda", "cpu"))
     p_sc.add_argument("--snapshot-commit", default=SNAPSHOT_COMMIT)
+    p_sc.add_argument("--candidate-pool-size", type=int, default=None)
+    p_sc.add_argument("--disable-same-file-features", action="store_true")
     p_sc.add_argument("--abstention-thresholds-json", type=Path, default=None)
     p_sc.add_argument("--out-jsonl", type=Path, default=None)
 
