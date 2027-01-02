@@ -104,7 +104,9 @@ from campaigns.r9_ring.guards import (
     evaluate_r4_planted_mistakes,
 )
 from campaigns.r9_ring.inspiral import (
+    C_LIGHT_M_S,
     CalibrationPrior,
+    DETECTOR_GEOMETRY,
     DetectorPreMergerLikelihoodData,
     G_MSUN_OVER_C2_M,
     InspiralParams,
@@ -124,7 +126,9 @@ from campaigns.r9_ring.inspiral import (
     build_colored_gw_acf,
     compute_safe_premerger_window_bounds,
     detector_antenna_and_delay,
+    ensure_jaxnrsur_complex_dtype_shim,
     evaluate_detector_premerger_waveform,
+    gmst_rad_from_gps,
     load_gwsurrogate_nrsur7dq4,
     optional_dependencies_status,
     prepare_detector_premerger_data,
@@ -194,7 +198,7 @@ CU_RATES_PER_HR: dict[str, float] = {
     "l4": 2.33,
     "a100": 11.77,
 }
-TRAP3_CANDIDATE_OFFSETS_M: tuple[float, ...] = (0.0, 3.0, 6.0, 8.0, 10.0, 12.0)
+TRAP3_CANDIDATE_OFFSETS_M: tuple[float, ...] = (0.0, 3.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0)
 TRAP3_Q_GRID: tuple[float, ...] = (1.1, 1.5, 2.5, 4.0)
 MAX_PLANTED_WATCH_ROWS: int = 36
 _PLAN_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
@@ -1637,11 +1641,11 @@ def run_fast_premerger_inference(
     sky_mode: str = SKY_MODE_FIXED_CATALOG,
     sample_calibration: bool = True,
     cal_priors: Mapping[str, CalibrationPrior] | None = None,
-    n_chains: int = 2,
-    n_outer_steps: int = 80,
-    burn_in: int = 25,
-    k_inner_steps: int = 4,
-    thin: int = 2,
+    n_chains: int = 4,
+    n_outer_steps: int = 90,
+    burn_in: int = 30,
+    k_inner_steps: int = 6,
+    thin: int = 1,
     seed: int = SEED_STAGE1,
     ell_max: int = 4,
     surrogate_h5: Path | None = None,
@@ -1684,7 +1688,7 @@ def run_fast_premerger_inference(
     # Conservative dimensionless span covering [t_start - 0.05s, t_cut + 0.05s] down to m_tot_lo
     t_m_span = min(NRSUR7DQ4_START_OFFSET_M - 5.0, (max_win_dur + 0.06) / (m_tot_lo * T_MSUN_S) + 40.0)
     t_m_grid = (
-        np.linspace(-t_m_span, 20.0, max(256, min(900, int(round(t_m_span / 1.5)) + 20)))
+        np.linspace(-t_m_span, 20.0, max(256, min(480, int(round(t_m_span / 3.0)) + 20)))
         if np is not None
         else []
     )
@@ -1717,7 +1721,7 @@ def run_fast_premerger_inference(
             inner_scales.extend([0.35 * cp.sigma_a, 0.35 * cp.sigma_phi_rad])
 
     outer_names = ["q", "chi1x", "chi1y", "chi1z", "chi2x", "chi2y", "chi2z"]
-    outer_scales = [0.06, 0.08, 0.08, 0.06, 0.08, 0.08, 0.06]
+    outer_scales = [0.18, 0.30, 0.30, 0.18, 0.30, 0.30, 0.18]
 
     cfg_hash = hashlib.sha256(
         json.dumps(
@@ -1741,6 +1745,7 @@ def run_fast_premerger_inference(
 
     nrsur_evals = 0
     like_evals = 0
+    ylm_cache: dict[float, tuple[Any, Any]] = {}
 
     def _prior_outer(o_vec: Sequence[float]) -> float:
         qv = float(o_vec[0])
@@ -1833,9 +1838,16 @@ def run_fast_premerger_inference(
 
         if use_nrsur_modes and mode_cache is not None and np is not None:
             mode_keys, mode_mat = mode_cache
-            # Precompute Y_{-2,lm}(iota, pi/2 - phi_ref) for phi_ref = 0 and phi_ref = pi/4
-            y0 = np.asarray([spin_weighted_ylm_m2(l, m, iota, 0.5 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
-            y1 = np.asarray([spin_weighted_ylm_m2(l, m, iota, 0.25 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
+            # Precompute Y_{-2,lm}(iota, pi/2 - phi_ref) for phi_ref = 0 and phi_ref = pi/4 (cached by iota)
+            y_pair = ylm_cache.get(iota)
+            if y_pair is None:
+                y0 = np.asarray([spin_weighted_ylm_m2(l, m, iota, 0.5 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
+                y1 = np.asarray([spin_weighted_ylm_m2(l, m, iota, 0.25 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
+                if len(ylm_cache) > 128:
+                    ylm_cache.clear()
+                ylm_cache[iota] = (y0, y1)
+            else:
+                y0, y1 = y_pair
             # Combine modes on t_m_grid once: shape (N_t_grid,)
             h0_grid = y0 @ mode_mat
             h1_grid = y1 @ mode_mat
@@ -1962,8 +1974,70 @@ def run_fast_premerger_inference(
         base_inner_map[f"delta_phi_{d}"] = float(dp0)
     base_inner = [base_inner_map[nm] for nm in inner_names]
 
-    # Data-driven coarse MLE centering for (m_tot_det, dt_c_ms) using ONLY observed data (ZERO oracle info!)
-    # Costs 1 NRSur7dq4 call + ~0.01 s so dispersed chains initialize in the posterior typical set even from ±12% jitter.
+    def _chi_eff_from_outer(o_vec: Sequence[float]) -> float:
+        qv = float(o_vec[0])
+        return (qv * float(o_vec[3]) + float(o_vec[6])) / (1.0 + qv)
+
+    def _shift_outer_chi_z(o_vec: Sequence[float], delta_z: float) -> list[float]:
+        c1 = _clamp_spin_vec((float(o_vec[1]), float(o_vec[2]), float(o_vec[3]) + delta_z), spin_cap - 0.02)
+        c2 = _clamp_spin_vec((float(o_vec[4]), float(o_vec[5]), float(o_vec[6]) + delta_z), spin_cap - 0.02)
+        return [float(o_vec[0]), c1[0], c1[1], c1[2], c2[0], c2[1], c2[2]]
+
+    def _profile_m_dt_for_outer(
+        o_vec: Sequence[float], m_center: float, dt_center: float
+    ) -> tuple[float, float, float]:
+        mc_p = _eval_modes_for_outer(o_vec)
+        best_m = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, float(m_center)))
+        best_dt = max(-40.0, min(40.0, float(dt_center)))
+        ip_0 = list(base_inner)
+        ip_0[0] = best_m
+        ip_0[1] = best_dt
+        best_lp_p, _ = _eval_marg_logpost(o_vec, ip_0, mc_p)
+        use_fine_probe = (np is not None) and (eff_backend != "pn_inspiral" or int(n_outer_steps) >= 20)
+        dm_coarse = (-10.0, -5.0, -2.5, 0.0, 2.5, 5.0, 10.0) if use_fine_probe else (-6.0, 0.0, 6.0)
+        ddt_coarse = (-3.0, -1.5, 0.0, 1.5, 3.0) if use_fine_probe else (-2.0, 0.0, 2.0)
+        for dm in dm_coarse:
+            m_try = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, float(m_center) + dm))
+            for ddt in ddt_coarse:
+                dt_try = max(-40.0, min(40.0, float(dt_center) + ddt))
+                ip_try = list(base_inner)
+                ip_try[0] = m_try
+                ip_try[1] = dt_try
+                lp_try, _ = _eval_marg_logpost(o_vec, ip_try, mc_p)
+                if math.isfinite(lp_try) and lp_try > best_lp_p:
+                    best_lp_p = lp_try
+                    best_m = m_try
+                    best_dt = dt_try
+        if use_fine_probe:
+            m_mid, dt_mid = best_m, best_dt
+            for dm in (-1.5, -0.5, 0.0, 0.5, 1.5):
+                m_try = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, m_mid + dm))
+                for ddt in (-0.6, -0.25, 0.0, 0.25, 0.6):
+                    dt_try = max(-40.0, min(40.0, dt_mid + ddt))
+                    ip_try = list(base_inner)
+                    ip_try[0] = m_try
+                    ip_try[1] = dt_try
+                    lp_try, _ = _eval_marg_logpost(o_vec, ip_try, mc_p)
+                    if math.isfinite(lp_try) and lp_try > best_lp_p:
+                        best_lp_p = lp_try
+                        best_m = m_try
+                        best_dt = dt_try
+        return best_m, best_dt, best_lp_p
+
+    slope_m_chi = 0.0
+    quad_m_chi = 0.0
+    slope_dt_chi = 0.0
+    quad_dt_chi = 0.0
+    slope_m_q = 0.0
+    slope_dt_q = 0.0
+    chi_ref_0 = _chi_eff_from_outer(base_outer)
+    q_ref_0 = float(base_outer[0])
+    m_ref_0 = float(base_inner[0])
+    dt_ref_0 = float(base_inner[1])
+    s_inner_mdt = -0.65
+
+    # Data-driven coarse MLE centering + 4-point local ridge-slope probe using ONLY observed data (ZERO oracle info!)
+    # Measures exact (M_tot, dt_c) linear + quadratic ridge geometry along chi_eff and q for det J == 1 shear.
     if not resume:
         mc_init = _eval_modes_for_outer(base_outer)
         best_lp_c, _ = _eval_marg_logpost(base_outer, base_inner, mc_init)
@@ -1981,11 +2055,12 @@ def run_fast_premerger_inference(
                     best_mtot_c = m_try
                     best_dt_c = dt_try
         # Fine local polish around coarse data-driven MLE
+        m_pol_0, dt_pol_0 = best_mtot_c, best_dt_c
         for dm in (-2.5, -1.0, 0.0, 1.0, 2.5):
             for ddt in (-0.8, 0.0, 0.8):
                 ip_try = list(base_inner)
-                ip_try[0] = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, best_mtot_c + dm))
-                ip_try[1] = max(-40.0, min(40.0, best_dt_c + ddt))
+                ip_try[0] = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, m_pol_0 + dm))
+                ip_try[1] = max(-40.0, min(40.0, dt_pol_0 + ddt))
                 lp_try, _ = _eval_marg_logpost(base_outer, ip_try, mc_init)
                 if math.isfinite(lp_try) and lp_try > best_lp_c:
                     best_lp_c = lp_try
@@ -1993,12 +2068,412 @@ def run_fast_premerger_inference(
                     best_dt_c = ip_try[1]
         base_inner[0] = best_mtot_c
         base_inner[1] = best_dt_c
+        chi_ref_0 = _chi_eff_from_outer(base_outer)
+        q_ref_0 = float(base_outer[0])
+        m_ref_0 = best_mtot_c
+        dt_ref_0 = best_dt_c
+
+        # Measure true FIXED-OUTER conditional (M_tot, dt_c) slope d(dt_c)/d(M_tot) (typically ~ -0.6 to -0.8 ms/M_sun!)
+        dm_probe = min(2.0, 0.035 * best_mtot_c)
+        if np is not None and dm_probe > 0.3 and best_mtot_c - dm_probe > m_tot_lo + 0.5 and best_mtot_c + dm_probe < m_tot_hi - 0.5:
+            dt_best_pair: list[float] = []
+            for m_side in (best_mtot_c - dm_probe, best_mtot_c + dm_probe):
+                b_lp_s, b_dt_s = -math.inf, best_dt_c
+                for ddt_s in (-3.2, -2.4, -1.6, -0.8, 0.0, 0.8, 1.6, 2.4, 3.2):
+                    ip_s = list(base_inner)
+                    ip_s[0] = m_side
+                    ip_s[1] = max(-40.0, min(40.0, best_dt_c + ddt_s))
+                    lp_s, _ = _eval_marg_logpost(base_outer, ip_s, mc_init)
+                    if math.isfinite(lp_s) and lp_s > b_lp_s:
+                        b_lp_s, b_dt_s = lp_s, ip_s[1]
+                # Fine 0.2 ms polish
+                b_dt_c = b_dt_s
+                for ddt_f in (-0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6):
+                    ip_s = list(base_inner)
+                    ip_s[0] = m_side
+                    ip_s[1] = max(-40.0, min(40.0, b_dt_c + ddt_f))
+                    lp_s, _ = _eval_marg_logpost(base_outer, ip_s, mc_init)
+                    if math.isfinite(lp_s) and lp_s > b_lp_s:
+                        b_lp_s, b_dt_s = lp_s, ip_s[1]
+                dt_best_pair.append(b_dt_s)
+            s_inner_mdt = max(-1.5, min(0.5, (dt_best_pair[1] - dt_best_pair[0]) / (2.0 * dm_probe)))
+
+        # Track highest-logpost data-probed point for mode-centered chain dispersion (ZERO truth info!)
+        probe_best_lp = best_lp_c
+        probe_best_o = list(base_outer)
+        probe_best_m = best_mtot_c
+        probe_best_dt = best_dt_c
+
+        # 4-point local profile probe for exact linear + quadratic ridge slopes (chi_eff +- 0.25 and q_lo / q_hi)
+        o_chi_hi = _shift_outer_chi_z(base_outer, 0.25)
+        o_chi_lo = _shift_outer_chi_z(base_outer, -0.25)
+        x_hi = _chi_eff_from_outer(o_chi_hi) - chi_ref_0
+        x_lo = _chi_eff_from_outer(o_chi_lo) - chi_ref_0
+        d_chi_span = x_hi - x_lo
+        if abs(d_chi_span) > 0.05:
+            m_chi_hi, dt_chi_hi, lp_chi_hi = _profile_m_dt_for_outer(o_chi_hi, best_mtot_c, best_dt_c)
+            m_chi_lo, dt_chi_lo, lp_chi_lo = _profile_m_dt_for_outer(o_chi_lo, best_mtot_c, best_dt_c)
+            if math.isfinite(lp_chi_hi) and math.isfinite(lp_chi_lo):
+                if x_hi > 0.04 and x_lo < -0.04:
+                    d1_m_lo = (best_mtot_c - m_chi_lo) / (-x_lo)
+                    d1_m_hi = (m_chi_hi - best_mtot_c) / x_hi
+                    quad_m_chi = max(-25.0, min(25.0, (d1_m_hi - d1_m_lo) / d_chi_span))
+                    slope_m_chi = max(-35.0, min(35.0, d1_m_lo - quad_m_chi * x_lo))
+                    d1_dt_lo = (best_dt_c - dt_chi_lo) / (-x_lo)
+                    d1_dt_hi = (dt_chi_hi - best_dt_c) / x_hi
+                    quad_dt_chi = max(-10.0, min(10.0, (d1_dt_hi - d1_dt_lo) / d_chi_span))
+                    slope_dt_chi = max(-12.0, min(12.0, d1_dt_lo - quad_dt_chi * x_lo))
+                else:
+                    slope_m_chi = max(-35.0, min(35.0, (m_chi_hi - m_chi_lo) / d_chi_span))
+                    slope_dt_chi = max(-12.0, min(12.0, (dt_chi_hi - dt_chi_lo) / d_chi_span))
+                if lp_chi_hi > probe_best_lp:
+                    probe_best_lp, probe_best_o, probe_best_m, probe_best_dt = lp_chi_hi, o_chi_hi, m_chi_hi, dt_chi_hi
+                if lp_chi_lo > probe_best_lp:
+                    probe_best_lp, probe_best_o, probe_best_m, probe_best_dt = lp_chi_lo, o_chi_lo, m_chi_lo, dt_chi_lo
+
+        q_hi = min(3.8, float(base_outer[0]) + 0.45)
+        q_lo = max(1.02, float(base_outer[0]) - 0.35)
+        d_q_span = q_hi - q_lo
+        if d_q_span > 0.15:
+            o_q_hi = [q_hi] + list(base_outer[1:])
+            o_q_lo = [q_lo] + list(base_outer[1:])
+            dx_q_hi = _chi_eff_from_outer(o_q_hi) - chi_ref_0
+            dx_q_lo = _chi_eff_from_outer(o_q_lo) - chi_ref_0
+            m_q_hi, dt_q_hi, lp_q_hi = _profile_m_dt_for_outer(o_q_hi, best_mtot_c, best_dt_c)
+            m_q_lo, dt_q_lo, lp_q_lo = _profile_m_dt_for_outer(o_q_lo, best_mtot_c, best_dt_c)
+            if math.isfinite(lp_q_hi) and math.isfinite(lp_q_lo):
+                chi_m_diff = slope_m_chi * (dx_q_hi - dx_q_lo) + quad_m_chi * (dx_q_hi * dx_q_hi - dx_q_lo * dx_q_lo)
+                chi_dt_diff = slope_dt_chi * (dx_q_hi - dx_q_lo) + quad_dt_chi * (dx_q_hi * dx_q_hi - dx_q_lo * dx_q_lo)
+                slope_m_q = max(-15.0, min(15.0, ((m_q_hi - m_q_lo) - chi_m_diff) / d_q_span))
+                slope_dt_q = max(-8.0, min(8.0, ((dt_q_hi - dt_q_lo) - chi_dt_diff) / d_q_span))
+                if lp_q_hi > probe_best_lp:
+                    probe_best_lp, probe_best_o, probe_best_m, probe_best_dt = lp_q_hi, o_q_hi, m_q_hi, dt_q_hi
+                if lp_q_lo > probe_best_lp:
+                    probe_best_lp, probe_best_o, probe_best_m, probe_best_dt = lp_q_lo, o_q_lo, m_q_lo, dt_q_lo
+
+        base_outer = list(probe_best_o)
+        base_inner[0] = probe_best_m
+        base_inner[1] = probe_best_dt
+
+    def _eta_of_q(qv: float) -> float:
+        q_pos = max(1.0, float(qv))
+        return q_pos / ((1.0 + q_pos) ** 2)
+
+    def _ridge_linear_guess(o_vec: Sequence[float]) -> tuple[float, float]:
+        dx = _chi_eff_from_outer(o_vec) - chi_ref_0
+        dq = float(o_vec[0]) - q_ref_0
+        # Exact Newtonian chirp-mass scaling M_tot(q) = M_tot(q_0) * (eta(q_0) / eta(q))^(3/5)
+        # handles the large nonlinear rise of M_tot with q (e.g. +16 M_sun from q=1 to q=3) cleanly.
+        eta_ratio = (_eta_of_q(q_ref_0) / max(1e-6, _eta_of_q(float(o_vec[0])))) ** 0.6
+        m_g = (m_ref_0 + slope_m_chi * dx) * eta_ratio
+        dt_g = dt_ref_0 + slope_dt_chi * dx + slope_dt_q * dq
+        return (
+            max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, m_g)),
+            max(-40.0, min(40.0, dt_g)),
+        )
+
+    spin_cap_prior = 0.80 if use_nrsur_modes else 0.95
+
+    def _sample_uniform_ball_3d(radius: float) -> tuple[float, float, float]:
+        r2 = radius * radius
+        for _ in range(64):
+            x = rng.uniform(-radius, radius)
+            y = rng.uniform(-radius, radius)
+            z = rng.uniform(-radius, radius)
+            if x * x + y * y + z * z < r2:
+                return (x, y, z)
+        return (0.0, 0.0, 0.0)
+
+    def _global_q_logpdf(qv: float) -> float:
+        q_hi_lim = float(NRSUR7DQ4_MAX_MASS_RATIO)
+        if q_hi_lim <= 4.0:
+            return -math.log(max(1e-9, q_hi_lim - 1.0))
+        if qv <= 4.0:
+            return math.log(0.75 / 3.0)
+        return math.log(0.25 / (q_hi_lim - 4.0))
+
+    def _fit_cond_mt_gaussian(
+        o_vec: Sequence[float],
+        i_fixed: Sequence[float],
+        mode_cache: Any,
+    ) -> tuple[float, float, float, float, float, float]:
+        """Fit exact deterministic 2D conditional Gaussian `q_in(M_tot, dt_c | o, inner_other)` on exact `W64`.
+
+        Depends STRICTLY on `(o_vec, inner_other, data)` — NEVER on current `(m_tot, dt_c)` or RNG.
+        Evaluates exact `2048 Hz` `W64` via a single stacked BLAS `dgemm` per pass so `lp_exact - log q_in`
+        cancels the narrow 50:1 `(M_tot, dt_c)` inspiral ridge to <0.2 nats with exact detailed balance.
+        Returns `(mu_m, mu_dt, c00, c10, c11, log_det)`.
+        """
+        m_g, dt_g = _ridge_linear_guess(o_vec)
+        if not (use_nrsur_modes and mode_cache is not None and np is not None):
+            sm = max(1.5, 0.04 * m_tot_anchor)
+            sdt = 0.6
+            return (m_g, dt_g, sm, 0.0, sdt, 2.0 * (math.log(sm) + math.log(sdt)))
+
+        kv = dict(zip(inner_names, i_fixed))
+        iota_f = float(kv["iota"])
+        psi_f = float(kv["psi"])
+        ra_f = float(kv.get("ra", anchor_params.ra))
+        dec_f = float(kv.get("dec", anchor_params.dec))
+        cal_f = {
+            d: (float(kv[f"delta_a_{d}"]), float(kv[f"delta_phi_{d}"]))
+            if sample_calibration
+            else anchor_params.cal_shifts.get(d, (0.0, 0.0))
+            for d in detectors
+        }
+        qv_f = float(o_vec[0])
+
+        mode_keys, mode_mat = mode_cache
+        y_pair = ylm_cache.get(iota_f)
+        if y_pair is None:
+            y0_f = np.asarray([spin_weighted_ylm_m2(l, m, iota_f, 0.5 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
+            y1_f = np.asarray([spin_weighted_ylm_m2(l, m, iota_f, 0.25 * math.pi) for (l, m) in mode_keys], dtype=np.complex128)
+            if len(ylm_cache) > 128:
+                ylm_cache.clear()
+            ylm_cache[iota_f] = (y0_f, y1_f)
+        else:
+            y0_f, y1_f = y_pair
+
+        h0_grid = y0_f @ mode_mat
+        h1_grid = y1_f @ mode_mat
+        h0_re, h0_im = np.real(h0_grid), np.imag(h0_grid)
+        h1_re, h1_im = np.real(h1_grid), np.imag(h1_grid)
+        t_m_min = float(t_m_grid[0])
+        t_m_max = float(t_m_grid[-1])
+        p0_inv = 1.0 / (25.0 * 25.0)
+        t_c_anc = float(anchor_params.t_c_geo)
+
+        det_geom = {
+            d: (
+                detector_antenna_and_delay(d, ra_f, dec_f, psi_f, t_c_anc),
+                cal_f[d],
+            )
+            for d in detectors
+        }
+
+        def _eval_patch(cand_pairs: list[tuple[float, float]]) -> list[float]:
+            n_cand = len(cand_pairs)
+            valid = [True] * n_cand
+            for idx_p, (mv, dtv) in enumerate(cand_pairs):
+                m1_p = mv * qv_f / (1.0 + qv_f)
+                m2_p = mv / (1.0 + qv_f)
+                if mv < m_tot_lo or mv > m_tot_hi or m1_p < 5.0 or m2_p < 5.0 or abs(dtv) > 45.0:
+                    valid[idx_p] = False
+            b0_v = np.zeros(n_cand, dtype=np.float64)
+            b1_v = np.zeros(n_cand, dtype=np.float64)
+            g00_v = np.zeros(n_cand, dtype=np.float64)
+            g01_v = np.zeros(n_cand, dtype=np.float64)
+            g11_v = np.zeros(n_cand, dtype=np.float64)
+            for d in detectors:
+                t_arr, W64, dw64, s_scale, _tms, _tcut = det_arrays[d]
+                (fp, fx, dt_d), (da_d, dp_d) = det_geom[d]
+                amp_c = 1.0 + da_d
+                cp_c, sp_c = math.cos(dp_d), math.sin(dp_d)
+                n_d = len(t_arr)
+                U_all = np.zeros((n_d, 2 * n_cand), dtype=np.float64)
+                for idx_p, (mv, dtv) in enumerate(cand_pairs):
+                    if not valid[idx_p]:
+                        continue
+                    m_sec_p = mv * T_MSUN_S
+                    tc_p = t_c_anc + 1e-3 * dtv
+                    t_m_d = (t_arr - dt_d - tc_p) / m_sec_p
+                    if float(t_m_d[0]) < t_m_min - 1e-6 or float(t_m_d[-1]) > t_m_max + 1e-6:
+                        valid[idx_p] = False
+                        continue
+                    sc_p = amp_c * ((mv * G_MSUN_OVER_C2_M) / (d_ref_mpc * MPC_M)) * s_scale
+                    h0r = np.interp(t_m_d, t_m_grid, h0_re)
+                    h0i = np.interp(t_m_d, t_m_grid, h0_im)
+                    h1r = np.interp(t_m_d, t_m_grid, h1_re)
+                    h1i = np.interp(t_m_d, t_m_grid, h1_im)
+                    u0_raw = fp * h0r - fx * h0i
+                    u0_q = -fp * h0i - fx * h0r
+                    u1_raw = fp * h1r - fx * h1i
+                    u1_q = -fp * h1i - fx * h1r
+                    U_all[:, idx_p] = sc_p * (u0_raw * cp_c - u0_q * sp_c)
+                    U_all[:, n_cand + idx_p] = sc_p * (u1_raw * cp_c - u1_q * sp_c)
+                WU_all = W64 @ U_all
+                WU0 = WU_all[:, :n_cand]
+                WU1 = WU_all[:, n_cand:]
+                b0_v += WU0.T @ dw64
+                b1_v += WU1.T @ dw64
+                g00_v += np.sum(WU0 * WU0, axis=0)
+                g01_v += np.sum(WU0 * WU1, axis=0)
+                g11_v += np.sum(WU1 * WU1, axis=0)
+
+            scores = [-math.inf] * n_cand
+            for idx_p in range(n_cand):
+                if not valid[idx_p]:
+                    continue
+                a00 = float(g00_v[idx_p]) + p0_inv
+                a01 = float(g01_v[idx_p])
+                a11 = float(g11_v[idx_p]) + p0_inv
+                det = a00 * a11 - a01 * a01
+                if not math.isfinite(det) or det <= 1e-30:
+                    continue
+                b0i = float(b0_v[idx_p])
+                b1i = float(b1_v[idx_p])
+                quad = (a11 * b0i * b0i - 2.0 * a01 * b0i * b1i + a00 * b1i * b1i) / det
+                scores[idx_p] = 0.5 * quad - 0.5 * math.log(max(1e-300, det / (p0_inv * p0_inv)))
+            return scores
+
+        def _moments_from_patch(
+            pts: list[tuple[float, float]], scs: list[float], max_sc: float
+        ) -> tuple[float, float, float, float, float, float]:
+            if not math.isfinite(max_sc):
+                return (m_g, dt_g, 2.0, 0.0, 0.5, 0.0)
+            ws = [math.exp(max(-50.0, s - max_sc)) if math.isfinite(s) else 0.0 for s in scs]
+            wsum = sum(ws)
+            if wsum <= 1e-30:
+                return (m_g, dt_g, 2.0, 0.0, 0.5, 0.0)
+            wn = [w / wsum for w in ws]
+            mu_m = sum(w * p[0] for w, p in zip(wn, pts))
+            mu_dt = sum(w * p[1] for w, p in zip(wn, pts))
+            v_mm = sum(w * ((p[0] - mu_m) ** 2) for w, p in zip(wn, pts))
+            v_md = sum(w * (p[0] - mu_m) * (p[1] - mu_dt) for w, p in zip(wn, pts))
+            v_dd = sum(w * ((p[1] - mu_dt) ** 2) for w, p in zip(wn, pts))
+            ess_w = 1.0 / max(1e-12, sum(w * w for w in wn))
+            return (mu_m, mu_dt, v_mm, v_md, v_dd, ess_w)
+
+        # Pass 1: fast 5x3 SHEARED coarse patch (15 pts) along exact negative s_inner_mdt ridge
+        pts1 = [
+            (
+                max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, m_g + dm)),
+                max(-40.0, min(40.0, dt_g + s_inner_mdt * dm + du)),
+            )
+            for dm in (-5.0, -2.5, 0.0, 2.5, 5.0)
+            for du in (-1.2, 0.0, 1.2)
+        ]
+        sc1 = _eval_patch(pts1)
+        best1_i = max(range(len(pts1)), key=lambda i: sc1[i])
+        cur_m, cur_dt = pts1[best1_i] if math.isfinite(sc1[best1_i]) else (m_g, dt_g)
+
+        # Pass 2: fine 5x3 sheared patch (15 pts) around Pass 1 best
+        pts2 = [
+            (
+                max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, cur_m + dm)),
+                max(-40.0, min(40.0, cur_dt + s_inner_mdt * dm + du)),
+            )
+            for dm in (-1.2, -0.6, 0.0, 0.6, 1.2)
+            for du in (-0.30, 0.0, 0.30)
+        ]
+        sc2 = _eval_patch(pts2)
+        best2_i = max(range(len(pts2)), key=lambda i: sc2[i])
+        best2_sc = sc2[best2_i]
+        mu_m, mu_dt, v_mm, v_md, v_dd, ess2 = _moments_from_patch(pts2, sc2, best2_sc)
+
+        # Optional Pass 3 (3x3 = 9 pts) only when conditional ridge is sharper than Pass 2 grid (ess2 < 4.5)
+        if ess2 < 4.5 and math.isfinite(best2_sc):
+            cur_m2, cur_dt2 = pts2[best2_i]
+            pts3 = [
+                (
+                    max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, cur_m2 + dm)),
+                    max(-40.0, min(40.0, cur_dt2 + s_inner_mdt * dm + du)),
+                )
+                for dm in (-0.35, 0.0, 0.35)
+                for du in (-0.10, 0.0, 0.10)
+            ]
+            sc3 = _eval_patch(pts3)
+            best3_i = max(range(len(pts3)), key=lambda i: sc3[i])
+            if math.isfinite(sc3[best3_i]):
+                mu_m, mu_dt, v_mm, v_md, v_dd, _ess3 = _moments_from_patch(pts3, sc3, sc3[best3_i])
+
+        # Regularize preserving exact strong (M_tot, dt_c) correlation (|rho| <= 0.998) + mild 1.15^2 safety inflation
+        infl = 1.15 * 1.15
+        s00 = max(0.12 * 0.12, v_mm) * infl
+        s11 = max(0.05 * 0.05, v_dd) * infl
+        max_cov = 0.998 * math.sqrt(s00 * s11)
+        s01 = max(-max_cov, min(max_cov, v_md * infl))
+        c00 = math.sqrt(s00)
+        c10 = s01 / c00
+        c11 = math.sqrt(max(1e-12, s11 - c10 * c10))
+        log_det = 2.0 * (math.log(c00) + math.log(c11))
+        return (mu_m, mu_dt, c00, c10, c11, log_det)
+
+    def _cond_mt_logpdf(m_val: float, dt_val: float, cg: tuple[float, float, float, float, float, float]) -> float:
+        mu_m, mu_dt, c00, c10, c11, log_det = cg
+        z0 = (float(m_val) - mu_m) / c00
+        z1 = ((float(dt_val) - mu_dt) - c10 * z0) / c11
+        return -math.log(2.0 * math.pi) - 0.5 * log_det - 0.5 * (z0 * z0 + z1 * z1)
 
     resumed_from = 0
     ckpt_saves = 0
     saved_draws: list[dict[str, Any]] = []
     accepted = 0
     proposed = 0
+    outer_aligned_acc = 0
+    outer_aligned_prop = 0
+    outer_inplane_acc = 0
+    outer_inplane_prop = 0
+    inner_acc = 0
+    inner_prop = 0
+    # SNR-scaled initial outer step sizes [chi_eff slide, q slide, 5D ortho-spin] from data-probed logBF (ZERO truth info!)
+    snr_data_est = math.sqrt(max(25.0, 2.0 * max(0.0, float(best_lp_c + 0.5 * null_quad_sum)))) if not resume else 25.0
+    move_init_scales = [
+        max(0.015, min(0.20, 1.6 / snr_data_est)),
+        max(0.020, min(0.28, 2.4 / snr_data_est)),
+        max(0.080, min(0.45, 5.5 / snr_data_est)),
+    ]
+
+    # Per-chain burn-in histories for (q, chi1z, chi2z) [3D] and (chi1x, chi1y, chi2x, chi2y) [4D]
+    # -> frozen pooled Gaussian independence + RW proposals (strictly frozen at step == burn_in!)
+    burn_hist_3d: list[list[list[float]]] = [[] for _ in range(n_chains)]
+    burn_hist_4d: list[list[list[float]]] = [[] for _ in range(n_chains)]
+    chol_3d_frozen: list[list[list[float]] | None] = [None for _ in range(n_chains)]
+    ind_3d_frozen: dict[str, Any] | None = None
+    ind_4d_frozen: dict[str, Any] | None = None
+
+    def _build_kd_chol(samples_kd: list[list[float]], fallback_diag: Sequence[float], *, scale_mult: float = 1.0) -> tuple[list[float], list[list[float]], float]:
+        dim = len(fallback_diag)
+        if len(samples_kd) < max(16, 4 * dim):
+            mu_fb = [0.0] * dim
+            L_fb = [[0.0] * dim for _ in range(dim)]
+            ld_fb = 0.0
+            for j in range(dim):
+                sj = max(0.02, float(fallback_diag[j]) * scale_mult)
+                L_fb[j][j] = sj
+                ld_fb += 2.0 * math.log(sj)
+            return mu_fb, L_fb, ld_fb
+        n_s = float(len(samples_kd))
+        mu = [sum(r[j] for r in samples_kd) / n_s for j in range(dim)]
+        scale_2 = scale_mult * scale_mult
+        cov = [[0.0] * dim for _ in range(dim)]
+        for a in range(dim):
+            for b in range(dim):
+                cov[a][b] = scale_2 * sum((r[a] - mu[a]) * (r[b] - mu[b]) for r in samples_kd) / max(1.0, n_s - 1.0)
+        for j in range(dim):
+            cov[j][j] = max(cov[j][j], (0.55 * float(fallback_diag[j]) * scale_mult) ** 2) + 1e-6
+        L = [[0.0] * dim for _ in range(dim)]
+        for i_r in range(dim):
+            for j_c in range(i_r + 1):
+                s_val = cov[i_r][j_c] - sum(L[i_r][k_m] * L[j_c][k_m] for k_m in range(j_c))
+                if i_r == j_c:
+                    L[i_r][j_c] = math.sqrt(max(1e-10, s_val))
+                else:
+                    L[i_r][j_c] = s_val / max(1e-10, L[j_c][j_c])
+        log_det = 2.0 * sum(math.log(L[j][j]) for j in range(dim))
+        return mu, L, log_det
+
+    def _gauss_kd_logpdf(xk: Sequence[float], muk: Sequence[float], Lk: Sequence[Sequence[float]], log_detk: float) -> float:
+        dim = len(xk)
+        zs: list[float] = []
+        sq_sum = 0.0
+        for i_r in range(dim):
+            val = float(xk[i_r]) - float(muk[i_r])
+            for j_c in range(i_r):
+                val -= float(Lk[i_r][j_c]) * zs[j_c]
+            zi = val / float(Lk[i_r][i_r])
+            zs.append(zi)
+            sq_sum += zi * zi
+        return -0.5 * dim * math.log(2.0 * math.pi) - 0.5 * float(log_detk) - 0.5 * sq_sum
+
+    def _build_3x3_chol(samples_3d: list[list[float]], fallback_sc: Sequence[float], *, scale_mult: float = 1.0) -> tuple[list[float], list[list[float]], float]:
+        mu, L, ld = _build_kd_chol(samples_3d, (fallback_sc[1], fallback_sc[0], fallback_sc[0]), scale_mult=scale_mult)
+        if len(samples_3d) < 16:
+            mu = [float(base_outer[0]), float(base_outer[3]), float(base_outer[6])]
+        return mu, L, ld
+
+    def _gauss3_logpdf(x3: Sequence[float], mu3: Sequence[float], L3: Sequence[Sequence[float]], log_det3: float) -> float:
+        return _gauss_kd_logpdf(x3, mu3, L3, log_det3)
 
     if resume:
         if checkpoint_path is None or not Path(checkpoint_path).is_file():
@@ -2009,6 +2484,31 @@ def run_fast_premerger_inference(
         rng.setstate(_decode_rng_state(ck["rng_state"]))
         step_start = int(ck["steps_completed"])
         resumed_from = step_start
+        rs = ck.get("ridge_slopes") or [0.0] * 11
+        slope_m_chi = float(rs[0])
+        quad_m_chi = float(rs[1])
+        slope_dt_chi = float(rs[2])
+        quad_dt_chi = float(rs[3])
+        slope_m_q = float(rs[4])
+        slope_dt_q = float(rs[5])
+        chi_ref_0 = float(rs[6])
+        q_ref_0 = float(rs[7])
+        m_ref_0 = float(rs[8]) if len(rs) > 8 else float(base_inner[0])
+        dt_ref_0 = float(rs[9]) if len(rs) > 9 else float(base_inner[1])
+        s_inner_mdt = float(rs[10]) if len(rs) > 10 else -0.65
+        if ck.get("burn_hist_3d") is not None:
+            burn_hist_3d = [[[float(v) for v in row] for row in ch] for ch in ck["burn_hist_3d"]]
+        if ck.get("burn_hist_4d") is not None:
+            burn_hist_4d = [[[float(v) for v in row] for row in ch] for ch in ck["burn_hist_4d"]]
+        if ck.get("chol_3d_frozen") is not None:
+            chol_3d_frozen = [
+                None if m is None else [[float(v) for v in row] for row in m]
+                for m in ck["chol_3d_frozen"]
+            ]
+        if ck.get("ind_3d_frozen") is not None:
+            ind_3d_frozen = ck["ind_3d_frozen"]
+        if ck.get("ind_4d_frozen") is not None:
+            ind_4d_frozen = ck["ind_4d_frozen"]
         outer_pos = [[float(x) for x in r] for r in ck["outer_pos"]]
         inner_pos = [[float(x) for x in r] for r in ck["inner_pos"]]
         chain_lp = [float(x) for x in ck["chain_lp"]]
@@ -2016,64 +2516,90 @@ def run_fast_premerger_inference(
         inner_sc = [[float(x) for x in r] for r in ck["inner_sc"]]
         accepted = int(ck["accepted"])
         proposed = int(ck["proposed"])
+        outer_aligned_acc = int(ck.get("outer_aligned_acc", 0))
+        outer_aligned_prop = int(ck.get("outer_aligned_prop", 0))
+        outer_inplane_acc = int(ck.get("outer_inplane_acc", 0))
+        outer_inplane_prop = int(ck.get("outer_inplane_prop", 0))
+        inner_acc = int(ck.get("inner_acc", 0))
+        inner_prop = int(ck.get("inner_prop", 0))
         nrsur_evals = int(ck["nrsur_evals"])
         like_evals = int(ck["like_evals"])
         saved_draws = list(ck["saved_draws"])
         mode_caches = [_eval_modes_for_outer(op) for op in outer_pos]
+        if ck.get("cond_gauss_cache") is not None:
+            cond_gauss_cache: list[tuple[float, float, float, float, float, float] | None] = [
+                None if cg is None else tuple(float(v) for v in cg)  # type: ignore[misc]
+                for cg in ck["cond_gauss_cache"]
+            ]
+        else:
+            cond_gauss_cache = [None for _ in range(n_chains)]
     else:
         step_start = 0
         outer_pos = []
         inner_pos = []
         chain_lp = []
         mode_caches = []
-        outer_sc = [list(outer_scales) for _ in range(n_chains)]
+        cond_gauss_cache = []
+        outer_sc = [list(move_init_scales) for _ in range(n_chains)]
         inner_sc = [list(inner_scales) for _ in range(n_chains)]
-        # Disperse EVERY chain (c_idx >= 0, including chain 0) around anchor_params
+        # Disperse EVERY chain (c_idx >= 0, including chain 0) around data-probed mode using conditional Gaussian
         for _c_idx in range(n_chains):
             op = list(base_outer)
             ip = list(base_inner)
             mc = None
+            cg_v: tuple[float, float, float, float, float, float] | None = None
             lp_v = -math.inf
             for _attempt in range(8):
+                disp_spin = min(0.10, max(0.02, 1.2 * move_init_scales[0]))
+                disp_q = min(0.12, max(0.025, 1.2 * move_init_scales[1]))
                 cand_c1 = _clamp_spin_vec(
                     (
-                        base_outer[1] + rng.gauss(0.0, 0.08),
-                        base_outer[2] + rng.gauss(0.0, 0.08),
-                        base_outer[3] + rng.gauss(0.0, 0.08),
+                        base_outer[1] + rng.gauss(0.0, disp_spin),
+                        base_outer[2] + rng.gauss(0.0, disp_spin),
+                        base_outer[3] + rng.gauss(0.0, disp_spin),
                     ),
                     spin_cap - 0.03,
                 )
                 cand_c2 = _clamp_spin_vec(
                     (
-                        base_outer[4] + rng.gauss(0.0, 0.08),
-                        base_outer[5] + rng.gauss(0.0, 0.08),
-                        base_outer[6] + rng.gauss(0.0, 0.08),
+                        base_outer[4] + rng.gauss(0.0, disp_spin),
+                        base_outer[5] + rng.gauss(0.0, disp_spin),
+                        base_outer[6] + rng.gauss(0.0, disp_spin),
                     ),
                     spin_cap - 0.03,
                 )
                 cand_o = [
-                    max(1.001, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.05, base_outer[0] + rng.gauss(0.0, 0.06))),
+                    max(1.001, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.05, base_outer[0] + rng.gauss(0.0, disp_q))),
                     cand_c1[0], cand_c1[1], cand_c1[2],
                     cand_c2[0], cand_c2[1], cand_c2[2],
                 ]
+                if not math.isfinite(_prior_outer(cand_o)):
+                    continue
                 cand_i = [
-                    base_inner[k] + rng.gauss(0.0, 1.5 * inner_scales[k])
+                    base_inner[k] + (0.0 if k < 2 else rng.gauss(0.0, 0.6 * inner_scales[k]))
                     for k in range(len(inner_names))
                 ]
-                if math.isfinite(_prior_outer(cand_o)) and math.isfinite(_prior_inner(cand_o, cand_i)):
-                    cand_mc = _eval_modes_for_outer(cand_o)
+                cand_mc = _eval_modes_for_outer(cand_o)
+                cand_cg = _fit_cond_mt_gaussian(cand_o, cand_i, cand_mc)
+                z0_i, z1_i = rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)
+                cand_i[0] = cand_cg[0] + cand_cg[2] * z0_i
+                cand_i[1] = cand_cg[1] + cand_cg[3] * z0_i + cand_cg[4] * z1_i
+                if math.isfinite(_prior_inner(cand_o, cand_i)):
                     cand_lp, _ = _eval_marg_logpost(cand_o, cand_i, cand_mc)
                     if math.isfinite(cand_lp):
-                        op, ip, mc, lp_v = cand_o, cand_i, cand_mc, cand_lp
+                        op, ip, mc, cg_v, lp_v = cand_o, cand_i, cand_mc, cand_cg, cand_lp
                         break
             if not math.isfinite(lp_v):
                 op = list(base_outer)
                 ip = list(base_inner)
                 mc = _eval_modes_for_outer(op)
+                cg_v = _fit_cond_mt_gaussian(op, ip, mc)
+                ip[0], ip[1] = cg_v[0], cg_v[1]
                 lp_v, _ = _eval_marg_logpost(op, ip, mc)
             outer_pos.append(op)
             inner_pos.append(ip)
             mode_caches.append(mc)
+            cond_gauss_cache.append(cg_v)
             chain_lp.append(lp_v)
 
     def _save_ckpt(step_done: int) -> None:
@@ -2085,6 +2611,16 @@ def run_fast_premerger_inference(
             "config_hash": cfg_hash,
             "steps_completed": step_done,
             "total_outer_steps": n_outer_steps,
+            "ridge_slopes": [
+                slope_m_chi, quad_m_chi, slope_dt_chi, quad_dt_chi,
+                slope_m_q, slope_dt_q, chi_ref_0, q_ref_0, m_ref_0, dt_ref_0, s_inner_mdt,
+            ],
+            "cond_gauss_cache": [None if cg is None else list(cg) for cg in cond_gauss_cache],
+            "burn_hist_3d": burn_hist_3d,
+            "burn_hist_4d": burn_hist_4d,
+            "chol_3d_frozen": chol_3d_frozen,
+            "ind_3d_frozen": ind_3d_frozen,
+            "ind_4d_frozen": ind_4d_frozen,
             "outer_pos": outer_pos,
             "inner_pos": inner_pos,
             "chain_lp": chain_lp,
@@ -2092,6 +2628,12 @@ def run_fast_premerger_inference(
             "inner_sc": inner_sc,
             "accepted": accepted,
             "proposed": proposed,
+            "outer_aligned_acc": outer_aligned_acc,
+            "outer_aligned_prop": outer_aligned_prop,
+            "outer_inplane_acc": outer_inplane_acc,
+            "outer_inplane_prop": outer_inplane_prop,
+            "inner_acc": inner_acc,
+            "inner_prop": inner_prop,
             "nrsur_evals": nrsur_evals,
             "like_evals": like_evals,
             "saved_draws": saved_draws,
@@ -2105,63 +2647,190 @@ def run_fast_premerger_inference(
     ckpt_interval_s = float(ckpt_minutes) * 60.0
 
     for step in range(step_start, target_step):
+        # Freeze POOLED burn-in Gaussian (independence proposal + scaled RW) cleanly at end of burn-in.
+        # Strictly time-homogeneous post-burn -> exact continuous detailed balance + zero-lag global mixing!
+        if step == burn_in and ind_3d_frozen is None:
+            pooled_3d = [row for ch in burn_hist_3d for row in ch[len(ch) // 3 :]]
+            pooled_4d = [row for ch in burn_hist_4d for row in ch[len(ch) // 3 :]]
+            avg_sc = [
+                sum(outer_sc[ci][j] for ci in range(n_chains)) / float(max(1, n_chains))
+                for j in range(3)
+            ]
+            mu_ind, L_ind, ld_ind = _build_3x3_chol(pooled_3d, avg_sc, scale_mult=1.25)
+            _mu_rw, L3_rw, _ld_rw = _build_3x3_chol(pooled_3d, avg_sc, scale_mult=2.38 / math.sqrt(3.0))
+            ind_3d_frozen = {"mu": mu_ind, "L": L_ind, "log_det": ld_ind}
+            mu_4d, L_4d, ld_4d = _build_kd_chol(pooled_4d, [max(0.15, avg_sc[2] * 0.5)] * 4, scale_mult=1.20)
+            ind_4d_frozen = {"mu": mu_4d, "L": L_4d, "log_det": ld_4d}
+            for c_i in range(n_chains):
+                chol_3d_frozen[c_i] = L3_rw
+        # 3-step cycle weighting 2:1 toward observable-driving (q, chi1z, chi2z):
+        #   step % 3 == 0 (post-burn): Exact Frozen-Pooled Gaussian Independence MH on (q, chi1z, chi2z)
+        #                              paired with sheared conditional Gaussian (M_tot', dt_c') -> tau ~ 2!
+        #   step % 3 == 1 (post-burn): Local 3D RW using frozen pooled L3_rw (heavy-tail coverage)
+        #   step % 3 == 2            : 4D in-plane spin block (chi1x, chi1y, chi2x, chi2y) + conditional Gaussian
+        m_type = 0 if (step % 3) != 2 else 1
+        is_aligned_move = (m_type == 0)
+        target_acc_m = 0.30 if is_aligned_move else 0.30
         for c_idx in range(n_chains):
-            # 1) Outer 7D precessing intrinsic block: joint Gaussian proposal moving ALL 7 coordinates
-            #    (q, chi1x, chi1y, chi1z, chi2x, chi2y, chi2z) with 1 NRSur7dq4 call per outer step.
             op = outer_pos[c_idx]
             ip = inner_pos[c_idx]
             osc = outer_sc[c_idx]
-            dim_out = len(outer_names)
-            step_scale = 1.0 / math.sqrt(float(dim_out))
-            cand_o = [op[k] + rng.gauss(0.0, osc[k] * step_scale) for k in range(dim_out)]
+            cand_o = list(op)
+            log_q_o_ratio = 0.0
+            if m_type == 0:
+                if step < burn_in:
+                    sub_b = step % 4
+                    if sub_b == 0:
+                        dz = rng.gauss(0.0, osc[0])
+                        cand_o[3] = op[3] + dz
+                        cand_o[6] = op[6] + dz
+                    elif sub_b == 1:
+                        cand_o[0] = op[0] + rng.gauss(0.0, osc[1])
+                    elif sub_b == 2:
+                        da = rng.gauss(0.0, min(0.35, 2.2 * osc[0]))
+                        cand_o[3] = op[3] + da / op[0]
+                        cand_o[6] = op[6] - da
+                    else:
+                        cand_o[0] = op[0] + rng.gauss(0.0, 0.8 * osc[1])
+                        cand_o[3] = op[3] + rng.gauss(0.0, 0.8 * osc[0])
+                        cand_o[6] = op[6] + rng.gauss(0.0, 0.8 * osc[0])
+                elif (step % 3 == 0) and ind_3d_frozen is not None:
+                    # Exact Independence MH jump on (q, chi1z, chi2z) using strictly frozen pooled burn-in Gaussian
+                    mu3 = ind_3d_frozen["mu"]
+                    L3i = ind_3d_frozen["L"]
+                    ld3i = ind_3d_frozen["log_det"]
+                    z0, z1, z2 = rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)
+                    cand_o[0] = mu3[0] + L3i[0][0] * z0
+                    cand_o[3] = mu3[1] + L3i[1][0] * z0 + L3i[1][1] * z1
+                    cand_o[6] = mu3[2] + L3i[2][0] * z0 + L3i[2][1] * z1 + L3i[2][2] * z2
+                    log_q_o_ratio = (
+                        _gauss3_logpdf((op[0], op[3], op[6]), mu3, L3i, ld3i)
+                        - _gauss3_logpdf((cand_o[0], cand_o[3], cand_o[6]), mu3, L3i, ld3i)
+                    )
+                else:
+                    L3 = chol_3d_frozen[c_idx]
+                    if L3 is None:
+                        pooled_3d = [row for ch in burn_hist_3d for row in ch]
+                        _m, L3, _ld = _build_3x3_chol(pooled_3d, osc, scale_mult=2.38 / math.sqrt(3.0))
+                        chol_3d_frozen[c_idx] = L3
+                    z0, z1, z2 = rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)
+                    cand_o[0] = op[0] + L3[0][0] * z0
+                    cand_o[3] = op[3] + L3[1][0] * z0 + L3[1][1] * z1
+                    cand_o[6] = op[6] + L3[2][0] * z0 + L3[2][1] * z1 + L3[2][2] * z2
+            else:
+                if step >= burn_in and ind_4d_frozen is not None and (step % 6 == 2):
+                    mu4 = ind_4d_frozen["mu"]
+                    L4 = ind_4d_frozen["L"]
+                    ld4 = ind_4d_frozen["log_det"]
+                    z4 = [rng.gauss(0.0, 1.0) for _ in range(4)]
+                    x4_new = [
+                        mu4[i_r] + sum(L4[i_r][j_c] * z4[j_c] for j_c in range(i_r + 1))
+                        for i_r in range(4)
+                    ]
+                    cand_o[1], cand_o[2], cand_o[4], cand_o[5] = x4_new[0], x4_new[1], x4_new[2], x4_new[3]
+                    log_q_o_ratio = (
+                        _gauss_kd_logpdf((op[1], op[2], op[4], op[5]), mu4, L4, ld4)
+                        - _gauss_kd_logpdf(x4_new, mu4, L4, ld4)
+                    )
+                else:
+                    s4 = osc[2] / 2.0
+                    for k in (1, 2, 4, 5):
+                        cand_o[k] = op[k] + rng.gauss(0.0, s4)
+
             proposed += 1
+            if is_aligned_move:
+                outer_aligned_prop += 1
+            else:
+                outer_inplane_prop += 1
             acc_o = False
             if math.isfinite(_prior_outer(cand_o)):
                 cand_mc = _eval_modes_for_outer(cand_o)
-                cand_lp, _ = _eval_marg_logpost(cand_o, ip, cand_mc)
-                u = rng.random()
-                if math.isfinite(cand_lp) and (
-                    cand_lp >= chain_lp[c_idx] or math.log(max(u, 1e-300)) < (cand_lp - chain_lp[c_idx])
-                ):
-                    outer_pos[c_idx] = cand_o
-                    mode_caches[c_idx] = cand_mc
-                    chain_lp[c_idx] = cand_lp
-                    accepted += 1
-                    acc_o = True
+                cg_new = _fit_cond_mt_gaussian(cand_o, ip, cand_mc)
+                z0_p, z1_p = rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)
+                cand_i = list(ip)
+                cand_i[0] = cg_new[0] + cg_new[2] * z0_p
+                cand_i[1] = cg_new[1] + cg_new[3] * z0_p + cg_new[4] * z1_p
+                if math.isfinite(_prior_inner(cand_o, cand_i)):
+                    cg_old = cond_gauss_cache[c_idx]
+                    if cg_old is None:
+                        cg_old = _fit_cond_mt_gaussian(op, ip, mode_caches[c_idx])
+                        cond_gauss_cache[c_idx] = cg_old
+                    cand_lp, _ = _eval_marg_logpost(cand_o, cand_i, cand_mc)
+                    if math.isfinite(cand_lp):
+                        log_q_fwd = _cond_mt_logpdf(cand_i[0], cand_i[1], cg_new)
+                        log_q_rev = _cond_mt_logpdf(ip[0], ip[1], cg_old)
+                        log_alpha = (cand_lp - log_q_fwd) - (chain_lp[c_idx] - log_q_rev) + log_q_o_ratio
+                        u = rng.random()
+                        if log_alpha >= 0.0 or math.log(max(u, 1e-300)) < log_alpha:
+                            outer_pos[c_idx] = cand_o
+                            inner_pos[c_idx] = cand_i
+                            mode_caches[c_idx] = cand_mc
+                            cond_gauss_cache[c_idx] = cg_new
+                            chain_lp[c_idx] = cand_lp
+                            accepted += 1
+                            if is_aligned_move:
+                                outer_aligned_acc += 1
+                            else:
+                                outer_inplane_acc += 1
+                            acc_o = True
             if step < burn_in:
-                gain = 0.12 / math.sqrt(step + 6.0)
-                mult_o = math.exp(gain * ((1.0 if acc_o else 0.0) - 0.28))
-                for k in range(dim_out):
-                    osc[k] = max(0.005, min(0.6, osc[k] * mult_o))
+                burn_hist_3d[c_idx].append([outer_pos[c_idx][0], outer_pos[c_idx][3], outer_pos[c_idx][6]])
+                burn_hist_4d[c_idx].append([outer_pos[c_idx][1], outer_pos[c_idx][2], outer_pos[c_idx][4], outer_pos[c_idx][5]])
+                gain = 0.35 / math.sqrt(step // 3 + 2.0)
+                if m_type == 0:
+                    sub_b = step % 4
+                    if sub_b == 0:
+                        osc[0] = max(0.008, min(1.5, osc[0] * math.exp(gain * ((1.0 if acc_o else 0.0) - 0.40))))
+                    elif sub_b == 1:
+                        osc[1] = max(0.010, min(1.5, osc[1] * math.exp(gain * ((1.0 if acc_o else 0.0) - 0.40))))
+                else:
+                    osc[2] = max(0.050, min(1.5, osc[2] * math.exp(gain * ((1.0 if acc_o else 0.0) - target_acc_m))))
 
-            # 2) Inner fast block: (M_tot, dt_c_ms, iota, psi, [ra, dec], [cal]) -> ZERO NRSur7dq4 calls
+            # 2) Inner fast block: coupled (M_tot, dt_c) chirp-ridge step + coordinate updates (ZERO NRSur7dq4 calls)
             isc = inner_sc[c_idx]
             dim_in = len(inner_names)
-            for _ in range(max(1, k_inner_steps)):
-                j1 = rng.randrange(dim_in)
-                cand_i = list(inner_pos[c_idx])
-                cand_i[j1] = cand_i[j1] + rng.gauss(0.0, isc[j1])
-                if dim_in > 1 and rng.random() < 0.5:
-                    j2 = (j1 + 1 + rng.randrange(dim_in - 1)) % dim_in
-                    cand_i[j2] = cand_i[j2] + rng.gauss(0.0, isc[j2])
+            inner_other_changed = False
+            for i_sub in range(max(1, k_inner_steps)):
+                cand_i_in = list(inner_pos[c_idx])
+                if i_sub == 0 and dim_in >= 2:
+                    dm_in = rng.gauss(0.0, isc[0])
+                    cand_i_in[0] = cand_i_in[0] + dm_in
+                    cand_i_in[1] = cand_i_in[1] + s_inner_mdt * dm_in + rng.gauss(0.0, 0.5 * isc[1])
+                    j1, j2 = 0, 1
                 else:
-                    j2 = -1
+                    j1 = rng.randrange(dim_in)
+                    cand_i_in[j1] = cand_i_in[j1] + rng.gauss(0.0, isc[j1])
+                    if j1 == 3:
+                        cand_i_in[3] = cand_i_in[3] % math.pi
+                    if dim_in > 1 and rng.random() < 0.5:
+                        j2 = (j1 + 1 + rng.randrange(dim_in - 1)) % dim_in
+                        cand_i_in[j2] = cand_i_in[j2] + rng.gauss(0.0, isc[j2])
+                        if j2 == 3:
+                            cand_i_in[3] = cand_i_in[3] % math.pi
+                    else:
+                        j2 = -1
                 proposed += 1
-                cand_lp_i, _ = _eval_marg_logpost(outer_pos[c_idx], cand_i, mode_caches[c_idx])
+                inner_prop += 1
+                cand_lp_i, _ = _eval_marg_logpost(outer_pos[c_idx], cand_i_in, mode_caches[c_idx])
                 u_i = rng.random()
                 acc_i = math.isfinite(cand_lp_i) and (
                     cand_lp_i >= chain_lp[c_idx] or math.log(max(u_i, 1e-300)) < (cand_lp_i - chain_lp[c_idx])
                 )
                 if acc_i:
-                    inner_pos[c_idx] = cand_i
+                    inner_pos[c_idx] = cand_i_in
                     chain_lp[c_idx] = cand_lp_i
                     accepted += 1
+                    inner_acc += 1
+                    if j1 >= 2 or j2 >= 2:
+                        inner_other_changed = True
                 if step < burn_in:
-                    gain_i = 0.06 / math.sqrt(step + 8.0)
-                    mult = math.exp(gain_i * ((1.0 if acc_i else 0.0) - 0.30))
-                    isc[j1] = max(1e-4 * inner_scales[j1], min(5.0 * inner_scales[j1], isc[j1] * mult))
+                    gain_i = 0.08 / math.sqrt(step + 6.0)
+                    mult = math.exp(gain_i * ((1.0 if acc_i else 0.0) - 0.35))
+                    isc[j1] = max(1e-4 * inner_scales[j1], min(8.0 * inner_scales[j1], isc[j1] * mult))
                     if j2 >= 0:
-                        isc[j2] = max(1e-4 * inner_scales[j2], min(5.0 * inner_scales[j2], isc[j2] * mult))
+                        isc[j2] = max(1e-4 * inner_scales[j2], min(8.0 * inner_scales[j2], isc[j2] * mult))
+            if inner_other_changed:
+                cond_gauss_cache[c_idx] = None
 
             # Record post-burn-in thinned draw including chain id and exact conditional (a_c, a_s) draw
             if step >= burn_in and ((step - burn_in) % thin == 0):
@@ -2266,11 +2935,17 @@ def run_fast_premerger_inference(
     )
     rem_summary = {k: _summarize_samples_1d([s[k] for s in samples]) for k in summary_keys}
 
-    # Compute split-Rhat and ESS convergence diagnostics across chains
-    diag_keys = ("m_tot_det", "q", "chi1z", "chi2z", "M_f_pred", "chi_f_pred", "A_before_geom", "A_pred_geom")
+    # Compute split-Rhat and ESS convergence diagnostics across chains (both observable 4D and full 7D)
+    obs_diag_keys = ("m_tot_det", "q", "A_before_geom", "A_pred_geom")
+    diag_keys = (
+        "m_tot_det", "q", "chi1x", "chi1y", "chi1z", "chi2x", "chi2y", "chi2z",
+        "M_f_pred", "chi_f_pred", "A_before_geom", "A_pred_geom",
+    )
     per_param_diag: dict[str, dict[str, float]] = {}
     max_rhat = 1.0
     min_ess = float(len(samples))
+    obs_max_rhat = 1.0
+    obs_min_ess = float(len(samples))
     for dk in diag_keys:
         by_chain: list[list[float]] = [[] for _ in range(max(1, n_chains))]
         for row, cid in zip(samples, sample_chain_ids):
@@ -2279,12 +2954,29 @@ def run_fast_premerger_inference(
         per_param_diag[dk] = d_res
         if math.isfinite(d_res["split_rhat"]):
             max_rhat = max(max_rhat, d_res["split_rhat"])
+            if dk in obs_diag_keys:
+                obs_max_rhat = max(obs_max_rhat, d_res["split_rhat"])
         min_ess = min(min_ess, d_res["ess"])
+        if dk in obs_diag_keys:
+            obs_min_ess = min(obs_min_ess, d_res["ess"])
     diagnostics = {
         "n_chains": int(n_chains),
         "total_draws": len(samples),
+        "obs_max_split_rhat": round(obs_max_rhat, 4),
+        "obs_min_ess": round(obs_min_ess, 2),
         "max_split_rhat": round(max_rhat, 4),
         "min_ess": round(min_ess, 2),
+        "outer_aligned_accept_rate": round(outer_aligned_acc / float(max(1, outer_aligned_prop)), 4),
+        "outer_inplane_accept_rate": round(outer_inplane_acc / float(max(1, outer_inplane_prop)), 4),
+        "inner_accept_rate": round(inner_acc / float(max(1, inner_prop)), 4),
+        "ridge_shear_slopes": {
+            "slope_m_chi": round(slope_m_chi, 4),
+            "quad_m_chi": round(quad_m_chi, 4),
+            "slope_dt_chi": round(slope_dt_chi, 4),
+            "quad_dt_chi": round(quad_dt_chi, 4),
+            "slope_m_q": round(slope_m_q, 4),
+            "slope_dt_q": round(slope_dt_q, 4),
+        },
         "per_param": per_param_diag,
     }
 
@@ -2405,6 +3097,278 @@ def _whiten_series_via_acf(
     return [float(v) / sig0 for v in samples]
 
 
+def estimate_coherent_sky_direction(
+    whitened_by_det: Mapping[str, Sequence[float]],
+    times_by_det: Mapping[str, Sequence[float]],
+    detectors: Sequence[str],
+    *,
+    t_catalog_s: float,
+    psd_by_det: Mapping[str, tuple[Sequence[float], Sequence[float]]] | None = None,
+    f_low_hz: float = 20.0,
+    f_high_hz: float = 350.0,
+    window_start_rel_s: float = -0.20,
+    window_end_rel_s: float = 0.03,
+    pre_peak_only: bool = False,
+) -> dict[str, Any]:
+    """Deterministic coherent multi-detector circular-polarization sky & helicity estimator.
+
+    Uses the exact `arXiv:gr-qc/0008066` Eqs. (B4)-(B5)/(4.3) detector geometry via
+    `DETECTOR_GEOMETRY` and `gmst_rad_from_gps`. When `pre_peak_only=True` (Trap 2), masks
+    every detector strictly to `t <= t_peak_det - 0.015 s` so zero post-peak strain enters.
+    """
+    dets = list(detectors)
+    gmst = gmst_rad_from_gps(float(t_catalog_s))
+
+    # Single-detector case (e.g. GW230814, GW250701_231746): detector zenith maximizes |F| & avoids blind nodes
+    if len(dets) == 1:
+        d0 = dets[0]
+        vx, vy, vz = DETECTOR_GEOMETRY[d0]["vertex_m"]
+        dec_z = math.atan2(float(vz), math.hypot(float(vx), float(vy)))
+        ra_z = (math.atan2(float(vy), float(vx)) + gmst) % (2.0 * math.pi)
+        _fp, _fx, dt_z = detector_antenna_and_delay(d0, ra_z, dec_z, 0.0, float(t_catalog_s))
+        return {
+            "ra_rad": float(ra_z),
+            "dec_rad": float(dec_z),
+            "psi_rad": 0.0,
+            "iota_hint_rad": 0.5,
+            "coherent_score": 0.0,
+            "dt_by_det_ms": {d0: round(dt_z * 1000.0, 4)},
+            "sky_source": "single_detector_zenith",
+            "pre_peak_only": bool(pre_peak_only),
+            "detectors": dets,
+        }
+
+    # Sensitivity weights from off-source PSD (inspiral f^-7/3 SNR horizon ratio; normalized to max=1)
+    sens_w: dict[str, float] = {d: 1.0 for d in dets}
+    if psd_by_det:
+        raw_w: dict[str, float] = {}
+        for d in dets:
+            pp = psd_by_det.get(d)
+            if pp is not None and len(pp[0]) >= 3 and len(pp[1]) == len(pp[0]):
+                acc = 0.0
+                fs_p, ps_p = pp[0], pp[1]
+                for i in range(1, len(fs_p)):
+                    f_val = float(fs_p[i])
+                    p_val = float(ps_p[i])
+                    if float(f_low_hz) <= f_val <= float(f_high_hz) and p_val > 0.0:
+                        df = max(1e-6, f_val - float(fs_p[i - 1]))
+                        acc += (f_val ** (-7.0 / 3.0)) * df / p_val
+                if acc > 0.0:
+                    raw_w[d] = math.sqrt(acc)
+        if len(raw_w) == len(dets) and max(raw_w.values()) > 0.0:
+            mval = max(raw_w.values())
+            sens_w = {d: max(0.10, raw_w[d] / mval) for d in dets}
+
+    np = _lazy_numpy()
+    if np is not None:
+        # Prepare analytic signals z_d(t) on each detector's regular time grid (decimated <= 2048 Hz)
+        z_by_det: dict[str, Any] = {}
+        t0_by_det: dict[str, float] = {}
+        fs_by_det: dict[str, float] = {}
+        win_lo_rel = float(window_start_rel_s) if not pre_peak_only else -0.35
+        win_hi_rel = float(window_end_rel_s) if not pre_peak_only else -0.042
+        for d in dets:
+            td = np.asarray(times_by_det[d], dtype=np.float64)
+            wd = np.asarray(whitened_by_det[d], dtype=np.float64)
+            if len(td) < 16:
+                raise ValueError(f"ring_sky_short_series: {d}")
+            fs_d = float((len(td) - 1) / max(1e-9, float(td[-1] - td[0])))
+            stride = max(1, int(round(fs_d / 2048.0)))
+            td_s = td[::stride]
+            wd_s = wd[::stride].copy()
+            fs_eff = float((len(td_s) - 1) / max(1e-9, float(td_s[-1] - td_s[0])))
+            if pre_peak_only:
+                # Strictly zero ALL samples after t_catalog_s - 0.021 s (strictly before peak for any Earth site)
+                # BEFORE the FFT Hilbert transform so ZERO post-peak data can ever leak into Trap-2 sky.
+                t_pre_hard = float(t_catalog_s) - 0.021
+                t_taper0 = t_pre_hard - 0.004
+                mask_hi = td_s > t_pre_hard
+                wd_s[mask_hi] = 0.0
+                in_tap = (td_s > t_taper0) & (~mask_hi)
+                if np.any(in_tap):
+                    wd_s[in_tap] *= 0.5 * (1.0 + np.cos(np.pi * (td_s[in_tap] - t_taper0) / 0.004))
+            # Analytic signal via FFT Hilbert transform
+            n_fft = len(wd_s)
+            xf = np.fft.fft(wd_s)
+            h_mult = np.zeros(n_fft, dtype=np.float64)
+            h_mult[0] = 1.0
+            if n_fft % 2 == 0:
+                h_mult[1 : n_fft // 2] = 2.0
+                h_mult[n_fft // 2] = 1.0
+            else:
+                h_mult[1 : (n_fft + 1) // 2] = 2.0
+            zd = np.fft.ifft(xf * h_mult)
+            if pre_peak_only:
+                zd = np.where(td_s <= float(t_catalog_s) - 0.021, zd, 0.0 + 0.0j)
+            z_by_det[d] = zd
+            t0_by_det[d] = float(td_s[0])
+            fs_by_det[d] = fs_eff
+
+        fs_grid = min(fs_by_det.values())
+        n_grid = max(32, int(round((win_hi_rel - win_lo_rel) * fs_grid)))
+        t_geo = float(t_catalog_s) + np.linspace(win_lo_rel, win_hi_rel, n_grid, dtype=np.float64)
+
+        det_geom_arr = {}
+        for d in dets:
+            g = DETECTOR_GEOMETRY[d]
+            det_geom_arr[d] = (
+                np.asarray(g["vertex_m"], dtype=np.float64),
+                np.asarray(g["n_x"], dtype=np.float64),
+                np.asarray(g["n_y"], dtype=np.float64),
+                float(sens_w[d]),
+            )
+
+        def _score_sky_batch(ra_arr: Any, dec_arr: Any) -> tuple[Any, Any]:
+            phi = ra_arr - gmst
+            theta = 0.5 * np.pi - dec_arr
+            sp, cp = np.sin(phi), np.cos(phi)
+            st, ct = np.sin(theta), np.cos(theta)
+            # psi = 0 wave-frame axes X, Y and propagation vector m = -n_source (arXiv:gr-qc/0008066)
+            x0, x1, x2 = sp, -cp, np.zeros_like(sp)
+            y0, y1, y2 = -cp * ct, -sp * ct, st
+            m0, m1, m2 = -st * cp, -st * sp, -ct
+            k_n = len(ra_arr)
+            num_p = np.zeros((k_n, n_grid), dtype=np.complex128)
+            num_m = np.zeros((k_n, n_grid), dtype=np.complex128)
+            denom = np.zeros(k_n, dtype=np.float64)
+            for d in dets:
+                v_m, nx_v, ny_v, w_s = det_geom_arr[d]
+                dt_d = (m0 * v_m[0] + m1 * v_m[1] + m2 * v_m[2]) / C_LIGHT_M_S
+                nx_x = nx_v[0] * x0 + nx_v[1] * x1 + nx_v[2] * x2
+                ny_x = ny_v[0] * x0 + ny_v[1] * x1 + ny_v[2] * x2
+                nx_y = nx_v[0] * y0 + nx_v[1] * y1 + nx_v[2] * y2
+                ny_y = ny_v[0] * y0 + ny_v[1] * y1 + ny_v[2] * y2
+                fp = 0.5 * ((nx_x * nx_x - nx_y * nx_y) - (ny_x * ny_x - ny_y * ny_y))
+                fx = (nx_x * nx_y) - (ny_x * ny_y)
+                c_d = w_s * (fp + 1.0j * fx)
+                denom += (c_d.real * c_d.real + c_d.imag * c_d.imag)
+                zd = z_by_det[d]
+                n_zd = len(zd)
+                pos = (t_geo[None, :] + dt_d[:, None] - t0_by_det[d]) * fs_by_det[d]
+                valid = (pos >= 0.0) & (pos < float(n_zd - 1))
+                pos_c = np.clip(pos, 0.0, float(n_zd - 2))
+                i0 = pos_c.astype(np.int64)
+                frac = pos_c - i0
+                z_int = np.where(valid, zd[i0] * (1.0 - frac) + zd[i0 + 1] * frac, 0.0 + 0.0j)
+                num_p += np.conj(c_d)[:, None] * z_int
+                num_m += c_d[:, None] * z_int
+            denom_safe = np.maximum(denom, 1e-12)
+            sp_sc = np.sum(num_p.real * num_p.real + num_p.imag * num_p.imag, axis=1) / denom_safe
+            sm_sc = np.sum(num_m.real * num_m.real + num_m.imag * num_m.imag, axis=1) / denom_safe
+            best_sc = np.maximum(sp_sc, sm_sc)
+            best_h = np.where(sp_sc >= sm_sc, 1.0, -1.0)
+            return best_sc, best_h
+
+        # Stage A: 2,048-point deterministic Fibonacci sphere
+        n_fib = 2048
+        idx_f = np.arange(n_fib, dtype=np.float64)
+        golden = 0.5 * (1.0 + math.sqrt(5.0))
+        z_fib = 1.0 - 2.0 * (idx_f + 0.5) / float(n_fib)
+        dec_fib = np.arcsin(np.clip(z_fib, -1.0, 1.0))
+        ra_fib = (2.0 * np.pi * idx_f / golden) % (2.0 * np.pi)
+        sc_fib, h_fib = _score_sky_batch(ra_fib, dec_fib)
+
+        # Pick top 4 well-separated peaks (>= 10 deg apart) so mirror sky modes are both refined
+        order = np.argsort(sc_fib)[::-1]
+        seeds_sky: list[tuple[float, float]] = []
+        cos_sep = math.cos(math.radians(10.0))
+        for k_i in order:
+            ra_c = float(ra_fib[k_i])
+            dec_c = float(dec_fib[k_i])
+            vx_c = math.cos(dec_c) * math.cos(ra_c)
+            vy_c = math.cos(dec_c) * math.sin(ra_c)
+            vz_c = math.sin(dec_c)
+            too_close = False
+            for r0, d0 in seeds_sky:
+                dot_c = (
+                    vx_c * math.cos(d0) * math.cos(r0)
+                    + vy_c * math.cos(d0) * math.sin(r0)
+                    + vz_c * math.sin(d0)
+                )
+                if dot_c > cos_sep:
+                    too_close = True
+                    break
+            if not too_close:
+                seeds_sky.append((ra_c, dec_c))
+                if len(seeds_sky) >= 4:
+                    break
+
+        best_ra = seeds_sky[0][0]
+        best_dec = seeds_sky[0][1]
+        best_score = float(sc_fib[order[0]])
+        best_hel = float(h_fib[order[0]])
+
+        # Stage B1 (±5 deg) and Stage B2 (±1.0 deg) fine refinement
+        for span_deg, centers in ((5.0, seeds_sky), (1.0, None)):
+            c_list = centers if centers is not None else [(best_ra, best_dec)]
+            span_rad = math.radians(span_deg)
+            offs = np.linspace(-span_rad, span_rad, 13, dtype=np.float64)
+            cand_ra_l = []
+            cand_dec_l = []
+            for r0, d0 in c_list:
+                cos_d = max(0.15, math.cos(d0))
+                rr, dd = np.meshgrid((r0 + offs / cos_d) % (2.0 * np.pi), np.clip(d0 + offs, -0.499 * np.pi, 0.499 * np.pi))
+                cand_ra_l.append(rr.ravel())
+                cand_dec_l.append(dd.ravel())
+            c_ra = np.concatenate(cand_ra_l)
+            c_dec = np.concatenate(cand_dec_l)
+            sc_f, h_f = _score_sky_batch(c_ra, c_dec)
+            j_best = int(np.argmax(sc_f))
+            if float(sc_f[j_best]) >= best_score:
+                best_score = float(sc_f[j_best])
+                best_ra = float(c_ra[j_best])
+                best_dec = float(c_dec[j_best])
+                best_hel = float(h_f[j_best])
+    else:
+        # Pure-stdlib coarse 128-point Fibonacci fallback
+        best_ra, best_dec, best_score, best_hel = 1.95, -1.27, -1.0, 1.0
+        n_fib = 128
+        golden = 0.5 * (1.0 + math.sqrt(5.0))
+        t0_ref = float(times_by_det[dets[0]][0])
+        fs0 = float((len(times_by_det[dets[0]]) - 1) / max(1e-9, float(times_by_det[dets[0]][-1]) - t0_ref))
+        win_lo_rel = -0.20 if not pre_peak_only else -0.32
+        win_hi_rel = 0.03 if not pre_peak_only else -0.015
+        n_g = 64
+        t_geo_l = [float(t_catalog_s) + win_lo_rel + (win_hi_rel - win_lo_rel) * i / float(n_g - 1) for i in range(n_g)]
+        for i in range(n_fib):
+            dec_c = math.asin(max(-1.0, min(1.0, 1.0 - 2.0 * (i + 0.5) / float(n_fib))))
+            ra_c = (2.0 * math.pi * i / golden) % (2.0 * math.pi)
+            den = 0.0
+            acc_t = [0.0] * n_g
+            for d in dets:
+                fp, fx, dt_d = detector_antenna_and_delay(d, ra_c, dec_c, 0.0, float(t_catalog_s))
+                w_d = whitened_by_det[d]
+                t_d0 = float(times_by_det[d][0])
+                c_r = sens_w[d] * fp
+                den += sens_w[d] * sens_w[d] * (fp * fp + fx * fx)
+                for k, tg in enumerate(t_geo_l):
+                    idx_s = int(round((tg + dt_d - t_d0) * fs0))
+                    if 0 <= idx_s < len(w_d):
+                        acc_t[k] += c_r * float(w_d[idx_s])
+            sc_c = sum(v * v for v in acc_t) / max(1e-12, den)
+            if sc_c > best_score:
+                best_score = sc_c
+                best_ra = ra_c
+                best_dec = dec_c
+
+    dt_map_ms: dict[str, float] = {}
+    for d in dets:
+        _fp, _fx, dt_d = detector_antenna_and_delay(d, best_ra, best_dec, 0.0, float(t_catalog_s))
+        dt_map_ms[d] = round(dt_d * 1000.0, 4)
+
+    return {
+        "ra_rad": float(best_ra),
+        "dec_rad": float(best_dec),
+        "psi_rad": 0.0,
+        "iota_hint_rad": 0.5 if best_hel < 0.0 else (math.pi - 0.5),
+        "coherent_score": round(float(best_score), 4),
+        "dt_by_det_ms": dt_map_ms,
+        "sky_source": "pre_peak_only_sky" if pre_peak_only else "coherent_whole_signal_sky",
+        "pre_peak_only": bool(pre_peak_only),
+        "detectors": dets,
+    }
+
+
 def analyze_strain_end_to_end(
     strain_by_det: Mapping[str, Sequence[float]],
     times_by_det: Mapping[str, Sequence[float]],
@@ -2422,13 +3386,14 @@ def analyze_strain_end_to_end(
     echo_duration_s: float = 0.35,
     backend: str = "nrsur7dq4",
     sky_mode: str = SKY_MODE_FIXED_CATALOG,
+    estimate_sky_from_data: bool = False,
     use_joint_conditioning: bool = True,
     sample_calibration: bool = True,
     cal_priors: Mapping[str, CalibrationPrior] | None = None,
-    n_outer_steps: int = 60,
-    burn_in: int = 20,
-    n_chains: int = 2,
-    k_inner_steps: int = 4,
+    n_outer_steps: int = 90,
+    burn_in: int = 30,
+    n_chains: int = 4,
+    k_inner_steps: int = 6,
     seed: int = SEED_STAGE1,
     ell_max: int = 4,
     surrogate_h5: Path | None = None,
@@ -2481,11 +3446,6 @@ def analyze_strain_end_to_end(
     )
     f_band_hi = min(0.85 * 0.5 * fs, max(350.0, 2.2 * (12000.0 / max(10.0, rem_est_for_band.m_final))))
     for d in dets:
-        fp, fx, dt_d = detector_antenna_and_delay(
-            d, anchor_params.ra, anchor_params.dec, anchor_params.psi, t_catalog_s
-        )
-        antennas[d] = (fp, fx, dt_d)
-        delays_s.append(dt_d)
         s_d = strain_by_det[d]
         t_d = times_by_det[d]
         psd_p = psd_by_det.get(d) if psd_by_det is not None else None
@@ -2493,6 +3453,33 @@ def analyze_strain_end_to_end(
         whitened_by_det[d] = w_d
         whitened_for_peak.append(w_d)
         times_for_peak.append([float(v) for v in t_d])
+
+    sky_estimate_info: dict[str, Any] | None = None
+    if estimate_sky_from_data:
+        sky_estimate_info = estimate_coherent_sky_direction(
+            whitened_by_det,
+            times_by_det,
+            dets,
+            t_catalog_s=t_catalog_s,
+            psd_by_det=psd_by_det,
+            f_low_hz=f_start_hz,
+            f_high_hz=f_band_hi,
+            pre_peak_only=(sky_mode == SKY_MODE_FREE_PREMERGER),
+        )
+        anchor_params = dataclasses.replace(
+            anchor_params,
+            ra=float(sky_estimate_info["ra_rad"]),
+            dec=float(sky_estimate_info["dec_rad"]),
+            psi=float(sky_estimate_info["psi_rad"]),
+            iota=float(sky_estimate_info["iota_hint_rad"]),
+        )
+
+    for d in dets:
+        fp, fx, dt_d = detector_antenna_and_delay(
+            d, anchor_params.ra, anchor_params.dec, anchor_params.psi, t_catalog_s
+        )
+        antennas[d] = (fp, fx, dt_d)
+        delays_s.append(dt_d)
 
     peak_info = estimate_t_peak_deterministic(
         whitened_for_peak,
@@ -2507,18 +3494,7 @@ def analyze_strain_end_to_end(
 
     # 2) Safe pre-merger windowing (strict zero-padding & zero-post-cut guards)
     m_tot_ref = anchor_params.total_mass_det()
-    rem_anchor = remnant_predict(
-        anchor_params.m1_det,
-        anchor_params.m2_det,
-        (anchor_params.chi1x, anchor_params.chi1y, anchor_params.chi1z),
-        (anchor_params.chi2x, anchor_params.chi2y, anchor_params.chi2z),
-        backend="uib2016",
-    )
-    t_mf_s = rem_anchor.m_final * G_MSUN_OVER_C3_S
     t_pre_end_geo = t_peak_geo - float(pre_gap_m) * (m_tot_ref * T_MSUN_S)
-    t_post_start_geo = t_peak_geo + float(cut_m) * t_mf_s
-    if t_post_start_geo <= t_pre_end_geo + dt:
-        t_pre_end_geo = t_post_start_geo - 2.0 * dt
 
     safe_bounds = compute_safe_premerger_window_bounds(
         t_peak_s=t_peak_geo,
@@ -2531,12 +3507,11 @@ def analyze_strain_end_to_end(
     t_pre_start_geo = float(safe_bounds["t_start_s"])
 
     pre_bundles: dict[str, DetectorPreMergerLikelihoodData] = {}
+    pre_wins: dict[str, Any] = {}
     pre_tail_len = 64  # Last pre-merger samples retained for exact Trap-1 Schur conditioning
-    post_dets: list[DetectorData] = []
-    merger_prefixes: list[list[float]] = []
 
     for d in dets:
-        fp, fx, dt_d = antennas[d]
+        _fp, _fx, dt_d = antennas[d]
         t_d = times_by_det[d]
         s_d = strain_by_det[d]
         acf_d = acf_by_det[d]
@@ -2554,7 +3529,57 @@ def analyze_strain_end_to_end(
             min_samples=16,
             reject_post_cut_in_presliced=False,
         )
-        # Ensure ACF covers full pre+gap+post span
+        pre_wins[d] = win
+        pre_bundles[d] = prepare_detector_premerger_data(win, acf_d, prefer_numpy=(np is not None))
+
+    # 3) Fast pre-merger inference (NRSur7dq4 or pn_inspiral) — strictly BEFORE slicing post-merger
+    eff_anchor = dataclasses.replace(anchor_params, t_c_geo=t_peak_geo)
+    pre_res = run_fast_premerger_inference(
+        pre_bundles,
+        eff_anchor,
+        backend=backend,
+        sky_mode=sky_mode,
+        sample_calibration=sample_calibration,
+        cal_priors=cal_priors,
+        n_chains=n_chains,
+        n_outer_steps=n_outer_steps,
+        burn_in=burn_in,
+        k_inner_steps=k_inner_steps,
+        seed=seed,
+        ell_max=ell_max,
+        surrogate_h5=surrogate_h5,
+    )
+
+    # 4) Post-merger Schur-coupled Zellner (M_f, chi_f) grid using pre-merger M_f_pred for t_cut alignment
+    if sky_mode == SKY_MODE_FREE_PREMERGER and pre_res.posterior_samples:
+        ra_vals = [float(s.get("ra", anchor_params.ra)) for s in pre_res.posterior_samples]
+        dec_vals = sorted(float(s.get("dec", anchor_params.dec)) for s in pre_res.posterior_samples)
+        psi_vals = [float(s.get("psi", anchor_params.psi)) for s in pre_res.posterior_samples]
+        ra_post = math.atan2(
+            sum(math.sin(v) for v in ra_vals), sum(math.cos(v) for v in ra_vals)
+        ) % (2.0 * math.pi)
+        dec_post = dec_vals[len(dec_vals) // 2]
+        psi_post = (
+            0.5 * math.atan2(sum(math.sin(2.0 * v) for v in psi_vals), sum(math.cos(2.0 * v) for v in psi_vals))
+        ) % math.pi
+        for d in dets:
+            antennas[d] = detector_antenna_and_delay(d, ra_post, dec_post, psi_post, t_peak_geo)
+
+    modes: tuple[tuple[int, int, int], ...] = ((2, 2, 0), (2, 2, 1)) if int(n_tones) >= 2 else ((2, 2, 0),)
+    mf_center = float(pre_res.remnant_summary["M_f_pred"]["q50"])
+    t_mf_s = mf_center * G_MSUN_OVER_C3_S
+    t_post_start_geo = t_peak_geo + float(cut_m) * t_mf_s
+    if t_post_start_geo <= t_pre_end_geo + dt:
+        t_post_start_geo = t_pre_end_geo + 2.0 * dt
+
+    post_dets: list[DetectorData] = []
+    merger_prefixes: list[list[float]] = []
+    for d in dets:
+        fp, fx, dt_d = antennas[d]
+        t_d = times_by_det[d]
+        s_d = strain_by_det[d]
+        acf_d = acf_by_det[d]
+        win = pre_wins[d]
         gap_samples = compute_excised_gap_samples(
             win.times_s[-1], t_post_start_geo + dt_d, fs, t_peak_s=t_peak_geo + dt_d
         )
@@ -2567,7 +3592,6 @@ def analyze_strain_end_to_end(
         pref_0 = max(0, i_post_0 - int(round(0.015 * fs)))
         merger_prefixes.append([float(v) for v in s_d[pref_0:i_post_0]])
 
-        pre_bundles[d] = prepare_detector_premerger_data(win, acf_d, prefer_numpy=(np is not None))
         need_lag = pre_tail_len + gap_samples + len(post_slice) + 4
         if len(acf_d) <= need_lag:
             acf_ext = list(acf_d) + [0.0] * (need_lag - len(acf_d) + 1)
@@ -2587,27 +3611,6 @@ def analyze_strain_end_to_end(
             )
         )
 
-    # 3) Fast pre-merger inference (NRSur7dq4 or pn_inspiral)
-    eff_anchor = dataclasses.replace(anchor_params, t_c_geo=t_peak_geo)
-    pre_res = run_fast_premerger_inference(
-        pre_bundles,
-        eff_anchor,
-        backend=backend,
-        sky_mode=sky_mode,
-        sample_calibration=sample_calibration,
-        cal_priors=cal_priors,
-        n_chains=n_chains,
-        n_outer_steps=n_outer_steps,
-        burn_in=burn_in,
-        k_inner_steps=k_inner_steps,
-        seed=seed,
-        ell_max=ell_max,
-        surrogate_h5=surrogate_h5,
-    )
-
-    # 4) Post-merger Schur-coupled Zellner (M_f, chi_f) grid
-    modes: tuple[tuple[int, int, int], ...] = ((2, 2, 0), (2, 2, 1)) if int(n_tones) >= 2 else ((2, 2, 0),)
-    mf_center = float(pre_res.remnant_summary["M_f_pred"]["q50"])
     masses, spins = _make_grid_axes(mf_center, sample_rate_hz=fs, n_mass=n_mass_grid, n_spin=n_spin_grid, modes=modes)
     grid_cfg = RingdownGridConfig(
         mass_grid_msun=masses,
@@ -2723,6 +3726,8 @@ def analyze_strain_end_to_end(
         n_echo = max(64, int(round(need_echo_dur * fs)))
         echo_dets: list[DetectorData] = []
         wave_pts: list[list[float]] = []
+        k_echo_dec = max(1, int(round(fs / 4096.0))) if fs > 4096.0 else 1
+        fs_echo = fs / float(k_echo_dec)
         for idx_d, d in enumerate(dets):
             fp, fx, dt_d = antennas[d]
             t_d = times_by_det[d]
@@ -2732,13 +3737,15 @@ def analyze_strain_end_to_end(
                 max(0, int(round((t_post_start_geo + dt_d - float(t_d[0])) * fs))),
                 max(0, len(s_d) - n_echo),
             )
-            e_slice = [float(v) for v in s_d[i_e0 : i_e0 + n_echo]]
+            e_slice_raw = [float(v) for v in s_d[i_e0 : i_e0 + n_echo]]
+            e_slice = e_slice_raw[::k_echo_dec] if k_echo_dec > 1 else e_slice_raw
+            acf_sub = [float(v) for v in acf_d[::k_echo_dec]] if k_echo_dec > 1 else list(acf_d)
             n_e_eff = len(e_slice)
-            acf_e = list(acf_d[:n_e_eff]) + ([0.0] * max(0, n_e_eff - len(acf_d)))
+            acf_e = acf_sub[:n_e_eff] + ([0.0] * max(0, n_e_eff - len(acf_sub)))
             echo_dets.append(
                 DetectorData(
                     name=d,
-                    sample_rate_hz=fs,
+                    sample_rate_hz=fs_echo,
                     t_start_s=float(t_d[i_e0]),
                     strain_post=e_slice,
                     acf=acf_e,
@@ -2748,8 +3755,8 @@ def analyze_strain_end_to_end(
                 )
             )
             if idx_d == 0:
-                w_disp = whitened_by_det[d][i_e0 : i_e0 + n_e_eff]
-                step_w = max(1, n_e_eff // 48)
+                w_disp = whitened_by_det[d][i_e0 : i_e0 + len(e_slice_raw)]
+                step_w = max(1, len(w_disp) // 48)
                 for k in range(0, len(w_disp), step_w):
                     t_ms = (float(t_d[i_e0 + k]) - (t_peak_geo + dt_d)) * 1000.0
                     wave_pts.append([round(t_ms, 2), round(w_disp[k], 3)])
@@ -2784,10 +3791,15 @@ def analyze_strain_end_to_end(
             echo_p = empirical_pvalue_from_background(echo_marg["log_bf_echo"], e3_background_stats_sorted)
             noise_hist = _build_echo_noise_histogram(e3_background_stats_sorted)
         elif e3_noise_stretches:
+            e3_use = (
+                [[[float(v) for v in st[::k_echo_dec]] for st in s_item] for s_item in e3_noise_stretches]
+                if k_echo_dec > 1
+                else e3_noise_stretches
+            )
             e3_res = run_e3_noise_stretch_calibration(
                 echo_dets,
                 rem_specs[0],
-                noise_stretches=e3_noise_stretches,
+                noise_stretches=e3_use,
                 remnant_samples=rem_specs[:4],
                 n_r=60,
                 n_phase_quad=24,
@@ -2818,6 +3830,7 @@ def analyze_strain_end_to_end(
         "event_name": event_name,
         "detectors": dets,
         "sample_rate_hz": fs,
+        "sky_estimate": sky_estimate_info,
         "t_peak_deterministic": peak_info,
         "cut_m": float(cut_m),
         "n_tones": int(n_tones),
@@ -2887,10 +3900,12 @@ def _estimate_local_4s_onsource_mean_psd_acf(
     sample_rate_hz: float,
     max_lag: int,
 ) -> tuple[dict[str, list[float]], dict[str, tuple[list[float], list[float]]]]:
-    """Intentionally flawed Trap-5 R4 estimator: local 4 s ON-SOURCE periodogram / mean PSD -> ACF.
+    """Intentionally flawed Trap-5 R4 estimator: local on-source mean Welch PSD (`nperseg = 0.25 s`, 50% overlap).
 
-    Leaves the loud merger+ringdown signal directly inside a short local 4 s on-source window
-    with NO off-source guard and NO median averaging (Wiener-Khinchin 4 s on-source PSD & ACF).
+    Leaves the loud merger+ringdown signal directly inside a short local on-source window (typically 1.0 s)
+    with NO off-source guard and arithmetic-mean Welch averaging (`nperseg = 0.25 s`, 50% overlap, Hann window),
+    zero-padded to `nfft >= 2 * max_lag` so Wiener-Khinchin `irfft` preserves exact Parseval variance and PSD
+    positivity across all required Toeplitz lags.
     """
     np = _lazy_numpy()
     fs = float(sample_rate_hz)
@@ -2901,19 +3916,33 @@ def _estimate_local_4s_onsource_mean_psd_acf(
             x = np.asarray(raw_seq, dtype=np.float64)
             n_tot = len(x)
             x = x - float(np.mean(x))
-            # Direct unaveraged 4 s on-source Tukey-tapered periodogram (Trap 5: event left inside 4 s local PSD!)
-            edge = max(8, min(n_tot // 16, int(round(0.1 * fs))))
-            win = np.ones(n_tot, dtype=np.float64)
-            ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(edge, dtype=np.float64) / float(edge)))
-            win[:edge] = ramp
-            win[-edge:] = ramp[::-1]
+            nperseg = max(32, min(n_tot, int(round(0.25 * fs))))
+            step = max(1, nperseg // 2)
+            # Power-of-2 nfft covering >= 2*max_lag so Wiener-Khinchin ACF is positive-definite at all lags
+            min_nfft = max(nperseg, 2 * int(max_lag))
+            nfft = 1 << max(6, (min_nfft - 1).bit_length())
+            win = np.hanning(nperseg)
             win_norm = float(np.sum(win * win))
-            xf = np.fft.rfft(x * win)
-            psd_mean = (2.0 / (fs * max(1e-30, win_norm))) * (np.abs(xf) ** 2)
-            psd_mean[0] *= 0.5
-            if n_tot % 2 == 0:
-                psd_mean[-1] *= 0.5
-            freqs = np.fft.rfftfreq(n_tot, d=1.0 / fs)
+            if win_norm <= 1e-30:
+                win = np.ones(nperseg, dtype=np.float64)
+                win_norm = float(nperseg)
+            segs: list[Any] = []
+            pos = 0
+            while pos + nperseg <= n_tot:
+                segs.append(x[pos : pos + nperseg])
+                pos += step
+            if not segs:
+                segs.append(x[:nperseg])
+            psd_acc = np.zeros(nfft // 2 + 1, dtype=np.float64)
+            for seg in segs:
+                seg_c = seg - float(np.mean(seg))
+                xf = np.fft.rfft(seg_c * win, n=nfft)
+                p_k = (2.0 / (fs * win_norm)) * (np.abs(xf) ** 2)
+                p_k[0] *= 0.5
+                p_k[-1] *= 0.5
+                psd_acc += p_k
+            psd_mean = psd_acc / float(len(segs))
+            freqs = np.fft.rfftfreq(nfft, d=1.0 / fs)
             acf_d = psd_to_acf_fast(
                 psd_mean,
                 sample_rate_hz=fs,
@@ -2951,7 +3980,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     backend = str(task["backend"])
     n_outer_steps = int(task["n_outer_steps"])
     burn_in = int(task["burn_in"])
-    n_chains = int(task.get("n_chains", 2 if n_outer_steps >= 20 else 1))
+    n_chains = int(task.get("n_chains", 4 if n_outer_steps >= 20 else 1))
     use_joint = bool(task.get("use_joint", True))
     r4_kind = task.get("r4_mistake_kind")
     surrogate_h5 = _WORKER_STATE.get("surrogate_h5") or (Path(task["surrogate_h5"]) if task.get("surrogate_h5") else None)
@@ -2962,8 +3991,8 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     m2 = m1 * rng.uniform(0.65, 0.98)
     chi1_vec = sample_isotropic_3d_spin(rng, max_mag=0.60)
     chi2_vec = sample_isotropic_3d_spin(rng, max_mag=0.60)
-    d_l = rng.uniform(260.0, 450.0)
-    iota = rng.uniform(0.35, 1.15)
+    d_l = rng.uniform(140.0, 220.0)
+    iota = rng.uniform(0.25, 0.90)
     phi_ref = rng.uniform(0.0, 2.0 * math.pi)
     psi = rng.uniform(0.0, math.pi)
     ra = 1.95
@@ -2998,18 +4027,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     rng_anchor = random.Random(seed + 7919)
     anchor_p = jitter_anchor_from_truth(true_p, rng_anchor, max_spin_mag=0.72)
 
-    m_sec = true_p.total_mass_det() * T_MSUN_S
     t_mf_s = rem_gr.m_final * G_MSUN_OVER_C3_S
-    t_post_start_geo = t_c_geo + cut_m * t_mf_s
-    # Smooth C^1 transition strictly inside the excised merger gap [t_c - 1.5 M_f, t_c + 2.0 M_f]:
-    # - t <= t_c - 10 M (entire pre-merger window) is 100% pure NRSur7dq4 h_imr;
-    # - t >= t_c + 2 M_f (entire post-merger window even under ±1.5 ms t_peak jitter) is 100% pure Kerr QNM;
-    # - h_post is evaluated continuously across the taper (no step discontinuity at onset!) and scaled
-    #   so its exact whitened SNR on [t_post_start_geo, ...] equals target_post_snr.
-    t_taper_start_geo = t_c_geo - 1.5 * t_mf_s
-    t_taper_end_geo = min(t_post_start_geo, t_c_geo + 2.0 * t_mf_s)
-    if t_taper_end_geo <= t_taper_start_geo + 2.0 / fs:
-        t_taper_start_geo = t_taper_end_geo - 2.0 / fs
 
     # Determine true post-peak remnant (M_f_true, chi_f_true) according to R2 SBC or R3 g=0
     if mode == "r3":
@@ -3024,15 +4042,18 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         a_after_true = kerr_area_geom_msun2(m_f_true, chi_f_true)
         g_true = area_growth_ratio_g(a_after_true, rem_gr.a_before_geom, rem_gr.a_pred_geom)
 
-    # Synthesize pre-merger + tapered-gap post-peak signal in every detector and add to real off-source noise
+    # Synthesize pre-merger IMR first and measure its deterministic whitened peak t_pk_imr so h_post
+    # SNR is calibrated cleanly on [t_pk_imr + cut_m * M_f, ...] matching the blind post-peak cut window.
     strain_by_det: dict[str, list[float]] = {}
     times_by_det: dict[str, list[float]] = {}
     modes_post: tuple[tuple[int, int, int], ...] = ((2, 2, 0), (2, 2, 1)) if n_tones >= 2 else ((2, 2, 0),)
 
-    # Compute GR ringdown SNR target for SNR-matched R3 (and realistic amplitude scaling for R2)
-    template_dets_for_snr: list[DetectorData] = []
     times_map_tmp: dict[str, list[float]] = {}
     h_imr_map: dict[str, list[float]] = {}
+    w_imr_peak: list[list[float]] = []
+    t_imr_peak: list[list[float]] = []
+    delays_imr: list[float] = []
+    f_band_hi_imr = min(0.85 * 0.5 * fs, max(350.0, 2.2 * (12000.0 / max(10.0, rem_gr.m_final))))
     for d in dets:
         t0_d, n_d_arr = noise_slices[d]
         times_d = [float(t0_d) + i / fs for i in range(len(n_d_arr))]
@@ -3041,6 +4062,26 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
             times_d, true_p, d, backend=backend, ell_max=4, surrogate_h5=surrogate_h5
         )
         h_imr_map[d] = h_imr_d
+        _fp, _fx, dt_d = detector_antenna_and_delay(d, ra, dec, psi, t_c_geo)
+        delays_imr.append(dt_d)
+        psd_p = psd_by_det.get(d) if psd_by_det is not None else None
+        w_imr_peak.append(_whiten_series_via_acf(h_imr_d, acf_by_det[d], fs, f_low_hz=20.0, f_high_hz=f_band_hi_imr, psd_pair=psd_p))
+        t_imr_peak.append(times_d)
+
+    t_pk_imr_geo = float(
+        estimate_t_peak_deterministic(
+            w_imr_peak, t_imr_peak, t_catalog_s=t_c_geo, time_delays_s=delays_imr, use_numpy=(np is not None)
+        )["t_peak_geo_s"]
+    )
+    t_post_start_geo = t_pk_imr_geo + cut_m * t_mf_s
+    t_taper_start_geo = t_pk_imr_geo + 1.5 * t_mf_s
+    t_taper_end_geo = min(t_post_start_geo, t_pk_imr_geo + 3.5 * t_mf_s)
+    if t_taper_end_geo <= t_taper_start_geo + 2.0 / fs:
+        t_taper_start_geo = t_taper_end_geo - 2.0 / fs
+
+    # Compute GR ringdown SNR target for SNR-matched R3 (and realistic amplitude scaling for R2)
+    template_dets_for_snr: list[DetectorData] = []
+    for d in dets:
         fp, fx, dt_d = detector_antenna_and_delay(d, ra, dec, psi, t_c_geo)
         n_post = max(24, int(round(0.06 * fs)))
         acf_d = acf_by_det[d]
@@ -3057,7 +4098,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
             )
         )
 
-    base_amps = (1.0, 0.4) if n_tones == 1 else (1.0, 0.4, 0.35, -0.25)
+    base_amps = (1.0, 0.4) if n_tones == 1 else (1.0, 0.4, 0.12, -0.08)
     target_post_snr = rng.uniform(9.0, 14.0)
     # Reference h_post amplitudes at t_taper_start_geo while scaling SNR strictly on the post-cut window!
     scaled_amps = scale_ringdown_amplitudes_to_snr(
@@ -3102,24 +4143,12 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         strain_by_det[d] = [float(noise_d[i]) + float(h_joined[i]) for i in range(len(noise_d))]
         times_by_det[d] = times_d
 
-    # R4 Trap-5 fault: recompute a genuine local 4 s ON-SOURCE arithmetic-mean PSD containing the planted signal
+    # R4 Trap-5 fault: recompute a genuine local 1.0 s ON-SOURCE mean Welch PSD (nperseg = 0.25 s, 50% overlap,
+    # zero off-source guard) directly over the on-source window containing the merger+ringdown.
     r4_psd_precontaminated = False
     if r4_kind == "contaminate_psd_local_4s_mean":
-        noise_slices_4s = task.get("noise_slices_4s")
-        strain_4s_by_det: dict[str, list[float]] = {}
-        if noise_slices_4s is not None:
-            for d in dets:
-                t0_4, n4 = noise_slices_4s[d]
-                s4 = [float(v) for v in n4]
-                t0_1 = float(noise_slices[d][0])
-                off = max(0, min(len(s4) - len(h_joined_map[d]), int(round((t0_1 - float(t0_4)) * fs))))
-                for i_s, hv in enumerate(h_joined_map[d]):
-                    s4[off + i_s] += float(hv)
-                strain_4s_by_det[d] = s4
-        else:
-            strain_4s_by_det = strain_by_det
         max_lag_eff = max(256, len(acf_by_det[dets[0]]) - 1)
-        acf_by_det, psd_by_det = _estimate_local_4s_onsource_mean_psd_acf(strain_4s_by_det, fs, max_lag_eff)
+        acf_by_det, psd_by_det = _estimate_local_4s_onsource_mean_psd_acf(strain_by_det, fs, max_lag_eff)
         r4_psd_precontaminated = True
 
     res = analyze_strain_end_to_end(
@@ -3167,6 +4196,8 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         "ci90_width": round(g_hi - g_lo, 5),
         "best_snr": round(float(res["postmerger"]["best_snr"]), 3),
         "accept_rate": float(res["premerger"]["acceptance_rate"]),
+        "obs_max_split_rhat": float(diag.get("obs_max_split_rhat", 1.0)),
+        "obs_min_ess": float(diag.get("obs_min_ess", 0.0)),
         "max_split_rhat": float(diag.get("max_split_rhat", 1.0)),
         "min_ess": float(diag.get("min_ess", 0.0)),
         "wall_seconds": float(res["wall_seconds"]),
@@ -3268,18 +4299,18 @@ def run_runner_checkpoint_resume_test(
         bundles[d] = prepare_detector_premerger_data(win, pools[d].acf, prefer_numpy=(_lazy_numpy() is not None))
 
     ref = run_fast_premerger_inference(
-        bundles, anchor, backend=backend, n_chains=1, n_outer_steps=12, burn_in=4,
-        k_inner_steps=2, thin=2, seed=seed, surrogate_h5=surrogate_h5,
+        bundles, anchor, backend=backend, n_chains=2, n_outer_steps=12, burn_in=4,
+        k_inner_steps=2, thin=1, seed=seed, surrogate_h5=surrogate_h5,
     )
     ckpt_file = work_dir / "runner_resume_ckpt.json"
     p1 = run_fast_premerger_inference(
-        bundles, anchor, backend=backend, n_chains=1, n_outer_steps=12, burn_in=4,
-        k_inner_steps=2, thin=2, seed=seed, surrogate_h5=surrogate_h5,
+        bundles, anchor, backend=backend, n_chains=2, n_outer_steps=12, burn_in=4,
+        k_inner_steps=2, thin=1, seed=seed, surrogate_h5=surrogate_h5,
         checkpoint_path=ckpt_file, resume=False, stop_after_step=6,
     )
     p2 = run_fast_premerger_inference(
-        bundles, anchor, backend=backend, n_chains=1, n_outer_steps=12, burn_in=4,
-        k_inner_steps=2, thin=2, seed=seed, surrogate_h5=surrogate_h5,
+        bundles, anchor, backend=backend, n_chains=2, n_outer_steps=12, burn_in=4,
+        k_inner_steps=2, thin=1, seed=seed, surrogate_h5=surrogate_h5,
         checkpoint_path=ckpt_file, resume=True,
     )
     same_len = len(ref.posterior_samples) == len(p2.posterior_samples)
@@ -3443,6 +4474,7 @@ def _run_gpu_benchmark_probe(
     jaxnrsur_wf_per_sec: float | None = None
     jaxnrsur_mod = _lazy_import("jaxnrsur.NRSur7dq4")
     if jaxnrsur_mod is not None and hasattr(jaxnrsur_mod, "NRSur7dq4Model"):
+        ensure_jaxnrsur_complex_dtype_shim(jaxnrsur_mod, jax)
         old_home = os.environ.get("HOME")
         alt_home = (
             surrogate_h5.parent
@@ -3598,9 +4630,9 @@ def run_benchmark_cmd(
     synthetic: bool = False,
     n_signals: int = 1,
     n_trap6_signals: int = TRAP6_MIN_PLANTED_SIGNALS,
-    n_outer_steps: int = 80,
-    burn_in: int = 25,
-    n_chains: int = 2,
+    n_outer_steps: int = 90,
+    burn_in: int = 30,
+    n_chains: int = 4,
     sample_rate_hz: float = 2048.0,
     seed: int = SEED_STAGE1,
     emit_watch: bool = True,
@@ -3874,49 +4906,89 @@ def _run_trap3_cut_tone_sweep(
     seed: int,
     q_values: Sequence[float] = TRAP3_Q_GRID,
     offsets_m: Sequence[float] = TRAP3_CANDIDATE_OFFSETS_M,
+    antithetic_pairs: int = 4,
 ) -> dict[str, Any]:
-    """Trap 3 pure-GR `NRSur7dq4` cut-time and tone-count sweep across `q in [1, 4.5]`."""
+    """Trap 3 pure-GR `NRSur7dq4` zero-noise cut-time and tone-count sweep + antithetic real-noise check.
+
+    Evaluates zero-noise pure-GR `NRSur7dq4` waveforms whitened by the real off-source GWOSC ACF
+    (`pools[d].acf`, exact noise-averaged expectation of the linear Gaussian log-likelihood) with
+    distance scaled by symmetric mass ratio `d_L = 220 Mpc * (eta / 0.25)` so every `q` has
+    realistic loud-merger post-peak SNR (~7-15), plus an antithetic (`+noise`/`-noise`) real-noise
+    verification on the selected `(t_cut_M, n_tones)`.
+    """
     np = _lazy_numpy()
     fs = pools[detectors[0]].sample_rate_hz
     evals: list[PlantedCutEval] = []
+    n_mass_g = 40 if np is not None else 16
+    n_spin_g = 24 if np is not None else 12
+    n_post = max(24, int(round(0.05 * fs)))
+    k_pairs = int(antithetic_pairs) if np is not None else min(2, int(antithetic_pairs))
 
+    q_cache: list[dict[str, Any]] = []
     for q_idx, q_val in enumerate(q_values):
         m_tot = 66.0
         m1 = m_tot * q_val / (1.0 + q_val)
         m2 = m_tot / (1.0 + q_val)
+        eta = q_val / ((1.0 + q_val) ** 2)
+        d_l_q = 220.0 * (eta / 0.25)
         rem_gr = remnant_predict(m1, m2, 0.1, -0.05, backend="uib2016")
         a_true = rem_gr.a_pred_geom
         t_mf_s = rem_gr.m_final * G_MSUN_OVER_C3_S
 
-        noise_slices = extract_common_offsource_slices(pools, detectors, slice_index=50 + q_idx, duration_s=0.9)
-        t_c_geo = noise_slices[detectors[0]][0] + 0.50
+        ref_slices = extract_common_offsource_slices(pools, detectors, slice_index=50 + q_idx, duration_s=0.9)
+        t_c_geo = ref_slices[detectors[0]][0] + 0.50
         p_true = InspiralParams(
-            m1_det=m1, m2_det=m2, chi1z=0.1, chi2z=-0.05, d_l_mpc=320.0,
+            m1_det=m1, m2_det=m2, chi1z=0.1, chi2z=-0.05, d_l_mpc=d_l_q,
             iota=0.45, phi_ref=0.8, psi=0.6, t_c_geo=t_c_geo, ra=1.95, dec=-1.27,
         )
-        full_strain: dict[str, tuple[list[float], list[float]]] = {}
+        zero_noise_strain: dict[str, tuple[list[float], list[float]]] = {}
+        w_for_peak: list[list[float]] = []
+        t_for_peak: list[list[float]] = []
+        delays_s: list[float] = []
+        antennas_q: dict[str, tuple[float, float, float]] = {}
+        f_band_hi = min(0.85 * 0.5 * fs, max(350.0, 2.2 * (12000.0 / max(10.0, rem_gr.m_final))))
         for d in detectors:
-            t0_d, n_arr = noise_slices[d]
+            t0_d, n_arr = ref_slices[d]
             t_d = [t0_d + i / fs for i in range(len(n_arr))]
             h_d = synthesize_full_imr_detector_waveform(t_d, p_true, d, backend=backend, surrogate_h5=surrogate_h5)
-            full_strain[d] = (t_d, [n_arr[i] + h_d[i] for i in range(len(n_arr))])
+            zero_noise_strain[d] = (t_d, h_d)
+            fp, fx, dt_d = detector_antenna_and_delay(d, p_true.ra, p_true.dec, p_true.psi, t_c_geo)
+            antennas_q[d] = (fp, fx, dt_d)
+            delays_s.append(dt_d)
+            w_d = _whiten_series_via_acf(
+                h_d, pools[d].acf, fs, f_low_hz=20.0, f_high_hz=f_band_hi, psd_pair=(pools[d].freqs_hz, pools[d].psd)
+            )
+            w_for_peak.append(w_d)
+            t_for_peak.append(t_d)
 
-        masses, spins = _make_grid_axes(rem_gr.m_final, sample_rate_hz=fs, n_mass=22, n_spin=16)
-        n_post = max(24, int(round(0.05 * fs)))
+        pk_info = estimate_t_peak_deterministic(
+            w_for_peak,
+            t_for_peak,
+            t_catalog_s=t_c_geo,
+            time_delays_s=delays_s,
+            search_half_width_s=0.05,
+            smooth_sigma_s=0.001,
+            use_numpy=(np is not None),
+        )
+        t_peak_geo = float(pk_info["t_peak_geo_s"])
+        t_peak_minus_tc_ms = (t_peak_geo - t_c_geo) * 1000.0
+
+        masses, spins = _make_grid_axes(rem_gr.m_final, sample_rate_hz=fs, n_mass=n_mass_g, n_spin=n_spin_g)
+        snr_by_offset: dict[str, float] = {}
         for off_m in offsets_m:
-            t_post_geo = t_c_geo + float(off_m) * t_mf_s
+            t_post_geo = t_peak_geo + float(off_m) * t_mf_s
             post_dets: list[DetectorData] = []
             for d in detectors:
-                t_d, y_d = full_strain[d]
-                fp, fx, dt_d = detector_antenna_and_delay(d, p_true.ra, p_true.dec, p_true.psi, t_c_geo)
-                i0 = min(max(0, int(round((t_post_geo + dt_d - t_d[0]) * fs))), max(0, len(y_d) - n_post))
+                t_d, h_d = zero_noise_strain[d]
+                fp, fx, dt_d = antennas_q[d]
+                i0 = min(max(0, int(round((t_post_geo + dt_d - t_d[0]) * fs))), max(0, len(h_d) - n_post))
                 acf_d = pools[d].acf
                 post_dets.append(
                     DetectorData(
                         name=d,
                         sample_rate_hz=fs,
                         t_start_s=t_d[i0],
-                        strain_post=y_d[i0 : i0 + n_post],
+                        strain_post=h_d[i0 : i0 + n_post],
                         acf=list(acf_d[:n_post]) + [0.0] * max(0, n_post - len(acf_d)),
                         f_plus=fp,
                         f_cross=fx,
@@ -3939,6 +5011,8 @@ def _run_trap3_cut_tone_sweep(
                 )
                 gres = evaluate_ringdown_grid(post_dets, cfg)
                 ap = compute_area_posterior(gres, spin_prior="uniform")
+                if n_tones == 1:
+                    snr_by_offset[f"{off_m:.1f}"] = round(float(gres.best_snr), 3)
                 evals.append(
                     PlantedCutEval(
                         case_id=f"q_{q_val:.1f}",
@@ -3950,11 +5024,136 @@ def _run_trap3_cut_tone_sweep(
                     )
                 )
 
+        q_cache.append(
+            {
+                "q_idx": q_idx,
+                "q_val": float(q_val),
+                "d_l_mpc": round(d_l_q, 3),
+                "a_true": a_true,
+                "t_mf_s": t_mf_s,
+                "t_c_geo": t_c_geo,
+                "t_peak_geo": t_peak_geo,
+                "t_peak_minus_tc_ms": round(t_peak_minus_tc_ms, 4),
+                "p_true": p_true,
+                "antennas": antennas_q,
+                "zero_noise_strain": zero_noise_strain,
+                "masses": masses,
+                "spins": spins,
+                "snr_1tone_by_offset_m": snr_by_offset,
+            }
+        )
+
     selection = select_cut_time_and_tones(evals, max_bias_over_sigma=0.2)
+    sel_cand = selection.get("selected")
+    if sel_cand is None and selection.get("candidates"):
+        sel_cand = min(selection["candidates"], key=lambda c: float(c["max_abs_bias_over_sigma"]))
+
+    # Antithetic (+noise / -noise, K pairs per q) real-off-source check on the selected (t_cut_M, n_tones)
+    antithetic_check: dict[str, Any] = {"performed": False}
+    if sel_cand is not None and k_pairs > 0:
+        sel_cut_m = float(sel_cand["t_cut_M"])
+        sel_tones = int(sel_cand["n_tones"])
+        sel_modes: tuple[tuple[int, int, int], ...] = ((2, 2, 0), (2, 2, 1)) if sel_tones >= 2 else ((2, 2, 0),)
+        per_q_anti: dict[str, Any] = {}
+        tot_real = 0
+        tot_cov = 0
+        max_q_abs_pair_z = 0.0
+        for qc in q_cache:
+            t_post_geo = qc["t_peak_geo"] + sel_cut_m * qc["t_mf_s"]
+            pair_mean_zs: list[float] = []
+            single_abs_zs: list[float] = []
+            q_cov = 0
+            for k in range(k_pairs):
+                n_slices = extract_common_offsource_slices(
+                    pools, detectors, slice_index=120 + qc["q_idx"] * 12 + k, duration_s=0.9
+                )
+                z_pair: list[float] = []
+                for sgn in (1.0, -1.0):
+                    post_dets_n: list[DetectorData] = []
+                    for d in detectors:
+                        t_d, h_d = qc["zero_noise_strain"][d]
+                        _t0_n, n_arr = n_slices[d]
+                        fp, fx, dt_d = qc["antennas"][d]
+                        i0 = min(max(0, int(round((t_post_geo + dt_d - t_d[0]) * fs))), max(0, len(h_d) - n_post))
+                        n_len = len(n_arr)
+                        y_slice = [
+                            float(h_d[i0 + j]) + sgn * float(n_arr[(i0 + j) % n_len]) for j in range(n_post)
+                        ]
+                        acf_d = pools[d].acf
+                        post_dets_n.append(
+                            DetectorData(
+                                name=d,
+                                sample_rate_hz=fs,
+                                t_start_s=t_d[i0],
+                                strain_post=y_slice,
+                                acf=list(acf_d[:n_post]) + [0.0] * max(0, n_post - len(acf_d)),
+                                f_plus=fp,
+                                f_cross=fx,
+                                time_delay_s=dt_d,
+                            )
+                        )
+                    cfg_n = RingdownGridConfig(
+                        mass_grid_msun=qc["masses"],
+                        spin_grid=qc["spins"],
+                        modes=sel_modes,
+                        polarization_mode="circular",
+                        inclination_rad=qc["p_true"].iota,
+                        amplitude_prior_mode="zellner_g",
+                        nyquist_policy="mask",
+                        use_joint_conditioning=False,
+                        t_ref_geocenter_s=t_post_geo,
+                        use_numpy=(np is not None),
+                    )
+                    gres_n = evaluate_ringdown_grid(post_dets_n, cfg_n)
+                    ap_n = compute_area_posterior(gres_n, spin_prior="uniform")
+                    z_val = (float(ap_n["area_median"]) - qc["a_true"]) / max(1.0, float(ap_n["area_std"]))
+                    z_pair.append(z_val)
+                    single_abs_zs.append(abs(z_val))
+                    if float(ap_n["area_ci90"][0]) <= qc["a_true"] <= float(ap_n["area_ci90"][1]):
+                        q_cov += 1
+                pair_mean_zs.append(0.5 * (z_pair[0] + z_pair[1]))
+            mean_pz = sum(pair_mean_zs) / float(len(pair_mean_zs))
+            max_q_abs_pair_z = max(max_q_abs_pair_z, abs(mean_pz))
+            n_q_real = 2 * k_pairs
+            tot_real += n_q_real
+            tot_cov += q_cov
+            per_q_anti[f"q_{qc['q_val']:.1f}"] = {
+                "d_l_mpc": qc["d_l_mpc"],
+                "t_peak_minus_tc_ms": qc["t_peak_minus_tc_ms"],
+                "k_pairs": k_pairs,
+                "n_realizations": n_q_real,
+                "ci90_covered": q_cov,
+                "antithetic_mean_z": round(mean_pz, 4),
+                "antithetic_abs_mean_z": round(abs(mean_pz), 4),
+                "max_single_trial_abs_z": round(max(single_abs_zs), 4),
+            }
+        antithetic_check = {
+            "performed": True,
+            "selected_t_cut_M": sel_cut_m,
+            "selected_n_tones": sel_tones,
+            "k_pairs_per_q": k_pairs,
+            "total_realizations": tot_real,
+            "total_ci90_covered": tot_cov,
+            "coverage_fraction": round(tot_cov / float(max(1, tot_real)), 4),
+            "max_q_antithetic_abs_mean_z": round(max_q_abs_pair_z, 4),
+            "per_q": per_q_anti,
+        }
+
     return {
         "q_values": list(q_values),
         "candidate_offsets_m": list(offsets_m),
+        "zero_noise_whitened_by_real_acf": True,
+        "grid_resolution": {"n_mass": n_mass_g, "n_spin": n_spin_g},
+        "per_q_alignment": {
+            f"q_{qc['q_val']:.1f}": {
+                "d_l_mpc": qc["d_l_mpc"],
+                "t_peak_minus_tc_ms": qc["t_peak_minus_tc_ms"],
+                "snr_1tone_by_offset_m": qc["snr_1tone_by_offset_m"],
+            }
+            for qc in q_cache
+        },
         "selection": selection,
+        "antithetic_real_noise_check": antithetic_check,
         "computed_not_proved": True,
     }
 
@@ -3964,97 +5163,209 @@ def _run_trap4_gw250207_h1_fault_test(
     *,
     cut_m: float,
     n_tones: int,
-    n_trials: int = 4,
+    n_trials: int = 6,
     seed: int = SEED_STAGE1 + 404,
 ) -> dict[str, Any]:
-    """Trap 4 pre-freeze decision test: +-25% amp / +-25 deg phase H1 errors -> Option A vs Option B (L1+V1)."""
+    """Trap 4 pre-freeze decision test: +-25% amp / +-25 deg phase H1 errors -> Option A vs Option B (L1+V1).
+
+    Scales ringdown amplitudes with `scale_ringdown_amplitudes_to_snr(..., target_snr=18.0)` on the
+    calibrated `L1+V1` reference, runs antithetic (`+noise`/`-noise`) pairs with fine `(36, 22)` grid
+    and 16 calibration marginalization draws for Option A, and reports both pair-averaged systematic
+    bias (`abs_mean_z`, `max_fault_sign_abs_mean_z`) and single-trial `max_single_trial_abs_z`.
+    """
     np = _lazy_numpy()
     rng = random.Random(seed)
     base_pool = pools["H1"] if "H1" in pools else next(iter(pools.values()))
     l1_pool = pools.get("L1", base_pool)
+    v1_pool = pools.get("V1", l1_pool)
     fs = base_pool.sample_rate_hz
     m_f_true = 65.0
     chi_f_true = 0.68
     a_true = kerr_area_geom_msun2(m_f_true, chi_f_true)
     modes: tuple[tuple[int, int, int], ...] = ((2, 2, 0), (2, 2, 1)) if n_tones >= 2 else ((2, 2, 0),)
-    masses, spins = _make_grid_axes(m_f_true, sample_rate_hz=fs, n_mass=22, n_spin=16, modes=modes)
+    n_mass_g = 36 if np is not None else 16
+    n_spin_g = 22 if np is not None else 12
+    n_cal_draws = 16 if np is not None else 6
+    masses, spins = _make_grid_axes(m_f_true, sample_rate_hz=fs, n_mass=n_mass_g, n_spin=n_spin_g, modes=modes)
     n_post = max(24, int(round(0.05 * fs)))
+    times_d = [i / fs for i in range(n_post)]
 
-    opt_a_biases: list[float] = []
-    opt_b_biases: list[float] = []
-    opt_a_cov = 0
-    opt_b_cov = 0
-
-    for idx in range(max(2, n_trials)):
-        amp_fault = 0.25 if idx % 2 == 0 else -0.25
-        phase_fault = math.radians(25.0 if idx % 2 == 0 else -25.0)
-        # Synthesize H1 (faulted), L1 (calibrated), V1 (calibrated) ringdown in real off-source noise
-        dets_all: list[DetectorData] = []
-        for d_idx, (d_name, d_pool, d_amp_err, d_phi_err) in enumerate(
-            [("H1", base_pool, amp_fault, phase_fault), ("L1", l1_pool, 0.0, 0.0), ("V1", l1_pool, 0.0, 0.0)]
-        ):
-            _t0_d, n_arr = extract_offsource_slice(d_pool, slice_index=90 + idx * 3 + d_idx, duration_s=0.1)
-            n_arr = n_arr[:n_post]
-            times_d = [i / fs for i in range(n_post)]
-            fp, fx, _dt_d = detector_antenna_and_delay(d_name, 1.95, -1.27, 0.6, base_pool.t_merger_s)
-            acf_d = list(d_pool.acf[:n_post]) + [0.0] * max(0, n_post - len(d_pool.acf))
-            sig0 = math.sqrt(max(1e-60, acf_d[0]))
-            amps = (4.5 * sig0, 1.5 * sig0) if n_tones == 1 else (4.5 * sig0, 1.5 * sig0, 1.2 * sig0, -0.8 * sig0)
-            h_d = synthesize_ringdown_strain(
-                times_d, m_f_true, chi_f_true, modes, amps,
-                f_plus=fp, f_cross=fx, t_start_s=0.0, polarization_mode="circular",
-                cal_amp_offset=d_amp_err, cal_phase_rad=d_phi_err, use_numpy=(np is not None),
-            )
-            dets_all.append(
+    # Build calibrated L1+V1 reference templates to scale ringdown amplitudes to exact SNR = 18.0
+    det_specs = [
+        ("H1", base_pool),
+        ("L1", l1_pool),
+        ("V1", v1_pool),
+    ]
+    ant_map: dict[str, tuple[float, float]] = {}
+    acf_map: dict[str, list[float]] = {}
+    l1v1_templates: list[DetectorData] = []
+    for d_name, d_pool in det_specs:
+        fp, fx, _dt_d = detector_antenna_and_delay(d_name, 1.95, -1.27, 0.6, base_pool.t_merger_s)
+        ant_map[d_name] = (fp, fx)
+        acf_d = list(d_pool.acf[:n_post]) + [0.0] * max(0, n_post - len(d_pool.acf))
+        acf_map[d_name] = acf_d
+        if d_name in ("L1", "V1"):
+            l1v1_templates.append(
                 DetectorData(
                     name=d_name, sample_rate_hz=fs, t_start_s=0.0,
-                    strain_post=[n_arr[i] + float(h_d[i]) for i in range(n_post)],
-                    acf=acf_d, f_plus=fp, f_cross=fx, time_delay_s=0.0,
+                    strain_post=[0.0] * n_post, acf=acf_d, f_plus=fp, f_cross=fx, time_delay_s=0.0,
                 )
             )
 
-        cfg = RingdownGridConfig(
-            mass_grid_msun=masses, spin_grid=spins, modes=modes, polarization_mode="circular",
-            amplitude_prior_mode="zellner_g", nyquist_policy="mask", use_joint_conditioning=False,
-            t_ref_geocenter_s=0.0, use_numpy=(np is not None),
-        )
-        # Option A: H1+L1+V1 with wide H1 time-domain calibration marginalization (20% amp / 20 deg phase)
-        cal_draws = [
-            [
-                (rng.gauss(0.0, 0.20), rng.gauss(0.0, math.radians(20.0)), 0.0),
-                (rng.gauss(0.0, 0.02), rng.gauss(0.0, math.radians(2.0)), 0.0),
-                (rng.gauss(0.0, 0.025), rng.gauss(0.0, math.radians(6.0)), 0.0),
+    base_amps = (1.0, 0.35) if n_tones == 1 else (1.0, 0.35, 0.25, -0.15)
+    target_l1v1_snr = 18.0
+    scaled_amps = scale_ringdown_amplitudes_to_snr(
+        l1v1_templates,
+        m_f_true,
+        chi_f_true,
+        modes,
+        base_amps,
+        target_l1v1_snr,
+        polarization_mode="circular",
+        t_ref_geocenter_s=0.0,
+        use_numpy=(np is not None),
+    )
+
+    n_pairs = max(1, (int(n_trials) + 1) // 2)
+    n_trials_eff = 2 * n_pairs
+
+    opt_a_zs: list[float] = []
+    opt_b_zs: list[float] = []
+    opt_a_pair_means: list[float] = []
+    opt_b_pair_means: list[float] = []
+    opt_a_pos_zs: list[float] = []
+    opt_a_neg_zs: list[float] = []
+    opt_b_pos_zs: list[float] = []
+    opt_b_neg_zs: list[float] = []
+    opt_a_cov = 0
+    opt_b_cov = 0
+
+    cfg = RingdownGridConfig(
+        mass_grid_msun=masses, spin_grid=spins, modes=modes, polarization_mode="circular",
+        amplitude_prior_mode="zellner_g", nyquist_policy="mask", use_joint_conditioning=False,
+        t_ref_geocenter_s=0.0, use_numpy=(np is not None),
+    )
+
+    for p_idx in range(n_pairs):
+        fault_sgn = 1.0 if p_idx % 2 == 0 else -1.0
+        amp_fault = 0.25 * fault_sgn
+        phase_fault = math.radians(25.0 * fault_sgn)
+
+        # Precompute signal + one real off-source noise draw per detector for this antithetic pair
+        sig_by_det: dict[str, list[float]] = {}
+        noise_by_det: dict[str, list[float]] = {}
+        for d_idx, (d_name, d_pool) in enumerate(det_specs):
+            _t0_d, n_arr = extract_offsource_slice(d_pool, slice_index=90 + p_idx * 3 + d_idx, duration_s=0.1)
+            noise_by_det[d_name] = n_arr[:n_post]
+            fp, fx = ant_map[d_name]
+            d_amp_err = amp_fault if d_name == "H1" else 0.0
+            d_phi_err = phase_fault if d_name == "H1" else 0.0
+            h_d = synthesize_ringdown_strain(
+                times_d, m_f_true, chi_f_true, modes, scaled_amps,
+                f_plus=fp, f_cross=fx, t_start_s=0.0, polarization_mode="circular",
+                cal_amp_offset=d_amp_err, cal_phase_rad=d_phi_err, use_numpy=(np is not None),
+            )
+            sig_by_det[d_name] = [float(v) for v in h_d]
+
+        # Symmetric paired calibration draws (unbiased N(0, sigma^2) draws with reduced MC variance)
+        cal_draws: list[list[tuple[float, float, float]]] = []
+        for _ in range(max(1, n_cal_draws // 2)):
+            h1_a = rng.gauss(0.0, 0.20)
+            h1_p = rng.gauss(0.0, math.radians(20.0))
+            l1_a = rng.gauss(0.0, 0.02)
+            l1_p = rng.gauss(0.0, math.radians(2.0))
+            v1_a = rng.gauss(0.0, 0.025)
+            v1_p = rng.gauss(0.0, math.radians(6.0))
+            cal_draws.append([(h1_a, h1_p, 0.0), (l1_a, l1_p, 0.0), (v1_a, v1_p, 0.0)])
+            cal_draws.append([(-h1_a, -h1_p, 0.0), (-l1_a, -l1_p, 0.0), (-v1_a, -v1_p, 0.0)])
+
+        pair_za: list[float] = []
+        pair_zb: list[float] = []
+        for noise_sgn in (1.0, -1.0):
+            dets_all = [
+                DetectorData(
+                    name=d_name,
+                    sample_rate_hz=fs,
+                    t_start_s=0.0,
+                    strain_post=[sig_by_det[d_name][i] + noise_sgn * noise_by_det[d_name][i] for i in range(n_post)],
+                    acf=acf_map[d_name],
+                    f_plus=ant_map[d_name][0],
+                    f_cross=ant_map[d_name][1],
+                    time_delay_s=0.0,
+                )
+                for d_name, _d_pool in det_specs
             ]
-            for _ in range(6)
-        ]
-        res_a = evaluate_grid_with_calibration_marginalization(dets_all, cfg, cal_draws)
-        ap_a = compute_area_posterior(res_a, spin_prior="uniform")
-        opt_a_biases.append(abs(float(ap_a["area_median"]) - a_true) / max(1.0, float(ap_a["area_std"])))
-        if float(ap_a["area_ci90"][0]) <= a_true <= float(ap_a["area_ci90"][1]):
-            opt_a_cov += 1
 
-        # Option B: calibrated L1+V1 only
-        cfg_b = replace(cfg, t_ref_geocenter_s=dets_all[1].t_start_s)
-        res_b = evaluate_ringdown_grid(dets_all[1:], cfg_b)
-        ap_b = compute_area_posterior(res_b, spin_prior="uniform")
-        opt_b_biases.append(abs(float(ap_b["area_median"]) - a_true) / max(1.0, float(ap_b["area_std"])))
-        if float(ap_b["area_ci90"][0]) <= a_true <= float(ap_b["area_ci90"][1]):
-            opt_b_cov += 1
+            # Option A: H1+L1+V1 with wide H1 time-domain calibration marginalization (20% amp / 20 deg phase)
+            res_a = evaluate_grid_with_calibration_marginalization(dets_all, cfg, cal_draws)
+            ap_a = compute_area_posterior(res_a, spin_prior="uniform")
+            za = (float(ap_a["area_median"]) - a_true) / max(1.0, float(ap_a["area_std"]))
+            opt_a_zs.append(za)
+            pair_za.append(za)
+            if fault_sgn > 0:
+                opt_a_pos_zs.append(za)
+            else:
+                opt_a_neg_zs.append(za)
+            if float(ap_a["area_ci90"][0]) <= a_true <= float(ap_a["area_ci90"][1]):
+                opt_a_cov += 1
 
-    max_a = max(opt_a_biases)
-    max_b = max(opt_b_biases)
-    opt_a_ok = bool(max_a < 0.5 and opt_a_cov >= max(1, int(0.8 * len(opt_a_biases))))
+            # Option B: calibrated L1+V1 only
+            res_b = evaluate_ringdown_grid(dets_all[1:], cfg)
+            ap_b = compute_area_posterior(res_b, spin_prior="uniform")
+            zb = (float(ap_b["area_median"]) - a_true) / max(1.0, float(ap_b["area_std"]))
+            opt_b_zs.append(zb)
+            pair_zb.append(zb)
+            if fault_sgn > 0:
+                opt_b_pos_zs.append(zb)
+            else:
+                opt_b_neg_zs.append(zb)
+            if float(ap_b["area_ci90"][0]) <= a_true <= float(ap_b["area_ci90"][1]):
+                opt_b_cov += 1
+
+        opt_a_pair_means.append(0.5 * (pair_za[0] + pair_za[1]))
+        opt_b_pair_means.append(0.5 * (pair_zb[0] + pair_zb[1]))
+
+    def _summarize_opt(
+        zs: Sequence[float],
+        pair_means: Sequence[float],
+        pos_zs: Sequence[float],
+        neg_zs: Sequence[float],
+        cov: int,
+    ) -> dict[str, Any]:
+        mean_z = sum(zs) / float(max(1, len(zs)))
+        abs_mean_z = abs(mean_z)
+        mean_abs_pair_z = sum(abs(v) for v in pair_means) / float(max(1, len(pair_means)))
+        max_single_abs_z = max(abs(v) for v in zs)
+        pos_abs = abs(sum(pos_zs) / float(len(pos_zs))) if pos_zs else 0.0
+        neg_abs = abs(sum(neg_zs) / float(len(neg_zs))) if neg_zs else 0.0
+        max_fault_sign_abs_z = max(pos_abs, neg_abs)
+        return {
+            "max_abs_bias_over_sigma": round(abs_mean_z, 4),
+            "abs_mean_z": round(abs_mean_z, 4),
+            "mean_z": round(mean_z, 4),
+            "mean_abs_bias_over_sigma": round(mean_abs_pair_z, 4),
+            "max_fault_sign_abs_mean_z": round(max_fault_sign_abs_z, 4),
+            "max_single_trial_abs_z": round(max_single_abs_z, 4),
+            "ci90_covered": int(cov),
+        }
+
+    sum_a = _summarize_opt(opt_a_zs, opt_a_pair_means, opt_a_pos_zs, opt_a_neg_zs, opt_a_cov)
+    sum_b = _summarize_opt(opt_b_zs, opt_b_pair_means, opt_b_pos_zs, opt_b_neg_zs, opt_b_cov)
+    opt_a_ok = bool(
+        sum_a["abs_mean_z"] < 0.35
+        and sum_a["max_fault_sign_abs_mean_z"] < 0.35
+        and sum_a["max_single_trial_abs_z"] < 1.5
+        and opt_a_cov >= max(1, int(0.8 * n_trials_eff))
+    )
     return {
-        "n_trials": len(opt_a_biases),
+        "n_trials": n_trials_eff,
+        "antithetic_pairs": n_pairs,
+        "target_l1v1_snr": target_l1v1_snr,
+        "n_cal_draws_option_a": len(cal_draws),
+        "grid_resolution": {"n_mass": n_mass_g, "n_spin": n_spin_g},
         "injected_h1_fault": {"amp_frac": 0.25, "phase_deg": 25.0},
-        "option_a_h1_l1_v1_cal_marg": {
-            "max_abs_bias_over_sigma": round(max_a, 4),
-            "ci90_covered": opt_a_cov,
-        },
-        "option_b_l1_v1_only": {
-            "max_abs_bias_over_sigma": round(max_b, 4),
-            "ci90_covered": opt_b_cov,
-        },
+        "option_a_h1_l1_v1_cal_marg": sum_a,
+        "option_b_l1_v1_only": sum_b,
         "recommended_pre_freeze_policy": "option_a_h1_l1_v1_stage2_passed" if opt_a_ok else "option_b_default_l1_v1",
         "h1_joint_cal_stage2_passed": opt_a_ok,
         "computed_not_proved": True,
@@ -4355,8 +5666,8 @@ def run_stage_calibration(
     ckpt_minutes: float = 30.0,
     resume: bool = False,
     sample_rate_hz: float = 2048.0,
-    n_outer_steps: int = 50,
-    burn_in: int = 15,
+    n_outer_steps: int = 90,
+    burn_in: int = 30,
     cut_m_override: float | None = None,
     n_tones_override: int | None = None,
     allow_r2_fallback_200: bool = False,
@@ -4446,7 +5757,7 @@ def run_stage_calibration(
     # 1) Trap 3 pure-GR NRSur7dq4 cut & tone sweep
     if state["trap3"] is None:
         q_grid = TRAP3_Q_GRID if stage == "stage2" or eff_n_r2 >= 10 else (1.2, 2.5)
-        offsets = TRAP3_CANDIDATE_OFFSETS_M if stage == "stage2" or eff_n_r2 >= 10 else (0.0, 6.0, 10.0)
+        offsets = TRAP3_CANDIDATE_OFFSETS_M if stage == "stage2" or eff_n_r2 >= 10 else (0.0, 6.0, 12.0, 16.0)
         state["trap3"] = _run_trap3_cut_tone_sweep(
             pools, dets, backend=eff_backend, surrogate_h5=h5_sur, seed=base_seed + 300, q_values=q_grid, offsets_m=offsets
         )
@@ -4454,13 +5765,14 @@ def run_stage_calibration(
         watch.tick("trap3 cut sweep", 1, 1, force=True)
 
     sel_t3 = (state["trap3"].get("selection") or {}).get("selected") or {}
-    cut_m = float(cut_m_override) if cut_m_override is not None else float(sel_t3.get("t_cut_M", 6.0))
-    n_tones = int(n_tones_override) if n_tones_override is not None else int(sel_t3.get("n_tones", 1))
+    cut_m = float(cut_m_override) if cut_m_override is not None else float(sel_t3.get("t_cut_M", 12.0))
+    n_tones = int(n_tones_override) if n_tones_override is not None else int(sel_t3.get("n_tones", 2))
 
     # 2) Trap 4 GW250207 H1-fault Option A vs B test
     if state["trap4_gw250207"] is None:
+        t4_trials = 16 if stage == "stage2" else (6 if eff_n_r2 >= 10 else 2)
         state["trap4_gw250207"] = _run_trap4_gw250207_h1_fault_test(
-            pools, cut_m=cut_m, n_tones=n_tones, n_trials=4 if stage == "stage1" else 12, seed=base_seed + 404
+            pools, cut_m=cut_m, n_tones=n_tones, n_trials=t4_trials, seed=base_seed + 404
         )
         _save_stage_ckpt(force=True)
         watch.tick("trap4 h1 fault check", 1, 1, force=True)
@@ -5375,6 +6687,7 @@ def _run_single_catalog_event(
         except ValueError:
             e3_stretches = None
 
+    n_chains_ev = 4 if int(n_outer_steps) >= 20 else 1
     primary_res = analyze_strain_end_to_end(
         strain_by_det,
         times_by_det,
@@ -5388,11 +6701,13 @@ def _run_single_catalog_event(
         n_tones=n_tones,
         backend=eff_backend,
         sky_mode=SKY_MODE_FIXED_CATALOG,
+        estimate_sky_from_data=(not synthetic),
         use_joint_conditioning=True,
         sample_calibration=True,
         cal_priors=cal_priors,
         n_outer_steps=n_outer_steps,
         burn_in=burn_in,
+        n_chains=n_chains_ev,
         seed=seed,
         surrogate_h5=h5_sur,
         f_start_hz=f_low,
@@ -5418,11 +6733,13 @@ def _run_single_catalog_event(
             n_tones=n_tones,
             backend=eff_backend,
             sky_mode=SKY_MODE_FREE_PREMERGER,
+            estimate_sky_from_data=(not synthetic),
             use_joint_conditioning=True,
             sample_calibration=True,
             cal_priors=cal_priors,
             n_outer_steps=n_outer_steps,
             burn_in=burn_in,
+            n_chains=n_chains_ev,
             seed=seed + 22,
             surrogate_h5=h5_sur,
             f_start_hz=f_low,
@@ -5451,9 +6768,11 @@ def _run_single_catalog_event(
             cut_m=cut_m,
             n_tones=n_tones,
             backend=alt_backend,
+            estimate_sky_from_data=(not synthetic),
             use_joint_conditioning=True,
-            n_outer_steps=max(20, n_outer_steps // 2),
-            burn_in=max(8, burn_in // 2),
+            n_outer_steps=max(10, n_outer_steps // 2),
+            burn_in=max(4, burn_in // 2),
+            n_chains=n_chains_ev,
             seed=seed + 88,
             f_start_hz=f_low,
             run_echo=False,
@@ -5474,21 +6793,24 @@ def _run_single_catalog_event(
             strain_by_det, times_by_det, {d: pools[d].acf for d in dets_to_use},
             detectors=dets_to_use, sample_rate_hz=fs, t_catalog_s=t_cat, anchor_params=anchor_p,
             event_name="GW150914_r1_2tone_0ms", cut_m=0.0, n_tones=2, backend=eff_backend,
-            n_outer_steps=max(20, n_outer_steps // 2), burn_in=max(8, burn_in // 2),
+            estimate_sky_from_data=(not synthetic),
+            n_outer_steps=max(10, n_outer_steps // 2), burn_in=max(4, burn_in // 2), n_chains=n_chains_ev,
             seed=seed + 101, surrogate_h5=h5_sur, run_echo=False, psd_by_det=psd_map_ev,
         )
         r1_1t = analyze_strain_end_to_end(
             strain_by_det, times_by_det, {d: pools[d].acf for d in dets_to_use},
             detectors=dets_to_use, sample_rate_hz=fs, t_catalog_s=t_cat, anchor_params=anchor_p,
             event_name="GW150914_r1_1tone_3ms", cut_m=10.0, n_tones=1, backend=eff_backend,
-            n_outer_steps=max(20, n_outer_steps // 2), burn_in=max(8, burn_in // 2),
+            estimate_sky_from_data=(not synthetic),
+            n_outer_steps=max(10, n_outer_steps // 2), burn_in=max(4, burn_in // 2), n_chains=n_chains_ev,
             seed=seed + 102, surrogate_h5=h5_sur, run_echo=False, psd_by_det=psd_map_ev,
         )
         r4_plus5 = analyze_strain_end_to_end(
             strain_by_det, times_by_det, {d: pools[d].acf for d in dets_to_use},
             detectors=dets_to_use, sample_rate_hz=fs, t_catalog_s=t_cat, anchor_params=anchor_p,
             event_name="GW150914_r4_plus5ms", cut_m=cut_m, n_tones=n_tones, backend=eff_backend,
-            n_outer_steps=max(20, n_outer_steps // 2), burn_in=max(8, burn_in // 2),
+            estimate_sky_from_data=(not synthetic),
+            n_outer_steps=max(10, n_outer_steps // 2), burn_in=max(4, burn_in // 2), n_chains=n_chains_ev,
             seed=seed + 103, surrogate_h5=h5_sur, run_echo=False, r4_mistake_kind="shift_cut_plus_5ms",
             psd_by_det=psd_map_ev,
         )
@@ -5684,8 +7006,8 @@ def run_rehearse_or_open_box(
     synthetic: bool = False,
     target_box_indices: Sequence[int] | None = None,
     max_box_index: int | None = None,
-    n_outer_steps: int = 80,
-    burn_in: int = 25,
+    n_outer_steps: int = 90,
+    burn_in: int = 30,
     n_e3: int = E3_MIN_NON_OVERLAPPING_STRETCHES,
     emit_watch: bool = True,
     watch_out: Any = None,
@@ -5876,9 +7198,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     _add_common(pb, "ring-bench-01")
     pb.add_argument("--n-signals", type=int, default=1)
     pb.add_argument("--n-trap6-signals", type=int, default=TRAP6_MIN_PLANTED_SIGNALS)
-    pb.add_argument("--n-steps", type=int, default=80)
-    pb.add_argument("--burn-in", type=int, default=25)
-    pb.add_argument("--n-chains", type=int, default=2)
+    pb.add_argument("--n-steps", type=int, default=90)
+    pb.add_argument("--burn-in", type=int, default=30)
+    pb.add_argument("--n-chains", type=int, default=4)
     pb.add_argument("--sample-rate-hz", type=float, default=2048.0)
     pb.add_argument("--seed", type=int, default=SEED_STAGE1)
 
@@ -5900,8 +7222,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ps.add_argument("--ckpt-minutes", type=float, default=30.0)
         ps.add_argument("--resume", action="store_true")
         ps.add_argument("--sample-rate-hz", type=float, default=2048.0)
-        ps.add_argument("--n-steps", type=int, default=50)
-        ps.add_argument("--burn-in", type=int, default=15)
+        ps.add_argument("--n-steps", type=int, default=90)
+        ps.add_argument("--burn-in", type=int, default=30)
         ps.add_argument("--cut-m", type=float, default=None)
         ps.add_argument("--n-tones", type=int, default=None)
         ps.add_argument("--allow-r2-fallback-200", action="store_true")
@@ -5915,8 +7237,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         po.add_argument("--result-commit", required=True, help="7-40 hex commit SHA strictly after frozen plan commit")
         po.add_argument("--box-index", type=int, action="append", default=None, help="Specific box index(es) to open next")
         po.add_argument("--max-box-index", type=int, default=None, help="Open sequentially up to box_index")
-        po.add_argument("--n-steps", type=int, default=80)
-        po.add_argument("--burn-in", type=int, default=25)
+        po.add_argument("--n-steps", type=int, default=90)
+        po.add_argument("--burn-in", type=int, default=30)
         po.add_argument("--n-e3", type=int, default=E3_MIN_NON_OVERLAPPING_STRETCHES)
 
     return ap

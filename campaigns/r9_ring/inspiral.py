@@ -1371,6 +1371,54 @@ _NRSUR_CACHE: dict[str, Any] = {}
 _NRSUR_H5_PATH: str | None = None
 
 
+class _JaxNrsurJnpComplexShim:
+    """Compatibility wrapper replacing bare `complex`/`complexfloating` with concrete JAX complex dtypes."""
+
+    def __init__(self, real_jnp: Any, jax_mod: Any) -> None:
+        self._jnp = real_jnp
+        self._jax = jax_mod
+
+    def _complex_dtype(self) -> Any:
+        return self._jnp.complex128 if getattr(self._jax.config, "jax_enable_x64", False) else self._jnp.complex64
+
+    @property
+    def complexfloating(self) -> Any:
+        return self._complex_dtype()
+
+    def _normalize_dtype(self, dtype: Any) -> Any:
+        if dtype is complex or dtype is self._jnp.complexfloating:
+            return self._complex_dtype()
+        return dtype
+
+    def zeros(self, shape: Any, dtype: Any = None, *args: Any, **kwargs: Any) -> Any:
+        return self._jnp.zeros(shape, dtype=self._normalize_dtype(dtype), *args, **kwargs)
+
+    def ones(self, shape: Any, dtype: Any = None, *args: Any, **kwargs: Any) -> Any:
+        return self._jnp.ones(shape, dtype=self._normalize_dtype(dtype), *args, **kwargs)
+
+    def empty(self, shape: Any, dtype: Any = None, *args: Any, **kwargs: Any) -> Any:
+        return self._jnp.empty(shape, dtype=self._normalize_dtype(dtype), *args, **kwargs)
+
+    def array(self, obj: Any, dtype: Any = None, *args: Any, **kwargs: Any) -> Any:
+        return self._jnp.array(obj, dtype=self._normalize_dtype(dtype), *args, **kwargs)
+
+    def asarray(self, obj: Any, dtype: Any = None, *args: Any, **kwargs: Any) -> Any:
+        return self._jnp.asarray(obj, dtype=self._normalize_dtype(dtype), *args, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._jnp, name)
+
+
+def ensure_jaxnrsur_complex_dtype_shim(jax_nrsur_mod: Any, jax_mod: Any) -> None:
+    """Idempotently wrap `jaxnrsur.NRSur7dq4.jnp` so `wigner_d_coefficients` uses concrete JAX complex dtypes."""
+    if jax_nrsur_mod is None or jax_mod is None:
+        return
+    cur_jnp = getattr(jax_nrsur_mod, "jnp", None)
+    if cur_jnp is None or isinstance(cur_jnp, _JaxNrsurJnpComplexShim):
+        return
+    jax_nrsur_mod.jnp = _JaxNrsurJnpComplexShim(jax_mod.numpy, jax_mod)
+
+
 def set_nrsur7dq4_path(path: str | Path | None) -> None:
     """Configure an explicit local path to `NRSur7dq4.h5` (avoids network downloads)."""
     global _NRSUR_H5_PATH
@@ -1435,6 +1483,7 @@ def _nrsur7dq4_polarizations(
         jax_mod = _try_import("jax")
         np = _try_import("numpy")
         if jax_nrsur_mod is not None and jax_mod is not None and np is not None and hasattr(jax_nrsur_mod, "NRSur7dq4Model"):
+            ensure_jaxnrsur_complex_dtype_shim(jax_nrsur_mod, jax_mod)
             t_arr_m = np.asarray([(float(t) - float(params.t_c_geo)) / m_sec for t in times_geo_s], dtype=np.float64)
             if float(np.min(t_arr_m)) < -NRSUR7DQ4_START_OFFSET_M - 1e-6:
                 raise PreMergerWindowError("premerger_window_before_model_start: jaxnrsur domain exceeded")
@@ -1455,9 +1504,10 @@ def _nrsur7dq4_polarizations(
                             os.environ["HOME"] = old_home
             sur_jax = _NRSUR_CACHE["jaxnrsur"]
             jnp = jax_mod.numpy
-            p_vec = jnp.asarray([q, v1[0], v1[1], v1[2], v2[0], v2[1], v2[2]], dtype=jnp.float64)
+            f_dtype = jnp.float64 if getattr(jax_mod.config, "jax_enable_x64", False) else jnp.float32
+            p_vec = jnp.asarray([q, v1[0], v1[1], v1[2], v2[0], v2[1], v2[2]], dtype=f_dtype)
             hp_j, hx_j = sur_jax.get_waveform_geometric(
-                jnp.asarray(t_arr_m, dtype=jnp.float64),
+                jnp.asarray(t_arr_m, dtype=f_dtype),
                 p_vec,
                 theta=float(params.iota),
                 phi=float(params.phi_ref),

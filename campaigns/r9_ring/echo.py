@@ -422,6 +422,7 @@ def precompute_echo_basis(
     n_phase_quad: int = 64,
     use_joint_conditioning: bool = False,
     use_numpy: bool = True,
+    precomputed_preps: Sequence[Any] | None = None,
 ) -> EchoBasisCache:
     """Pre-whiten echo basis templates `(h_0^{(k)}, h_0^{\\perp (k)})` and exact Gram matrix."""
     if not detectors:
@@ -442,15 +443,18 @@ def precompute_echo_basis(
     phi_vals = tuple(2.0 * math.pi * i / float(n_phase_quad) for i in range(n_phase_quad))
 
     np = _lazy_numpy() if use_numpy else None
-    preps = tuple(
-        prepare_detector_whitening(
-            det,
-            t_ref_geocenter_s=primary.t_ref_geocenter_s,
-            use_joint_conditioning=use_joint_conditioning,
-            use_numpy=(np is not None),
+    if precomputed_preps is not None:
+        preps = tuple(precomputed_preps)
+    else:
+        preps = tuple(
+            prepare_detector_whitening(
+                det,
+                t_ref_geocenter_s=primary.t_ref_geocenter_s,
+                use_joint_conditioning=use_joint_conditioning,
+                use_numpy=(np is not None),
+            )
+            for det in detectors
         )
-        for det in detectors
-    )
 
     dim = 2 * k_cnt
     w_templates: list[Any] = []
@@ -774,6 +778,7 @@ def evaluate_echo_likelihood(
     r_max: float = 1.0,
     n_phase_quad: int = 64,
     basis_cache: EchoBasisCache | None = None,
+    precomputed_preps: Sequence[Any] | None = None,
     use_numpy: bool = True,
 ) -> EchoLikelihoodResult:
     """Evaluate exact echo likelihood, `log BF_echo`, `r_95`, and `Gamma_min` on multi-detector data."""
@@ -791,6 +796,7 @@ def evaluate_echo_likelihood(
             r_max=r_max,
             n_phase_quad=n_phase_quad,
             use_numpy=use_numpy,
+            precomputed_preps=precomputed_preps,
         )
     )
     if basis_cache is not None:
@@ -832,6 +838,22 @@ def evaluate_echo_marginalized_over_remnant(
     if not remnant_samples:
         raise ValueError("r9_ring_empty_remnant_samples")
     r_grid = tuple(float(r_max) * i / float(max(1, n_r - 1)) for i in range(max(2, n_r)))
+    np_mod = _lazy_numpy() if use_numpy else None
+    t_ref0 = remnant_samples[0].t_ref_geocenter_s
+    same_t_ref = all(abs(s.t_ref_geocenter_s - t_ref0) < 1e-12 for s in remnant_samples)
+    shared_preps = (
+        tuple(
+            prepare_detector_whitening(
+                det,
+                t_ref_geocenter_s=t_ref0,
+                use_joint_conditioning=False,
+                use_numpy=(np_mod is not None),
+            )
+            for det in detectors
+        )
+        if same_t_ref
+        else None
+    )
     per_sample: list[EchoLikelihoodResult] = []
     for spec in remnant_samples:
         per_sample.append(
@@ -842,6 +864,7 @@ def evaluate_echo_marginalized_over_remnant(
                 phase_mode=phase_mode,
                 r_grid=r_grid,
                 n_phase_quad=n_phase_quad,
+                precomputed_preps=shared_preps,
                 use_numpy=use_numpy,
             )
         )
@@ -883,6 +906,16 @@ def evaluate_echo_all_step_sizes(
     use_numpy: bool = True,
 ) -> dict[str, Any]:
     """Evaluate primary 1-bit step plus extra 3-bit and `8*pi` steps (`RING-PLAN.md §6`)."""
+    np_mod = _lazy_numpy() if use_numpy else None
+    shared_preps = tuple(
+        prepare_detector_whitening(
+            det,
+            t_ref_geocenter_s=primary.t_ref_geocenter_s,
+            use_joint_conditioning=False,
+            use_numpy=(np_mod is not None),
+        )
+        for det in detectors
+    )
     out: dict[str, Any] = {}
     for label, alpha in ECHO_AREA_STEPS.items():
         res = evaluate_echo_likelihood(
@@ -893,6 +926,7 @@ def evaluate_echo_all_step_sizes(
             n_r=n_r,
             r_max=r_max,
             n_phase_quad=n_phase_quad,
+            precomputed_preps=shared_preps,
             use_numpy=use_numpy,
         )
         out[label] = {

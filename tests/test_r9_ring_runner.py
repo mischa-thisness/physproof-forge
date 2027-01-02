@@ -509,6 +509,7 @@ class TestRingRunnerPipelines(unittest.TestCase):
                 sample_rate_hz=1024.0,
                 n_outer_steps=12,
                 burn_in=4,
+                n_tones_override=1,
                 emit_watch=True,
                 watch_out=buf,
             )
@@ -555,6 +556,7 @@ class TestRingRunnerPipelines(unittest.TestCase):
                 sample_rate_hz=1024.0,
                 n_outer_steps=12,
                 burn_in=4,
+                n_tones_override=1,
                 emit_watch=False,
             )
             self.assertEqual(len(rec_resumed["r2_summary"]["trials"]), 2)
@@ -703,6 +705,59 @@ class TestRingRunnerPipelines(unittest.TestCase):
                     found_echo_wave = True
             self.assertTrue(found_ev_area)
             self.assertTrue(found_echo_wave)
+
+    def test_estimate_coherent_sky_direction_and_zero_postpeak_leakage(self) -> None:
+        from campaigns.r9_ring.inspiral import InspiralParams, detector_antenna_and_delay
+        from campaigns.r9_ring.run_ring import (
+            _whiten_series_via_acf,
+            estimate_coherent_sky_direction,
+            synthesize_full_imr_detector_waveform,
+        )
+
+        # Single-detector zenith check (Trap 7)
+        t_1d = [1126259461.8 + i / 512.0 for i in range(512)]
+        z_1d = estimate_coherent_sky_direction(
+            {"L1": [0.0] * len(t_1d)},
+            {"L1": t_1d},
+            ["L1"],
+            t_catalog_s=1126259462.4,
+        )
+        self.assertEqual(z_1d["sky_source"], "single_detector_zenith")
+        self.assertIn("L1", z_1d["dt_by_det_ms"])
+
+        # Multi-detector non-GW150914 sky check + bit-exact zero post-peak leakage for Trap 2
+        fs = 1024.0
+        t0 = 1126259461.8
+        t_c = 1126259462.45
+        ra_true, dec_true, iota_true = 4.10, 0.65, 2.50
+        p_sky = InspiralParams(
+            m1_det=36.0, m2_det=29.0, chi1z=0.1, chi2z=-0.1, d_l_mpc=160.0,
+            iota=iota_true, phi_ref=0.8, psi=0.9, t_c_geo=t_c, ra=ra_true, dec=dec_true,
+        )
+        pools = build_synthetic_noise_pool(["H1", "L1"], t_merger_s=t_c, sample_rate_hz=fs, block_duration_s=32.0, seed=4242)
+        n_samp = int(round(1.2 * fs))
+        td = [t0 + i / fs for i in range(n_samp)]
+        w_map = {}
+        t_map = {"H1": td, "L1": td}
+        for d in ("H1", "L1"):
+            hd = synthesize_full_imr_detector_waveform(td, p_sky, d, backend="pn_inspiral")
+            w_map[d] = _whiten_series_via_acf(hd, pools[d].acf, fs, f_low_hz=20.0, f_high_hz=350.0)
+        est = estimate_coherent_sky_direction(w_map, t_map, ["H1", "L1"], t_catalog_s=t_c)
+        self.assertEqual(est["sky_source"], "coherent_whole_signal_sky")
+        dt_true = (
+            detector_antenna_and_delay("H1", ra_true, dec_true, 0.0, t_c)[2]
+            - detector_antenna_and_delay("L1", ra_true, dec_true, 0.0, t_c)[2]
+        ) * 1000.0
+        dt_est = est["dt_by_det_ms"]["H1"] - est["dt_by_det_ms"]["L1"]
+        self.assertLess(abs(dt_est - dt_true), 1.5)
+
+        # Trap 2 pre_peak_only must be bit-exact invariant to arbitrary corruption after t_c - 0.020 s
+        est_pre = estimate_coherent_sky_direction(w_map, t_map, ["H1", "L1"], t_catalog_s=t_c, pre_peak_only=True)
+        w_corrupt = {d: [1e9 if t > t_c - 0.020 else v for t, v in zip(td, w_map[d])] for d in ("H1", "L1")}
+        est_pre_corrupt = estimate_coherent_sky_direction(w_corrupt, t_map, ["H1", "L1"], t_catalog_s=t_c, pre_peak_only=True)
+        self.assertEqual(est_pre["sky_source"], "pre_peak_only_sky")
+        self.assertEqual(est_pre["ra_rad"], est_pre_corrupt["ra_rad"])
+        self.assertEqual(est_pre["dec_rad"], est_pre_corrupt["dec_rad"])
 
     def test_cli_main_benchmark_synthetic(self) -> None:
         parser = build_arg_parser()

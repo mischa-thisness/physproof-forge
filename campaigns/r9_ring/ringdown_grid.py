@@ -1306,9 +1306,13 @@ def evaluate_grid_with_calibration_marginalization(
     if np is not None:
         stack_z = np.stack([np.asarray(r.log_z_grid, dtype=np.float64) for r in sub_results], axis=0)
         m_max = np.max(stack_z, axis=0)
-        log_z_marg = m_max + np.log(np.sum(np.exp(stack_z - m_max[None, :, :]), axis=0)) - log_n
+        finite_mask = np.isfinite(m_max)
+        safe_m = np.where(finite_mask, m_max, 0.0)
+        shifted = np.where(np.isfinite(stack_z), stack_z - safe_m[None, :, :], -np.inf)
+        sum_exp = np.sum(np.exp(shifted), axis=0)
+        log_z_marg = np.where(finite_mask, safe_m + np.log(np.maximum(1e-300, sum_exp)) - log_n, -np.inf)
         log_l0 = sub_results[0].log_l0
-        log_bf_marg = log_z_marg - log_l0
+        log_bf_marg = np.where(finite_mask, log_z_marg - log_l0, -np.inf)
         snr_mean = np.mean(np.stack([np.asarray(r.snr_grid, dtype=np.float64) for r in sub_results], axis=0), axis=0)
         best_flat = int(np.argmax(log_bf_marg))
         best_im, best_ic = divmod(best_flat, n_c)
