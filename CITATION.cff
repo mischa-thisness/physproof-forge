@@ -421,3 +421,15 @@ references:
     url: "https://physproof.thisness.us/papers/two-programs-kept-apart.pdf"
     license: CC-BY-4.0
     scope: "Companion unreviewed Zenodo preprint (CC BY 4.0) in the PhysProof Zenodo community reporting Lean 4 noninterference and progress proofs down to RISC-V Verilog text (concept DOI 10.5281/zenodo.25858983)."
+  - type: unpublished
+    title: "What a proof checker does not check: an audit of our own Lean library"
+    authors:
+      - name: Mischa
+        website: "https://github.com/mischa-thisness"
+        orcid: "https://orcid.org/0009-0007-6862-8864"
+    year: 2027
+    date-released: 2027-01-01
+    doi: "10.5281/zenodo.25883744"
+    url: "https://physproof.thisness.us/papers/library-audit-paper.pdf"
+    license: CC-BY-4.0
+    scope: "Companion unreviewed Zenodo preprint (CC BY 4.0) in the PhysProof Zenodo community reporting an audit by AI readers of 275 headline theorems in PhysProof, with its 338 findings as open data. No person has checked the texts (concept DOI 10.5281/zenodo.25883743)."
