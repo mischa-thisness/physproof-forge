@@ -150,6 +150,7 @@ from campaigns.r9_ring.qnm import (
     echo_delay_s,
     kerr_area_geom_msun2,
     kerr_mass_from_area_geom,
+    kerr_qnm_physical,
     line_width_lower_bound_hz,
 )
 from campaigns.r9_ring.ringdown_grid import (
@@ -768,21 +769,39 @@ def load_gwosc_hdf5_offsource_pool(
     if not blocks:
         raise ValueError(f"ring_runner_no_clean_offsource_blocks for {detector}")
 
-    # Build median Welch PSD segments across clean off-source blocks
+    # Sort blocks chronologically and deduplicate any overlapping GPS intervals across files
+    blocks.sort(key=lambda b: (b.t_start_s, b.t_end_s))
+    dedup_blocks: list[ConditionedStretch] = []
+    for blk in blocks:
+        if not dedup_blocks or blk.t_start_s >= dedup_blocks[-1].t_end_s - 1e-6:
+            dedup_blocks.append(blk)
+        elif blk.t_end_s > dedup_blocks[-1].t_end_s + 1.0:
+            # Trim overlapping prefix cleanly
+            trim_n = int(math.ceil((dedup_blocks[-1].t_end_s - blk.t_start_s) * blk.sample_rate_hz))
+            if trim_n < len(blk.samples) - int(round(seg_duration_s * blk.sample_rate_hz)):
+                sub_s = blk.samples[trim_n:]
+                nb_start = blk.t_start_s + trim_n / blk.sample_rate_hz
+                dedup_blocks.append(
+                    replace(blk, t_start_s=nb_start, t_end_s=nb_start + len(sub_s) / blk.sample_rate_hz, samples=sub_s)
+                )
+    blocks = dedup_blocks
+
+    # Build median Welch PSD segments evenly strided across ALL clean off-source blocks
     seg_n = int(round(seg_duration_s * fs_eff_final))
-    psd_segs: list[tuple[float, float, Any]] = []
-    psd_bounds: list[tuple[float, float]] = []
+    all_candidates: list[tuple[float, float, Any]] = []
     for blk in blocks:
         n_fit = len(blk.samples) // seg_n
         for k in range(n_fit):
-            if len(psd_segs) >= max_psd_segments:
-                break
             s0 = blk.t_start_s + k * seg_duration_s
             s1 = s0 + seg_duration_s
-            psd_segs.append((s0, s1, blk.samples[k * seg_n : (k + 1) * seg_n]))
-            psd_bounds.append((s0, s1))
-        if len(psd_segs) >= max_psd_segments:
-            break
+            all_candidates.append((s0, s1, blk.samples[k * seg_n : (k + 1) * seg_n]))
+    eff_max_segs = max(int(max_psd_segments), 256)
+    if len(all_candidates) <= eff_max_segs:
+        psd_segs = all_candidates
+    else:
+        step = len(all_candidates) / float(eff_max_segs)
+        psd_segs = [all_candidates[min(len(all_candidates) - 1, int(i * step))] for i in range(eff_max_segs)]
+    psd_bounds = [(s[0], s[1]) for s in psd_segs]
 
     assert_trap5_noise_exclusion(
         {detector: psd_bounds},
@@ -1392,6 +1411,152 @@ class FastPreMergerResult:
     resumed_from_step: int = 0
     checkpoint_saves: int = 0
     config_hash: str = ""
+    diagnostics: dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+def sample_isotropic_3d_spin(rng: random.Random, *, max_mag: float = 0.65) -> tuple[float, float, float]:
+    """Draw a 3D spin vector with uniform magnitude in `[0, max_mag]` and isotropic orientation."""
+    a = rng.uniform(0.0, float(max_mag))
+    cos_t = rng.uniform(-1.0, 1.0)
+    sin_t = math.sqrt(max(0.0, 1.0 - cos_t * cos_t))
+    phi = rng.uniform(0.0, 2.0 * math.pi)
+    return (a * sin_t * math.cos(phi), a * sin_t * math.sin(phi), a * cos_t)
+
+
+def _clamp_spin_vec(vec: tuple[float, float, float], max_mag: float) -> tuple[float, float, float]:
+    mag = math.sqrt(vec[0] * vec[0] + vec[1] * vec[1] + vec[2] * vec[2])
+    if mag <= max_mag or mag <= 1e-12:
+        return vec
+    scale = float(max_mag) / mag
+    return (vec[0] * scale, vec[1] * scale, vec[2] * scale)
+
+
+def jitter_anchor_from_truth(
+    true_p: InspiralParams,
+    rng: random.Random,
+    *,
+    max_spin_mag: float = 0.72,
+) -> InspiralParams:
+    """Perturb planted truth with realistic catalog-like jitter so inference NEVER initializes at truth."""
+    mtot_true = true_p.total_mass_det()
+    q_true = max(true_p.m1_det, true_p.m2_det) / min(true_p.m1_det, true_p.m2_det)
+    mtot_j = max(12.0, mtot_true * (1.0 + rng.uniform(-0.12, 0.12)))
+    q_j = max(1.01, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.10, q_true + rng.uniform(-0.25, 0.25)))
+    m1_j = mtot_j * q_j / (1.0 + q_j)
+    m2_j = mtot_j / (1.0 + q_j)
+
+    c1_j = _clamp_spin_vec(
+        (
+            float(true_p.chi1x) + rng.uniform(-0.25, 0.25),
+            float(true_p.chi1y) + rng.uniform(-0.25, 0.25),
+            float(true_p.chi1z) + rng.uniform(-0.25, 0.25),
+        ),
+        max_spin_mag,
+    )
+    c2_j = _clamp_spin_vec(
+        (
+            float(true_p.chi2x) + rng.uniform(-0.25, 0.25),
+            float(true_p.chi2y) + rng.uniform(-0.25, 0.25),
+            float(true_p.chi2z) + rng.uniform(-0.25, 0.25),
+        ),
+        max_spin_mag,
+    )
+    iota_j = max(0.12, min(math.pi - 0.12, float(true_p.iota) + rng.uniform(-0.25, 0.25)))
+    psi_j = (float(true_p.psi) + rng.uniform(-0.35, 0.35)) % math.pi
+    t_c_j = float(true_p.t_c_geo) + rng.uniform(-0.0025, 0.0025)
+    d_l_j = max(50.0, float(true_p.d_l_mpc) * (1.0 + rng.uniform(-0.15, 0.15)))
+    phi_j = rng.uniform(0.0, 2.0 * math.pi)
+    return dataclasses.replace(
+        true_p,
+        m1_det=m1_j,
+        m2_det=m2_j,
+        chi1x=c1_j[0],
+        chi1y=c1_j[1],
+        chi1z=c1_j[2],
+        chi2x=c2_j[0],
+        chi2y=c2_j[1],
+        chi2z=c2_j[2],
+        d_l_mpc=d_l_j,
+        iota=iota_j,
+        phi_ref=phi_j,
+        psi=psi_j,
+        t_c_geo=t_c_j,
+    )
+
+
+def compute_split_rhat_and_ess(chain_traces: Sequence[Sequence[float]]) -> dict[str, float]:
+    """Pure-Python Vehtari/Gelman-Rubin split-Rhat and Geyer initial-positive-sequence ESS."""
+    non_empty = [[float(v) for v in tr] for tr in chain_traces if len(tr) > 0]
+    if not non_empty:
+        return {"split_rhat": float("nan"), "ess": 0.0, "n_chains": 0.0, "n_split_chains": 0.0, "n_per_split": 0.0}
+    total_draws = sum(len(tr) for tr in non_empty)
+    min_len = min(len(tr) for tr in non_empty)
+    half = min_len // 2
+    if half < 2:
+        return {
+            "split_rhat": 1.0,
+            "ess": float(total_draws),
+            "n_chains": float(len(non_empty)),
+            "n_split_chains": float(len(non_empty)),
+            "n_per_split": float(min_len),
+        }
+
+    # Split each chain into two equal halves of length `half`
+    splits: list[list[float]] = []
+    for tr in non_empty:
+        splits.append(tr[:half])
+        splits.append(tr[half : 2 * half])
+    m = len(splits)
+    n = half
+
+    means = [sum(ch) / float(n) for ch in splits]
+    grand_mean = sum(means) / float(m)
+    b_var = (float(n) / float(max(1, m - 1))) * sum((mu - grand_mean) ** 2 for mu in means)
+    s2 = [sum((x - mu) ** 2 for x in ch) / float(n - 1) for ch, mu in zip(splits, means)]
+    w_var = sum(s2) / float(m)
+    if w_var <= 1e-30:
+        return {
+            "split_rhat": 1.0 if b_var <= 1e-30 else 1.5,
+            "ess": float(m * n) if b_var <= 1e-30 else float(m),
+            "n_chains": float(len(non_empty)),
+            "n_split_chains": float(m),
+            "n_per_split": float(n),
+        }
+
+    var_hat = ((n - 1.0) / float(n)) * w_var + (1.0 / float(n)) * b_var
+    rhat = math.sqrt(max(1.0, var_hat / w_var))
+
+    # Multi-chain lag autocovariances + Geyer's initial positive sequence
+    max_lag = min(n - 1, 64)
+    rho: list[float] = [1.0]
+    for lag in range(1, max_lag + 1):
+        gamma_sum = 0.0
+        for ch, mu in zip(splits, means):
+            gamma_sum += sum((ch[i] - mu) * (ch[i + lag] - mu) for i in range(n - lag)) / float(n)
+        gamma_mean = gamma_sum / float(m)
+        rho_t = 1.0 - (w_var - gamma_mean) / max(1e-30, var_hat)
+        rho.append(max(-1.0, min(1.0, rho_t)))
+
+    tau_sum = 0.0
+    k = 0
+    prev_pair = math.inf
+    while 2 * k + 1 < len(rho):
+        pair = rho[2 * k] + rho[2 * k + 1]
+        if pair <= 0.0:
+            break
+        pair = min(pair, prev_pair)
+        tau_sum += pair
+        prev_pair = pair
+        k += 1
+    tau = max(1.0, -1.0 + 2.0 * tau_sum)
+    ess = min(float(m * n), float(m * n) / tau)
+    return {
+        "split_rhat": round(float(rhat), 4),
+        "ess": round(float(ess), 2),
+        "n_chains": float(len(non_empty)),
+        "n_split_chains": float(m),
+        "n_per_split": float(n),
+    }
 
 
 def _summarize_samples_1d(vals: Sequence[float]) -> dict[str, float]:
@@ -1488,8 +1653,9 @@ def run_fast_premerger_inference(
 ) -> FastPreMergerResult:
     """Scale-invariant Metropolis-within-Gibbs pre-merger sampler with exact `(d_L, phi_ref)` marginalization.
 
-    Outer step updates `(q, chi1z, chi2z)` calling real `NRSur7dq4` ONCE per proposal (`ell_max=4`
-    for all 21 modes), caching dimensionless `h_{lm}(t_M)`. Inner fast steps update
+    Outer step updates full 7D precessing intrinsic parameters
+    `(q, chi1x, chi1y, chi1z, chi2x, chi2y, chi2z)` calling real `NRSur7dq4` ONCE per proposal
+    (`ell_max=4` for all 21 modes), caching dimensionless `h_{lm}(t_M)`. Inner fast steps update
     `(M_tot, dt_c_ms, iota, psi, [ra, dec], [delta_a_d, delta_phi_d])` reusing the cached mode table
     (ZERO extra `NRSur7dq4` calls) with exact analytic 2-quadrature marginalization over `(d_L, phi_ref)`.
     Supports atomic checkpointing (`tmp -> fsync -> os.replace`) and bit-exact `--resume`.
@@ -1550,8 +1716,8 @@ def run_fast_premerger_inference(
             cp = eff_cal_priors[d]
             inner_scales.extend([0.35 * cp.sigma_a, 0.35 * cp.sigma_phi_rad])
 
-    outer_names = ["q", "chi1z", "chi2z"]
-    outer_scales = [0.06, 0.06, 0.06]
+    outer_names = ["q", "chi1x", "chi1y", "chi1z", "chi2x", "chi2y", "chi2z"]
+    outer_scales = [0.06, 0.08, 0.08, 0.06, 0.08, 0.08, 0.06]
 
     cfg_hash = hashlib.sha256(
         json.dumps(
@@ -1567,6 +1733,7 @@ def run_fast_premerger_inference(
                 "seed": seed,
                 "ell_max": ell_max,
                 "detectors": detectors,
+                "outer_names": outer_names,
             },
             sort_keys=True,
         ).encode("utf-8")
@@ -1576,13 +1743,18 @@ def run_fast_premerger_inference(
     like_evals = 0
 
     def _prior_outer(o_vec: Sequence[float]) -> float:
-        qv, c1, c2 = float(o_vec[0]), float(o_vec[1]), float(o_vec[2])
+        qv = float(o_vec[0])
+        c1x, c1y, c1z = float(o_vec[1]), float(o_vec[2]), float(o_vec[3])
+        c2x, c2y, c2z = float(o_vec[4]), float(o_vec[5]), float(o_vec[6])
         if qv < 1.0 or qv > NRSUR7DQ4_MAX_MASS_RATIO:
             return -math.inf
         spin_cap = 0.80 if use_nrsur_modes else 0.95
-        if abs(c1) >= spin_cap or abs(c2) >= spin_cap:
+        a1 = math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z)
+        a2 = math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z)
+        if a1 >= spin_cap or a2 >= spin_cap:
             return -math.inf
-        return 0.0
+        # Isotropic orientation + uniform spin magnitude prior p(a, Omega) da dOmega -> Jacobian a^{-2}
+        return -2.0 * math.log(max(a1, 0.05)) - 2.0 * math.log(max(a2, 0.05))
 
     def _prior_inner(o_vec: Sequence[float], i_vec: Sequence[float]) -> float:
         kv = dict(zip(inner_names, i_vec))
@@ -1617,10 +1789,12 @@ def run_fast_premerger_inference(
         nonlocal nrsur_evals
         if not use_nrsur_modes:
             return None
-        qv, c1, c2 = float(o_vec[0]), float(o_vec[1]), float(o_vec[2])
+        qv = float(o_vec[0])
+        c1 = (float(o_vec[1]), float(o_vec[2]), float(o_vec[3]))
+        c2 = (float(o_vec[4]), float(o_vec[5]), float(o_vec[6]))
         nrsur_evals += 1
         return evaluate_nrsur7dq4_mode_table(
-            qv, (0.0, 0.0, c1), (0.0, 0.0, c2), t_m_grid, ell_max=ell_max, surrogate_h5=surrogate_h5
+            qv, c1, c2, t_m_grid, ell_max=ell_max, surrogate_h5=surrogate_h5
         )
 
     def _eval_marg_logpost(
@@ -1636,7 +1810,9 @@ def run_fast_premerger_inference(
             return (-math.inf, None)
         kv = dict(zip(inner_names, i_vec))
         mtot = float(kv["m_tot_det"])
-        qv, c1, c2 = float(o_vec[0]), float(o_vec[1]), float(o_vec[2])
+        qv = float(o_vec[0])
+        c1x, c1y, c1z = float(o_vec[1]), float(o_vec[2]), float(o_vec[3])
+        c2x, c2y, c2z = float(o_vec[4]), float(o_vec[5]), float(o_vec[6])
         m1 = mtot * qv / (1.0 + qv)
         m2 = mtot / (1.0 + qv)
         t_c = float(anchor_params.t_c_geo) + 1e-3 * float(kv["dt_c_ms"])
@@ -1702,7 +1878,10 @@ def run_fast_premerger_inference(
                 g11 += float(g_d[1, 1])
         else:
             p0 = InspiralParams(
-                m1_det=m1, m2_det=m2, chi1z=c1, chi2z=c2, d_l_mpc=d_ref_mpc,
+                m1_det=m1, m2_det=m2,
+                chi1x=c1x, chi1y=c1y, chi1z=c1z,
+                chi2x=c2x, chi2y=c2y, chi2z=c2z,
+                d_l_mpc=d_ref_mpc,
                 iota=iota, phi_ref=0.0, psi=psi, t_c_geo=t_c, ra=ra, dec=dec, cal_shifts=cal_map,
             )
             p1 = dataclasses.replace(p0, phi_ref=0.25 * math.pi)
@@ -1762,10 +1941,12 @@ def run_fast_premerger_inference(
     rng = random.Random(int(seed))
     q_init = max(1.001, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.05, max(anchor_params.m1_det, anchor_params.m2_det) / min(anchor_params.m1_det, anchor_params.m2_det)))
     spin_cap = 0.78 if use_nrsur_modes else 0.90
+    c1_init = _clamp_spin_vec((float(anchor_params.chi1x), float(anchor_params.chi1y), float(anchor_params.chi1z)), spin_cap - 0.02)
+    c2_init = _clamp_spin_vec((float(anchor_params.chi2x), float(anchor_params.chi2y), float(anchor_params.chi2z)), spin_cap - 0.02)
     base_outer = [
         q_init,
-        max(-spin_cap, min(spin_cap, float(anchor_params.chi1z))),
-        max(-spin_cap, min(spin_cap, float(anchor_params.chi2z))),
+        c1_init[0], c1_init[1], c1_init[2],
+        c2_init[0], c2_init[1], c2_init[2],
     ]
     base_inner_map: dict[str, float] = {
         "m_tot_det": m_tot_anchor,
@@ -1780,6 +1961,38 @@ def run_fast_premerger_inference(
         base_inner_map[f"delta_a_{d}"] = float(da0)
         base_inner_map[f"delta_phi_{d}"] = float(dp0)
     base_inner = [base_inner_map[nm] for nm in inner_names]
+
+    # Data-driven coarse MLE centering for (m_tot_det, dt_c_ms) using ONLY observed data (ZERO oracle info!)
+    # Costs 1 NRSur7dq4 call + ~0.01 s so dispersed chains initialize in the posterior typical set even from ±12% jitter.
+    if not resume:
+        mc_init = _eval_modes_for_outer(base_outer)
+        best_lp_c, _ = _eval_marg_logpost(base_outer, base_inner, mc_init)
+        best_mtot_c = float(base_inner[0])
+        best_dt_c = float(base_inner[1])
+        for m_frac in (0.82, 0.88, 0.94, 1.0, 1.06, 1.12, 1.18):
+            m_try = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, m_tot_anchor * m_frac))
+            for dt_try in (-3.0, -1.5, 0.0, 1.5, 3.0):
+                ip_try = list(base_inner)
+                ip_try[0] = m_try
+                ip_try[1] = dt_try
+                lp_try, _ = _eval_marg_logpost(base_outer, ip_try, mc_init)
+                if math.isfinite(lp_try) and lp_try > best_lp_c:
+                    best_lp_c = lp_try
+                    best_mtot_c = m_try
+                    best_dt_c = dt_try
+        # Fine local polish around coarse data-driven MLE
+        for dm in (-2.5, -1.0, 0.0, 1.0, 2.5):
+            for ddt in (-0.8, 0.0, 0.8):
+                ip_try = list(base_inner)
+                ip_try[0] = max(m_tot_lo + 0.5, min(m_tot_hi - 0.5, best_mtot_c + dm))
+                ip_try[1] = max(-40.0, min(40.0, best_dt_c + ddt))
+                lp_try, _ = _eval_marg_logpost(base_outer, ip_try, mc_init)
+                if math.isfinite(lp_try) and lp_try > best_lp_c:
+                    best_lp_c = lp_try
+                    best_mtot_c = ip_try[0]
+                    best_dt_c = ip_try[1]
+        base_inner[0] = best_mtot_c
+        base_inner[1] = best_dt_c
 
     resumed_from = 0
     ckpt_saves = 0
@@ -1815,19 +2028,44 @@ def run_fast_premerger_inference(
         mode_caches = []
         outer_sc = [list(outer_scales) for _ in range(n_chains)]
         inner_sc = [list(inner_scales) for _ in range(n_chains)]
-        for c_idx in range(n_chains):
+        # Disperse EVERY chain (c_idx >= 0, including chain 0) around anchor_params
+        for _c_idx in range(n_chains):
             op = list(base_outer)
             ip = list(base_inner)
-            if c_idx > 0:
+            mc = None
+            lp_v = -math.inf
+            for _attempt in range(8):
+                cand_c1 = _clamp_spin_vec(
+                    (
+                        base_outer[1] + rng.gauss(0.0, 0.08),
+                        base_outer[2] + rng.gauss(0.0, 0.08),
+                        base_outer[3] + rng.gauss(0.0, 0.08),
+                    ),
+                    spin_cap - 0.03,
+                )
+                cand_c2 = _clamp_spin_vec(
+                    (
+                        base_outer[4] + rng.gauss(0.0, 0.08),
+                        base_outer[5] + rng.gauss(0.0, 0.08),
+                        base_outer[6] + rng.gauss(0.0, 0.08),
+                    ),
+                    spin_cap - 0.03,
+                )
                 cand_o = [
-                    max(1.001, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.05, op[0] + rng.gauss(0.0, 0.04))),
-                    max(-spin_cap, min(spin_cap, op[1] + rng.gauss(0.0, 0.04))),
-                    max(-spin_cap, min(spin_cap, op[2] + rng.gauss(0.0, 0.04))),
+                    max(1.001, min(NRSUR7DQ4_MAX_MASS_RATIO - 0.05, base_outer[0] + rng.gauss(0.0, 0.06))),
+                    cand_c1[0], cand_c1[1], cand_c1[2],
+                    cand_c2[0], cand_c2[1], cand_c2[2],
                 ]
-                if math.isfinite(_prior_outer(cand_o)):
-                    op = cand_o
-            mc = _eval_modes_for_outer(op)
-            lp_v, _ = _eval_marg_logpost(op, ip, mc)
+                cand_i = [
+                    base_inner[k] + rng.gauss(0.0, 1.5 * inner_scales[k])
+                    for k in range(len(inner_names))
+                ]
+                if math.isfinite(_prior_outer(cand_o)) and math.isfinite(_prior_inner(cand_o, cand_i)):
+                    cand_mc = _eval_modes_for_outer(cand_o)
+                    cand_lp, _ = _eval_marg_logpost(cand_o, cand_i, cand_mc)
+                    if math.isfinite(cand_lp):
+                        op, ip, mc, lp_v = cand_o, cand_i, cand_mc, cand_lp
+                        break
             if not math.isfinite(lp_v):
                 op = list(base_outer)
                 ip = list(base_inner)
@@ -1868,13 +2106,14 @@ def run_fast_premerger_inference(
 
     for step in range(step_start, target_step):
         for c_idx in range(n_chains):
-            # 1) Outer intrinsic block: (q, chi1z, chi2z) -> 1 NRSur7dq4 call
+            # 1) Outer 7D precessing intrinsic block: joint Gaussian proposal moving ALL 7 coordinates
+            #    (q, chi1x, chi1y, chi1z, chi2x, chi2y, chi2z) with 1 NRSur7dq4 call per outer step.
             op = outer_pos[c_idx]
             ip = inner_pos[c_idx]
             osc = outer_sc[c_idx]
-            j_o = rng.randrange(len(outer_names))
-            cand_o = list(op)
-            cand_o[j_o] = op[j_o] + rng.gauss(0.0, osc[j_o])
+            dim_out = len(outer_names)
+            step_scale = 1.0 / math.sqrt(float(dim_out))
+            cand_o = [op[k] + rng.gauss(0.0, osc[k] * step_scale) for k in range(dim_out)]
             proposed += 1
             acc_o = False
             if math.isfinite(_prior_outer(cand_o)):
@@ -1890,8 +2129,10 @@ def run_fast_premerger_inference(
                     accepted += 1
                     acc_o = True
             if step < burn_in:
-                gain = 0.08 / math.sqrt(step + 8.0)
-                osc[j_o] = max(0.005, min(0.5, osc[j_o] * math.exp(gain * ((1.0 if acc_o else 0.0) - 0.30))))
+                gain = 0.12 / math.sqrt(step + 6.0)
+                mult_o = math.exp(gain * ((1.0 if acc_o else 0.0) - 0.28))
+                for k in range(dim_out):
+                    osc[k] = max(0.005, min(0.6, osc[k] * mult_o))
 
             # 2) Inner fast block: (M_tot, dt_c_ms, iota, psi, [ra, dec], [cal]) -> ZERO NRSur7dq4 calls
             isc = inner_sc[c_idx]
@@ -1922,12 +2163,13 @@ def run_fast_premerger_inference(
                     if j2 >= 0:
                         isc[j2] = max(1e-4 * inner_scales[j2], min(5.0 * inner_scales[j2], isc[j2] * mult))
 
-            # Record post-burn-in thinned draw including exact conditional (a_c, a_s) draw
+            # Record post-burn-in thinned draw including chain id and exact conditional (a_c, a_s) draw
             if step >= burn_in and ((step - burn_in) % thin == 0):
                 z0 = rng.gauss(0.0, 1.0)
                 z1 = rng.gauss(0.0, 1.0)
                 saved_draws.append(
                     {
+                        "chain": int(c_idx),
                         "outer": list(outer_pos[c_idx]),
                         "inner": list(inner_pos[c_idx]),
                         "z_quad": [z0, z1],
@@ -1948,9 +2190,10 @@ def run_fast_premerger_inference(
     if checkpoint_path is not None:
         _save_ckpt(target_step)
 
-    # Materialize posterior samples, remnant predictions, and exact pre-merger residuals (up to 32 draws for Schur)
-    draws_to_use = saved_draws if saved_draws else [{"outer": outer_pos[0], "inner": inner_pos[0], "z_quad": [0.0, 0.0]}]
+    # Materialize posterior samples, remnant predictions, chain traces, and exact pre-merger residuals
+    draws_to_use = saved_draws if saved_draws else [{"chain": 0, "outer": outer_pos[0], "inner": inner_pos[0], "z_quad": [0.0, 0.0]}]
     samples: list[dict[str, float]] = []
+    sample_chain_ids: list[int] = []
     residuals_list: list[dict[str, list[float]]] = []
     res_stride = max(1, len(draws_to_use) // 24)
 
@@ -1959,10 +2202,12 @@ def run_fast_premerger_inference(
         ip = dr["inner"]
         kv = dict(zip(inner_names, ip))
         mtot = float(kv["m_tot_det"])
-        qv, c1, c2 = float(op[0]), float(op[1]), float(op[2])
+        qv = float(op[0])
+        c1x, c1y, c1z = float(op[1]), float(op[2]), float(op[3])
+        c2x, c2y, c2z = float(op[4]), float(op[5]), float(op[6])
         m1 = mtot * qv / (1.0 + qv)
         m2 = mtot / (1.0 + qv)
-        rem = remnant_predict(m1, m2, c1, c2, backend="uib2016")
+        rem = remnant_predict(m1, m2, (c1x, c1y, c1z), (c2x, c2y, c2z), backend="uib2016")
         if rem.delta_a_pred_geom <= 0.0:
             continue
         row: dict[str, float] = {
@@ -1970,8 +2215,14 @@ def run_fast_premerger_inference(
             "m2_det": m2,
             "m_tot_det": mtot,
             "q": qv,
-            "chi1z": c1,
-            "chi2z": c2,
+            "chi1x": c1x,
+            "chi1y": c1y,
+            "chi1z": c1z,
+            "chi2x": c2x,
+            "chi2y": c2y,
+            "chi2z": c2z,
+            "chi1_mag": math.sqrt(c1x * c1x + c1y * c1y + c1z * c1z),
+            "chi2_mag": math.sqrt(c2x * c2x + c2y * c2y + c2z * c2z),
             "dt_c_ms": float(kv["dt_c_ms"]),
             "iota": float(kv["iota"]),
             "psi": float(kv["psi"]),
@@ -1985,6 +2236,7 @@ def run_fast_premerger_inference(
             "A_pred_km2": rem.a_pred_km2,
         }
         samples.append(row)
+        sample_chain_ids.append(int(dr.get("chain", 0)))
 
         if idx_d % res_stride == 0 and len(residuals_list) < 24:
             mc = _eval_modes_for_outer(op) if use_nrsur_modes else None
@@ -2008,8 +2260,34 @@ def run_fast_premerger_inference(
     if not samples:
         raise ValueError("ring_runner_no_valid_premerger_samples")
 
-    summary_keys = ("m1_det", "m2_det", "chi1z", "chi2z", "M_f_pred", "chi_f_pred", "A_before_geom", "A_pred_geom")
+    summary_keys = (
+        "m1_det", "m2_det", "chi1x", "chi1y", "chi1z", "chi2x", "chi2y", "chi2z",
+        "M_f_pred", "chi_f_pred", "A_before_geom", "A_pred_geom",
+    )
     rem_summary = {k: _summarize_samples_1d([s[k] for s in samples]) for k in summary_keys}
+
+    # Compute split-Rhat and ESS convergence diagnostics across chains
+    diag_keys = ("m_tot_det", "q", "chi1z", "chi2z", "M_f_pred", "chi_f_pred", "A_before_geom", "A_pred_geom")
+    per_param_diag: dict[str, dict[str, float]] = {}
+    max_rhat = 1.0
+    min_ess = float(len(samples))
+    for dk in diag_keys:
+        by_chain: list[list[float]] = [[] for _ in range(max(1, n_chains))]
+        for row, cid in zip(samples, sample_chain_ids):
+            by_chain[min(len(by_chain) - 1, max(0, cid))].append(row[dk])
+        d_res = compute_split_rhat_and_ess(by_chain)
+        per_param_diag[dk] = d_res
+        if math.isfinite(d_res["split_rhat"]):
+            max_rhat = max(max_rhat, d_res["split_rhat"])
+        min_ess = min(min_ess, d_res["ess"])
+    diagnostics = {
+        "n_chains": int(n_chains),
+        "total_draws": len(samples),
+        "max_split_rhat": round(max_rhat, 4),
+        "min_ess": round(min_ess, 2),
+        "per_param": per_param_diag,
+    }
+
     return FastPreMergerResult(
         backend=eff_backend,
         sky_mode=sky_mode,
@@ -2027,6 +2305,7 @@ def run_fast_premerger_inference(
         resumed_from_step=resumed_from,
         checkpoint_saves=ckpt_saves,
         config_hash=cfg_hash,
+        diagnostics=diagnostics,
     )
 
 
@@ -2158,6 +2437,7 @@ def analyze_strain_end_to_end(
     e3_background_stats_sorted: Sequence[float] | None = None,
     run_echo: bool = True,
     r4_mistake_kind: str | None = None,
+    r4_psd_precontaminated: bool = False,
     n_mass_grid: int = 26,
     n_spin_grid: int = 18,
     n_schur_draws: int = 10,
@@ -2171,6 +2451,21 @@ def analyze_strain_end_to_end(
     dt = 1.0 / fs
     dets = list(detectors)
 
+    # For R4 flip_detector_sign, flip L1 consistently across the FULL strain (pre + post) so a genuine
+    # inverted-polarity detector calibration bug is tested without artificial Schur cut-discontinuity.
+    r4_full_strain_info: dict[str, Any] | None = None
+    if r4_mistake_kind == "flip_detector_sign":
+        flip_det = "L1" if "L1" in dets else (dets[1] if len(dets) >= 2 else dets[0])
+        strain_by_det = {
+            d: ([-float(v) for v in strain_by_det[d]] if d == flip_det else strain_by_det[d])
+            for d in dets
+        }
+        r4_full_strain_info = {
+            "mistake_kind": "flip_detector_sign",
+            "flipped_detector": flip_det,
+            "applied_to_full_strain": True,
+        }
+
     # 1) Deterministic data-driven t_peak (ZERO oracle peak time!) using true PSD-whitened strain
     whitened_by_det: dict[str, list[float]] = {}
     whitened_for_peak: list[list[float]] = []
@@ -2178,7 +2473,11 @@ def analyze_strain_end_to_end(
     delays_s: list[float] = []
     antennas: dict[str, tuple[float, float, float]] = {}
     rem_est_for_band = remnant_predict(
-        anchor_params.m1_det, anchor_params.m2_det, anchor_params.chi1z, anchor_params.chi2z, backend="uib2016"
+        anchor_params.m1_det,
+        anchor_params.m2_det,
+        (anchor_params.chi1x, anchor_params.chi1y, anchor_params.chi1z),
+        (anchor_params.chi2x, anchor_params.chi2y, anchor_params.chi2z),
+        backend="uib2016",
     )
     f_band_hi = min(0.85 * 0.5 * fs, max(350.0, 2.2 * (12000.0 / max(10.0, rem_est_for_band.m_final))))
     for d in dets:
@@ -2209,7 +2508,11 @@ def analyze_strain_end_to_end(
     # 2) Safe pre-merger windowing (strict zero-padding & zero-post-cut guards)
     m_tot_ref = anchor_params.total_mass_det()
     rem_anchor = remnant_predict(
-        anchor_params.m1_det, anchor_params.m2_det, anchor_params.chi1z, anchor_params.chi2z, backend="uib2016"
+        anchor_params.m1_det,
+        anchor_params.m2_det,
+        (anchor_params.chi1x, anchor_params.chi1y, anchor_params.chi1z),
+        (anchor_params.chi2x, anchor_params.chi2y, anchor_params.chi2z),
+        backend="uib2016",
     )
     t_mf_s = rem_anchor.m_final * G_MSUN_OVER_C3_S
     t_pre_end_geo = t_peak_geo - float(pre_gap_m) * (m_tot_ref * T_MSUN_S)
@@ -2322,13 +2625,23 @@ def analyze_strain_end_to_end(
 
     r4_info: dict[str, Any] | None = None
     if r4_mistake_kind is not None:
-        post_dets, grid_cfg, r4_info = apply_r4_planted_mistake(
-            post_dets,
-            grid_cfg,
-            r4_mistake_kind,
-            merger_prefix_by_detector=merger_prefixes,
-            use_numpy=(np is not None),
-        )
+        if r4_full_strain_info is not None:
+            r4_info = r4_full_strain_info
+        elif r4_mistake_kind == "contaminate_psd_local_4s_mean" and r4_psd_precontaminated:
+            r4_info = {
+                "mistake_kind": r4_mistake_kind,
+                "estimator": "local_4s_mean_psd_on_source",
+                "window_s": 4.0,
+                "applied_to_both_pre_and_post": True,
+            }
+        else:
+            post_dets, grid_cfg, r4_info = apply_r4_planted_mistake(
+                post_dets,
+                grid_cfg,
+                r4_mistake_kind,
+                merger_prefix_by_detector=merger_prefixes,
+                use_numpy=(np is not None),
+            )
 
     ab_samples = [s["A_before_geom"] for s in pre_res.posterior_samples]
     ap_samples = [s["A_pred_geom"] for s in pre_res.posterior_samples]
@@ -2517,6 +2830,7 @@ def analyze_strain_end_to_end(
             "likelihood_evals": pre_res.likelihood_evals,
             "acceptance_rate": round(pre_res.acceptance_rate, 4),
             "wall_seconds": round(pre_res.wall_seconds, 4),
+            "diagnostics": pre_res.diagnostics,
             "remnant_summary": pre_res.remnant_summary,
         },
         "postmerger": {
@@ -2568,8 +2882,65 @@ def _init_worker(
     _WORKER_STATE["pools_light"] = pools_light
 
 
+def _estimate_local_4s_onsource_mean_psd_acf(
+    strain_4s_by_det: Mapping[str, Sequence[float]],
+    sample_rate_hz: float,
+    max_lag: int,
+) -> tuple[dict[str, list[float]], dict[str, tuple[list[float], list[float]]]]:
+    """Intentionally flawed Trap-5 R4 estimator: local 4 s ON-SOURCE periodogram / mean PSD -> ACF.
+
+    Leaves the loud merger+ringdown signal directly inside a short local 4 s on-source window
+    with NO off-source guard and NO median averaging (Wiener-Khinchin 4 s on-source PSD & ACF).
+    """
+    np = _lazy_numpy()
+    fs = float(sample_rate_hz)
+    acf_out: dict[str, list[float]] = {}
+    psd_out: dict[str, tuple[list[float], list[float]]] = {}
+    for d, raw_seq in strain_4s_by_det.items():
+        if np is not None:
+            x = np.asarray(raw_seq, dtype=np.float64)
+            n_tot = len(x)
+            x = x - float(np.mean(x))
+            # Direct unaveraged 4 s on-source Tukey-tapered periodogram (Trap 5: event left inside 4 s local PSD!)
+            edge = max(8, min(n_tot // 16, int(round(0.1 * fs))))
+            win = np.ones(n_tot, dtype=np.float64)
+            ramp = 0.5 * (1.0 - np.cos(np.pi * np.arange(edge, dtype=np.float64) / float(edge)))
+            win[:edge] = ramp
+            win[-edge:] = ramp[::-1]
+            win_norm = float(np.sum(win * win))
+            xf = np.fft.rfft(x * win)
+            psd_mean = (2.0 / (fs * max(1e-30, win_norm))) * (np.abs(xf) ** 2)
+            psd_mean[0] *= 0.5
+            if n_tot % 2 == 0:
+                psd_mean[-1] *= 0.5
+            freqs = np.fft.rfftfreq(n_tot, d=1.0 / fs)
+            acf_d = psd_to_acf_fast(
+                psd_mean,
+                sample_rate_hz=fs,
+                max_lag=min(int(max_lag), len(psd_mean) - 1),
+                ridge_rel=1e-8,
+            )
+            acf_out[d] = acf_d
+            psd_out[d] = ([float(v) for v in freqs], [float(v) for v in psd_mean])
+        else:
+            vals = [float(v) for v in raw_seq]
+            n_tot = len(vals)
+            mu = sum(vals) / float(max(1, n_tot))
+            centered = [v - mu for v in vals]
+            use_lag = min(int(max_lag), max(1, n_tot - 2))
+            acf_d = [
+                sum(centered[i] * centered[i + k] for i in range(n_tot - k)) / float(n_tot)
+                for k in range(use_lag + 1)
+            ]
+            if acf_d:
+                acf_d[0] *= 1.0 + 1e-6
+            acf_out[d] = acf_d
+            psd_out[d] = ([0.0, 0.5 * fs], [max(1e-60, acf_d[0] / (0.5 * fs))] * 2)
+    return acf_out, psd_out
+
+
 def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
-    """Execute one R2 (prior-drawn SBC) or R3 (SNR-matched g=0) planted trial in a worker."""
+    """Execute one R2 (prior-drawn SBC), R3 (SNR-matched g=0), or R4 (planted mistake) trial in a worker."""
     mode = task["mode"]  # "r2" or "r3" or "r4"
     trial_idx = int(task["trial_idx"])
     seed = int(task["seed"])
@@ -2580,6 +2951,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     backend = str(task["backend"])
     n_outer_steps = int(task["n_outer_steps"])
     burn_in = int(task["burn_in"])
+    n_chains = int(task.get("n_chains", 2 if n_outer_steps >= 20 else 1))
     use_joint = bool(task.get("use_joint", True))
     r4_kind = task.get("r4_mistake_kind")
     surrogate_h5 = _WORKER_STATE.get("surrogate_h5") or (Path(task["surrogate_h5"]) if task.get("surrogate_h5") else None)
@@ -2588,8 +2960,8 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     np = _lazy_numpy()
     m1 = rng.uniform(28.0, 44.0)
     m2 = m1 * rng.uniform(0.65, 0.98)
-    chi1z = rng.uniform(-0.25, 0.35)
-    chi2z = rng.uniform(-0.25, 0.35)
+    chi1_vec = sample_isotropic_3d_spin(rng, max_mag=0.60)
+    chi2_vec = sample_isotropic_3d_spin(rng, max_mag=0.60)
     d_l = rng.uniform(260.0, 450.0)
     iota = rng.uniform(0.35, 1.15)
     phi_ref = rng.uniform(0.0, 2.0 * math.pi)
@@ -2597,24 +2969,47 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
     ra = 1.95
     dec = -1.27
 
-    rem_gr = remnant_predict(m1, m2, chi1z, chi2z, backend="uib2016")
+    rem_gr = remnant_predict(m1, m2, chi1_vec, chi2_vec, backend="uib2016")
     # Build detector time axis around the off-source slice center
     noise_slices = task["noise_slices"]  # det -> (t0, samples)
-    acf_by_det = task["acf_by_det"]
+    acf_by_det = dict(task["acf_by_det"])
+    psd_by_det = task.get("psd_by_det")
     n_samp = len(noise_slices[dets[0]][1])
     t0_ref = float(noise_slices[dets[0]][0])
     t_c_geo = t0_ref + 0.55 * (n_samp / fs)
     true_p = InspiralParams(
-        m1_det=m1, m2_det=m2, chi1z=chi1z, chi2z=chi2z, d_l_mpc=d_l,
-        iota=iota, phi_ref=phi_ref, psi=psi, t_c_geo=t_c_geo, ra=ra, dec=dec,
+        m1_det=m1,
+        m2_det=m2,
+        chi1x=chi1_vec[0],
+        chi1y=chi1_vec[1],
+        chi1z=chi1_vec[2],
+        chi2x=chi2_vec[0],
+        chi2y=chi2_vec[1],
+        chi2z=chi2_vec[2],
+        d_l_mpc=d_l,
+        iota=iota,
+        phi_ref=phi_ref,
+        psi=psi,
+        t_c_geo=t_c_geo,
+        ra=ra,
+        dec=dec,
     )
+    # NON-ORACLE catalog-like jittered anchor (chains NEVER initialize at true_p!)
+    rng_anchor = random.Random(seed + 7919)
+    anchor_p = jitter_anchor_from_truth(true_p, rng_anchor, max_spin_mag=0.72)
 
     m_sec = true_p.total_mass_det() * T_MSUN_S
     t_mf_s = rem_gr.m_final * G_MSUN_OVER_C3_S
-    t_pre_end_geo = t_c_geo - 10.0 * m_sec
     t_post_start_geo = t_c_geo + cut_m * t_mf_s
-    if t_post_start_geo <= t_pre_end_geo + 2.0 / fs:
-        t_pre_end_geo = t_post_start_geo - 4.0 / fs
+    # Smooth C^1 transition strictly inside the excised merger gap [t_c - 1.5 M_f, t_c + 2.0 M_f]:
+    # - t <= t_c - 10 M (entire pre-merger window) is 100% pure NRSur7dq4 h_imr;
+    # - t >= t_c + 2 M_f (entire post-merger window even under ±1.5 ms t_peak jitter) is 100% pure Kerr QNM;
+    # - h_post is evaluated continuously across the taper (no step discontinuity at onset!) and scaled
+    #   so its exact whitened SNR on [t_post_start_geo, ...] equals target_post_snr.
+    t_taper_start_geo = t_c_geo - 1.5 * t_mf_s
+    t_taper_end_geo = min(t_post_start_geo, t_c_geo + 2.0 * t_mf_s)
+    if t_taper_end_geo <= t_taper_start_geo + 2.0 / fs:
+        t_taper_start_geo = t_taper_end_geo - 2.0 / fs
 
     # Determine true post-peak remnant (M_f_true, chi_f_true) according to R2 SBC or R3 g=0
     if mode == "r3":
@@ -2623,9 +3018,9 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         a_after_true = kerr_area_geom_msun2(m_f_true, chi_f_true)
         g_true = 0.0
     else:
-        # Prior-drawn SBC: draw (M_f_true, chi_f_true) directly from post-peak inference prior box
-        chi_f_true = rng.uniform(0.05, 0.92)
-        m_f_true = rng.uniform(0.75 * rem_gr.m_final, 1.25 * rem_gr.m_final)
+        # Prior-drawn SBC inside g_grid support [-1.5, 3.0] (no right-wall clipping)
+        chi_f_true = rng.uniform(0.05, 0.90)
+        m_f_true = rng.uniform(0.80 * rem_gr.m_final, 1.18 * rem_gr.m_final)
         a_after_true = kerr_area_geom_msun2(m_f_true, chi_f_true)
         g_true = area_growth_ratio_g(a_after_true, rem_gr.a_before_geom, rem_gr.a_pred_geom)
 
@@ -2664,6 +3059,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
 
     base_amps = (1.0, 0.4) if n_tones == 1 else (1.0, 0.4, 0.35, -0.25)
     target_post_snr = rng.uniform(9.0, 14.0)
+    # Reference h_post amplitudes at t_taper_start_geo while scaling SNR strictly on the post-cut window!
     scaled_amps = scale_ringdown_amplitudes_to_snr(
         template_dets_for_snr,
         m_f_true,
@@ -2673,10 +3069,11 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         target_post_snr,
         polarization_mode="circular",
         inclination_rad=iota,
-        t_ref_geocenter_s=t_post_start_geo,
+        t_ref_geocenter_s=t_taper_start_geo,
         use_numpy=(np is not None),
     )
 
+    h_joined_map: dict[str, list[float]] = {}
     for d in dets:
         _t0_d, noise_d = noise_slices[d]
         times_d = times_map_tmp[d]
@@ -2689,7 +3086,7 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
             scaled_amps,
             f_plus=fp,
             f_cross=fx,
-            t_start_s=t_post_start_geo + dt_d,
+            t_start_s=t_taper_start_geo + dt_d,
             polarization_mode="circular",
             inclination_rad=iota,
             use_numpy=(np is not None),
@@ -2698,11 +3095,32 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
             times_d,
             h_imr_map[d],
             [float(v) for v in h_post_d],
-            t_pre_end_s=t_pre_end_geo + dt_d,
-            t_post_start_s=t_post_start_geo + dt_d,
+            t_pre_end_s=t_taper_start_geo + dt_d,
+            t_post_start_s=t_taper_end_geo + dt_d,
         )
+        h_joined_map[d] = h_joined
         strain_by_det[d] = [float(noise_d[i]) + float(h_joined[i]) for i in range(len(noise_d))]
         times_by_det[d] = times_d
+
+    # R4 Trap-5 fault: recompute a genuine local 4 s ON-SOURCE arithmetic-mean PSD containing the planted signal
+    r4_psd_precontaminated = False
+    if r4_kind == "contaminate_psd_local_4s_mean":
+        noise_slices_4s = task.get("noise_slices_4s")
+        strain_4s_by_det: dict[str, list[float]] = {}
+        if noise_slices_4s is not None:
+            for d in dets:
+                t0_4, n4 = noise_slices_4s[d]
+                s4 = [float(v) for v in n4]
+                t0_1 = float(noise_slices[d][0])
+                off = max(0, min(len(s4) - len(h_joined_map[d]), int(round((t0_1 - float(t0_4)) * fs))))
+                for i_s, hv in enumerate(h_joined_map[d]):
+                    s4[off + i_s] += float(hv)
+                strain_4s_by_det[d] = s4
+        else:
+            strain_4s_by_det = strain_by_det
+        max_lag_eff = max(256, len(acf_by_det[dets[0]]) - 1)
+        acf_by_det, psd_by_det = _estimate_local_4s_onsource_mean_psd_acf(strain_4s_by_det, fs, max_lag_eff)
+        r4_psd_precontaminated = True
 
     res = analyze_strain_end_to_end(
         strain_by_det,
@@ -2710,8 +3128,8 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         acf_by_det,
         detectors=dets,
         sample_rate_hz=fs,
-        t_catalog_s=t_c_geo,
-        anchor_params=true_p,
+        t_catalog_s=anchor_p.t_c_geo,
+        anchor_params=anchor_p,
         event_name=f"{mode}_{trial_idx:03d}",
         cut_m=cut_m,
         n_tones=n_tones,
@@ -2719,18 +3137,20 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         use_joint_conditioning=use_joint,
         n_outer_steps=n_outer_steps,
         burn_in=burn_in,
-        n_chains=1 if n_outer_steps <= 40 else 2,
+        n_chains=n_chains,
         k_inner_steps=3,
         seed=seed + 500,
         surrogate_h5=surrogate_h5,
         run_echo=False,
         r4_mistake_kind=r4_kind,
+        r4_psd_precontaminated=r4_psd_precontaminated,
         n_mass_grid=24,
         n_spin_grid=16,
         n_schur_draws=8,
-        psd_by_det=task.get("psd_by_det"),
+        psd_by_det=psd_by_det,
     )
     gr = res["growth_ratio"]
+    diag = res["premerger"].get("diagnostics") or {}
     g_lo, g_hi = float(gr["g_ci90"][0]), float(gr["g_ci90"][1])
     g_mid = float(gr["g_median"])
     p_gt_0 = float(gr["p_g_gt_0"])
@@ -2747,6 +3167,8 @@ def _run_planted_trial_worker(task: dict[str, Any]) -> dict[str, Any]:
         "ci90_width": round(g_hi - g_lo, 5),
         "best_snr": round(float(res["postmerger"]["best_snr"]), 3),
         "accept_rate": float(res["premerger"]["acceptance_rate"]),
+        "max_split_rhat": float(diag.get("max_split_rhat", 1.0)),
+        "min_ess": float(diag.get("min_ess", 0.0)),
         "wall_seconds": float(res["wall_seconds"]),
         "r4_mistake_kind": r4_kind,
     }
@@ -2953,6 +3375,217 @@ def _load_or_synth_offsource_pools(
     )
 
 
+def _run_gpu_benchmark_probe(
+    *,
+    surrogate_h5: Path | None,
+    sample_rate_hz: float,
+    seed: int,
+    cpu_sec_per_signal: float,
+    n_batch: int = 32,
+    n_trap6_gpu: int = TRAP6_MIN_PLANTED_SIGNALS,
+) -> dict[str, Any]:
+    """Detect JAX GPU (if permitted) and run batched `jaxnrsur` + ringdown + Trap 6 GPU parity probe.
+
+    When `JAX_PLATFORMS=cpu` is set (e.g. local workstation runs) or no GPU is present, returns a
+    clean CPU-only summary without ever touching or initializing any local GPU device.
+    """
+    plat_env = os.environ.get("JAX_PLATFORMS", "").strip().lower()
+    if plat_env == "cpu":
+        return {
+            "gpu_available": False,
+            "active_device": "cpu",
+            "reason": "jax_platforms_cpu_set",
+            "computed_not_proved": True,
+        }
+    jax = _lazy_import("jax")
+    np = _lazy_numpy()
+    if jax is None or np is None:
+        return {
+            "gpu_available": False,
+            "active_device": "cpu",
+            "reason": "jax_or_numpy_unavailable",
+            "computed_not_proved": True,
+        }
+    try:
+        gpus = list(jax.devices("gpu"))
+    except Exception:
+        gpus = []
+    if not gpus:
+        return {
+            "gpu_available": False,
+            "active_device": "cpu",
+            "reason": "no_jax_gpu_detected",
+            "computed_not_proved": True,
+        }
+
+    dev0 = gpus[0]
+    dev_kind = str(getattr(dev0, "device_kind", str(dev0)))
+    vram_bytes: int | None = None
+    try:
+        mstats = dev0.memory_stats()
+        if isinstance(mstats, Mapping) and "bytes_limit" in mstats:
+            vram_bytes = int(mstats["bytes_limit"])
+    except Exception:
+        vram_bytes = None
+
+    jnp = jax.numpy
+    out: dict[str, Any] = {
+        "gpu_available": True,
+        "active_device": "gpu",
+        "device_count": len(gpus),
+        "device_kind": dev_kind,
+        "vram_gb": round(vram_bytes / float(1024 ** 3), 2) if vram_bytes else None,
+        "cpu_seconds_per_signal": round(float(cpu_sec_per_signal), 4),
+        "computed_not_proved": True,
+    }
+
+    # 1) Batched jaxnrsur waveform throughput on GPU (pure JAX, zero host callbacks)
+    jaxnrsur_wf_per_sec: float | None = None
+    jaxnrsur_mod = _lazy_import("jaxnrsur.NRSur7dq4")
+    if jaxnrsur_mod is not None and hasattr(jaxnrsur_mod, "NRSur7dq4Model"):
+        old_home = os.environ.get("HOME")
+        alt_home = (
+            surrogate_h5.parent
+            if (surrogate_h5 is not None and (surrogate_h5.parent / ".jaxNRSur" / "NRSur7dq4.h5").is_file())
+            else None
+        )
+        try:
+            if alt_home is not None:
+                os.environ["HOME"] = str(alt_home)
+            sur_j = jaxnrsur_mod.NRSur7dq4Model()
+            rng_g = np.random.default_rng(int(seed) + 4242)
+            t_m_arr = jnp.linspace(-800.0, 20.0, 384, dtype=jnp.float32)
+            p_batch = np.zeros((n_batch, 7), dtype=np.float32)
+            p_batch[:, 0] = rng_g.uniform(1.05, 3.8, size=n_batch)
+            p_batch[:, 1:4] = rng_g.uniform(-0.35, 0.35, size=(n_batch, 3))
+            p_batch[:, 4:7] = rng_g.uniform(-0.35, 0.35, size=(n_batch, 3))
+            p_j = jnp.asarray(p_batch)
+
+            batched_wf = jax.jit(
+                jax.vmap(lambda pv: sur_j.get_waveform_geometric(t_m_arr, pv, theta=0.5, phi=0.2))
+            )
+            # Warmup compile
+            hp_w, hx_w = batched_wf(p_j)
+            hp_w.block_until_ready()
+            hx_w.block_until_ready()
+            # Timed execution (3 batches)
+            t_w0 = time.perf_counter()
+            for _ in range(3):
+                hp_w, hx_w = batched_wf(p_j)
+                hp_w.block_until_ready()
+                hx_w.block_until_ready()
+            dt_wf = max(1e-9, time.perf_counter() - t_w0)
+            jaxnrsur_wf_per_sec = (3.0 * float(n_batch)) / dt_wf
+            out["jaxnrsur_gpu_batch_size"] = int(n_batch)
+            out["jaxnrsur_gpu_waveforms_per_sec"] = round(jaxnrsur_wf_per_sec, 2)
+        except Exception as exc:
+            out["jaxnrsur_gpu_error"] = f"{type(exc).__name__}: {exc}"[:160]
+        finally:
+            if alt_home is not None:
+                if old_home is None:
+                    os.environ.pop("HOME", None)
+                else:
+                    os.environ["HOME"] = old_home
+
+    # 2) Batched GPU ringdown likelihood + Trap 6 FP32-vs-FP64-vs-hybrid parity on GPU
+    try:
+        jax.config.update("jax_enable_x64", True)
+        fs_g = min(512.0, float(sample_rate_hz))
+        n_samp = max(64, int(round(0.18 * fs_g)))
+        acf_g = build_colored_gw_acf(n_samp, fs_g, sigma_strain=1.0e-21, white_floor_frac=3.0e-5)
+        scale_g = 1.0 / math.sqrt(max(1e-60, float(acf_g[0])))
+        idx = np.arange(n_samp)
+        cov64 = np.asarray(acf_g, dtype=np.float64)[np.abs(idx[:, None] - idx[None, :])] * (scale_g * scale_g)
+        L64 = np.linalg.cholesky(cov64)
+        W64_cpu = np.linalg.solve(L64, np.eye(n_samp, dtype=np.float64))
+        rng_t = np.random.default_rng(int(seed) + 6060)
+        t_arr = np.arange(n_samp, dtype=np.float64) / fs_g
+
+        # Build n_trap6_gpu planted ringdown signals & noise realizations
+        y_mat64 = np.empty((n_trap6_gpu, n_samp), dtype=np.float64)
+        h_mat64 = np.empty((n_trap6_gpu, n_samp), dtype=np.float64)
+        for s_i in range(n_trap6_gpu):
+            f_q = rng_t.uniform(140.0, 260.0)
+            tau_q = rng_t.uniform(0.003, 0.007)
+            ph_q = rng_t.uniform(0.0, 2.0 * math.pi)
+            h_s = 6.0 * np.exp(-t_arr / tau_q) * np.cos(2.0 * np.pi * f_q * t_arr + ph_q)
+            n_s = L64 @ rng_t.standard_normal(n_samp)
+            h_mat64[s_i] = h_s
+            y_mat64[s_i] = n_s + h_s
+
+        # Reference FP64 logL on GPU
+        W64_j = jnp.asarray(W64_cpu, dtype=jnp.float64)
+        y64_j = jnp.asarray(y_mat64, dtype=jnp.float64)
+        h64_j = jnp.asarray(h_mat64, dtype=jnp.float64)
+        r64_j = (y64_j - h64_j) @ W64_j.T
+        lnl_fp64 = -0.5 * jnp.sum(r64_j * r64_j, axis=1)
+        lnl_fp64.block_until_ready()
+
+        # Pure FP32 on GPU (Cholesky + solve + residual all in FP32)
+        cov32_j = jnp.asarray(cov64.astype(np.float32), dtype=jnp.float32)
+        try:
+            L32_j = jnp.linalg.cholesky(cov32_j)
+            W32_j = jnp.linalg.solve(L32_j, jnp.eye(n_samp, dtype=jnp.float32))
+            r32_j = (jnp.asarray(y_mat64.astype(np.float32)) - jnp.asarray(h_mat64.astype(np.float32))) @ W32_j.T
+            lnl_fp32 = -0.5 * jnp.sum(r32_j * r32_j, axis=1)
+            lnl_fp32.block_until_ready()
+            d_fp32 = np.abs(np.asarray(lnl_fp32, dtype=np.float64) - np.asarray(lnl_fp64, dtype=np.float64))
+            max_d_fp32 = float(np.max(d_fp32)) if bool(np.all(np.isfinite(d_fp32))) else float("inf")
+        except Exception:
+            max_d_fp32 = float("inf")
+
+        # Hybrid FP64-CPU whitening operator + FP32 GPU matvec/waveform
+        W_hyb_j = jnp.asarray(W64_cpu.astype(np.float32), dtype=jnp.float32)
+        dw_hyb_j = jnp.asarray((y_mat64 @ W64_cpu.T).astype(np.float32), dtype=jnp.float32)
+        h32_j = jnp.asarray(h_mat64.astype(np.float32), dtype=jnp.float32)
+
+        @jax.jit
+        def _hybrid_ringdown_lnl(h_b: Any) -> Any:
+            wh = h_b @ W_hyb_j.T
+            diff = dw_hyb_j - wh
+            return -0.5 * jnp.sum(diff * diff, axis=1)
+
+        lnl_hyb = _hybrid_ringdown_lnl(h32_j)
+        lnl_hyb.block_until_ready()
+        d_hyb = np.abs(np.asarray(lnl_hyb, dtype=np.float64) - np.asarray(lnl_fp64, dtype=np.float64))
+        max_d_hyb = float(np.max(d_hyb))
+
+        # Timed batched GPU ringdown grid evaluation (40 x 30 = 1200 grid nodes)
+        h_grid32 = jnp.tile(h32_j, (60, 1))  # 1200 templates
+        dw0_j = dw_hyb_j[0]
+
+        @jax.jit
+        def _grid_eval(templates: Any) -> Any:
+            wt = templates @ W_hyb_j.T
+            b = wt @ dw0_j
+            g = jnp.sum(wt * wt, axis=1)
+            return 0.5 * (b * b) / jnp.maximum(g, 1e-12)
+
+        _grid_eval(h_grid32).block_until_ready()
+        t_g0 = time.perf_counter()
+        for _ in range(10):
+            _grid_eval(h_grid32).block_until_ready()
+        dt_grid = (time.perf_counter() - t_g0) / 10.0
+
+        # Estimated full GPU wall seconds/signal (~160 NRSur evals + 1 ringdown grid)
+        gpu_sec_per_sig = dt_grid + (160.0 / jaxnrsur_wf_per_sec if jaxnrsur_wf_per_sec else dt_grid)
+        out.update(
+            {
+                "gpu_ringdown_grid_1200_seconds": round(dt_grid, 5),
+                "gpu_estimated_seconds_per_signal": round(gpu_sec_per_sig, 4),
+                "estimated_speedup_vs_cpu_1thread": round(float(cpu_sec_per_signal) / max(1e-6, gpu_sec_per_sig), 2),
+                "trap6_gpu_n_signals": int(n_trap6_gpu),
+                "trap6_gpu_max_abs_delta_fp32": round(max_d_fp32, 6) if math.isfinite(max_d_fp32) else None,
+                "trap6_gpu_max_abs_delta_hybrid": round(max_d_hyb, 6),
+                "trap6_gpu_pure_fp32_ok": bool(math.isfinite(max_d_fp32) and max_d_fp32 < TRAP6_DELTA_LNL_THRESHOLD),
+                "trap6_gpu_hybrid_ok": bool(math.isfinite(max_d_hyb) and max_d_hyb < TRAP6_DELTA_LNL_THRESHOLD),
+            }
+        )
+    except Exception as exc:
+        out["gpu_ringdown_probe_error"] = f"{type(exc).__name__}: {exc}"[:160]
+    return out
+
+
 def run_benchmark_cmd(
     *,
     out_dir: Path,
@@ -3057,17 +3690,31 @@ def run_benchmark_cmd(
         m2 = 29.5 + rng.uniform(-2.5, 3.0)
         if m2 > m1:
             m1, m2 = m2, m1
-        chi1z = rng.uniform(-0.15, 0.25)
-        chi2z = rng.uniform(-0.15, 0.25)
-        rem_gr = remnant_predict(m1, m2, chi1z, chi2z, backend="uib2016")
+        chi1_vec = sample_isotropic_3d_spin(rng, max_mag=0.45)
+        chi2_vec = sample_isotropic_3d_spin(rng, max_mag=0.45)
 
         noise_slices = extract_common_offsource_slices(pools, dets, slice_index=idx + 2, duration_s=1.2)
         t0_ref = noise_slices["H1"][0]
         t_c_geo = t0_ref + 0.65
         true_p = InspiralParams(
-            m1_det=m1, m2_det=m2, chi1z=chi1z, chi2z=chi2z, d_l_mpc=360.0,
-            iota=0.45, phi_ref=1.1, psi=0.75, t_c_geo=t_c_geo, ra=1.95, dec=-1.27,
+            m1_det=m1,
+            m2_det=m2,
+            chi1x=chi1_vec[0],
+            chi1y=chi1_vec[1],
+            chi1z=chi1_vec[2],
+            chi2x=chi2_vec[0],
+            chi2y=chi2_vec[1],
+            chi2z=chi2_vec[2],
+            d_l_mpc=360.0,
+            iota=0.45,
+            phi_ref=1.1,
+            psi=0.75,
+            t_c_geo=t_c_geo,
+            ra=1.95,
+            dec=-1.27,
         )
+        # NON-ORACLE jittered catalog-like anchor for benchmark inference
+        anchor_p = jitter_anchor_from_truth(true_p, random.Random(seed + 7000 + idx), max_spin_mag=0.72)
         strain_by_det: dict[str, list[float]] = {}
         times_by_det: dict[str, list[float]] = {}
         for d in dets:
@@ -3085,8 +3732,8 @@ def run_benchmark_cmd(
             {d: pools[d].acf for d in dets},
             detectors=dets,
             sample_rate_hz=fs,
-            t_catalog_s=t_c_geo,
-            anchor_params=true_p,
+            t_catalog_s=anchor_p.t_c_geo,
+            anchor_params=anchor_p,
             event_name=f"bench_{idx:02d}",
             cut_m=10.0,
             n_tones=1,
@@ -3126,6 +3773,13 @@ def run_benchmark_cmd(
 
     sec_per_sig = total_sig_wall / float(n_signals)
     cu_est = compute_colab_cu_estimates(sec_per_sig)
+    gpu_probe = _run_gpu_benchmark_probe(
+        surrogate_h5=h5_sur,
+        sample_rate_hz=fs,
+        seed=seed + 888,
+        cpu_sec_per_signal=sec_per_sig,
+        n_trap6_gpu=n_trap6_signals,
+    )
 
     watch.planted_state(
         done=n_signals,
@@ -3198,6 +3852,7 @@ def run_benchmark_cmd(
             "signals": per_sig,
         },
         "cu_estimates": cu_est,
+        "gpu_benchmark_probe": gpu_probe,
         "watch_lines_emitted": len(watch.emitted_lines),
         "watch_lines_left_out": watch.left_out,
         "benchmark_ok": ok_overall,
@@ -3406,6 +4061,278 @@ def _run_trap4_gw250207_h1_fault_test(
     }
 
 
+ECHO_THREE_LOUDEST_SPECS: tuple[tuple[str, tuple[str, ...], float], ...] = (
+    ("GW250114", ("H1", "L1"), 18.0),
+    ("GW250207", ("L1", "V1"), 14.0),
+    ("GW230814", ("L1",), 13.0),
+)
+ECHO_TOP4_EVENT_NAMES: tuple[str, ...] = ("GW250114", "GW250207", "GW230814", "GW150914")
+
+
+def _split_count_evenly(total: int, k: int) -> list[int]:
+    if k <= 0:
+        return []
+    base, rem = divmod(max(0, int(total)), int(k))
+    return [base + (1 if i < rem else 0) for i in range(k)]
+
+
+def _choose_echo_sample_rate(mf_det_msun: float, recommended_raw_fs: int = 4096) -> float:
+    """Pick the lowest Nyquist-safe power-of-2 sample rate for E1/E2/E3 echo stretches."""
+    f90 = kerr_qnm_physical(float(mf_det_msun), 0.90, l=2, m=2, n=0).freq_hz
+    fs = 512
+    max_fs = max(4096, int(recommended_raw_fs))
+    while f90 > 0.75 * 0.5 * fs and fs < max_fs:
+        fs *= 2
+    return float(fs)
+
+
+def _resolve_e3_event_list(e3_events_spec: str) -> list[RingEventSpec]:
+    """Resolve `--e3-events` (`all` -> 26 active events, `top4`, or comma list), skipping excluded GW200129."""
+    spec = (e3_events_spec or "all").strip()
+    low = spec.lower()
+    if low == "all":
+        active: list[RingEventSpec] = []
+        for ev in FROZEN_CATALOG_27:
+            is_excl, _ = classify_pre_opening_exclusion(ev)
+            if not is_excl:
+                active.append(ev)
+        return active
+    if low == "top4":
+        return [get_event_by_name(nm) for nm in ECHO_TOP4_EVENT_NAMES]
+    out: list[RingEventSpec] = []
+    seen: set[str] = set()
+    for token in spec.split(","):
+        tok = token.strip()
+        if not tok:
+            continue
+        ev = get_event_by_name(tok)
+        is_excl, reasons = classify_pre_opening_exclusion(ev)
+        if is_excl:
+            raise ClosedBoxViolationError(
+                f"ring_runner_e3_excluded_event_requested: {ev.common_name} ({reasons})"
+            )
+        if ev.common_name not in seen:
+            seen.add(ev.common_name)
+            out.append(ev)
+    if not out:
+        raise ValueError(f"ring_runner_empty_e3_event_selection: {e3_events_spec!r}")
+    return out
+
+
+def _run_e3_event_worker(task: dict[str, Any]) -> dict[str, Any]:
+    """Spawn-safe per-event E3 (and optional E1/E2 for 3 loudest) worker on real off-source pools."""
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    ev = get_event_by_name(str(task["event_name"]))
+    dets = list(task["detectors"])
+    data_dir = Path(task["data_dir"]) if task.get("data_dir") else None
+    gwosc_dir = Path(task["gwosc_dir"]) if task.get("gwosc_dir") else None
+    synthetic = bool(task.get("synthetic", False))
+    n_e3 = int(task["n_e3"])
+    n_e1_ev = int(task.get("n_e1", 0))
+    n_e2_ev = int(task.get("n_e2", 0))
+    target_snr = float(task.get("target_snr", 14.0))
+    seed = int(task["seed"])
+    n_rem = int(task.get("n_remnant_samples", 6))
+    n_r = int(task.get("n_r", 64))
+    n_phase_quad = int(task.get("n_phase_quad", 24))
+    np = _lazy_numpy()
+
+    mf_det = get_detector_frame_final_mass_msun(ev)
+    chi_nom = 0.68
+    t_ec_70 = echo_delay_s(mf_det, 0.70, alpha=ALPHA_1BIT)
+    echo_dur = 3.2 * t_ec_70 + 0.03
+    f_low = 30.0 if NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ in ev.trap_flags else 20.0
+    fs_target = _choose_echo_sample_rate(mf_det, ev.recommended_sample_rate_hz)
+
+    use_real = (
+        (not synthetic)
+        and data_dir is not None
+        and (data_dir / "offsource_index.json").is_file()
+        and _lazy_h5py() is not None
+        and np is not None
+    )
+    if use_real and data_dir is not None:
+        pools = load_event_offsource_pools_from_index(
+            ev,
+            data_dir=data_dir,
+            gwosc_dir=gwosc_dir,
+            detectors=dets,
+            target_fs=fs_target,
+            f_low_hz=f_low,
+            guard_s=DEFAULT_OFFSOURCE_GUARD_S,
+        )
+    else:
+        fs_syn = fs_target if np is not None else min(fs_target, max(512.0, fs_target))
+        pools = build_synthetic_noise_pool(
+            dets,
+            t_merger_s=ev.gps_merger_s,
+            sample_rate_hz=fs_syn,
+            block_duration_s=128.0 if np is None else 256.0,
+            seed=seed,
+        )
+
+    fs = pools[dets[0]].sample_rate_hz
+    n_echo_samp = max(64, int(round(echo_dur * fs)))
+    echo_dets: list[DetectorData] = []
+    for d in dets:
+        acf_d = list(pools[d].acf[:n_echo_samp]) + [0.0] * max(0, n_echo_samp - len(pools[d].acf))
+        fp, fx, dt_d = detector_antenna_and_delay(d, 1.95, -1.27, 0.7, 0.0)
+        echo_dets.append(
+            DetectorData(
+                name=d,
+                sample_rate_hz=fs,
+                t_start_s=0.0,
+                strain_post=[0.0] * n_echo_samp,
+                acf=acf_d,
+                f_plus=fp,
+                f_cross=fx,
+                time_delay_s=dt_d,
+            )
+        )
+
+    sig0 = math.sqrt(max(1e-60, float(pools[dets[0]].acf[0])))
+    scaled_amps = scale_ringdown_amplitudes_to_snr(
+        echo_dets,
+        mf_det,
+        chi_nom,
+        ((2, 2, 0),),
+        (sig0, 0.3 * sig0),
+        target_snr,
+        polarization_mode="circular",
+        t_ref_geocenter_s=0.0,
+        use_numpy=(np is not None),
+    )
+    primary_spec = EchoPrimarySpec(
+        mass_msun=mf_det,
+        spin_chi=chi_nom,
+        amplitudes=scaled_amps,
+        modes=((2, 2, 0),),
+        polarization_mode="circular",
+        t_ref_geocenter_s=0.0,
+    )
+    rng_rem = random.Random(seed + 13)
+    rem_specs = [primary_spec]
+    for _ in range(max(0, n_rem - 1)):
+        m_r = max(4.0, mf_det * (1.0 + max(-0.04, min(0.04, rng_rem.gauss(0.0, 0.015)))))
+        c_r = max(0.30, min(0.76, chi_nom + rng_rem.gauss(0.0, 0.025)))
+        rem_specs.append(replace(primary_spec, mass_msun=m_r, spin_chi=c_r))
+
+    vetoes: dict[str, list[tuple[float, float]]] = {}
+    if NOTE_L1_GLITCH_POST_1P4S in ev.trap_flags:
+        vetoes["L1"] = [(ev.gps_merger_s + 1.35, ev.gps_merger_s + 1.75)]
+
+    e3_stretches: list[list[list[float]]] | None = None
+    e3_bounds: list[tuple[float, float]] | None = None
+    e1_stretches: list[list[list[float]]] | None = None
+    e2_stretches: list[list[list[float]]] | None = None
+    if pools[dets[0]].real_data:
+        n_total_need = n_e3 + n_e1_ev + n_e2_ev
+        try:
+            all_st, all_bd = extract_e3_non_overlapping_noise_stretches(
+                pools,
+                dets,
+                stretch_duration_s=echo_dur,
+                n_target=n_total_need,
+                min_gap_s=E3_MIN_GAP_S,
+                veto_intervals_by_det=vetoes,
+            )
+            e3_stretches = all_st[:n_e3]
+            e3_bounds = all_bd[:n_e3]
+            if n_e1_ev > 0:
+                e1_stretches = all_st[n_e3 : n_e3 + n_e1_ev]
+            if n_e2_ev > 0:
+                e2_stretches = all_st[n_e3 + n_e1_ev : n_e3 + n_e1_ev + n_e2_ev]
+        except ValueError:
+            # Extract strictly n_e3 stretches first (fail-closed if real off-source pool cannot fit n_e3)
+            e3_stretches, e3_bounds = extract_e3_non_overlapping_noise_stretches(
+                pools,
+                dets,
+                stretch_duration_s=echo_dur,
+                n_target=n_e3,
+                min_gap_s=E3_MIN_GAP_S,
+                veto_intervals_by_det=vetoes,
+            )
+            if n_e1_ev > 0:
+                e1_stretches = e3_stretches[: min(len(e3_stretches), n_e1_ev)]
+            if n_e2_ev > 0:
+                e2_stretches = e3_stretches[-min(len(e3_stretches), n_e2_ev) :]
+
+    e3_res = run_e3_noise_stretch_calibration(
+        echo_dets,
+        primary_spec,
+        noise_stretches=e3_stretches,
+        stretch_bounds_s=e3_bounds,
+        remnant_samples=rem_specs,
+        n_stretches=n_e3,
+        min_gap_s=E3_MIN_GAP_S,
+        n_r=n_r,
+        n_phase_quad=n_phase_quad,
+        n_null_draws=max(400, min(4000, max(n_e3, 2000))),
+        seed=seed,
+        use_numpy=(np is not None),
+    )
+    e3_bg_sorted = e3_res["background_stats_sorted"]
+    e3_hist = _build_echo_noise_histogram(e3_bg_sorted)
+
+    e3_guard_eval: dict[str, Any] | None = None
+    if int(e3_res["n_stretches"]) >= E3_MIN_NON_OVERLAPPING_STRETCHES:
+        e3_guard_eval = evaluate_e3_noise_pvalues(
+            p_lt_005_count=int(e3_res["n_below_p05"]),
+            total_stretches=int(e3_res["n_stretches"]),
+        )
+    per_1k = float(e3_res["per_1000_below_p05"])
+    within_30_70 = bool(30.0 <= per_1k <= 70.0)
+
+    e1_ev_res: dict[str, Any] | None = None
+    if n_e1_ev > 0:
+        e1_ev_res = run_e1_detection_calibration(
+            echo_dets,
+            primary_spec,
+            r_plant=0.6,
+            n_trials=n_e1_ev,
+            n_r=n_r,
+            n_phase_quad=n_phase_quad,
+            n_null_draws=max(400, min(2000, max(n_e3, 1000))),
+            seed=seed + 101,
+            noise_stretches=e1_stretches,
+            remnant_samples=rem_specs,
+            background_stats_sorted=e3_bg_sorted if (e3_stretches is not None and len(e3_bg_sorted) >= 200) else None,
+            use_numpy=(np is not None),
+        )
+
+    e2_ev_res: dict[str, Any] | None = None
+    if n_e2_ev > 0:
+        e2_ev_res = run_e2_upper_limit_coverage(
+            echo_dets,
+            primary_spec,
+            n_trials=n_e2_ev,
+            n_r=n_r,
+            n_phase_quad=n_phase_quad,
+            seed=seed + 202,
+            noise_stretches=e2_stretches,
+            remnant_samples=rem_specs,
+            use_numpy=(np is not None),
+        )
+
+    return {
+        "box_index": ev.box_index,
+        "short_name": ev.short_name,
+        "common_name": ev.common_name,
+        "detectors": dets,
+        "sample_rate_hz": fs,
+        "echo_duration_s": round(echo_dur, 4),
+        "t_echo_ms": round(float(e3_res["t_echo_s"]) * 1000.0, 3),
+        "real_offsource_used": bool(e3_stretches is not None),
+        "e3": {k: v for k, v in e3_res.items() if k != "background_stats_sorted"},
+        "e3_within_30_70_per_1000": within_30_70,
+        "e3_guard_evaluation": e3_guard_eval,
+        "e3_hist": e3_hist,
+        "e1": e1_ev_res,
+        "e2": e2_ev_res,
+    }
+
+
 def run_stage_calibration(
     *,
     stage: str,  # "stage1" or "stage2"
@@ -3419,9 +4346,11 @@ def run_stage_calibration(
     synthetic: bool = False,
     n_r2: int | None = None,
     n_r3: int | None = None,
+    n_r4: int | None = None,
     n_e1: int | None = None,
     n_e2: int | None = None,
     n_e3: int = E3_MIN_NON_OVERLAPPING_STRETCHES,
+    e3_events: str | None = None,
     workers: int = 1,
     ckpt_minutes: float = 30.0,
     resume: bool = False,
@@ -3443,9 +4372,12 @@ def run_stage_calibration(
 
     eff_n_r2 = (30 if stage == "stage1" else 300) if n_r2 is None else int(n_r2)
     eff_n_r3 = (30 if stage == "stage1" else 300) if n_r3 is None else int(n_r3)
+    eff_n_r4 = (15 if stage == "stage1" else 50) if n_r4 is None else int(n_r4)
     eff_n_e1 = (30 if stage == "stage1" else 200) if n_e1 is None else int(n_e1)
     eff_n_e2 = (30 if stage == "stage1" else 300) if n_e2 is None else int(n_e2)
     eff_n_e3 = int(n_e3)
+    eff_e3_events_spec = ("top4" if stage == "stage1" else "all") if e3_events is None else str(e3_events)
+    e3_event_objs = _resolve_e3_event_list(eff_e3_events_spec)
 
     h5_sur = _find_surrogate_h5(data_dir, surrogate_h5)
     eff_backend = _resolve_backend(backend, h5_sur)
@@ -3470,9 +4402,11 @@ def run_stage_calibration(
                 "backend": eff_backend,
                 "n_r2": eff_n_r2,
                 "n_r3": eff_n_r3,
+                "n_r4": eff_n_r4,
                 "n_e1": eff_n_e1,
                 "n_e2": eff_n_e2,
                 "n_e3": eff_n_e3,
+                "e3_events": [e.common_name for e in e3_event_objs],
                 "sample_rate_hz": fs,
                 "n_outer_steps": n_outer_steps,
                 "burn_in": burn_in,
@@ -3693,144 +4627,299 @@ def run_stage_calibration(
     if r3_tasks:
         _dispatch_planted_batch(r3_tasks, workers=workers, surrogate_h5=h5_sur, on_complete=_on_r3)
 
-    # 6) R4: All 4 pre-registered planted mistakes
+    # 6) R4: Genuine batch breaking of R2 across all 4 pre-registered mistakes (same RNG seeds as clean R2)
     if state["r4_controls"] is None:
+        n_r4_eff = max(1, int(eff_n_r4))
+        # Build paired clean reference batch of length n_r4_eff reusing r2_sorted[:n_r4_eff]
+        clean_r4_ref = list(r2_sorted[:n_r4_eff])
+        if len(clean_r4_ref) < n_r4_eff:
+            extra_clean_tasks = [
+                {
+                    "mode": "r2",
+                    "trial_idx": idx,
+                    "seed": SEED_STAGE2_R2 + idx * 17,
+                    "detectors": list(dets),
+                    "sample_rate_hz": fs,
+                    "cut_m": cut_m,
+                    "n_tones": n_tones,
+                    "backend": eff_backend,
+                    "n_outer_steps": n_outer_steps,
+                    "burn_in": burn_in,
+                    "use_joint": True,
+                    "surrogate_h5": str(h5_sur) if h5_sur else None,
+                    "noise_slices": extract_common_offsource_slices(pools, dets, slice_index=idx, duration_s=1.0),
+                    "acf_by_det": {d: pools[d].acf for d in dets},
+                    "psd_by_det": {d: (pools[d].freqs_hz, pools[d].psd) for d in dets},
+                }
+                for idx in range(len(clean_r4_ref), n_r4_eff)
+            ]
+            clean_r4_ref.extend(_dispatch_planted_batch(extra_clean_tasks, workers=workers, surrogate_h5=h5_sur))
+            clean_r4_ref.sort(key=lambda r: int(r["trial_idx"]))
+
+        # Exact 3-sigma lower bound for nominal 90% CI coverage at batch size n_r4_eff
+        cov_lo_3sigma = max(0, int(math.floor(0.90 * n_r4_eff - 3.0 * math.sqrt(n_r4_eff * 0.90 * 0.10))))
+        clean_held_r4 = sum(1 for r in clean_r4_ref if r["holds_truth_90"])
+        clean_mean_bias = sum(float(r["g_mid"]) - float(r["g_true"]) for r in clean_r4_ref) / float(n_r4_eff)
+
         r4_details: dict[str, Any] = {}
         mistake_broken: dict[str, bool] = {}
-        ref_r2 = r2_sorted[0] if r2_sorted else None
         for m_idx, m_kind in enumerate(REQUIRED_R4_MISTAKES):
-            # Run mistake on a clean deterministic signal (comparing clean vs faulted SNR/g shift)
-            noise_sl = extract_common_offsource_slices(pools, dets, slice_index=700 + m_idx, duration_s=1.0)
-            base_task = {
-                "mode": "r2",
-                "trial_idx": m_idx,
-                "seed": SEED_STAGE2_R4 + m_idx * 31,
-                "detectors": list(dets),
-                "sample_rate_hz": fs,
-                "cut_m": cut_m,
-                "n_tones": n_tones,
-                "backend": eff_backend,
-                "n_outer_steps": min(30, n_outer_steps),
-                "burn_in": min(10, burn_in),
-                "use_joint": True,
-                "surrogate_h5": str(h5_sur) if h5_sur else None,
-                "noise_slices": noise_sl,
-                "acf_by_det": {d: pools[d].acf for d in dets},
-                "psd_by_det": {d: (pools[d].freqs_hz, pools[d].psd) for d in dets},
-            }
-            clean_r = _run_planted_trial_worker(base_task)
-            fault_r = _run_planted_trial_worker({**base_task, "r4_mistake_kind": m_kind})
-            delta_g = abs(float(fault_r["g_mid"]) - float(clean_r["g_mid"]))
-            delta_snr = abs(float(fault_r["best_snr"]) - float(clean_r["best_snr"]))
-            broken = bool((delta_g > 0.05) or (delta_snr > 0.5) or (clean_r["holds_truth_90"] != fault_r["holds_truth_90"]))
+            fault_tasks: list[dict[str, Any]] = []
+            for idx in range(n_r4_eff):
+                sl_1s = extract_common_offsource_slices(pools, dets, slice_index=idx, duration_s=1.0)
+                t_obj: dict[str, Any] = {
+                    "mode": "r2",
+                    "trial_idx": idx,
+                    "seed": SEED_STAGE2_R2 + idx * 17,
+                    "detectors": list(dets),
+                    "sample_rate_hz": fs,
+                    "cut_m": cut_m,
+                    "n_tones": n_tones,
+                    "backend": eff_backend,
+                    "n_outer_steps": n_outer_steps,
+                    "burn_in": burn_in,
+                    "use_joint": True,
+                    "r4_mistake_kind": m_kind,
+                    "surrogate_h5": str(h5_sur) if h5_sur else None,
+                    "noise_slices": sl_1s,
+                    "acf_by_det": {d: pools[d].acf for d in dets},
+                    "psd_by_det": {d: (pools[d].freqs_hz, pools[d].psd) for d in dets},
+                }
+                if m_kind == "contaminate_psd_local_4s_mean":
+                    # Extract a 4.0 s window overlapping sl_1s so the local 4 s on-source mean PSD contains the merger
+                    t_obj["noise_slices_4s"] = extract_common_offsource_slices(
+                        pools, dets, slice_index=idx, duration_s=4.0
+                    )
+                fault_tasks.append(t_obj)
+
+            fault_rows = _dispatch_planted_batch(fault_tasks, workers=workers, surrogate_h5=h5_sur)
+            fault_held = sum(1 for r in fault_rows if r["holds_truth_90"])
+            fault_mean_bias = sum(float(r["g_mid"]) - float(r["g_true"]) for r in fault_rows) / float(n_r4_eff)
+            abs_delta_g = sorted(
+                abs(float(f["g_mid"]) - float(c["g_mid"])) for c, f in zip(clean_r4_ref, fault_rows)
+            )
+            abs_delta_snr = sorted(
+                abs(float(f["best_snr"]) - float(c["best_snr"])) for c, f in zip(clean_r4_ref, fault_rows)
+            )
+            signed_delta_snr = sorted(
+                float(f["best_snr"]) - float(c["best_snr"]) for c, f in zip(clean_r4_ref, fault_rows)
+            )
+            med_abs_dg = abs_delta_g[n_r4_eff // 2]
+            med_abs_dsnr = abs_delta_snr[n_r4_eff // 2]
+            med_signed_dsnr = signed_delta_snr[n_r4_eff // 2]
+
+            coverage_broken = bool(fault_held < cov_lo_3sigma)
+            bias_broken = bool(abs(fault_mean_bias) > 0.25 or abs(fault_mean_bias - clean_mean_bias) > 0.25)
+            snr_collapse_broken = bool(med_abs_dsnr > 2.0)
+            broken = bool(coverage_broken or bias_broken or snr_collapse_broken)
             mistake_broken[m_kind] = broken
             r4_details[m_kind] = {
-                "clean_g_mid": clean_r["g_mid"],
-                "fault_g_mid": fault_r["g_mid"],
-                "delta_g_mid": round(delta_g, 4),
-                "clean_snr": clean_r["best_snr"],
-                "fault_snr": fault_r["best_snr"],
-                "delta_snr": round(delta_snr, 4),
+                "n_trials": n_r4_eff,
+                "clean_held_90": clean_held_r4,
+                "fault_held_90": fault_held,
+                "coverage_drop": clean_held_r4 - fault_held,
+                "cov_lo_3sigma_threshold": cov_lo_3sigma,
+                "coverage_broken": coverage_broken,
+                "clean_mean_bias": round(clean_mean_bias, 4),
+                "fault_mean_bias": round(fault_mean_bias, 4),
+                "bias_broken": bias_broken,
+                "median_abs_delta_g": round(med_abs_dg, 4),
+                "median_abs_delta_snr": round(med_abs_dsnr, 4),
+                "median_signed_delta_snr": round(med_signed_dsnr, 4),
+                "snr_collapse_broken": snr_collapse_broken,
                 "demonstrably_broken": broken,
             }
+            watch.tick("r4 mistake controls", m_idx + 1, 4, force=True)
+
         state["r4_controls"] = {
+            "n_r4_trials_per_mistake": n_r4_eff,
             "evaluation": evaluate_r4_planted_mistakes(mistake_broken),
             "details": r4_details,
         }
         _save_stage_ckpt(force=True)
-        watch.tick("r4 mistake controls", 4, 4, force=True)
 
-    # 7) E1, E2, E3 echo calibration (using real off-source noise stretches)
+    # 7) Genuine E1/E2 on 3 loudest real off-source pools + parallel E3 across all requested active events
     if state["echo_cal"] is None:
-        # Three loudest reference templates: GW250114, GW250207 [L1+V1], GW230814
-        ev_loud = get_event_by_name("GW250114")
-        mf_loud = get_detector_frame_final_mass_msun(ev_loud)
-        chi_loud = 0.68
-        t_ec = echo_delay_s(mf_loud, chi_loud, alpha=ALPHA_1BIT)
-        echo_dur = min(0.35, 3.2 * t_ec + 0.03)
-        n_echo_samp = max(64, int(round(echo_dur * fs)))
-        echo_dets: list[DetectorData] = []
-        for d in dets:
-            acf_d = list(pools[d].acf[:n_echo_samp]) + [0.0] * max(0, n_echo_samp - len(pools[d].acf))
-            fp, fx, dt_d = detector_antenna_and_delay(d, 1.95, -1.27, 0.7, 0.0)
-            echo_dets.append(
-                DetectorData(
-                    name=d, sample_rate_hz=fs, t_start_s=0.0,
-                    strain_post=[0.0] * n_echo_samp, acf=acf_d,
-                    f_plus=fp, f_cross=fx, time_delay_s=dt_d,
-                )
-            )
-        sig0 = math.sqrt(max(1e-60, float(pools[dets[0]].acf[0])))
-        # Scale primary ringdown template to loud GW250114-like post-peak SNR (~14)
-        scaled_ec_amps = scale_ringdown_amplitudes_to_snr(
-            echo_dets, mf_loud, chi_loud, ((2, 2, 0),), (sig0, 0.3 * sig0), 14.0,
-            polarization_mode="circular", t_ref_geocenter_s=0.0, use_numpy=(np is not None),
-        )
-        primary_spec = EchoPrimarySpec(
-            mass_msun=mf_loud, spin_chi=chi_loud, amplitudes=scaled_ec_amps,
-            modes=((2, 2, 0),), polarization_mode="circular", t_ref_geocenter_s=0.0,
-        )
-        # Extract real off-source non-overlapping stretches for E3 when available
-        real_e3_stretches: list[list[list[float]]] | None = None
-        real_e3_bounds: list[tuple[float, float]] | None = None
-        if pools[dets[0]].real_data:
-            try:
-                real_e3_stretches, real_e3_bounds = extract_e3_non_overlapping_noise_stretches(
-                    pools, dets, stretch_duration_s=echo_dur, n_target=eff_n_e3, min_gap_s=E3_MIN_GAP_S
-                )
-            except ValueError:
-                real_e3_stretches = None
-                real_e3_bounds = None
+        e1_splits = _split_count_evenly(eff_n_e1, len(ECHO_THREE_LOUDEST_SPECS))
+        e2_splits = _split_count_evenly(eff_n_e2, len(ECHO_THREE_LOUDEST_SPECS))
+        loud_plan: dict[str, tuple[tuple[str, ...], float, int, int]] = {}
+        for idx_l, (nm_l, dets_l, snr_l) in enumerate(ECHO_THREE_LOUDEST_SPECS):
+            ev_l = get_event_by_name(nm_l)
+            loud_plan[ev_l.common_name] = (dets_l, snr_l, e1_splits[idx_l], e2_splits[idx_l])
 
-        e1_res = run_e1_detection_calibration(
-            echo_dets, primary_spec, r_plant=0.6, n_trials=eff_n_e1, n_r=80, n_phase_quad=32,
-            n_null_draws=max(400, min(2000, eff_n_e3)), seed=SEED_STAGE2_E1, use_numpy=(np is not None),
-        )
-        e2_res = run_e2_upper_limit_coverage(
-            echo_dets, primary_spec, n_trials=eff_n_e2, n_r=80, n_phase_quad=32,
-            seed=SEED_STAGE2_E2, use_numpy=(np is not None),
-        )
-        # Remnant-marginalized E3 stretches (exact same statistic as E4)
-        rng_e3 = random.Random(SEED_STAGE2_E3)
-        rem_e3 = [
-            replace(primary_spec, mass_msun=mf_loud * (1.0 + rng_e3.gauss(0.0, 0.015)), spin_chi=max(0.1, min(0.95, chi_loud + rng_e3.gauss(0.0, 0.02))))
-            for _ in range(4)
-        ]
-        e3_res = run_e3_noise_stretch_calibration(
-            echo_dets,
-            primary_spec,
-            noise_stretches=real_e3_stretches,
-            stretch_bounds_s=real_e3_bounds,
-            remnant_samples=rem_e3 if (eff_n_e3 <= 120 or real_e3_stretches is not None) else None,
-            n_stretches=eff_n_e3,
-            min_gap_s=E3_MIN_GAP_S,
-            n_r=60,
-            n_phase_quad=24,
-            n_null_draws=max(400, min(4000, eff_n_e3)),
-            seed=SEED_STAGE2_E3,
-            use_numpy=(np is not None),
-        )
-        e3_hist = _build_echo_noise_histogram(e3_res["background_stats_sorted"])
-        watch.echo_state(
-            done=e3_res["n_stretches"],
-            of=e3_res["n_stretches"],
-            echo_t_ms=t_ec * 1000.0,
-            noise_hist_points=e3_hist,
-            echo_ev_stat=float(e1_res["median_log_bf"]),
-            echo_p=float(e3_res["frac_below_p05"]),
-            echo_r95=float(e2_res["median_r95"]),
-            echo_g_min=line_width_lower_bound_hz(min(0.999, max(1e-6, float(e2_res["median_r95"]))), t_ec),
-            noise_stretches=int(e3_res["n_stretches"]),
-            noise_below_05=int(e3_res["n_below_p05"]),
-            part="echo calibration",
-            note="computed echo calibration on off-source noise",
-            now=True,
-        )
+        # Build unified task list covering all requested E3 events PLUS any of the 3 loudest not already listed
+        echo_tasks: list[dict[str, Any]] = []
+        included_e3_names: set[str] = {ev.common_name for ev in e3_event_objs}
+        ordered_evs: list[RingEventSpec] = list(e3_event_objs)
+        for nm_l, _dets_l, _snr_l in ECHO_THREE_LOUDEST_SPECS:
+            ev_l = get_event_by_name(nm_l)
+            if ev_l.common_name not in included_e3_names:
+                ordered_evs.append(ev_l)
+
+        for ev_idx, ev_obj in enumerate(ordered_evs):
+            if ev_obj.common_name in loud_plan:
+                ev_dets, ev_snr, ev_ne1, ev_ne2 = loud_plan[ev_obj.common_name]
+            else:
+                ev_dets = tuple(d for d in ev_obj.detectors if not (TRAP4_H1_CALIBRATION_UNCERTAIN in ev_obj.trap_flags and d == "H1"))
+                ev_snr = 12.0
+                ev_ne1 = 0
+                ev_ne2 = 0
+            echo_tasks.append(
+                {
+                    "event_name": ev_obj.common_name,
+                    "detectors": list(ev_dets),
+                    "data_dir": str(data_dir) if data_dir is not None else None,
+                    "gwosc_dir": str(gwosc_dir) if gwosc_dir is not None else None,
+                    "synthetic": bool(synthetic),
+                    "n_e3": eff_n_e3,
+                    "n_e1": ev_ne1,
+                    "n_e2": ev_ne2,
+                    "target_snr": ev_snr,
+                    "seed": SEED_STAGE2_E3 + ev_idx * 97,
+                    "n_remnant_samples": 6 if np is not None else 2,
+                    "n_r": 64 if np is not None else 24,
+                    "n_phase_quad": 24 if np is not None else 12,
+                }
+            )
+
+        echo_event_results: list[dict[str, Any]] = []
+        n_echo_tasks = len(echo_tasks)
+
+        def _on_echo_event_done(ev_out: dict[str, Any]) -> None:
+            echo_event_results.append(ev_out)
+            done_ev = len(echo_event_results)
+            e3_d = ev_out["e3"]
+            watch.echo_state(
+                done=done_ev,
+                of=n_echo_tasks,
+                echo_t_ms=float(ev_out["t_echo_ms"]),
+                noise_hist_points=ev_out["e3_hist"],
+                echo_ev_stat=float((ev_out.get("e1") or {}).get("median_log_bf", e3_d.get("threshold_p05", 0.0))),
+                echo_p=float(e3_d["frac_below_p05"]),
+                echo_r95=float((ev_out.get("e2") or {}).get("median_r95", 0.5)),
+                echo_g_min=line_width_lower_bound_hz(
+                    min(0.999, max(1e-6, float((ev_out.get("e2") or {}).get("median_r95", 0.5)))),
+                    max(1e-6, float(ev_out["t_echo_ms"]) / 1000.0),
+                ),
+                noise_stretches=int(e3_d["n_stretches"]),
+                noise_below_05=int(e3_d["n_below_p05"]),
+                echo_event=str(ev_out["short_name"]),
+                part=f"echo calibration {ev_out['short_name']}",
+                note="computed remnant-marginalized echo check on off-source noise",
+                now=(done_ev == n_echo_tasks),
+            )
+
+        if workers <= 1 or len(echo_tasks) <= 1:
+            for t in echo_tasks:
+                _on_echo_event_done(_run_e3_event_worker(t))
+        else:
+            ctx = mp.get_context("spawn")
+            with ProcessPoolExecutor(max_workers=int(workers), mp_context=ctx) as ex:
+                futs = [ex.submit(_run_e3_event_worker, t) for t in echo_tasks]
+                for fut in as_completed(futs):
+                    _on_echo_event_done(fut.result())
+
+        echo_event_results.sort(key=lambda r: int(r["box_index"]))
+
+        # Aggregate E1 and E2 totals across the 3 loudest events
+        e1_per_ev: dict[str, Any] = {}
+        e2_per_ev: dict[str, Any] = {}
+        e1_tot_det = 0
+        e1_tot_trials = 0
+        e2_tot_cov = 0
+        e2_tot_trials = 0
+        e1_bfs: list[float] = []
+        e2_r95s: list[float] = []
+        e1_real_all = True
+        e2_real_all = True
+        for ev_out in echo_event_results:
+            sn = str(ev_out["short_name"])
+            if ev_out.get("e1") is not None:
+                e1_d = ev_out["e1"]
+                e1_per_ev[sn] = e1_d
+                e1_tot_det += int(e1_d["n_detected"])
+                e1_tot_trials += int(e1_d["n_trials"])
+                e1_bfs.append(float(e1_d["median_log_bf"]))
+                e1_real_all = e1_real_all and bool(e1_d.get("real_noise_used", False))
+            if ev_out.get("e2") is not None:
+                e2_d = ev_out["e2"]
+                e2_per_ev[sn] = e2_d
+                e2_tot_cov += int(e2_d["n_covered"])
+                e2_tot_trials += int(e2_d["n_trials"])
+                e2_r95s.append(float(e2_d["median_r95"]))
+                e2_real_all = e2_real_all and bool(e2_d.get("real_noise_used", False))
+
+        # Aggregate E3 across requested e3_event_objs
+        e3_per_ev: dict[str, Any] = {}
+        e3_tot_stretches = 0
+        e3_tot_below_05 = 0
+        e3_all_real = True
+        e3_all_pass = True
+        e3_failed_events: list[str] = []
+        for ev_out in echo_event_results:
+            if ev_out["common_name"] not in included_e3_names:
+                continue
+            sn = str(ev_out["short_name"])
+            e3_d = ev_out["e3"]
+            e3_tot_stretches += int(e3_d["n_stretches"])
+            e3_tot_below_05 += int(e3_d["n_below_p05"])
+            e3_all_real = e3_all_real and bool(ev_out["real_offsource_used"])
+            ev_ok = bool(ev_out["e3_within_30_70_per_1000"])
+            if not ev_ok:
+                e3_all_pass = False
+                e3_failed_events.append(sn)
+            e3_per_ev[sn] = {
+                "box_index": ev_out["box_index"],
+                "common_name": ev_out["common_name"],
+                "detectors": ev_out["detectors"],
+                "sample_rate_hz": ev_out["sample_rate_hz"],
+                "echo_duration_s": ev_out["echo_duration_s"],
+                "t_echo_ms": ev_out["t_echo_ms"],
+                "real_offsource_used": ev_out["real_offsource_used"],
+                "n_stretches": int(e3_d["n_stretches"]),
+                "n_below_p05": int(e3_d["n_below_p05"]),
+                "per_1000_below_p05": round(float(e3_d["per_1000_below_p05"]), 2),
+                "marginalized_over_remnant": bool(e3_d.get("marginalized_over_remnant", True)),
+                "n_remnant_samples": int(e3_d.get("n_remnant_samples", 1)),
+                "within_30_70_per_1000": ev_ok,
+                "guard_evaluation": ev_out["e3_guard_evaluation"],
+                "uniformity": e3_d.get("uniformity"),
+            }
+
         state["echo_cal"] = {
-            "e1": e1_res,
-            "e2": e2_res,
-            "e3": {k: v for k, v in e3_res.items() if k != "background_stats_sorted"},
-            "e3_real_stretches_used": real_e3_stretches is not None,
+            "e1": {
+                "r_plant": 0.6,
+                "n_trials": e1_tot_trials,
+                "n_detected": e1_tot_det,
+                "detection_fraction": round(e1_tot_det / float(max(1, e1_tot_trials)), 4),
+                "median_log_bf": round(sorted(e1_bfs)[len(e1_bfs) // 2], 4) if e1_bfs else 0.0,
+                "real_noise_used": e1_real_all and len(e1_per_ev) > 0,
+                "marginalized_over_remnant": True,
+                "per_event": e1_per_ev,
+            },
+            "e2": {
+                "n_trials": e2_tot_trials,
+                "n_covered": e2_tot_cov,
+                "coverage_fraction": round(e2_tot_cov / float(max(1, e2_tot_trials)), 4),
+                "median_r95": round(sorted(e2_r95s)[len(e2_r95s) // 2], 4) if e2_r95s else 0.5,
+                "real_noise_used": e2_real_all and len(e2_per_ev) > 0,
+                "marginalized_over_remnant": True,
+                "per_event": e2_per_ev,
+            },
+            "e3": {
+                "e3_events_spec": eff_e3_events_spec,
+                "n_events": len(e3_per_ev),
+                "n_stretches_per_event_target": eff_n_e3,
+                "n_stretches": e3_tot_stretches,
+                "n_below_p05": e3_tot_below_05,
+                "frac_below_p05": round(e3_tot_below_05 / float(max(1, e3_tot_stretches)), 5),
+                "per_1000_below_p05": round(1000.0 * e3_tot_below_05 / float(max(1, e3_tot_stretches)), 2),
+                "all_events_within_30_70_per_1000": e3_all_pass,
+                "failed_events": e3_failed_events,
+                "marginalized_over_remnant": True,
+                "per_event": e3_per_ev,
+            },
+            "e3_real_stretches_used": e3_all_real and len(e3_per_ev) > 0,
             "loudest_templates_represented": ["GW250114", "GW250207_L1V1", "GW230814"],
         }
         _save_stage_ckpt(force=True)
@@ -3849,11 +4938,22 @@ def run_stage_calibration(
         pass_mark_evals["E1"] = evaluate_e1_echo_recovery(detected=int(state["echo_cal"]["e1"]["n_detected"]), total=200)
     if eff_n_e2 == 300:
         pass_mark_evals["E2"] = evaluate_e2_echo_upper_limit(covered=int(state["echo_cal"]["e2"]["n_covered"]), total=300)
-    if int(state["echo_cal"]["e3"]["n_stretches"]) >= E3_MIN_NON_OVERLAPPING_STRETCHES:
-        pass_mark_evals["E3"] = evaluate_e3_noise_pvalues(
-            p_lt_005_count=int(state["echo_cal"]["e3"]["n_below_p05"]),
-            total_stretches=int(state["echo_cal"]["e3"]["n_stretches"]),
-        )
+    if eff_n_e3 >= E3_MIN_NON_OVERLAPPING_STRETCHES:
+        e3_ev_map = state["echo_cal"]["e3"].get("per_event") or {}
+        per_ev_e3_guards = {
+            sn: ev_d["guard_evaluation"]
+            for sn, ev_d in e3_ev_map.items()
+            if ev_d.get("guard_evaluation") is not None
+        }
+        pass_mark_evals["E3"] = {
+            "n_events_checked": len(per_ev_e3_guards),
+            "all_events_passed": all(bool(g.get("passed")) for g in per_ev_e3_guards.values()) and len(per_ev_e3_guards) > 0,
+            "aggregate": evaluate_e3_noise_pvalues(
+                p_lt_005_count=int(state["echo_cal"]["e3"]["n_below_p05"]),
+                total_stretches=int(state["echo_cal"]["e3"]["n_stretches"]),
+            ),
+            "per_event": per_ev_e3_guards,
+        }
 
     watch.end(
         "done",
@@ -3973,17 +5073,23 @@ def _find_event_hdf5_files(
     stretches across primary + adjacent files, while keeping the primary merger-covering file at index 0.
     """
     found: dict[str, list[Path]] = {}
+    seen_gps_by_det: dict[str, set[tuple[int, int]]] = {}
     want_16k = int(event.recommended_sample_rate_hz) >= 16384
 
-    def _add_path(det: str, p: Path, *, is_primary: bool = False) -> None:
+    def _add_path(det: str, p: Path, *, is_primary: bool = False, gps_span: tuple[int, int] | None = None) -> None:
         if not p.is_file():
             return
         lst = found.setdefault(det, [])
+        gps_set = seen_gps_by_det.setdefault(det, set())
         if p in lst:
             if is_primary and lst[0] != p:
                 lst.remove(p)
                 lst.insert(0, p)
             return
+        if gps_span is not None and gps_span != (0, 0) and gps_span in gps_set and not is_primary:
+            return
+        if gps_span is not None and gps_span != (0, 0):
+            gps_set.add(gps_span)
         if is_primary:
             lst.insert(0, p)
         else:
@@ -4006,14 +5112,15 @@ def _find_event_hdf5_files(
                 cat = str(rec.get("category") or "")
                 gps_start = float(rec.get("gps_start") or 0.0)
                 gps_end = float(rec.get("gps_end") or 0.0)
+                gps_span = (int(round(gps_start)), int(round(gps_end)))
                 covers_merger = gps_start <= event.gps_merger_s <= gps_end
                 if want_16k and "16k" in cat.lower() and covers_merger:
-                    _add_path(det, p, is_primary=True)
+                    _add_path(det, p, is_primary=True, gps_span=gps_span)
                 elif covers_merger and "adjacent" not in cat.lower():
                     has_16k_prim = det in found and "16k" in found[det][0].name.lower()
-                    _add_path(det, p, is_primary=(not (want_16k and has_16k_prim)))
+                    _add_path(det, p, is_primary=(not (want_16k and has_16k_prim)), gps_span=gps_span)
                 else:
-                    _add_path(det, p, is_primary=False)
+                    _add_path(det, p, is_primary=False, gps_span=gps_span)
 
         # 2) Also check manifest.json for any additional downloaded primary/adjacent entries
         man_path = Path(data_dir) / "manifest.json"
@@ -4033,8 +5140,10 @@ def _find_event_hdf5_files(
                             continue
                         det = str(fobj.get("detector") or "").upper()
                         p = Path(data_dir) / str(fobj["local_relpath"])
+                        g0 = int(round(float(fobj.get("gps_start") or 0.0)))
+                        g1 = int(round(float(fobj.get("gps_end") or 0.0)))
                         is_prim = (cat_key != "adjacent_noise_files_4k_4096") and (det not in found)
-                        _add_path(det, p, is_primary=is_prim)
+                        _add_path(det, p, is_primary=is_prim, gps_span=(g0, g1))
 
     if found:
         return found
@@ -4755,6 +5864,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         p.add_argument("--gwosc-dir", type=Path, default=None, help="Explicit dir containing event HDF5 files")
         p.add_argument("--surrogate-h5", type=Path, default=None, help="Explicit local path to NRSur7dq4.h5")
         p.add_argument("--backend", choices=("auto", "nrsur7dq4", "jaxnrsur", "pn_inspiral"), default="auto")
+        p.add_argument("--device", choices=("auto", "cpu", "gpu"), default="auto", help="Compute device hint (auto respects JAX_PLATFORMS)")
         p.add_argument("--synthetic", action="store_true", help="Use colored synthetic off-source noise (pure-stdlib safe)")
         p.add_argument("--run-id", default=default_run_id)
         p.add_argument("--plan", default=DEFAULT_PLAN_COMMIT, help="7-40 hex commit SHA of the pre-registered plan")
@@ -4762,7 +5872,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         p.add_argument("--no-watch", action="store_true")
 
     # 1) benchmark
-    pb = sub.add_parser("benchmark", help="Day-1 timing, Trap 6, and checkpoint-resume benchmark on GW150914 off-source noise")
+    pb = sub.add_parser("benchmark", help="Day-1 timing, Trap 6, GPU probe, and checkpoint-resume benchmark on GW150914 off-source noise")
     _add_common(pb, "ring-bench-01")
     pb.add_argument("--n-signals", type=int, default=1)
     pb.add_argument("--n-trap6-signals", type=int, default=TRAP6_MIN_PLANTED_SIGNALS)
@@ -4773,17 +5883,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     pb.add_argument("--seed", type=int, default=SEED_STAGE1)
 
     # 2) stage1 & stage2
-    for st_name, d_r2, d_r3, d_e1, d_e2, d_run in (
-        ("stage1", 30, 30, 30, 30, "ring-plant-01"),
-        ("stage2", 300, 300, 200, 300, "ring-plant-02"),
+    for st_name, d_r2, d_r3, d_r4, d_e1, d_e2, d_e3_ev, d_run in (
+        ("stage1", 30, 30, 15, 30, 30, "top4", "ring-plant-01"),
+        ("stage2", 300, 300, 50, 200, 300, "all", "ring-plant-02"),
     ):
         ps = sub.add_parser(st_name, help=f"Pre-freeze {st_name} calibration on off-source noise stretches only")
         _add_common(ps, d_run)
         ps.add_argument("--n-r2", type=int, default=d_r2)
         ps.add_argument("--n-r3", type=int, default=d_r3)
+        ps.add_argument("--n-r4", type=int, default=d_r4, help="Planted R2 trials per R4 mistake control")
         ps.add_argument("--n-e1", type=int, default=d_e1)
         ps.add_argument("--n-e2", type=int, default=d_e2)
         ps.add_argument("--n-e3", type=int, default=E3_MIN_NON_OVERLAPPING_STRETCHES)
+        ps.add_argument("--e3-events", default=d_e3_ev, help="E3 event selector: 'all' (26 active), 'top4', or comma list")
         ps.add_argument("--workers", type=int, default=1)
         ps.add_argument("--ckpt-minutes", type=float, default=30.0)
         ps.add_argument("--resume", action="store_true")
@@ -4813,8 +5925,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
-    os.environ.setdefault("JAX_PLATFORMS", "cpu")
     args = build_arg_parser().parse_args(argv)
+    if getattr(args, "device", "auto") == "cpu":
+        os.environ["JAX_PLATFORMS"] = "cpu"
+    elif getattr(args, "device", "auto") == "gpu":
+        if os.environ.get("JAX_PLATFORMS", "").strip().lower() == "cpu":
+            os.environ.pop("JAX_PLATFORMS", None)
 
     if args.command == "benchmark":
         rec = run_benchmark_cmd(
@@ -4842,6 +5958,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "real_offsource_data": rec["real_offsource_data"],
                     "waveform_backend": rec["waveform_backend"],
                     "seconds_per_signal": rec["timed_signals"]["seconds_per_signal"],
+                    "gpu_available": rec["gpu_benchmark_probe"]["gpu_available"],
+                    "gpu_device": rec["gpu_benchmark_probe"].get("device_kind"),
                     "trap6_selected_mode": rec["trap6_precision_audit"]["selected_mode"],
                     "trap6_gate_ok": rec["trap6_precision_audit"]["gate_ok"],
                     "resume_bit_exact": rec["checkpoint_resume_test"]["resume_bit_exact"],
@@ -4868,9 +5986,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             synthetic=args.synthetic,
             n_r2=args.n_r2,
             n_r3=args.n_r3,
+            n_r4=args.n_r4,
             n_e1=args.n_e1,
             n_e2=args.n_e2,
             n_e3=args.n_e3,
+            e3_events=args.e3_events,
             workers=args.workers,
             ckpt_minutes=args.ckpt_minutes,
             resume=args.resume,
@@ -4893,6 +6013,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "r3_false_grow_95": rec["r3_summary"]["false_grow_95"],
                     "r3_total": rec["r3_summary"]["total"],
                     "r4_broken_count": rec["r4_controls"]["evaluation"]["broken_count"],
+                    "e1_detected": rec["echo_calibration"]["e1"]["n_detected"],
+                    "e1_total": rec["echo_calibration"]["e1"]["n_trials"],
+                    "e2_covered": rec["echo_calibration"]["e2"]["n_covered"],
+                    "e2_total": rec["echo_calibration"]["e2"]["n_trials"],
+                    "e3_events": rec["echo_calibration"]["e3"]["n_events"],
+                    "e3_all_within_30_70": rec["echo_calibration"]["e3"]["all_events_within_30_70_per_1000"],
                     "trap4_policy": rec["trap4_gw250207_h1_fault"]["recommended_pre_freeze_policy"],
                 },
                 sort_keys=True,

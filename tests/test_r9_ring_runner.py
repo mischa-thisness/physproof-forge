@@ -11,29 +11,56 @@ import json
 import math
 import os
 from pathlib import Path
+import random
 import tempfile
 import unittest
 
-from campaigns.r9_ring.catalog import FROZEN_CATALOG_27, get_event_by_name
+from campaigns.r9_ring.catalog import (
+    FROZEN_CATALOG_27,
+    get_detector_frame_final_mass_msun,
+    get_event_by_name,
+)
+from campaigns.r9_ring.echo import (
+    EchoPrimarySpec,
+    run_e1_detection_calibration,
+    run_e2_upper_limit_coverage,
+    run_e3_noise_stretch_calibration,
+)
+from campaigns.r9_ring.inspiral import (
+    InspiralParams,
+    prepare_detector_premerger_data,
+    validate_and_slice_premerger_window,
+)
 from campaigns.r9_ring.noise import build_gwosc_dq_mask, psd_to_acf
+from campaigns.r9_ring.qnm import kerr_qnm_physical
+from campaigns.r9_ring.ringdown_grid import DetectorData, scale_ringdown_amplitudes_to_snr
 from campaigns.r9_ring.run_ring import (
     CU_RATES_PER_HR,
     DEFAULT_OFFSOURCE_GUARD_S,
     ClosedBoxViolationError,
     RingRunnerWatch,
+    _choose_echo_sample_rate,
+    _estimate_local_4s_onsource_mean_psd_acf,
     _find_event_hdf5_files,
+    _resolve_e3_event_list,
+    _run_gpu_benchmark_probe,
     build_arg_parser,
     build_synthetic_noise_pool,
     compute_colab_cu_estimates,
+    compute_split_rhat_and_ess,
     extract_common_offsource_slices,
+    jitter_anchor_from_truth,
     load_gwosc_hdf5_offsource_pool,
     load_gwosc_hdf5_on_source_stretch,
     main as runner_main,
     psd_to_acf_fast,
     run_benchmark_cmd,
+    run_fast_premerger_inference,
     run_rehearse_or_open_box,
     run_stage_calibration,
+    sample_isotropic_3d_spin,
     spin_weighted_ylm_m2,
+    synthesize_full_imr_detector_waveform,
 )
 from campaigns.r9_ring.watch_bridge import RING_SAFE_MAX_LINE, parse as watch_parse, problems as watch_problems
 from guards.pple_receipt import assert_zero_pii
@@ -244,6 +271,180 @@ class TestRingRunnerCoreHelpers(unittest.TestCase):
         self.assertIsNone(res_bad)
         self.assertEqual(w.left_out, 1)
 
+    def test_7d_precessing_spins_non_oracle_jitter_and_split_rhat_ess(self) -> None:
+        rng = random.Random(20270911)
+        c1 = sample_isotropic_3d_spin(rng, max_mag=0.60)
+        c2 = sample_isotropic_3d_spin(rng, max_mag=0.60)
+        self.assertLessEqual(math.sqrt(sum(v * v for v in c1)), 0.60 + 1e-12)
+        self.assertLessEqual(math.sqrt(sum(v * v for v in c2)), 0.60 + 1e-12)
+        self.assertNotEqual(c1[0], 0.0)
+        self.assertNotEqual(c1[1], 0.0)
+
+        true_p = InspiralParams(
+            m1_det=36.0, m2_det=29.0,
+            chi1x=c1[0], chi1y=c1[1], chi1z=c1[2],
+            chi2x=c2[0], chi2y=c2[1], chi2z=c2[2],
+            d_l_mpc=380.0, iota=0.6, phi_ref=1.1, psi=0.7, t_c_geo=1126259462.4, ra=1.95, dec=-1.27,
+        )
+        anc = jitter_anchor_from_truth(true_p, random.Random(20270912), max_spin_mag=0.72)
+        self.assertNotAlmostEqual(anc.total_mass_det(), true_p.total_mass_det(), places=4)
+        self.assertNotAlmostEqual(anc.t_c_geo, true_p.t_c_geo, places=6)
+        self.assertLessEqual(math.sqrt(anc.chi1x**2 + anc.chi1y**2 + anc.chi1z**2), 0.72 + 1e-9)
+        self.assertLessEqual(math.sqrt(anc.chi2x**2 + anc.chi2y**2 + anc.chi2z**2), 0.72 + 1e-9)
+
+        # Split-Rhat & ESS unit checks: converged chains vs diverged chains
+        r_conv = random.Random(42)
+        good_chains = [[r_conv.gauss(0.0, 1.0) for _ in range(80)] for _ in range(2)]
+        d_good = compute_split_rhat_and_ess(good_chains)
+        self.assertLess(d_good["split_rhat"], 1.15)
+        self.assertGreater(d_good["ess"], 20.0)
+        bad_chains = [[r_conv.gauss(-5.0, 0.2) for _ in range(40)], [r_conv.gauss(5.0, 0.2) for _ in range(40)]]
+        d_bad = compute_split_rhat_and_ess(bad_chains)
+        self.assertGreater(d_bad["split_rhat"], 2.0)
+
+        # Verify 7D sampling, every-chain dispersion, and diagnostics in run_fast_premerger_inference
+        pools = build_synthetic_noise_pool(("H1", "L1"), sample_rate_hz=512.0, block_duration_s=64.0, seed=77)
+        sl = extract_common_offsource_slices(pools, ("H1", "L1"), slice_index=1, duration_s=0.6)
+        t_c = sl["H1"][0] + 0.45
+        p_sig = InspiralParams(
+            m1_det=35.0, m2_det=28.0, chi1x=0.15, chi1y=-0.10, chi1z=0.12,
+            chi2x=-0.12, chi2y=0.08, chi2z=-0.06, d_l_mpc=360.0,
+            iota=0.5, phi_ref=0.8, psi=0.6, t_c_geo=t_c, ra=1.95, dec=-1.27,
+        )
+        p_anc = jitter_anchor_from_truth(p_sig, random.Random(78), max_spin_mag=0.72)
+        bundles = {}
+        for d in ("H1", "L1"):
+            t0_d, n_arr = sl[d]
+            t_d = [t0_d + i / 512.0 for i in range(len(n_arr))]
+            h_d = synthesize_full_imr_detector_waveform(t_d, p_sig, d, backend="pn_inspiral")
+            y_d = [n_arr[i] + h_d[i] for i in range(len(n_arr))]
+            win = validate_and_slice_premerger_window(
+                t_d, y_d, t_model_start_s=t_d[0], t_cut_s=t_c - 0.01, t_start_s=t_c - 0.20, detector=d
+            )
+            bundles[d] = prepare_detector_premerger_data(win, pools[d].acf, prefer_numpy=False)
+        res = run_fast_premerger_inference(
+            bundles, p_anc, backend="pn_inspiral", n_chains=2, n_outer_steps=16, burn_in=4,
+            k_inner_steps=2, thin=1, seed=79,
+        )
+        self.assertGreater(len(res.posterior_samples), 4)
+        s0 = res.posterior_samples[0]
+        for k in ("chi1x", "chi1y", "chi1z", "chi2x", "chi2y", "chi2z", "chi1_mag", "chi2_mag"):
+            self.assertIn(k, s0)
+        self.assertLess(s0["chi1_mag"], 0.95)
+        self.assertLess(s0["chi2_mag"], 0.95)
+        self.assertEqual(res.diagnostics["n_chains"], 2)
+        self.assertTrue(math.isfinite(res.diagnostics["max_split_rhat"]))
+        self.assertGreater(res.diagnostics["min_ess"], 0.0)
+
+    def test_echo_remnant_marginalized_real_noise_and_nontautological_e3_null(self) -> None:
+        fs = 1024.0
+        n_samp = 260
+        acf = [1e-42] + [0.0] * (n_samp - 1)
+        det = DetectorData(
+            name="L1", sample_rate_hz=fs, t_start_s=0.0, strain_post=[0.0] * n_samp,
+            acf=acf, f_plus=0.7, f_cross=0.3, time_delay_s=0.0,
+        )
+        sig0 = 1e-21
+        amps = scale_ringdown_amplitudes_to_snr(
+            [det], 65.0, 0.68, ((2, 2, 0),), (sig0, 0.3 * sig0), 14.0,
+            polarization_mode="circular", t_ref_geocenter_s=0.0, use_numpy=False,
+        )
+        p0 = EchoPrimarySpec(
+            mass_msun=65.0, spin_chi=0.68, amplitudes=amps, modes=((2, 2, 0),), polarization_mode="circular",
+        )
+        rem_specs = [
+            p0,
+            EchoPrimarySpec(mass_msun=66.0, spin_chi=0.70, amplitudes=amps, modes=((2, 2, 0),), polarization_mode="circular"),
+        ]
+        rng = random.Random(20270922)
+        clean_stretches = [[[rng.gauss(0.0, sig0) for _ in range(n_samp)]] for _ in range(20)]
+        e3_clean = run_e3_noise_stretch_calibration(
+            [det], p0, noise_stretches=clean_stretches, remnant_samples=rem_specs,
+            n_r=20, n_phase_quad=12, n_null_draws=120, seed=11, use_numpy=False,
+        )
+        self.assertTrue(e3_clean["marginalized_over_remnant"])
+        self.assertIn("threshold_p05", e3_clean)
+
+        # Negative control: injecting strong 15-sigma non-Gaussian glitches MUST inflate E3 tail well above 70/1000!
+        glitchy_stretches = []
+        for s_i in range(20):
+            seg = [rng.gauss(0.0, sig0) for _ in range(n_samp)]
+            for k_g in range(80, 240, 20):
+                seg[k_g] += 15.0 * sig0 * (1.0 if (k_g // 20) % 2 == 0 else -1.0)
+            glitchy_stretches.append([seg])
+        e3_glitch = run_e3_noise_stretch_calibration(
+            [det], p0, noise_stretches=glitchy_stretches, remnant_samples=rem_specs,
+            n_r=20, n_phase_quad=12, n_null_draws=120, seed=11, use_numpy=False,
+        )
+        self.assertGreater(e3_glitch["per_1000_below_p05"], 150.0)
+
+        # E1 & E2 with explicit noise stretches + remnant marginalization
+        e1_res = run_e1_detection_calibration(
+            [det], p0, r_plant=0.6, n_trials=8, p_threshold=0.05, n_r=20, n_phase_quad=12, n_null_draws=120, seed=12,
+            noise_stretches=clean_stretches[:8], remnant_samples=rem_specs,
+            background_stats_sorted=e3_clean["background_stats_sorted"], use_numpy=False,
+        )
+        self.assertTrue(e1_res["real_noise_used"])
+        self.assertTrue(e1_res["marginalized_over_remnant"])
+        self.assertGreaterEqual(e1_res["n_detected"], 6)
+
+        e1_null_res = run_e1_detection_calibration(
+            [det], p0, r_plant=0.6, n_trials=8, p_threshold=0.01, n_r=20, n_phase_quad=12, n_null_draws=150, seed=12,
+            noise_stretches=clean_stretches[:8], remnant_samples=rem_specs,
+            background_stats_sorted=None, use_numpy=False,
+        )
+        self.assertGreaterEqual(e1_null_res["n_detected"], 6)
+
+        e2_res = run_e2_upper_limit_coverage(
+            [det], p0, n_trials=8, n_r=20, n_phase_quad=12, seed=13,
+            noise_stretches=clean_stretches[8:16], remnant_samples=rem_specs, use_numpy=False,
+        )
+        self.assertTrue(e2_res["real_noise_used"])
+        self.assertTrue(e2_res["marginalized_over_remnant"])
+        self.assertGreaterEqual(e2_res["n_covered"], 5)
+
+    def test_e3_event_selector_and_nyquist_sample_rates_all_26_active(self) -> None:
+        all_active = _resolve_e3_event_list("all")
+        self.assertEqual(len(all_active), 26)
+        self.assertNotIn("GW200129_065458", {e.common_name for e in all_active})
+        top4 = _resolve_e3_event_list("top4")
+        self.assertEqual([e.short_name for e in top4], ["GW250114", "GW250207", "GW230814", "GW150914"])
+        with self.assertRaises(ClosedBoxViolationError):
+            _resolve_e3_event_list("GW200129")
+
+        for ev in all_active:
+            mf = get_detector_frame_final_mass_msun(ev)
+            fs = _choose_echo_sample_rate(mf, ev.recommended_sample_rate_hz)
+            f90 = kerr_qnm_physical(mf, 0.90, l=2, m=2, n=0).freq_hz
+            self.assertLessEqual(f90, 0.75 * 0.5 * fs, f"Nyquist margin violated on {ev.common_name}")
+
+    def test_r4_local_4s_onsource_mean_psd_inflates_acf_variance(self) -> None:
+        rng = random.Random(20270933)
+        fs = 256.0
+        n4 = int(4.0 * fs)
+        noise = [rng.gauss(0.0, 1e-21) for _ in range(n4)]
+        sig_plus_noise = list(noise)
+        for i in range(400, 480):
+            sig_plus_noise[i] += 25e-21 * math.sin(2.0 * math.pi * 60.0 * (i / fs))
+        acf_clean, _ = _estimate_local_4s_onsource_mean_psd_acf({"H1": noise}, fs, 64)
+        acf_bad, _ = _estimate_local_4s_onsource_mean_psd_acf({"H1": sig_plus_noise}, fs, 64)
+        self.assertGreater(acf_bad["H1"][0], 3.0 * acf_clean["H1"][0])
+
+    def test_gpu_benchmark_probe_graceful_cpu_fallback(self) -> None:
+        old_plat = os.environ.get("JAX_PLATFORMS")
+        try:
+            os.environ["JAX_PLATFORMS"] = "cpu"
+            probe = _run_gpu_benchmark_probe(
+                surrogate_h5=None, sample_rate_hz=1024.0, seed=42, cpu_sec_per_signal=5.0
+            )
+            self.assertFalse(probe["gpu_available"])
+            self.assertEqual(probe["active_device"], "cpu")
+        finally:
+            if old_plat is None:
+                os.environ.pop("JAX_PLATFORMS", None)
+            else:
+                os.environ["JAX_PLATFORMS"] = old_plat
+
 
 class TestRingRunnerPipelines(unittest.TestCase):
     """End-to-end synthetic smoke tests for benchmark, stage1+resume, rehearse, and open-box."""
@@ -275,6 +476,8 @@ class TestRingRunnerPipelines(unittest.TestCase):
             self.assertEqual(rec["kernel_authority"], 0)
             self.assertEqual(rec["offsource_guard_s"], DEFAULT_OFFSOURCE_GUARD_S)
             self.assertGreater(rec["timed_signals"]["seconds_per_signal"], 0.0)
+            self.assertIn("gpu_benchmark_probe", rec)
+            self.assertIn("diagnostics", rec["timed_signals"]["signals"][0]["premerger"])
             receipt_path = out_dir / "benchmark_receipt.json"
             self.assertTrue(receipt_path.is_file())
             assert_zero_pii(receipt_path.read_text(encoding="utf-8"), context="benchmark_receipt")
@@ -297,9 +500,11 @@ class TestRingRunnerPipelines(unittest.TestCase):
                 synthetic=True,
                 n_r2=2,
                 n_r3=2,
-                n_e1=4,
-                n_e2=4,
-                n_e3=20,
+                n_r4=2,
+                n_e1=3,
+                n_e2=3,
+                n_e3=12,
+                e3_events="GW150914",
                 workers=1,
                 sample_rate_hz=1024.0,
                 n_outer_steps=12,
@@ -314,7 +519,18 @@ class TestRingRunnerPipelines(unittest.TestCase):
             self.assertIn("trap1_joint_vs_independent", rec)
             self.assertIn("trap4_gw250207_h1_fault", rec)
             self.assertEqual(len(rec["r4_controls"]["details"]), 4)
+            for mk, mdet in rec["r4_controls"]["details"].items():
+                self.assertEqual(mdet["n_trials"], 2, mk)
+                self.assertIn("clean_held_90", mdet)
+                self.assertIn("fault_held_90", mdet)
+                self.assertIn("cov_lo_3sigma_threshold", mdet)
+                self.assertIn("clean_mean_bias", mdet)
+                self.assertIn("fault_mean_bias", mdet)
+                self.assertIn("median_abs_delta_snr", mdet)
             self.assertIn("echo_calibration", rec)
+            self.assertEqual(set(rec["echo_calibration"]["e1"]["per_event"].keys()), {"GW250114", "GW250207", "GW230814"})
+            self.assertEqual(set(rec["echo_calibration"]["e2"]["per_event"].keys()), {"GW250114", "GW250207", "GW230814"})
+            self.assertEqual(rec["echo_calibration"]["e3"]["n_events"], 1)
             self.assertTrue((out_dir / "stage1_checkpoint.json").is_file())
             self.assertTrue((out_dir / "stage1_receipt.json").is_file())
             assert_zero_pii((out_dir / "stage1_receipt.json").read_text(encoding="utf-8"), context="stage1_receipt")
@@ -329,9 +545,11 @@ class TestRingRunnerPipelines(unittest.TestCase):
                 synthetic=True,
                 n_r2=2,
                 n_r3=2,
-                n_e1=4,
-                n_e2=4,
-                n_e3=20,
+                n_r4=2,
+                n_e1=3,
+                n_e2=3,
+                n_e3=12,
+                e3_events="GW150914",
                 workers=1,
                 resume=True,
                 sample_rate_hz=1024.0,

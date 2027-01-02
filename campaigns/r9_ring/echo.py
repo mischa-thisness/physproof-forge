@@ -1049,6 +1049,34 @@ def calibrate_gaussian_null_distribution(
     )
 
 
+def _echo_coeff_vector(
+    r_true: float,
+    phi_true: float,
+    n_echoes: int,
+    phase_mode: str,
+    use_numpy: bool,
+) -> Any:
+    """Echo basis coefficient vector `v(r, phi)` of length `2 * n_echoes`."""
+    dim = 2 * int(n_echoes)
+    if use_numpy:
+        np = _lazy_numpy()
+        assert np is not None
+        v = np.zeros(dim, dtype=np.float64)
+        for k in range(1, n_echoes + 1):
+            rk = float(r_true) ** k
+            ang = (k * float(phi_true)) if phase_mode == "bounce" else float(phi_true)
+            v[2 * (k - 1)] = rk * math.cos(ang)
+            v[2 * (k - 1) + 1] = rk * math.sin(ang)
+        return v
+    v_py = [0.0] * dim
+    for k in range(1, n_echoes + 1):
+        rk = float(r_true) ** k
+        ang = (k * float(phi_true)) if phase_mode == "bounce" else float(phi_true)
+        v_py[2 * (k - 1)] = rk * math.cos(ang)
+        v_py[2 * (k - 1) + 1] = rk * math.sin(ang)
+    return v_py
+
+
 def _signal_stats_for_planted_echo(
     r_true: float,
     phi_true: float,
@@ -1056,23 +1084,217 @@ def _signal_stats_for_planted_echo(
 ) -> Any:
     """Exact noiseless echo sufficient statistic `c_sig = G @ v(r_true, phi_true)`."""
     dim = 2 * cache.n_echoes
+    v = _echo_coeff_vector(r_true, phi_true, cache.n_echoes, cache.phase_mode, cache.use_numpy)
     if cache.use_numpy:
         np = _lazy_numpy()
         assert np is not None
-        v = np.zeros(dim, dtype=np.float64)
-        for k in range(1, cache.n_echoes + 1):
-            rk = r_true ** k
-            ang = (k * phi_true) if cache.phase_mode == "bounce" else phi_true
-            v[2 * (k - 1)] = rk * math.cos(ang)
-            v[2 * (k - 1) + 1] = rk * math.sin(ang)
         return np.asarray(cache.gram, dtype=np.float64) @ v
-    v_py = [0.0] * dim
-    for k in range(1, cache.n_echoes + 1):
-        rk = r_true ** k
-        ang = (k * phi_true) if cache.phase_mode == "bounce" else phi_true
-        v_py[2 * (k - 1)] = rk * math.cos(ang)
-        v_py[2 * (k - 1) + 1] = rk * math.sin(ang)
-    return [sum(float(cache.gram[i][j]) * v_py[j] for j in range(dim)) for i in range(dim)]
+    return [sum(float(cache.gram[i][j]) * v[j] for j in range(dim)) for i in range(dim)]
+
+
+def _build_remnant_joint_gram(
+    caches: Sequence[EchoBasisCache],
+) -> tuple[Any, list[tuple[int, int]]]:
+    """Exact stacked cross-remnant Gram matrix `G_joint = sum_d M_d^T M_d` across `R` remnant caches."""
+    use_np = caches[0].use_numpy
+    offsets: list[tuple[int, int]] = []
+    pos = 0
+    for c in caches:
+        d_m = 2 * c.n_echoes
+        offsets.append((pos, pos + d_m))
+        pos += d_m
+    tot_dim = pos
+    n_det = len(caches[0].preps)
+
+    if use_np:
+        np = _lazy_numpy()
+        assert np is not None
+        g_joint = np.zeros((tot_dim, tot_dim), dtype=np.float64)
+        for d_idx in range(n_det):
+            m_d = np.hstack([np.asarray(c.whitened_templates[d_idx], dtype=np.float64) for c in caches])
+            g_joint += m_d.T @ m_d
+        g_joint = 0.5 * (g_joint + g_joint.T)
+        return (g_joint, offsets)
+
+    g_py = [[0.0] * tot_dim for _ in range(tot_dim)]
+    for d_idx in range(n_det):
+        n_samp = caches[0].preps[d_idx].conditioned.n_post
+        m_cols: list[list[float]] = []
+        for c in caches:
+            wt = c.whitened_templates[d_idx]
+            dim_m = 2 * c.n_echoes
+            for j in range(dim_m):
+                m_cols.append([float(wt[i][j]) for i in range(n_samp)])
+        for a in range(tot_dim):
+            ca = m_cols[a]
+            for b in range(a, tot_dim):
+                cb = m_cols[b]
+                val = sum(ca[i] * cb[i] for i in range(n_samp))
+                g_py[a][b] += val
+                if b != a:
+                    g_py[b][a] += val
+    return (g_py, offsets)
+
+
+def _batch_remnant_marginalized_log_bf_and_r95_np(
+    c_per_remnant: Sequence[Any],
+    caches: Sequence[EchoBasisCache],
+) -> tuple[Any, Any]:
+    """Vectorized NumPy remnant-marginalized `(log_bf_echo, r_95)` across `B` trials and `R` remnants."""
+    np = _lazy_numpy()
+    assert np is not None
+    r_cnt = len(caches)
+    r_arr = np.asarray(caches[0].r_grid, dtype=np.float64)
+    n_r = len(r_arr)
+    dr = np.diff(r_arr)
+    span = float(r_arr[-1] - r_arr[0])
+    log_rc = math.log(float(r_cnt))
+    b_tot = int(c_per_remnant[0].shape[1])
+
+    v_flats = [c.basis_weights.reshape(n_r * len(c.phi_grid), 2 * c.n_echoes) for c in caches]
+    q_flats = [c.quad_terms.reshape(n_r * len(c.phi_grid)) for c in caches]
+    n_ps = [len(c.phi_grid) for c in caches]
+    log_nps = [math.log(float(n_p)) for n_p in n_ps]
+
+    log_bfs = np.empty(b_tot, dtype=np.float64)
+    r95s = np.empty(b_tot, dtype=np.float64)
+    chunk = 256
+    for start in range(0, b_tot, chunk):
+        end = min(b_tot, start + chunk)
+        bs = end - start
+        stack_lm = np.empty((r_cnt, n_r, bs), dtype=np.float64)
+        for m_idx in range(r_cnt):
+            cb = c_per_remnant[m_idx][:, start:end]
+            n_p = n_ps[m_idx]
+            ll = (v_flats[m_idx] @ cb - q_flats[m_idx][:, None]).reshape(n_r, n_p, bs)
+            m_p = np.max(ll, axis=1)
+            stack_lm[m_idx] = m_p + np.log(np.sum(np.exp(ll - m_p[:, None, :]), axis=1)) - log_nps[m_idx]
+        m_rem = np.max(stack_lm, axis=0)  # (n_r, bs)
+        log_marg = m_rem + np.log(np.sum(np.exp(stack_lm - m_rem[None, :, :]), axis=0)) - log_rc
+        m_r = np.max(log_marg, axis=0)
+        vals = np.exp(log_marg - m_r[None, :])
+        seg = 0.5 * (vals[:-1, :] + vals[1:, :]) * dr[:, None]
+        cum = np.vstack([np.zeros((1, bs), dtype=np.float64), np.cumsum(seg, axis=0)])
+        total = cum[-1, :]
+        log_bfs[start:end] = m_r + np.log(np.maximum(total, 1e-300) / span)
+        targets = 0.95 * total
+        for j in range(bs):
+            tgt = float(targets[j])
+            col = cum[:, j]
+            idx = int(np.searchsorted(col, tgt, side="left"))
+            if idx <= 0:
+                r95s[start + j] = float(r_arr[0])
+            elif idx >= n_r:
+                r95s[start + j] = float(r_arr[-1])
+            else:
+                d_c = float(col[idx] - col[idx - 1])
+                frac = (tgt - float(col[idx - 1])) / d_c if d_c > 0.0 else 0.0
+                r95s[start + j] = float(r_arr[idx - 1] + frac * (r_arr[idx] - r_arr[idx - 1]))
+    return (log_bfs, r95s)
+
+
+def _calibrate_remnant_marginalized_gaussian_null(
+    caches: Sequence[EchoBasisCache],
+    *,
+    n_null_draws: int = 4000,
+    seed: int = 20270102,
+    joint_gram_and_offsets: tuple[Any, list[tuple[int, int]]] | None = None,
+) -> NullCalibration:
+    """Exact stationary Gaussian null distribution of the remnant-marginalized `log BF_echo` statistic.
+
+    Uses the exact cross-remnant covariance `G_joint = sum_d M_d^T M_d` so correlated projections
+    across all `R` remnant templates under `w_d ~ N(0, I)` are reproduced without approximation
+    and without any self-CDF tautology on empirical noise stretches.
+    """
+    if n_null_draws < 100:
+        raise ValueError("r9_ring_too_few_null_draws")
+    g_joint, offsets = (
+        joint_gram_and_offsets if joint_gram_and_offsets is not None else _build_remnant_joint_gram(caches)
+    )
+    use_np = caches[0].use_numpy and caches[0].phase_mode != "independent"
+    s_joint = _gram_sqrt_factor(g_joint, caches[0].use_numpy)
+    tot_dim = offsets[-1][1]
+
+    if use_np:
+        np = _lazy_numpy()
+        assert np is not None
+        rng = np.random.default_rng(int(seed))
+        c_all = s_joint @ rng.standard_normal((tot_dim, int(n_null_draws)))
+        c_per_rem = [c_all[a:b, :] for (a, b) in offsets]
+        bf_arr, _ = _batch_remnant_marginalized_log_bf_and_r95_np(c_per_rem, caches)
+        sorted_stats = tuple(float(v) for v in np.sort(bf_arr))
+    else:
+        rng_py = random.Random(int(seed))
+        r_grid = caches[0].r_grid
+        log_rc = math.log(float(len(caches)))
+        eff_draws = min(int(n_null_draws), 250)
+        stats: list[float] = []
+        for _ in range(eff_draws):
+            z_py = [rng_py.gauss(0.0, 1.0) for _ in range(tot_dim)]
+            c_all_py = [sum(float(s_joint[i][j]) * z_py[j] for j in range(tot_dim)) for i in range(tot_dim)]
+            curves = []
+            for c_obj, (a, b) in zip(caches, offsets):
+                lm, _, _ = _score_from_sufficient_stats(c_all_py[a:b], c_obj)
+                curves.append(lm)
+            log_marg_avg = [
+                _py_logsumexp([curve[ir] for curve in curves]) - log_rc
+                for ir in range(len(r_grid))
+            ]
+            _, lbf_m = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
+            stats.append(float(lbf_m))
+        stats.sort()
+        sorted_stats = tuple(stats)
+
+    idx_05 = min(len(sorted_stats) - 1, int(math.floor(0.95 * len(sorted_stats))))
+    idx_01 = min(len(sorted_stats) - 1, int(math.floor(0.99 * len(sorted_stats))))
+    return NullCalibration(
+        sorted_null_stats=sorted_stats,
+        threshold_p05=sorted_stats[idx_05],
+        threshold_p01=sorted_stats[idx_01],
+        n_null_draws=len(sorted_stats),
+        seed=int(seed),
+    )
+
+
+def _project_noise_stretches_to_remnant_stats(
+    noise_stretches: Sequence[Sequence[Sequence[float]]],
+    caches: Sequence[EchoBasisCache],
+    *,
+    n_trials: int,
+) -> list[Any]:
+    """Whiten real off-source `noise_stretches` and project onto every remnant cache `m in 0..R-1`."""
+    n_avail = len(noise_stretches)
+    if n_avail == 0:
+        raise ValueError("r9_ring_empty_noise_stretches")
+    n_det = len(caches[0].preps)
+    use_np = caches[0].use_numpy
+
+    if use_np:
+        np = _lazy_numpy()
+        assert np is not None
+        w_by_det: list[Any] = []
+        for d_idx, pr in enumerate(caches[0].preps):
+            y_mat = np.column_stack(
+                [np.asarray(noise_stretches[s % n_avail][d_idx], dtype=np.float64) for s in range(n_trials)]
+            )
+            w_by_det.append(pr.inv_chol @ y_mat)
+        c_per_rem: list[Any] = []
+        for c_obj in caches:
+            c_m = np.zeros((2 * c_obj.n_echoes, n_trials), dtype=np.float64)
+            for d_idx in range(n_det):
+                c_m += c_obj.whitened_templates[d_idx].T @ w_by_det[d_idx]
+            c_per_rem.append(c_m)
+        return c_per_rem
+
+    # Pure-Python fallback: return list of length n_trials, each a list over remnants of c_m vectors
+    out_py: list[list[list[float]]] = []
+    for s in range(n_trials):
+        w_list: list[list[float]] = []
+        for d_idx, pr in enumerate(caches[0].preps):
+            y_list = [float(v) for v in noise_stretches[s % n_avail][d_idx]]
+            w_list.append(_py_solve_lower_vec(pr.conditioned.chol_eff, y_list))
+        out_py.append([_project_whitened_data_to_echo_stats(w_list, c_obj) for c_obj in caches])
+    return out_py
 
 
 def run_e1_detection_calibration(
@@ -1089,18 +1311,153 @@ def run_e1_detection_calibration(
     n_null_draws: int = 4000,
     seed: int = 20270103,
     use_time_domain_injection: bool = False,
+    noise_stretches: Sequence[Sequence[Sequence[float]]] | None = None,
+    remnant_samples: Sequence[EchoPrimarySpec] | None = None,
+    background_stats_sorted: Sequence[float] | None = None,
     watch: RingWatchEmitter | None = None,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
     """E1 calibration runner (`RING-PLAN.md §6`): plant `n_trials` echoes at `r=0.6`, count detections.
 
-    When `use_time_domain_injection=True`, synthesizes full colored Gaussian time-domain
-    noise stretches via each detector's Cholesky factor `L_d`, injects the full time-domain
-    echo train, and whitens end-to-end. Otherwise uses the algebraically exact whitened
-    subspace projection `c = G v(r, phi) + G^{1/2} z` (identical distribution for stationary
-    Gaussian noise, ~100x faster).
+    Supports optional real off-source `noise_stretches`, pre-peak `remnant_samples` marginalization
+    over `t_echo`, and empirical `background_stats_sorted` from E3 for exact on-data p-values.
+    When those optional parameters are omitted, preserves the exact stationary Gaussian calibration.
     """
     t0 = time.perf_counter()
+    if noise_stretches is not None:
+        if len(noise_stretches) == 0:
+            raise ValueError("r9_ring_empty_e1_noise_stretches")
+        for s_idx, per_det in enumerate(noise_stretches):
+            for d_idx, seg in enumerate(per_det):
+                assert_stretch_data_clean(seg, context=f"e1_stretch_{s_idx}_det_{d_idx}")
+
+    if remnant_samples is not None or noise_stretches is not None:
+        specs = list(remnant_samples) if remnant_samples is not None else [primary]
+        if not specs:
+            raise ValueError("r9_ring_empty_remnant_samples")
+        caches = [
+            precompute_echo_basis(
+                detectors,
+                sp,
+                alpha_step=alpha_step,
+                phase_mode=phase_mode,
+                n_r=n_r,
+                n_phase_quad=n_phase_quad,
+                use_numpy=use_numpy,
+            )
+            for sp in specs
+        ]
+        g_joint, offsets = _build_remnant_joint_gram(caches)
+        if background_stats_sorted is not None and len(background_stats_sorted) > 0:
+            bg_ref = tuple(float(v) for v in background_stats_sorted)
+            idx_05 = min(len(bg_ref) - 1, int(math.floor(0.95 * len(bg_ref))))
+            thresh_p05 = float(bg_ref[idx_05])
+            pval_fn = lambda st: empirical_pvalue_from_background(st, bg_ref)
+        else:
+            null_cal = _calibrate_remnant_marginalized_gaussian_null(
+                caches,
+                n_null_draws=n_null_draws,
+                seed=seed,
+                joint_gram_and_offsets=(g_joint, offsets),
+            )
+            thresh_p05 = float(null_cal.threshold_p05)
+            pval_fn = null_cal.pvalue
+
+        rng_py = random.Random(int(seed) + 17)
+        phis = [rng_py.uniform(0.0, 2.0 * math.pi) for _ in range(n_trials)]
+        true_rem_idxs = [rng_py.randrange(len(caches)) for _ in range(n_trials)]
+
+        log_bfs: list[float] = []
+        r95s: list[float] = []
+        pvals: list[float] = []
+        detected = 0
+
+        if caches[0].use_numpy and caches[0].phase_mode != "independent":
+            np = _lazy_numpy()
+            assert np is not None
+            if noise_stretches is not None:
+                c_per_rem = _project_noise_stretches_to_remnant_stats(
+                    noise_stretches, caches, n_trials=n_trials
+                )
+            else:
+                s_joint = _gram_sqrt_factor(g_joint, True)
+                rng_np = np.random.default_rng(int(seed) + 101)
+                c_all = s_joint @ rng_np.standard_normal((offsets[-1][1], n_trials))
+                c_per_rem = [c_all[a:b, :].copy() for (a, b) in offsets]
+            # Add exact planted echo signal at true remnant draw `true_rem_idxs[idx]`
+            for idx in range(n_trials):
+                tm = true_rem_idxs[idx]
+                a_t, b_t = offsets[tm]
+                v_sig = _echo_coeff_vector(r_plant, phis[idx], caches[tm].n_echoes, caches[tm].phase_mode, True)
+                c_sig_all = g_joint[:, a_t:b_t] @ v_sig
+                for m_idx, (am, bm) in enumerate(offsets):
+                    c_per_rem[m_idx][:, idx] += c_sig_all[am:bm]
+            bf_arr, r95_arr = _batch_remnant_marginalized_log_bf_and_r95_np(c_per_rem, caches)
+            for idx in range(n_trials):
+                bf_v = float(bf_arr[idx])
+                pv = float(pval_fn(bf_v))
+                log_bfs.append(bf_v)
+                r95s.append(float(r95_arr[idx]))
+                pvals.append(pv)
+                if pv < p_threshold:
+                    detected += 1
+        else:
+            r_grid = caches[0].r_grid
+            log_rc = math.log(float(len(caches)))
+            if noise_stretches is not None:
+                noise_proj = _project_noise_stretches_to_remnant_stats(
+                    noise_stretches, caches, n_trials=n_trials
+                )
+            else:
+                s_joint = _gram_sqrt_factor(g_joint, False)
+                tot_dim = offsets[-1][1]
+                noise_proj = []
+                for _ in range(n_trials):
+                    z_py = [rng_py.gauss(0.0, 1.0) for _ in range(tot_dim)]
+                    c_all_py = [sum(float(s_joint[i][j]) * z_py[j] for j in range(tot_dim)) for i in range(tot_dim)]
+                    noise_proj.append([c_all_py[a:b] for (a, b) in offsets])
+            for idx in range(n_trials):
+                tm = true_rem_idxs[idx]
+                a_t, b_t = offsets[tm]
+                v_sig = _echo_coeff_vector(r_plant, phis[idx], caches[tm].n_echoes, caches[tm].phase_mode, False)
+                curves = []
+                for m_idx, (c_obj, (am, bm)) in enumerate(zip(caches, offsets)):
+                    c_noise_m = noise_proj[idx][m_idx]
+                    c_tot_m = [
+                        float(c_noise_m[i]) + sum(float(g_joint[am + i][a_t + j]) * v_sig[j] for j in range(b_t - a_t))
+                        for i in range(bm - am)
+                    ]
+                    lm, _, _ = _score_from_sufficient_stats(c_tot_m, c_obj)
+                    curves.append(lm)
+                log_marg_avg = [
+                    _py_logsumexp([curve[ir] for curve in curves]) - log_rc for ir in range(len(r_grid))
+                ]
+                r95_v, bf_v = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
+                pv = float(pval_fn(float(bf_v)))
+                log_bfs.append(float(bf_v))
+                r95s.append(float(r95_v))
+                pvals.append(pv)
+                if pv < p_threshold:
+                    detected += 1
+
+        sorted_bf = sorted(log_bfs)
+        t_med = sorted(c.t_echo_s for c in caches)[len(caches) // 2]
+        return {
+            "r_plant": float(r_plant),
+            "n_trials": int(n_trials),
+            "p_threshold": float(p_threshold),
+            "n_detected": int(detected),
+            "detection_fraction": detected / float(n_trials),
+            "median_log_bf": sorted_bf[len(sorted_bf) // 2],
+            "median_r95": sorted(r95s)[len(r95s) // 2],
+            "threshold_p05": float(thresh_p05),
+            "t_echo_s": float(t_med),
+            "real_noise_used": noise_stretches is not None,
+            "marginalized_over_remnant": remnant_samples is not None,
+            "n_remnant_samples": len(caches),
+            "elapsed_s": time.perf_counter() - t0,
+        }
+
     cache = precompute_echo_basis(
         detectors,
         primary,
@@ -1263,11 +1620,125 @@ def run_e2_upper_limit_coverage(
     n_r: int = 160,
     n_phase_quad: int = 64,
     seed: int = 20270104,
+    noise_stretches: Sequence[Sequence[Sequence[float]]] | None = None,
+    remnant_samples: Sequence[EchoPrimarySpec] | None = None,
     watch: RingWatchEmitter | None = None,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
-    """E2 calibration runner (`RING-PLAN.md §6`): 300 `r_true ~ Uniform[0, 1]` echoes; check `r_true <= r_95` (>= 274)."""
+    """E2 calibration runner (`RING-PLAN.md §6`): 300 `r_true ~ Uniform[0, 1]` echoes; check `r_true <= r_95` (>= 274).
+
+    Supports optional real off-source `noise_stretches` and pre-peak `remnant_samples` marginalization
+    over `t_echo` (identical statistic to E3/E4).
+    """
     t0 = time.perf_counter()
+    if noise_stretches is not None:
+        if len(noise_stretches) == 0:
+            raise ValueError("r9_ring_empty_e2_noise_stretches")
+        for s_idx, per_det in enumerate(noise_stretches):
+            for d_idx, seg in enumerate(per_det):
+                assert_stretch_data_clean(seg, context=f"e2_stretch_{s_idx}_det_{d_idx}")
+
+    if remnant_samples is not None or noise_stretches is not None:
+        specs = list(remnant_samples) if remnant_samples is not None else [primary]
+        if not specs:
+            raise ValueError("r9_ring_empty_remnant_samples")
+        caches = [
+            precompute_echo_basis(
+                detectors,
+                sp,
+                alpha_step=alpha_step,
+                phase_mode=phase_mode,
+                n_r=n_r,
+                r_max=r_max,
+                n_phase_quad=n_phase_quad,
+                use_numpy=use_numpy,
+            )
+            for sp in specs
+        ]
+        g_joint, offsets = _build_remnant_joint_gram(caches)
+        rng_py = random.Random(int(seed))
+        r_trues = [rng_py.uniform(0.0, float(r_max)) for _ in range(n_trials)]
+        phis = [rng_py.uniform(0.0, 2.0 * math.pi) for _ in range(n_trials)]
+        true_rem_idxs = [rng_py.randrange(len(caches)) for _ in range(n_trials)]
+
+        r95_list: list[float] = []
+        covered = 0
+
+        if caches[0].use_numpy and caches[0].phase_mode != "independent":
+            np = _lazy_numpy()
+            assert np is not None
+            if noise_stretches is not None:
+                c_per_rem = _project_noise_stretches_to_remnant_stats(
+                    noise_stretches, caches, n_trials=n_trials
+                )
+            else:
+                s_joint = _gram_sqrt_factor(g_joint, True)
+                rng_np = np.random.default_rng(int(seed) + 202)
+                c_all = s_joint @ rng_np.standard_normal((offsets[-1][1], n_trials))
+                c_per_rem = [c_all[a:b, :].copy() for (a, b) in offsets]
+            for idx in range(n_trials):
+                tm = true_rem_idxs[idx]
+                a_t, b_t = offsets[tm]
+                v_sig = _echo_coeff_vector(r_trues[idx], phis[idx], caches[tm].n_echoes, caches[tm].phase_mode, True)
+                c_sig_all = g_joint[:, a_t:b_t] @ v_sig
+                for m_idx, (am, bm) in enumerate(offsets):
+                    c_per_rem[m_idx][:, idx] += c_sig_all[am:bm]
+            _, r95_arr = _batch_remnant_marginalized_log_bf_and_r95_np(c_per_rem, caches)
+            for idx in range(n_trials):
+                r95_v = float(r95_arr[idx])
+                r95_list.append(r95_v)
+                if r_trues[idx] <= r95_v:
+                    covered += 1
+        else:
+            r_grid = caches[0].r_grid
+            log_rc = math.log(float(len(caches)))
+            if noise_stretches is not None:
+                noise_proj = _project_noise_stretches_to_remnant_stats(
+                    noise_stretches, caches, n_trials=n_trials
+                )
+            else:
+                s_joint = _gram_sqrt_factor(g_joint, False)
+                tot_dim = offsets[-1][1]
+                noise_proj = []
+                for _ in range(n_trials):
+                    z_py = [rng_py.gauss(0.0, 1.0) for _ in range(tot_dim)]
+                    c_all_py = [sum(float(s_joint[i][j]) * z_py[j] for j in range(tot_dim)) for i in range(tot_dim)]
+                    noise_proj.append([c_all_py[a:b] for (a, b) in offsets])
+            for idx in range(n_trials):
+                tm = true_rem_idxs[idx]
+                a_t, b_t = offsets[tm]
+                v_sig = _echo_coeff_vector(r_trues[idx], phis[idx], caches[tm].n_echoes, caches[tm].phase_mode, False)
+                curves = []
+                for m_idx, (c_obj, (am, bm)) in enumerate(zip(caches, offsets)):
+                    c_noise_m = noise_proj[idx][m_idx]
+                    c_tot_m = [
+                        float(c_noise_m[i]) + sum(float(g_joint[am + i][a_t + j]) * v_sig[j] for j in range(b_t - a_t))
+                        for i in range(bm - am)
+                    ]
+                    lm, _, _ = _score_from_sufficient_stats(c_tot_m, c_obj)
+                    curves.append(lm)
+                log_marg_avg = [
+                    _py_logsumexp([curve[ir] for curve in curves]) - log_rc for ir in range(len(r_grid))
+                ]
+                r95_v, _ = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
+                r95_list.append(float(r95_v))
+                if r_trues[idx] <= float(r95_v):
+                    covered += 1
+
+        t_med = sorted(c.t_echo_s for c in caches)[len(caches) // 2]
+        return {
+            "n_trials": int(n_trials),
+            "r_max": float(r_max),
+            "n_covered": int(covered),
+            "coverage_fraction": covered / float(n_trials),
+            "median_r95": sorted(r95_list)[len(r95_list) // 2],
+            "t_echo_s": float(t_med),
+            "real_noise_used": noise_stretches is not None,
+            "marginalized_over_remnant": remnant_samples is not None,
+            "n_remnant_samples": len(caches),
+            "elapsed_s": time.perf_counter() - t0,
+        }
+
     cache = precompute_echo_basis(
         detectors,
         primary,
@@ -1410,6 +1881,7 @@ def run_e3_noise_stretch_calibration(
                 assert_stretch_data_clean(seg, dq_mask=dm, context=f"e3_stretch_{s_idx}_det_{d_idx}")
 
     # Remnant-marginalized E3 calibration path: runs exact same marginalized statistic on every stretch
+    # and scores every stretch against the calibrated remnant-marginalized Gaussian null (zero self-CDF tautology!).
     if remnant_samples is not None:
         if len(remnant_samples) == 0:
             raise ValueError("r9_ring_empty_remnant_samples")
@@ -1428,48 +1900,72 @@ def run_e3_noise_stretch_calibration(
         total_stretches = len(noise_stretches) if noise_stretches is not None else int(n_stretches)
         if total_stretches < 1:
             raise ValueError("r9_ring_empty_e3_stretches")
+
+        g_joint, offsets = _build_remnant_joint_gram(caches)
+        null_cal_m = _calibrate_remnant_marginalized_gaussian_null(
+            caches,
+            n_null_draws=max(100, int(n_null_draws)),
+            seed=seed,
+            joint_gram_and_offsets=(g_joint, offsets),
+        )
         np = _lazy_numpy() if caches[0].use_numpy else None
-        rng_py = random.Random(int(seed) + 303)
-        rng_np = np.random.default_rng(int(seed) + 303) if np is not None else None
-        r_grid = caches[0].r_grid
-        log_ns = math.log(float(len(caches)))
         bg_stats_marg: list[float] = []
-        for s_idx in range(total_stretches):
-            w_list_s: list[Any] = []
-            for d_idx, pr in enumerate(caches[0].preps):
-                n_d = pr.conditioned.n_post
-                if noise_stretches is not None:
-                    if np is not None:
-                        w_list_s.append(pr.inv_chol @ np.asarray(noise_stretches[s_idx][d_idx], dtype=np.float64))
-                    else:
-                        w_list_s.append(_py_solve_lower_vec(pr.conditioned.chol_eff, [float(v) for v in noise_stretches[s_idx][d_idx]]))
-                else:
-                    if np is not None and rng_np is not None:
-                        y_td = pr.conditioned.chol_eff @ rng_np.standard_normal(n_d)
-                        w_list_s.append(pr.inv_chol @ y_td)
+
+        if caches[0].use_numpy and caches[0].phase_mode != "independent" and np is not None:
+            if noise_stretches is not None:
+                c_per_rem = _project_noise_stretches_to_remnant_stats(
+                    noise_stretches, caches, n_trials=total_stretches
+                )
+            else:
+                rng_np = np.random.default_rng(int(seed) + 303)
+                w_by_det: list[Any] = []
+                for pr in caches[0].preps:
+                    n_d = pr.conditioned.n_post
+                    y_td = pr.conditioned.chol_eff @ rng_np.standard_normal((n_d, total_stretches))
+                    w_by_det.append(pr.inv_chol @ y_td)
+                c_per_rem = []
+                for c_obj in caches:
+                    c_m = np.zeros((2 * c_obj.n_echoes, total_stretches), dtype=np.float64)
+                    for d_idx in range(len(caches[0].preps)):
+                        c_m += c_obj.whitened_templates[d_idx].T @ w_by_det[d_idx]
+                    c_per_rem.append(c_m)
+            bf_arr, _ = _batch_remnant_marginalized_log_bf_and_r95_np(c_per_rem, caches)
+            bg_stats_marg = [float(v) for v in bf_arr]
+        else:
+            rng_py = random.Random(int(seed) + 303)
+            r_grid = caches[0].r_grid
+            log_ns = math.log(float(len(caches)))
+            for s_idx in range(total_stretches):
+                w_list_s: list[Any] = []
+                for d_idx, pr in enumerate(caches[0].preps):
+                    n_d = pr.conditioned.n_post
+                    if noise_stretches is not None:
+                        w_list_s.append(
+                            _py_solve_lower_vec(pr.conditioned.chol_eff, [float(v) for v in noise_stretches[s_idx][d_idx]])
+                        )
                     else:
                         z_n = [rng_py.gauss(0.0, 1.0) for _ in range(n_d)]
                         L = pr.conditioned.chol_eff
                         y_list = [sum(L[i][j] * z_n[j] for j in range(i + 1)) for i in range(n_d)]
                         w_list_s.append(_py_solve_lower_vec(L, y_list))
-            per_rem_curves = []
-            for c_obj in caches:
-                cv = _project_whitened_data_to_echo_stats(w_list_s, c_obj)
-                lm, _, _ = _score_from_sufficient_stats(cv, c_obj)
-                per_rem_curves.append(lm)
-            log_marg_avg = [
-                _py_logsumexp([curve[ir] for curve in per_rem_curves]) - log_ns
-                for ir in range(len(r_grid))
-            ]
-            _, lbf_m = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
-            bg_stats_marg.append(float(lbf_m))
+                per_rem_curves = []
+                for c_obj in caches:
+                    cv = _project_whitened_data_to_echo_stats(w_list_s, c_obj)
+                    lm, _, _ = _score_from_sufficient_stats(cv, c_obj)
+                    per_rem_curves.append(lm)
+                log_marg_avg = [
+                    _py_logsumexp([curve[ir] for curve in per_rem_curves]) - log_ns
+                    for ir in range(len(r_grid))
+                ]
+                _, lbf_m = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
+                bg_stats_marg.append(float(lbf_m))
+
         bg_sorted = sorted(bg_stats_marg)
-        # Leave-one-out empirical p-values for exact uniformity calibration of the marginalized statistic
         n_tot = len(bg_stats_marg)
-        bg_pvals_m = []
+        bg_pvals_m: list[float] = []
         n_below_m = 0
         for st in bg_stats_marg:
-            pv = empirical_pvalue_from_background(st, bg_sorted)
+            pv = null_cal_m.pvalue(st)
             bg_pvals_m.append(pv)
             if pv < 0.05:
                 n_below_m += 1
@@ -1482,6 +1978,7 @@ def run_e3_noise_stretch_calibration(
             "n_below_p05": int(n_below_m),
             "frac_below_p05": n_below_m / float(n_tot),
             "per_1000_below_p05": 1000.0 * n_below_m / float(n_tot),
+            "threshold_p05": float(null_cal_m.threshold_p05),
             "background_stats_sorted": bg_sorted,
             "uniformity": unif_m,
             "t_echo_s": float(t_med),
