@@ -16,23 +16,26 @@ Implements:
 - Remnant `(M_f, chi_f)` posterior marginalization for `r_95` and `Gamma_min`.
 - Calibration & pass-mark runners with `[WATCH|ring|...]` telemetry lines
   conforming strictly to the round-9 watch wire format:
-  - `E1`: planted echoes at `r = 0.6` (200 trials, target >= 180 found)
-  - `E2`: planted echoes of random `r` (300 trials, target `r_95` covers >= 274)
-  - `E3`: >= 1,000 non-overlapping noise stretches (target 30..70 per 1,000 with `p < 0.05`)
+  - `E1`: planted echoes at `r = 0.6` (`p_E3 < 0.01`, `K = 3`, 200 trials, target >= 180 found)
+  - `E2`: planted echoes of `r_true ~ Uniform[0, 1]` (300 trials, target `r_95` covers >= 274)
+  - `E3`: >= 2,000 non-overlapping noise stretches (`min_gap_s >= 0.25 s`, zero NaN/DQ gaps; target 30..70 per 1,000 with `p < 0.05`)
   - Whole-catalog p-value uniformity suite (KS, exact Fisher, Anderson-Darling).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-import json
 import math
 import random
-import re
 import sys
 import time
 from typing import Any, Sequence
 
+from campaigns.r9_ring.noise import (
+    E3_MIN_GAP_S,
+    E3_MIN_NON_OVERLAPPING_STRETCHES,
+    assert_stretch_data_clean,
+)
 from campaigns.r9_ring.qnm import (
     ALPHA_1BIT,
     ECHO_AREA_STEPS,
@@ -53,6 +56,20 @@ from campaigns.r9_ring.ringdown_grid import (
     prepare_detector_whitening,
     synthesize_ringdown_strain,
 )
+from campaigns.r9_ring.watch_bridge import (
+    MAX_LINE as WATCH_MAX_LINE,
+    MAX_NUMBERS as WATCH_MAX_NUMBERS,
+    MAX_POINTS as WATCH_MAX_POINTS,
+    MAX_SERIES as WATCH_MAX_SERIES,
+    MAX_TEXT as WATCH_MAX_TEXT,
+    STATE_S as WATCH_STATE_S,
+    TICK_S as WATCH_TICK_S,
+    Watch,
+    emit_echo_state,
+    make as _bridge_make,
+    short as _watch_short,
+    thin as _bridge_thin,
+)
 
 ECHO_MODEL_CAVEAT: str = (
     "The template is a weaker repeated copy of the primary damped ringdown tones; "
@@ -60,23 +77,9 @@ ECHO_MODEL_CAVEAT: str = (
 )
 
 SUPPORTED_ECHO_PHASE_MODES: frozenset[str] = frozenset({"bounce", "common", "independent"})
-
-# Wire limits matching round9/watch/watch_line.py exactly.
+DEFAULT_ECHO_TRAIN_K: int = 3
+DEFAULT_E1_P_THRESHOLD: float = 0.01
 WATCH_JOB = "ring"
-WATCH_MAX_LINE = 3500
-WATCH_MAX_TEXT = 120
-WATCH_MAX_NUMBERS = 24
-WATCH_MAX_SERIES = 8
-WATCH_MAX_POINTS = 64
-WATCH_TICK_S = 15.0
-WATCH_STATE_S = 240.0
-_WATCH_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_WATCH_RUN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,47}$")
-_WATCH_PLAN_RE = re.compile(r"^[0-9a-f]{7,40}$")
-_WATCH_BAD_TEXT_RE = re.compile(
-    r"[/\\@]|://|token|secret|passw|\bkeys?\b|\b(?:passed|proved|confirmed|refuted|verdict|first ever)\b",
-    re.IGNORECASE,
-)
 
 
 def _lazy_numpy() -> Any | None:
@@ -88,86 +91,21 @@ def _lazy_numpy() -> Any | None:
 
 
 # ---------------------------------------------------------------------------
-# Self-Contained `[WATCH|ring|...]` Telemetry Emitter (watch_line.py compatible)
+# Unified `[WATCH|ring|...]` Telemetry Emitter (delegates to `watch_bridge.py`)
 # ---------------------------------------------------------------------------
 
 
-def _watch_short(x: float, digits: int = 5) -> float | int:
-    if isinstance(x, int) and not isinstance(x, bool):
-        return x
-    return float(f"{float(x):.{digits}g}")
-
-
 def _watch_thin(rows: Sequence[Sequence[float]], most: int = WATCH_MAX_POINTS) -> list[list[float | int]]:
-    n = len(rows)
-    if n <= most:
-        return [[_watch_short(v) for v in r] for r in rows]
-    return [[_watch_short(v) for v in rows[round(i * (n - 1) / (most - 1))]] for i in range(most)]
+    return [[_watch_short(v) for v in r] for r in _bridge_thin(list(rows), most=most)]
 
 
 def format_watch_line(kind: str, payload: dict[str, Any]) -> str:
-    """Format and validate a single `[WATCH|ring|<kind>] {...}` line (fail-closed on violations)."""
-    if kind not in ("tick", "state", "end"):
-        raise ValueError(f"r9_ring_watch_invalid_kind: {kind!r}")
-    if payload.get("v") != 1:
-        raise ValueError("r9_ring_watch_invalid_version")
-    run_id = payload.get("run", "")
-    plan_id = payload.get("plan", "")
-    if not isinstance(run_id, str) or not _WATCH_RUN_RE.match(run_id):
-        raise ValueError(f"r9_ring_watch_invalid_run: {run_id!r}")
-    if not isinstance(plan_id, str) or not _WATCH_PLAN_RE.match(plan_id):
-        raise ValueError(f"r9_ring_watch_invalid_plan: {plan_id!r}")
-    for key in ("n", "t", "done", "of"):
-        val = payload.get(key)
-        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val) or val < 0:
-            raise ValueError(f"r9_ring_watch_invalid_field: {key}={val!r}")
-    texts = [payload.get("part", ""), payload.get("note", "")]
-    num = payload.get("num", {})
-    if not isinstance(num, dict) or len(num) > WATCH_MAX_NUMBERS:
-        raise ValueError("r9_ring_watch_invalid_num")
-    for k, v in num.items():
-        if not _WATCH_NAME_RE.match(str(k)):
-            raise ValueError(f"r9_ring_watch_invalid_num_name: {k!r}")
-        if isinstance(v, str):
-            texts.append(v)
-        elif not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
-            raise ValueError(f"r9_ring_watch_invalid_num_value: {k}={v!r}")
-    series = payload.get("series", {})
-    if not isinstance(series, dict) or len(series) > WATCH_MAX_SERIES:
-        raise ValueError("r9_ring_watch_invalid_series")
-    for k, rows in series.items():
-        if not _WATCH_NAME_RE.match(str(k)):
-            raise ValueError(f"r9_ring_watch_invalid_series_name: {k!r}")
-        if not isinstance(rows, list) or len(rows) > WATCH_MAX_POINTS:
-            raise ValueError(f"r9_ring_watch_series_too_long: {k}")
-        for r in rows:
-            if not isinstance(r, list) or not (1 <= len(r) <= 4):
-                raise ValueError(f"r9_ring_watch_bad_series_row: {k}")
-            for x in r:
-                if not isinstance(x, (int, float)) or isinstance(x, bool) or not math.isfinite(x):
-                    raise ValueError(f"r9_ring_watch_nonfinite_series_val: {k}")
-    for txt in texts:
-        if not isinstance(txt, str) or len(txt) > WATCH_MAX_TEXT:
-            raise ValueError("r9_ring_watch_bad_text_length")
-        if _WATCH_BAD_TEXT_RE.search(txt):
-            raise ValueError("r9_ring_watch_forbidden_text")
-    if kind == "end":
-        if payload.get("status") not in ("done", "failed", "stopped"):
-            raise ValueError("r9_ring_watch_invalid_end_status")
-    elif "status" in payload:
-        raise ValueError("r9_ring_watch_unexpected_status")
-
-    line = (
-        f"[WATCH|{WATCH_JOB}|{kind}] "
-        + json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-    )
-    if len(line) > WATCH_MAX_LINE:
-        raise ValueError(f"r9_ring_watch_line_too_long: {len(line)} > {WATCH_MAX_LINE}")
-    return line
+    """Format and validate a single `[WATCH|ring|<kind>] {...}` line via `watch_bridge.make`."""
+    return _bridge_make(WATCH_JOB, kind, payload)
 
 
 class RingWatchEmitter:
-    """Rate-limited `[WATCH|ring|...]` line emitter matching `round9/watch/watch_line.py`."""
+    """Rate-limited `[WATCH|ring|...]` line emitter delegating to `watch_bridge.Watch`."""
 
     def __init__(
         self,
@@ -185,17 +123,24 @@ class RingWatchEmitter:
         self.clock = clock
         self.tick_s = float(tick_s)
         self.state_s = float(state_s)
-        self.n = 0
-        self.left_out = 0
+        self._watch = Watch(WATCH_JOB, run, plan, out=self.out, clock=clock)
         self.lines: list[str] = []
         self._last = {"tick": -math.inf, "state": -math.inf}
+
+    @property
+    def n(self) -> int:
+        return self._watch.n
+
+    @property
+    def left_out(self) -> int:
+        return self._watch.left_out
 
     def _emit(self, kind: str, part: str, done: float, of: float, **more: Any) -> bool:
         now = float(self.clock())
         payload: dict[str, Any] = {
             "v": 1,
             "run": self.run,
-            "n": self.n + 1,
+            "n": self._watch.n + 1,
             "t": int(now),
             "plan": self.plan,
             "part": part,
@@ -208,9 +153,9 @@ class RingWatchEmitter:
         try:
             line = format_watch_line(kind, payload)
         except (ValueError, TypeError):
-            self.left_out += 1
+            self._watch.left_out += 1
             return False
-        self.n += 1
+        self._watch.n += 1
         self.lines.append(line)
         print(line, file=self.out, flush=True)
         return True
@@ -239,6 +184,44 @@ class RingWatchEmitter:
         self._last["state"] = t_cur
         thinned = {k: _watch_thin(v) for k, v in (series or {}).items()}
         return self._emit("state", part, done, of, num=num, series=thinned, note=note)
+
+    def echo_state(
+        self,
+        *,
+        done: int,
+        of: int,
+        echo_t_ms: float,
+        waveform_points: Sequence[Sequence[float]] = (),
+        noise_hist_points: Sequence[Sequence[float]] = (),
+        ev_echo_rows: Sequence[Sequence[float]] = (),
+        echo_ev_stat: float | None = None,
+        echo_p: float | None = None,
+        echo_r95: float | None = None,
+        echo_g_min: float | None = None,
+        part: str = "echo search",
+        note: str = "",
+        now: bool = False,
+    ) -> str | None:
+        line = emit_echo_state(
+            self._watch,
+            done=done,
+            of=of,
+            echo_t_ms=echo_t_ms,
+            waveform_points=waveform_points,
+            noise_hist_points=noise_hist_points,
+            ev_echo_rows=ev_echo_rows,
+            echo_ev_stat=echo_ev_stat,
+            echo_p=echo_p,
+            echo_r95=echo_r95,
+            echo_g_min=echo_g_min,
+            part=part,
+            note=note,
+            now=now,
+            strict=False,
+        )
+        if line is not None:
+            self.lines.append(line)
+        return line
 
     def end(
         self,
@@ -294,7 +277,7 @@ def synthesize_echo_train_strain(
     r_echo: float,
     phi_echo_rad: float = 0.0,
     alpha_step: float = ALPHA_1BIT,
-    n_echoes: int = 5,
+    n_echoes: int = DEFAULT_ECHO_TRAIN_K,
     phase_mode: str = "bounce",
     f_plus: float = 1.0,
     f_cross: float = 0.0,
@@ -305,12 +288,12 @@ def synthesize_echo_train_strain(
     echo_phases_rad: Sequence[float] | None = None,
     use_numpy: bool = True,
 ) -> Any:
-    """Synthesize repeated damped-copy echo train `sum_{k=1}^K r^k h_0(t - k*t_echo; phi_k)`."""
+    """Synthesize repeated damped-copy echo train `sum_{k=1}^K r^k h_0(t - k*t_echo; phi_k)` (`K = 3` default)."""
     if phase_mode not in SUPPORTED_ECHO_PHASE_MODES:
         raise ValueError(f"r9_ring_invalid_echo_phase_mode: {phase_mode!r}")
     r_val = float(r_echo)
-    if not math.isfinite(r_val) or r_val < 0.0 or r_val >= 1.0:
-        raise ValueError(f"r9_ring_invalid_echo_r: r_echo={r_echo} must lie in [0, 1)")
+    if not math.isfinite(r_val) or r_val < 0.0 or r_val > 1.0:
+        raise ValueError(f"r9_ring_invalid_echo_r: r_echo={r_echo} must lie in [0, 1]")
     t_echo_s = echo_delay_s(primary.mass_msun, primary.spin_chi, alpha=alpha_step)
     np = _lazy_numpy() if use_numpy else None
     h_tot = np.zeros(len(times_s), dtype=np.float64) if np is not None else [0.0] * len(times_s)
@@ -431,11 +414,11 @@ def precompute_echo_basis(
     *,
     alpha_step: float = ALPHA_1BIT,
     n_echoes: int | None = None,
-    max_echoes: int = 8,
+    max_echoes: int = DEFAULT_ECHO_TRAIN_K,
     phase_mode: str = "bounce",
     r_grid: Sequence[float] | None = None,
     n_r: int = 160,
-    r_max: float = 0.95,
+    r_max: float = 1.0,
     n_phase_quad: int = 64,
     use_joint_conditioning: bool = False,
     use_numpy: bool = True,
@@ -788,7 +771,7 @@ def evaluate_echo_likelihood(
     phase_mode: str = "bounce",
     r_grid: Sequence[float] | None = None,
     n_r: int = 160,
-    r_max: float = 0.95,
+    r_max: float = 1.0,
     n_phase_quad: int = 64,
     basis_cache: EchoBasisCache | None = None,
     use_numpy: bool = True,
@@ -841,7 +824,7 @@ def evaluate_echo_marginalized_over_remnant(
     alpha_step: float = ALPHA_1BIT,
     phase_mode: str = "bounce",
     n_r: int = 160,
-    r_max: float = 0.95,
+    r_max: float = 1.0,
     n_phase_quad: int = 64,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
@@ -895,7 +878,7 @@ def evaluate_echo_all_step_sizes(
     *,
     phase_mode: str = "bounce",
     n_r: int = 160,
-    r_max: float = 0.95,
+    r_max: float = 1.0,
     n_phase_quad: int = 64,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
@@ -1098,7 +1081,7 @@ def run_e1_detection_calibration(
     *,
     r_plant: float = 0.6,
     n_trials: int = 200,
-    p_threshold: float = 0.05,
+    p_threshold: float = DEFAULT_E1_P_THRESHOLD,
     alpha_step: float = ALPHA_1BIT,
     phase_mode: str = "bounce",
     n_r: int = 160,
@@ -1236,12 +1219,20 @@ def run_e1_detection_calibration(
                 )
 
     if watch is not None:
-        watch.state(
-            "echo detection check",
-            n_trials,
-            n_trials,
-            num={"found": detected, "trials": n_trials, "r_plant": r_plant},
-            series={"echo_bf": [[i + 1, log_bfs[i], pvals[i]] for i in range(len(log_bfs))]},
+        med_bf_now = sorted(log_bfs)[len(log_bfs) // 2]
+        med_p_now = sorted(pvals)[len(pvals) // 2]
+        med_r95_now = sorted(r95s)[len(r95s) // 2]
+        r95_c = min(max(med_r95_now, 1e-12), 1.0 - 1e-12)
+        watch.echo_state(
+            done=n_trials,
+            of=n_trials,
+            echo_t_ms=cache.t_echo_s * 1000.0,
+            noise_hist_points=[[i + 1, log_bfs[i], pvals[i]] for i in range(len(log_bfs))],
+            echo_ev_stat=med_bf_now,
+            echo_p=med_p_now,
+            echo_r95=med_r95_now,
+            echo_g_min=line_width_lower_bound_hz(r95_c, cache.t_echo_s),
+            part="echo detection check",
             now=True,
         )
         watch.end("done", part="echo detection check", done=n_trials, of=n_trials, num={"found": detected})
@@ -1266,7 +1257,7 @@ def run_e2_upper_limit_coverage(
     primary: EchoPrimarySpec,
     *,
     n_trials: int = 300,
-    r_max: float = 0.95,
+    r_max: float = 1.0,
     alpha_step: float = ALPHA_1BIT,
     phase_mode: str = "bounce",
     n_r: int = 160,
@@ -1275,7 +1266,7 @@ def run_e2_upper_limit_coverage(
     watch: RingWatchEmitter | None = None,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
-    """E2 calibration runner (`RING-PLAN.md §6`): 300 random-`r` echoes; check `r_true <= r_95` (>= 274)."""
+    """E2 calibration runner (`RING-PLAN.md §6`): 300 `r_true ~ Uniform[0, 1]` echoes; check `r_true <= r_95` (>= 274)."""
     t0 = time.perf_counter()
     cache = precompute_echo_basis(
         detectors,
@@ -1356,8 +1347,16 @@ def run_e2_upper_limit_coverage(
     }
 
 
-def assert_non_overlapping_stretches(stretch_bounds_s: Sequence[tuple[float, float]]) -> None:
-    """Fail-closed guard ensuring E3 background noise stretches are strictly non-overlapping."""
+def assert_non_overlapping_stretches(
+    stretch_bounds_s: Sequence[tuple[float, float]],
+    *,
+    min_gap_s: float = E3_MIN_GAP_S,
+) -> None:
+    """Fail-closed guard ensuring E3 background noise stretches are non-overlapping with gap `>= min_gap_s` (`0.25 s`)."""
+    if not math.isfinite(min_gap_s) or min_gap_s < E3_MIN_GAP_S:
+        raise ValueError(
+            f"r9_ring_e3_gap_too_small: min_gap_s={min_gap_s} < required {E3_MIN_GAP_S}"
+        )
     if not stretch_bounds_s:
         return
     ordered = sorted((float(a), float(b)) for a, b in stretch_bounds_s)
@@ -1368,6 +1367,10 @@ def assert_non_overlapping_stretches(stretch_bounds_s: Sequence[tuple[float, flo
             raise ValueError(
                 f"r9_ring_overlapping_noise_stretches: stretch {idx} starts at {a} < prev end {ordered[idx - 1][1]}"
             )
+        if idx > 0 and (a - ordered[idx - 1][1]) < (min_gap_s - 1e-9):
+            raise ValueError(
+                f"r9_ring_e3_insufficient_stretch_gap: gap={a - ordered[idx - 1][1]:.6f}s < min_gap_s={min_gap_s}s"
+            )
 
 
 def run_e3_noise_stretch_calibration(
@@ -1376,7 +1379,10 @@ def run_e3_noise_stretch_calibration(
     *,
     noise_stretches: Sequence[Sequence[Sequence[float]]] | None = None,
     stretch_bounds_s: Sequence[tuple[float, float]] | None = None,
-    n_stretches: int = 1000,
+    dq_masks: Sequence[Sequence[Sequence[bool]]] | None = None,
+    remnant_samples: Sequence[EchoPrimarySpec] | None = None,
+    n_stretches: int = E3_MIN_NON_OVERLAPPING_STRETCHES,
+    min_gap_s: float = E3_MIN_GAP_S,
     alpha_step: float = ALPHA_1BIT,
     phase_mode: str = "bounce",
     n_r: int = 160,
@@ -1386,16 +1392,101 @@ def run_e3_noise_stretch_calibration(
     watch: RingWatchEmitter | None = None,
     use_numpy: bool = True,
 ) -> dict[str, Any]:
-    """E3 non-overlapping noise stretch calibration (`RING-PLAN.md §6`: >= 1,000 stretches, 30..70 with p < 0.05).
+    """E3 non-overlapping noise stretch calibration (`N >= 2,000`, `min_gap_s >= 0.25 s`, `30..70 per 1,000` with `p < 0.05`).
 
-    If `noise_stretches` is supplied, `noise_stretches[s][d]` is detector `d`'s time-domain
-    noise segment for stretch `s`, and `stretch_bounds_s` (if supplied) is checked fail-closed
-    for strict non-overlap. Otherwise synthesizes `n_stretches` independent colored Gaussian
-    time-domain noise stretches directly from each detector's Cholesky factor `L_d`!
+    - Rejects any stretch violating `min_gap_s >= 0.25 s` or containing NaN/Inf/DQ-gap samples.
+    - When `remnant_samples` is provided, runs the EXACT same `t_echo`-marginalized statistic over
+      the pre-peak GR remnant `(M_f, chi_f)` posterior on every single noise stretch so look-elsewhere
+      is calibrated identically to the on-source echo statistic.
     """
     t0 = time.perf_counter()
     if stretch_bounds_s is not None:
-        assert_non_overlapping_stretches(stretch_bounds_s)
+        assert_non_overlapping_stretches(stretch_bounds_s, min_gap_s=min_gap_s)
+
+    if noise_stretches is not None:
+        for s_idx, per_det in enumerate(noise_stretches):
+            for d_idx, seg in enumerate(per_det):
+                dm = dq_masks[s_idx][d_idx] if dq_masks is not None else None
+                assert_stretch_data_clean(seg, dq_mask=dm, context=f"e3_stretch_{s_idx}_det_{d_idx}")
+
+    # Remnant-marginalized E3 calibration path: runs exact same marginalized statistic on every stretch
+    if remnant_samples is not None:
+        if len(remnant_samples) == 0:
+            raise ValueError("r9_ring_empty_remnant_samples")
+        caches = [
+            precompute_echo_basis(
+                detectors,
+                spec,
+                alpha_step=alpha_step,
+                phase_mode=phase_mode,
+                n_r=n_r,
+                n_phase_quad=n_phase_quad,
+                use_numpy=use_numpy,
+            )
+            for spec in remnant_samples
+        ]
+        total_stretches = len(noise_stretches) if noise_stretches is not None else int(n_stretches)
+        if total_stretches < 1:
+            raise ValueError("r9_ring_empty_e3_stretches")
+        np = _lazy_numpy() if caches[0].use_numpy else None
+        rng_py = random.Random(int(seed) + 303)
+        rng_np = np.random.default_rng(int(seed) + 303) if np is not None else None
+        r_grid = caches[0].r_grid
+        log_ns = math.log(float(len(caches)))
+        bg_stats_marg: list[float] = []
+        for s_idx in range(total_stretches):
+            w_list_s: list[Any] = []
+            for d_idx, pr in enumerate(caches[0].preps):
+                n_d = pr.conditioned.n_post
+                if noise_stretches is not None:
+                    if np is not None:
+                        w_list_s.append(pr.inv_chol @ np.asarray(noise_stretches[s_idx][d_idx], dtype=np.float64))
+                    else:
+                        w_list_s.append(_py_solve_lower_vec(pr.conditioned.chol_eff, [float(v) for v in noise_stretches[s_idx][d_idx]]))
+                else:
+                    if np is not None and rng_np is not None:
+                        y_td = pr.conditioned.chol_eff @ rng_np.standard_normal(n_d)
+                        w_list_s.append(pr.inv_chol @ y_td)
+                    else:
+                        z_n = [rng_py.gauss(0.0, 1.0) for _ in range(n_d)]
+                        L = pr.conditioned.chol_eff
+                        y_list = [sum(L[i][j] * z_n[j] for j in range(i + 1)) for i in range(n_d)]
+                        w_list_s.append(_py_solve_lower_vec(L, y_list))
+            per_rem_curves = []
+            for c_obj in caches:
+                cv = _project_whitened_data_to_echo_stats(w_list_s, c_obj)
+                lm, _, _ = _score_from_sufficient_stats(cv, c_obj)
+                per_rem_curves.append(lm)
+            log_marg_avg = [
+                _py_logsumexp([curve[ir] for curve in per_rem_curves]) - log_ns
+                for ir in range(len(r_grid))
+            ]
+            _, lbf_m = _trapezoid_cdf_quantile(r_grid, log_marg_avg, 0.95)
+            bg_stats_marg.append(float(lbf_m))
+        bg_sorted = sorted(bg_stats_marg)
+        # Leave-one-out empirical p-values for exact uniformity calibration of the marginalized statistic
+        n_tot = len(bg_stats_marg)
+        bg_pvals_m = []
+        n_below_m = 0
+        for st in bg_stats_marg:
+            pv = empirical_pvalue_from_background(st, bg_sorted)
+            bg_pvals_m.append(pv)
+            if pv < 0.05:
+                n_below_m += 1
+        unif_m = test_catalog_pvalue_uniformity(bg_pvals_m)
+        t_med = sorted(c.t_echo_s for c in caches)[len(caches) // 2]
+        return {
+            "n_stretches": int(n_tot),
+            "n_remnant_samples": len(caches),
+            "marginalized_over_remnant": True,
+            "n_below_p05": int(n_below_m),
+            "frac_below_p05": n_below_m / float(n_tot),
+            "per_1000_below_p05": 1000.0 * n_below_m / float(n_tot),
+            "background_stats_sorted": bg_sorted,
+            "uniformity": unif_m,
+            "t_echo_s": float(t_med),
+            "elapsed_s": time.perf_counter() - t0,
+        }
 
     cache = precompute_echo_basis(
         detectors,

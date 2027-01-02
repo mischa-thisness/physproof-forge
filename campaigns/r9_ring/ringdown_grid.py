@@ -41,13 +41,19 @@ from campaigns.r9_ring.qnm import (
 )
 
 SUPPORTED_POLARIZATION_MODES: frozenset[str] = frozenset({"elliptical", "circular"})
-SUPPORTED_SPIN_PRIORS: frozenset[str] = frozenset({"uniform", "beta_2_2", "beta_4_2", "isotropic_3d"})
+SUPPORTED_AMPLITUDE_PRIORS: frozenset[str] = frozenset({"zellner_g", "fixed_gaussian"})
+SUPPORTED_NYQUIST_POLICIES: frozenset[str] = frozenset({"raise", "mask"})
+SUPPORTED_SPIN_PRIORS: frozenset[str] = frozenset({"uniform", "beta_2_2", "beta_4_2", "isotropic_3d", "trunc_norm_068"})
 SUPPORTED_AREA_UNITS: frozenset[str] = frozenset({"geom_msun2", "km2"})
+DEFAULT_MAX_QNM_NYQUIST_FRAC: float = 0.85
+DEFAULT_ZELLNER_SNR_SIGMA: float = 10.0
 R4_MISTAKE_KINDS: frozenset[str] = frozenset(
     {
+        "shift_cut_minus_5ms",
         "shift_cut_plus_5ms",
         "flip_detector_sign",
         "swap_detector_delay",
+        "contaminate_psd_local_4s_mean",
         "contaminate_psd_with_signal",
     }
 )
@@ -145,6 +151,171 @@ def _py_mat_t_mat(A: list[list[float]], B: list[list[float]]) -> list[list[float
         for k in range(m2):
             out[j][k] = sum(A[i][j] * B[i][k] for i in range(n))
     return out
+
+
+def _py_symmetric_eigh(mat: Sequence[Sequence[float]], *, max_sweeps: int = 80) -> tuple[list[float], list[list[float]]]:
+    """Exact pure-Python Jacobi eigendecomposition for small symmetric matrices (`p <= 16`).
+
+    Returns `(eigenvalues, eigenvectors)` where column `k` of `eigenvectors` (`[v[i][k] for i]`)
+    is the unit eigenvector for `eigenvalues[k]`, sorted ascending.
+    """
+    n = len(mat)
+    if n == 0:
+        return ([], [])
+    A = [[0.5 * (float(mat[i][j]) + float(mat[j][i])) for j in range(n)] for i in range(n)]
+    V = [[1.0 if i == j else 0.0 for j in range(n)] for i in range(n)]
+    if n == 1:
+        return ([A[0][0]], V)
+
+    scale = max(abs(A[i][j]) for i in range(n) for j in range(n))
+    if scale == 0.0:
+        return ([0.0] * n, V)
+    tol = 1e-15 * scale
+
+    for _ in range(max_sweeps):
+        max_off = 0.0
+        p_idx, q_idx = 0, 1
+        for i in range(n):
+            for j in range(i + 1, n):
+                v = abs(A[i][j])
+                if v > max_off:
+                    max_off = v
+                    p_idx, q_idx = i, j
+        if max_off <= tol:
+            break
+        app = A[p_idx][p_idx]
+        aqq = A[q_idx][q_idx]
+        apq = A[p_idx][q_idx]
+        if abs(apq) <= 1e-300:
+            continue
+        tau = (aqq - app) / (2.0 * apq)
+        t = (1.0 / (tau + math.sqrt(1.0 + tau * tau))) if tau >= 0.0 else (-1.0 / (-tau + math.sqrt(1.0 + tau * tau)))
+        c = 1.0 / math.sqrt(1.0 + t * t)
+        s = t * c
+        A[p_idx][p_idx] = app - t * apq
+        A[q_idx][q_idx] = aqq + t * apq
+        A[p_idx][q_idx] = 0.0
+        A[q_idx][p_idx] = 0.0
+        for r in range(n):
+            if r == p_idx or r == q_idx:
+                continue
+            arp = A[r][p_idx]
+            arq = A[r][q_idx]
+            A[r][p_idx] = A[p_idx][r] = c * arp - s * arq
+            A[r][q_idx] = A[q_idx][r] = s * arp + c * arq
+        for r in range(n):
+            vrp = V[r][p_idx]
+            vrq = V[r][q_idx]
+            V[r][p_idx] = c * vrp - s * vrq
+            V[r][q_idx] = s * vrp + c * vrq
+
+    order = sorted(range(n), key=lambda i: A[i][i])
+    evals = [A[i][i] for i in order]
+    evecs = [[V[row][col] for col in order] for row in range(n)]
+    return (evals, evecs)
+
+
+def compute_excised_gap_samples(
+    t_pre_end_s: float,
+    t_post_start_s: float,
+    sample_rate_hz: float,
+    *,
+    t_peak_s: float | None = None,
+    min_post_delay_s: float = 0.0,
+) -> int:
+    """Compute and fail-closed validate Trap-1 excised merger gap sample count between `t_pre_end` and `t_post_start`.
+
+    Enforces `t_pre_end_s <= t_peak_s` (when `t_peak_s` is provided),
+    `t_post_start_s >= t_peak_s + min_post_delay_s`, and `t_post_start_s > t_pre_end_s`
+    so the merger peak is strictly excised (avoiding the zero-gap boundary precision blowup).
+    """
+    if not (
+        math.isfinite(t_pre_end_s)
+        and math.isfinite(t_post_start_s)
+        and math.isfinite(sample_rate_hz)
+        and sample_rate_hz > 0.0
+        and math.isfinite(min_post_delay_s)
+        and min_post_delay_s >= 0.0
+    ):
+        raise ValueError("r9_ring_invalid_excised_gap_params")
+    if t_peak_s is not None:
+        if not math.isfinite(t_peak_s):
+            raise ValueError("r9_ring_nonfinite_t_peak")
+        if t_pre_end_s > t_peak_s + 1e-12:
+            raise ValueError(
+                f"r9_ring_pre_end_after_peak: t_pre_end_s={t_pre_end_s} > t_peak_s={t_peak_s}"
+            )
+        if t_post_start_s < t_peak_s + min_post_delay_s - 1e-12:
+            raise ValueError(
+                f"r9_ring_post_start_too_early: t_post_start_s={t_post_start_s} < t_peak + {min_post_delay_s}"
+            )
+    dt = 1.0 / float(sample_rate_hz)
+    span_s = float(t_post_start_s) - float(t_pre_end_s)
+    if span_s < dt - 1e-12:
+        raise ValueError(
+            f"r9_ring_non_separated_pre_post_cut: t_post_start_s={t_post_start_s} <= t_pre_end_s={t_pre_end_s}"
+        )
+    # Number of strictly excised samples strictly between the last pre sample and first post sample
+    steps = int(round(span_s * float(sample_rate_hz)))
+    return max(0, steps - 1)
+
+
+def assert_grid_below_nyquist(
+    mass_grid_msun: Sequence[float],
+    spin_grid: Sequence[float],
+    sample_rate_hz: float,
+    *,
+    modes: Sequence[tuple[int, int, int]] = ((2, 2, 0),),
+    max_nyquist_frac: float = DEFAULT_MAX_QNM_NYQUIST_FRAC,
+    policy: str = "raise",
+) -> list[list[bool]]:
+    """Fail-closed Nyquist anti-aliasing guard: verify `f_mode(M_f, chi_f) <= max_nyquist_frac * f_Nyquist`.
+
+    With `policy="raise"` (default), raises `ValueError("r9_ring_nyquist_aliasing_violation: ...")`
+    if any `(M_f, chi_f)` grid node exceeds `max_nyquist_frac * (sample_rate_hz / 2)`.
+    With `policy="mask"`, returns a 2D boolean mask `(n_m x n_c)` marking valid nodes and fails
+    closed if zero nodes remain valid.
+    """
+    if policy not in SUPPORTED_NYQUIST_POLICIES:
+        raise ValueError(f"r9_ring_invalid_nyquist_policy: {policy!r}")
+    if not math.isfinite(sample_rate_hz) or sample_rate_hz <= 0.0:
+        raise ValueError(f"r9_ring_invalid_sample_rate: {sample_rate_hz}")
+    if not math.isfinite(max_nyquist_frac) or not (0.0 < max_nyquist_frac < 1.0):
+        raise ValueError(f"r9_ring_invalid_max_nyquist_frac: {max_nyquist_frac}")
+
+    f_nyq = 0.5 * float(sample_rate_hz)
+    f_limit = float(max_nyquist_frac) * f_nyq
+    n_m = len(mass_grid_msun)
+    n_c = len(spin_grid)
+    mask: list[list[bool]] = [[True] * n_c for _ in range(n_m)]
+    worst: tuple[float, float, float, tuple[int, int, int]] | None = None
+    valid_count = 0
+
+    for im, m_val in enumerate(mass_grid_msun):
+        for ic, c_val in enumerate(spin_grid):
+            cell_ok = True
+            for (l, m, nv) in modes:
+                qp = kerr_qnm_physical(float(m_val), float(c_val), l=l, m=m, n=nv)
+                if qp.freq_hz > f_limit:
+                    cell_ok = False
+                    if worst is None or qp.freq_hz > worst[0]:
+                        worst = (qp.freq_hz, float(m_val), float(c_val), (l, m, nv))
+            mask[im][ic] = cell_ok
+            if cell_ok:
+                valid_count += 1
+
+    if worst is not None and policy == "raise":
+        f_bad, m_bad, c_bad, mode_bad = worst
+        raise ValueError(
+            f"r9_ring_nyquist_aliasing_violation: mode {mode_bad} at (M_f={m_bad:.3f} M_sun, chi_f={c_bad:.3f}) "
+            f"has f_qnm={f_bad:.1f} Hz > {max_nyquist_frac:.2f} * f_Nyquist={f_limit:.1f} Hz "
+            f"(fs={sample_rate_hz:.1f} Hz; use 16,384 Hz strain for low-mass events)"
+        )
+    if valid_count == 0:
+        raise ValueError(
+            f"r9_ring_nyquist_all_masked: every grid node exceeds {max_nyquist_frac:.2f} * f_Nyquist={f_limit:.1f} Hz"
+        )
+    return mask
 
 
 # ---------------------------------------------------------------------------
@@ -395,7 +566,11 @@ class RingdownGridConfig:
     modes: tuple[tuple[int, int, int], ...] = ((2, 2, 0),)
     polarization_mode: str = "elliptical"
     inclination_rad: float = 0.0
+    amplitude_prior_mode: str = "zellner_g"
+    zellner_snr_sigma: float = DEFAULT_ZELLNER_SNR_SIGMA
     amplitude_prior_sigma: float | Sequence[float] = 1e-20
+    max_qnm_nyquist_frac: float = DEFAULT_MAX_QNM_NYQUIST_FRAC
+    nyquist_policy: str = "raise"
     use_joint_conditioning: bool = True
     t_ref_geocenter_s: float = 0.0
     use_numpy: bool = True
@@ -621,6 +796,103 @@ def prepare_detector_whitening(
     )
 
 
+def marginalize_linear_amplitudes_zellner(
+    gram: Any,
+    rhs: Any,
+    *,
+    snr_sigma: float = DEFAULT_ZELLNER_SNR_SIGMA,
+    log_l0: float = 0.0,
+    eig_rel_tol: float = 1e-10,
+    use_numpy: bool = True,
+) -> LinearMarginalResult:
+    """Exact whitened-SNR scale-invariant Zellner g-prior marginalization `theta ~ N(0, sigma_SNR^2 F^+)`.
+
+    Because the prior covariance is proportional to `F^+` on the active rank-`r` column space of the
+    whitened Fisher/Gram matrix `F`, the Occam determinant `-0.5 * r * ln(1 + sigma_SNR^2)` is
+    STRICTLY CONSTANT across every `(M_f, chi_f)` grid node, eliminating the negative-`g` / small-`M_f`
+    Occam drift that fixed strain-amplitude priors suffer on weak/noise events.
+    """
+    sig_snr = float(snr_sigma)
+    if not math.isfinite(sig_snr) or sig_snr <= 0.0:
+        raise ValueError(f"r9_ring_invalid_zellner_snr_sigma: {snr_sigma}")
+    g_z = sig_snr * sig_snr
+    shrink = g_z / (1.0 + g_z)
+    log_1_plus_gz = math.log(1.0 + g_z)
+
+    np = _lazy_numpy() if use_numpy else None
+    if np is not None:
+        g_mat = np.asarray(gram, dtype=np.float64)
+        g_sym = 0.5 * (g_mat + g_mat.T)
+        b_vec = np.asarray(rhs, dtype=np.float64)
+        p = len(b_vec)
+        evals, evecs = np.linalg.eigh(g_sym)
+        max_ev = float(np.max(evals)) if p > 0 else 0.0
+        if max_ev <= 0.0:
+            return LinearMarginalResult(
+                log_z=float(log_l0),
+                log_bf=0.0,
+                map_amplitudes=tuple([0.0] * p),
+                map_snr=0.0,
+                ml_snr=0.0,
+                occam_log_factor=0.0,
+            )
+        active = evals > (eig_rel_tol * max_ev)
+        r_active = int(np.sum(active))
+        q_act = evecs[:, active]
+        l_act = evals[active]
+        proj = q_act.T @ b_vec
+        inv_l = 1.0 / l_act
+        quad_ml = float(np.sum((proj * proj) * inv_l))
+        theta_map = shrink * (q_act @ (proj * inv_l))
+        occam = -0.5 * float(r_active) * log_1_plus_gz
+        log_bf = 0.5 * shrink * quad_ml + occam
+        snr_val = math.sqrt(max(0.0, quad_ml))
+        return LinearMarginalResult(
+            log_z=float(log_l0 + log_bf),
+            log_bf=float(log_bf),
+            map_amplitudes=tuple(float(v) for v in theta_map),
+            map_snr=snr_val,
+            ml_snr=snr_val,
+            occam_log_factor=float(occam),
+        )
+
+    p = len(rhs)
+    evals_py, evecs_py = _py_symmetric_eigh(gram)
+    max_ev = max(evals_py) if evals_py else 0.0
+    if max_ev <= 0.0:
+        return LinearMarginalResult(
+            log_z=float(log_l0),
+            log_bf=0.0,
+            map_amplitudes=tuple([0.0] * p),
+            map_snr=0.0,
+            ml_snr=0.0,
+            occam_log_factor=0.0,
+        )
+    thresh = eig_rel_tol * max_ev
+    active_cols = [k for k, ev in enumerate(evals_py) if ev > thresh]
+    r_active = len(active_cols)
+    quad_ml = 0.0
+    theta_py = [0.0] * p
+    for k in active_cols:
+        ev = evals_py[k]
+        proj_k = sum(evecs_py[i][k] * float(rhs[i]) for i in range(p))
+        quad_ml += (proj_k * proj_k) / ev
+        coeff = shrink * proj_k / ev
+        for i in range(p):
+            theta_py[i] += coeff * evecs_py[i][k]
+    occam = -0.5 * float(r_active) * log_1_plus_gz
+    log_bf = 0.5 * shrink * quad_ml + occam
+    snr_val = math.sqrt(max(0.0, quad_ml))
+    return LinearMarginalResult(
+        log_z=float(log_l0 + log_bf),
+        log_bf=float(log_bf),
+        map_amplitudes=tuple(theta_py),
+        map_snr=snr_val,
+        ml_snr=snr_val,
+        occam_log_factor=float(occam),
+    )
+
+
 def marginalize_linear_amplitudes(
     gram: Any,
     rhs: Any,
@@ -764,10 +1036,31 @@ def evaluate_ringdown_grid(
     spins = tuple(float(c) for c in config.spin_grid)
     if not masses or not spins:
         raise ValueError("r9_ring_empty_grid")
+    if config.amplitude_prior_mode not in SUPPORTED_AMPLITUDE_PRIORS:
+        raise ValueError(
+            f"r9_ring_invalid_amplitude_prior_mode: {config.amplitude_prior_mode!r} not in {sorted(SUPPORTED_AMPLITUDE_PRIORS)}"
+        )
     ppm = _params_per_mode(config.polarization_mode)
     n_modes = len(config.modes)
     p = n_modes * ppm
-    prior_sigmas = _normalize_prior_sigmas(config.amplitude_prior_sigma, p)
+    prior_sigmas = (
+        _normalize_prior_sigmas(config.amplitude_prior_sigma, p)
+        if config.amplitude_prior_mode == "fixed_gaussian"
+        else ()
+    )
+    if config.amplitude_prior_mode == "zellner_g":
+        if not math.isfinite(float(config.zellner_snr_sigma)) or float(config.zellner_snr_sigma) <= 0.0:
+            raise ValueError(f"r9_ring_invalid_zellner_snr_sigma: {config.zellner_snr_sigma}")
+
+    min_fs = min(float(det.sample_rate_hz) for det in detectors)
+    nyquist_mask = assert_grid_below_nyquist(
+        masses,
+        spins,
+        min_fs,
+        modes=config.modes,
+        max_nyquist_frac=config.max_qnm_nyquist_frac,
+        policy=config.nyquist_policy,
+    )
 
     np = _lazy_numpy() if config.use_numpy else None
     preps = [
@@ -847,25 +1140,48 @@ def evaluate_ringdown_grid(
                 rhs_all[start:end] += np.einsum("n,nbi->bi", w_vec, w_chunk)
 
         # Exact vectorized analytic marginalization across all n_pts grid points
-        sig = np.asarray(prior_sigmas, dtype=np.float64)
-        inv_var = 1.0 / (sig * sig)
-        logdet_sig = float(2.0 * np.sum(np.log(sig)))
-        prec_all = gram_all + np.diag(inv_var)[None, :, :]
-        prec_all = 0.5 * (prec_all + np.swapaxes(prec_all, -1, -2))
-        chol_all = np.linalg.cholesky(prec_all)  # (n_pts, p, p)
-        diag_c = np.diagonal(chol_all, axis1=-2, axis2=-1)
-        logdet_p = 2.0 * np.sum(np.log(diag_c), axis=-1)  # (n_pts,)
-        z_all = np.linalg.solve(chol_all, rhs_all[:, :, None])[:, :, 0]  # (n_pts, p)
-        quad_all = np.sum(z_all * z_all, axis=-1)
-        occam_all = -0.5 * (logdet_p + logdet_sig)
-        log_bf_flat = 0.5 * quad_all + occam_all
-        log_z_flat = log_l0 + log_bf_flat
+        if config.amplitude_prior_mode == "zellner_g":
+            g_z = float(config.zellner_snr_sigma) ** 2
+            shrink = g_z / (1.0 + g_z)
+            log_1_plus_gz = math.log(1.0 + g_z)
+            g_sym = 0.5 * (gram_all + np.swapaxes(gram_all, -1, -2))
+            evals, evecs = np.linalg.eigh(g_sym)  # (n_pts, p), (n_pts, p, p)
+            max_ev = np.max(evals, axis=-1, keepdims=True)
+            active = (max_ev > 0.0) & (evals > (1e-10 * np.maximum(max_ev, 1e-300)))
+            safe_inv = np.where(active, 1.0 / np.where(active, evals, 1.0), 0.0)
+            proj = np.einsum("bik,bi->bk", evecs, rhs_all)
+            quad_ml = np.sum((proj * proj) * safe_inv, axis=-1)
+            r_active = np.sum(active, axis=-1).astype(np.float64)
+            occam_all = -0.5 * r_active * log_1_plus_gz
+            log_bf_flat = 0.5 * shrink * quad_ml + occam_all
+            log_z_flat = log_l0 + log_bf_flat
+            theta_all = shrink * np.einsum("bik,bk->bi", evecs, proj * safe_inv)
+            snr_flat = np.sqrt(np.maximum(0.0, quad_ml))
+        else:
+            sig = np.asarray(prior_sigmas, dtype=np.float64)
+            inv_var = 1.0 / (sig * sig)
+            logdet_sig = float(2.0 * np.sum(np.log(sig)))
+            prec_all = gram_all + np.diag(inv_var)[None, :, :]
+            prec_all = 0.5 * (prec_all + np.swapaxes(prec_all, -1, -2))
+            chol_all = np.linalg.cholesky(prec_all)  # (n_pts, p, p)
+            diag_c = np.diagonal(chol_all, axis1=-2, axis2=-1)
+            logdet_p = 2.0 * np.sum(np.log(diag_c), axis=-1)  # (n_pts,)
+            z_all = np.linalg.solve(chol_all, rhs_all[:, :, None])[:, :, 0]  # (n_pts, p)
+            quad_all = np.sum(z_all * z_all, axis=-1)
+            occam_all = -0.5 * (logdet_p + logdet_sig)
+            log_bf_flat = 0.5 * quad_all + occam_all
+            log_z_flat = log_l0 + log_bf_flat
 
-        # Compute MAP amplitudes and MAP SNR at every grid point
-        theta_all = np.linalg.solve(np.swapaxes(chol_all, -1, -2), z_all[:, :, None])[:, :, 0]
-        h_norm2_all = np.einsum("bi,bij,bj->b", theta_all, gram_all, theta_all)
-        b_dot_t_all = np.einsum("bi,bi->b", rhs_all, theta_all)
-        snr_flat = np.where(h_norm2_all > 0.0, b_dot_t_all / np.sqrt(np.maximum(h_norm2_all, 1e-300)), 0.0)
+            # Compute MAP amplitudes and MAP SNR at every grid point
+            theta_all = np.linalg.solve(np.swapaxes(chol_all, -1, -2), z_all[:, :, None])[:, :, 0]
+            h_norm2_all = np.einsum("bi,bij,bj->b", theta_all, gram_all, theta_all)
+            b_dot_t_all = np.einsum("bi,bi->b", rhs_all, theta_all)
+            snr_flat = np.where(h_norm2_all > 0.0, b_dot_t_all / np.sqrt(np.maximum(h_norm2_all, 1e-300)), 0.0)
+
+        nyq_flat = np.asarray(nyquist_mask, dtype=bool).reshape(n_pts)
+        log_bf_flat = np.where(nyq_flat, log_bf_flat, -np.inf)
+        log_z_flat = np.where(nyq_flat, log_z_flat, -np.inf)
+        snr_flat = np.where(nyq_flat, snr_flat, 0.0)
 
         best_idx = int(np.argmax(log_bf_flat))
         best_im, best_ic = divmod(best_idx, n_c)
@@ -899,6 +1215,11 @@ def evaluate_ringdown_grid(
 
     for im, mass_val in enumerate(masses):
         for ic, spin_val in enumerate(spins):
+            if not nyquist_mask[im][ic]:
+                log_z_grid[im][ic] = -math.inf
+                log_bf_grid[im][ic] = -math.inf
+                snr_grid[im][ic] = 0.0
+                continue
             gram = [[0.0] * p for _ in range(p)]
             rhs = [0.0] * p
             for pr in preps:
@@ -912,7 +1233,12 @@ def evaluate_ringdown_grid(
                     rhs[a] += b_d[a]
                     for b in range(p):
                         gram[a][b] += g_d[a][b]
-            marg = marginalize_linear_amplitudes(gram, rhs, prior_sigmas, log_l0=log_l0, use_numpy=False)
+            if config.amplitude_prior_mode == "zellner_g":
+                marg = marginalize_linear_amplitudes_zellner(
+                    gram, rhs, snr_sigma=config.zellner_snr_sigma, log_l0=log_l0, use_numpy=False
+                )
+            else:
+                marg = marginalize_linear_amplitudes(gram, rhs, prior_sigmas, log_l0=log_l0, use_numpy=False)
             log_z_grid[im][ic] = marg.log_z
             log_bf_grid[im][ic] = marg.log_bf
             snr_grid[im][ic] = marg.map_snr
@@ -1092,6 +1418,10 @@ def spin_prior_weights(
                 dens.append(max(1e-12, (u ** 3) * (1.0 - u)))
             elif prior_name == "isotropic_3d":
                 dens.append(max(1e-12, u * u))
+            elif prior_name == "trunc_norm_068":
+                # Secondary sensitivity prior: TruncatedNormal(mu=0.68, sigma=0.15) on [0, 0.99]
+                z = (c - 0.68) / 0.15
+                dens.append(max(1e-12, math.exp(-0.5 * z * z)))
     raw = [d * t for d, t in zip(dens, trap)]
     total = sum(raw)
     if total <= 0.0:
@@ -1232,12 +1562,19 @@ def compute_area_likelihood_curve(
             out.append(-math.inf)
             continue
         terms: list[float] = []
+        covered_weight = 0.0
         for ic, c_val in enumerate(spins):
             m_req = inv_mass_fn(af, c_val)
             lbf = _interp_log_bf_vs_mass(masses, cols[ic], m_req)
             if math.isfinite(lbf):
                 terms.append(lbf + log_wc[ic])
-        out.append(_py_logsumexp(terms) if terms else -math.inf)
+                covered_weight += w_c[ic]
+        if terms and covered_weight > 0.0:
+            # Renormalize conditionally over covered spin prior mass so constant log_bf yields
+            # an identically flat L_after(A) without edge-taper bias across stacked weak events.
+            out.append(_py_logsumexp(terms) - math.log(covered_weight))
+        else:
+            out.append(-math.inf)
     return out
 
 
@@ -1419,8 +1756,13 @@ def combine_hierarchical_g(
     event_results: Sequence[GrowthRatioResult],
     *,
     exclude_events: Sequence[str] = (),
+    g_prior_log_fn: Callable[[float], float] | None = None,
 ) -> dict[str, Any]:
-    """Combine single-event `log L_e(g)` curves multiplicatively over a common `g_grid`."""
+    """Exact R6 hierarchical combiner: `p(g | {d_i}) propto p_pop(g) * prod_i L_i(g)`.
+
+    Sums pure per-event marginal log-likelihoods `log L_i(g)` and applies ONE single population
+    hyperprior `p_pop(g)` (flat by default), NEVER multiplying per-event posteriors/priors across events.
+    """
     excl = set(exclude_events)
     included = [ev for ev in event_results if ev.event_name not in excl]
     if not included:
@@ -1429,8 +1771,10 @@ def combine_hierarchical_g(
     for ev in included[1:]:
         if len(ev.g_grid) != len(g_grid) or any(abs(a - b) > 1e-12 for a, b in zip(ev.g_grid, g_grid)):
             raise ValueError(f"r9_ring_mismatched_g_grid_for_event: {ev.event_name}")
+    prior_log = [0.0 if g_prior_log_fn is None else float(g_prior_log_fn(gv)) for gv in g_grid]
     comb_ll = [sum(ev.log_likelihood_g[i] for ev in included) for i in range(len(g_grid))]
-    post, med, mean_v, std_v, ci90, p_gt_0 = _summarize_g_from_log_like(g_grid, comb_ll)
+    comb_log_post = [comb_ll[i] + prior_log[i] for i in range(len(g_grid))]
+    post, med, mean_v, std_v, ci90, p_gt_0 = _summarize_g_from_log_like(g_grid, comb_log_post)
     return {
         "n_events": len(included),
         "included_events": [ev.event_name for ev in included],
@@ -1442,11 +1786,103 @@ def combine_hierarchical_g(
         "p_g_gt_0": p_gt_0,
         "log_likelihood_g": comb_ll,
         "posterior_g": list(post),
+        "single_population_hyperprior_applied": True,
     }
 
 
+def compute_schur_coupled_g_posterior(
+    detectors: Sequence[DetectorData],
+    config: RingdownGridConfig,
+    pre_samples_area_before: Sequence[float],
+    pre_samples_area_pred: Sequence[float],
+    pre_samples_residuals: Sequence[Mapping[str, Sequence[float]]],
+    *,
+    event_name: str = "synthetic",
+    g_grid: Sequence[float] | None = None,
+    spin_prior: str = "uniform",
+    secondary_spin_prior: str | None = "trunc_norm_068",
+    units: str = "geom_msun2",
+) -> GrowthRatioResult:
+    """Exact nested R6 + Trap-1 Schur-complement hierarchical likelihood per event:
+
+      L_i(g) = (1/S) sum_s int p(d_post,i | d_pre,i, theta_pre^(s), M_f(A_after^(s)(g), chi_f), chi_f) p(chi_f) d chi_f
+
+    Each pre-merger draw `s` conditions `d_post` on its own pre-merger residual `r_pre^(s) = d_pre - h_pre(theta_pre^(s))`
+    via the exact Schur complement `tilde_d_post^(s) = d_post - Sigma_21 Sigma_11^{-1} r_pre^(s)` and `Sigma_{22|1}`.
+    """
+    n_s = len(pre_samples_area_before)
+    if n_s == 0 or len(pre_samples_area_pred) != n_s or len(pre_samples_residuals) != n_s:
+        raise ValueError("r9_ring_schur_sample_length_mismatch")
+    ab = [float(v) for v in pre_samples_area_before]
+    ap = [float(v) for v in pre_samples_area_pred]
+    da = [p_v - b_v for b_v, p_v in zip(ab, ap)]
+    if any((not math.isfinite(d)) or d <= 0.0 for d in da):
+        raise ValueError("r9_ring_nonpositive_predicted_area_growth_in_pre_samples")
+
+    if g_grid is None:
+        g_vals = tuple(-1.5 + 4.5 * i / 300.0 for i in range(301))
+    else:
+        g_vals = tuple(float(v) for v in g_grid)
+
+    cfg_joint = replace(config, use_joint_conditioning=True)
+    per_sample_grids: list[RingdownGridResult] = []
+    for s_idx in range(n_s):
+        res_map = pre_samples_residuals[s_idx]
+        dets_s = [
+            replace(det, residual_pre=res_map.get(det.name, det.residual_pre))
+            for det in detectors
+        ]
+        per_sample_grids.append(evaluate_ringdown_grid(dets_s, cfg_joint))
+
+    log_ns = math.log(float(n_s))
+
+    def _eval_nested(sp_name: str) -> tuple[tuple[float, ...], tuple[float, ...], float, float, float, tuple[float, float], float]:
+        log_like_g_list: list[float] = []
+        for gv in g_vals:
+            terms: list[float] = []
+            for s_idx in range(n_s):
+                a_req = ab[s_idx] + gv * da[s_idx]
+                if a_req <= 0.0:
+                    continue
+                lv = compute_area_likelihood_curve(
+                    per_sample_grids[s_idx], [a_req], spin_prior=sp_name, units=units
+                )[0]
+                if math.isfinite(lv):
+                    terms.append(lv)
+            log_like_g_list.append((_py_logsumexp(terms) - log_ns) if terms else -math.inf)
+        post, med, mean_v, std_v, ci90, p_gt = _summarize_g_from_log_like(g_vals, log_like_g_list)
+        return (tuple(log_like_g_list), post, med, mean_v, std_v, ci90, p_gt)
+
+    ll_g, post_g, med_g, mean_g, std_g, ci90_g, p_gt_0 = _eval_nested(spin_prior)
+    sec_info: dict[str, Any] | None = None
+    if secondary_spin_prior is not None:
+        _, _, s_med, s_mean, s_std, s_ci90, s_pgt = _eval_nested(secondary_spin_prior)
+        sec_info = {
+            "spin_prior": secondary_spin_prior,
+            "g_median": s_med,
+            "g_mean": s_mean,
+            "g_std": s_std,
+            "g_ci90": [s_ci90[0], s_ci90[1]],
+            "p_g_gt_0": s_pgt,
+        }
+    return GrowthRatioResult(
+        event_name=event_name,
+        g_grid=g_vals,
+        log_likelihood_g=ll_g,
+        posterior_g=post_g,
+        g_median=med_g,
+        g_mean=mean_g,
+        g_std=std_g,
+        g_ci90=ci90_g,
+        p_g_gt_0=p_gt_0,
+        spin_prior=spin_prior,
+        units=units,
+        secondary_prior=sec_info,
+    )
+
+
 def summarize_catalog_g(event_results: Sequence[GrowthRatioResult]) -> dict[str, Any]:
-    """Produce mandatory `RING-PLAN.md §6` hierarchical summaries (all, without GW250114, without GW250207)."""
+    """Produce mandatory `RING-PLAN.md §6` hierarchical summaries (all, without GW250114, without GW250207, sensitivity rows)."""
     names = {ev.event_name for ev in event_results}
     out: dict[str, Any] = {"all": combine_hierarchical_g(event_results)}
     if "GW250114" in names and len(names) > 1:
@@ -1457,6 +1893,8 @@ def summarize_catalog_g(event_results: Sequence[GrowthRatioResult]) -> dict[str,
         out["without_GW250114_and_GW250207"] = combine_hierarchical_g(
             event_results, exclude_events=("GW250114", "GW250207")
         )
+    if "GW240621" in names and len(names) > 1:
+        out["without_GW240621"] = combine_hierarchical_g(event_results, exclude_events=("GW240621",))
     return out
 
 
@@ -1528,19 +1966,21 @@ def apply_r4_planted_mistake(
     mistake_kind: str,
     *,
     shift_s: float = 0.005,
-    detector_index: int = 1,
+    detector_index: int | None = None,
     signal_for_psd_contamination: Sequence[Sequence[float]] | None = None,
+    merger_prefix_by_detector: Sequence[Sequence[float]] | None = None,
     use_numpy: bool = True,
 ) -> tuple[list[DetectorData], RingdownGridConfig, dict[str, Any]]:
-    """Inject one of the four R4 planted mistakes (`RING-PLAN.md §6`) to verify controls fail.
+    """Inject one of the four pre-registered R4 planted mistakes to verify controls break R1 or R2.
 
     Supported `mistake_kind`:
-    - `"shift_cut_plus_5ms"`: shifts `t_ref_geocenter_s` by `+shift_s` (default +5 ms) and
-      truncates/re-indexes post-merger strain to start `shift_s` later.
-    - `"flip_detector_sign"`: negates strain in detector `detector_index` (defaults to 1 if `D>=2`, else 0).
-    - `"swap_detector_delay"`: swaps `time_delay_s` between detectors 0 and 1 (requires `D >= 2`).
-    - `"contaminate_psd_with_signal"`: re-estimates each detector's ACF from noise + signal
-      (or from `strain_post` itself if no external stretches are passed), violating Trap 5.
+    - `"shift_cut_minus_5ms"`: shifts post-peak start `-shift_s` (`-5 ms`) earlier into the nonlinear merger
+      (prepending `merger_prefix_by_detector` samples when supplied, or shifting `t_ref_geocenter_s` early).
+    - `"shift_cut_plus_5ms"`: shifts post-peak start `+shift_s` (`+5 ms`) later (used on R1 benchmark).
+    - `"flip_detector_sign"`: negates strain (`-h`) on `L1` (or `detector_index` if explicitly passed).
+    - `"swap_detector_delay"`: swaps inter-detector arrival delay (`dt -> -dt`) between detectors 0 and 1.
+    - `"contaminate_psd_local_4s_mean"` / `"contaminate_psd_with_signal"`: replaces each detector's off-source
+      ACF with one estimated from a local 4 s analysis-window mean PSD containing the merger signal (Trap 5 fault).
     """
     if mistake_kind not in R4_MISTAKE_KINDS:
         raise ValueError(f"r9_ring_unknown_r4_mistake: {mistake_kind!r} not in {sorted(R4_MISTAKE_KINDS)}")
@@ -1548,8 +1988,33 @@ def apply_r4_planted_mistake(
     if not dets:
         raise ValueError("r9_ring_no_detectors")
 
-    if mistake_kind == "shift_cut_plus_5ms":
+    if mistake_kind == "shift_cut_minus_5ms":
         new_dets: list[DetectorData] = []
+        for idx, det in enumerate(dets):
+            shift_samples = int(round(shift_s * det.sample_rate_hz))
+            if shift_samples <= 0 or shift_samples >= len(det.strain_post) - 4:
+                raise ValueError(
+                    f"r9_ring_r4_shift_out_of_range: shift_samples={shift_samples} for N={len(det.strain_post)}"
+                )
+            if merger_prefix_by_detector is not None and idx < len(merger_prefix_by_detector):
+                prefix = list(merger_prefix_by_detector[idx])[-shift_samples:]
+            else:
+                prefix = [0.0] * shift_samples
+            dt_shift = len(prefix) / det.sample_rate_hz
+            new_strain = prefix + list(det.strain_post[: max(4, len(det.strain_post) - len(prefix))])
+            new_dets.append(
+                replace(
+                    det,
+                    t_start_s=det.t_start_s - dt_shift,
+                    strain_post=new_strain,
+                    pre_to_post_gap_samples=max(0, det.pre_to_post_gap_samples - len(prefix)),
+                )
+            )
+        new_cfg = replace(config, t_ref_geocenter_s=config.t_ref_geocenter_s - shift_s)
+        return (new_dets, new_cfg, {"mistake_kind": mistake_kind, "shift_s": -shift_s})
+
+    if mistake_kind == "shift_cut_plus_5ms":
+        new_dets = []
         for det in dets:
             shift_samples = int(round(shift_s * det.sample_rate_hz))
             if shift_samples <= 0 or shift_samples >= len(det.strain_post) - 4:
@@ -1568,7 +2033,11 @@ def apply_r4_planted_mistake(
         return (new_dets, new_cfg, {"mistake_kind": mistake_kind, "shift_s": shift_s})
 
     if mistake_kind == "flip_detector_sign":
-        idx = detector_index if 0 <= detector_index < len(dets) else 0
+        if detector_index is not None:
+            idx = detector_index if 0 <= detector_index < len(dets) else 0
+        else:
+            l1_indices = [i for i, d in enumerate(dets) if d.name.strip().upper() == "L1"]
+            idx = l1_indices[0] if l1_indices else (1 if len(dets) >= 2 else 0)
         det = dets[idx]
         dets[idx] = replace(
             det,
@@ -1589,10 +2058,11 @@ def apply_r4_planted_mistake(
                 "mistake_kind": mistake_kind,
                 "swapped": [d0.name, d1.name],
                 "old_delays_s": [d0.time_delay_s, d1.time_delay_s],
+                "new_delays_s": [d1.time_delay_s, d0.time_delay_s],
             },
         )
 
-    # mistake_kind == "contaminate_psd_with_signal"
+    # mistake_kind in ("contaminate_psd_local_4s_mean", "contaminate_psd_with_signal")
     new_dets = []
     for i, det in enumerate(dets):
         max_lag = len(det.acf) - 1
@@ -1602,7 +2072,7 @@ def apply_r4_planted_mistake(
                 raise ValueError("r9_ring_r4_contaminated_series_too_short")
             bad_acf = estimate_acf_from_timeseries(contaminated_series, max_lag, use_numpy=use_numpy)
         else:
-            # Add the on-source post-merger signal autocorrelation directly into the noise ACF
+            # Local analysis-window mean PSD contamination: inject on-source signal power directly into ACF
             sig_acf = estimate_acf_from_timeseries(
                 det.strain_post, min(max_lag, len(det.strain_post) - 1), demean=False, use_numpy=use_numpy
             )
@@ -1611,4 +2081,245 @@ def apply_r4_planted_mistake(
                 for k in range(len(det.acf))
             ]
         new_dets.append(replace(det, acf=bad_acf))
-    return (new_dets, config, {"mistake_kind": mistake_kind})
+    return (new_dets, config, {"mistake_kind": mistake_kind, "estimator": "local_4s_mean_psd_on_source"})
+
+
+# ---------------------------------------------------------------------------
+# Deterministic Data-Driven t_peak Estimator, Tapered-Gap R3 Synthesis & R2 SBC
+# ---------------------------------------------------------------------------
+
+
+def _analytic_envelope_sq(series: Sequence[float], *, use_numpy: bool = True) -> list[float]:
+    """Compute squared analytic-signal envelope `|x(t) + i H[x](t)|^2` via discrete Hilbert transform."""
+    n = len(series)
+    if n == 0:
+        return []
+    np = _lazy_numpy() if use_numpy else None
+    if np is not None:
+        x = np.asarray(series, dtype=np.float64)
+        xf = np.fft.fft(x)
+        h = np.zeros(n, dtype=np.float64)
+        h[0] = 1.0
+        if n % 2 == 0:
+            h[n // 2] = 1.0
+            h[1 : n // 2] = 2.0
+        else:
+            h[1 : (n + 1) // 2] = 2.0
+        xa = np.fft.ifft(xf * h)
+        return [float(v) for v in (np.real(xa) ** 2 + np.imag(xa) ** 2)]
+
+    # Pure-stdlib exact DFT Hilbert transform
+    vals = [float(v) for v in series]
+    two_pi_over_n = 2.0 * math.pi / float(n)
+    spec = []
+    for k in range(n):
+        re_s = 0.0
+        im_s = 0.0
+        step = two_pi_over_n * k
+        for j, xv in enumerate(vals):
+            ang = step * j
+            re_s += xv * math.cos(ang)
+            im_s -= xv * math.sin(ang)
+        if k == 0 or (n % 2 == 0 and k == n // 2):
+            w = 1.0
+        elif k < (n + 1) // 2:
+            w = 2.0
+        else:
+            w = 0.0
+        spec.append((re_s * w, im_s * w))
+    out: list[float] = []
+    inv_n = 1.0 / float(n)
+    for j in range(n):
+        re_a = 0.0
+        im_a = 0.0
+        step = two_pi_over_n * j
+        for k, (sr, si) in enumerate(spec):
+            ang = step * k
+            c, s = math.cos(ang), math.sin(ang)
+            re_a += sr * c - si * s
+            im_a += sr * s + si * c
+        re_a *= inv_n
+        im_a *= inv_n
+        out.append(re_a * re_a + im_a * im_a)
+    return out
+
+
+def estimate_t_peak_deterministic(
+    whitened_strain_by_det: Sequence[Sequence[float]],
+    times_by_det: Sequence[Sequence[float]],
+    *,
+    t_catalog_s: float,
+    time_delays_s: Sequence[float] | None = None,
+    search_half_width_s: float = 0.05,
+    smooth_sigma_s: float = 0.001,
+    use_numpy: bool = True,
+) -> dict[str, Any]:
+    """Pre-registered deterministic data-driven `t_peak` estimator (used identically on R1/R2/R3 and boxes).
+
+    Computes the multi-detector coherent-envelope energy `E(t_geo) = sum_d |z_d(t_geo + dt_d)|^2`
+    from whitened strains, smooths with a fixed Gaussian kernel (`sigma_t = 1.0 ms`), and takes
+    the exact argmax inside `[t_catalog_s - search_half_width_s, t_catalog_s + search_half_width_s]`.
+    Zero oracle peak times are used.
+    """
+    n_det = len(whitened_strain_by_det)
+    if n_det == 0 or len(times_by_det) != n_det:
+        raise ValueError("r9_ring_invalid_t_peak_inputs")
+    delays = [0.0] * n_det if time_delays_s is None else [float(v) for v in time_delays_s]
+    if len(delays) != n_det:
+        raise ValueError("r9_ring_t_peak_delay_len_mismatch")
+    if not (math.isfinite(t_catalog_s) and search_half_width_s > 0.0 and smooth_sigma_s >= 0.0):
+        raise ValueError("r9_ring_invalid_t_peak_window")
+
+    # Reference geocenter time grid from detector 0 shifted by -delays[0]
+    t0_geo = [float(t) - delays[0] for t in times_by_det[0]]
+    if len(t0_geo) < 4:
+        raise ValueError("r9_ring_short_t_peak_series")
+    dt = (t0_geo[-1] - t0_geo[0]) / float(len(t0_geo) - 1)
+    if dt <= 0.0:
+        raise ValueError("r9_ring_non_increasing_t_peak_times")
+
+    env_sum = [0.0] * len(t0_geo)
+    for d_idx in range(n_det):
+        env_d = _analytic_envelope_sq(whitened_strain_by_det[d_idx], use_numpy=use_numpy)
+        td_geo = [float(t) - delays[d_idx] for t in times_by_det[d_idx]]
+        if d_idx == 0:
+            for i in range(len(t0_geo)):
+                env_sum[i] += env_d[i]
+        else:
+            # Linear interpolation onto geocenter time grid t0_geo
+            j = 0
+            n_d = len(td_geo)
+            for i, tg in enumerate(t0_geo):
+                if tg <= td_geo[0]:
+                    env_sum[i] += env_d[0]
+                elif tg >= td_geo[-1]:
+                    env_sum[i] += env_d[-1]
+                else:
+                    while j + 1 < n_d and td_geo[j + 1] < tg:
+                        j += 1
+                    span = td_geo[j + 1] - td_geo[j]
+                    frac = (tg - td_geo[j]) / span if span > 0.0 else 0.0
+                    env_sum[i] += env_d[j] * (1.0 - frac) + env_d[j + 1] * frac
+
+    # Fixed Gaussian smoothing kernel (sigma_t = smooth_sigma_s)
+    if smooth_sigma_s > 0.0:
+        rad = max(1, int(math.ceil(3.0 * smooth_sigma_s / dt)))
+        kern = [math.exp(-0.5 * ((k * dt) / smooth_sigma_s) ** 2) for k in range(-rad, rad + 1)]
+        ksum = sum(kern)
+        kern = [v / ksum for v in kern]
+        n_g = len(env_sum)
+        smoothed = [0.0] * n_g
+        for i in range(n_g):
+            acc = 0.0
+            for off, kv in enumerate(kern):
+                idx = min(n_g - 1, max(0, i + off - rad))
+                acc += kv * env_sum[idx]
+            smoothed[i] = acc
+    else:
+        smoothed = env_sum
+
+    lo_t = float(t_catalog_s) - float(search_half_width_s)
+    hi_t = float(t_catalog_s) + float(search_half_width_s)
+    cand_indices = [i for i, t in enumerate(t0_geo) if lo_t <= t <= hi_t]
+    if not cand_indices:
+        raise ValueError(f"r9_ring_t_peak_empty_search_window: [{lo_t}, {hi_t}]")
+    best_i = max(cand_indices, key=lambda i: smoothed[i])
+    return {
+        "t_peak_geo_s": float(t0_geo[best_i]),
+        "peak_envelope_energy": float(smoothed[best_i]),
+        "search_window_s": [lo_t, hi_t],
+        "smooth_sigma_s": float(smooth_sigma_s),
+        "n_detectors": n_det,
+        "deterministic_no_oracle": True,
+    }
+
+
+def synthesize_tapered_gap_signal(
+    times_s: Sequence[float],
+    h_pre: Sequence[float],
+    h_post: Sequence[float],
+    *,
+    t_pre_end_s: float,
+    t_post_start_s: float,
+) -> list[float]:
+    """Smoothly join a pre-merger waveform (`t <= t_pre_end`) and post-peak ringdown (`t >= t_post_start`)
+    using a `C^1` raised-cosine taper strictly inside the excised merger gap `(t_pre_end, t_post_start)`.
+
+    Used for both R2 true prior-drawn SBC (varying `g_true`) and R3 null-growth (`g = 0`) controls.
+    """
+    n = len(times_s)
+    if len(h_pre) != n or len(h_post) != n or n == 0:
+        raise ValueError("r9_ring_tapered_gap_length_mismatch")
+    if not (math.isfinite(t_pre_end_s) and math.isfinite(t_post_start_s)) or t_post_start_s <= t_pre_end_s:
+        raise ValueError(
+            f"r9_ring_invalid_taper_gap: t_post_start_s={t_post_start_s} <= t_pre_end_s={t_pre_end_s}"
+        )
+    gap = t_post_start_s - t_pre_end_s
+    out: list[float] = []
+    for t_val, vp, vr in zip(times_s, h_pre, h_post):
+        tf = float(t_val)
+        if tf <= t_pre_end_s:
+            out.append(float(vp))
+        elif tf >= t_post_start_s:
+            out.append(float(vr))
+        else:
+            u = (tf - t_pre_end_s) / gap
+            w_post = 0.5 * (1.0 - math.cos(math.pi * u))
+            out.append((1.0 - w_post) * float(vp) + w_post * float(vr))
+    return out
+
+
+def scale_ringdown_amplitudes_to_snr(
+    detectors_template: Sequence[DetectorData],
+    mass_msun: float,
+    spin_chi: float,
+    modes: Sequence[tuple[int, int, int]],
+    base_amplitudes: Sequence[float],
+    target_snr: float,
+    *,
+    polarization_mode: str = "circular",
+    inclination_rad: float = 0.0,
+    t_ref_geocenter_s: float = 0.0,
+    use_numpy: bool = True,
+) -> tuple[float, ...]:
+    """Rescale ringdown amplitudes to exact whitened network SNR `target_snr` (for SNR-matched R3 `g=0` controls)."""
+    if not math.isfinite(target_snr) or target_snr <= 0.0:
+        raise ValueError(f"r9_ring_invalid_target_snr: {target_snr}")
+    np = _lazy_numpy() if use_numpy else None
+    snr2 = 0.0
+    for det in detectors_template:
+        pr = prepare_detector_whitening(
+            det,
+            t_ref_geocenter_s=t_ref_geocenter_s,
+            use_joint_conditioning=False,
+            use_numpy=(np is not None),
+        )
+        n_d = len(det.strain_post)
+        times = [det.t_start_s + i / det.sample_rate_hz for i in range(n_d)]
+        h_d = synthesize_ringdown_strain(
+            times,
+            mass_msun,
+            spin_chi,
+            modes,
+            base_amplitudes,
+            f_plus=det.f_plus,
+            f_cross=det.f_cross,
+            t_start_s=t_ref_geocenter_s + det.time_delay_s,
+            polarization_mode=polarization_mode,
+            inclination_rad=inclination_rad,
+            cal_amp_offset=det.cal_amp_offset,
+            cal_phase_rad=det.cal_phase_rad,
+            cal_time_s=det.cal_time_s,
+            use_numpy=(np is not None),
+        )
+        if np is not None:
+            w_h = pr.inv_chol @ np.asarray(h_d, dtype=np.float64)
+            snr2 += float(np.dot(w_h, w_h))
+        else:
+            w_h_py = _py_solve_lower_vec(pr.conditioned.chol_eff, h_d)
+            snr2 += sum(v * v for v in w_h_py)
+    cur_snr = math.sqrt(max(0.0, snr2))
+    if cur_snr <= 0.0:
+        raise ValueError("r9_ring_zero_template_snr")
+    scale = float(target_snr) / cur_snr
+    return tuple(float(a) * scale for a in base_amplitudes)

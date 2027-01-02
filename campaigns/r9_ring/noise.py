@@ -13,7 +13,9 @@ DEFAULT_GUARD_PRE_S = 16.0
 DEFAULT_GUARD_POST_S = 16.0
 MIN_GUARD_PRE_S = 2.0
 MIN_GUARD_POST_S = 2.0
-E3_MIN_NON_OVERLAPPING_STRETCHES = 1000
+E3_MIN_NON_OVERLAPPING_STRETCHES = 2000
+E3_MIN_GAP_S = 0.25
+GWOSC_REQUIRED_DQ_BITS: tuple[str, ...] = ("DATA", "CBC_CAT3", "NO_CBC_HW_INJ")
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,65 @@ def assert_noise_window_excludes_event(
             )
 
 
+def build_gwosc_dq_mask(
+    strain_samples: Sequence[float],
+    dq_mask_1hz: Sequence[int],
+    dq_shortnames: Sequence[str],
+    *,
+    sample_rate_hz: float,
+    required_bits: Sequence[str] = GWOSC_REQUIRED_DQ_BITS,
+) -> list[bool]:
+    """Build per-sample boolean data-quality mask from GWOSC HDF5 `quality/simple` bitmask & finite strain.
+
+    Requires every sample to be finite (catching `DATA=0` NaN stretches such as GW150914 L1's first 189 s)
+    AND all present `required_bits` (`DATA`, `CBC_CAT3`, `NO_CBC_HW_INJ`) set in the 1 Hz GWOSC DQ bitmask.
+    """
+    if not math.isfinite(sample_rate_hz) or sample_rate_hz <= 0.0:
+        raise ValueError(f"ring_noise_invalid_sample_rate: {sample_rate_hz}")
+    names = [str(s.decode("utf-8") if isinstance(s, (bytes, bytearray)) else s).strip() for s in dq_shortnames]
+    if "DATA" not in names:
+        raise ValueError("ring_noise_missing_data_dq_bit: 'DATA' must be present in GWOSC DQShortnames")
+    req_mask = 0
+    for bit_name in required_bits:
+        if bit_name in names:
+            req_mask |= 1 << names.index(bit_name)
+
+    n_strain = len(strain_samples)
+    n_dq = len(dq_mask_1hz)
+    if n_strain == 0 or n_dq == 0:
+        raise ValueError("ring_noise_empty_strain_or_dq_array")
+    fs = float(sample_rate_hz)
+    out: list[bool] = [False] * n_strain
+    for i, x in enumerate(strain_samples):
+        sec_idx = int(i // fs)
+        if sec_idx >= n_dq:
+            out[i] = False
+            continue
+        dq_ok = (int(dq_mask_1hz[sec_idx]) & req_mask) == req_mask
+        out[i] = dq_ok and math.isfinite(float(x))
+    return out
+
+
+def assert_stretch_data_clean(
+    samples: Sequence[float],
+    *,
+    dq_mask: Sequence[bool] | None = None,
+    context: str = "noise_stretch",
+) -> None:
+    """Fail-closed E3 data-quality guard: reject any NaN/Inf or DQ-gap flagged sample."""
+    if len(samples) == 0:
+        raise ValueError(f"ring_noise_empty_stretch_data: {context}")
+    if dq_mask is not None:
+        if len(dq_mask) != len(samples):
+            raise ValueError(
+                f"ring_noise_dq_mask_length_mismatch: len(dq_mask)={len(dq_mask)} != len(samples)={len(samples)}"
+            )
+        if any(not bool(ok) for ok in dq_mask):
+            raise ValueError(f"ring_noise_dq_gap_in_stretch: DQ-gap sample flagged in {context}")
+    if any(not math.isfinite(float(x)) for x in samples):
+        raise ValueError(f"ring_noise_nan_or_inf_in_stretch: non-finite sample in {context}")
+
+
 def slice_non_overlapping_noise_stretches(
     *,
     data_start_s: float,
@@ -93,26 +154,39 @@ def slice_non_overlapping_noise_stretches(
     stretch_duration_s: float,
     guard_pre_s: float = DEFAULT_GUARD_PRE_S,
     guard_post_s: float = DEFAULT_GUARD_POST_S,
-    min_gap_s: float = 0.0,
+    min_gap_s: float = E3_MIN_GAP_S,
     veto_intervals: Sequence[tuple[float, float]] = (),
     detector: str = "",
     min_stretches: int = E3_MIN_NON_OVERLAPPING_STRETCHES,
+    strain_samples: Sequence[float] | None = None,
+    sample_rate_hz: float | None = None,
+    dq_mask: Sequence[bool] | None = None,
 ) -> list[NoiseStretch]:
     """Slice a detector stretch into strictly non-overlapping clean noise stretches (E3).
 
-    Fails closed if fewer than `min_stretches` valid non-overlapping stretches fit outside
-    the Trap-5 merger exclusion zone and any catalog veto intervals.
+    Enforces `min_gap_s >= E3_MIN_GAP_S` (`0.25 s`) between adjacent stretches after
+    spectral line notching / whitening, rejects any stretch containing NaN/Inf or DQ-gap
+    samples when `strain_samples`/`dq_mask` are provided, and fails closed if fewer than
+    `min_stretches` (`>= 2,000` default) valid stretches fit outside the Trap-5 guard.
     """
     if not (math.isfinite(data_start_s) and math.isfinite(data_end_s)) or data_start_s >= data_end_s:
         raise ValueError(f"ring_noise_invalid_data_range: [{data_start_s}, {data_end_s}]")
     if not math.isfinite(stretch_duration_s) or stretch_duration_s <= 0.0:
         raise ValueError(f"ring_noise_invalid_stretch_duration: {stretch_duration_s}")
-    if not math.isfinite(min_gap_s) or min_gap_s < 0.0:
-        raise ValueError(f"ring_noise_invalid_min_gap: {min_gap_s}")
+    if not math.isfinite(min_gap_s) or min_gap_s < E3_MIN_GAP_S:
+        raise ValueError(
+            f"ring_e3_gap_too_small: min_gap_s={min_gap_s} < required E3_MIN_GAP_S={E3_MIN_GAP_S}"
+        )
     if guard_pre_s < MIN_GUARD_PRE_S or guard_post_s < MIN_GUARD_POST_S:
         raise ValueError(
             f"ring_trap5_guard_too_small: guard_pre={guard_pre_s}, guard_post={guard_post_s}"
         )
+    if (strain_samples is not None or dq_mask is not None) and (
+        sample_rate_hz is None or not math.isfinite(sample_rate_hz) or sample_rate_hz <= 0.0
+    ):
+        raise ValueError("ring_noise_missing_sample_rate_for_dq_filter")
+    if strain_samples is not None and dq_mask is not None and len(strain_samples) != len(dq_mask):
+        raise ValueError("ring_noise_strain_dq_length_mismatch")
 
     # Collect and merge all forbidden intervals (merger exclusion padded slightly for strict `<`/`>`, plus vetoes)
     eps = 1e-9
@@ -155,10 +229,26 @@ def slice_non_overlapping_noise_stretches(
             end_t = t + stretch_duration_s
             if end_t > a_hi:
                 break
-            stretches.append(
-                NoiseStretch(stretch_index=idx, start_s=t, end_s=end_t, detector=detector)
-            )
-            idx += 1
+            clean = True
+            if strain_samples is not None or dq_mask is not None:
+                assert sample_rate_hz is not None
+                i0 = max(0, int(math.floor((t - data_start_s) * sample_rate_hz)))
+                i1 = int(math.ceil((end_t - data_start_s) * sample_rate_hz))
+                n_arr = len(strain_samples) if strain_samples is not None else len(dq_mask or ())
+                if i1 > n_arr or i1 <= i0:
+                    clean = False
+                else:
+                    if dq_mask is not None and any(not bool(dq_mask[k]) for k in range(i0, i1)):
+                        clean = False
+                    if clean and strain_samples is not None and any(
+                        not math.isfinite(float(strain_samples[k])) for k in range(i0, i1)
+                    ):
+                        clean = False
+            if clean:
+                stretches.append(
+                    NoiseStretch(stretch_index=idx, start_s=t, end_s=end_t, detector=detector)
+                )
+                idx += 1
             t += step
 
     assert_stretches_non_overlapping(
@@ -166,6 +256,7 @@ def slice_non_overlapping_noise_stretches(
         t_merger_s=t_merger_s,
         guard_pre_s=guard_pre_s,
         guard_post_s=guard_post_s,
+        min_gap_s=min_gap_s,
         veto_intervals=veto_intervals,
         min_count=min_stretches,
     )
@@ -178,10 +269,15 @@ def assert_stretches_non_overlapping(
     t_merger_s: float,
     guard_pre_s: float = DEFAULT_GUARD_PRE_S,
     guard_post_s: float = DEFAULT_GUARD_POST_S,
+    min_gap_s: float = E3_MIN_GAP_S,
     veto_intervals: Sequence[tuple[float, float]] = (),
     min_count: int = E3_MIN_NON_OVERLAPPING_STRETCHES,
 ) -> dict[str, Any]:
-    """Fail-closed E3 guard: assert `>= min_count` stretches, zero overlaps, zero Trap-5 contamination."""
+    """Fail-closed E3 guard: assert `>= min_count` stretches, gap >= `min_gap_s` (>= 0.25 s), zero Trap-5 contamination."""
+    if not math.isfinite(min_gap_s) or min_gap_s < E3_MIN_GAP_S:
+        raise ValueError(
+            f"ring_e3_gap_too_small: min_gap_s={min_gap_s} < required E3_MIN_GAP_S={E3_MIN_GAP_S}"
+        )
     if len(stretches) < min_count:
         raise ValueError(
             f"ring_e3_insufficient_stretches: got {len(stretches)} < required min_count={min_count}"
@@ -204,10 +300,16 @@ def assert_stretches_non_overlapping(
                 f"ring_e3_overlapping_noise_stretches: [{prev.start_s}, {prev.end_s}] "
                 f"overlaps [{nxt.start_s}, {nxt.end_s}]"
             )
+        if (nxt.start_s - prev.end_s) < (min_gap_s - 1e-9):
+            raise ValueError(
+                f"ring_e3_insufficient_inter_stretch_gap: gap={nxt.start_s - prev.end_s:.6f}s "
+                f"< required min_gap_s={min_gap_s}s between [{prev.start_s}, {prev.end_s}] and [{nxt.start_s}, {nxt.end_s}]"
+            )
 
     return {
         "count": len(ordered),
         "non_overlapping_verified": True,
+        "min_gap_s_verified": float(min_gap_s),
         "trap5_verified": True,
         "min_duration_s": min(s.duration_s for s in ordered),
         "max_duration_s": max(s.duration_s for s in ordered),
@@ -347,20 +449,20 @@ def psd_to_acf(
 
     n_full = 2 * (n_bins - 1)
     df = sample_rate_hz / float(n_full)
-    # Two-sided discrete spectrum S_2(f) = 0.5 * S_1(f) for interior bins, S_1(f) at DC & Nyquist
-    # ACF[lag] = df * (S_1[0] + (-1)^lag S_1[N/2] + sum_{k=1}^{N/2 - 1} S_1[k] cos(2 pi k lag / N))
-    # wait: exact Wiener-Khinchin for one-sided S_1(f) = 2 S_2(f):
-    #   R[m] = int_0^{fs/2} S_1(f) cos(2 pi f m / fs) df
-    #        ~= df * (0.5 * S_1[0] + 0.5 * S_1[N/2] * (-1)^m + sum_{k=1}^{N/2-1} S_1[k] cos(2 pi k m / N))
-    # Wait: check Parseval for white noise S_1(f) = 2 sigma^2 / fs -> int_0^{fs/2} S_1 df = sigma^2!
-    # With df = fs/N, trapezoidal weights (0.5 at 0 and N/2, 1 at interior) sum to (N/2) * (fs/N) = fs/2 -> R[0] = sigma^2 exact!
+    # Exact discrete Wiener-Khinchin / Parseval for one-sided Welch PSD where interior bins
+    # carry factor 2 (S_1[k] = 2 * S_2[k]) while DC (k=0) and Nyquist (k=N/2) are unscaled
+    # (S_1[0] = S_2[0], S_1[N/2] = S_2[N/2]):
+    #   R[m] = df * (1.0 * S_1[0] + 1.0 * (-1)^m * S_1[N/2] + sum_{k=1}^{N/2-1} S_1[k] cos(2 pi k m / N))
+    # For white noise S_2 = sigma^2/fs -> S_1[0]=S_1[N/2]=sigma^2/fs, interior=2*sigma^2/fs:
+    #   R[0] = (fs/N) * (1 + 1 + 2*(N/2 - 1)) * sigma^2/fs = sigma^2 (exact Parseval).
     lags = n_bins if max_lag is None else int(max_lag)
     if lags <= 0 or lags > n_full:
         raise ValueError(f"ring_noise_invalid_max_lag: {lags}")
     acf: list[float] = []
     two_pi_over_n = 2.0 * math.pi / float(n_full)
     for m in range(lags):
-        total = 0.5 * vals[0] + (0.5 * vals[-1] if m % 2 == 0 else -0.5 * vals[-1])
+        dc_nyq = 1.0 * vals[0] + (1.0 * vals[-1] if m % 2 == 0 else -1.0 * vals[-1])
+        total = dc_nyq
         for k in range(1, n_bins - 1):
             total += vals[k] * math.cos(two_pi_over_n * k * m)
         acf.append(df * total)
@@ -452,8 +554,13 @@ def build_joint_toeplitz_covariance(
         raise ValueError(f"ring_trap1_invalid_jitter: {jitter}")
 
     all_idx = list(pre_indices) + list(post_indices)
+    max_lag_needed = post_indices[-1] - pre_indices[0]
+    if len(acf) <= max_lag_needed:
+        raise ValueError(
+            f"ring_trap1_short_acf: len(acf)={len(acf)} <= max_lag_needed={max_lag_needed} "
+            "(silent zero-truncation of ACF lags is forbidden)"
+        )
     n = len(all_idx)
-    max_lag = len(acf)
     acf_f = [float(v) for v in acf]
     cov: list[list[float]] = [[0.0] * n for _ in range(n)]
     for i in range(n):
@@ -461,7 +568,7 @@ def build_joint_toeplitz_covariance(
         cov[i][i] = acf_f[0] + jitter
         for j in range(i + 1, n):
             lag = abs(ti - all_idx[j])
-            val = acf_f[lag] if lag < max_lag else 0.0
+            val = acf_f[lag] if lag < len(acf_f) else 0.0
             cov[i][j] = val
             cov[j][i] = val
     return cov

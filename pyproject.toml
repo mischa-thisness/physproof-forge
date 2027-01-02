@@ -66,6 +66,21 @@ wave2-mvw2 = [
 wave2-smelli-audit = [
   "smelli==2.4.3",
 ]
+ring = [
+  "scipy>=1.14",
+  "h5py>=3.12",
+  "jax>=0.6",
+  "JaxNRSur>=1.0",
+  "jqnm>=0.1",
+  "qnm>=0.4",
+  "numba>=0.60",
+  "gwsurrogate>=1.2",
+  "flowMC>=0.6",
+  "numpyro>=0.20",
+  "blackjax>=1.2",
+  "gwosc>=0.8",
+  "arviz>=1.0",
+]
 
 [tool.setuptools.packages.find]
 include = ["control*", "guards*", "wave2*", "campaigns*", "forge*"]

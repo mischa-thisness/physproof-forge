@@ -69,8 +69,31 @@ TRAP7_SINGLE_DETECTOR = "TRAP7_SINGLE_DETECTOR"
 TRAP8_HIGH_MASS_SPIN_MODEL_DISAGREEMENT = "TRAP8_HIGH_MASS_SPIN_MODEL_DISAGREEMENT"
 NOTE_GWOSC_L1_CBC_CAT2_VETO = "NOTE_GWOSC_L1_CBC_CAT2_VETO"
 NOTE_GWTC5_HIGH_FREQ_SPURIOUS = "NOTE_GWTC5_HIGH_FREQ_SPURIOUS"
+NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ = "NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ"
 NOTE_L1_GLITCH_POST_1P4S = "NOTE_L1_GLITCH_POST_1P4S"
-NOTE_IAS_O3A_LATEST_VERSION = "NOTE_IAS_O3A_LATEST_VERSION"
+NOTE_IAS_O3A_ALT_VERSION = "NOTE_IAS_O3A_ALT_VERSION"
+NOTE_IAS_O3A_LATEST_VERSION = NOTE_IAS_O3A_ALT_VERSION
+
+# Low-mass events requiring 16,384 Hz GWOSC strain so f_220(M_f, chi_f) <= 0.85 * f_Nyquist
+LOW_MASS_16KHZ_EVENTS: frozenset[str] = frozenset(
+    {
+        "GW230627_015337",
+        "GW240925_005809",
+        "GW250830_102418",
+        "GW241102_124058",
+        "GW250328_054027",
+        "GW250119_190238",
+        "GW241011_233834",
+        "GW251014_113323",
+    }
+)
+
+# Pre-registered Trap 2 three loudest multi-detector events (GW230814 & GW250701 are single-det L1)
+TRAP2_THREE_LOUDEST_MULTI_DETECTOR: tuple[str, ...] = (
+    "GW250114_082203",
+    "GW250207_115645",
+    "GW240920_124024",
+)
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _GWOSC_URL_RE = re.compile(r"^https://gwosc\.org/")
@@ -100,6 +123,10 @@ class RingEventSpec:
     has_strain_data: bool = True
     catalog_glitch_in_window: bool = False
     include_in_primary_sum_by_default: bool = True
+    include_in_e4_primary: bool = True
+    recommended_sample_rate_hz: int = 4096
+    strain_urls_16k_4096: tuple[tuple[str, int, str], ...] = ()
+    adjacent_noise_urls_4k_4096: tuple[tuple[str, int, str], ...] = ()
     trap_flags: tuple[str, ...] = ()
     doi: str = ""
     notes: str = ""
@@ -149,7 +176,14 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.10,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1440583680, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1439694848/H-H1_GWOSC_O4c_16KHZ_R1-1440583680-4096.hdf5"),
+            ("L1", 1440583680, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1439694848/L-L1_GWOSC_O4c_16KHZ_R1-1440583680-4096.hdf5"),
+            ("V1", 1440583680, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1439694848/V-V1_GWOSC_O4c_16KHZ_R1-1440583680-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/mfe7-gm11",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
     ),
     RingEventSpec(
         box_index=3,
@@ -185,7 +219,14 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.07,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1421344768, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1420820480/H-H1_GWOSC_O4b_16KHZ_R1-1421344768-4096.hdf5"),
+            ("L1", 1421344768, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1420820480/L-L1_GWOSC_O4b_16KHZ_R1-1421344768-4096.hdf5"),
+            ("V1", 1421344768, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1420820480/V-V1_GWOSC_O4b_16KHZ_R1-1421344768-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/bk00-6a89",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
     ),
     RingEventSpec(
         box_index=5,
@@ -203,7 +244,14 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.08,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1414586368, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1414529024/H-H1_GWOSC_O4b_16KHZ_R1-1414586368-4096.hdf5"),
+            ("L1", 1414586368, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1414529024/L-L1_GWOSC_O4b_16KHZ_R1-1414586368-4096.hdf5"),
+            ("V1", 1414586368, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1414529024/V-V1_GWOSC_O4b_16KHZ_R1-1414586368-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/bk00-6a89",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
     ),
     RingEventSpec(
         box_index=6,
@@ -221,9 +269,19 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.40,
         detectors=("H1", "L1"),
         strain_detectors_listed=("H1", "L1"),
+        adjacent_noise_urls_4k_4096=(
+            ("H1", 1384775680, "https://gwosc.org/archive/data/O4a_4KHZ_R1/1384120320/H-H1_GWOSC_O4a_4KHZ_R1-1384775680-4096.hdf5"),
+            ("L1", 1384775680, "https://gwosc.org/archive/data/O4a_4KHZ_R1/1384120320/L-L1_GWOSC_O4a_4KHZ_R1-1384775680-4096.hdf5"),
+            ("H1", 1384783872, "https://gwosc.org/archive/data/O4a_4KHZ_R1/1384120320/H-H1_GWOSC_O4a_4KHZ_R1-1384783872-4096.hdf5"),
+            ("L1", 1384783872, "https://gwosc.org/archive/data/O4a_4KHZ_R1/1384120320/L-L1_GWOSC_O4a_4KHZ_R1-1384783872-4096.hdf5"),
+        ),
         trap_flags=(TRAP8_HIGH_MASS_SPIN_MODEL_DISAGREEMENT,),
         doi="https://doi.org/10.7935/6xqf-ba54",
-        notes="Trap 8: very high total mass and spin; published waveform models disagree; document single-model caveat or show two models.",
+        notes=(
+            "Trap 8: very high total mass and spin; published waveform models disagree; document single-model "
+            "caveat or show two models. Adjacent 4096 s GWOSC files verified HTTP 200 to guarantee E3 N >= 2000 "
+            "non-overlapping stretches at t_echo ~ 0.41-0.51 s."
+        ),
     ),
     RingEventSpec(
         box_index=7,
@@ -295,30 +353,16 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.14,
         detectors=("H1", "L1"),
         strain_detectors_listed=("H1", "L1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1444474880, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1443889152/H-H1_GWOSC_O4c_16KHZ_R1-1444474880-4096.hdf5"),
+            ("L1", 1444474880, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1443889152/L-L1_GWOSC_O4c_16KHZ_R1-1444474880-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/mfe7-gm11",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220 <= 0.85 * f_Nyquist; GWOSC chi_eff is None (guarded via get_effective_chi_eff).",
     ),
     RingEventSpec(
         box_index=11,
-        short_name="GW190521_074359",
-        common_name="GW190521_074359",
-        gwosc_version_key="GW190521_074359-v3",
-        catalog="IAS-O3a",
-        observing_run="O3a",
-        gps_merger_s=1242459857.4,
-        network_snr=24.0,
-        mass_1_source_msun=43.0,
-        mass_2_source_msun=35.0,
-        chi_eff=0.10,
-        final_mass_source_msun=None,
-        redshift=0.21,
-        detectors=("H1", "L1"),
-        strain_detectors_listed=("H1", "L1"),
-        trap_flags=(NOTE_IAS_O3A_LATEST_VERSION,),
-        doi="https://doi.org/10.5281/zenodo.15061562",
-        notes="Latest GWOSC version v3 is IAS-O3a (SNR 24.0, m1=43.0, m2=35.0); GWTC-2.1-confident v2 has SNR 25.9, m1=43.4, m2=33.4.",
-    ),
-    RingEventSpec(
-        box_index=12,
         short_name="GW250331",
         common_name="GW250331_013448",
         gwosc_version_key="GW250331_013448-v1",
@@ -336,7 +380,7 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         doi="https://doi.org/10.7935/mfe7-gm11",
     ),
     RingEventSpec(
-        box_index=13,
+        box_index=12,
         short_name="GW250701_231746",
         common_name="GW250701_231746",
         gwosc_version_key="GW250701_231746-v1",
@@ -353,10 +397,10 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         strain_detectors_listed=("L1",),
         trap_flags=(TRAP7_SINGLE_DETECTOR,),
         doi="https://doi.org/10.7935/mfe7-gm11",
-        notes="Trap 7: single-detector (L1 only) confirmed in GWOSC v2 and strain listing; q=4.03 <= 6.",
+        notes="Trap 7: single-detector (L1 only) confirmed in GWOSC v2 and strain listing; anchored on L1 clock; q=4.03 <= 6.",
     ),
     RingEventSpec(
-        box_index=14,
+        box_index=13,
         short_name="GW250328",
         common_name="GW250328_054027",
         gwosc_version_key="GW250328_054027-v1",
@@ -371,7 +415,38 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.12,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1427173376, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1427111936/H-H1_GWOSC_O4c_16KHZ_R1-1427173376-4096.hdf5"),
+            ("L1", 1427173376, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1427111936/L-L1_GWOSC_O4c_16KHZ_R1-1427173376-4096.hdf5"),
+            ("V1", 1427173376, "https://gwosc.org/archive/data/O4c_16KHZ_R1/1427111936/V-V1_GWOSC_O4c_16KHZ_R1-1427173376-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/mfe7-gm11",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
+    ),
+    RingEventSpec(
+        box_index=14,
+        short_name="GW190521_074359",
+        common_name="GW190521_074359",
+        gwosc_version_key="GW190521_074359-v2",
+        catalog="GWTC-2.1-confident",
+        observing_run="O3a",
+        gps_merger_s=1242459857.4,
+        network_snr=25.9,
+        mass_1_source_msun=43.4,
+        mass_2_source_msun=33.4,
+        chi_eff=0.10,
+        final_mass_source_msun=72.6,
+        redshift=0.21,
+        detectors=("H1", "L1"),
+        strain_detectors_listed=("H1", "L1"),
+        trap_flags=(NOTE_IAS_O3A_ALT_VERSION,),
+        doi="https://doi.org/10.7935/qf3a-3z67",
+        notes=(
+            "Reference parameters set to LVK GWTC-2.1-confident v2 (SNR 25.9, m1=43.4, m2=33.4, M_f=72.6 M_sun), "
+            "moving box_index 11 -> 14 (shifting GW250331, GW250701_231746, GW250328 to boxes 11-13) and populating "
+            "final_mass_source_msun. Alternative GWOSC latest version v3 is IAS-O3a (SNR 24.0, m1=43.0, m2=35.0, M_f=None)."
+        ),
     ),
     RingEventSpec(
         box_index=15,
@@ -430,12 +505,13 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         strain_detectors_listed=("H1", "L1", "V1"),
         catalog_glitch_in_window=True,
         include_in_primary_sum_by_default=False,
+        include_in_e4_primary=False,
         trap_flags=(NOTE_GWOSC_L1_CBC_CAT2_VETO,),
         doi="https://doi.org/10.7935/b024-1886",
         notes=(
             "Pre-opening exclusion criterion (b): GWOSC v2 L1_CBC_CAT2/CAT3 vetoes L1 on "
             "[1264316116, 1264316124] spanning merger GPS 1264316116.4 in raw GWOSC strain "
-            "(H1 and V1 pass CAT2/3); shown on page with exclusion reason."
+            "(H1 and V1 pass CAT2/3); excluded from primary g_all and E4, shown on page with reason."
         ),
     ),
     RingEventSpec(
@@ -456,7 +532,13 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         strain_detectors_listed=("H1", "L1", "V1"),
         trap_flags=(NOTE_GWTC5_HIGH_FREQ_SPURIOUS,),
         doi="https://doi.org/10.7935/bk00-6a89",
-        notes="arXiv:2607.19293 notes spurious high-frequency content preventing spectroscopic GR constraint; no GWOSC v2 CAT veto published; kept in list and flagged for Plan Critic.",
+        notes=(
+            "Adjudicated KEPT IN from opened arXiv:2607.19293 (test_ringdown.tex & test_qnmrf.tex): no catalog "
+            "glitch veto; late-time (2,2,0) at t_> >= 10 t_Mf is self-consistent and IMR-consistent; early-time "
+            "(4,4,0)-like high-frequency feature is noted as an unconfirmed possible non-Gaussian artifact (not "
+            "supported in pSEOBNR). Marked NOTE_GWTC5_HIGH_FREQ_SPURIOUS with pre-registered sensitivity row; "
+            "GWOSC chi_eff is None (guarded via get_effective_chi_eff)."
+        ),
     ),
     RingEventSpec(
         box_index=19,
@@ -474,7 +556,13 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.07,
         detectors=("H1", "L1"),
         strain_detectors_listed=("H1", "L1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1371865088, "https://gwosc.org/archive/data/O4a_16KHZ_R1/1371537408/H-H1_GWOSC_O4a_16KHZ_R1-1371865088-4096.hdf5"),
+            ("L1", 1371865088, "https://gwosc.org/archive/data/O4a_16KHZ_R1/1371537408/L-L1_GWOSC_O4a_16KHZ_R1-1371865088-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/6xqf-ba54",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
     ),
     RingEventSpec(
         box_index=20,
@@ -492,12 +580,18 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.08,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1411260416, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1410334720/H-H1_GWOSC_O4b_16KHZ_R1-1411260416-4096.hdf5"),
+            ("L1", 1411260416, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1410334720/L-L1_GWOSC_O4b_16KHZ_R1-1411260416-4096.hdf5"),
+            ("V1", 1411260416, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1410334720/V-V1_GWOSC_O4b_16KHZ_R1-1411260416-4096.hdf5"),
+        ),
         trap_flags=(TRAP4_H1_CALIBRATION_C01_VERIFIED, NOTE_L1_GLITCH_POST_1P4S),
         doi="https://doi.org/10.7935/bk00-6a89",
         notes=(
-            "Trap 4: arXiv:2605.11703 reports C00 H1 miscalibration (~20% amp, ~12 deg phase) corrected in C01 "
-            "and in-situ verified (O4_Discovery_Papers v1 SNR 31.96; GWTC-5.0 v2 SNR 31.2). Also L1 25-50 Hz glitch "
-            "1.4-1.7 s after merger (vetoed from noise/echo windows)."
+            "Low-mass event (16,384 Hz GWOSC strain required). Trap 4: arXiv:2605.11703 reports C00 H1 "
+            "miscalibration (~20% amp, ~12 deg phase) corrected in C01 and in-situ verified (O4_Discovery_Papers "
+            "v1 SNR 31.96; GWTC-5.0 v2 SNR 31.2). Also L1 25-50 Hz glitch 1.4-1.7 s after merger (vetoed from noise/echo windows)."
         ),
     ),
     RingEventSpec(
@@ -516,7 +610,13 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.21,
         detectors=("H1", "L1", "V1"),
         strain_detectors_listed=("H1", "L1", "V1"),
+        trap_flags=(NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ,),
         doi="https://doi.org/10.7935/bk00-6a89",
+        notes=(
+            "arXiv:2607.19293 (test_fti_tiger.tex & test_pSEOBNR.tex) notes a <30 Hz Livingston glitch near merger "
+            "mitigated by a 30 Hz low-frequency cutoff in baseline GR analysis; kept in primary sum with 30 Hz "
+            "high-pass / L1 sensitivity check."
+        ),
     ),
     RingEventSpec(
         box_index=22,
@@ -552,7 +652,13 @@ FROZEN_CATALOG_27: tuple[RingEventSpec, ...] = (
         redshift=0.05,
         detectors=("H1", "V1"),
         strain_detectors_listed=("H1", "V1"),
+        recommended_sample_rate_hz=16384,
+        strain_urls_16k_4096=(
+            ("H1", 1412722688, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1412431872/H-H1_GWOSC_O4b_16KHZ_R1-1412722688-4096.hdf5"),
+            ("V1", 1412722688, "https://gwosc.org/archive/data/O4b_16KHZ_R1/1412431872/V-V1_GWOSC_O4b_16KHZ_R1-1412722688-4096.hdf5"),
+        ),
         doi="https://doi.org/10.7935/bk00-6a89",
+        notes="Low-mass event: 16,384 Hz GWOSC strain required to keep f_220(M_f, chi_f) <= 0.85 * f_Nyquist.",
     ),
     RingEventSpec(
         box_index=24,
@@ -651,6 +757,33 @@ def get_event_by_name(name: str, catalog: Sequence[RingEventSpec] = FROZEN_CATAL
     raise KeyError(f"ring_unknown_event: {name!r} not in frozen RING catalog")
 
 
+def get_effective_chi_eff(event: RingEventSpec, *, default: float = 0.0) -> float:
+    """Safely return finite `chi_eff` (guarding `chi_eff=None` on GW251014 and GW240621)."""
+    if not math.isfinite(float(default)) or abs(float(default)) > 1.0:
+        raise ValueError(f"ring_invalid_chi_eff_default: {default!r}")
+    if event.chi_eff is None:
+        return float(default)
+    val = float(event.chi_eff)
+    if not math.isfinite(val) or abs(val) > 1.0:
+        raise ValueError(f"ring_invalid_event_chi_eff: {event.common_name} chi_eff={event.chi_eff!r}")
+    return val
+
+
+def get_detector_frame_final_mass_msun(event: RingEventSpec) -> float:
+    """Return `(1 + z) * M_f_source` [M_sun], failing closed if catalog final_mass_source_msun is missing."""
+    if event.final_mass_source_msun is None or not math.isfinite(float(event.final_mass_source_msun)):
+        raise ValueError(
+            f"ring_missing_final_mass_source: {event.common_name} ({event.gwosc_version_key}) has no final_mass_source_msun"
+        )
+    mf_src = float(event.final_mass_source_msun)
+    if mf_src <= 0.0:
+        raise ValueError(f"ring_invalid_final_mass_source: {event.common_name} mf={mf_src}")
+    z = 0.0 if event.redshift is None else float(event.redshift)
+    if not math.isfinite(z) or z < 0.0:
+        raise ValueError(f"ring_invalid_redshift: {event.common_name} z={z}")
+    return mf_src * (1.0 + z)
+
+
 def get_opening_order(
     catalog: Sequence[RingEventSpec] = FROZEN_CATALOG_27,
     *,
@@ -711,10 +844,14 @@ def filter_gwosc_allevents(
     min_snr: float = RULE_MIN_NETWORK_SNR,
     min_mass_msun: float = RULE_MIN_COMPONENT_MASS_MSUN,
     use_latest_version_only: bool = True,
+    prefer_lvk_gwtc_over_ias: bool = True,
 ) -> list[dict[str, Any]]:
     """Reproduce the RING GWOSC rule deterministically from an `allevents` JSON payload.
 
     Returns matching events sorted quietest-first `(network_snr, common_name)`.
+    When `prefer_lvk_gwtc_over_ias=True`, prefers official LVK `GWTC-*` catalog records over
+    `IAS-*` community re-analyses when both pass the rule (e.g., `GW190521_074359-v2`
+    `GWTC-2.1-confident` with `final_mass_source=72.6` over `IAS-O3a` `-v3` with `final_mass=None`).
     """
     if not isinstance(allevents_payload, dict) or not isinstance(allevents_payload.get("events"), dict):
         raise ValueError("ring_invalid_allevents_payload: missing 'events' dict")
@@ -743,6 +880,10 @@ def filter_gwosc_allevents(
     matched: list[dict[str, Any]] = []
     for cname, recs in by_name.items():
         recs_sorted = sorted(recs, key=lambda kv: (int(kv[1].get("version") or 0), kv[0]))
+        if prefer_lvk_gwtc_over_ias:
+            gwtc_recs = [kv for kv in recs_sorted if str(kv[1].get("catalog.shortName") or "").startswith("GWTC-")]
+            if gwtc_recs:
+                recs_sorted = gwtc_recs
         if use_latest_version_only:
             chosen_key, chosen = recs_sorted[-1]
             if not _passes(chosen):
@@ -891,7 +1032,15 @@ def verify_manifest_sha256(
         if not isinstance(files, list) or len(files) == 0:
             errors.append(f"ring_manifest_no_strain_files: {cname}")
             continue
-        for fobj in files:
+        all_file_lists = list(files)
+        for extra_key in ("strain_files_16k_4096", "adjacent_noise_files_4k_4096"):
+            extra_files = ev.get(extra_key)
+            if extra_files is not None:
+                if not isinstance(extra_files, list):
+                    errors.append(f"ring_manifest_bad_{extra_key}: {cname}")
+                else:
+                    all_file_lists.extend(extra_files)
+        for fobj in all_file_lists:
             url = str(fobj.get("url") or "")
             if not _GWOSC_URL_RE.match(url):
                 errors.append(f"ring_manifest_untrusted_url: {cname} {url!r}")

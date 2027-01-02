@@ -11,6 +11,7 @@ Pure Python >= 3.10 standard library only. Enforces:
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import math
 import re
 from typing import Any, Mapping, Sequence
@@ -43,22 +44,42 @@ R9_RING_ALLOWED_EPISTEMIC_GRADES: frozenset[str] = frozenset({"E0", "E3", "E3.5"
 R9_RING_TRUST_TIER = REQUIRED_CLASS_C_TRUST_TIER
 R9_RING_KERNEL_AUTHORITY = 0
 
+TRAP1_MIN_PLANTED_SIGNALS = 30
 TRAP6_MIN_PLANTED_SIGNALS = 20
 TRAP6_MAX_ABS_DELTA_LNL = 0.01
 NON_FP64_GPU_SKUS: frozenset[str] = frozenset({"l4", "g4", "t4"})
+REQUIRED_PLAN_MARKS: tuple[str, ...] = ("R1", "R2", "R3", "R4", "R5", "E1", "E2", "E3")
+REQUIRED_R4_MISTAKES: tuple[str, ...] = (
+    "shift_cut_minus_5ms",
+    "flip_detector_sign",
+    "contaminate_psd_local_4s_mean",
+    "swap_detector_delay",
+)
+
+# Published R1 benchmarks opened directly from arXiv:2012.04486 and arXiv:2509.08054
+R1_GW150914_2TONE_BAND = (0.90, 0.995)  # arXiv:2012.04486: 97% at t0 = t_peak, (2,2,0)+(2,2,1)
+R1_GW150914_1TONE_BAND = (0.85, 0.995)  # arXiv:2012.04486: 95% at t0 = t_peak + 3 ms, (2,2,0)
+R1_GW250114_MF_DET_CI90 = (67.2, 68.9)  # arXiv:2509.08054: NRSur7dq4 (1+z)M_f = 68.1 +0.8/-0.9 M_sun
+R1_GW250114_CHIF_CI90 = (0.67, 0.69)    # arXiv:2509.08054: NRSur7dq4 chi_f = 0.68 +/- 0.01
+R1_GW250114_F220_CI90_HZ = (241.0, 253.0)       # arXiv:2509.08054: 247 +/- 6 Hz at 10.5 t_Mf
+R1_GW250114_GAMMA220_CI90_SINV = (189.0, 260.0) # arXiv:2509.08054: 221 +39/-32 s^-1 at 10.5 t_Mf
 
 _COMMIT_HEX_RE = re.compile(r"^[0-9a-f]{7,40}$")
-_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 # Forbidden hype / overclaiming phrases from RING-PLAN §9 & SHARED §6
 BANNED_RING_CLAIM_RE = re.compile(
     r"\b(?:"
-    r"proves\s+the\s+area\s+theorem|"
-    r"confirms\s+hawking|"
+    r"proves?\s+(?:the\s+)?(?:hawking(?:'s)?\s+)?area\s+(?:theorem|law)|"
+    r"confirms?\s+hawking|"
+    r"hawking(?:'s)?\s+(?:area\s+)?(?:theorem|law)\s+(?:is\s+)?(?:proved|confirmed|verified)|"
     r"black\s+holes\s+are\s+made\s+of\s+bits|"
     r"no\s+echoes\s+exist|"
-    r"quantum\s+gravity\s+ruled\s+out|"
-    r"proves\s+einstein|"
+    r"rules?\s+out\s+(?:quantum\s+gravity|echoes|area\s+quantization)|"
+    r"quantum\s+gravity\s+(?:is\s+)?ruled\s+out|"
+    r"proves?\s+(?:einstein|general\s+relativity)|"
+    r"disproves?\s+(?:einstein|general\s+relativity|hawking)|"
+    r"violates?\s+(?:hawking|general\s+relativity|area\s+law)\s+with\s+certainty|"
+    r"kernel[- ]proved|"
     r"for\s+the\s+first\s+time|"
     r"first\s+ever|"
     r"new\s+physics|"
@@ -147,6 +168,29 @@ def assert_no_copyleft_ring_packages(package_specs: Sequence[str]) -> list[str]:
     return canonical
 
 
+def _parse_iso_utc(ts: str, *, field: str) -> datetime:
+    if not isinstance(ts, str) or not ts.strip():
+        raise ValueError(f"ring_invalid_utc_timestamp: {field} must be a non-empty ISO-8601 UTC string")
+    raw = ts.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError(f"ring_invalid_utc_timestamp: {field}={ts!r} ({exc})") from exc
+    if dt.tzinfo is None:
+        raise ValueError(f"ring_naive_timestamp_forbidden: {field}={ts!r} must include timezone (UTC 'Z' or offset)")
+    return dt.astimezone(timezone.utc)
+
+
+def _mark_value_non_empty(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, (str, bytes, Sequence, Mapping)):
+        return len(val) > 0
+    return True
+
+
 def assert_plan_frozen_before_result(
     *,
     plan_commit: str,
@@ -155,19 +199,27 @@ def assert_plan_frozen_before_result(
     result_timestamp_utc: str,
     frozen_marks: Mapping[str, Any],
     actual_marks: Mapping[str, Any],
+    required_marks: Sequence[str] = REQUIRED_PLAN_MARKS,
 ) -> dict[str, Any]:
-    """Fail closed if result precedes/equals plan commit or if any pass mark was altered post-hoc."""
+    """Fail closed if result precedes/equals plan commit, required marks are missing, or marks changed post-hoc."""
     if not isinstance(plan_commit, str) or not _COMMIT_HEX_RE.match(plan_commit):
         raise ValueError(f"ring_invalid_plan_commit: {plan_commit!r}")
     if not isinstance(result_commit, str) or not _COMMIT_HEX_RE.match(result_commit):
         raise ValueError(f"ring_invalid_result_commit: {result_commit!r}")
     if plan_commit == result_commit:
         raise ValueError("ring_plan_and_result_same_commit: plan must be committed before results")
-    if not _ISO_UTC_RE.match(plan_timestamp_utc) or not _ISO_UTC_RE.match(result_timestamp_utc):
-        raise ValueError("ring_invalid_utc_timestamp: expected ISO-8601 UTC ending in 'Z'")
-    if result_timestamp_utc <= plan_timestamp_utc:
+    plan_dt = _parse_iso_utc(plan_timestamp_utc, field="plan_timestamp_utc")
+    result_dt = _parse_iso_utc(result_timestamp_utc, field="result_timestamp_utc")
+    if result_dt <= plan_dt:
         raise ValueError(
-            f"ring_result_not_after_plan: result={result_timestamp_utc} <= plan={plan_timestamp_utc}"
+            f"ring_result_not_after_plan: result={result_dt.isoformat()} <= plan={plan_dt.isoformat()}"
+        )
+    missing_or_empty = [
+        m for m in required_marks if (m not in frozen_marks) or (not _mark_value_non_empty(frozen_marks.get(m)))
+    ]
+    if missing_or_empty:
+        raise ValueError(
+            f"ring_incomplete_frozen_marks: missing or empty required marks {missing_or_empty}"
         )
     if dict(frozen_marks) != dict(actual_marks):
         raise ValueError(
@@ -176,6 +228,8 @@ def assert_plan_frozen_before_result(
     return {
         "plan_commit": plan_commit,
         "result_commit": result_commit,
+        "plan_timestamp_utc": plan_dt.isoformat(),
+        "result_timestamp_utc": result_dt.isoformat(),
         "plan_frozen_verified": True,
         "computed_not_proved": True,
     }
@@ -185,11 +239,12 @@ def assert_blind_box_opening_order(
     opened_event_names: Sequence[str],
     *,
     catalog: Sequence[RingEventSpec] = FROZEN_CATALOG_27,
+    require_rehearsal_first: bool = True,
 ) -> list[int]:
-    """Fail closed if closed boxes are opened out of quietest-first order or if GW250114 is opened early.
+    """Fail closed if closed boxes are opened out of quietest-first order or rehearsal is skipped.
 
     Rules (RING-PLAN §5):
-      - Rehearsal (`GW150914`) may appear first (at position 0) before box 1.
+      - Rehearsal (`GW150914`) MUST appear first (at position 0) when `require_rehearsal_first=True` (default).
       - All remaining opened events must have strictly increasing `box_index` (quietest-first),
         never skipping a non-excluded lower-index box, and `GW250114` (`box_index=27`) must be last.
       - Pre-opening excluded events must not be opened as standard boxes.
@@ -211,10 +266,13 @@ def assert_blind_box_opening_order(
             )
         resolved.append(ev)
 
-    # Separate optional rehearsal at index 0
-    start_idx = 0
-    if resolved[0].is_rehearsal:
-        start_idx = 1
+    if require_rehearsal_first and not resolved[0].is_rehearsal:
+        raise ValueError(
+            f"ring_rehearsal_skipped: first opened event must be rehearsal GW150914, got {resolved[0].common_name}"
+        )
+
+    # Separate rehearsal at index 0
+    start_idx = 1 if resolved[0].is_rehearsal else 0
 
     non_rehearsal_openable = [
         ev
@@ -244,10 +302,11 @@ def assert_trap1_joint_covariance(
     cov_matrix: Sequence[Sequence[float]] | None = None,
     n_pre: int | None = None,
     planted_coverage_bias: float | None = None,
+    n_planted_signals: int | None = None,
     max_allowed_coverage_bias: float = 0.02,
     require_nonzero_cross_block: bool = True,
 ) -> dict[str, Any]:
-    """Fail-closed Trap 1 guard: require joint pre+post covariance OR bounded planted-signal bias."""
+    """Fail-closed Trap 1 guard: require joint pre+post covariance OR bounded bias across >= 30 planted signals."""
     if use_joint_covariance:
         if cov_matrix is None or n_pre is None:
             raise ValueError("ring_trap1_missing_covariance: provide cov_matrix and n_pre when joint enabled")
@@ -262,6 +321,15 @@ def assert_trap1_joint_covariance(
         raise ValueError(
             "ring_trap1_unjustified_independence: independent halves forbidden without finite planted_coverage_bias"
         )
+    if (
+        n_planted_signals is None
+        or isinstance(n_planted_signals, bool)
+        or int(n_planted_signals) < TRAP1_MIN_PLANTED_SIGNALS
+    ):
+        raise ValueError(
+            f"ring_trap1_insufficient_planted_signals: independent-halves bias check requires "
+            f"n_planted_signals >= {TRAP1_MIN_PLANTED_SIGNALS}, got {n_planted_signals!r}"
+        )
     if abs(planted_coverage_bias) > max_allowed_coverage_bias:
         raise ValueError(
             f"ring_trap1_excessive_independence_bias: |{planted_coverage_bias:.4f}| > {max_allowed_coverage_bias:.4f}"
@@ -269,6 +337,7 @@ def assert_trap1_joint_covariance(
     return {
         "mode": "independent_halves_bounded_by_planted_check",
         "planted_coverage_bias": planted_coverage_bias,
+        "n_planted_signals": int(n_planted_signals),
     }
 
 
@@ -278,16 +347,24 @@ def assert_trap4_calibration_policy(
     cal_marginalization_enabled: bool,
     included_in_primary_sum: bool,
     h1_joint_cal_stage2_passed: bool = False,
+    detectors_used: Sequence[str] | None = None,
     combined_summary: Mapping[str, Any] | None = None,
     catalog: Sequence[RingEventSpec] = FROZEN_CATALOG_27,
 ) -> dict[str, Any]:
-    """Fail-closed Trap 4 guard for detector calibration uncertainty and GW250207 / 3-way combined reporting."""
+    """Fail-closed Trap 4 guard for detector calibration uncertainty, GW250207 H1 ban, and 3-way combined reporting."""
     ev = get_event_by_name(event_name, catalog=catalog)
     if not cal_marginalization_enabled:
         raise ValueError(
             f"ring_trap4_calibration_disabled: {ev.common_name} requires calibration uncertainty marginalization"
         )
     if TRAP4_H1_CALIBRATION_UNCERTAIN in ev.trap_flags:
+        if detectors_used is not None:
+            norm_dets = {str(d).strip().upper() for d in detectors_used}
+            if "H1" in norm_dets and not h1_joint_cal_stage2_passed:
+                raise ValueError(
+                    f"ring_trap4_gw250207_h1_forbidden_without_stage2_cal: H1 cannot be used for "
+                    f"{ev.common_name} unless joint H1 calibration marginalization passed Stage 2 controls"
+                )
         if included_in_primary_sum and not h1_joint_cal_stage2_passed:
             raise ValueError(
                 f"ring_trap4_gw250207_in_primary_sum_without_stage2_cal: {ev.common_name} must be "
@@ -308,6 +385,7 @@ def assert_trap4_calibration_policy(
         "cal_marginalization_enabled": True,
         "included_in_primary_sum": included_in_primary_sum,
         "h1_joint_cal_stage2_passed": h1_joint_cal_stage2_passed,
+        "detectors_used": list(detectors_used) if detectors_used is not None else None,
     }
 
 
@@ -458,12 +536,138 @@ def evaluate_e2_echo_upper_limit(*, covered: int, total: int = 300) -> dict[str,
     }
 
 
+def _intervals_overlap(a: tuple[float, float], b: tuple[float, float]) -> bool:
+    if not (
+        math.isfinite(a[0]) and math.isfinite(a[1]) and math.isfinite(b[0]) and math.isfinite(b[1])
+    ) or a[0] >= a[1] or b[0] >= b[1]:
+        raise ValueError(f"ring_invalid_credible_interval: a={a!r}, b={b!r}")
+    return max(a[0], b[0]) <= min(a[1], b[1])
+
+
+def evaluate_r1_benchmarks(
+    *,
+    gw150914_p_grow_2tone_0ms: float,
+    gw150914_p_grow_1tone_3ms: float,
+    gw250114_mf_det_ci90: tuple[float, float] | None = None,
+    gw250114_chif_ci90: tuple[float, float] | None = None,
+    gw250114_f220_ci90_hz: tuple[float, float] | None = None,
+    gw250114_gamma220_ci90_sinv: tuple[float, float] | None = None,
+) -> dict[str, Any]:
+    """Evaluate R1 published benchmark recovery for GW150914 (arXiv:2012.04486) and GW250114 (arXiv:2509.08054)."""
+    for label, p in (
+        ("gw150914_p_grow_2tone_0ms", gw150914_p_grow_2tone_0ms),
+        ("gw150914_p_grow_1tone_3ms", gw150914_p_grow_1tone_3ms),
+    ):
+        if not math.isfinite(float(p)) or not (0.0 <= float(p) <= 1.0):
+            raise ValueError(f"ring_r1_invalid_probability: {label}={p!r}")
+
+    gw150914_2t_ok = R1_GW150914_2TONE_BAND[0] <= float(gw150914_p_grow_2tone_0ms) <= R1_GW150914_2TONE_BAND[1]
+    gw150914_1t_ok = R1_GW150914_1TONE_BAND[0] <= float(gw150914_p_grow_1tone_3ms) <= R1_GW150914_1TONE_BAND[1]
+    gw150914_ok = gw150914_2t_ok and gw150914_1t_ok
+
+    gw250114_ok: bool | None = None
+    if gw250114_mf_det_ci90 is not None or gw250114_chif_ci90 is not None:
+        if gw250114_mf_det_ci90 is None or gw250114_chif_ci90 is None:
+            raise ValueError("ring_r1_incomplete_gw250114_region: supply both mf_det_ci90 and chif_ci90")
+        mf_ok = _intervals_overlap(gw250114_mf_det_ci90, R1_GW250114_MF_DET_CI90)
+        cf_ok = _intervals_overlap(gw250114_chif_ci90, R1_GW250114_CHIF_CI90)
+        f_ok = (
+            True
+            if gw250114_f220_ci90_hz is None
+            else _intervals_overlap(gw250114_f220_ci90_hz, R1_GW250114_F220_CI90_HZ)
+        )
+        g_ok = (
+            True
+            if gw250114_gamma220_ci90_sinv is None
+            else _intervals_overlap(gw250114_gamma220_ci90_sinv, R1_GW250114_GAMMA220_CI90_SINV)
+        )
+        gw250114_ok = mf_ok and cf_ok and f_ok and g_ok
+
+    meets_mark = gw150914_ok and (gw250114_ok if gw250114_ok is not None else True)
+    return {
+        "mark": "R1",
+        "gw150914_2tone_0ms_ok": gw150914_2t_ok,
+        "gw150914_1tone_3ms_ok": gw150914_1t_ok,
+        "gw250114_overlap_ok": gw250114_ok,
+        "meets_mark": meets_mark,
+        "computed_not_proved": True,
+        "kernel_authority": R9_RING_KERNEL_AUTHORITY,
+    }
+
+
+def evaluate_r4_planted_mistakes(
+    mistake_broken_map: Mapping[str, bool],
+    *,
+    required_mistakes: Sequence[str] = REQUIRED_R4_MISTAKES,
+) -> dict[str, Any]:
+    """Evaluate R4 planted-mistake control suite: all 4 mandatory faults MUST demonstrably break R1 or R2."""
+    missing = [m for m in required_mistakes if m not in mistake_broken_map]
+    if missing:
+        raise ValueError(f"ring_r4_missing_controls: missing required planted mistakes {missing}")
+    not_broken: list[str] = []
+    for m in required_mistakes:
+        val = mistake_broken_map[m]
+        if not isinstance(val, bool):
+            raise ValueError(f"ring_r4_non_bool_status: {m}={val!r}")
+        if not val:
+            not_broken.append(m)
+    return {
+        "mark": "R4",
+        "required_mistakes": list(required_mistakes),
+        "broken_count": len(required_mistakes) - len(not_broken),
+        "not_broken": not_broken,
+        "meets_mark": len(not_broken) == 0,
+        "computed_not_proved": True,
+        "kernel_authority": R9_RING_KERNEL_AUTHORITY,
+    }
+
+
+def evaluate_r5_second_implementation(
+    event_comparisons: Sequence[Mapping[str, Any]],
+    *,
+    min_events: int = 5,
+    max_median_shift_frac_of_ci90: float = 0.25,
+) -> dict[str, Any]:
+    """Evaluate R5 independent second-codebase agreement on the 5 loudest events (`|d_med| <= 0.25 * W_90`)."""
+    if len(event_comparisons) < min_events:
+        raise ValueError(
+            f"ring_r5_insufficient_events: got {len(event_comparisons)} < required {min_events}"
+        )
+    if not math.isfinite(max_median_shift_frac_of_ci90) or max_median_shift_frac_of_ci90 <= 0.0:
+        raise ValueError(f"ring_r5_invalid_threshold: {max_median_shift_frac_of_ci90}")
+    per_event: list[dict[str, Any]] = []
+    all_ok = True
+    for row in event_comparisons:
+        ev_name = str(row.get("event") or "")
+        med1 = float(row["g_median_primary"])
+        med2 = float(row["g_median_second"])
+        lo = float(row["g_ci90_lo"])
+        hi = float(row["g_ci90_hi"])
+        if not all(math.isfinite(v) for v in (med1, med2, lo, hi)) or hi <= lo:
+            raise ValueError(f"ring_r5_invalid_event_row: {row!r}")
+        width = hi - lo
+        frac = abs(med1 - med2) / width
+        ok = frac <= max_median_shift_frac_of_ci90
+        if not ok:
+            all_ok = False
+        per_event.append({"event": ev_name, "abs_diff_over_ci90_width": round(frac, 4), "ok": ok})
+    return {
+        "mark": "R5",
+        "n_events": len(event_comparisons),
+        "max_allowed_frac": max_median_shift_frac_of_ci90,
+        "per_event": per_event,
+        "meets_mark": all_ok,
+        "computed_not_proved": True,
+        "kernel_authority": R9_RING_KERNEL_AUTHORITY,
+    }
+
+
 def evaluate_e3_noise_pvalues(
     *,
     p_lt_005_count: int,
     total_stretches: int,
 ) -> dict[str, Any]:
-    """Evaluate E3 pure-noise calibration: >= 1,000 non-overlapping stretches, 30..70 per 1,000 with p < 0.05."""
+    """Evaluate E3 pure-noise calibration: >= 2,000 non-overlapping stretches, 30..70 per 1,000 with p < 0.05."""
     if total_stretches < E3_MIN_NON_OVERLAPPING_STRETCHES:
         raise ValueError(
             f"ring_e3_insufficient_stretches: {total_stretches} < {E3_MIN_NON_OVERLAPPING_STRETCHES}"

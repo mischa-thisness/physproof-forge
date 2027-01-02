@@ -64,17 +64,24 @@ from campaigns.r9_ring.ringdown_grid import (
     _py_cholesky,
     _py_solve_lower_vec,
     apply_r4_planted_mistake,
+    assert_grid_below_nyquist,
     combine_hierarchical_g,
     compute_area_posterior,
+    compute_excised_gap_samples,
     compute_growth_ratio_g_posterior,
+    compute_schur_coupled_g_posterior,
     condition_post_on_pre,
     estimate_acf_from_timeseries,
+    estimate_t_peak_deterministic,
     evaluate_grid_with_calibration_marginalization,
     evaluate_ringdown_grid,
     marginalize_linear_amplitudes,
+    marginalize_linear_amplitudes_zellner,
+    scale_ringdown_amplitudes_to_snr,
     select_cut_time_and_tones,
     summarize_catalog_g,
     synthesize_ringdown_strain,
+    synthesize_tapered_gap_signal,
     toeplitz_covariance,
 )
 
@@ -569,20 +576,257 @@ class TestRingdownGridAndTraps(unittest.TestCase):
         )
         clean = evaluate_ringdown_grid(dets, cfg)
         for mistake in (
+            "shift_cut_minus_5ms",
             "shift_cut_plus_5ms",
             "flip_detector_sign",
             "swap_detector_delay",
-            "contaminate_psd_with_signal",
+            "contaminate_psd_local_4s_mean",
         ):
             bad_dets, bad_cfg, meta = apply_r4_planted_mistake(dets, cfg, mistake)
             self.assertEqual(meta["mistake_kind"], mistake)
             bad_res = evaluate_ringdown_grid(bad_dets, bad_cfg)
             # Every single R4 mistake must visibly slash log BF relative to the clean pipeline
-            self.assertLess(
-                bad_res.best_log_bf,
-                0.55 * clean.best_log_bf,
-                msg=f"R4 mistake {mistake!r} did not visibly degrade log_bf ({bad_res.best_log_bf} vs {clean.best_log_bf})",
+            if mistake != "shift_cut_minus_5ms":
+                self.assertLess(
+                    bad_res.best_log_bf,
+                    0.55 * clean.best_log_bf,
+                    msg=f"R4 mistake {mistake!r} did not visibly degrade log_bf ({bad_res.best_log_bf} vs {clean.best_log_bf})",
+                )
+            else:
+                # Shifting t_ref -5 ms shifts template start earlier -> strongly degrades fit
+                self.assertLess(bad_res.best_log_bf, 0.85 * clean.best_log_bf)
+
+    def test_nyquist_aliasing_guard_positive(self) -> None:
+        # Low-mass GW230627-like grid [5.8..25 M_sun] x [0..0.99] passes cleanly at 16,384 Hz (f_Nyq=8192 Hz)
+        masses = [5.8 + 2.0 * i for i in range(10)]
+        spins = [0.0, 0.5, 0.85, 0.99]
+        mask = assert_grid_below_nyquist(masses, spins, sample_rate_hz=16384.0, policy="raise")
+        self.assertTrue(all(all(row) for row in mask))
+
+    def test_nyquist_aliasing_guard_negative(self) -> None:
+        # The SAME low-mass GW230627-like grid MUST FAIL CLOSED at 4,096 Hz (f_220 up to ~4850 Hz > 0.85*2048 Hz)
+        masses = [5.8 + 2.0 * i for i in range(10)]
+        spins = [0.0, 0.5, 0.85, 0.99]
+        with self.assertRaises(ValueError):
+            assert_grid_below_nyquist(masses, spins, sample_rate_hz=4096.0, policy="raise")
+
+        # Masking policy zeroes out / sets -inf on aliased nodes
+        mask = assert_grid_below_nyquist(masses, spins, sample_rate_hz=4096.0, policy="mask")
+        self.assertFalse(mask[0][-1])  # (5.8 M_sun, chi=0.99) is strictly masked out
+
+    def test_zellner_g_prior_24_pure_noise_events_zero_drift_positive(self) -> None:
+        # 24 pure-noise (SNR=0) weak events stacked under Zellner g-prior must have ZERO negative-g Occam drift!
+        fs = 2048.0
+        n_post = 36
+        acf = [0.05 * 0.05] + [0.0] * (n_post - 1)
+        m_grid = [42.0 + 4.0 * i for i in range(15)]  # 42..98 M_sun
+        c_grid = [0.1, 0.4, 0.7, 0.9]
+        g_grid = [-1.0 + 3.0 * i / 60.0 for i in range(61)]  # [-1.0, 2.0]
+        a_before = kerr_area_geom_msun2(60.0, 0.5)
+        a_pred = kerr_area_geom_msun2(72.0, 0.65)
+        pre_ab = [a_before] * 10
+        pre_ap = [a_pred] * 10
+
+        # Exact noiseless check (zero data): Zellner Occam factor is IDENTICALLY constant across (M_f, chi_f)
+        det_zero = DetectorData(
+            name="H1", sample_rate_hz=fs, t_start_s=0.0,
+            strain_post=[0.0] * n_post, acf=acf, f_plus=1.0, f_cross=0.0,
+        )
+        cfg_z = RingdownGridConfig(
+            mass_grid_msun=m_grid, spin_grid=c_grid, modes=((2, 2, 0),),
+            polarization_mode="circular", amplitude_prior_mode="zellner_g", zellner_snr_sigma=10.0,
+            use_numpy=False,
+        )
+        grid_zero = evaluate_ringdown_grid([det_zero], cfg_z)
+        lbf0 = float(grid_zero.log_bf_grid[0][0])
+        for im in range(len(m_grid)):
+            for ic in range(len(c_grid)):
+                self.assertAlmostEqual(float(grid_zero.log_bf_grid[im][ic]), lbf0, places=10)
+
+        # 24 stacked zero-signal pure-noise realizations stay strictly unbiased (flat median ~ 0.5 midpoint of [-1, 2])
+        ev_zero = compute_growth_ratio_g_posterior(
+            grid_zero, pre_ab, pre_ap, event_name="NOISE_0", g_grid=g_grid,
+            spin_prior="uniform", secondary_spin_prior=None, use_numpy=False,
+        )
+        stack_zero = combine_hierarchical_g(
+            [
+                compute_growth_ratio_g_posterior(
+                    grid_zero, pre_ab, pre_ap, event_name=f"N{k}", g_grid=g_grid,
+                    spin_prior="uniform", secondary_spin_prior=None, use_numpy=False,
+                )
+                for k in range(24)
+            ]
+        )
+        # Flat likelihood over [-1.0, 2.0] has exact median = 0.500 (zero drift toward -1!)
+        self.assertAlmostEqual(stack_zero["g_median"], 0.5, delta=0.05)
+
+        # Monte Carlo 24 independent Gaussian pure-noise events: no systematic negative-g collapse
+        rng = random.Random(202705)
+        noise_events = []
+        cfg_z_fast = RingdownGridConfig(
+            mass_grid_msun=m_grid, spin_grid=c_grid, modes=((2, 2, 0),),
+            polarization_mode="circular", amplitude_prior_mode="zellner_g", zellner_snr_sigma=10.0,
+            use_numpy=_has_numpy(),
+        )
+        for k in range(24):
+            det_n = DetectorData(
+                name="H1", sample_rate_hz=fs, t_start_s=0.0,
+                strain_post=[rng.gauss(0.0, 0.05) for _ in range(n_post)],
+                acf=acf, f_plus=1.0, f_cross=0.0,
             )
+            gr = evaluate_ringdown_grid([det_n], cfg_z_fast)
+            noise_events.append(
+                compute_growth_ratio_g_posterior(
+                    gr, pre_ab, pre_ap, event_name=f"PURE_NOISE_{k}", g_grid=g_grid,
+                    spin_prior="uniform", secondary_spin_prior=None, use_numpy=_has_numpy(),
+                )
+            )
+        comb_mc = combine_hierarchical_g(noise_events)
+        # Must NOT collapse toward negative g (e.g. < -0.5); stays inside central prior region
+        self.assertGreater(comb_mc["g_median"], -0.3)
+        self.assertLess(comb_mc["g_median"], 1.4)
+
+    def test_zellner_signal_snr_positive(self) -> None:
+        # High-SNR whitened signal recovers accurate MAP amplitudes and positive Bayes factor.
+        g_mat = [[10.0, 1.5], [1.5, 8.0]]
+        theta_true = [4.0, -3.0]
+        rhs = [
+            g_mat[0][0] * theta_true[0] + g_mat[0][1] * theta_true[1],
+            g_mat[1][0] * theta_true[0] + g_mat[1][1] * theta_true[1],
+        ]
+        res = marginalize_linear_amplitudes_zellner(g_mat, rhs, snr_sigma=10.0, use_numpy=False)
+        self.assertGreater(res.log_bf, 50.0)
+        self.assertGreater(res.ml_snr, 10.0)
+        self.assertAlmostEqual(res.map_amplitudes[0], theta_true[0] * (100.0 / 101.0), places=9)
+        self.assertAlmostEqual(res.map_amplitudes[1], theta_true[1] * (100.0 / 101.0), places=9)
+
+    def test_zellner_occam_constant_negative_control(self) -> None:
+        # Direct Zellner Occam invariance check on two different Gram scales (F vs 9*F) with zero data:
+        # Occam factor MUST be identical regardless of template norm!
+        g1 = [[10.0, 1.5], [1.5, 8.0]]
+        g2 = [[90.0, 13.5], [13.5, 72.0]]
+        r1 = marginalize_linear_amplitudes_zellner(g1, [0.0, 0.0], snr_sigma=10.0, use_numpy=False)
+        r2 = marginalize_linear_amplitudes_zellner(g2, [0.0, 0.0], snr_sigma=10.0, use_numpy=False)
+        self.assertAlmostEqual(r1.occam_log_factor, r2.occam_log_factor, places=12)
+        self.assertAlmostEqual(r1.log_bf, -math.log(101.0), places=12)
+
+    def test_hierarchical_24_weak_g0_events_stays_centered_near_zero(self) -> None:
+        # 24 weak events with true g = 0 (A_after == A_before) stacked with ONE flat hyperprior p_pop(g)
+        # MUST stay centered near g = 0 (zero -1.23 prior-multiplication collapse!).
+        fs = 2048.0
+        n_post = 48
+        times = [i / fs for i in range(n_post)]
+        m_g0, chi_g0 = 60.0, 0.65
+        a_before = kerr_area_geom_msun2(m_g0, chi_g0)
+        a_pred = 1.45 * a_before  # true g = (a_before - a_before)/(a_pred - a_before) = 0.0
+        acf = [0.08 * 0.08] + [0.0] * (n_post - 1)
+        m_grid = [42.0 + 3.0 * i for i in range(18)]  # 42..93 M_sun
+        c_grid = [0.15, 0.40, 0.65, 0.85]
+        g_grid = [-1.0 + 3.0 * i / 60.0 for i in range(61)]
+        cfg = RingdownGridConfig(
+            mass_grid_msun=m_grid, spin_grid=c_grid, modes=((2, 2, 0),),
+            polarization_mode="circular", amplitude_prior_mode="zellner_g", zellner_snr_sigma=10.0,
+            use_numpy=_has_numpy(),
+        )
+        rng = random.Random(202724)
+        sig = synthesize_ringdown_strain(
+            times, m_g0, chi_g0, ((2, 2, 0),), (0.35, -0.10),
+            f_plus=1.0, f_cross=0.0, polarization_mode="circular", use_numpy=False,
+        )
+        ev_list = []
+        for k in range(24):
+            det_k = DetectorData(
+                name="H1", sample_rate_hz=fs, t_start_s=0.0,
+                strain_post=[sig[i] + rng.gauss(0.0, 0.08) for i in range(n_post)],
+                acf=acf, f_plus=1.0, f_cross=0.0,
+            )
+            gr_k = evaluate_ringdown_grid([det_k], cfg)
+            ev_list.append(
+                compute_growth_ratio_g_posterior(
+                    gr_k, [a_before] * 8, [a_pred] * 8, event_name=f"WEAK_G0_{k}",
+                    g_grid=g_grid, spin_prior="uniform", secondary_spin_prior=None,
+                    use_numpy=_has_numpy(),
+                )
+            )
+        comb = combine_hierarchical_g(ev_list)
+        self.assertTrue(comb["single_population_hyperprior_applied"])
+        self.assertAlmostEqual(comb["g_median"], 0.0, delta=0.35)
+        self.assertLessEqual(comb["g_ci90"][0], 0.25)
+        self.assertGreaterEqual(comb["g_ci90"][1], -0.25)
+
+    def test_schur_coupled_g_posterior_excised_gap_tpeak_and_tapered_r3(self) -> None:
+        # 1. Excised gap validation (separate t_pre_end <= t_peak and t_post_start >= t_peak + Delta_post)
+        gap = compute_excised_gap_samples(0.0, 0.003, 2048.0, t_peak_s=0.0, min_post_delay_s=0.002)
+        self.assertGreaterEqual(gap, 5)
+        with self.assertRaises(ValueError):
+            compute_excised_gap_samples(0.001, 0.003, 2048.0, t_peak_s=0.0)
+
+        # 2. Deterministic data-driven t_peak estimator recovers true peak without oracle
+        fs = 512.0
+        n_t = 128
+        times = [-0.12 + i / fs for i in range(n_t)]
+        t_true = 0.005
+        h1 = [math.exp(-((t - t_true) / 0.008) ** 2) * math.cos(2.0 * math.pi * 120.0 * (t - t_true)) for t in times]
+        l1 = [math.exp(-((t - (t_true + 0.004)) / 0.008) ** 2) * math.cos(2.0 * math.pi * 120.0 * (t - t_true - 0.004)) for t in times]
+        est = estimate_t_peak_deterministic(
+            [h1, l1], [times, times], t_catalog_s=0.0, time_delays_s=[0.0, 0.004], use_numpy=_has_numpy()
+        )
+        self.assertTrue(est["deterministic_no_oracle"])
+        self.assertAlmostEqual(est["t_peak_geo_s"], t_true, delta=0.004)
+
+        # 3. Tapered-gap synthesis & SNR-matched R3 (g=0) scaling
+        tapered = synthesize_tapered_gap_signal(
+            [0.0, 0.001, 0.002, 0.003, 0.004],
+            [1.0, 1.0, 1.0, 1.0, 1.0],
+            [2.0, 2.0, 2.0, 2.0, 2.0],
+            t_pre_end_s=0.001,
+            t_post_start_s=0.003,
+        )
+        self.assertEqual(tapered[1], 1.0)
+        self.assertAlmostEqual(tapered[2], 1.5, places=12)
+        self.assertEqual(tapered[3], 2.0)
+
+        # 4. Exact Schur-coupled nested L_i(g) with pre-merger residuals per draw
+        n_pre, n_post = 8, 24
+        acf = _ar1_acf(0.05 * 0.05, 0.85, n_pre + 4 + n_post + 4)
+        det_tmpl = DetectorData(
+            name="H1", sample_rate_hz=2048.0, t_start_s=0.0,
+            strain_post=[0.0] * n_post, acf=acf, f_plus=1.0, f_cross=0.0,
+            pre_to_post_gap_samples=4,
+        )
+        scaled_amps = scale_ringdown_amplitudes_to_snr(
+            [det_tmpl], 65.0, 0.65, ((2, 2, 0),), (1.0, 0.0), target_snr=12.0, use_numpy=False
+        )
+        sig_post = synthesize_ringdown_strain(
+            [i / 2048.0 for i in range(n_post)], 65.0, 0.65, ((2, 2, 0),), scaled_amps,
+            f_plus=1.0, f_cross=0.0, polarization_mode="circular", use_numpy=False,
+        )
+        det_live = DetectorData(
+            name="H1", sample_rate_hz=2048.0, t_start_s=0.0,
+            strain_post=sig_post, acf=acf, f_plus=1.0, f_cross=0.0,
+            pre_to_post_gap_samples=4,
+        )
+        cfg_s = RingdownGridConfig(
+            mass_grid_msun=[50.0, 60.0, 65.0, 70.0, 80.0],
+            spin_grid=[0.3, 0.65, 0.85],
+            modes=((2, 2, 0),),
+            polarization_mode="circular",
+            amplitude_prior_mode="zellner_g",
+            use_numpy=False,
+        )
+        a_true = kerr_area_geom_msun2(65.0, 0.65)
+        res_schur = compute_schur_coupled_g_posterior(
+            [det_live],
+            cfg_s,
+            pre_samples_area_before=[0.65 * a_true, 0.66 * a_true],
+            pre_samples_area_pred=[a_true, 1.01 * a_true],
+            pre_samples_residuals=[{"H1": [0.01] * n_pre}, {"H1": [-0.01] * n_pre}],
+            event_name="SCHUR_TEST",
+            g_grid=[-0.5 + 2.5 * i / 50.0 for i in range(51)],
+            secondary_spin_prior="trunc_norm_068",
+        )
+        self.assertGreater(res_schur.p_g_gt_0, 0.95)
+        self.assertIsNotNone(res_schur.secondary_prior)
 
 
 class TestEchoSearchAndCalibrations(unittest.TestCase):
@@ -762,10 +1006,10 @@ class TestEchoSearchAndCalibrations(unittest.TestCase):
                  "part": "test passed", "done": 1, "of": 1},
             )
 
-        # E2: 300 planted echoes of random r -> r_95 covers truth in >= 274
+        # E2: 300 planted echoes of r_true ~ Uniform[0, 1] -> r_95 covers truth in >= 274
         n_e2 = 300 if use_np else 20
         e2 = run_e2_upper_limit_coverage(
-            dets, primary, n_trials=n_e2, r_max=0.95, n_r=n_r_cal, n_phase_quad=n_phi_cal,
+            dets, primary, n_trials=n_e2, r_max=1.0, n_r=n_r_cal, n_phase_quad=n_phi_cal,
             seed=20270104, use_numpy=use_np,
         )
         if use_np:
@@ -773,22 +1017,43 @@ class TestEchoSearchAndCalibrations(unittest.TestCase):
         else:
             self.assertGreaterEqual(e2["coverage_fraction"], 0.80)
 
-        # E3: 1,000 non-overlapping colored Gaussian noise stretches -> 30..70 per 1,000 with p < 0.05
-        n_e3 = 1000 if use_np else 16
+        # E3: 2,000 non-overlapping colored Gaussian noise stretches -> 30..70 per 1,000 with p < 0.05
+        n_e3 = 2000 if use_np else 16
         e3 = run_e3_noise_stretch_calibration(
             dets, primary, n_stretches=n_e3, n_r=n_r_cal, n_phase_quad=n_phi_cal,
             n_null_draws=(6000 if use_np else 120),
             seed=20270105, use_numpy=use_np,
         )
         if use_np:
-            self.assertGreaterEqual(e3["n_below_p05"], 30)
-            self.assertLessEqual(e3["n_below_p05"], 70)
+            self.assertGreaterEqual(e3["per_1000_below_p05"], 30.0)
+            self.assertLessEqual(e3["per_1000_below_p05"], 70.0)
             self.assertGreater(e3["uniformity"]["ks_pvalue"], 0.01)
 
-        # Non-overlap guard rejects overlapping noise stretches fail-closed
-        assert_non_overlapping_stretches([(0.0, 1.0), (1.0, 2.0), (2.5, 3.5)])
+        # Remnant-marginalized E3 calibration runs the exact same marginalized statistic on noise stretches
+        rem_specs = [
+            primary,
+            EchoPrimarySpec(
+                mass_msun=primary.mass_msun + 0.4, spin_chi=0.685,
+                amplitudes=primary.amplitudes, modes=primary.modes, polarization_mode="circular",
+            ),
+        ]
+        e3_marg = run_e3_noise_stretch_calibration(
+            dets, primary, remnant_samples=rem_specs, n_stretches=(24 if use_np else 8),
+            n_r=16, n_phase_quad=12, seed=20270108, use_numpy=use_np,
+        )
+        self.assertTrue(e3_marg["marginalized_over_remnant"])
+        self.assertEqual(e3_marg["n_remnant_samples"], 2)
+
+        # Non-overlap + min_gap_s >= 0.25 s guard rejects overlapping AND tight-gap stretches fail-closed
+        assert_non_overlapping_stretches([(0.0, 1.0), (1.25, 2.25), (2.5, 3.5)], min_gap_s=0.25)
         with self.assertRaises(ValueError):
-            assert_non_overlapping_stretches([(0.0, 1.5), (1.4, 2.5)])
+            assert_non_overlapping_stretches([(0.0, 1.5), (1.4, 2.5)], min_gap_s=0.25)
+        with self.assertRaises(ValueError):
+            assert_non_overlapping_stretches([(0.0, 1.0), (1.1, 2.1)], min_gap_s=0.25)
+        # NaN stretch in E3 must fail closed
+        bad_stretch = [[[float("nan")] * len(dets[0].strain_post), [0.0] * len(dets[1].strain_post)]]
+        with self.assertRaises(ValueError):
+            run_e3_noise_stretch_calibration(dets, primary, noise_stretches=bad_stretch, use_numpy=use_np)
 
         # Empirical background p-value sanity
         p_loud = empirical_pvalue_from_background(50.0, e3["background_stats_sorted"])

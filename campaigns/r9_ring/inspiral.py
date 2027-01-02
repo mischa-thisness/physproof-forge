@@ -52,6 +52,21 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 from guards.pple_receipt import assert_zero_pii
+from campaigns.r9_ring.watch_bridge import (
+    MAX_LINE as WATCH_MAX_LINE,
+    MAX_NUMBERS as WATCH_MAX_NUMBERS,
+    MAX_POINTS as WATCH_MAX_POINTS,
+    MAX_SERIES as WATCH_MAX_SERIES,
+    MAX_TEXT as WATCH_MAX_TEXT,
+    STATE_S as WATCH_STATE_S,
+    TICK_S as WATCH_TICK_S,
+    Watch as _BridgeWatch,
+    make as format_watch_line,
+    parse as parse_watch_line,
+    problems as watch_line_problems,
+    short as _short_num,
+    thin as _bridge_thin,
+)
 
 # ---------------------------------------------------------------------------
 # Physical Constants (IAU 2015 / SI 2019 exact nominal definitions)
@@ -80,9 +95,12 @@ PRECISION_MODE_PURE_FP32 = "pure_fp32"
 PRECISION_MODE_HYBRID = "hybrid_fp64_noise_fp32_wave"
 PRECISION_MODE_FP64 = "fp64_required"
 
-# NRSur7dq4 domain bounds (`RING-PLAN.md` Sec. 3-4)
+# NRSur7dq4 domain bounds & seismic/duration guards (`RING-PLAN.md` Sec. 3-4)
 NRSUR7DQ4_START_OFFSET_M: float = 4300.0
 NRSUR7DQ4_MAX_MASS_RATIO: float = 6.0
+MIN_SEISMIC_F_START_HZ: float = 15.0
+DEFAULT_F_START_HZ: float = 20.0
+MAX_PREMERGER_DURATION_S: float = 4.0
 
 # ---------------------------------------------------------------------------
 # Earth-Fixed Detector Geometry (`arXiv:gr-qc/0008066`, Anderson et al. 2001, Table I)
@@ -107,142 +125,16 @@ DETECTOR_GEOMETRY: dict[str, dict[str, tuple[float, float, float]]] = {
 }
 
 # ---------------------------------------------------------------------------
-# `[WATCH|ring|...]` Wire Validator & Rate-Limited Emitter (mirrors `round9/watch/watch_line.py`)
+# `[WATCH|ring|...]` Rate-Limited Emitter (delegates directly to `watch_bridge.py`)
 # ---------------------------------------------------------------------------
-WATCH_MAX_LINE: int = 3500
-WATCH_MAX_TEXT: int = 120
-WATCH_MAX_NUMBERS: int = 24
-WATCH_MAX_SERIES: int = 8
-WATCH_MAX_POINTS: int = 64
-WATCH_TICK_S: float = 15.0
-WATCH_STATE_S: float = 240.0
-_WATCH_JOBS: frozenset[str] = frozenset({"ring", "swing", "turn", "engine"})
-_WATCH_KINDS: frozenset[str] = frozenset({"tick", "state", "end"})
-_WATCH_ENDS: frozenset[str] = frozenset({"done", "failed", "stopped"})
-_WATCH_FIELDS: frozenset[str] = frozenset(
-    {"v", "run", "n", "t", "plan", "part", "done", "of", "num", "series", "note", "status"}
-)
-_WATCH_LINE_RE = re.compile(r"^\[WATCH\|([a-z]+)\|([a-z]+)\] (\{.*\})$")
-_WATCH_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
-_WATCH_RUN_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,47}$")
-_WATCH_PLAN_RE = re.compile(r"^[0-9a-f]{7,40}$")
-_WATCH_BAD_TEXT_RE = re.compile(
-    r"[/\\@]|://|token|secret|passw|\bkeys?\b|\b(?:passed|proved|confirmed|refuted|verdict|first ever)\b",
-    re.IGNORECASE,
-)
-
-
-def _is_finite_number(x: object) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
-
-
-def watch_line_problems(job: str, kind: str, payload: object) -> list[str]:
-    """Validate `[WATCH|<job>|<kind>]` payload against `round9/watch/watch_line.py` rules."""
-    if not isinstance(payload, dict):
-        return ["not an object"]
-    bad: list[str] = []
-    if job not in _WATCH_JOBS:
-        bad.append(f"unknown job {job}")
-    if kind not in _WATCH_KINDS:
-        bad.append(f"unknown kind {kind}")
-    extra = set(payload) - _WATCH_FIELDS
-    if extra:
-        bad.append(f"unknown fields {sorted(extra)}")
-    if payload.get("v") != 1:
-        bad.append("v is not 1")
-    if not isinstance(payload.get("run"), str) or not _WATCH_RUN_RE.match(payload["run"]):
-        bad.append("run is missing or odd")
-    if not isinstance(payload.get("plan"), str) or not _WATCH_PLAN_RE.match(payload["plan"]):
-        bad.append("plan is not the id of a commit")
-    for field_name in ("n", "t", "done", "of"):
-        val = payload.get(field_name)
-        if not _is_finite_number(val) or val < 0:
-            bad.append(f"{field_name} is not a number")
-
-    texts: list[object] = [payload.get("part"), payload.get("note", "")]
-    num = payload.get("num", {})
-    series = payload.get("series", {})
-    if not isinstance(num, dict) or len(num) > WATCH_MAX_NUMBERS:
-        bad.append("num is no small table")
-        num = {}
-    for name, val in num.items():
-        if not _WATCH_NAME_RE.match(str(name)):
-            bad.append(f"odd name {name}")
-        if isinstance(val, str):
-            texts.append(val)
-        elif not _is_finite_number(val):
-            bad.append(f"{name} is neither a finite number nor a text")
-    if not isinstance(series, dict) or len(series) > WATCH_MAX_SERIES:
-        bad.append("series is no small table")
-        series = {}
-    for name, rows in series.items():
-        if not _WATCH_NAME_RE.match(str(name)):
-            bad.append(f"odd name {name}")
-        if not isinstance(rows, list) or len(rows) > WATCH_MAX_POINTS:
-            bad.append(f"{name} has more than {WATCH_MAX_POINTS} points")
-        elif not all(
-            isinstance(r, list) and 1 <= len(r) <= 4 and all(_is_finite_number(x) for x in r)
-            for r in rows
-        ):
-            bad.append(f"{name} holds something else than finite numbers")
-    for text in texts:
-        if not isinstance(text, str) or len(text) > WATCH_MAX_TEXT:
-            bad.append("a text is missing or too long")
-        elif _WATCH_BAD_TEXT_RE.search(text):
-            bad.append("a text holds a path, an address, a key or a verdict")
-    if kind == "end" and payload.get("status") not in _WATCH_ENDS:
-        bad.append("an end needs a status")
-    if kind != "end" and "status" in payload:
-        bad.append("only an end has a status")
-    return bad
-
-
-def format_watch_line(job: str, kind: str, payload: dict[str, Any]) -> str:
-    """Format and fail-closed validate one `[WATCH|<job>|<kind>]` line (`<= 3,500` chars)."""
-    bad = watch_line_problems(job, kind, payload)
-    line = (
-        f"[WATCH|{job}|{kind}] "
-        + json.dumps(payload, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
-        if not bad
-        else ""
-    )
-    if len(line) > WATCH_MAX_LINE:
-        bad.append(f"{len(line)} characters, at most {WATCH_MAX_LINE} are allowed")
-    if bad:
-        raise ValueError("; ".join(bad))
-    return line
-
-
-def parse_watch_line(line: str) -> tuple[str, str, dict[str, Any]] | None:
-    """Parse and validate a `[WATCH|...]` line; return `(job, kind, payload)` or `None`."""
-    if len(line) > WATCH_MAX_LINE + 2:
-        return None
-    m = _WATCH_LINE_RE.match(line.strip())
-    if not m:
-        return None
-    try:
-        payload = json.loads(m.group(3))
-    except (ValueError, RecursionError):
-        return None
-    if watch_line_problems(m.group(1), m.group(2), payload):
-        return None
-    return (m.group(1), m.group(2), payload)
 
 
 def _thin_series_rows(rows: Sequence[Sequence[float]], most: int = WATCH_MAX_POINTS) -> list[list[float]]:
-    if len(rows) <= most:
-        return [list(r) for r in rows]
-    return [list(rows[round(i * (len(rows) - 1) / (most - 1))]) for i in range(most)]
-
-
-def _short_num(x: float | int, digits: int = 5) -> float | int:
-    if isinstance(x, int) and not isinstance(x, bool):
-        return x
-    return float(f"{float(x):.{digits}g}")
+    return [list(r) for r in _bridge_thin(list(rows), most=most)]
 
 
 class RingWatchEmitter:
-    """Rate-limited `[WATCH|ring|...]` telemetry emitter compatible with `watch_line.py`."""
+    """Rate-limited `[WATCH|ring|...]` telemetry emitter delegating to `watch_bridge.Watch`."""
 
     def __init__(
         self,
@@ -264,10 +156,17 @@ class RingWatchEmitter:
         self.enabled = enabled
         self.tick_s = float(tick_s)
         self.state_s = float(state_s)
-        self.n: int = 0
-        self.left_out: int = 0
+        self._watch = _BridgeWatch(job, run, plan, out=out, clock=clock)
         self.last: dict[str, float] = {"tick": -math.inf, "state": -math.inf}
         self.emitted_lines: list[str] = []
+
+    @property
+    def n(self) -> int:
+        return self._watch.n
+
+    @property
+    def left_out(self) -> int:
+        return self._watch.left_out
 
     def _emit(self, kind: str, part: str, done: float, of: float, **more: Any) -> str | None:
         if not self.enabled:
@@ -276,7 +175,7 @@ class RingWatchEmitter:
         payload: dict[str, Any] = {
             "v": 1,
             "run": self.run,
-            "n": self.n + 1,
+            "n": self._watch.n + 1,
             "t": int(now),
             "plan": self.plan,
             "part": part,
@@ -287,11 +186,11 @@ class RingWatchEmitter:
         try:
             line = format_watch_line(self.job, kind, payload)
         except (ValueError, TypeError) as exc:
-            self.left_out += 1
-            if self.left_out <= 3:
+            self._watch.left_out += 1
+            if self._watch.left_out <= 3:
                 print(f"watch: a line was left out: {exc}", file=sys.stderr, flush=True)
             return None
-        self.n += 1
+        self._watch.n += 1
         self.emitted_lines.append(line)
         print(line, file=self.out or sys.stdout, flush=True)
         return line
@@ -381,6 +280,7 @@ def optional_dependencies_status() -> dict[str, bool]:
         "scipy",
         "jax",
         "gwsurrogate",
+        "jaxnrsur",
         "jaxNRSur",
         "flowMC",
         "numpyro",
@@ -847,6 +747,91 @@ class PreMergerWindow:
     data: tuple[float, ...]
 
 
+def compute_safe_premerger_window_bounds(
+    *,
+    t_peak_s: float,
+    m_tot_min_prior_msun: float,
+    m_tot_ref_msun: float,
+    t_pre_end_s: float | None = None,
+    f_start_hz: float = DEFAULT_F_START_HZ,
+    max_duration_s: float = MAX_PREMERGER_DURATION_S,
+    model_duration_m: float = NRSUR7DQ4_START_OFFSET_M,
+) -> dict[str, Any]:
+    """Compute fail-closed per-event pre-merger GPS bounds `[t_start_s, t_pre_end_s]` and downsampling rate.
+
+    Enforces ALL NRSur7dq4 domain & duration safety guards simultaneously:
+      1. Zero-padding ban across the ENTIRE prior support:
+           `t_start_s >= t_peak_s - model_duration_m * m_tot_min_prior_msun * T_MSUN_S`
+         (so every posterior draw with `M_tot >= m_tot_min_prior_msun` starts on or before `t_start_s`).
+      2. Low-frequency seismic floor (`f_start_hz >= 15.0 Hz`, default `20.0 Hz`, `30.0 Hz` for GW241127):
+         limits inspiral lookback to the leading Newtonian chirp time from `f_start_hz`.
+      3. Hard duration cap `t_pre_end_s - t_start_s <= max_duration_s` (`<= 4.0 s`) to keep the
+         time-domain Toeplitz matrix well-conditioned and RAM bounded.
+      4. Clean power-of-2 downsampling rate (`1024 Hz` for heavy systems like GW231123 `M_tot_det >= 150 M_sun`,
+         `2048 Hz` for mid-mass, `4096 Hz` for low-mass `M_tot_det < 35 M_sun`).
+    """
+    if not (
+        math.isfinite(t_peak_s)
+        and math.isfinite(m_tot_min_prior_msun)
+        and m_tot_min_prior_msun > 0.0
+        and math.isfinite(m_tot_ref_msun)
+        and m_tot_ref_msun >= m_tot_min_prior_msun
+        and math.isfinite(max_duration_s)
+        and max_duration_s > 0.0
+        and math.isfinite(model_duration_m)
+        and model_duration_m > 0.0
+    ):
+        raise PreMergerWindowError("invalid_safe_premerger_window_arguments")
+    if not math.isfinite(f_start_hz) or f_start_hz < MIN_SEISMIC_F_START_HZ:
+        raise PreMergerWindowError(
+            f"premerger_f_start_below_seismic_floor: f_start_hz={f_start_hz} < {MIN_SEISMIC_F_START_HZ} Hz"
+        )
+
+    eff_pre_end = float(t_peak_s) if t_pre_end_s is None else float(t_pre_end_s)
+    if eff_pre_end > t_peak_s + 1e-12:
+        raise PreMergerWindowError(
+            f"premerger_end_after_t_peak: t_pre_end_s={eff_pre_end} > t_peak_s={t_peak_s}"
+        )
+
+    # 1. NRSur7dq4 domain floor across the entire mass prior (no zero-padding!)
+    nrsur_span_s = float(model_duration_m) * float(m_tot_min_prior_msun) * T_MSUN_S
+    t_start_nrsur = float(t_peak_s) - nrsur_span_s
+
+    # 2. Newtonian equal-mass chirp time from f_start_hz (upper bound on in-band inspiral duration)
+    m_c_s = float(m_tot_ref_msun) * (0.25 ** 0.6) * T_MSUN_S
+    t_chirp_s = (5.0 / 256.0) * m_c_s * ((math.pi * m_c_s * float(f_start_hz)) ** (-8.0 / 3.0))
+    t_start_fstart = float(t_peak_s) - t_chirp_s
+
+    # 3. Hard duration cap relative to eff_pre_end
+    t_start_cap = eff_pre_end - float(max_duration_s)
+
+    t_start_safe = max(t_start_nrsur, t_start_fstart, t_start_cap)
+    if eff_pre_end <= t_start_safe:
+        raise PreMergerWindowError(
+            f"empty_safe_premerger_window: t_start_safe={t_start_safe} >= t_pre_end={eff_pre_end}"
+        )
+
+    if m_tot_ref_msun >= 150.0:
+        fs_rec = 1024.0
+    elif m_tot_ref_msun >= 35.0:
+        fs_rec = 2048.0
+    else:
+        fs_rec = 4096.0
+
+    duration_s = eff_pre_end - t_start_safe
+    return {
+        "t_peak_s": float(t_peak_s),
+        "t_start_s": float(t_start_safe),
+        "t_pre_end_s": float(eff_pre_end),
+        "duration_s": float(duration_s),
+        "nrsur_min_prior_start_s": float(t_start_nrsur),
+        "f_start_hz": float(f_start_hz),
+        "recommended_premerger_sample_rate_hz": fs_rec,
+        "estimated_samples": int(round(duration_s * fs_rec)),
+        "zero_padding_guaranteed": True,
+    }
+
+
 def validate_and_slice_premerger_window(
     times_s: Sequence[float],
     data: Sequence[float],
@@ -858,18 +843,28 @@ def validate_and_slice_premerger_window(
     min_samples: int = 16,
     tol_s: float = 1e-12,
     reject_post_cut_in_presliced: bool = False,
+    t_peak_s: float | None = None,
+    m_tot_min_prior_msun: float | None = None,
+    model_duration_m: float = NRSUR7DQ4_START_OFFSET_M,
 ) -> PreMergerWindow:
     """Slice and fail-closed validate a strict pre-merger window `[t_start_s, t_cut_s]`.
 
     Enforces `RING-PLAN.md` Sec. 4:
       1. `t_start_s >= t_model_start_s` (ZERO zero-padding or artificial fill-in before the
-         waveform model starts). If `t_start_s is None`, starts automatically at
-         `max(times_s[0], t_model_start_s)`.
+         waveform model starts). If `t_peak_s` and `m_tot_min_prior_msun` are supplied, also
+         enforces `t_start_s >= t_peak_s - model_duration_m * m_tot_min_prior_msun * T_MSUN_S`.
       2. Every selected sample satisfies `t_model_start_s - tol <= t <= t_cut_s + tol`.
       3. No sample strictly after `t_cut_s` enters the returned pre-merger window (and when
          `reject_post_cut_in_presliced=True`, fails closed if the supplied array already contains
          any sample after `t_cut_s` or before `t_model_start_s`).
     """
+    eff_model_start = float(t_model_start_s)
+    if t_peak_s is not None and m_tot_min_prior_msun is not None:
+        if not (math.isfinite(t_peak_s) and math.isfinite(m_tot_min_prior_msun) and m_tot_min_prior_msun > 0.0):
+            raise PreMergerWindowError("invalid_m_tot_min_prior_msun_or_t_peak")
+        prior_floor = float(t_peak_s) - float(model_duration_m) * float(m_tot_min_prior_msun) * T_MSUN_S
+        eff_model_start = max(eff_model_start, prior_floor)
+    t_model_start_s = eff_model_start
     n_tot = len(times_s)
     if n_tot != len(data) or n_tot < min_samples:
         raise PreMergerWindowError(
@@ -1401,13 +1396,36 @@ def _nrsur7dq4_polarizations(
     assert_waveform_covers_premerger_window(times_geo_s, t_model_start, t_cut_eff)
 
     if prefer_jax:
-        jax_nrsur = _try_import("jaxNRSur")
+        jax_nrsur = _try_import("jaxnrsur") or _try_import("jaxNRSur")
         if jax_nrsur is not None and hasattr(jax_nrsur, "NRSur7dq4"):
             np = _try_import("numpy")
+            # Runtime compatibility shim for numpy>=2.5 where upstream wigner_d_coefficients
+            # passes abstract jnp.complexfloating into .astype(...), raising TypeError.
+            jnp_mod = _try_import("jax.numpy")
+            if jnp_mod is not None and hasattr(jax_nrsur, "NRSur7dq4") and not _NRSUR_CACHE.get("_jaxnrsur_patched"):
+                for sub_attr in ("NRSur7dq4", "wigner"):
+                    sub = getattr(jax_nrsur, sub_attr, None)
+                    orig_fn = getattr(sub, "wigner_d_coefficients", None) if sub is not None else None
+                    if callable(orig_fn):
+                        def _wrap_wigner(fn: Any) -> Any:
+                            def _safe_wigner(*args: Any, **kwargs: Any) -> Any:
+                                try:
+                                    return fn(*args, **kwargs)
+                                except TypeError:
+                                    old_cf = getattr(jnp_mod, "complexfloating", None)
+                                    try:
+                                        setattr(jnp_mod, "complexfloating", complex)
+                                        return fn(*args, **kwargs)
+                                    finally:
+                                        if old_cf is not None:
+                                            setattr(jnp_mod, "complexfloating", old_cf)
+                            return _safe_wigner
+                        setattr(sub, "wigner_d_coefficients", _wrap_wigner(orig_fn))
+                _NRSUR_CACHE["_jaxnrsur_patched"] = True
             t_arr_m = np.asarray([(float(t) - float(params.t_c_geo)) / m_sec for t in times_geo_s], dtype=np.float64)
             if float(np.min(t_arr_m)) < -NRSUR7DQ4_START_OFFSET_M - 1e-6:
-                raise PreMergerWindowError("premerger_window_before_model_start: jaxNRSur domain exceeded")
-            sur = _NRSUR_CACHE.setdefault("jaxNRSur", jax_nrsur.NRSur7dq4())
+                raise PreMergerWindowError("premerger_window_before_model_start: jaxnrsur domain exceeded")
+            sur = _NRSUR_CACHE.setdefault("jaxnrsur", jax_nrsur.NRSur7dq4())
             h_complex = sur(q, v1, v2, times=t_arr_m, inclination=params.iota, phi_ref=params.phi_ref)
             # Geometric h = h_+ - i h_x scaled to physical strain
             scale = (mtot * G_MSUN_OVER_C2_M) / (float(params.d_l_mpc) * MPC_M) * float(strain_scale)
@@ -1694,6 +1712,40 @@ def prepare_detector_premerger_data(
         scaled_cov_fp64=cov64_p,
         uses_numpy=False,
     )
+
+
+def compute_premerger_residuals(
+    params: InspiralParams,
+    detector_bundles: Mapping[str, DetectorPreMergerLikelihoodData],
+    *,
+    backend: str = "pn_inspiral",
+    model_duration_m: float = NRSUR7DQ4_START_OFFSET_M,
+    custom_geometry: Mapping[str, Mapping[str, Sequence[float]]] | None = None,
+) -> dict[str, list[float]]:
+    """Compute exact physical-strain pre-merger residuals `r_pre_d = d_pre_d - h_pre_d(theta_pre)`.
+
+    Passed directly into `ringdown_grid.condition_post_on_pre` / `compute_schur_coupled_g_posterior`
+    for exact Trap-1 Schur-complement coupling (`tilde_d_post = d_post - Sigma_21 Sigma_11^{-1} r_pre`).
+    """
+    if not detector_bundles:
+        raise ValueError("detector_bundles must be non-empty")
+    residuals: dict[str, list[float]] = {}
+    for det_name, bundle in detector_bundles.items():
+        win = bundle.window
+        assert_waveform_covers_premerger_window(win.times_s, win.t_model_start_s, win.t_cut_s)
+        h_phys = evaluate_detector_premerger_waveform(
+            win.times_s,
+            params,
+            det_name,
+            t_cut_det_s=win.t_cut_s,
+            backend=backend,
+            model_duration_m=model_duration_m,
+            fp32_wave=False,
+            strain_scale=1.0,
+            custom_geometry=custom_geometry,
+        )
+        residuals[det_name] = [float(y) - float(hv) for y, hv in zip(win.data, h_phys)]
+    return residuals
 
 
 def premerger_log_likelihood(
@@ -2814,6 +2866,10 @@ def run_checkpointed_premerger_sampler(
             (p_draw.chi2x, p_draw.chi2y, p_draw.chi2z),
             backend=config.remnant_backend,
         )
+        if not math.isfinite(rem.delta_a_pred_geom) or rem.delta_a_pred_geom <= 0.0:
+            raise ValueError(
+                f"r9_ring_nonpositive_predicted_area_growth: A_pred={rem.a_pred_geom} <= A_before={rem.a_before_geom}"
+            )
         row = {nm: float(v) for nm, v in zip(names, vec)}
         row["M_f_pred"] = rem.m_final
         row["chi_f_pred"] = rem.chi_final

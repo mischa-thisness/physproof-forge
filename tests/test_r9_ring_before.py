@@ -38,6 +38,8 @@ from campaigns.r9_ring.inspiral import (
     WATCH_MAX_LINE,
     chi_f_pred,
     compute_growth_ratio_g,
+    compute_premerger_residuals,
+    compute_safe_premerger_window_bounds,
     detector_antenna_and_delay,
     evaluate_detector_premerger_waveform,
     format_watch_line,
@@ -157,6 +159,51 @@ class TestStrictPreMergerWindowing(unittest.TestCase):
         self.assertEqual(len(wf), len(good_times))
         self.assertTrue(all(math.isfinite(x) for x in wf))
         self.assertGreater(max(abs(x) for x in wf), 1e-23)
+
+    def test_safe_premerger_window_bounds_nrsur_domain_and_gw231123(self) -> None:
+        # Heavy GW231123-like system (M_tot_det ~ 333 M_sun): recommends clean 1024 Hz downsampling
+        b_heavy = compute_safe_premerger_window_bounds(
+            t_peak_s=1384782888.7,
+            m_tot_min_prior_msun=180.0,
+            m_tot_ref_msun=333.0,
+            f_start_hz=15.0,
+            max_duration_s=4.0,
+        )
+        self.assertEqual(b_heavy["recommended_premerger_sample_rate_hz"], 1024.0)
+        self.assertGreaterEqual(b_heavy["t_start_s"], b_heavy["nrsur_min_prior_start_s"])
+        self.assertLessEqual(b_heavy["duration_s"], 4.0)
+
+        # Low-mass system: NRSur 4300 * M_min_prior floor prevents zero-padding!
+        b_low = compute_safe_premerger_window_bounds(
+            t_peak_s=1371866035.8,
+            m_tot_min_prior_msun=12.0,
+            m_tot_ref_msun=15.1,
+            f_start_hz=20.0,
+            max_duration_s=4.0,
+        )
+        self.assertEqual(b_low["recommended_premerger_sample_rate_hz"], 4096.0)
+        self.assertGreaterEqual(b_low["t_start_s"], b_low["nrsur_min_prior_start_s"])
+        self.assertLessEqual(b_low["duration_s"], 0.30)
+
+        # Seismic floor < 15 Hz fails closed
+        with self.assertRaises(PreMergerWindowError):
+            compute_safe_premerger_window_bounds(
+                t_peak_s=1384782888.7,
+                m_tot_min_prior_msun=180.0,
+                m_tot_ref_msun=333.0,
+                f_start_hz=8.0,
+            )
+
+        # Pre-merger residual export feeds directly into Trap-1 Schur-complement conditioning
+        p = InspiralParams(m1_det=36.0, m2_det=29.0, chi1z=0.1, chi2z=-0.05)
+        bundles, _ = plant_premerger_signal(
+            p, detectors=("H1", "L1"), sample_rate_hz=512.0, window_duration_s=0.12,
+            seed=404, inject_noise=False, prefer_numpy=False,
+        )
+        resids = compute_premerger_residuals(p, bundles)
+        self.assertEqual(set(resids), {"H1", "L1"})
+        for det_r in resids.values():
+            self.assertLess(max(abs(v) for v in det_r), 1e-34)
 
 
 class TestRemnantFitsAndAreaGrowth(unittest.TestCase):

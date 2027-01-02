@@ -39,9 +39,39 @@ BAD_TEXT = re.compile(
 
 # RING-specific headroom cap (700 chars below MAX_LINE=3500)
 RING_SAFE_MAX_LINE = 2800
-RING_RUN_RE = re.compile(r"^ring-(?:plant|event|echo|cal)-[a-z0-9][a-z0-9-]{0,34}$")
+RING_RUN_RE = re.compile(r"^ring-(?:plant|event|echo|cal|bench)-[a-z0-9][a-z0-9-]{0,34}$")
 RING_MAX_PLANTED_ROWS = 40
 RING_MAX_EVENTS = 27
+
+# Exact `#lab/ring` frontend series and numeric keys
+RING_SERIES_KEYS: frozenset[str] = frozenset(
+    {"planted", "no_growth", "ev_area", "ev_g", "echo_wave", "echo_noise", "ev_echo"}
+)
+RING_NUM_KEYS: frozenset[str] = frozenset(
+    {
+        "held_truth",
+        "planted",
+        "expected_held",
+        "no_growth_done",
+        "false_grow_95",
+        "accept_rate",
+        "rate_per_min",
+        "g_all_lo",
+        "g_all",
+        "g_all_hi",
+        "g_no_loud_lo",
+        "g_no_loud",
+        "g_no_loud_hi",
+        "g_no_cal_lo",
+        "g_no_cal",
+        "g_no_cal_hi",
+        "echo_t_ms",
+        "echo_ev_stat",
+        "echo_p",
+        "echo_r95",
+        "echo_g_min",
+    }
+)
 
 
 def _number(x: object) -> bool:
@@ -155,10 +185,10 @@ def _round2(x: float) -> float:
 
 
 def validate_ring_run_name(run: str) -> str:
-    """Enforce RING run naming (`ring-plant-NN`, `ring-event-NN`, `ring-echo-NN`, `ring-cal-NN`)."""
+    """Enforce RING run naming (`ring-plant-NN`, `ring-event-NN`, `ring-echo-NN`, `ring-cal-NN`, `ring-bench-NN`)."""
     if not isinstance(run, str) or not RING_RUN_RE.match(run):
         raise ValueError(
-            f"ring_invalid_run_name: {run!r} must match ring-(plant|event|echo|cal)-<id>"
+            f"ring_invalid_run_name: {run!r} must match ring-(plant|event|echo|cal|bench)-<id>"
         )
     return run
 
@@ -275,44 +305,30 @@ def _build_and_check_ring_state(
     return line
 
 
-def emit_planted_state(
+def _finalize_ring_state(
     watch: Watch,
     *,
+    part: str,
     done: int,
     of: int,
-    held_truth: int,
-    last_planted_rows: Sequence[Sequence[float]],
-    false_growth_95: int | None = None,
-    accepted_share: float | None = None,
-    speed_per_hr: float | None = None,
-    part: str = "planted signals",
+    num: dict[str, Any],
+    series: dict[str, list[list[float]]],
     note: str = "",
     now: bool = False,
+    strict: bool = False,
 ) -> str | None:
-    """Emit a RING planted-signal `state` line (at most last 40 rows `[truth, low, mid, high]` at 2 decimals).
-
-    Raises `ValueError` fail-closed if the formatted line would exceed `RING_SAFE_MAX_LINE` (2800 chars).
-    Returns the formatted line if emitted, or `None` if rate-limited (`now=False` within `STATE_S`).
-    """
-    rows = list(last_planted_rows)[-RING_MAX_PLANTED_ROWS:]
-    formatted_rows: list[list[float]] = []
-    for r in rows:
-        if len(r) != 4:
-            raise ValueError(f"ring_planted_row_width: expected 4 values [truth, low, mid, high], got {len(r)}")
-        formatted_rows.append([_round2(v) for v in r])
-
-    num: dict[str, Any] = {"done_n": int(done), "held_truth": int(held_truth)}
-    if false_growth_95 is not None:
-        num["false_growth_95"] = int(false_growth_95)
-    if accepted_share is not None:
-        num["accepted_share"] = _round2(accepted_share)
-    if speed_per_hr is not None:
-        num["speed_per_hr"] = _round2(speed_per_hr)
-
-    series = {"planted": formatted_rows} if formatted_rows else {}
-    line = _build_and_check_ring_state(
-        watch, part=part, done=done, of=of, num=num, series=series, note=note
-    )
+    """Validate and emit a RING state line. Default `strict=False` never crashes a running job."""
+    try:
+        line = _build_and_check_ring_state(
+            watch, part=part, done=done, of=of, num=num, series=series, note=note
+        )
+    except (ValueError, TypeError) as exc:
+        if strict:
+            raise
+        watch.left_out += 1
+        if watch.left_out <= 3:
+            print(f"watch: a ring state line was left out: {exc}", file=sys.stderr, flush=True)
+        return None
     if now:
         watch.last["state"] = -math.inf
     if not watch._due("state", STATE_S):
@@ -320,6 +336,92 @@ def emit_planted_state(
     watch.n += 1
     print(line, file=watch.out or sys.stdout, flush=True)
     return line
+
+
+def emit_planted_state(
+    watch: Watch,
+    *,
+    done: int,
+    of: int,
+    held_truth: int,
+    last_planted_rows: Sequence[Sequence[float]],
+    expected_held: float | None = None,
+    no_growth_done: int | None = None,
+    last_no_growth_rows: Sequence[Sequence[float]] = (),
+    false_grow_95: int | None = None,
+    false_growth_95: int | None = None,
+    accept_rate: float | None = None,
+    accepted_share: float | None = None,
+    rate_per_min: float | None = None,
+    speed_per_hr: float | None = None,
+    part: str = "planted signals",
+    note: str = "",
+    now: bool = False,
+    strict: bool = False,
+) -> str | None:
+    """Emit a RING planted-signal `state` line using exact `#lab/ring` keys.
+
+    Series keys: `planted` (last <= 40 rows `[truth, low, mid, high]`), optional `no_growth`.
+    `num` keys: `held_truth`, `planted`, `expected_held`, `no_growth_done`, `false_grow_95`,
+    `accept_rate`, `rate_per_min`.
+    Defaults `strict=False` so a dropped watch line increments `watch.left_out` and never
+    crashes a running campaign; pass `strict=True` in tests to fail closed.
+    """
+    try:
+        rows = list(last_planted_rows)[-RING_MAX_PLANTED_ROWS:]
+        formatted_rows: list[list[float]] = []
+        for r in rows:
+            if len(r) != 4:
+                raise ValueError(
+                    f"ring_planted_row_width: expected 4 values [truth, low, mid, high], got {len(r)}"
+                )
+            formatted_rows.append([_round2(v) for v in r])
+
+        ng_rows_in = list(last_no_growth_rows)[-RING_MAX_PLANTED_ROWS:]
+        formatted_ng: list[list[float]] = []
+        for r in ng_rows_in:
+            if not (1 <= len(r) <= 4):
+                raise ValueError(f"ring_no_growth_row_width: expected 1..4 values, got {len(r)}")
+            formatted_ng.append([_round2(v) for v in r])
+
+        exp_h = round(0.9 * float(done), 2) if expected_held is None else _round2(expected_held)
+        num: dict[str, Any] = {
+            "held_truth": int(held_truth),
+            "planted": int(done),
+            "expected_held": exp_h,
+        }
+        if no_growth_done is not None:
+            num["no_growth_done"] = int(no_growth_done)
+        fg_val = false_grow_95 if false_grow_95 is not None else false_growth_95
+        if fg_val is not None:
+            num["false_grow_95"] = int(fg_val)
+        acc_val = accept_rate if accept_rate is not None else accepted_share
+        if acc_val is not None:
+            num["accept_rate"] = _round2(acc_val)
+        rpm_val = (
+            rate_per_min
+            if rate_per_min is not None
+            else (speed_per_hr / 60.0 if speed_per_hr is not None else None)
+        )
+        if rpm_val is not None:
+            num["rate_per_min"] = _round2(rpm_val)
+
+        series: dict[str, list[list[float]]] = {}
+        if formatted_rows:
+            series["planted"] = formatted_rows
+        if formatted_ng:
+            series["no_growth"] = formatted_ng
+    except (ValueError, TypeError) as exc:
+        if strict:
+            raise
+        watch.left_out += 1
+        if watch.left_out <= 3:
+            print(f"watch: a ring planted state line was left out: {exc}", file=sys.stderr, flush=True)
+        return None
+
+    return _finalize_ring_state(
+        watch, part=part, done=done, of=of, num=num, series=series, note=note, now=now, strict=strict
+    )
 
 
 def emit_event_state(
@@ -331,57 +433,71 @@ def emit_event_state(
     combined_g: tuple[float, float, float] | None = None,
     combined_g_no_250114: tuple[float, float, float] | None = None,
     combined_g_no_250207: tuple[float, float, float] | None = None,
+    echo_event_rows: Sequence[Sequence[float]] = (),
     part: str = "mergers",
     note: str = "",
     now: bool = True,
+    strict: bool = False,
 ) -> str | None:
-    """Emit a RING opened-box `state` line splitting each 7-tuple across two 4-column series.
+    """Emit a RING opened-box `state` line using exact `#lab/ring` keys (`ev_area`, `ev_g`, optional `ev_echo`).
 
     Each row in `opened_events` is `[box_index, area_before, area_after, area_pred, g_low, g_mid, g_high]`.
-    Per RING-PLAN §7, splits into `events_area` (`[idx, a_before, a_after, a_pred]`) and
-    `events_g` (`[idx, g_low, g_mid, g_high]`) with 2 decimals, guaranteed `<= 2800` chars
-    even at all 27 opened events. Defaults `now=True` so opening a box emits immediately.
+    Splits into `ev_area` (`[idx, a_before, a_after, a_pred]`) and `ev_g` (`[idx, g_low, g_mid, g_high]`)
+    at 2 decimals, with `num` keys `g_all_lo/g_all/g_all_hi`, `g_no_loud_lo/g_no_loud/g_no_loud_hi`,
+    `g_no_cal_lo/g_no_cal/g_no_cal_hi`, guaranteed `<= 2800` chars even at all 27 opened events.
     """
-    if len(opened_events) > RING_MAX_EVENTS:
-        raise ValueError(f"ring_too_many_events: {len(opened_events)} > {RING_MAX_EVENTS}")
-    events_area: list[list[float]] = []
-    events_g: list[list[float]] = []
-    for row in opened_events:
-        if len(row) != 7:
-            raise ValueError(
-                f"ring_event_row_width: expected 7 values [idx,a_pre,a_post,a_pred,g_lo,g_mid,g_hi], got {len(row)}"
-            )
-        idx = int(row[0])
-        events_area.append([idx, _round2(row[1]), _round2(row[2]), _round2(row[3])])
-        events_g.append([idx, _round2(row[4]), _round2(row[5]), _round2(row[6])])
+    try:
+        if len(opened_events) > RING_MAX_EVENTS:
+            raise ValueError(f"ring_too_many_events: {len(opened_events)} > {RING_MAX_EVENTS}")
+        ev_area: list[list[float]] = []
+        ev_g: list[list[float]] = []
+        for row in opened_events:
+            if len(row) != 7:
+                raise ValueError(
+                    f"ring_event_row_width: expected 7 values [idx,a_pre,a_post,a_pred,g_lo,g_mid,g_hi], got {len(row)}"
+                )
+            idx = int(row[0])
+            ev_area.append([idx, _round2(row[1]), _round2(row[2]), _round2(row[3])])
+            ev_g.append([idx, _round2(row[4]), _round2(row[5]), _round2(row[6])])
 
-    num: dict[str, Any] = {"opened": len(opened_events)}
-    if combined_g is not None:
-        num["g_all_lo"], num["g_all_mid"], num["g_all_hi"] = [_round2(v) for v in combined_g]
-    if combined_g_no_250114 is not None:
-        num["g_no114_lo"], num["g_no114_mid"], num["g_no114_hi"] = [
-            _round2(v) for v in combined_g_no_250114
-        ]
-    if combined_g_no_250207 is not None:
-        num["g_no207_lo"], num["g_no207_mid"], num["g_no207_hi"] = [
-            _round2(v) for v in combined_g_no_250207
-        ]
+        ev_echo: list[list[float]] = []
+        if echo_event_rows:
+            if len(echo_event_rows) > RING_MAX_EVENTS:
+                raise ValueError(f"ring_too_many_echo_events: {len(echo_event_rows)} > {RING_MAX_EVENTS}")
+            for erow in echo_event_rows:
+                if not (1 <= len(erow) <= 4):
+                    raise ValueError(f"ring_ev_echo_row_width: expected 1..4 values, got {len(erow)}")
+                ev_echo.append([_round2(v) for v in erow])
 
-    series: dict[str, list[list[float]]] = {}
-    if events_area:
-        series["events_area"] = events_area
-        series["events_g"] = events_g
+        num: dict[str, Any] = {}
+        if combined_g is not None:
+            num["g_all_lo"], num["g_all"], num["g_all_hi"] = [_round2(v) for v in combined_g]
+        if combined_g_no_250114 is not None:
+            num["g_no_loud_lo"], num["g_no_loud"], num["g_no_loud_hi"] = [
+                _round2(v) for v in combined_g_no_250114
+            ]
+        if combined_g_no_250207 is not None:
+            num["g_no_cal_lo"], num["g_no_cal"], num["g_no_cal_hi"] = [
+                _round2(v) for v in combined_g_no_250207
+            ]
 
-    line = _build_and_check_ring_state(
-        watch, part=part, done=done, of=of, num=num, series=series, note=note
-    )
-    if now:
-        watch.last["state"] = -math.inf
-    if not watch._due("state", STATE_S):
+        series: dict[str, list[list[float]]] = {}
+        if ev_area:
+            series["ev_area"] = ev_area
+            series["ev_g"] = ev_g
+        if ev_echo:
+            series["ev_echo"] = ev_echo
+    except (ValueError, TypeError) as exc:
+        if strict:
+            raise
+        watch.left_out += 1
+        if watch.left_out <= 3:
+            print(f"watch: a ring event state line was left out: {exc}", file=sys.stderr, flush=True)
         return None
-    watch.n += 1
-    print(line, file=watch.out or sys.stdout, flush=True)
-    return line
+
+    return _finalize_ring_state(
+        watch, part=part, done=done, of=of, num=num, series=series, note=note, now=now, strict=strict
+    )
 
 
 def emit_echo_state(
@@ -389,51 +505,70 @@ def emit_echo_state(
     *,
     done: int,
     of: int,
-    event_index: int,
-    echo_delay_ms: float,
-    waveform_points: Sequence[Sequence[float]],
-    noise_hist_points: Sequence[Sequence[float]],
+    echo_t_ms: float | None = None,
+    echo_delay_ms: float | None = None,
+    waveform_points: Sequence[Sequence[float]] = (),
+    noise_hist_points: Sequence[Sequence[float]] = (),
+    ev_echo_rows: Sequence[Sequence[float]] = (),
+    echo_r95: float | None = None,
     r_upper_95: float | None = None,
+    echo_g_min: float | None = None,
     line_width_min_hz: float | None = None,
+    echo_ev_stat: float | None = None,
     event_stat: float | None = None,
+    echo_p: float | None = None,
+    event_index: int | None = None,
     part: str = "echo search",
     note: str = "",
     now: bool = False,
+    strict: bool = False,
 ) -> str | None:
-    """Emit a RING echo-search `state` line with thinned waveform (<= 64 pts) and noise spread (<= 64 pts)."""
-    wf_thinned = [[_round2(v) for v in r] for r in thin(list(waveform_points), MAX_POINTS)]
-    nh_thinned = [[_round2(v) for v in r] for r in thin(list(noise_hist_points), MAX_POINTS)]
-    for r in wf_thinned:
-        if not (1 <= len(r) <= 4):
-            raise ValueError(f"ring_echo_waveform_point_width: {len(r)}")
-    for r in nh_thinned:
-        if not (1 <= len(r) <= 4):
-            raise ValueError(f"ring_echo_noise_point_width: {len(r)}")
+    """Emit a RING echo-search `state` line using exact `#lab/ring` keys (`echo_wave`, `echo_noise`, `ev_echo`)."""
+    try:
+        t_ms = echo_t_ms if echo_t_ms is not None else echo_delay_ms
+        if t_ms is None:
+            raise ValueError("ring_echo_missing_delay_ms")
+        wf_thinned = [[_round2(v) for v in r] for r in thin(list(waveform_points), MAX_POINTS)]
+        nh_thinned = [[_round2(v) for v in r] for r in thin(list(noise_hist_points), MAX_POINTS)]
+        ev_ec = [[_round2(v) for v in r] for r in thin(list(ev_echo_rows), RING_MAX_EVENTS)]
+        for r in wf_thinned:
+            if not (1 <= len(r) <= 4):
+                raise ValueError(f"ring_echo_waveform_point_width: {len(r)}")
+        for r in nh_thinned:
+            if not (1 <= len(r) <= 4):
+                raise ValueError(f"ring_echo_noise_point_width: {len(r)}")
+        for r in ev_ec:
+            if not (1 <= len(r) <= 4):
+                raise ValueError(f"ring_ev_echo_point_width: {len(r)}")
 
-    num: dict[str, Any] = {
-        "event_index": int(event_index),
-        "echo_delay_ms": _round2(echo_delay_ms),
-    }
-    if r_upper_95 is not None:
-        num["r_upper_95"] = round(float(r_upper_95), 4)
-    if line_width_min_hz is not None:
-        num["width_min_hz"] = _round2(line_width_min_hz)
-    if event_stat is not None:
-        num["event_stat"] = _round2(event_stat)
+        num: dict[str, Any] = {"echo_t_ms": _round2(t_ms)}
+        ev_stat_val = echo_ev_stat if echo_ev_stat is not None else event_stat
+        if ev_stat_val is not None:
+            num["echo_ev_stat"] = _round2(ev_stat_val)
+        if echo_p is not None:
+            num["echo_p"] = round(float(echo_p), 5)
+        r95_val = echo_r95 if echo_r95 is not None else r_upper_95
+        if r95_val is not None:
+            num["echo_r95"] = round(float(r95_val), 4)
+        gmin_val = echo_g_min if echo_g_min is not None else line_width_min_hz
+        if gmin_val is not None:
+            num["echo_g_min"] = _round2(gmin_val)
 
-    series: dict[str, list[list[float]]] = {}
-    if wf_thinned:
-        series["waveform"] = wf_thinned
-    if nh_thinned:
-        series["noise_spread"] = nh_thinned
-
-    line = _build_and_check_ring_state(
-        watch, part=part, done=done, of=of, num=num, series=series, note=note
-    )
-    if now:
-        watch.last["state"] = -math.inf
-    if not watch._due("state", STATE_S):
+        series: dict[str, list[list[float]]] = {}
+        if wf_thinned:
+            series["echo_wave"] = wf_thinned
+        if nh_thinned:
+            series["echo_noise"] = nh_thinned
+        if ev_ec:
+            series["ev_echo"] = ev_ec
+    except (ValueError, TypeError) as exc:
+        if strict:
+            raise
+        watch.left_out += 1
+        if watch.left_out <= 3:
+            print(f"watch: a ring echo state line was left out: {exc}", file=sys.stderr, flush=True)
         return None
-    watch.n += 1
-    print(line, file=watch.out or sys.stdout, flush=True)
-    return line
+
+    return _finalize_ring_state(
+        watch, part=part, done=done, of=of, num=num, series=series, note=note, now=now, strict=strict
+    )

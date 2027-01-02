@@ -22,7 +22,11 @@ from campaigns.r9_ring.catalog import (
     FROZEN_CATALOG_27,
     GWOSC_CREDIT_LINE,
     GWOSC_DATA_LICENSE_SPDX,
+    LOW_MASS_16KHZ_EVENTS,
     NOTE_GWOSC_L1_CBC_CAT2_VETO,
+    NOTE_GWTC5_HIGH_FREQ_SPURIOUS,
+    NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ,
+    TRAP2_THREE_LOUDEST_MULTI_DETECTOR,
     TRAP4_H1_CALIBRATION_UNCERTAIN,
     TRAP7_SINGLE_DETECTOR,
     TRAP8_HIGH_MASS_SPIN_MODEL_DISAGREEMENT,
@@ -30,6 +34,8 @@ from campaigns.r9_ring.catalog import (
     classify_pre_opening_exclusion,
     compare_against_frozen_catalog,
     filter_gwosc_allevents,
+    get_detector_frame_final_mass_msun,
+    get_effective_chi_eff,
     get_event_by_name,
     get_opening_order,
     verify_manifest_sha256,
@@ -50,13 +56,20 @@ from campaigns.r9_ring.guards import (
     evaluate_e1_echo_recovery,
     evaluate_e2_echo_upper_limit,
     evaluate_e3_noise_pvalues,
+    evaluate_r1_benchmarks,
     evaluate_r2_coverage,
     evaluate_r3_false_growth,
+    evaluate_r4_planted_mistakes,
+    evaluate_r5_second_implementation,
 )
 from campaigns.r9_ring.noise import (
+    E3_MIN_GAP_S,
+    E3_MIN_NON_OVERLAPPING_STRETCHES,
     NoiseStretch,
     assert_noise_window_excludes_event,
+    assert_stretch_data_clean,
     assert_stretches_non_overlapping,
+    build_gwosc_dq_mask,
     build_joint_toeplitz_covariance,
     check_cross_block_coupling,
     estimate_acf_from_segments,
@@ -68,7 +81,9 @@ from campaigns.r9_ring.noise import (
 )
 from campaigns.r9_ring.watch_bridge import (
     MAX_LINE,
+    RING_NUM_KEYS,
     RING_SAFE_MAX_LINE,
+    RING_SERIES_KEYS,
     Watch,
     bits,
     emit_echo_state,
@@ -119,16 +134,36 @@ class TestCatalogAndManifest(unittest.TestCase):
         self.assertEqual(snrs, sorted(snrs))
         self.assertEqual(FROZEN_CATALOG_27[0].short_name, "GW200224")
         self.assertEqual(FROZEN_CATALOG_27[-1].short_name, "GW250114")
+
+        low_mass_seen = set()
+        total_16k_urls = 0
         for ev in FROZEN_CATALOG_27:
             self.assertGreaterEqual(ev.network_snr, 20.0)
             self.assertGreaterEqual(ev.mass_1_source_msun, 5.0)
             self.assertGreaterEqual(ev.mass_2_source_msun, 5.0)
             self.assertLessEqual(ev.mass_ratio_q, 6.0)
+            # Zero None final_mass_source_msun crashes across all 27 events
+            mf_det = get_detector_frame_final_mass_msun(ev)
+            self.assertGreater(mf_det, 10.0)
+            # Safe chi_eff accessor handles None on GW251014 and GW240621 cleanly
+            chi_val = get_effective_chi_eff(ev, default=0.0)
+            self.assertLessEqual(abs(chi_val), 1.0)
+            if ev.common_name in LOW_MASS_16KHZ_EVENTS:
+                low_mass_seen.add(ev.common_name)
+                self.assertEqual(ev.recommended_sample_rate_hz, 16384)
+                self.assertEqual(len(ev.strain_urls_16k_4096), len(ev.detectors))
+                total_16k_urls += len(ev.strain_urls_16k_4096)
+            else:
+                self.assertEqual(ev.recommended_sample_rate_hz, 4096)
+
+        self.assertEqual(low_mass_seen, LOW_MASS_16KHZ_EVENTS)
+        self.assertEqual(total_16k_urls, 21)
 
     def test_trap_and_exclusion_flags_on_key_events(self) -> None:
         gw250207 = get_event_by_name("GW250207")
         self.assertIn(TRAP4_H1_CALIBRATION_UNCERTAIN, gw250207.trap_flags)
         self.assertFalse(gw250207.include_in_primary_sum_by_default)
+        self.assertEqual(gw250207.detectors, ("L1", "V1"))
 
         gw230814 = get_event_by_name("GW230814")
         self.assertEqual(gw230814.detectors, ("L1",))
@@ -136,13 +171,35 @@ class TestCatalogAndManifest(unittest.TestCase):
 
         gw250701 = get_event_by_name("GW250701_231746")
         self.assertEqual(gw250701.detectors, ("L1",))
+        self.assertEqual(gw250701.box_index, 12)
         self.assertIn(TRAP7_SINGLE_DETECTOR, gw250701.trap_flags)
+        self.assertEqual(
+            TRAP2_THREE_LOUDEST_MULTI_DETECTOR,
+            ("GW250114_082203", "GW250207_115645", "GW240920_124024"),
+        )
+
+        gw190521 = get_event_by_name("GW190521_074359")
+        self.assertEqual(gw190521.gwosc_version_key, "GW190521_074359-v2")
+        self.assertEqual(gw190521.catalog, "GWTC-2.1-confident")
+        self.assertEqual(gw190521.box_index, 14)
+        self.assertEqual(gw190521.final_mass_source_msun, 72.6)
+
+        gw240621 = get_event_by_name("GW240621")
+        self.assertFalse(classify_pre_opening_exclusion(gw240621)[0])
+        self.assertIn(NOTE_GWTC5_HIGH_FREQ_SPURIOUS, gw240621.trap_flags)
+        self.assertIsNone(gw240621.chi_eff)
+        self.assertEqual(get_effective_chi_eff(gw240621), 0.0)
+
+        gw241127 = get_event_by_name("GW241127")
+        self.assertIn(NOTE_GWTC5_L1_LOW_FREQ_GLITCH_30HZ, gw241127.trap_flags)
 
         gw231123 = get_event_by_name("GW231123")
         self.assertIn(TRAP8_HIGH_MASS_SPIN_MODEL_DISAGREEMENT, gw231123.trap_flags)
+        self.assertEqual(len(gw231123.adjacent_noise_urls_4k_4096), 4)
 
         gw200129 = get_event_by_name("GW200129")
         self.assertIn(NOTE_GWOSC_L1_CBC_CAT2_VETO, gw200129.trap_flags)
+        self.assertFalse(gw200129.include_in_e4_primary)
         excl, reasons = classify_pre_opening_exclusion(gw200129)
         self.assertTrue(excl)
         self.assertEqual(reasons, (EXCLUSION_CATALOG_GLITCH,))
@@ -294,22 +351,31 @@ class TestNoiseAndCovariance(unittest.TestCase):
             )
 
     def test_e3_non_overlapping_stretch_slicer_positive(self) -> None:
+        self.assertEqual(E3_MIN_NON_OVERLAPPING_STRETCHES, 2000)
+        self.assertEqual(E3_MIN_GAP_S, 0.25)
         stretches = slice_non_overlapping_noise_stretches(
             data_start_s=1000000.0,
             data_end_s=1004096.0,
             t_merger_s=1002500.0,
-            stretch_duration_s=2.0,
+            stretch_duration_s=1.5,
             guard_pre_s=16.0,
             guard_post_s=16.0,
+            min_gap_s=0.25,
             veto_intervals=((1001000.0, 1001010.0),),
             detector="H1",
-            min_stretches=1000,
+            min_stretches=2000,
         )
         self.assertGreaterEqual(len(stretches), 2000)
         res = assert_stretches_non_overlapping(
-            stretches, t_merger_s=1002500.0, veto_intervals=((1001000.0, 1001010.0),), min_count=1000
+            stretches,
+            t_merger_s=1002500.0,
+            min_gap_s=0.25,
+            veto_intervals=((1001000.0, 1001010.0),),
+            min_count=2000,
         )
         self.assertTrue(res["non_overlapping_verified"])
+        self.assertEqual(res["min_gap_s_verified"], 0.25)
+        assert_stretch_data_clean([0.1, -0.2, 0.3], dq_mask=[True, True, True])
 
     def test_e3_non_overlapping_stretch_slicer_negative(self) -> None:
         bad_pair = [
@@ -319,14 +385,97 @@ class TestNoiseAndCovariance(unittest.TestCase):
         with self.assertRaises(ValueError):
             assert_stretches_non_overlapping(bad_pair, t_merger_s=1002500.0, min_count=2)
 
+        # Insufficient inter-stretch gap (< 0.25 s) must fail closed
+        tight_pair = [
+            NoiseStretch(0, 1000000.0, 1000001.5, "H1"),
+            NoiseStretch(1, 1000001.6, 1000003.1, "H1"),
+        ]
+        with self.assertRaises(ValueError):
+            assert_stretches_non_overlapping(tight_pair, t_merger_s=1002500.0, min_gap_s=0.25, min_count=2)
+
+        # Zero gap requested must fail closed against E3_MIN_GAP_S = 0.25 (both slicer and assertion)
+        spaced_pair = [
+            NoiseStretch(0, 1000000.0, 1000001.5, "H1"),
+            NoiseStretch(1, 1000002.0, 1000003.5, "H1"),
+        ]
+        with self.assertRaises(ValueError):
+            assert_stretches_non_overlapping(spaced_pair, t_merger_s=1002500.0, min_gap_s=0.0, min_count=2)
         with self.assertRaises(ValueError):
             slice_non_overlapping_noise_stretches(
                 data_start_s=1000000.0,
-                data_end_s=1000500.0,
-                t_merger_s=1000250.0,
-                stretch_duration_s=2.0,
-                min_stretches=1000,
+                data_end_s=1004096.0,
+                t_merger_s=1002500.0,
+                stretch_duration_s=1.5,
+                min_gap_s=0.0,
+                min_stretches=2000,
             )
+
+        # Too few stretches (< 2000) must fail closed
+        with self.assertRaises(ValueError):
+            slice_non_overlapping_noise_stretches(
+                data_start_s=1000000.0,
+                data_end_s=1002000.0,
+                t_merger_s=1001000.0,
+                stretch_duration_s=1.5,
+                min_gap_s=0.25,
+                min_stretches=2000,
+            )
+
+        # NaN and DQ-gap stretches must fail closed
+        with self.assertRaises(ValueError):
+            assert_stretch_data_clean([0.1, float("nan"), 0.3])
+        with self.assertRaises(ValueError):
+            assert_stretch_data_clean([0.1, 0.2, 0.3], dq_mask=[True, False, True])
+
+        # GWOSC HDF5 DQ bitmask + finite strain filter catches DATA=0 NaN & CBC_CAT3 / NO_CBC_HW_INJ dropouts
+        shortnames = ["DATA", "CBC_CAT1", "CBC_CAT2", "CBC_CAT3", "NO_CBC_HW_INJ"]
+        all_good_bits = (1 << 0) | (1 << 3) | (1 << 4)
+        missing_cat3 = (1 << 0) | (1 << 4)
+        mask = build_gwosc_dq_mask(
+            strain_samples=[float("nan"), 1.0, 2.0, 3.0, 4.0, 5.0],
+            dq_mask_1hz=[all_good_bits, missing_cat3, all_good_bits],
+            dq_shortnames=shortnames,
+            sample_rate_hz=2.0,
+        )
+        self.assertEqual(mask, [False, True, False, False, True, True])
+
+    def test_psd_to_acf_exact_parseval_positive(self) -> None:
+        # Exact discrete Parseval for even N=16 white noise (variance sigma^2 = 9.0, fs = 64 Hz):
+        # estimate_welch_psd puts S_1[0]=S_1[N/2]=sigma^2/fs and interior S_1[k]=2*sigma^2/fs.
+        fs = 64.0
+        n_full = 16
+        sigma2 = 9.0
+        psd_white = [sigma2 / fs] + [2.0 * sigma2 / fs] * (n_full // 2 - 1) + [sigma2 / fs]
+        acf = psd_to_acf(psd_white, sample_rate_hz=fs, max_lag=8)
+        self.assertAlmostEqual(acf[0], sigma2, places=12)
+        for lag in range(1, 8):
+            self.assertAlmostEqual(acf[lag], 0.0, places=12)
+
+    def test_psd_to_acf_exact_parseval_dc_nyquist_negative_control(self) -> None:
+        # Pure DC and pure Nyquist bins must carry full 1.0x weight (not 0.5x!) for Parseval equality.
+        fs = 32.0
+        n_bins = 9  # N = 16, df = 2.0
+        psd_dc = [4.0] + [0.0] * (n_bins - 1)
+        acf_dc = psd_to_acf(psd_dc, sample_rate_hz=fs, max_lag=4)
+        self.assertAlmostEqual(acf_dc[0], 8.0, places=12)
+        self.assertAlmostEqual(acf_dc[1], 8.0, places=12)
+
+        psd_nyq = [0.0] * (n_bins - 1) + [4.0]
+        acf_nyq = psd_to_acf(psd_nyq, sample_rate_hz=fs, max_lag=4)
+        self.assertAlmostEqual(acf_nyq[0], 8.0, places=12)
+        self.assertAlmostEqual(acf_nyq[1], -8.0, places=12)
+
+    def test_build_joint_toeplitz_short_acf_positive(self) -> None:
+        acf = [4.0 * (0.7 ** k) for k in range(11)]
+        cov = build_joint_toeplitz_covariance(acf, [0, 1, 2], [8, 9, 10])
+        self.assertEqual(len(cov), 6)
+        self.assertAlmostEqual(cov[0][5], acf[10], places=12)
+
+    def test_build_joint_toeplitz_short_acf_negative(self) -> None:
+        # max_lag_needed = 10 - 0 = 10 -> len(acf) == 10 is too short and MUST fail closed
+        acf_short = [4.0 * (0.7 ** k) for k in range(10)]
+        with self.assertRaises(ValueError):
+            build_joint_toeplitz_covariance(acf_short, [0, 1, 2], [8, 9, 10])
 
     def test_welch_psd_and_acf_pure_stdlib_white_noise(self) -> None:
         rng = random.Random(20270101)
@@ -418,9 +567,11 @@ class TestWatchBridge(unittest.TestCase):
         w = Watch("ring", "ring-plant-01", "ed9ef04", out=io.StringIO(), clock=lambda: now[0])
 
         planted_60 = [[0.987654, 0.412345, 0.991234, 1.543219] for _ in range(60)]
+        no_growth_20 = [[0.0, -0.5, 0.02, 0.55] for _ in range(20)]
         line_p = emit_planted_state(
             w, done=300, of=300, held_truth=271, last_planted_rows=planted_60,
-            false_growth_95=12, accepted_share=0.41, speed_per_hr=180.5, now=True,
+            no_growth_done=300, last_no_growth_rows=no_growth_20,
+            false_grow_95=12, accept_rate=0.41, rate_per_min=3.01, now=True, strict=True,
         )
         assert line_p is not None
         self.assertLessEqual(len(line_p), RING_SAFE_MAX_LINE)
@@ -428,6 +579,11 @@ class TestWatchBridge(unittest.TestCase):
         parsed_p = parse(line_p)
         assert parsed_p is not None
         self.assertEqual(len(parsed_p[2]["series"]["planted"]), 40)
+        self.assertEqual(len(parsed_p[2]["series"]["no_growth"]), 20)
+        self.assertTrue(set(parsed_p[2]["series"]).issubset(RING_SERIES_KEYS))
+        self.assertTrue(set(parsed_p[2]["num"]).issubset(RING_NUM_KEYS))
+        self.assertEqual(parsed_p[2]["num"]["planted"], 300)
+        self.assertEqual(parsed_p[2]["num"]["expected_held"], 270.0)
 
         w_ev = Watch("ring", "ring-event-01", "ed9ef04", out=io.StringIO(), clock=lambda: now[0])
         all_27 = [[i, 234567.89, 345678.91, 341234.56, 0.45, 1.02, 1.58] for i in range(1, 28)]
@@ -436,45 +592,80 @@ class TestWatchBridge(unittest.TestCase):
             combined_g=(0.72, 1.01, 1.29),
             combined_g_no_250114=(0.55, 0.96, 1.38),
             combined_g_no_250207=(0.71, 1.00, 1.28),
-            now=True,
+            now=True, strict=True,
         )
         assert line_e is not None
         self.assertLessEqual(len(line_e), RING_SAFE_MAX_LINE)
         parsed_e = parse(line_e)
         assert parsed_e is not None
-        self.assertEqual(len(parsed_e[2]["series"]["events_area"]), 27)
-        self.assertEqual(len(parsed_e[2]["series"]["events_g"]), 27)
+        self.assertEqual(len(parsed_e[2]["series"]["ev_area"]), 27)
+        self.assertEqual(len(parsed_e[2]["series"]["ev_g"]), 27)
+        self.assertTrue(set(parsed_e[2]["series"]).issubset(RING_SERIES_KEYS))
+        self.assertTrue(set(parsed_e[2]["num"]).issubset(RING_NUM_KEYS))
+        self.assertIn("g_all", parsed_e[2]["num"])
+        self.assertIn("g_no_loud", parsed_e[2]["num"])
+        self.assertIn("g_no_cal", parsed_e[2]["num"])
 
         w_ec = Watch("ring", "ring-echo-01", "ed9ef04", out=io.StringIO(), clock=lambda: now[0])
         wf = [[i * 0.5, math.sin(i * 0.1)] for i in range(500)]
         nh = [[i * 0.05, 12.34] for i in range(100)]
+        ev_ec = [[i, 98.4, 0.42, 0.18] for i in range(1, 11)]
         line_ec = emit_echo_state(
-            w_ec, done=1000, of=1000, event_index=27, echo_delay_ms=98.42,
-            waveform_points=wf, noise_hist_points=nh, r_upper_95=0.142, line_width_min_hz=6.31,
-            event_stat=1.15, now=True,
+            w_ec, done=2000, of=2000, echo_t_ms=98.42,
+            waveform_points=wf, noise_hist_points=nh, ev_echo_rows=ev_ec,
+            echo_r95=0.142, echo_g_min=6.31, echo_ev_stat=1.15, echo_p=0.312,
+            now=True, strict=True,
         )
         assert line_ec is not None
         self.assertLessEqual(len(line_ec), RING_SAFE_MAX_LINE)
         parsed_ec = parse(line_ec)
         assert parsed_ec is not None
-        self.assertEqual(len(parsed_ec[2]["series"]["waveform"]), 64)
+        self.assertEqual(len(parsed_ec[2]["series"]["echo_wave"]), 64)
+        self.assertEqual(len(parsed_ec[2]["series"]["echo_noise"]), 64)
+        self.assertEqual(len(parsed_ec[2]["series"]["ev_echo"]), 10)
+        self.assertTrue(set(parsed_ec[2]["series"]).issubset(RING_SERIES_KEYS))
+        self.assertTrue(set(parsed_ec[2]["num"]).issubset(RING_NUM_KEYS))
+
+        # Default strict=False must NEVER crash a running job; increments watch.left_out
+        w_soft = Watch("ring", "ring-plant-01", "ed9ef04", out=io.StringIO(), clock=lambda: now[0])
+        dropped = emit_planted_state(
+            w_soft, done=1, of=10, held_truth=1, last_planted_rows=[[1.0, 2.0]], now=True
+        )
+        self.assertIsNone(dropped)
+        self.assertEqual(w_soft.left_out, 1)
+        with self.assertRaises(ValueError):
+            emit_planted_state(
+                w_soft, done=1, of=10, held_truth=1, last_planted_rows=[[1.0, 2.0]], now=True, strict=True
+            )
 
 
 class TestRingGuards(unittest.TestCase):
+    def _full_marks(self) -> dict:
+        return {
+            "R1": {"gw150914": [0.90, 0.995]},
+            "R2": [255, 285],
+            "R3": 26,
+            "R4": ["shift_cut_minus_5ms", "flip_detector_sign", "contaminate_psd_local_4s_mean", "swap_detector_delay"],
+            "R5": 0.25,
+            "E1": 180,
+            "E2": 274,
+            "E3": [30, 70],
+        }
+
     def test_plan_frozen_before_result_positive(self) -> None:
-        marks = {"R2": [255, 285], "R3": 26, "E1": 180, "E2": 274, "E3": [30, 70]}
+        marks = self._full_marks()
         res = assert_plan_frozen_before_result(
             plan_commit="ed9ef04",
             plan_timestamp_utc="2027-01-02T02:00:00Z",
             result_commit="1a2b3c4",
-            result_timestamp_utc="2027-01-02T05:00:00Z",
+            result_timestamp_utc="2027-01-02T05:00:00+00:00",
             frozen_marks=marks,
             actual_marks=dict(marks),
         )
         self.assertTrue(res["plan_frozen_verified"])
 
     def test_plan_frozen_before_result_negative(self) -> None:
-        marks = {"R2": [255, 285], "R3": 26}
+        marks = self._full_marks()
         with self.assertRaises(ValueError):
             assert_plan_frozen_before_result(
                 plan_commit="ed9ef04", plan_timestamp_utc="2027-01-02T02:00:00Z",
@@ -487,11 +678,27 @@ class TestRingGuards(unittest.TestCase):
                 result_commit="1a2b3c4", result_timestamp_utc="2027-01-02T02:00:00Z",
                 frozen_marks=marks, actual_marks=marks,
             )
+        # Invalid calendar date rejected by datetime.fromisoformat
+        with self.assertRaises(ValueError):
+            assert_plan_frozen_before_result(
+                plan_commit="ed9ef04", plan_timestamp_utc="2027-02-30T02:00:00Z",
+                result_commit="1a2b3c4", result_timestamp_utc="2027-03-01T02:00:00Z",
+                frozen_marks=marks, actual_marks=marks,
+            )
+        # Missing required mark (E3) must fail closed
+        incomplete = {k: v for k, v in marks.items() if k != "E3"}
         with self.assertRaises(ValueError):
             assert_plan_frozen_before_result(
                 plan_commit="ed9ef04", plan_timestamp_utc="2027-01-02T02:00:00Z",
                 result_commit="1a2b3c4", result_timestamp_utc="2027-01-02T05:00:00Z",
-                frozen_marks=marks, actual_marks={"R2": [240, 295], "R3": 26},
+                frozen_marks=incomplete, actual_marks=dict(incomplete),
+            )
+        mutated = dict(marks, R2=[240, 295])
+        with self.assertRaises(ValueError):
+            assert_plan_frozen_before_result(
+                plan_commit="ed9ef04", plan_timestamp_utc="2027-01-02T02:00:00Z",
+                result_commit="1a2b3c4", result_timestamp_utc="2027-01-02T05:00:00Z",
+                frozen_marks=marks, actual_marks=mutated,
             )
 
     def test_blind_box_opening_order_positive(self) -> None:
@@ -502,6 +709,9 @@ class TestRingGuards(unittest.TestCase):
         self.assertEqual(indices[-1], 27)
 
     def test_blind_box_opening_order_negative(self) -> None:
+        # Skipping rehearsal GW150914 fails closed by default (require_rehearsal_first=True)
+        with self.assertRaises(ValueError):
+            assert_blind_box_opening_order(["GW200224"])
         with self.assertRaises(ValueError):
             assert_blind_box_opening_order(["GW150914", "GW250114"])
         with self.assertRaises(ValueError):
@@ -514,15 +724,21 @@ class TestRingGuards(unittest.TestCase):
         cov = build_joint_toeplitz_covariance(acf, [0, 1], [2, 3])
         res = assert_trap1_joint_covariance(use_joint_covariance=True, cov_matrix=cov, n_pre=2)
         self.assertEqual(res["mode"], "joint_covariance")
+        res_ind = assert_trap1_joint_covariance(
+            use_joint_covariance=False, planted_coverage_bias=0.01, n_planted_signals=30
+        )
+        self.assertEqual(res_ind["n_planted_signals"], 30)
 
     def test_trap1_joint_covariance_negative(self) -> None:
         block_diag = [[1.0, 0.6, 0.0, 0.0], [0.6, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.6], [0.0, 0.0, 0.6, 1.0]]
         with self.assertRaises(ValueError):
             assert_trap1_joint_covariance(use_joint_covariance=True, cov_matrix=block_diag, n_pre=2)
         with self.assertRaises(ValueError):
-            assert_trap1_joint_covariance(use_joint_covariance=False, planted_coverage_bias=None)
+            assert_trap1_joint_covariance(use_joint_covariance=False, planted_coverage_bias=None, n_planted_signals=30)
         with self.assertRaises(ValueError):
-            assert_trap1_joint_covariance(use_joint_covariance=False, planted_coverage_bias=0.08)
+            assert_trap1_joint_covariance(use_joint_covariance=False, planted_coverage_bias=0.005, n_planted_signals=10)
+        with self.assertRaises(ValueError):
+            assert_trap1_joint_covariance(use_joint_covariance=False, planted_coverage_bias=0.08, n_planted_signals=30)
 
     def test_trap4_calibration_policy_positive(self) -> None:
         combined = {
@@ -535,6 +751,7 @@ class TestRingGuards(unittest.TestCase):
             cal_marginalization_enabled=True,
             included_in_primary_sum=False,
             h1_joint_cal_stage2_passed=False,
+            detectors_used=("L1", "V1"),
             combined_summary=combined,
         )
         self.assertFalse(res["included_in_primary_sum"])
@@ -550,6 +767,15 @@ class TestRingGuards(unittest.TestCase):
                 cal_marginalization_enabled=True,
                 included_in_primary_sum=True,
                 h1_joint_cal_stage2_passed=False,
+            )
+        # H1 forbidden on GW250207 unless h1_joint_cal_stage2_passed=True
+        with self.assertRaises(ValueError):
+            assert_trap4_calibration_policy(
+                event_name="GW250207",
+                cal_marginalization_enabled=True,
+                included_in_primary_sum=False,
+                h1_joint_cal_stage2_passed=False,
+                detectors_used=("H1", "L1", "V1"),
             )
         with self.assertRaises(ValueError):
             assert_trap4_calibration_policy(
@@ -606,35 +832,108 @@ class TestRingGuards(unittest.TestCase):
             assert_ring_epistemic_ceiling("E4")
         with self.assertRaises(ValueError):
             assert_ring_epistemic_ceiling("E3.5", kernel_authority=1)
-        with self.assertRaises(ValueError):
-            assert_ring_clean_text("This run proves the area theorem once and for all.")
-        with self.assertRaises(ValueError):
-            assert_ring_clean_text("No echoes exist anywhere in nature.")
+        for bad_txt in (
+            "This run proves the area theorem once and for all.",
+            "Hawking's area law is confirmed by our script.",
+            "No echoes exist anywhere in nature.",
+            "This rules out area quantization completely.",
+            "Our result disproves general relativity.",
+            "This is a kernel-proved empirical bound.",
+        ):
+            with self.assertRaises(ValueError, msg=bad_txt):
+                assert_ring_clean_text(bad_txt)
         with self.assertRaises(ValueError):
             assert_ring_spdx_clean("CC-BY-4.0", dataset_id="gwosc-o4", target_surface="physproof_cc0")
         for bad_pkg in ("lalsuite>=8.0", "pycbc", "gwpy", "ripplegw>=0.5", "ringdown", "surfinBH", "jimgw"):
             with self.assertRaises(ValueError, msg=bad_pkg):
                 assert_no_copyleft_ring_packages(["scipy", bad_pkg])
 
-    def test_pass_mark_evaluators(self) -> None:
+    def test_plan_doc_zero_pii_and_no_banned_claims(self) -> None:
+        plan_path = Path(__file__).resolve().parents[1] / "docs/research/2027-01-01_r9_ring_plan.md"
+        txt = plan_path.read_text(encoding="utf-8")
+        assert_ring_clean_text(txt, context="2027-01-01_r9_ring_plan.md")
+        self.assertNotIn("~/.cache/", txt)
+        self.assertNotIn("NRSur7dq4Remnant", txt)
+
+    def test_pass_mark_evaluators_positive(self) -> None:
+        r1 = evaluate_r1_benchmarks(
+            gw150914_p_grow_2tone_0ms=0.97,
+            gw150914_p_grow_1tone_3ms=0.95,
+            gw250114_mf_det_ci90=(65.0, 71.0),
+            gw250114_chif_ci90=(0.55, 0.78),
+            gw250114_f220_ci90_hz=(242.0, 252.0),
+            gw250114_gamma220_ci90_sinv=(200.0, 250.0),
+        )
+        self.assertTrue(r1["meets_mark"])
         self.assertTrue(evaluate_r2_coverage(covered=270, total=300)["meets_mark"])
-        self.assertFalse(evaluate_r2_coverage(covered=254, total=300)["meets_mark"])
         self.assertTrue(
             evaluate_r2_coverage(covered=180, total=200, fallback_200_declared_before_run=True)["meets_mark"]
         )
+        self.assertTrue(evaluate_r3_false_growth(false_growth_95_count=26)["meets_mark"])
+        r4 = evaluate_r4_planted_mistakes(
+            {
+                "shift_cut_minus_5ms": True,
+                "flip_detector_sign": True,
+                "contaminate_psd_local_4s_mean": True,
+                "swap_detector_delay": True,
+            }
+        )
+        self.assertTrue(r4["meets_mark"])
+        r5 = evaluate_r5_second_implementation(
+            [
+                {"event": f"EV{i}", "g_median_primary": 1.0, "g_median_second": 1.05, "g_ci90_lo": 0.6, "g_ci90_hi": 1.4}
+                for i in range(5)
+            ]
+        )
+        self.assertTrue(r5["meets_mark"])
+        self.assertTrue(evaluate_e1_echo_recovery(detected=180)["meets_mark"])
+        self.assertTrue(evaluate_e2_echo_upper_limit(covered=274)["meets_mark"])
+        self.assertTrue(evaluate_e3_noise_pvalues(p_lt_005_count=104, total_stretches=2000)["meets_mark"])
+
+    def test_pass_mark_evaluators_negative(self) -> None:
+        self.assertFalse(
+            evaluate_r1_benchmarks(
+                gw150914_p_grow_2tone_0ms=0.70,
+                gw150914_p_grow_1tone_3ms=0.95,
+            )["meets_mark"]
+        )
+        self.assertFalse(
+            evaluate_r1_benchmarks(
+                gw150914_p_grow_2tone_0ms=0.97,
+                gw150914_p_grow_1tone_3ms=0.95,
+                gw250114_mf_det_ci90=(40.0, 50.0),
+                gw250114_chif_ci90=(0.55, 0.78),
+            )["meets_mark"]
+        )
+        self.assertFalse(evaluate_r2_coverage(covered=254, total=300)["meets_mark"])
         with self.assertRaises(ValueError):
             evaluate_r2_coverage(covered=180, total=200, fallback_200_declared_before_run=False)
-
-        self.assertTrue(evaluate_r3_false_growth(false_growth_95_count=26)["meets_mark"])
         self.assertFalse(evaluate_r3_false_growth(false_growth_95_count=27)["meets_mark"])
-        self.assertTrue(evaluate_e1_echo_recovery(detected=180)["meets_mark"])
-        self.assertFalse(evaluate_e1_echo_recovery(detected=179)["meets_mark"])
-        self.assertTrue(evaluate_e2_echo_upper_limit(covered=274)["meets_mark"])
-        self.assertFalse(evaluate_e2_echo_upper_limit(covered=273)["meets_mark"])
-        self.assertTrue(evaluate_e3_noise_pvalues(p_lt_005_count=52, total_stretches=1000)["meets_mark"])
-        self.assertFalse(evaluate_e3_noise_pvalues(p_lt_005_count=75, total_stretches=1000)["meets_mark"])
+        self.assertFalse(
+            evaluate_r4_planted_mistakes(
+                {
+                    "shift_cut_minus_5ms": True,
+                    "flip_detector_sign": False,
+                    "contaminate_psd_local_4s_mean": True,
+                    "swap_detector_delay": True,
+                }
+            )["meets_mark"]
+        )
         with self.assertRaises(ValueError):
-            evaluate_e3_noise_pvalues(p_lt_005_count=25, total_stretches=500)
+            evaluate_r4_planted_mistakes({"shift_cut_minus_5ms": True})
+        self.assertFalse(
+            evaluate_r5_second_implementation(
+                [
+                    {"event": f"EV{i}", "g_median_primary": 1.0, "g_median_second": 1.35 if i == 0 else 1.02, "g_ci90_lo": 0.6, "g_ci90_hi": 1.4}
+                    for i in range(5)
+                ]
+            )["meets_mark"]
+        )
+        self.assertFalse(evaluate_e1_echo_recovery(detected=179)["meets_mark"])
+        self.assertFalse(evaluate_e2_echo_upper_limit(covered=273)["meets_mark"])
+        self.assertFalse(evaluate_e3_noise_pvalues(p_lt_005_count=150, total_stretches=2000)["meets_mark"])
+        with self.assertRaises(ValueError):
+            evaluate_e3_noise_pvalues(p_lt_005_count=50, total_stretches=1000)
 
 
 if __name__ == "__main__":
