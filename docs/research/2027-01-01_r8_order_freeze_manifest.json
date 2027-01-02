@@ -1,0 +1,216 @@
+{
+  "commits": {
+    "order_1b_sealed_exam": "4261cf79db8889d756577dd9d2a0bb274f50130a",
+    "order_4_adversarial": "5af47bf1324d8c31a20b76c8dca05c6d289316b4",
+    "order_s2_eval": "98bd5a98a173dda8fc97bae69b1d0ea0c31e9327",
+    "order_s2_pre_run_amendment8": "767087afbe032a4b991e51d71e379d12cc09ab2f"
+  },
+  "epistemic_label": "computed_not_proved",
+  "generated_at_utc": "2027-01-02T03:57:49Z",
+  "kernel_authority": 0,
+  "o5_pre_exam_status": {
+    "joint_shuffled_4000_one_run": "3/3 PASS (seed=20270501)",
+    "o1_trap4b_amended": "78/78 PASS (78/78 legacy v1)",
+    "o2_flat_null_4000": "20/20 PASS (seed=20270503)",
+    "o4_trap4b_amended": "12/12 PASS (12/12 legacy v1)",
+    "old_skip_edge_twin_neg_ctrl": "4/4 CAUGHT",
+    "passed": true,
+    "planted_leak_4000_neg_ctrl": "3/3 CAUGHT (seed=20270502)",
+    "scope_statement": "With jointly shuffled labels, this control finds labels that leak through the pipeline or orders that stand in both halves. It does NOT find traces that a generator leaves in its orders. Only the twins (Trap 4) test that, and only for the three families that have twins (flat_4d_double_cone, ds_4d_double_cone, layered_3).",
+    "stage2_trap4_amended": "54/54 PASS (53/54 legacy v1; lone miss N=256 ds_4d_double_cone dim_transformer [0.5063, 0.5424] retained)"
+  },
+  "order2_baseline_artifacts": {
+    "dim/dim_summary.json": {
+      "bytes": 84366,
+      "sha256": "38d0f823f3b8656357d9fabfb57d8a5e3e8e89584c268cb40240925a95d08340"
+    },
+    "o2_flat_null_4000.json": {
+      "bytes": 42187,
+      "sha256": "19fbe92ab62b1ab1432c3c3fc8d5bb921bb7da67a1c0c309bb15fc0383c69569"
+    },
+    "o5_joint_shuffled_and_leak_controls.json": {
+      "bytes": 12467,
+      "sha256": "bfced54c3dd993a6c0a7fb2a0361f7e9e371fd378d2aa7eb64c9e27f2ad8770f"
+    },
+    "o5_old_twin_negative_control.json": {
+      "bytes": 10297,
+      "sha256": "7e4eb5830a47e9a54ee5d5de84b1b045d044eac51e35228e8c788658a7a68006"
+    },
+    "o5_verification.json": {
+      "bytes": 60393,
+      "sha256": "35db89e394b1c6b582bc775babc4fae35851c1b7c1de58c4ebd2c84ca5162189"
+    },
+    "order2_o2.json": {
+      "bytes": 282463,
+      "sha256": "4e16dd44581af8948791fb0c65e098414355ea4e7b47e96a96650d3fa943bc1d"
+    },
+    "order2_spacetime.json": {
+      "bytes": 242805,
+      "sha256": "c64f7c0a3e1e19eb1328ab3e0b64c287dfdc77788f0a151696b2672c4067d972"
+    },
+    "order3_o1_head_to_head.json": {
+      "bytes": 405666,
+      "sha256": "3c1c6c37bd3a33fff906bb0a09279bc841160b65d6857bd7009ab620fe4a3e31"
+    },
+    "order3_o2_head_to_head_m500.json": {
+      "bytes": 132192,
+      "sha256": "9af2c924d7f67334eaf4518ecdec0316e0e11bc259b283245062198cc77f94fe"
+    },
+    "r8_order_stage2_local_raw.json": {
+      "bytes": 403132,
+      "sha256": "ddaba19336c8de3f25f7434172172c817f0ce38825afcc3334335e3141f6c7e3"
+    }
+  },
+  "order3_checkpoints": {
+    "curvature_o2": {
+      "curvature_o2/curv_motif_s20270101/ckpt_best.pt": {
+        "bytes": 21889990,
+        "sha256": "a5dd4e161e58f7ba134da1a42cf5d888c8258d4fafbf14416b0da8aba280f34c"
+      },
+      "curvature_o2/curv_motif_s20270102/ckpt_best.pt": {
+        "bytes": 21871814,
+        "sha256": "b3a2815180ed8fdc8e15ed550396db4e6ce8dacaed3a6ebb0865d18c952aceab"
+      },
+      "curvature_o2/curv_motif_s20270103/ckpt_best.pt": {
+        "bytes": 21889990,
+        "sha256": "2d33944c307754ac07a8e1ab22c805f302c4fdacf9937bceca6052dd2de56aa7"
+      },
+      "curvature_o2/curv_mpnn_s20270101/ckpt_best.pt": {
+        "bytes": 27719558,
+        "sha256": "d1fd00a1ea7584143a8ce5249fd44d20b8d6e8af28fa641679f1d960f7ea567d"
+      },
+      "curvature_o2/curv_mpnn_s20270102/ckpt_best.pt": {
+        "bytes": 27737734,
+        "sha256": "120407ac58b85a339c96fc572aeb504e768b21c45c4200d2fd2d9909296f3d6f"
+      },
+      "curvature_o2/curv_mpnn_s20270103/ckpt_best.pt": {
+        "bytes": 27755910,
+        "sha256": "2510abc21a3d5f5e8ffda0cd2007e2b1dbafb4a864b07ccbfb86c9ef81f0e6e9"
+      },
+      "curvature_o2/curv_transformer_s20270101/ckpt_best.pt": {
+        "bytes": 30368730,
+        "sha256": "5a4ffcaa5113d0e47b177295633c774cda4e72a5970bea4008fe1be8e17baa89"
+      },
+      "curvature_o2/curv_transformer_s20270102/ckpt_best.pt": {
+        "bytes": 30368730,
+        "sha256": "454c564389607b9c6e064bd8c48b4716c4c866a054abeaed9013499007f613c2"
+      },
+      "curvature_o2/curv_transformer_s20270103/ckpt_best.pt": {
+        "bytes": 30386906,
+        "sha256": "aa331c8cfcc90834e76ff1e82bb617ca0f1841799bab106f55c91ae28713eea5"
+      }
+    },
+    "dim_o3": {
+      "dim/dim_motif_seed20270101_best.pt": {
+        "bytes": 21814321,
+        "sha256": "0cd8bd67f72622b77d7bf0757cee57110d09cde72afe7ab06aa9a73b494ee20d"
+      },
+      "dim/dim_motif_seed20270102_best.pt": {
+        "bytes": 21814321,
+        "sha256": "71c7a499d8ea93265d81d122852fbf0781cab7840d562ffedeb6086c00145ba4"
+      },
+      "dim/dim_motif_seed20270103_best.pt": {
+        "bytes": 21814321,
+        "sha256": "1a75b7db65d3eae104c1742484bfeb741ec432d43fa19c9492e667481a3653df"
+      },
+      "dim/dim_mpnn_seed20270101_best.pt": {
+        "bytes": 27698993,
+        "sha256": "a225c15dec011cfae259f7b6dbd38ef4c1d44abeaaee2f8a0830770372073424"
+      },
+      "dim/dim_mpnn_seed20270102_best.pt": {
+        "bytes": 27698993,
+        "sha256": "052181faef94bd521a0c48eb910bdfcea688b50e6739db8e9b1d98742138822c"
+      },
+      "dim/dim_mpnn_seed20270103_best.pt": {
+        "bytes": 27698993,
+        "sha256": "b99b8ddf621085ef09db78dbc11ae6dc956ca447407ffafc31539db6e9c43f74"
+      },
+      "dim/dim_transformer_seed20270101_best.pt": {
+        "bytes": 30328729,
+        "sha256": "61278efd6e70eea37e25bff507b2722bc3abcf2f6f3e6fedb1579a4efeadcd9c"
+      },
+      "dim/dim_transformer_seed20270102_best.pt": {
+        "bytes": 30328729,
+        "sha256": "451553a9a0cf0f8e99be8ae932aa4e55afe7a4bd718dc58619cc0889be6ae1f6"
+      },
+      "dim/dim_transformer_seed20270103_best.pt": {
+        "bytes": 30328729,
+        "sha256": "4a33605f7b80dfe08afbb7a2626c319e0d09c7db21693d4b19fe45ca857e3e56"
+      }
+    },
+    "spacetime_o1": {
+      "spacetime_o1/spacetime_motif_s20270101/ckpt_best.pt": {
+        "bytes": 21886385,
+        "sha256": "214f4f470166585149c0e2c8677c38cc910110dbee92513eb16236f5de7b0a3d"
+      },
+      "spacetime_o1/spacetime_motif_s20270102/ckpt_best.pt": {
+        "bytes": 21904433,
+        "sha256": "407111f655ad8f183c3ba2ca24f3813ea0bc9add9e9b0cd628b959fa27238b31"
+      },
+      "spacetime_o1/spacetime_motif_s20270103/ckpt_best.pt": {
+        "bytes": 21832049,
+        "sha256": "e8c61a9dd520e3d31cd8ab2dd15456d230882acb77222b262206bc8335fb5ce8"
+      },
+      "spacetime_o1/spacetime_mpnn_s20270101/ckpt_best.pt": {
+        "bytes": 27771057,
+        "sha256": "93ce26fa878f054eb4b0c094fa8eece8509fae2b24a4b94f89ab95d7ae144cff"
+      },
+      "spacetime_o1/spacetime_mpnn_s20270102/ckpt_best.pt": {
+        "bytes": 27789105,
+        "sha256": "c2914a7faad6615ca6febc9043281da4a0a6b8ef90012633a18e3045c6f17702"
+      },
+      "spacetime_o1/spacetime_mpnn_s20270103/ckpt_best.pt": {
+        "bytes": 27789105,
+        "sha256": "fa1730447655d5bbeb6a226e4c9b878dad37167b5880326b2131e263ed0390fc"
+      },
+      "spacetime_o1/spacetime_transformer_s20270101/ckpt_best.pt": {
+        "bytes": 30418841,
+        "sha256": "69ef1edb0568c6ecd74657b97b90cafb3b212c29a3690517cef597a12d6e2572"
+      },
+      "spacetime_o1/spacetime_transformer_s20270102/ckpt_best.pt": {
+        "bytes": 30418841,
+        "sha256": "c7b5c72433c87ef078ad69303927aa24a39c156e200f91d79f912c48bdc0e5a4"
+      },
+      "spacetime_o1/spacetime_transformer_s20270103/ckpt_best.pt": {
+        "bytes": 30418841,
+        "sha256": "520def38a91dc44189dcfdb0a1d1da88660674c4380c431bd9d8eb2551d53705"
+      }
+    }
+  },
+  "order4_frozen_rules_and_receipt": {
+    "o4_short_rule_plan44_intervals.json": {
+      "bytes": 12342,
+      "sha256": "5899a030cd15065e115a43191d2e7f9bcaff2993404eeb2feee93fd9d151c8eb"
+    },
+    "o4_short_rule_strict_k5.json": {
+      "bytes": 12169,
+      "sha256": "1341c0f377d9c89423f7c2fa35abb62d6b1295fabcdbaa200697f3c8a6b4280c"
+    },
+    "order4_top_certified_fakes_adjs.npz": {
+      "bytes": 1153658,
+      "sha256": "20348a78be62286d5a58fdeefdcfe90fda791fe20f0ecf76815c75ca1940eacc"
+    },
+    "r8_order_4_raw.json": {
+      "bytes": 234075,
+      "sha256": "7ecbf80ce64c23da322ac1d38baf9da8922c989d1b04b176ad2cb8a7b027ae1f"
+    }
+  },
+  "schema": "physproof-r8-order-freeze-manifest/v1",
+  "sealed_exam_expected_sha256": {
+    "bundle_sha256": "d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57",
+    "r8_order_exam_worlds.py": "c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5",
+    "trap4_twin_generators.py": "2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386"
+  },
+  "val_selected_primary_models": {
+    "O1_best_simple": "logistic_l2_0p01_35",
+    "O1_motif_primary": "motif (3-seed mean & motif_ens_logit)",
+    "O1_pure_adjacency_primary": "mpnn (3-seed mean & mpnn_ens_logit)",
+    "O1_pure_adjacency_secondary": "transformer (3-seed mean & transformer_ens_logit)",
+    "O2_best_simple": "sparse_patterns_le6 (and f2_map4b)",
+    "O2_neural_primary": "mpnn (3-seed mean & mpnn_ens_logit; Stage-2 note: simple already beat every neural ensemble)",
+    "O3_best_simple": "ridge_l2_0p01_35",
+    "O3_neural_primary": "mpnn (3-seed mean & mpnn_ens_logit)",
+    "O4_primary_rule": "o4_short_rule_strict_k5.json (already failed O4 retention & ORDER-4 adversarial survival)",
+    "O4_secondary_rule": "o4_short_rule_plan44_intervals.json (already failed O4 retention & ORDER-4 adversarial survival)"
+  }
+}
