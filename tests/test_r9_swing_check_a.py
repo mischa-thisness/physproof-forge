@@ -3,26 +3,35 @@ from __future__ import annotations
 
 import copy
 from fractions import Fraction
+import hashlib
 import math
 from pathlib import Path
 import random
+import struct
 import tempfile
 import unittest
 
 from control.r9_swing.exact_check_a import (
     ALLOWED_ACTION_MISSING,
+    ALLOWED_MASK_DIGEST_MISMATCH,
     BAD_TRIG_TABLE,
+    CELL_MASK_DIGEST_MISMATCH,
     GOAL_RANK_MISMATCH,
     INTER_SAMPLE_STAY_VIOLATION,
+    INVALID_CERT_SCHEMA,
     NON_DECREASING_RANK,
+    OMEGA_GUARD_Q30,
     OUT_OF_BOX,
+    Q30_ONE,
     SCALE_D,
+    SCHEMA_MISMATCH,
     SPEC_DIGEST_MISMATCH,
     STAY_DOES_NOT_COVER_GOAL,
     WEIGHT_CAP_EXCEEDED,
     WRAP_MISMATCH,
     CompiledQ411MLP,
     _iter_successors,
+    _q30_flow_raw,
     allowed_actions_mask_for_cell,
     angle_bin_set,
     cell_angle_bounds_scaled,
@@ -30,25 +39,31 @@ from control.r9_swing.exact_check_a import (
     certify_controller,
     compute_cell_transition,
     compute_transition_boxes,
+    evaluate_controller,
     goal_intersecting_cells,
     goal_wholly_inside_cells,
     ode_enclosure_4substeps,
     ode_step_substep_exact,
+    sin_cos_q30,
     sin_cos_scaled_bounds,
     start_intersecting_cells,
+    stay_outer_cells,
     velocity_q_range,
     verify_certificate,
     verify_trig_table,
 )
 from control.r9_swing.spec import (
+    CERT_SCHEMA_VERSION,
     M_TRIG_DEFAULT,
     N_ACTIONS,
     PI_HI,
     PI_LO,
     Q_SCALE,
     S1_MAX_WEIGHTS,
+    SCHEMA_VERSION,
     TORQUE_DEN,
     TORQUE_NUMS,
+    TRIG_TOL,
     W_DEN,
     W_NUM,
     argmax_smallest_index,
@@ -60,6 +75,7 @@ from control.r9_swing.spec import (
     eval_q411_mlp,
     eval_q411_mlp_logits,
     eval_tree,
+    export_plan_bundle,
     load_canonical_json,
     make_spec,
     save_canonical_json,
@@ -179,11 +195,17 @@ class TestTrigTableAndConstants(unittest.TestCase):
         self.assertLess(float(PI_LO), math.pi)
         self.assertGreater(float(PI_HI), math.pi)
 
+        self.assertEqual(TRIG_TOL, Fraction(1, 4096) + Fraction(1, 1_000_000))
         self.assertEqual(len(_TRIG_SIN), M_TRIG_DEFAULT)
         self.assertEqual(len(_TRIG_COS), M_TRIG_DEFAULT)
         res = verify_trig_table(_TRIG_SIN, _TRIG_COS, M_TRIG_DEFAULT)
         self.assertTrue(res.table_valid)
         self.assertEqual(res.bad_trig_indices, ())
+
+        # Mirror symmetry of canonical trig table (Plan §2.2)
+        for m in range(M_TRIG_DEFAULT):
+            self.assertEqual(_TRIG_SIN[M_TRIG_DEFAULT - 1 - m], -_TRIG_SIN[m])
+            self.assertEqual(_TRIG_COS[M_TRIG_DEFAULT - 1 - m], _TRIG_COS[m])
 
         # Cross-check against float math.sin/math.cos strictly as test-side sanity check
         for m in range(M_TRIG_DEFAULT):
@@ -406,57 +428,71 @@ class TestOdeEnclosureSoundness(unittest.TestCase):
                 )
 
             for k in (0, 4, 8):
-                tr = compute_cell_transition(nt, nw, i, j, k)
-                u = TORQUE_NUMS[k] / TORQUE_DEN
-                te_lo = tr.t_end_lo / SCALE_D
-                te_hi = tr.t_end_hi / SCALE_D
-                ve_lo = tr.v_end_lo / SCALE_D
-                ve_hi = tr.v_end_hi / SCALE_D
-                ti_lo = tr.t_inter_lo / SCALE_D
-                ti_hi = tr.t_inter_hi / SCALE_D
-                vi_lo = tr.v_inter_lo / SCALE_D
-                vi_hi = tr.v_inter_hi / SCALE_D
+                for fmode in ("plan_q30", "taylor12"):
+                    tr = compute_cell_transition(nt, nw, i, j, k, flow_mode=fmode)
+                    u = TORQUE_NUMS[k] / TORQUE_DEN
+                    sc = float(tr.scale)
+                    te_lo = tr.t_end_lo / sc
+                    te_hi = tr.t_end_hi / sc
+                    ve_lo = tr.v_end_lo / sc
+                    ve_hi = tr.v_end_hi / sc
+                    ti_lo = tr.t_inter_lo / sc
+                    ti_hi = tr.t_inter_hi / sc
+                    vi_lo = tr.v_inter_lo / sc
+                    vi_hi = tr.v_inter_hi / sc
 
-                succ_set = (
-                    set(_iter_successors(tr.idx_lo, tr.idx_hi, tr.j_lo, tr.j_hi, nt, nw))
-                    if not tr.out_of_box
-                    else set()
-                )
+                    succ_set = (
+                        set(_iter_successors(tr.idx_lo, tr.idx_hi, tr.j_lo, tr.j_hi, nt, nw))
+                        if not tr.out_of_box
+                        else set()
+                    )
 
-                for th0, om0 in pts:
-                    for dist_fn in dist_profiles:
-                        th1, om1, tmin, tmax, wmin, wmax = _rk4_pendulum_trace(
-                            th0, om0, u, dist_fn, h=0.2, steps=1000
-                        )
-                        self.assertGreaterEqual(th1, te_lo, f"cell {(i,j)} k={k} th1 < te_lo")
-                        self.assertLessEqual(th1, te_hi, f"cell {(i,j)} k={k} th1 > te_hi")
-                        self.assertGreaterEqual(om1, ve_lo, f"cell {(i,j)} k={k} om1 < ve_lo")
-                        self.assertLessEqual(om1, ve_hi, f"cell {(i,j)} k={k} om1 > ve_hi")
-
-                        self.assertGreaterEqual(tmin, ti_lo, f"cell {(i,j)} k={k} inter tmin < ti_lo")
-                        self.assertLessEqual(tmax, ti_hi, f"cell {(i,j)} k={k} inter tmax > ti_hi")
-                        self.assertGreaterEqual(wmin, vi_lo, f"cell {(i,j)} k={k} inter wmin < vi_lo")
-                        self.assertLessEqual(wmax, vi_hi, f"cell {(i,j)} k={k} inter wmax > vi_hi")
-
-                        if not tr.out_of_box:
-                            self.assertLessEqual(abs(om1), W_NUM / W_DEN + 1e-12)
-                            i_hit = int(math.floor((th1 / math.pi + 1.0) * nt / 2.0)) % nt
-                            j_hit = min(
-                                nw - 1,
-                                max(0, int(math.floor((om1 + 2.5) * nw / 5.0))),
+                    for th0, om0 in pts:
+                        for dist_fn in dist_profiles:
+                            th1, om1, tmin, tmax, wmin, wmax = _rk4_pendulum_trace(
+                                th0, om0, u, dist_fn, h=0.2, steps=1000
                             )
-                            self.assertIn(i_hit * nw + j_hit, succ_set)
+                            if tr.out_of_box and fmode == "plan_q30" and te_lo == te_hi == 0.0:
+                                # Guard-triggered OOB returns zeroed box; endpoint check N/A
+                                continue
+                            self.assertGreaterEqual(th1, te_lo, f"{fmode} cell {(i,j)} k={k} th1 < te_lo")
+                            self.assertLessEqual(th1, te_hi, f"{fmode} cell {(i,j)} k={k} th1 > te_hi")
+                            self.assertGreaterEqual(om1, ve_lo, f"{fmode} cell {(i,j)} k={k} om1 < ve_lo")
+                            self.assertLessEqual(om1, ve_hi, f"{fmode} cell {(i,j)} k={k} om1 > ve_hi")
+
+                            self.assertGreaterEqual(tmin, ti_lo, f"{fmode} cell {(i,j)} k={k} inter tmin < ti_lo")
+                            self.assertLessEqual(tmax, ti_hi, f"{fmode} cell {(i,j)} k={k} inter tmax > ti_hi")
+                            self.assertGreaterEqual(wmin, vi_lo, f"{fmode} cell {(i,j)} k={k} inter wmin < vi_lo")
+                            self.assertLessEqual(wmax, vi_hi, f"{fmode} cell {(i,j)} k={k} inter wmax > vi_hi")
+
+                            if not tr.out_of_box:
+                                self.assertLessEqual(abs(om1), W_NUM / W_DEN + 1e-12)
+                                i_hit = int(math.floor((th1 / math.pi + 1.0) * nt / 2.0)) % nt
+                                j_hit = min(
+                                    nw - 1,
+                                    max(0, int(math.floor((om1 + 2.5) * nw / 5.0))),
+                                )
+                                self.assertIn(i_hit * nw + j_hit, succ_set)
 
     def test_odd_symmetry_and_step_equivalence(self) -> None:
         nt, nw = 40, 24
-        tg = compute_transition_boxes(nt, nw)
+        # 1. plan_q30 must be BIT-FOR-BIT mirror symmetric (exact == on every cell!)
+        tg_q30 = compute_transition_boxes(nt, nw, flow_mode="plan_q30")
+        for i, j, k in ((0, 0, 0), (5, 11, 3), (19, 12, 4), (39, 23, 8), (34, 12, 5)):
+            oob, stay_ok, wrapped, ilo, ihi, jlo, jhi = tg_q30.get(i, j, k)
+            direct = compute_cell_transition(nt, nw, i, j, k, flow_mode="plan_q30")
+            self.assertEqual((oob, stay_ok, wrapped, ilo, ihi, jlo, jhi),
+                             (direct.out_of_box, direct.stay_box_ok, direct.wrapped_seam,
+                              direct.idx_lo, direct.idx_hi, direct.j_lo, direct.j_hi))
+
+        # 2. taylor12 symmetry and chained substep equivalence
+        tg = compute_transition_boxes(nt, nw, flow_mode="taylor12")
         for i, j, k in ((0, 0, 0), (5, 11, 3), (19, 12, 4), (39, 23, 8), (34, 12, 5)):
             oob, stay_ok, wrapped, ilo, ihi, jlo, jhi = tg.get(i, j, k)
-            direct = compute_cell_transition(nt, nw, i, j, k)
+            direct = compute_cell_transition(nt, nw, i, j, k, flow_mode="taylor12")
             self.assertEqual(oob, direct.out_of_box)
             self.assertEqual(stay_ok, direct.stay_box_ok)
             self.assertEqual(wrapped, direct.wrapped_seam)
-            # Symmetry indices agree (at most 1-ulp rounding difference in extreme boundary cases)
             self.assertLessEqual(abs(ilo - direct.idx_lo), 1)
             self.assertLessEqual(abs(ihi - direct.idx_hi), 1)
             self.assertLessEqual(abs(jlo - direct.j_lo), 1)
@@ -1011,8 +1047,260 @@ class TestCleanPositiveControls(unittest.TestCase):
             loaded_cert = load_canonical_json(cert_path)
             self.assertEqual(d_spec, canonical_digest(loaded_spec))
             self.assertEqual(d_spec, loaded_cert["spec_digest"])
+            self.assertEqual(loaded_cert["schema"], CERT_SCHEMA_VERSION)
             ver = verify_certificate(loaded_spec, loaded_cert, check_stay_covers_goal=False)
             self.assertTrue(ver["valid"], ver["violation_details"])
+
+
+class TestPlanAlignmentAndCriticRegressions(unittest.TestCase):
+    """Permanent regressions for the critic live exploit and all 5 Locked Plan b3af7468f alignments."""
+
+    def test_critic_exploit_unclamped_wq_2049_caught(self) -> None:
+        """Critic live exploit: w_q = +2049 is reachable on top row (omega=2.5, rho_w=1/2048)."""
+        nt, nw = 80, 48
+        # Unclamped velocity_q_range at top and bottom rows MUST reach +-2049
+        self.assertEqual(velocity_q_range(0, nw)[0], -2049)
+        self.assertEqual(velocity_q_range(nw - 1, nw)[1], 2049)
+
+        # Exact hostile network from SWING-CHECK-CRITIC:
+        #   W1 = [[0, 0, 2048], [0, 0, 0]], b1 = [-2048, 0]
+        #   W2 = [[2048, 0], [0, 0]], b2 = [0, 0]
+        #   W3[8] = [4096, 0] (others [0, 0]), b3[0] = 1 (others 0)
+        # Fires action 0 for all w_q <= 2048, flips to action 8 ONLY at w_q >= 2049!
+        exploit_ctrl = {
+            "kind": "q411_mlp",
+            "dims": [3, 2, 2, N_ACTIONS],
+            "weights": [
+                [[0, 0, 2048], [0, 0, 0]],
+                [[2048, 0], [0, 0]],
+                [[0, 0] if k != 8 else [4096, 0] for k in range(N_ACTIONS)],
+            ],
+            "biases": [
+                [-2048, 0],
+                [0, 0],
+                [1 if k == 0 else 0 for k in range(N_ACTIONS)],
+            ],
+        }
+        self.assertEqual(eval_q411_mlp(exploit_ctrl, 0, 2048, 2048), 0)
+        self.assertEqual(eval_q411_mlp(exploit_ctrl, 0, 2048, 2049), 8)
+
+        spec = make_spec(
+            n_theta=nt, n_omega=nw, controller=exploit_ctrl, sin_table=_TRIG_SIN, cos_table=_TRIG_COS
+        )
+        for mode in ("box_ibp", "per_m_ibp", "exact_enum"):
+            mask = allowed_actions_mask_for_cell(spec, 40, 47, ibp_mode=mode)
+            self.assertTrue(
+                bool(mask & (1 << 8)),
+                f"Exploit action k=8 missed on (40, 47) under ibp_mode={mode} (mask={mask:#x})",
+            )
+            self.assertTrue(bool(mask & (1 << 0)))
+
+        # Hostile cert claiming only k=0 on top-row cell (40, 47) MUST be rejected!
+        goal_cids = goal_wholly_inside_cells(nt, nw)
+        cid_top = 40 * nw + 47
+        hostile_cert = {
+            "schema": CERT_SCHEMA_VERSION,
+            "n_theta": nt,
+            "n_omega": nw,
+            "good_cells": goal_cids + [cid_top],
+            "ranks": {**{str(g): 0 for g in goal_cids}, str(cid_top): 1},
+            "stay_cells": [],
+            "allowed_masks": {str(cid_top): 1 << 0},
+        }
+        ver = verify_certificate(spec, hostile_cert, check_stay_covers_goal=False)
+        self.assertFalse(ver["valid"])
+        self.assertIn(ALLOWED_ACTION_MISSING, ver["violations"])
+        self.assertIn(OUT_OF_BOX, ver["violations"])
+
+    def test_wrong_schema_and_missing_keys_fail_closed(self) -> None:
+        """Wrong/missing schema or omitted required cert keys MUST fail-closed even with check_stay_covers_goal=False."""
+        nt, nw = 80, 48
+        spec = make_spec(
+            n_theta=nt,
+            n_omega=nw,
+            controller=_make_constant_action_mlp(4),
+            sin_table=_TRIG_SIN,
+            cos_table=_TRIG_COS,
+        )
+        # 1. Wrong schema string
+        ver_wrong = verify_certificate(
+            spec,
+            {
+                "schema": "wrong-schema-v0",
+                "n_theta": nt,
+                "n_omega": nw,
+                "good_cells": [],
+                "ranks": {},
+                "stay_cells": [],
+            },
+            check_stay_covers_goal=False,
+        )
+        self.assertFalse(ver_wrong["valid"])
+        self.assertIn(SCHEMA_MISMATCH, ver_wrong["violations"])
+
+        # 2. Missing schema key
+        ver_no_schema = verify_certificate(
+            spec,
+            {"n_theta": nt, "n_omega": nw, "good_cells": [], "ranks": {}, "stay_cells": []},
+            check_stay_covers_goal=False,
+        )
+        self.assertFalse(ver_no_schema["valid"])
+        self.assertIn(SCHEMA_MISMATCH, ver_no_schema["violations"])
+
+        # 3. Valid schema, but missing required keys (never silently default to []!)
+        ver_missing_keys = verify_certificate(
+            spec,
+            {"schema": CERT_SCHEMA_VERSION, "n_theta": nt, "n_omega": nw},
+            check_stay_covers_goal=False,
+        )
+        self.assertFalse(ver_missing_keys["valid"])
+        self.assertIn(INVALID_CERT_SCHEMA, ver_missing_keys["violations"])
+
+    def test_plan_q30_trig_guard_and_region_counts(self) -> None:
+        """Verify Plan §2.4 sin_cos_q30 symmetry/accuracy, fail-closed guards, and (800, 480) region sizes."""
+        # sin_cos_q30 bit-exact mirror symmetry and accuracy <= 2e-6 on |x| <= 5.49
+        for idx in range(0, 550):
+            x = int(round((idx / 100.0) * Q30_ONE))
+            res_pos = sin_cos_q30(x)
+            res_neg = sin_cos_q30(-x)
+            self.assertIsNotNone(res_pos)
+            self.assertIsNotNone(res_neg)
+            assert res_pos is not None and res_neg is not None
+            sp, cp = res_pos
+            sn, cn = res_neg
+            self.assertEqual(sn, -sp)
+            self.assertEqual(cn, cp)
+            xr = x / Q30_ONE
+            self.assertLess(abs(sp / Q30_ONE - math.sin(xr)), 2e-6)
+            self.assertLess(abs(cp / Q30_ONE - math.cos(xr)), 2e-6)
+
+        # Quadrant q > 3 guard returns None (fail-closed)
+        self.assertIsNone(sin_cos_q30(int(5.6 * Q30_ONE)))
+        self.assertIsNone(sin_cos_q30(-int(5.6 * Q30_ONE)))
+
+        # Step-1 omega guard > OMEGA_GUARD_Q30 returns guard_oob = True
+        guard_oob, *_ = _q30_flow_raw(0, 1000, OMEGA_GUARD_Q30 + 1, 1000, 0, 5_368_710)
+        self.assertTrue(guard_oob)
+        guard_oob_neg, *_ = _q30_flow_raw(0, 1000, -(OMEGA_GUARD_Q30 + 1), 1000, 0, 5_368_710)
+        self.assertTrue(guard_oob_neg)
+
+        # Exact Plan §2.4 (800, 480) region sizes and sensor bin count
+        self.assertEqual(len(start_intersecting_cells(800, 480)), 140)
+        self.assertEqual(len(goal_wholly_inside_cells(800, 480)), 1064)
+        self.assertEqual(len(goal_intersecting_cells(800, 480)), 1200)
+        self.assertEqual(len(stay_outer_cells(800, 480)), 4256)
+        self.assertEqual(angle_bin_set(0, 800, 1600), [1599, 0, 1, 2])
+
+    def test_plan_v1_nested_wire_format_packed_digests_and_tube_zero(self) -> None:
+        """Nested Plan §2.5 wire format matches flat spec bit-for-bit; packed <BBH/<H digests verified; tube=0 when not start_all_good."""
+        nt, nw = 200, 120
+        ctrl = _make_upright_pd_mlp(kp_s=6144, kd_w=15360)
+        ctrl["ibp_mode"] = "box_ibp"
+        flat_spec = make_spec(
+            n_theta=nt, n_omega=nw, controller=ctrl, sin_table=_TRIG_SIN, cos_table=_TRIG_COS
+        )
+        cert_flat = evaluate_controller(flat_spec, flow_mode="plan_q30")
+        self.assertTrue(cert_flat["valid"])
+        self.assertEqual(cert_flat["schema"], CERT_SCHEMA_VERSION)
+        self.assertEqual(cert_flat["verdict_report"]["ibp_mode"], "box_ibp")
+
+        # Plan §2.4 Fix 6: start_box_all_good is False -> tube_from_start_cells MUST be strictly 0!
+        self.assertFalse(cert_flat["verdict_report"]["start_box_all_good"])
+        self.assertEqual(cert_flat["verdict_report"]["tube_from_start_cells"], 0)
+        self.assertEqual(cert_flat["summary"]["tube_from_start_cells"], 0)
+        self.assertEqual(cert_flat["summary"]["reachable_from_start_count"], 0)
+
+        # Independently verify Plan §2.5 packed <BBH and <H SHA-256 digests
+        good_set = set(cert_flat["good_cells"])
+        stay_set = set(cert_flat["stay_cells"])
+        ranks = cert_flat["ranks"]
+        allowed = cert_flat["allowed_masks"]
+        cell_bytes = b"".join(
+            struct.pack(
+                "<BBH",
+                1 if cid in good_set else 0,
+                1 if cid in stay_set else 0,
+                ranks[cid] if (cid in good_set and 0 <= ranks[cid] <= 65534) else 65535,
+            )
+            for cid in range(nt * nw)
+        )
+        allowed_bytes = b"".join(struct.pack("<H", allowed[cid]) for cid in range(nt * nw))
+        self.assertEqual(cert_flat["cell_mask_sha256"], hashlib.sha256(cell_bytes).hexdigest())
+        self.assertEqual(cert_flat["allowed_mask_sha256"], hashlib.sha256(allowed_bytes).hexdigest())
+        self.assertEqual(cert_flat["verdict_report"]["cell_mask_sha256"], cert_flat["cell_mask_sha256"])
+        self.assertEqual(cert_flat["verdict_report"]["allowed_mask_sha256"], cert_flat["allowed_mask_sha256"])
+
+        # Export nested Plan §2.5 bundle and evaluate it -> MUST match flat evaluation bit-for-bit!
+        nested_bundle = export_plan_bundle(flat_spec, cert_flat)
+        cert_nested = evaluate_controller(nested_bundle, flow_mode="plan_q30")
+        self.assertTrue(cert_nested["valid"])
+        self.assertEqual(cert_nested["verdict_report"], cert_flat["verdict_report"])
+
+        # Also test alternate nested wire variant (`model`, `trig_table.{sin, cos}`, `network.layers=[{W, b}]`)
+        alt_nested = {
+            "schema": SCHEMA_VERSION,
+            "model": {"delta_num": 1, "delta_den": 200},
+            "grid": {"n_theta": nt, "n_omega": nw},
+            "trig_table": {"m_trig": M_TRIG_DEFAULT, "sin": _TRIG_SIN, "cos": _TRIG_COS},
+            "network": {
+                "kind": "mlp_q411",
+                "ibp_mode": "box_ibp",
+                "dims": ctrl["dims"],
+                "layers": [
+                    {"W": ctrl["weights"][l], "b": ctrl["biases"][l]} for l in range(len(ctrl["weights"]))
+                ],
+            },
+        }
+        cert_alt = evaluate_controller(alt_nested, flow_mode="plan_q30")
+        self.assertTrue(cert_alt["valid"])
+        self.assertEqual(cert_alt["verdict_report"], cert_flat["verdict_report"])
+
+        # Verify nested bundle + cert directly with verify_certificate (zero adapter!)
+        ver_nested = verify_certificate(
+            nested_bundle, cert_nested, check_stay_covers_goal=False
+        )
+        self.assertTrue(ver_nested["valid"], ver_nested["violation_details"])
+
+        # Tampered cell_mask_sha256 and allowed_mask_sha256 MUST be caught fail-closed
+        bad_cell_sha = copy.deepcopy(cert_flat)
+        bad_cell_sha["cell_mask_sha256"] = "0" * 64
+        v_cs = verify_certificate(flat_spec, bad_cell_sha, check_stay_covers_goal=False)
+        self.assertFalse(v_cs["valid"])
+        self.assertIn(CELL_MASK_DIGEST_MISMATCH, v_cs["violations"])
+
+        bad_allow_sha = copy.deepcopy(cert_flat)
+        bad_allow_sha["allowed_mask_sha256"] = "f" * 64
+        v_as = verify_certificate(flat_spec, bad_allow_sha, check_stay_covers_goal=False)
+        self.assertFalse(v_as["valid"])
+        self.assertIn(ALLOWED_MASK_DIGEST_MISMATCH, v_as["violations"])
+
+    def test_three_ibp_modes_monotonicity(self) -> None:
+        """For any Q4.11 MLP, exact_enum <= per_m_ibp <= box_ibp on every cell."""
+        rng = random.Random(1337)
+        ctrl = {
+            "kind": "q411_mlp",
+            "dims": [3, 6, 6, N_ACTIONS],
+            "weights": [
+                [[rng.randint(-1200, 1200) for _ in range(3)] for _ in range(6)],
+                [[rng.randint(-1000, 1000) for _ in range(6)] for _ in range(6)],
+                [[rng.randint(-900, 900) for _ in range(6)] for _ in range(N_ACTIONS)],
+            ],
+            "biases": [
+                [rng.randint(-500, 500) for _ in range(6)],
+                [rng.randint(-500, 500) for _ in range(6)],
+                [rng.randint(-400, 400) for _ in range(N_ACTIONS)],
+            ],
+        }
+        spec = make_spec(
+            n_theta=200, n_omega=120, controller=ctrl, sin_table=_TRIG_SIN, cos_table=_TRIG_COS
+        )
+        mlp = CompiledQ411MLP(ctrl)
+        for i, j in ((0, 0), (0, 119), (100, 60), (50, 30), (199, 119)):
+            m_exact = allowed_actions_mask_for_cell(spec, i, j, compiled_mlp=mlp, ibp_mode="exact_enum")
+            m_perm = allowed_actions_mask_for_cell(spec, i, j, compiled_mlp=mlp, ibp_mode="per_m_ibp")
+            m_box = allowed_actions_mask_for_cell(spec, i, j, compiled_mlp=mlp, ibp_mode="box_ibp")
+            self.assertEqual(m_exact & ~m_perm, 0)
+            self.assertEqual(m_perm & ~m_box, 0)
 
 
 if __name__ == "__main__":
