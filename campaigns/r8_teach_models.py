@@ -5307,6 +5307,61 @@ def train_premise_finder(
     mined_negs_per_ex: list[list[int]] = []
     rerank_train_pools: list[dict[str, Any]] = []
     ext_encoded_graphs: dict[str, EncodedGraph] = {}
+    streaming_rerank_pools: bool = False
+    train_stage_a_k: int = DEFAULT_RERANKER_POOL_SIZE
+
+    def _build_rerank_entries_for_goal(
+        ex: Mapping[str, Any],
+        g_obj: GoalRecord,
+        g_summ: ExprStructuralSummary,
+        pre_bm: Mapping[int, float] | None,
+    ) -> list[tuple[int | None, str, bool, tuple[float, ...], bool]] | None:
+        assert stage_a_shared is not None
+        all_gold_raw = (
+            ex["record"].get("used_theorems", ex["record"].get("used_theorems_raw", ()))
+            if ex["kind"] == "theorem"
+            else ex["record"].get("used_theorems_in_have_proof", ())
+        )
+        all_gold_set = frozenset(str(p).strip() for p in all_gold_raw if str(p).strip())
+        # STRICT ZERO SELECTION BIAS: never force out-of-pool positives into Stage-A reranker training!
+        cands = stage_a_shared.retrieve_candidates(
+            g_obj,
+            pool_size=train_stage_a_k,
+            goal_summary=g_summ,
+            precomputed_bm25=pre_bm,
+            forced_candidate_names=(),
+        )
+        entries: list[tuple[int | None, str, bool, tuple[float, ...], bool]] = []
+        has_natural_pos = False
+        for c in cands:
+            is_pos = c.premise.name in all_gold_set
+            if is_pos:
+                has_natural_pos = True
+            has_non_sf = (
+                c.corpus_idx is not None
+                and (c.bm25_score > 0.0 or c.two_step_score > 0.0 or c.features[13] > 0.0 or anonymized)
+            )
+            if c.corpus_idx is None and c.premise.name not in ext_encoded_graphs:
+                ext_encoded_graphs[c.premise.name] = encode_record_for_arch(
+                    "hybrid_reranker",
+                    c.premise,
+                    vocab,
+                    config=config,
+                    const_map=anon_const_map,
+                    lit_map=anon_lit_map,
+                )
+            entries.append((c.corpus_idx, c.premise.name, is_pos, c.features, has_non_sf))
+        if has_natural_pos and len(entries) >= 2:
+            for _ci, _nm, is_pos, feats_e, _has_sf in entries:
+                if not is_pos:
+                    if feats_e[18] > 0.0 or feats_e[20] > 0.0:
+                        mine_stats["same_module"] += 1
+                    elif feats_e[11] > 0.0:
+                        mine_stats["two_step_distractors"] += 1
+                    else:
+                        mine_stats["baseline_distractors"] += 1
+            return entries
+        return None
 
     if arch == "hybrid_reranker":
         # Train & val modules are strictly disjoint, so one StageACandidateRetriever serves both cleanly!
@@ -5318,104 +5373,75 @@ def train_premise_finder(
             allow_external_same_file=(not anonymized),
             prebuilt_cand_summaries=precomputed_cand_summaries,
         )
-        train_goal_objs = [coerce_goal_record(ex["record"]) for ex in train_examples]
-        train_goal_summs: list[ExprStructuralSummary] = []
-        for ex, g in zip(train_examples, train_goal_objs):
-            if ex["kind"] == "theorem":
-                p_idx_reuse = premise_name_to_idx.get(str(ex["record"].get("name", "")))
-                if p_idx_reuse is not None and precomputed_cand_summaries is not None:
-                    train_goal_summs.append(precomputed_cand_summaries[p_idx_reuse])
-                    continue
-            train_goal_summs.append(
-                extract_expr_structural_summary(g.expr_graph, g.constants, anonymized=anonymized)
-            )
-        pre_bm25_train = stage_a_shared.precompute_bm25_batch(
-            train_goal_objs,
-            train_goal_summs,
-            top_k=max(int(getattr(config, "candidate_pool_size", DEFAULT_RERANKER_POOL_SIZE)), 128),
-        )
         train_stage_a_k = max(int(getattr(config, "candidate_pool_size", DEFAULT_RERANKER_POOL_SIZE)), 128)
-        rerank_filtered_examples: list[dict[str, Any]] = []
-        rerank_filtered_goals: list[Any] = []
-        for ex, enc_g, g_obj, g_summ, pre_bm in zip(
-            train_examples, encoded_train_goals, train_goal_objs, train_goal_summs, pre_bm25_train
-        ):
-            all_gold_raw = (
-                ex["record"].get("used_theorems", ex["record"].get("used_theorems_raw", ()))
-                if ex["kind"] == "theorem"
-                else ex["record"].get("used_theorems_in_have_proof", ())
+        if len(train_examples) > 20_000:
+            # Large-corpus streaming mode (`corpus_v1_clean` ~80k+ goals): compute Stage-A pools
+            # on-the-fly in 512-goal micro-chunks to avoid 6+ GB upfront Python tuple bloat and
+            # keep peak host RAM safely under 12 GB on both Colab T4 and local workstations.
+            streaming_rerank_pools = True
+            gc.collect()
+            print(
+                f"[TEACH {generation} {arch}] streaming Stage-A ready: "
+                f"n_ex={len(train_examples)} corpus={len(corpus_records)} "
+                f"setup_min={(time.perf_counter() - t_wall_start) / 60.0:.2f}m",
+                file=sys.stderr,
+                flush=True,
             )
-            all_gold_set = frozenset(str(p).strip() for p in all_gold_raw if str(p).strip())
-            # STRICT ZERO SELECTION BIAS: never force out-of-pool positives into Stage-A reranker training!
-            # Train strictly on natural Stage-A top-M candidate pools matching eval distribution 1:1.
-            cands = stage_a_shared.retrieve_candidates(
-                g_obj,
-                pool_size=train_stage_a_k,
-                goal_summary=g_summ,
-                precomputed_bm25=pre_bm,
-                forced_candidate_names=(),
-            )
-            entries: list[tuple[int | None, str, bool, tuple[float, ...], bool]] = []
-            has_natural_pos = False
-            for c in cands:
-                is_pos = c.premise.name in all_gold_set
-                if is_pos:
-                    has_natural_pos = True
-                # Non-same-file signal exists if candidate came from BM25, TwoStep, or NameMatch (in-corpus)
-                has_non_sf = (
-                    c.corpus_idx is not None
-                    and (c.bm25_score > 0.0 or c.two_step_score > 0.0 or c.features[13] > 0.0 or anonymized)
+        else:
+            train_goal_objs = [coerce_goal_record(ex["record"]) for ex in train_examples]
+            train_goal_summs: list[ExprStructuralSummary] = []
+            for ex, g in zip(train_examples, train_goal_objs):
+                if ex["kind"] == "theorem":
+                    p_idx_reuse = premise_name_to_idx.get(str(ex["record"].get("name", "")))
+                    if p_idx_reuse is not None and precomputed_cand_summaries is not None:
+                        train_goal_summs.append(precomputed_cand_summaries[p_idx_reuse])
+                        continue
+                train_goal_summs.append(
+                    extract_expr_structural_summary(g.expr_graph, g.constants, anonymized=anonymized)
                 )
-                if c.corpus_idx is None and c.premise.name not in ext_encoded_graphs:
-                    ext_encoded_graphs[c.premise.name] = encode_record_for_arch(
-                        "hybrid_reranker",
-                        c.premise,
-                        vocab,
-                        config=config,
-                        const_map=anon_const_map,
-                        lit_map=anon_lit_map,
-                    )
-                entries.append((c.corpus_idx, c.premise.name, is_pos, c.features, has_non_sf))
-            if has_natural_pos and len(entries) >= 2:
-                for _ci, _nm, is_pos, feats_e, has_non_sf in entries:
-                    if not is_pos:
-                        if feats_e[18] > 0.0 or feats_e[20] > 0.0:
-                            mine_stats["same_module"] += 1
-                        elif feats_e[11] > 0.0:
-                            mine_stats["two_step_distractors"] += 1
-                        else:
-                            mine_stats["baseline_distractors"] += 1
-                rerank_filtered_examples.append(ex)
-                rerank_filtered_goals.append(enc_g)
-                rerank_train_pools.append({"entries": entries, "in_corp_golds": list(ex["gold_names"])})
-
-        # Fallback only for degenerate tiny toy datasets where natural Stage-A missed every positive
-        if not rerank_train_pools:
+            pre_bm25_train = stage_a_shared.precompute_bm25_batch(
+                train_goal_objs,
+                train_goal_summs,
+                top_k=train_stage_a_k,
+            )
+            rerank_filtered_examples: list[dict[str, Any]] = []
+            rerank_filtered_goals: list[Any] = []
             for ex, enc_g, g_obj, g_summ, pre_bm in zip(
                 train_examples, encoded_train_goals, train_goal_objs, train_goal_summs, pre_bm25_train
             ):
-                in_corp_golds = list(ex["gold_names"])
-                cands = stage_a_shared.retrieve_candidates(
-                    g_obj,
-                    pool_size=train_stage_a_k,
-                    goal_summary=g_summ,
-                    precomputed_bm25=pre_bm,
-                    forced_candidate_names=in_corp_golds[:4],
-                )
-                gold_set = frozenset(in_corp_golds)
-                entries = [
-                    (c.corpus_idx, c.premise.name, c.premise.name in gold_set, c.features, c.corpus_idx is not None)
-                    for c in cands
-                ]
-                if any(e[2] for e in entries):
+                entries = _build_rerank_entries_for_goal(ex, g_obj, g_summ, pre_bm)
+                if entries is not None:
                     rerank_filtered_examples.append(ex)
                     rerank_filtered_goals.append(enc_g)
-                    rerank_train_pools.append({"entries": entries, "in_corp_golds": in_corp_golds})
+                    rerank_train_pools.append({"entries": entries, "in_corp_golds": list(ex["gold_names"])})
 
-        train_examples = rerank_filtered_examples
-        encoded_train_goals = rerank_filtered_goals
-        del train_goal_objs, train_goal_summs, pre_bm25_train
-        gc.collect()
+            # Fallback only for degenerate tiny toy datasets where natural Stage-A missed every positive
+            if not rerank_train_pools:
+                for ex, enc_g, g_obj, g_summ, pre_bm in zip(
+                    train_examples, encoded_train_goals, train_goal_objs, train_goal_summs, pre_bm25_train
+                ):
+                    in_corp_golds = list(ex["gold_names"])
+                    cands = stage_a_shared.retrieve_candidates(
+                        g_obj,
+                        pool_size=train_stage_a_k,
+                        goal_summary=g_summ,
+                        precomputed_bm25=pre_bm,
+                        forced_candidate_names=in_corp_golds[:4],
+                    )
+                    gold_set = frozenset(in_corp_golds)
+                    entries = [
+                        (c.corpus_idx, c.premise.name, c.premise.name in gold_set, c.features, c.corpus_idx is not None)
+                        for c in cands
+                    ]
+                    if any(e[2] for e in entries):
+                        rerank_filtered_examples.append(ex)
+                        rerank_filtered_goals.append(enc_g)
+                        rerank_train_pools.append({"entries": entries, "in_corp_golds": in_corp_golds})
+
+            train_examples = rerank_filtered_examples
+            encoded_train_goals = rerank_filtered_goals
+            del train_goal_objs, train_goal_summs, pre_bm25_train
+            gc.collect()
     else:
         stage_a_shared = None
         miner = HardNegativeMiner(corpus_records, anonymized=anonymized)
@@ -5539,14 +5565,51 @@ def train_premise_finder(
         py_rng.shuffle(order)
         model.train()
 
-        for b_start in range(0, n_ex, batch_size):
+        def _iter_epoch_batches() -> Iterable[tuple[list[int], dict[int, list[tuple[int | None, str, bool, tuple[float, ...], bool]]] | None]]:
+            nonlocal stopped_early_wall_limit
+            if streaming_rerank_pools:
+                assert stage_a_shared is not None
+                chunk_size = 512
+                for c_start in range(0, n_ex, chunk_size):
+                    if global_step >= target_total_steps:
+                        return
+                    if max_seconds is not None and (time.perf_counter() - t_wall_start) >= max_seconds:
+                        stopped_early_wall_limit = True
+                        return
+                    chunk_idxs = order[c_start : c_start + chunk_size]
+                    c_objs = [coerce_goal_record(train_examples[idx]["record"]) for idx in chunk_idxs]
+                    c_summs: list[ExprStructuralSummary] = []
+                    for idx, g_o in zip(chunk_idxs, c_objs):
+                        ex_i = train_examples[idx]
+                        if ex_i["kind"] == "theorem":
+                            p_i = premise_name_to_idx.get(str(ex_i["record"].get("name", "")))
+                            if p_i is not None and precomputed_cand_summaries is not None:
+                                c_summs.append(precomputed_cand_summaries[p_i])
+                                continue
+                        c_summs.append(
+                            extract_expr_structural_summary(g_o.expr_graph, g_o.constants, anonymized=anonymized)
+                        )
+                    c_bm25 = stage_a_shared.precompute_bm25_batch(c_objs, c_summs, top_k=train_stage_a_k)
+                    valid_idxs: list[int] = []
+                    chunk_pools: dict[int, list[tuple[int | None, str, bool, tuple[float, ...], bool]]] = {}
+                    for idx, g_o, g_s, pre_bm in zip(chunk_idxs, c_objs, c_summs, c_bm25):
+                        ent = _build_rerank_entries_for_goal(train_examples[idx], g_o, g_s, pre_bm)
+                        if ent is not None:
+                            valid_idxs.append(idx)
+                            chunk_pools[idx] = ent
+                    for b_off in range(0, len(valid_idxs), batch_size):
+                        yield valid_idxs[b_off : b_off + batch_size], chunk_pools
+            else:
+                for b_start in range(0, n_ex, batch_size):
+                    yield order[b_start : b_start + batch_size], None
+
+        for batch_indices, chunk_pool_map in _iter_epoch_batches():
             if global_step >= target_total_steps:
                 break
             if max_seconds is not None and (time.perf_counter() - t_wall_start) >= max_seconds:
                 stopped_early_wall_limit = True
                 break
 
-            batch_indices = order[b_start : b_start + batch_size]
             goal_batch_items = [encoded_train_goals[i] for i in batch_indices]
 
             optimizer.zero_grad(set_to_none=True)
@@ -5561,8 +5624,7 @@ def train_premise_finder(
                 aux_self_names: list[str] = []
 
                 for i in batch_indices:
-                    pool_info = rerank_train_pools[i]
-                    entries = pool_info["entries"]
+                    entries = chunk_pool_map[i] if chunk_pool_map is not None else rerank_train_pools[i]["entries"]
                     want_drop_sf = (not anonymized) and (py_rng.random() < float(config.same_file_dropout_p))
                     drop_sf = False
                     if want_drop_sf:
@@ -5754,7 +5816,54 @@ def train_premise_finder(
             loss_val = float(loss.detach().cpu().item())
             loss_history.append(loss_val)
 
+            if streaming_rerank_pools and (global_step == 1 or global_step % 100 == 0):
+                elapsed_min = (time.perf_counter() - t_wall_start) / 60.0
+                print(
+                    f"[TEACH {generation} {arch}] step={global_step}/{target_total_steps} "
+                    f"epoch={epoch} loss={loss_val:.4f} elapsed={elapsed_min:.1f}m",
+                    file=sys.stderr,
+                    flush=True,
+                )
+
             if ckpt_every > 0 and (global_step % ckpt_every == 0):
+                ckpt_val_r10 = max(0.0, best_val_recall10)
+                if streaming_rerank_pools:
+                    ckpt_val_r10, ckpt_val_mrr = _quick_eval_recall(k_val=10)
+                    model.train()
+                    print(
+                        f"[TEACH {generation} {arch}] ckpt step={global_step} "
+                        f"val_r10={ckpt_val_r10:.4f} val_mrr={ckpt_val_mrr:.4f} best={best_val_recall10:.4f}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    if ckpt_val_r10 >= best_val_recall10:
+                        best_val_recall10 = ckpt_val_r10
+                        best_meta = build_checkpoint_metadata(
+                            arch=arch,
+                            model=model,
+                            vocab=vocab,
+                            config=config,
+                            snapshot_commit=snapshot_commit,
+                            generation=generation,
+                            seed=seed,
+                            global_step=global_step,
+                            epoch=epoch,
+                            best_val_recall10=best_val_recall10,
+                            init_checkpoint_sha256=init_ckpt_sha,
+                        )
+                        save_checkpoint(
+                            ckpt_best_path,
+                            arch=arch,
+                            model=model,
+                            vocab=vocab,
+                            config=config,
+                            metadata=best_meta,
+                            optimizer=None,
+                            scheduler=None,
+                            anon_const_map=anon_const_map,
+                            anon_lit_map=anon_lit_map,
+                            train_usage_counts=train_usage_counts,
+                        )
                 latest_meta = build_checkpoint_metadata(
                     arch=arch,
                     model=model,
