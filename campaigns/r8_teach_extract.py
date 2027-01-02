@@ -2645,7 +2645,7 @@ unsafe def main (args : List String) : IO Unit := do
   if !modulesFile.isEmpty then
     let txt ← IO.FS.readFile modulesFile
     for rawLine in txt.splitOn "\n" do
-      let s := rawLine.trim
+      let s := String.ofList (rawLine.toList.filter (fun c => !c.isWhitespace))
       if !s.isEmpty then
         modules := modules.push s
   if outPath.isEmpty then
