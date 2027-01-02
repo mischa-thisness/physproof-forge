@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Order Alone: What Networks and Counting Can Tell (`campaigns/r8_order_*.py`, `docs/research/2027-01-01_r8_order_{plan,stage1_pilot_receipt,4_results,5e_report,exam_receipt}.md`):** networks and simple rules see only which event comes before which. Everything here is computed, not proved. Models, rules and pass marks were fixed before the exam was opened.
+  - *Spacetime or not?* Missed. On 31 kinds of orders, three types of networks err in 39 to 44 percent of cases, with both groups weighted alike, and the simple rule chosen beforehand in 49. Each of them takes at least one kind of fake for a spacetime every time. A rule that counts small patterns erred in 22 percent, but nobody had chosen it before the exam.
+  - *Flat or curved, in four dimensions?* Missed. Counting small patterns is right in 91.2 percent of cases, the best type of network in 88.3.
+  - *How many dimensions?* Passed. On 18 regions that were not in the training, one type of network is off by 0.17 on average and counting by 0.18. On two four-dimensional regions that contain a closed sphere, the same network is off by 1.0 and 0.6.
+  - *A short rule?* Missed. No rule with at most six patterns keeps enough of what the networks gain.
+  - *A search for fakes:* each of the five rules accepts between 44 and 71 percent of the 9,216 orders that were built to fool it. A fourth kind of fake was withdrawn, because it turned out to be two distant pieces of ordinary flat spacetime.
 - **Entropy and Surfaces on Lattices (`campaigns/r8_area_{instrument,breakers,search,decay}.py`, `docs/research/2027-01-01_r8_area_{plan,breakers_results,search_results,decay_results}.md`):** everything here is computed, not proved.
   - *Where entropy outgrows the surface:* for eight known kinds of lattices the entropy of a box grows faster than its surface up to the size we computed. For three of them the test fixed before the run failed, and growth showed only in a test chosen afterwards. Five systems used as a check stay flat.
   - *How large it can get:* a search over springs and free fermions with a gap and a reach of three sites. Every search without a fixed total strength ends at the limit it was given, so it finds no largest value.
