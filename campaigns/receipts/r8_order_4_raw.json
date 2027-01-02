@@ -1,4 +1,9 @@
 {
+  "active_cert_families": [
+    "cert_bipartite_high_f2",
+    "cert_kr3_high_f2",
+    "cert_post_bottleneck"
+  ],
   "adv_seeds": [
     20270401,
     20270402,
@@ -51,8 +56,148 @@
       "status": "failed_calibration_gate"
     }
   ],
+  "fake_definition": "not an even sprinkling of one connected region without holes, with round light cones (two far-apart regions in one flat spacetime give disconnected pieces, two thin sheets with a gap would also give two layers, and two cones tip-to-tip would give a universal post; the three remaining active certified families hold strictly relative to one connected region without holes)",
   "generated_at_utc": "2027-01-02T03:53:11Z",
   "kernel_authority": 0,
+  "lab7_finest_active_fakes_ranking": [
+    {
+      "artifact_key": "mpnn_ens_logit__cert_post_bottleneck",
+      "cert_family": "cert_post_bottleneck",
+      "f2": 0.2911549975562072,
+      "height": 31,
+      "interior_post_count": 3,
+      "mean_neural_p": 0.9767867246124983,
+      "min_neural_p": 0.975012240261206,
+      "n_components": 1,
+      "scores": {
+        "best_simple_lr35": 0.008912426688634612,
+        "motif_ens_logit": 0.9795315412570503,
+        "mpnn_ens_logit": 0.9758163923192383,
+        "o4_plan44_intervals": 0.8914615476413128,
+        "o4_strict_k5": 0.15130083769534416,
+        "transformer_ens_logit": 0.975012240261206
+      },
+      "source_target": "mpnn_ens_logit",
+      "top_component_sizes": [
+        1024
+      ]
+    },
+    {
+      "artifact_key": "mpnn_ens_logit__cert_bipartite_high_f2",
+      "cert_family": "cert_bipartite_high_f2",
+      "f2": 0.14460570931085043,
+      "height": 2,
+      "interior_post_count": 0,
+      "mean_neural_p": 0.973218452194574,
+      "min_neural_p": 0.9710757152439305,
+      "n_components": 1,
+      "scores": {
+        "best_simple_lr35": 0.8143820122124739,
+        "motif_ens_logit": 0.9766861426697885,
+        "mpnn_ens_logit": 0.9710757152439305,
+        "o4_plan44_intervals": 0.09505901698457904,
+        "o4_strict_k5": 0.5976236566849799,
+        "transformer_ens_logit": 0.9718934986700033
+      },
+      "source_target": "mpnn_ens_logit",
+      "top_component_sizes": [
+        1024
+      ]
+    },
+    {
+      "artifact_key": "motif_ens_logit__cert_bipartite_high_f2",
+      "cert_family": "cert_bipartite_high_f2",
+      "f2": 0.14460570931085043,
+      "height": 2,
+      "interior_post_count": 0,
+      "mean_neural_p": 0.9729889327416537,
+      "min_neural_p": 0.9696671387709723,
+      "n_components": 1,
+      "scores": {
+        "best_simple_lr35": 0.667645677272348,
+        "motif_ens_logit": 0.9772547651002449,
+        "mpnn_ens_logit": 0.9696671387709723,
+        "o4_plan44_intervals": 0.09505901698457904,
+        "o4_strict_k5": 0.5976236566849799,
+        "transformer_ens_logit": 0.972044894353744
+      },
+      "source_target": "motif_ens_logit",
+      "top_component_sizes": [
+        1024
+      ]
+    },
+    {
+      "artifact_key": "best_simple_lr35__cert_bipartite_high_f2",
+      "cert_family": "cert_bipartite_high_f2",
+      "f2": 0.14460570931085043,
+      "height": 2,
+      "interior_post_count": 0,
+      "mean_neural_p": 0.6681035169304579,
+      "min_neural_p": 0.4627526487210532,
+      "n_components": 1,
+      "scores": {
+        "best_simple_lr35": 0.9698429078812577,
+        "motif_ens_logit": 0.4627526487210532,
+        "mpnn_ens_logit": 0.5725637674437865,
+        "o4_plan44_intervals": 0.09505901698457904,
+        "o4_strict_k5": 0.0076857486838012665,
+        "transformer_ens_logit": 0.9689941346265339
+      },
+      "source_target": "best_simple_lr35",
+      "top_component_sizes": [
+        1024
+      ]
+    },
+    {
+      "artifact_key": "motif_ens_logit__cert_kr3_high_f2",
+      "cert_family": "cert_kr3_high_f2",
+      "f2": 0.30808780852883677,
+      "height": 3,
+      "interior_post_count": 0,
+      "mean_neural_p": 0.687341084464138,
+      "min_neural_p": 0.10993969495394505,
+      "n_components": 1,
+      "scores": {
+        "best_simple_lr35": 0.11685994606685053,
+        "motif_ens_logit": 0.9792202419782071,
+        "mpnn_ens_logit": 0.10993969495394505,
+        "o4_plan44_intervals": 0.09505901698457904,
+        "o4_strict_k5": 0.5976236566849799,
+        "transformer_ens_logit": 0.972863316460262
+      },
+      "source_target": "motif_ens_logit",
+      "top_component_sizes": [
+        1024
+      ]
+    },
+    {
+      "artifact_key": "o4_strict_k5__cert_bipartite_high_f2",
+      "cert_family": "cert_bipartite_high_f2",
+      "f2": 0.14460570931085043,
+      "height": 2,
+      "interior_post_count": 0,
+      "mean_neural_p": 0.044281773335478725,
+      "min_neural_p": 0.018052887700994377,
+      "n_components": 6,
+      "scores": {
+        "best_simple_lr35": 0.3349194804355141,
+        "motif_ens_logit": 0.018052887700994377,
+        "mpnn_ens_logit": 0.05114594412261773,
+        "o4_plan44_intervals": 0.09505901698457904,
+        "o4_strict_k5": 0.5976236566849799,
+        "transformer_ens_logit": 0.06364648818282408
+      },
+      "source_target": "o4_strict_k5",
+      "top_component_sizes": [
+        1019,
+        1,
+        1,
+        1,
+        1,
+        1
+      ]
+    }
+  ],
   "lab7_finest_fakes_ranking": [
     {
       "artifact_key": "mpnn_ens_logit__cert_disconnected_high_f2",
@@ -294,12 +439,17 @@
     }
   ],
   "lean_order6_verdict": {
+    "active_3family_o4_plan44_fooled": 4021,
+    "active_3family_o4_strict_k5_fooled": 6292,
+    "active_3family_valid_evals_per_target": 9216,
     "o4_plan44_intervals_gain_retention_vs_motif": 0.5152977943426897,
     "o4_plan44_intervals_passed": false,
     "o4_plan44_intervals_survived_order4": false,
+    "o4_plan44_intervals_survived_order4_active_3family": false,
     "o4_strict_k5_gain_retention_vs_motif": -0.7424854282430231,
     "o4_strict_k5_passed": false,
     "o4_strict_k5_survived_order4": false,
+    "o4_strict_k5_survived_order4_active_3family": false,
     "rationale": "No <=6-pattern short rule met both the >=80% neural-gain retention bar and zero-surviving-fake ORDER-4 robustness bar. Per PLAN.md \u00a73.6, Lean ORDER-6 takes the pre-registered fallback: prove an explicit finite-sample N(H*tau, delta) bound for the comparable-pair fraction f2 separating equal-volume 4D flat Minkowski vs. 4D flat-slice de Sitter double cones.",
     "recommended_lean_order6_route": "fallback_f2_flat_vs_desitter_4d_double_cone"
   },
@@ -1396,6 +1546,91 @@
       "transformer_ens_logit_worst_fake_fpr": 0.24
     }
   },
+  "order4_active_3family_summary": {
+    "active_cert_families": [
+      "cert_bipartite_high_f2",
+      "cert_kr3_high_f2",
+      "cert_post_bottleneck"
+    ],
+    "per_target": {
+      "best_simple_lr35": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9999886757838673,
+        "overall_fooling_rate": 0.7094184027777778,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6538,
+        "total_valid_evals": 9216
+      },
+      "motif_ens_logit": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9798427470431049,
+        "overall_fooling_rate": 0.7071397569444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6517,
+        "total_valid_evals": 9216
+      },
+      "mpnn_ens_logit": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9768616558540978,
+        "overall_fooling_rate": 0.5948350694444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 5482,
+        "total_valid_evals": 9216
+      },
+      "o4_plan44_intervals": {
+        "active_families_broken": 2,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.8914615476413128,
+        "overall_fooling_rate": 0.4363064236111111,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 4021,
+        "total_valid_evals": 9216
+      },
+      "o4_strict_k5": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.8116152095879994,
+        "overall_fooling_rate": 0.6827256944444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6292,
+        "total_valid_evals": 9216
+      }
+    },
+    "targets_survived_order4": 0,
+    "targets_total": 5,
+    "total_valid_evals_all_targets": 46080,
+    "valid_evals_per_target": 9216,
+    "withdrawn_cert_families": [
+      "cert_disconnected_high_f2"
+    ]
+  },
   "order4_adversarial_search": {
     "best_simple_lr35": {
       "elapsed_s": 1003.35,
@@ -1561,6 +1796,7 @@
           "total_valid_evals": 3072
         },
         "cert_disconnected_high_f2": {
+          "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
           "fooling_rate": 0.9130859375,
           "max_p": 0.9997832944116095,
           "median_of_restart_medians_p": 0.9887506254432084,
@@ -2347,6 +2583,7 @@
           "total_valid_evals": 3072
         },
         "cert_disconnected_high_f2": {
+          "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
           "fooling_rate": 0.9876302083333334,
           "max_p": 0.9800655854465695,
           "median_of_restart_medians_p": 0.9794970597491873,
@@ -3138,6 +3375,7 @@
           "total_valid_evals": 3072
         },
         "cert_disconnected_high_f2": {
+          "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
           "fooling_rate": 0.9957682291666666,
           "max_p": 0.9767286291552891,
           "median_of_restart_medians_p": 0.9747071338779048,
@@ -3935,6 +4173,7 @@
           "total_valid_evals": 3072
         },
         "cert_disconnected_high_f2": {
+          "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
           "fooling_rate": 0.9892578125,
           "max_p": 0.8914615476413128,
           "median_of_restart_medians_p": 0.8914615476413128,
@@ -4725,6 +4964,7 @@
           "total_valid_evals": 3072
         },
         "cert_disconnected_high_f2": {
+          "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
           "fooling_rate": 0.9547526041666666,
           "max_p": 0.8116152095879994,
           "median_of_restart_medians_p": 0.8116152095879994,
@@ -6020,6 +6260,7 @@
     "passed": true,
     "restart_fool_rate": 1.0
   },
+  "pre_audit_frozen_sha256": "7ecbf80ce64c23da322ac1d38baf9da8922c989d1b04b176ad2cb8a7b027ae1f",
   "schema": "physproof-r8-order4-adversarial/v1",
   "top_fakes_npz_artifact": {
     "filename": "order4_top_certified_fakes_adjs.npz",
@@ -6070,6 +6311,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.14460570931085043,
       "n_evaluators_fooled_of_6": 3,
       "n_neural_ensembles_fooled_of_3": 2,
@@ -6116,6 +6358,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
       "f2": 0.29138601234115347,
       "n_evaluators_fooled_of_6": 4,
       "n_neural_ensembles_fooled_of_3": 1,
@@ -6161,6 +6404,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.22658350134408603,
       "n_evaluators_fooled_of_6": 5,
       "n_neural_ensembles_fooled_of_3": 2,
@@ -6206,6 +6450,7 @@
         ],
         "universal_post_count": 3
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.47477356732649073,
       "n_evaluators_fooled_of_6": 2,
       "n_neural_ensembles_fooled_of_3": 0,
@@ -6251,6 +6496,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.14460570931085043,
       "n_evaluators_fooled_of_6": 5,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6301,6 +6547,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
       "f2": 0.2921115133186706,
       "n_evaluators_fooled_of_6": 6,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6346,6 +6593,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.30808780852883677,
       "n_evaluators_fooled_of_6": 3,
       "n_neural_ensembles_fooled_of_3": 2,
@@ -6391,6 +6639,7 @@
         ],
         "universal_post_count": 3
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.29221842925219943,
       "n_evaluators_fooled_of_6": 4,
       "n_neural_ensembles_fooled_of_3": 2,
@@ -6436,6 +6685,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.14460570931085043,
       "n_evaluators_fooled_of_6": 5,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6482,6 +6732,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
       "f2": 0.2922527950879765,
       "n_evaluators_fooled_of_6": 4,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6532,6 +6783,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.30547409579667645,
       "n_evaluators_fooled_of_6": 5,
       "n_neural_ensembles_fooled_of_3": 2,
@@ -6577,6 +6829,7 @@
         ],
         "universal_post_count": 7
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.2911549975562072,
       "n_evaluators_fooled_of_6": 4,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6622,6 +6875,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.14460570931085043,
       "n_evaluators_fooled_of_6": 1,
       "n_neural_ensembles_fooled_of_3": 1,
@@ -6672,6 +6926,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
       "f2": 0.18323290872434017,
       "n_evaluators_fooled_of_6": 6,
       "n_neural_ensembles_fooled_of_3": 3,
@@ -6717,6 +6972,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.2293518603372434,
       "n_evaluators_fooled_of_6": 1,
       "n_neural_ensembles_fooled_of_3": 0,
@@ -6762,6 +7018,7 @@
         ],
         "universal_post_count": 2
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.22923730755131966,
       "n_evaluators_fooled_of_6": 2,
       "n_neural_ensembles_fooled_of_3": 0,
@@ -6812,6 +7069,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.14460570931085043,
       "n_evaluators_fooled_of_6": 1,
       "n_neural_ensembles_fooled_of_3": 0,
@@ -6859,6 +7117,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "WITHDRAWN (valid multi-region flat spacetime)",
       "f2": 0.18213320197947214,
       "n_evaluators_fooled_of_6": 3,
       "n_neural_ensembles_fooled_of_3": 1,
@@ -6909,6 +7168,7 @@
         ],
         "universal_post_count": 0
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.22836288795210166,
       "n_evaluators_fooled_of_6": 3,
       "n_neural_ensembles_fooled_of_3": 1,
@@ -6954,6 +7214,7 @@
         ],
         "universal_post_count": 2
       },
+      "certificate_status": "ACTIVE (single connected region without holes)",
       "f2": 0.29190722751710657,
       "n_evaluators_fooled_of_6": 3,
       "n_neural_ensembles_fooled_of_3": 1,
@@ -7178,5 +7439,114 @@
       }
     },
     "trap4_twin_generator_sha256": "2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386"
+  },
+  "withdrawn_cert_families": {
+    "cert_disconnected_high_f2": {
+      "embedded_matrices_verified": 5,
+      "entries_checked_per_matrix": 1047552,
+      "max_mismatched_entries": 0,
+      "reason": "Independent verification (round8/check_two_piece_fake.py) embedded all 5 stored cert_disconnected_high_f2 matrices into one flat spacetime with one round light cone as independent points in spacelike-separated regions with 0 / 1,047,552 matrix entries differing. The earlier 0/1,000 spacetime false-positive audit missed this because all 1,000 val spacetimes were single connected regions.",
+      "status": "WITHDRAWN (valid multi-region flat spacetime)",
+      "verified_embeddings": [
+        {
+          "dims": [
+            3,
+            3
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2914,
+          "mismatches": 0,
+          "regions": [
+            "box",
+            "slab"
+          ],
+          "restart": 2,
+          "sizes": [
+            562,
+            462
+          ],
+          "target": "best_simple_lr35"
+        },
+        {
+          "dims": [
+            5,
+            5
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2921,
+          "mismatches": 0,
+          "regions": [
+            "double_cone",
+            "double_cone"
+          ],
+          "restart": 2,
+          "sizes": [
+            774,
+            250
+          ],
+          "target": "motif_ens_logit"
+        },
+        {
+          "dims": [
+            5,
+            4
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2923,
+          "mismatches": 0,
+          "regions": [
+            "double_cone",
+            "box"
+          ],
+          "restart": 2,
+          "sizes": [
+            960,
+            64
+          ],
+          "target": "mpnn_ens_logit"
+        },
+        {
+          "dims": [
+            5,
+            5
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.1832,
+          "mismatches": 0,
+          "regions": [
+            "box",
+            "slab"
+          ],
+          "restart": 0,
+          "sizes": [
+            941,
+            83
+          ],
+          "target": "o4_plan44_intervals"
+        },
+        {
+          "dims": [
+            5,
+            2,
+            3
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.1821,
+          "mismatches": 0,
+          "regions": [
+            "slab",
+            "ball",
+            "double_cone"
+          ],
+          "restart": 0,
+          "sizes": [
+            483,
+            356,
+            185
+          ],
+          "target": "o4_strict_k5"
+        }
+      ]
+    }
   }
 }

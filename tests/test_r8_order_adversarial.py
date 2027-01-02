@@ -141,12 +141,17 @@ class TestAmendment4Certificates(unittest.TestCase):
         self.assertEqual(r_b["c4"], 0)
         self.assertGreaterEqual(r_b["f2"], adv.CERT_KR3_MIN_F2)
 
-        # Family C: disconnected (>= 2 components of size >= min_comp_size, f2 >= 0.10)
+        # Family C (withdrawn post-audit as general non-spacetime; legacy single-region replay only)
         disc = _make_disconnected_two_chains_py(10, 10)
         r_c = adv.verify_non_spacetime_certificate(
-            disc, "cert_disconnected_high_f2", min_comp_size=8, validate_poset=True
+            disc,
+            "cert_disconnected_high_f2",
+            min_comp_size=8,
+            validate_poset=True,
+            allow_single_region_only=True,
         )
         self.assertTrue(r_c["passed"])
+        self.assertTrue(r_c["withdrawn_as_non_spacetime"])
         self.assertGreaterEqual(r_c["n_components"], 2)
         self.assertGreaterEqual(r_c["top_component_sizes"][1], 8)
 
@@ -163,6 +168,13 @@ class TestAmendment4Certificates(unittest.TestCase):
         for bad_name in ("bare_h_le_6", "height_le_6", "h_le_6", "bounded_height_6"):
             with self.assertRaisesRegex(adv.OrderAdversarialGuardError, "Amendment #4"):
                 adv.verify_non_spacetime_certificate(mat, bad_name)
+
+    def test_negative_withdrawn_disconnected_rejected_by_default(self) -> None:
+        disc = _make_disconnected_two_chains_py(10, 10)
+        with self.assertRaisesRegex(adv.OrderAdversarialGuardError, "withdrawn"):
+            adv.verify_non_spacetime_certificate(disc, "cert_disconnected_high_f2", min_comp_size=8)
+        self.assertNotIn("cert_disconnected_high_f2", adv.ACTIVE_CERT_FAMILIES)
+        self.assertIn("cert_disconnected_high_f2", adv.WITHDRAWN_SINGLE_REGION_CERT_FAMILIES)
 
     def test_negative_non_posets_rejected_fail_closed(self) -> None:
         # 1) Self-loop
@@ -200,12 +212,16 @@ class TestAmendment4Certificates(unittest.TestCase):
         with self.assertRaises(adv.OrderAdversarialGuardError):
             adv.verify_non_spacetime_certificate(ch, "cert_kr3_high_f2")
 
-        # Disconnected rejects connected chain & rejects tiny 2nd component (< min_comp_size)
+        # Disconnected (legacy single-region replay) rejects connected chain & tiny 2nd component
         with self.assertRaises(adv.OrderAdversarialGuardError):
-            adv.verify_non_spacetime_certificate(ch, "cert_disconnected_high_f2", min_comp_size=4)
+            adv.verify_non_spacetime_certificate(
+                ch, "cert_disconnected_high_f2", min_comp_size=4, allow_single_region_only=True
+            )
         tiny_sec = _make_disconnected_two_chains_py(16, 2)
         with self.assertRaises(adv.OrderAdversarialGuardError):
-            adv.verify_non_spacetime_certificate(tiny_sec, "cert_disconnected_high_f2", min_comp_size=4)
+            adv.verify_non_spacetime_certificate(
+                tiny_sec, "cert_disconnected_high_f2", min_comp_size=4, allow_single_region_only=True
+            )
 
         # Post bottleneck rejects boundary tips violating interior margin
         tip_only = _make_post_bottleneck_py(1, 14, 1)

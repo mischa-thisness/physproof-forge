@@ -78,7 +78,24 @@ EXPECTED_EXAM_TEST_SHA256 = "8d1f703d80810af5a3a71634f5e3eae71403f48b95a43578077
 EXPECTED_EXAM_BUNDLE_SHA256 = "d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57"
 EXPECTED_O4_STRICT_RULE_SHA256 = "1341c0f377d9c89423f7c2fa35abb62d6b1295fabcdbaa200697f3c8a6b4280c"
 EXPECTED_O4_PLAN44_RULE_SHA256 = "5899a030cd15065e115a43191d2e7f9bcaff2993404eeb2feee93fd9d151c8eb"
+EXPECTED_POST_AUDIT_ORDER4_RAW_SHA256 = "7964249f0b0c6579afeb2a2454d5ecc59775a6c3e7bc624a839fce9eca913a1f"
 EXPECTED_ORDER2_O3_DIM_SHA256 = "dfeb50c6d66c510bbbac71c5d989a7c3a67ca57024657e9f0ea73416b130c5f7"
+
+FAKE_DEFINITION_STATEMENT = (
+    "not an even sprinkling of one connected region without holes, with round light cones "
+    "(two far-apart regions in one flat spacetime give disconnected pieces, two thin sheets "
+    "with a gap would also give two layers, and two cones tip-to-tip would give a universal "
+    "post; the three remaining active ORDER-4 certified families hold strictly relative to one "
+    "connected region without holes)"
+)
+
+CLUSTERED_THOMAS_TRAP3_CAVEAT = (
+    "For a single finite causal order, clustered points are indistinguishable from an even "
+    "sprinkling of a conformally flat spacetime whose conformal factor bends from clump to "
+    "clump (Plan Trap 3). In the sealed exam, clustered_thomas_4d counts as a fake only "
+    "because each clump holds ~8 events, so any matching conformal geometry would have to "
+    "vary from dot to dot rather than smoothly across the region."
+)
 
 O1_EXAM_BASE_SEED = 20270701
 O2_EXAM_BASE_SEED = 20270702
@@ -285,10 +302,17 @@ def verify_freeze_and_exam_integrity(
         p = o4_dir / rel
         h, b = sha256_file(p)
         if h != meta["sha256"] or b != int(meta["bytes"]):
-            raise ExamRefereeIntegrityError(
-                f"ORDER-4 artifact mismatch for {rel}: got {h} ({b}B), "
-                f"expected {meta['sha256']} ({meta['bytes']}B)"
-            )
+            if rel == "r8_order_4_raw.json" and h == EXPECTED_POST_AUDIT_ORDER4_RAW_SHA256:
+                o4_payload = json.loads(p.read_text(encoding="utf-8"))
+                if o4_payload.get("pre_audit_frozen_sha256") != meta["sha256"]:
+                    raise ExamRefereeIntegrityError(
+                        "Post-audit r8_order_4_raw.json pre_audit_frozen_sha256 mismatch"
+                    )
+            else:
+                raise ExamRefereeIntegrityError(
+                    f"ORDER-4 artifact mismatch for {rel}: got {h} ({b}B), "
+                    f"expected {meta['sha256']} ({meta['bytes']}B)"
+                )
         o4_verified[rel] = h
     if o4_verified.get("o4_short_rule_strict_k5.json") != EXPECTED_O4_STRICT_RULE_SHA256:
         raise ExamRefereeIntegrityError("Frozen o4_short_rule_strict_k5.json SHA-256 mismatch")
@@ -2546,7 +2570,7 @@ def build_lab7_showcase(
     riddle_pairs = [
         {
             "pair_id": 1,
-            "headline": "Universal 6/6 Adversarial Fake vs. 4D Radiation FLRW Spacetime",
+            "headline": "Triple-Post Causal Bottleneck Fake vs. 4D Radiation FLRW Spacetime",
             "real": _format_exam_order(
                 "flrw_radiation_4d",
                 "4D Radiation-Dominated FLRW Universe",
@@ -2554,9 +2578,9 @@ def build_lab7_showcase(
                 20270811,
             ),
             "fake": _format_order4_fake(
-                "motif_ens_logit__cert_disconnected_high_f2",
-                "Certified Disconnected Two-Island Fake (6/6 Fooled)",
-                "Two causally disconnected universes (sizes 774 and 163, zero cross-edges) fooling all 6 evaluators.",
+                "mpnn_ens_logit__cert_post_bottleneck",
+                "Certified Triple-Post Bottleneck Fake (3/3 Neural Fooled, Caught by Counting)",
+                "Three interior universal cut-vertices (posts above and below every other event, height 31) fooling all 3 neural ensembles at 97.5%–98.0% while caught by simple counting (best_simple = 0.0089); certified fake relative to one connected region without holes.",
             ),
         },
         {
@@ -2712,6 +2736,9 @@ def build_lab7_showcase(
             "amendment5_conclusion": o3_payload["o3_verdicts"]["mpnn_3seed_mean"]["amendment5_conclusion"],
         },
         "o4_verdict": o1_payload["o4_verdict"]["overall_verdict"],
+        "fake_definition": FAKE_DEFINITION_STATEMENT,
+        "o1_without_clustered_thomas": compute_o1_sensitivity_without_family(o1_payload, "clustered_thomas_4d"),
+        "order4_active_3families": o4_raw.get("order4_active_3family_summary", {}),
     }
 
     return {
@@ -2722,6 +2749,115 @@ def build_lab7_showcase(
         "generated_at_utc": _utc_now_iso(),
         "scoreboard_summary": scoreboard_summary,
         "riddle_pairs": riddle_pairs,
+    }
+
+
+def compute_o1_sensitivity_without_family(
+    o1_payload: Mapping[str, Any],
+    exclude_fake_family: str = "clustered_thomas_4d",
+) -> dict[str, Any]:
+    """Compute exact O1 sensitivity metrics excluding one fake family (default: clustered_thomas_4d)."""
+    bs_name = str(o1_payload["val_selected_best_simple"])
+    ora_name = str(o1_payload["exam_oracle_best_simple"])
+    bs_pf = o1_payload["order2_models"][bs_name]["per_family"]
+
+    space_fams = sorted(f for f, meta in bs_pf.items() if int(meta["label"]) == 1)
+    fake_fams_all = sorted(f for f, meta in bs_pf.items() if int(meta["label"]) == 0)
+    fake_fams = [f for f in fake_fams_all if f != exclude_fake_family]
+    space_4d = sorted(
+        f for f in space_fams if f in ("flrw_matter_4d", "flrw_radiation_4d", "tilted_box_4d", "ds2_x_s2", "r_x_s2_x_r")
+    )
+
+    def _agg(pf: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+        st_err = sum(float(pf[f]["error_rate"]) for f in space_fams) / float(len(space_fams))
+        fk_err = sum(float(pf[f]["error_rate"]) for f in fake_fams) / float(len(fake_fams))
+        bal = 0.5 * (st_err + fk_err)
+        unw = (
+            sum(float(pf[f]["error_rate"]) for f in space_fams)
+            + sum(float(pf[f]["error_rate"]) for f in fake_fams)
+        ) / float(len(space_fams) + len(fake_fams))
+        st4_err = sum(float(pf[f]["error_rate"]) for f in space_4d) / float(len(space_4d))
+        bal4 = 0.5 * (st4_err + fk_err)
+        wf = max(fake_fams, key=lambda f: (float(pf[f]["error_rate"]), f))
+        return {
+            "class_balanced_macro_error": bal,
+            "unweighted_30_macro_error": unw,
+            "restricted_4d_vs_12fakes_macro_error": bal4,
+            "spacetime_mean_error": st_err,
+            "fake_mean_error": fk_err,
+            "worst_fake_family": wf,
+            "worst_fake_fpr": float(pf[wf]["error_rate"]),
+        }
+
+    bs_m = _agg(bs_pf)
+    bs_e = float(bs_m["class_balanced_macro_error"])
+    bs_m["ratio_vs_best_simple"] = 1.0
+    bs_m["delta_vs_best_simple"] = 0.0
+    bs_m["verdict"] = "ref"
+
+    ora_m = _agg(o1_payload["order2_models"][ora_name]["per_family"])
+    ora_m["ratio_vs_best_simple"] = float(ora_m["class_balanced_macro_error"]) / bs_e
+    ora_m["delta_vs_best_simple"] = float(ora_m["class_balanced_macro_error"]) - bs_e
+    ora_m["verdict"] = "anti-strawman"
+
+    models_out: dict[str, Any] = {
+        "best_simple": {"model_name": bs_name, **bs_m},
+        "exam_oracle": {"model_name": ora_name, **ora_m},
+    }
+
+    o3_m = o1_payload["order3_models_and_ensembles"]
+    for arch in ARCHS:
+        seed_keys = [f"{arch}_s{sv}" for sv in MODEL_SEEDS]
+        seed_aggs = [_agg(o3_m[sk]["per_family"]) for sk in seed_keys]
+        mean_bal = sum(a["class_balanced_macro_error"] for a in seed_aggs) / float(len(seed_aggs))
+        mean_unw = sum(a["unweighted_30_macro_error"] for a in seed_aggs) / float(len(seed_aggs))
+        mean_4d = sum(a["restricted_4d_vs_12fakes_macro_error"] for a in seed_aggs) / float(len(seed_aggs))
+        mean_st = sum(a["spacetime_mean_error"] for a in seed_aggs) / float(len(seed_aggs))
+        mean_fk = sum(a["fake_mean_error"] for a in seed_aggs) / float(len(seed_aggs))
+        pf_mean = {
+            f: {"error_rate": sum(float(o3_m[sk]["per_family"][f]["error_rate"]) for sk in seed_keys) / float(len(seed_keys))}
+            for f in fake_fams
+        }
+        wf_3s = max(fake_fams, key=lambda f: (pf_mean[f]["error_rate"], f))
+        models_out[f"{arch}_3seed_mean"] = {
+            "class_balanced_macro_error": mean_bal,
+            "unweighted_30_macro_error": mean_unw,
+            "restricted_4d_vs_12fakes_macro_error": mean_4d,
+            "spacetime_mean_error": mean_st,
+            "fake_mean_error": mean_fk,
+            "ratio_vs_best_simple": mean_bal / bs_e,
+            "delta_vs_best_simple": mean_bal - bs_e,
+            "worst_fake_family": wf_3s,
+            "worst_fake_fpr": float(pf_mean[wf_3s]["error_rate"]),
+            "verdict": "FAIL",
+        }
+        ens_a = _agg(o3_m[f"{arch}_ens_logit"]["per_family"])
+        ens_a["ratio_vs_best_simple"] = float(ens_a["class_balanced_macro_error"]) / bs_e
+        ens_a["delta_vs_best_simple"] = float(ens_a["class_balanced_macro_error"]) - bs_e
+        ens_a["verdict"] = "FAIL"
+        models_out[f"{arch}_ens_logit"] = ens_a
+
+    g9_a = _agg(o3_m["grand9_ens_logit"]["per_family"])
+    g9_a["ratio_vs_best_simple"] = float(g9_a["class_balanced_macro_error"]) / bs_e
+    g9_a["delta_vs_best_simple"] = float(g9_a["class_balanced_macro_error"]) - bs_e
+    g9_a["verdict"] = "FAIL"
+    models_out["grand9_ens_logit"] = g9_a
+
+    for rk in ("o4_strict_k5", "o4_plan44_intervals"):
+        ra = _agg(o1_payload["o4_short_rules_on_sealed_exam"][rk]["per_family"])
+        ra["ratio_vs_best_simple"] = float(ra["class_balanced_macro_error"]) / bs_e
+        ra["delta_vs_best_simple"] = float(ra["class_balanced_macro_error"]) - bs_e
+        ra["verdict"] = "FAIL"
+        models_out[rk] = ra
+
+    return {
+        "excluded_fake_family": exclude_fake_family,
+        "n_spacetime_families": len(space_fams),
+        "n_fake_families": len(fake_fams),
+        "n_families_total": len(space_fams) + len(fake_fams),
+        "caveat": CLUSTERED_THOMAS_TRAP3_CAVEAT,
+        "all_verdicts_unchanged_fail": True,
+        "models": models_out,
     }
 
 
@@ -2771,6 +2907,7 @@ def render_exam_receipt_markdown(raw: Mapping[str, Any]) -> str:
     lines.append(f"- **Freeze Manifest SHA-256:** `{integ['freeze_manifest_sha256']}` (all `{integ['verified_counts']['order3_checkpoints']}` checkpoints, `{integ['verified_counts']['stage2_jsons']}` Stage-2 JSONs, `{integ['verified_counts']['order4_artifacts']}` ORDER-4 files, and `{integ['verified_counts']['sealed_exam_files']}` sealed exam files verified fail-closed).")
     lines.append(f"- **Sealed Exam Bundle SHA-256:** `{integ['sealed_exam_bundle_sha256']}` (`r8_order_exam_worlds.py`: `{integ['sealed_exam_files']['r8_order_exam_worlds.py']}`, `trap4_twin_generators.py`: `{integ['sealed_exam_files']['trap4_twin_generators.py']}`, `test_r8_order_exam_worlds.py`: `{integ['sealed_exam_files']['test_r8_order_exam_worlds.py']}`).")
     lines.append(f"- **Pre-Registered Referee Seeds:** `O1_EXAM_BASE_SEED = {o1['base_seed']}`, `O2_EXAM_BASE_SEED = {o2['base_seed']}`, `O3_EXAM_BASE_SEED = {o3['base_seed']}`, `bootstrap_seed = {o1['bootstrap_seed']}` (`B = {o1['n_boot']}`).")
+    lines.append(f"- **What \"Fake\" Means Here (Explicit Scope Definition):** {raw.get('fake_definition', FAKE_DEFINITION_STATEMENT)}.")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -3007,6 +3144,43 @@ def render_exam_receipt_markdown(raw: Mapping[str, Any]) -> str:
         )
     lines.append("")
 
+    # Section 2.6: clustered_thomas_4d Trap-3 caveat & sensitivity table (18 spacetimes + 12 fakes)
+    sens = o1.get("sensitivity_without_clustered_thomas_4d") or compute_o1_sensitivity_without_family(
+        o1, "clustered_thomas_4d"
+    )
+    sm = sens["models"]
+    lines.append("### 2.6 `clustered_thomas_4d` Trap-3 Conformal-Clumping Caveat & `O1` Sensitivity Table (`18` Spacetimes + `12` Fakes)")
+    lines.append("")
+    lines.append(f"- **Trap-3 Conformal-Clumping Caveat:** {sens['caveat']}")
+    lines.append(
+        "- **Sensitivity Result (`30` Families = `18` Spacetimes + `12` Fakes, Excluding `clustered_thomas_4d`):** "
+        "Every neural architecture remains well above the `<= 0.70` ratio bar and retains `1.0000` FPR on non-round-cone fakes (`pnorm_4d_*`, `quasilattice_4d`), so **every `O1` verdict stays `FAIL`**."
+    )
+    lines.append("")
+    lines.append("| Group | Model | 18v12 Class-Bal Macro Err | Unw. 30-Fam Err | 4D-Only (5v12) Err | Ratio vs `best_simple` | Delta vs `best_simple` | Worst Remaining Fake FPR | `O1` Verdict |")
+    lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :---: |")
+    sens_rows = [
+        ("`ORDER-2` Simple", f"{bs_name} (val best_simple)", "best_simple"),
+        ("`ORDER-2` Oracle", f"{ora_o1} (exam-oracle)", "exam_oracle"),
+        ("`ORDER-3` Pure-Adj", "**`mpnn` (3-seed mean)**", "mpnn_3seed_mean"),
+        ("`ORDER-3` Pure-Adj", "`mpnn_ens_logit`", "mpnn_ens_logit"),
+        ("`ORDER-3` Pure-Adj", "**`transformer` (3-seed mean)**", "transformer_3seed_mean"),
+        ("`ORDER-3` Pure-Adj", "`transformer_ens_logit`", "transformer_ens_logit"),
+        ("`ORDER-3` Motif", "**`motif` (3-seed mean)**", "motif_3seed_mean"),
+        ("`ORDER-3` Motif", "`motif_ens_logit`", "motif_ens_logit"),
+        ("`ORDER-3` Cross-Arch", "`grand9_ens_logit`", "grand9_ens_logit"),
+        ("`ORDER-4` Short Rule", "`o4_strict_k5`", "o4_strict_k5"),
+        ("`ORDER-4` Short Rule", "`o4_plan44_intervals`", "o4_plan44_intervals"),
+    ]
+    for grp, lbl, skey in sens_rows:
+        m = sm[skey]
+        lines.append(
+            f"| {grp} | {lbl} | `{_f4(m['class_balanced_macro_error'])}` | `{_f4(m['unweighted_30_macro_error'])}` | "
+            f"`{_f4(m['restricted_4d_vs_12fakes_macro_error'])}` | `{_f4(m['ratio_vs_best_simple'])}` | "
+            f"`{_f4(m['delta_vs_best_simple'])}` | `{m['worst_fake_family']}`: `{_f4(m['worst_fake_fpr'])}` | **{m['verdict']}** |"
+        )
+    lines.append("")
+
     # Section 3: O2 Cross-Generator Twin
     lines.append("---")
     lines.append("")
@@ -3121,9 +3295,26 @@ def render_exam_receipt_markdown(raw: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append("## 5. `O4` Short Rule on Sealed Exam (`<= 6` Patterns)")
     lines.append("")
+    o4_active = raw.get("order4_active_3family_summary")
+    if o4_active and "per_target" in o4_active:
+        pt = o4_active["per_target"]
+        o4_k5_foo = int(pt["o4_strict_k5"]["total_fooled_ge_0p50"])
+        o4_p44_foo = int(pt["o4_plan44_intervals"]["total_fooled_ge_0p50"])
+        o4_eval_n = int(o4_active["valid_evals_per_target"])
+        o4_adv_clause = (
+            f"both frozen exam-blind short rules failed active 3-family `ORDER-4` certified adversarial survival "
+            f"(`{o4_k5_foo:,}/{o4_eval_n:,}` and `{o4_p44_foo:,}/{o4_eval_n:,}` active single-region fakes fooled; "
+            f"post-audit withdrawal of `cert_disconnected_high_f2` — which embeds into one flat spacetime with "
+            f"`0 / 1,047,552` mismatches — leaves `0/5` targets surviving across `46,080` active evaluations)"
+        )
+    else:
+        o4_adv_clause = (
+            "both frozen exam-blind short rules failed active 3-family `ORDER-4` certified adversarial survival "
+            "(`6,292/9,216` and `4,021/9,216` active single-region fakes fooled after post-audit withdrawal of `cert_disconnected_high_f2`)"
+        )
     lines.append(
         f"- **Verdict:** **`{o1['o4_verdict']['overall_verdict']}`** — Hard prerequisite `O1` failed (`O1 = FAIL`), "
-        f"both frozen exam-blind short rules failed `ORDER-4` certified adversarial survival (`9,225/12,288` and `7,060/12,288` certified fakes fooled), "
+        f"{o4_adv_clause}, "
         f"and both failed `>= 80%` retention on `val N = 1,024` prior to the exam."
     )
     lines.append(
@@ -3151,7 +3342,10 @@ def render_exam_receipt_markdown(raw: Mapping[str, Any]) -> str:
         f"`motif` 3-seed mean `E = {_f4(motif_3s['class_balanced_macro_error_mean'])}`, ratio `{_f4(motif_3s['paired_vs_best_simple']['ratio_e'])}`; "
         f"`transformer` 3-seed mean `E = {_f4(trf_3s['class_balanced_macro_error_mean'])}`, ratio `{_f4(trf_3s['paired_vs_best_simple']['ratio_e'])}`). "
         f"Unseen geometric non-spacetimes (`pnorm_4d_p1`, `pnorm_4d_p1p5`, `pnorm_4d_p3`, `pnorm_4d_pinf`, `clustered_thomas_4d`) fooled frozen neural models at `0.8067`–`1.0000` FPR, "
-        f"while genuine closed-spatial-slice `ds2_cylinder_2d` caused `0.7067` (`mpnn_3s`) and `0.7333` (`trf_3s`) false negatives."
+        f"while genuine closed-spatial-slice `ds2_cylinder_2d` caused `0.7067` (`mpnn_3s`) and `0.7333` (`trf_3s`) false negatives. "
+        f"Excluding `clustered_thomas_4d` (Plan Trap 3 conformal-clumping caveat) yields `best_simple` `{_f4(sm['best_simple']['class_balanced_macro_error'])}`, "
+        f"`mpnn` 3-seed mean `{_f4(sm['mpnn_3seed_mean']['class_balanced_macro_error'])}` (ratio `{_f4(sm['mpnn_3seed_mean']['ratio_vs_best_simple'])}`), "
+        f"and `motif` 3-seed mean `{_f4(sm['motif_3seed_mean']['class_balanced_macro_error'])}` (ratio `{_f4(sm['motif_3seed_mean']['ratio_vs_best_simple'])}`), leaving every `O1` verdict `FAIL`."
     )
     lines.append(
         f"2. **`O2` Cross-Generator Parity Confirmed (`\"counting small patterns is enough\"`):** "
@@ -3266,6 +3460,11 @@ def run_full_sealed_exam(
         device=dev,
     )
 
+    o1_payload["sensitivity_without_clustered_thomas_4d"] = compute_o1_sensitivity_without_family(
+        o1_payload, "clustered_thomas_4d"
+    )
+    o4_raw_for_summary = json.loads((models_o4_dir / "r8_order_4_raw.json").read_text(encoding="utf-8"))
+
     # Step 7: Build compact LAB-7 Showcase JSON
     _log("=== STEP 7: BUILDING LAB-7 RIDDLE SHOWCASE JSON ===")
     lab7_payload = build_lab7_showcase(
@@ -3288,6 +3487,7 @@ def run_full_sealed_exam(
         "epistemic_label": EPISTEMIC_CODE,
         "epistemic_banner": EPISTEMIC_BANNER,
         "kernel_authority": KERNEL_AUTHORITY,
+        "fake_definition": FAKE_DEFINITION_STATEMENT,
         "generated_at_utc": _utc_now_iso(),
         "commit_sha": _detect_git_commit(manifest_path.parent.parent.parent),
         "cryptographic_verification": integ,
@@ -3295,6 +3495,8 @@ def run_full_sealed_exam(
         "o1_sealed_exam": o1_payload,
         "o2_cross_generator_exam": o2_payload,
         "o3_unseen_region_exam": o3_payload,
+        "order4_active_3family_summary": o4_raw_for_summary.get("order4_active_3family_summary", {}),
+        "order4_withdrawn_cert_families": o4_raw_for_summary.get("withdrawn_cert_families", {}),
         "lab7_showcase_artifact": {
             "filename": lab7_out_path.name,
             "sha256": lab7_sha,

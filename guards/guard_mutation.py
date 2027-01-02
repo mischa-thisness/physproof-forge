@@ -6621,6 +6621,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_order_adversarial.TestAmendment4Certificates.test_negative_certificate_structural_violations_rejected",
         description="Disables bipartite height<=2 and c3==0 structural check in verify_non_spacetime_certificate",
     ),
+    GuardMutant(
+        mutant_id="r8_order4_withdrawn_disconnected_disabled",
+        rel_path="campaigns/r8_order_adversarial.py",
+        anchor="    if fam in WITHDRAWN_SINGLE_REGION_CERT_FAMILIES and not allow_single_region_only:\n        raise OrderAdversarialGuardError(",
+        replacement="    if False and fam in WITHDRAWN_SINGLE_REGION_CERT_FAMILIES and not allow_single_region_only:\n        raise OrderAdversarialGuardError(",
+        positive_test="tests.test_r8_order_adversarial.TestAmendment4Certificates.test_positive_all_four_certificates_pass_valid_constructions",
+        negative_test="tests.test_r8_order_adversarial.TestAmendment4Certificates.test_negative_withdrawn_disconnected_rejected_by_default",
+        description="Disables default rejection of post-audit withdrawn cert_disconnected_high_f2 certificate",
+    ),
 )
 
 _STAGE_DIRS: tuple[str, ...] = ("guards", "tests", "control", "wave2", "campaigns", "forge", "tools")

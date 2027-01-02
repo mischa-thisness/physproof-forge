@@ -29,13 +29,14 @@
   },
   "epistemic_banner": "computed, not proved",
   "epistemic_label": "computed_not_proved",
+  "fake_definition": "not an even sprinkling of one connected region without holes, with round light cones (two far-apart regions in one flat spacetime give disconnected pieces, two thin sheets with a gap would also give two layers, and two cones tip-to-tip would give a universal post; the three remaining active ORDER-4 certified families hold strictly relative to one connected region without holes)",
   "generated_at_utc": "2027-01-02T04:32:47Z",
   "kernel_authority": 0,
   "lab7_showcase_artifact": {
-    "bytes": 308965,
+    "bytes": 322316,
     "filename": "lab7_showcase_orders.json",
     "n_riddle_pairs": 6,
-    "sha256": "34a7d299439ac4068cc5c92ce06d00dda9638ea7c8fecb2b76cf4462a2f000b5"
+    "sha256": "ed129bfa75e40e05721e1bceefa8ffa2f5837fe9ee3af5312f74d60e2a030436"
   },
   "o1_sealed_exam": {
     "base_seed": 20270701,
@@ -11012,6 +11013,150 @@
         "worst_real_n": 100
       }
     },
+    "sensitivity_without_clustered_thomas_4d": {
+      "all_verdicts_unchanged_fail": true,
+      "caveat": "For a single finite causal order, clustered points are indistinguishable from an even sprinkling of a conformally flat spacetime whose conformal factor bends from clump to clump (Plan Trap 3). In the sealed exam, clustered_thomas_4d counts as a fake only because each clump holds ~8 events, so any matching conformal geometry would have to vary from dot to dot rather than smoothly across the region.",
+      "excluded_fake_family": "clustered_thomas_4d",
+      "models": {
+        "best_simple": {
+          "class_balanced_macro_error": 0.4804166666666666,
+          "delta_vs_best_simple": 0.0,
+          "fake_mean_error": 0.8224999999999999,
+          "model_name": "logistic_l2_0p01_35",
+          "ratio_vs_best_simple": 1.0,
+          "restricted_4d_vs_12fakes_macro_error": 0.46624999999999994,
+          "spacetime_mean_error": 0.13833333333333334,
+          "unweighted_30_macro_error": 0.412,
+          "verdict": "ref",
+          "worst_fake_family": "pnorm_4d_pinf",
+          "worst_fake_fpr": 1.0
+        },
+        "exam_oracle": {
+          "class_balanced_macro_error": 0.22055555555555553,
+          "delta_vs_best_simple": -0.2598611111111111,
+          "fake_mean_error": 0.09333333333333334,
+          "model_name": "sparse_pattern_le6",
+          "ratio_vs_best_simple": 0.4590922231858919,
+          "restricted_4d_vs_12fakes_macro_error": 0.3466666666666667,
+          "spacetime_mean_error": 0.34777777777777774,
+          "unweighted_30_macro_error": 0.246,
+          "verdict": "anti-strawman",
+          "worst_fake_family": "growth_memory_poset",
+          "worst_fake_fpr": 1.0
+        },
+        "grand9_ens_logit": {
+          "class_balanced_macro_error": 0.4206944444444445,
+          "delta_vs_best_simple": -0.05972222222222212,
+          "fake_mean_error": 0.7958333333333334,
+          "ratio_vs_best_simple": 0.8756866146285055,
+          "restricted_4d_vs_12fakes_macro_error": 0.3979166666666667,
+          "spacetime_mean_error": 0.04555555555555556,
+          "unweighted_30_macro_error": 0.3456666666666667,
+          "verdict": "FAIL",
+          "worst_fake_family": "quasilattice_4d",
+          "worst_fake_fpr": 1.0
+        },
+        "motif_3seed_mean": {
+          "class_balanced_macro_error": 0.3938888888888889,
+          "delta_vs_best_simple": -0.0865277777777777,
+          "fake_mean_error": 0.7505555555555555,
+          "ratio_vs_best_simple": 0.8198901416594393,
+          "restricted_4d_vs_12fakes_macro_error": 0.37827777777777777,
+          "spacetime_mean_error": 0.03722222222222222,
+          "unweighted_30_macro_error": 0.32255555555555554,
+          "verdict": "FAIL",
+          "worst_fake_family": "pnorm_4d_pinf",
+          "worst_fake_fpr": 1.0
+        },
+        "motif_ens_logit": {
+          "class_balanced_macro_error": 0.39875,
+          "delta_vs_best_simple": -0.08166666666666661,
+          "fake_mean_error": 0.7575,
+          "ratio_vs_best_simple": 0.8300086730268865,
+          "restricted_4d_vs_12fakes_macro_error": 0.37875,
+          "spacetime_mean_error": 0.04,
+          "unweighted_30_macro_error": 0.327,
+          "verdict": "FAIL",
+          "worst_fake_family": "pnorm_4d_pinf",
+          "worst_fake_fpr": 1.0
+        },
+        "mpnn_3seed_mean": {
+          "class_balanced_macro_error": 0.3734259259259259,
+          "delta_vs_best_simple": -0.10699074074074072,
+          "fake_mean_error": 0.6772222222222221,
+          "ratio_vs_best_simple": 0.7772959429507565,
+          "restricted_4d_vs_12fakes_macro_error": 0.3599444444444444,
+          "spacetime_mean_error": 0.06962962962962964,
+          "unweighted_30_macro_error": 0.31266666666666665,
+          "verdict": "FAIL",
+          "worst_fake_family": "pnorm_4d_p3",
+          "worst_fake_fpr": 1.0
+        },
+        "mpnn_ens_logit": {
+          "class_balanced_macro_error": 0.3775,
+          "delta_vs_best_simple": -0.1029166666666666,
+          "fake_mean_error": 0.7016666666666667,
+          "ratio_vs_best_simple": 0.7857762359063314,
+          "restricted_4d_vs_12fakes_macro_error": 0.35083333333333333,
+          "spacetime_mean_error": 0.05333333333333334,
+          "unweighted_30_macro_error": 0.3126666666666667,
+          "verdict": "FAIL",
+          "worst_fake_family": "quasilattice_4d",
+          "worst_fake_fpr": 1.0
+        },
+        "o4_plan44_intervals": {
+          "class_balanced_macro_error": 0.35041666666666665,
+          "delta_vs_best_simple": -0.12999999999999995,
+          "fake_mean_error": 0.7008333333333333,
+          "ratio_vs_best_simple": 0.7294015611448397,
+          "restricted_4d_vs_12fakes_macro_error": 0.35041666666666665,
+          "spacetime_mean_error": 0.0,
+          "unweighted_30_macro_error": 0.2803333333333333,
+          "verdict": "FAIL",
+          "worst_fake_family": "pnorm_4d_pinf",
+          "worst_fake_fpr": 1.0
+        },
+        "o4_strict_k5": {
+          "class_balanced_macro_error": 0.49875,
+          "delta_vs_best_simple": 0.018333333333333424,
+          "fake_mean_error": 0.9975,
+          "ratio_vs_best_simple": 1.0381613183000868,
+          "restricted_4d_vs_12fakes_macro_error": 0.49875,
+          "spacetime_mean_error": 0.0,
+          "unweighted_30_macro_error": 0.399,
+          "verdict": "FAIL",
+          "worst_fake_family": "quasilattice_4d",
+          "worst_fake_fpr": 1.0
+        },
+        "transformer_3seed_mean": {
+          "class_balanced_macro_error": 0.4291666666666667,
+          "delta_vs_best_simple": -0.05124999999999991,
+          "fake_mean_error": 0.8094444444444444,
+          "ratio_vs_best_simple": 0.893321769297485,
+          "restricted_4d_vs_12fakes_macro_error": 0.4047222222222222,
+          "spacetime_mean_error": 0.04888888888888889,
+          "unweighted_30_macro_error": 0.35311111111111115,
+          "verdict": "FAIL",
+          "worst_fake_family": "quasilattice_4d",
+          "worst_fake_fpr": 1.0
+        },
+        "transformer_ens_logit": {
+          "class_balanced_macro_error": 0.4331944444444445,
+          "delta_vs_best_simple": -0.04722222222222211,
+          "fake_mean_error": 0.8108333333333334,
+          "ratio_vs_best_simple": 0.9017056952876557,
+          "restricted_4d_vs_12fakes_macro_error": 0.4054166666666667,
+          "spacetime_mean_error": 0.05555555555555555,
+          "unweighted_30_macro_error": 0.3576666666666667,
+          "verdict": "FAIL",
+          "worst_fake_family": "quasilattice_4d",
+          "worst_fake_fpr": 1.0
+        }
+      },
+      "n_fake_families": 12,
+      "n_families_total": 30,
+      "n_spacetime_families": 18
+    },
     "trap1_f2_matching_audit": {
       "abs_delta_f2_4d_vs_13_fakes": 3.270012077977169e-05,
       "all_fakes_within_0p008_partner": true,
@@ -15047,6 +15192,200 @@
       "total": 54
     },
     "verdict": "PASS"
+  },
+  "order4_active_3family_summary": {
+    "active_cert_families": [
+      "cert_bipartite_high_f2",
+      "cert_kr3_high_f2",
+      "cert_post_bottleneck"
+    ],
+    "per_target": {
+      "best_simple_lr35": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9999886757838673,
+        "overall_fooling_rate": 0.7094184027777778,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6538,
+        "total_valid_evals": 9216
+      },
+      "motif_ens_logit": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9798427470431049,
+        "overall_fooling_rate": 0.7071397569444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6517,
+        "total_valid_evals": 9216
+      },
+      "mpnn_ens_logit": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.9768616558540978,
+        "overall_fooling_rate": 0.5948350694444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 5482,
+        "total_valid_evals": 9216
+      },
+      "o4_plan44_intervals": {
+        "active_families_broken": 2,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.8914615476413128,
+        "overall_fooling_rate": 0.4363064236111111,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 4021,
+        "total_valid_evals": 9216
+      },
+      "o4_strict_k5": {
+        "active_families_broken": 3,
+        "active_families_total": 3,
+        "broken_family_names": [
+          "cert_bipartite_high_f2",
+          "cert_kr3_high_f2",
+          "cert_post_bottleneck"
+        ],
+        "max_p": 0.8116152095879994,
+        "overall_fooling_rate": 0.6827256944444444,
+        "survived_order4": false,
+        "total_fooled_ge_0p50": 6292,
+        "total_valid_evals": 9216
+      }
+    },
+    "targets_survived_order4": 0,
+    "targets_total": 5,
+    "total_valid_evals_all_targets": 46080,
+    "valid_evals_per_target": 9216,
+    "withdrawn_cert_families": [
+      "cert_disconnected_high_f2"
+    ]
+  },
+  "order4_withdrawn_cert_families": {
+    "cert_disconnected_high_f2": {
+      "embedded_matrices_verified": 5,
+      "entries_checked_per_matrix": 1047552,
+      "max_mismatched_entries": 0,
+      "reason": "Independent verification (round8/check_two_piece_fake.py) embedded all 5 stored cert_disconnected_high_f2 matrices into one flat spacetime with one round light cone as independent points in spacelike-separated regions with 0 / 1,047,552 matrix entries differing. The earlier 0/1,000 spacetime false-positive audit missed this because all 1,000 val spacetimes were single connected regions.",
+      "status": "WITHDRAWN (valid multi-region flat spacetime)",
+      "verified_embeddings": [
+        {
+          "dims": [
+            3,
+            3
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2914,
+          "mismatches": 0,
+          "regions": [
+            "box",
+            "slab"
+          ],
+          "restart": 2,
+          "sizes": [
+            562,
+            462
+          ],
+          "target": "best_simple_lr35"
+        },
+        {
+          "dims": [
+            5,
+            5
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2921,
+          "mismatches": 0,
+          "regions": [
+            "double_cone",
+            "double_cone"
+          ],
+          "restart": 2,
+          "sizes": [
+            774,
+            250
+          ],
+          "target": "motif_ens_logit"
+        },
+        {
+          "dims": [
+            5,
+            4
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.2923,
+          "mismatches": 0,
+          "regions": [
+            "double_cone",
+            "box"
+          ],
+          "restart": 2,
+          "sizes": [
+            960,
+            64
+          ],
+          "target": "mpnn_ens_logit"
+        },
+        {
+          "dims": [
+            5,
+            5
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.1832,
+          "mismatches": 0,
+          "regions": [
+            "box",
+            "slab"
+          ],
+          "restart": 0,
+          "sizes": [
+            941,
+            83
+          ],
+          "target": "o4_plan44_intervals"
+        },
+        {
+          "dims": [
+            5,
+            2,
+            3
+          ],
+          "entries_checked": 1047552,
+          "f2": 0.1821,
+          "mismatches": 0,
+          "regions": [
+            "slab",
+            "ball",
+            "double_cone"
+          ],
+          "restart": 0,
+          "sizes": [
+            483,
+            356,
+            185
+          ],
+          "target": "o4_strict_k5"
+        }
+      ]
+    }
   },
   "schema": "physproof-r8-order-exam-receipt/v1",
   "total_elapsed_s": 1187.01

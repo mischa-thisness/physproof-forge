@@ -5,6 +5,7 @@
 - **Freeze Manifest SHA-256:** `69bf643e30252df84760d0f65af8091e559530a64f5bed2bd999deff7fc32139` (all `27` checkpoints, `11` Stage-2 JSONs, `4` ORDER-4 files, and `3` sealed exam files verified fail-closed).
 - **Sealed Exam Bundle SHA-256:** `d5450670685092b496266e7bc085f878369e8bf2be8cc8bae891bfce4b9b2e57` (`r8_order_exam_worlds.py`: `c834e1dedf14433a78bd4ae2e53a43389d815d30da74c4584297118b869dcdc5`, `trap4_twin_generators.py`: `2c9d334a9535e9c6c4823823898bd2230a25df8e36ca230b21ad74c13bab8386`, `test_r8_order_exam_worlds.py`: `8d1f703d80810af5a3a71634f5e3eae71403f48b95a4357807787d1aa9e36e18`).
 - **Pre-Registered Referee Seeds:** `O1_EXAM_BASE_SEED = 20270701`, `O2_EXAM_BASE_SEED = 20270702`, `O3_EXAM_BASE_SEED = 20270703`, `bootstrap_seed = 20270199` (`B = 10000`).
+- **What "Fake" Means Here (Explicit Scope Definition):** not an even sprinkling of one connected region without holes, with round light cones (two far-apart regions in one flat spacetime give disconnected pieces, two thin sheets with a gap would also give two layers, and two cones tip-to-tip would give a universal post; the three remaining active ORDER-4 certified families hold strictly relative to one connected region without holes).
 
 ---
 
@@ -125,6 +126,25 @@
 | `tilted_box_4d` | `1` | `0.0000` | `1.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` |
 | `tilted_box_5d` | `1` | `0.0500` | `1.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` | `0.0000` |
 
+### 2.6 `clustered_thomas_4d` Trap-3 Conformal-Clumping Caveat & `O1` Sensitivity Table (`18` Spacetimes + `12` Fakes)
+
+- **Trap-3 Conformal-Clumping Caveat:** For a single finite causal order, clustered points are indistinguishable from an even sprinkling of a conformally flat spacetime whose conformal factor bends from clump to clump (Plan Trap 3). In the sealed exam, clustered_thomas_4d counts as a fake only because each clump holds ~8 events, so any matching conformal geometry would have to vary from dot to dot rather than smoothly across the region.
+- **Sensitivity Result (`30` Families = `18` Spacetimes + `12` Fakes, Excluding `clustered_thomas_4d`):** Every neural architecture remains well above the `<= 0.70` ratio bar and retains `1.0000` FPR on non-round-cone fakes (`pnorm_4d_*`, `quasilattice_4d`), so **every `O1` verdict stays `FAIL`**.
+
+| Group | Model | 18v12 Class-Bal Macro Err | Unw. 30-Fam Err | 4D-Only (5v12) Err | Ratio vs `best_simple` | Delta vs `best_simple` | Worst Remaining Fake FPR | `O1` Verdict |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- | :---: |
+| `ORDER-2` Simple | logistic_l2_0p01_35 (val best_simple) | `0.4804` | `0.4120` | `0.4662` | `1.0000` | `0.0000` | `pnorm_4d_pinf`: `1.0000` | **ref** |
+| `ORDER-2` Oracle | sparse_pattern_le6 (exam-oracle) | `0.2206` | `0.2460` | `0.3467` | `0.4591` | `-0.2599` | `growth_memory_poset`: `1.0000` | **anti-strawman** |
+| `ORDER-3` Pure-Adj | **`mpnn` (3-seed mean)** | `0.3734` | `0.3127` | `0.3599` | `0.7773` | `-0.1070` | `pnorm_4d_p3`: `1.0000` | **FAIL** |
+| `ORDER-3` Pure-Adj | `mpnn_ens_logit` | `0.3775` | `0.3127` | `0.3508` | `0.7858` | `-0.1029` | `quasilattice_4d`: `1.0000` | **FAIL** |
+| `ORDER-3` Pure-Adj | **`transformer` (3-seed mean)** | `0.4292` | `0.3531` | `0.4047` | `0.8933` | `-0.0512` | `quasilattice_4d`: `1.0000` | **FAIL** |
+| `ORDER-3` Pure-Adj | `transformer_ens_logit` | `0.4332` | `0.3577` | `0.4054` | `0.9017` | `-0.0472` | `quasilattice_4d`: `1.0000` | **FAIL** |
+| `ORDER-3` Motif | **`motif` (3-seed mean)** | `0.3939` | `0.3226` | `0.3783` | `0.8199` | `-0.0865` | `pnorm_4d_pinf`: `1.0000` | **FAIL** |
+| `ORDER-3` Motif | `motif_ens_logit` | `0.3987` | `0.3270` | `0.3787` | `0.8300` | `-0.0817` | `pnorm_4d_pinf`: `1.0000` | **FAIL** |
+| `ORDER-3` Cross-Arch | `grand9_ens_logit` | `0.4207` | `0.3457` | `0.3979` | `0.8757` | `-0.0597` | `quasilattice_4d`: `1.0000` | **FAIL** |
+| `ORDER-4` Short Rule | `o4_strict_k5` | `0.4988` | `0.3990` | `0.4988` | `1.0382` | `0.0183` | `quasilattice_4d`: `1.0000` | **FAIL** |
+| `ORDER-4` Short Rule | `o4_plan44_intervals` | `0.3504` | `0.2803` | `0.3504` | `0.7294` | `-0.1300` | `pnorm_4d_pinf`: `1.0000` | **FAIL** |
+
 ---
 
 ## 3. `O2` Curvature (`H*tau = 1.00`, `N = 1650`, Cross-Generator `order-1b` Twin Verification)
@@ -205,7 +225,7 @@
 
 ## 5. `O4` Short Rule on Sealed Exam (`<= 6` Patterns)
 
-- **Verdict:** **`FAIL`** — Hard prerequisite `O1` failed (`O1 = FAIL`), both frozen exam-blind short rules failed `ORDER-4` certified adversarial survival (`9,225/12,288` and `7,060/12,288` certified fakes fooled), and both failed `>= 80%` retention on `val N = 1,024` prior to the exam.
+- **Verdict:** **`FAIL`** — Hard prerequisite `O1` failed (`O1 = FAIL`), both frozen exam-blind short rules failed active 3-family `ORDER-4` certified adversarial survival (`6,292/9,216` and `4,021/9,216` active single-region fakes fooled; post-audit withdrawal of `cert_disconnected_high_f2` — which embeds into one flat spacetime with `0 / 1,047,552` mismatches — leaves `0/5` targets surviving across `46,080` active evaluations), and both failed `>= 80%` retention on `val N = 1,024` prior to the exam.
 - **`o4_strict_k5` (`1341c0f3...`):** Sealed-exam class-balanced macro error = `0.4988` (worst fake `quasilattice_4d`: `1.0000` `[0.9630, 1.0000]`); sealed-exam gain retention vs `motif` 3-seed mean = `-13.85%`, vs `mpnn` 3-seed mean = `-11.44%`.
 - **`o4_plan44_intervals` (`5899a030...`):** Sealed-exam class-balanced macro error = `0.3619` (worst fake `pnorm_4d_pinf`: `1.0000` `[0.9630, 1.0000]`); sealed-exam gain retention vs `motif` 3-seed mean = `149.62%`, vs `mpnn` 3-seed mean = `123.59%` (note: retains >100% of the failed neural gain on the sealed exam, yet still fails `O4` on the `O1` prerequisite, `val` retention, `ORDER-4` adversarial survival, and suffers `1.0000` FPR on seven unseen fake families).
 
@@ -213,7 +233,7 @@
 
 ## 6. Scientific Post-Mortem (Key Blind-Exam Findings)
 
-1. **`O1` OOD Failure Driven by Geometric Fakes & Closed-Topology Spacetimes:** Every neural architecture missed both the `<= 0.7x` macro-error ratio and the `<= 0.03` max per-family regression bar (`mpnn` 3-seed mean `E = 0.3858`, ratio `0.7919`, max reg `0.7067` on `ds2_cylinder_2d`; `motif` 3-seed mean `E = 0.4035`, ratio `0.8281`; `transformer` 3-seed mean `E = 0.4365`, ratio `0.8958`). Unseen geometric non-spacetimes (`pnorm_4d_p1`, `pnorm_4d_p1p5`, `pnorm_4d_p3`, `pnorm_4d_pinf`, `clustered_thomas_4d`) fooled frozen neural models at `0.8067`–`1.0000` FPR, while genuine closed-spatial-slice `ds2_cylinder_2d` caused `0.7067` (`mpnn_3s`) and `0.7333` (`trf_3s`) false negatives.
+1. **`O1` OOD Failure Driven by Geometric Fakes & Closed-Topology Spacetimes:** Every neural architecture missed both the `<= 0.7x` macro-error ratio and the `<= 0.03` max per-family regression bar (`mpnn` 3-seed mean `E = 0.3858`, ratio `0.7919`, max reg `0.7067` on `ds2_cylinder_2d`; `motif` 3-seed mean `E = 0.4035`, ratio `0.8281`; `transformer` 3-seed mean `E = 0.4365`, ratio `0.8958`). Unseen geometric non-spacetimes (`pnorm_4d_p1`, `pnorm_4d_p1p5`, `pnorm_4d_p3`, `pnorm_4d_pinf`, `clustered_thomas_4d`) fooled frozen neural models at `0.8067`–`1.0000` FPR, while genuine closed-spatial-slice `ds2_cylinder_2d` caused `0.7067` (`mpnn_3s`) and `0.7333` (`trf_3s`) false negatives. Excluding `clustered_thomas_4d` (Plan Trap 3 conformal-clumping caveat) yields `best_simple` `0.4804`, `mpnn` 3-seed mean `0.3734` (ratio `0.7773`), and `motif` 3-seed mean `0.3939` (ratio `0.8199`), leaving every `O1` verdict `FAIL`.
 2. **`O2` Cross-Generator Parity Confirmed (`"counting small patterns is enough"`):** On independent `order-1b` twins (`N = 1650`, `H*tau = 1.00`), every frozen model overlapped its `order-1a` 95% CI within `<= 0.0190`. Simple `ORDER-2/sparse_patterns_le6` (`0.9120` `[0.8928, 0.9280]`) and `f2_map4b` (`0.8980`) beat every neural architecture (`mpnn` 3-seed mean `0.8830`, `motif` `0.8623`, `transformer` `0.8493`).
 3. **`O3` Nuanced `PASS` with Compact-`S^2` Product Blind Spot:** Primary pure-adjacency `mpnn_3seed_mean` achieved dim-balanced macro-MAE `0.1662` `[0.1625, 0.1700]` (`0.4347x` `mm_clamped`, beating `ridge_l2_0p01_35` = `0.1772` by `-0.0110` `[-0.0146, -0.0075]`), whereas `transformer_3seed_mean` (`0.1870`) and `motif_3seed_mean` (`0.2110`) passed against `d_MM` but did NOT beat `ridge_l2_0p01_35` (Amendment #5: counting small patterns is enough for those two architectures). Critically, all three neural families misestimated 4D compact-`S^2` product spacetimes (`ds2_x_s2` MAE `1.0358` for `mpnn_3s`, `1.0159` for `motif_3s`; `r_x_s2_x_r` MAE `0.5857` for `mpnn_3s`), leaving `ridge_l2_0p01_35` higher on discrete rounded accuracy (`0.9600` vs `mpnn_3s` `0.8944`).
 

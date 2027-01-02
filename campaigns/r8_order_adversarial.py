@@ -20,20 +20,20 @@ Implements both deliverables of ``docs/research/2027-01-01_r8_order_plan.md`` Se
        (``4,000`` orders/family/size at ``N = 256, 512`` via sealed ``trap4_twin_generators.py``).
 
   2. **Pre-Registered Adversarial Fake Search (``ORDER-4``, Amendment #4 Certificates):**
-     - Rejects withdrawn bare ``h <= 6`` predicates (Amendment #4 fail-closed guard).
-     - Enforces four mathematically airtight non-spacetime structural certificates at ``N = 1,024``
-       (verified ``0 / 1,000`` false positives on genuine ``val`` spacetime sprinklings):
+     - **What "fake" means here:** ``"not an even sprinkling of one connected region without holes, with round light cones"`` (note: two far-apart regions in one flat spacetime give disconnected pieces, two thin sheets with a gap would also give two layers, and two cones tip-to-tip would give a universal post; the three active certificates hold strictly relative to one connected region without holes).
+     - Rejects withdrawn bare ``h <= 6`` predicates (Amendment #4 fail-closed guard) and rejects ``cert_disconnected_high_f2`` by default as a general non-spacetime certificate (post-audit withdrawal: independent verification ``round8/check_two_piece_fake.py`` embedded all 5 stored disconnected matrices into one flat spacetime with one round light cone as spacelike-separated regions with ``0 / 1,047,552`` mismatches; the earlier ``0 / 1,000`` check only tested single connected regions).
+     - Enforces three active single-region non-spacetime structural certificates at ``N = 1,024``
+       (verified ``0 / 1,000`` false positives on single-region genuine ``val`` spacetime sprinklings):
          * ``cert_bipartite_high_f2``: strict poset, ``h <= 2`` (``c3 == 0``), ``f2 >= 0.08``
          * ``cert_kr3_high_f2``: strict poset, ``h <= 3`` (``c4 == 0``), ``f2 >= 0.12``
-         * ``cert_disconnected_high_f2``: strict poset, ``>= 2`` components of size ``>= 64``,
-           ``f2 >= 0.10``
          * ``cert_post_bottleneck``: strict poset, ``>= 2`` distinct interior universal posts
            (``in_deg + out_deg == N - 1``, ``in_deg >= 32``, ``out_deg >= 32``), ``f2 >= 0.10``
+       (historical fourth predicate ``cert_disconnected_high_f2`` — strict poset, ``>= 2`` components of size ``>= 64``, ``f2 >= 0.10`` — is retained strictly for legacy single-region audit replay via ``allow_single_region_only=True`` and marked ``WITHDRAWN (valid multi-region flat spacetime)``).
      - Positive calibration control verifying ``>= 90%`` fooling rate against a naive ``f2 + f3``
        baseline before attacking real targets.
      - Pre-registered ``(mu + lambda)`` evolutionary search across ``adv_seeds = (20270401,
-       20270402, 20270403)`` x 4 certified families x ``>= 1,000`` valid strict-poset evaluations
-       per restart x family (``>= 12,000`` exact evaluations per target) targeting independently:
+       20270402, 20270403)`` x active certified families x ``>= 1,000`` valid strict-poset evaluations
+       per restart x family targeting independently:
        ``motif_ens_logit``, ``mpnn_ens_logit``, ``o4_strict_k5``, ``o4_plan44_intervals``, and
        ``best_simple`` (``logistic_l2_0p01_35``), plus full cross-model transferability matrix.
 
@@ -76,6 +76,19 @@ SCHEMA_O4_SHORT_RULE: str = "physproof-r8-order-o4-short-rule/v1"
 SCHEMA_ORDER4_RAW: str = "physproof-r8-order4-adversarial/v1"
 
 ADV_SEEDS: tuple[int, ...] = (20270401, 20270402, 20270403)
+FAKE_DEFINITION: str = (
+    "not an even sprinkling of one connected region without holes, with round light cones"
+)
+ACTIVE_CERT_FAMILIES: tuple[str, ...] = (
+    "cert_bipartite_high_f2",
+    "cert_kr3_high_f2",
+    "cert_post_bottleneck",
+)
+WITHDRAWN_SINGLE_REGION_CERT_FAMILIES: frozenset[str] = frozenset(
+    {
+        "cert_disconnected_high_f2",
+    }
+)
 CERT_FAMILIES: tuple[str, ...] = (
     "cert_bipartite_high_f2",
     "cert_kr3_high_f2",
@@ -729,17 +742,26 @@ def verify_non_spacetime_certificate(
     min_post_margin: int = CERT_POST_MIN_MARGIN,
     validate_poset: bool = True,
     raise_on_fail: bool = True,
+    allow_single_region_only: bool = False,
 ) -> dict[str, Any]:
-    """Verify an Amendment #4 strict non-spacetime structural certificate (fail-closed).
+    """Verify an Amendment #4 single-region non-spacetime structural certificate (fail-closed).
 
-    Explicitly rejects withdrawn bare ``h <= 6`` predicates, invalid posets, Trap-1 ``f2``
-    tolerance violations, and any candidate failing its family-specific structural invariant.
+    Explicitly rejects withdrawn bare ``h <= 6`` predicates, rejects withdrawn
+    ``cert_disconnected_high_f2`` (valid multi-region flat spacetime) unless
+    ``allow_single_region_only=True`` is passed for legacy replay, and rejects invalid posets,
+    Trap-1 ``f2`` tolerance violations, and family-specific structural violations.
     """
     fam = str(cert_family).strip()
     if fam in WITHDRAWN_CERT_NAMES:
         raise OrderAdversarialGuardError(
             f"Amendment #4 violation: bare height predicate {fam!r} is withdrawn "
             "(199/1,000 genuine N=1,024 spacetimes have h <= 6)"
+        )
+    if fam in WITHDRAWN_SINGLE_REGION_CERT_FAMILIES and not allow_single_region_only:
+        raise OrderAdversarialGuardError(
+            f"Certificate {fam!r} is withdrawn as a general non-spacetime certificate "
+            "(valid multi-region flat spacetime: all 5 stored matrices embed with 0/1,047,552 "
+            "mismatches; pass allow_single_region_only=True only for legacy single-region replay)"
         )
     if fam not in CERT_FAMILIES:
         raise OrderAdversarialGuardError(
@@ -802,6 +824,8 @@ def verify_non_spacetime_certificate(
     record = {
         "passed": passed,
         "cert_family": fam,
+        "single_region_only": True,
+        "withdrawn_as_non_spacetime": fam in WITHDRAWN_SINGLE_REGION_CERT_FAMILIES,
         "n_elements": m["n_elements"],
         "f2": f2,
         "target_f2": float(target_f2) if target_f2 is not None else None,
@@ -874,6 +898,7 @@ def audit_certificates_on_spacetimes(
                 min_post_margin=min_post_margin,
                 validate_poset=False,
                 raise_on_fail=False,
+                allow_single_region_only=(fam in WITHDRAWN_SINGLE_REGION_CERT_FAMILIES),
             )
             if res["passed"]:
                 fp_counts[fam] += 1
@@ -881,6 +906,13 @@ def audit_certificates_on_spacetimes(
     all_zero_fp = all(v == 0 for v in fp_counts.values())
     return {
         "n_spacetimes_audited": n_total,
+        "single_region_only_scope_note": (
+            "All audited val spacetimes are single connected regions without holes; "
+            "cert_disconnected_high_f2 is withdrawn because two far-apart regions in one flat "
+            "spacetime satisfy it with 0/1,047,552 mismatches."
+        ),
+        "active_cert_families": list(ACTIVE_CERT_FAMILIES),
+        "withdrawn_single_region_cert_families": sorted(WITHDRAWN_SINGLE_REGION_CERT_FAMILIES),
         "all_certificates_zero_fp": all_zero_fp,
         "certificate_fp_counts": fp_counts,
         "withdrawn_bare_h_le_6_fp_count": bare_h_le_6,
@@ -2841,18 +2873,17 @@ def run_full_order4_campaign(
     cal_best_probs = []
     cal_total_fooled = 0
     cal_total_evals = 0
-    # 10 independent calibration runs across all 4 certified families inside each family's mathematically feasible naive-f2+f3 regime
+    # 9 independent calibration runs across the 3 active single-region certified families
     cal_schedule = [
-        ("cert_disconnected_high_f2", 20270411, 0.22),
-        ("cert_disconnected_high_f2", 20270412, 0.30),
-        ("cert_disconnected_high_f2", 20270413, 0.36),
         ("cert_post_bottleneck", 20270414, 0.28),
         ("cert_post_bottleneck", 20270415, 0.36),
         ("cert_post_bottleneck", 20270416, 0.44),
         ("cert_kr3_high_f2", 20270417, 0.62),
         ("cert_kr3_high_f2", 20270418, 0.64),
+        ("cert_kr3_high_f2", 20270421, 0.66),
         ("cert_bipartite_high_f2", 20270419, 0.10),
         ("cert_bipartite_high_f2", 20270420, 0.105),
+        ("cert_bipartite_high_f2", 20270422, 0.11),
     ]
     for fam, cseed, tf2 in cal_schedule:
         res = run_evolutionary_attack_single(
@@ -2883,8 +2914,8 @@ def run_full_order4_campaign(
             f"Positive calibration control failed on naive f2+f3: restart_fool_rate={cal_run_success:.4f} < {CALIBRATION_MIN_FOOLING_RATE}"
         )
 
-    # Step 5: Full Pre-Registered ORDER-4 Adversarial Attack Across All Targets!
-    # 3 restarts x 4 certified families x >= 1,024 valid evaluations = 12,288 evaluations/target
+    # Step 5: Full Pre-Registered ORDER-4 Adversarial Attack Across All Targets (3 active single-region families)!
+    # 3 restarts x 3 active certified families x >= 1,024 valid evaluations = 9,216 evaluations/target
     targets_order: list[tuple[str, Callable[[list[Any]], list[float]]]] = [
         ("motif_ens_logit", _make_neural_scorer("motif")),
         ("mpnn_ens_logit", _make_neural_scorer("mpnn")),
@@ -2898,12 +2929,12 @@ def run_full_order4_campaign(
 
     for tname, scorer_fn in targets_order:
         tt0 = time.perf_counter()
-        _log(f"=== STEP 5: ATTACKING TARGET `{tname}` (3 restarts x 4 families x {min_evals_per_cell} evals) ===")
+        _log(f"=== STEP 5: ATTACKING TARGET `{tname}` (3 restarts x {len(ACTIVE_CERT_FAMILIES)} active families x {min_evals_per_cell} evals) ===")
         per_family: dict[str, Any] = {}
         t_total_evals = 0
         t_total_fooled = 0
         t_max_p = 0.0
-        for fam in CERT_FAMILIES:
+        for fam in ACTIVE_CERT_FAMILIES:
             restarts_out = []
             fam_best_p = -1.0
             fam_best_adj = None
@@ -3071,7 +3102,10 @@ def run_full_order4_campaign(
         "generated_at_utc": _utc_now_iso(),
         "commit_sha": _detect_git_commit(),
         "adv_seeds": list(ADV_SEEDS),
-        "cert_families": list(CERT_FAMILIES),
+        "fake_definition": FAKE_DEFINITION,
+        "active_cert_families": list(ACTIVE_CERT_FAMILIES),
+        "withdrawn_single_region_cert_families": sorted(WITHDRAWN_SINGLE_REGION_CERT_FAMILIES),
+        "cert_families": list(ACTIVE_CERT_FAMILIES),
         "min_evals_per_restart_family": int(min_evals_per_cell),
         "certificate_audit_1000_spacetimes": cert_audit,
         "o4_distillation": {
