@@ -3228,19 +3228,52 @@ def select_t1_cutoff_commit(
     min_distinct_files: int = T1_MIN_DISTINCT_FILES,
     cutoff_unix_ts: int = T1_CUTOFF_UNIX_TS,
     snapshot_commit: str = T1_SNAPSHOT_COMMIT,
+    ubiquitous_premises: Iterable[str] = CORE_UBIQUITOUS_PRIMITIVES,
+    tactic_meta_constants: Iterable[str] | None = None,
+    const_to_module: Mapping[str, str] | None = None,
+    train_records: Sequence[Any] = (),
+    train_type_graph_hashes: Iterable[str] | None = None,
 ) -> dict[str, Any]:
     """Deterministically apply the pre-registered T1 closing cutoff on post-snapshot `main` commits.
 
-    Includes all non-Validation, non-Tactic/Meta `PhysProof` files touched strictly after
-    `snapshot_commit` up to and including the FIRST `main` commit reaching `>= min_distinct_files`
-    (`25`) distinct files OR `cutoff_unix_ts` (`2027-01-04T00:00:00Z`), whichever comes first.
-    Fails closed with `status = "not_tested_insufficient_files"` if fewer than `25` distinct
-    files exist at the cutoff.
+    Counts ONLY distinct non-Validation, non-Tactic/Meta `PhysProof` files touched strictly after
+    `snapshot_commit` that retain `>= 1` **scorable theorem after ALL filters**:
+      1. module allowed (excludes `PhysProof.Validation.*`, `Mathlib.Tactic*`, `Mathlib.Meta*`),
+      2. `sorryAx`-free (no `has_sorry`, `uses_sorry_ax`, or `sorryAx` in gold/constants/axioms),
+      3. non-empty gold premises after removing `ubiquitous_premises` (always including
+         `CORE_UBIQUITOUS_PRIMITIVES`) AND `Mathlib.Tactic*`/`Mathlib.Meta*` constants, and
+      4. not a normalized `type_graph` duplicate of the training set.
+
+    Closes at the FIRST `main` commit reaching `>= min_distinct_files` (`25`) distinct scorable
+    files OR `cutoff_unix_ts` (`2027-01-04T00:00:00Z`), whichever comes first — matching
+    `evaluate_t1_t2_t3_gates` so T1 never closes early on touched files that lose all theorems
+    after filtering. Fails closed with `status = "not_tested_insufficient_files"` if fewer than
+    `min_distinct_files` distinct scorable files exist at the cutoff.
     """
     if isinstance(min_distinct_files, bool) or not isinstance(min_distinct_files, int) or min_distinct_files < 1:
         raise TeachBaselinesError(f"min_distinct_files must be a positive int (got {min_distinct_files!r}).")
 
-    distinct_files: set[str] = set()
+    ubiq_set: frozenset[str] = CORE_UBIQUITOUS_PRIMITIVES | frozenset(
+        str(c).strip() for c in ubiquitous_premises if str(c).strip()
+    )
+    tm_set: frozenset[str] = frozenset(
+        str(c).strip() for c in (tactic_meta_constants or ()) if str(c).strip()
+    )
+    train_hashes: set[str] = {
+        str(h).strip().lower() for h in (train_type_graph_hashes or ()) if str(h).strip()
+    }
+    train_hashes.update(collect_normalized_type_graph_hashes(train_records))
+
+    touched_files: set[str] = set()
+    scorable_files: set[str] = set()
+    counted_files: set[str] = set()
+    scorable_theorem_counts_by_file: Counter[str] = Counter()
+    scorable_theorems_count = 0
+    excluded_forbidden_module_count = 0
+    excluded_sorry_count = 0
+    excluded_empty_gold_count = 0
+    excluded_train_type_graph_dup_count = 0
+
     closing_commit = ""
     closing_unix_ts: int | None = None
     commits_included = 0
@@ -3256,16 +3289,79 @@ def select_t1_cutoff_commit(
         commits_included += 1
         closing_commit = sha
         closing_unix_ts = ts
-        for mod in row.get("new_non_validation_files", row.get("files", ())):
+
+        for mod in row.get("touched_files", row.get("new_non_validation_files", row.get("files", ()))):
             m = str(mod).strip()
             if m and not _is_forbidden_module(m):
-                distinct_files.add(m)
-        if len(distinct_files) >= min_distinct_files:
+                touched_files.add(m)
+
+        raw_theorems = row.get("theorems", row.get("goals", row.get("new_theorems", ())))
+        for raw_rec in raw_theorems:
+            g = coerce_goal_record(raw_rec)
+            mod = g.source_module.strip()
+            if not mod or _is_forbidden_module(mod):
+                excluded_forbidden_module_count += 1
+                continue
+            touched_files.add(mod)
+
+            uses_sorry_raw = bool(raw_rec.get("uses_sorry_ax", False)) if isinstance(raw_rec, Mapping) else False
+            raw_gold = list(g.gold_premises)
+            if not raw_gold and isinstance(raw_rec, Mapping) and raw_rec.get("used_theorems_raw"):
+                raw_gold = [str(x).strip() for x in raw_rec.get("used_theorems_raw", ()) if str(x).strip()]
+            is_sorry = (
+                bool(g.has_sorry)
+                or uses_sorry_raw
+                or ("sorryAx" in raw_gold)
+                or ("sorryAx" in g.constants)
+            )
+            if is_sorry:
+                excluded_sorry_count += 1
+                continue
+
+            tg_hash = _record_type_graph_hash(raw_rec)
+            if tg_hash and tg_hash in train_hashes:
+                excluded_train_type_graph_dup_count += 1
+                continue
+
+            non_ubiq_gold = [c for c in raw_gold if c not in ubiq_set]
+            filtered_gold, _dropped_tm = filter_tactic_meta_premises(
+                non_ubiq_gold,
+                tactic_meta_constants=tm_set,
+                const_to_module=const_to_module,
+            )
+            if len(filtered_gold) == 0:
+                excluded_empty_gold_count += 1
+                continue
+
+            scorable_theorem_counts_by_file[mod] += 1
+            scorable_theorems_count += 1
+            scorable_files.add(mod)
+
+        scorable_counts = row.get("scorable_file_counts")
+        if isinstance(scorable_counts, Mapping):
+            for mod, cnt in scorable_counts.items():
+                m = str(mod).strip()
+                if not m or _is_forbidden_module(m):
+                    continue
+                if isinstance(cnt, bool) or not isinstance(cnt, int) or cnt < 0:
+                    raise TeachBaselinesError(
+                        f"scorable_file_counts[{m!r}] must be a non-negative int (got {cnt!r})."
+                    )
+                touched_files.add(m)
+                if cnt >= 1:
+                    scorable_theorem_counts_by_file[m] += cnt
+                    scorable_theorems_count += cnt
+                    scorable_files.add(m)
+
+        # Fail-closed: ONLY files retaining >= 1 scorable theorem after all filters count toward T1 cutoff.
+        counted_files = scorable_files
+        if len(counted_files) >= min_distinct_files:
             cutoff_reason = "reached_min_files"
             break
 
-    sufficient = len(distinct_files) >= min_distinct_files
+    sufficient = len(counted_files) >= min_distinct_files
     status = "ready" if sufficient else "not_tested_insufficient_files"
+    unscorable_touched = sorted(touched_files - scorable_files)
     return {
         "status": status,
         "sufficient_files": sufficient,
@@ -3274,8 +3370,20 @@ def select_t1_cutoff_commit(
         "cutoff_iso": T1_CUTOFF_ISO,
         "cutoff_unix_ts": cutoff_unix_ts,
         "min_distinct_files": min_distinct_files,
-        "distinct_files_count": len(distinct_files),
-        "distinct_files": sorted(distinct_files),
+        "distinct_files_count": len(counted_files),
+        "distinct_files": sorted(counted_files),
+        "scorable_files_count": len(scorable_files),
+        "scorable_files": sorted(scorable_files),
+        "scorable_theorems_count": scorable_theorems_count,
+        "scorable_theorems_by_file": dict(sorted(scorable_theorem_counts_by_file.items())),
+        "touched_files_count": len(touched_files),
+        "touched_files": sorted(touched_files),
+        "unscorable_touched_files_count": len(unscorable_touched),
+        "unscorable_touched_files": unscorable_touched,
+        "excluded_forbidden_module_count": excluded_forbidden_module_count,
+        "excluded_sorry_count": excluded_sorry_count,
+        "excluded_empty_gold_count": excluded_empty_gold_count,
+        "excluded_train_type_graph_dup_count": excluded_train_type_graph_dup_count,
         "commits_included": commits_included,
         "closing_commit": closing_commit,
         "closing_unix_ts": closing_unix_ts,

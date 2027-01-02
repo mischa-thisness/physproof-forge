@@ -5660,6 +5660,15 @@ GUARD_MUTANTS: tuple[GuardMutant, ...] = (
         negative_test="tests.test_r8_teach_baselines.TestFiveBaselineFinders.test_cross_schema_teach1_jsonl_rhs_unfolding_and_causal_decl_index",
         description="Disables same-module causal decl_index exclusion allowing future same-module declarations to leak into premise rankings",
     ),
+    GuardMutant(
+        mutant_id="r8_teach_t1_cutoff_counts_unscorable_files",
+        rel_path="campaigns/r8_teach_baselines.py",
+        anchor="        counted_files = scorable_files",
+        replacement="        counted_files = scorable_files | touched_files",
+        positive_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_t1_cutoff_commit_positive_scorable_files",
+        negative_test="tests.test_r8_teach_baselines.TestPreRegisteredStatisticalEvaluators.test_t1_cutoff_commit_ignores_unscorable_touched_files",
+        description="Counts raw touched files with zero scorable theorems after filtering toward the 25-file T1 closing cutoff",
+    ),
     # --- Round 8 TEACH-3: campaigns/r8_teach_models.py ---
     GuardMutant(
         mutant_id="r8_teach_models_max_params_guard_disabled",

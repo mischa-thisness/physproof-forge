@@ -1654,44 +1654,182 @@ class TestPreRegisteredStatisticalEvaluators(unittest.TestCase):
         self.assertEqual(rep_notm["t1_retrieval_gate"]["status"], "unfiltered_tactic_meta")
         self.assertFalse(rep_notm["t1_retrieval_gate"]["meets_t1_gate"])
 
-    def test_t1_cutoff_commit_and_type_graph_dedup_helpers(self) -> None:
-        # Reaches >= 25 non-Validation files before 2027-01-04T00:00:00Z -> stops at first commit reaching 25
+    def _make_scorable_t1_theorem(
+        self,
+        mod: str,
+        idx: int,
+        *,
+        gold: Sequence[str] = ("PhysProof.Entropy.dpi_bound",),
+        has_sorry: bool = False,
+        type_graph: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "name": f"{mod}.thm_{idx:03d}",
+            "module": mod,
+            "statement": f"∀ x : Nat, x = x",
+            "used_theorems": list(gold),
+            "has_sorry": has_sorry,
+            "type_graph": type_graph or _sample_expr_graph(f"PhysProof.Tag{idx:03d}", f"PhysProof.Aux{idx:03d}"),
+        }
+
+    def test_t1_cutoff_commit_positive_scorable_files(self) -> None:
+        # Positive control: every non-Validation touched file retains >= 1 scorable theorem after all filters.
         commits_enough = [
             {
                 "commit": "a" * 40,
                 "unix_ts": T1_CUTOFF_UNIX_TS - 3600,
-                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(15)]
+                "touched_files": [f"PhysProof.New{i:02d}" for i in range(15)]
                 + ["PhysProof.Validation.RootGates", "Mathlib.Tactic.Ring"],
+                "theorems": [
+                    self._make_scorable_t1_theorem(f"PhysProof.New{i:02d}", i) for i in range(15)
+                ]
+                + [
+                    self._make_scorable_t1_theorem("PhysProof.Validation.RootGates", 900),
+                    self._make_scorable_t1_theorem("Mathlib.Tactic.Ring", 901),
+                ],
             },
             {
                 "commit": "b" * 40,
                 "unix_ts": T1_CUTOFF_UNIX_TS - 1800,
-                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(15, 27)],
+                "touched_files": [f"PhysProof.New{i:02d}" for i in range(15, 27)],
+                "theorems": [
+                    self._make_scorable_t1_theorem(f"PhysProof.New{i:02d}", i) for i in range(15, 27)
+                ],
             },
             {
                 "commit": "c" * 40,
                 "unix_ts": T1_CUTOFF_UNIX_TS - 600,
-                "new_non_validation_files": ["PhysProof.New99"],
+                "touched_files": ["PhysProof.New99"],
+                "theorems": [self._make_scorable_t1_theorem("PhysProof.New99", 99)],
             },
         ]
         res_ok = select_t1_cutoff_commit(commits_enough)
         self.assertEqual(res_ok["status"], "ready")
+        self.assertTrue(res_ok["sufficient_files"])
         self.assertEqual(res_ok["cutoff_reason"], "reached_min_files")
         self.assertEqual(res_ok["closing_commit"], "b" * 40)
         self.assertEqual(res_ok["distinct_files_count"], 27)
+        self.assertEqual(res_ok["scorable_files_count"], 27)
+        self.assertEqual(res_ok["unscorable_touched_files_count"], 0)
+        self.assertEqual(res_ok["excluded_forbidden_module_count"], 2)
         self.assertNotIn("PhysProof.New99", res_ok["distinct_files"])
 
-        # Reaches time cutoff with only 12 distinct files -> fail-closed `not_tested_insufficient_files`
+    def test_t1_cutoff_commit_ignores_unscorable_touched_files(self) -> None:
+        # Negative control (also kills `r8_teach_t1_cutoff_counts_unscorable_files` mutant):
+        # Commit 1 touches 25 non-Validation PhysProof files, but 3 have 0 scorable theorems after filtering:
+        #   - PhysProof.UnscorableSorry: only a `sorryAx` theorem
+        #   - PhysProof.UnscorableTacticOnly: gold collapses to empty after ubiquitous + tactic/meta filter
+        #   - PhysProof.UnscorableTrainDup: theorem duplicates training `type_graph`
+        # Plus a 4th test subcase where a file is touched in `files` with 0 theorems (defs/docs only).
+        # MUST NOT close early at 22 scorable files on Commit 1; MUST wait until Commit 2 reaches 25 scorable files!
+        g_dup = _sample_expr_graph("PhysProof.TrainSharedA", "PhysProof.TrainSharedB")
+        train_recs = [{"name": "Train.dup_seed", "module": "PhysProof.TrainMod", "type_graph": g_dup}]
+
+        commit1_theorems = [
+            self._make_scorable_t1_theorem(f"PhysProof.Scorable{i:02d}", i) for i in range(22)
+        ] + [
+            self._make_scorable_t1_theorem("PhysProof.UnscorableSorry", 101, has_sorry=True),
+            self._make_scorable_t1_theorem(
+                "PhysProof.UnscorableTacticOnly",
+                102,
+                gold=("Eq.refl", "congrFun'", "Mathlib.Tactic.Ring.Common.atom_pf", "Ring.hidden_tactic_helper"),
+            ),
+            self._make_scorable_t1_theorem("PhysProof.UnscorableTrainDup", 103, type_graph=g_dup),
+        ]
+        commit1_touched = [f"PhysProof.Scorable{i:02d}" for i in range(22)] + [
+            "PhysProof.UnscorableSorry",
+            "PhysProof.UnscorableTacticOnly",
+            "PhysProof.UnscorableTrainDup",
+        ]
+        commits_wait_for_25 = [
+            {
+                "commit": "1" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 3600,
+                "touched_files": commit1_touched,
+                "theorems": commit1_theorems,
+            },
+            {
+                "commit": "2" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 1800,
+                "touched_files": ["PhysProof.Scorable22", "PhysProof.Scorable23", "PhysProof.Scorable24"],
+                "theorems": [
+                    self._make_scorable_t1_theorem(f"PhysProof.Scorable{i:02d}", i) for i in range(22, 25)
+                ],
+            },
+            {
+                "commit": "3" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 600,
+                "touched_files": ["PhysProof.Scorable99"],
+                "theorems": [self._make_scorable_t1_theorem("PhysProof.Scorable99", 99)],
+            },
+        ]
+        res_waited = select_t1_cutoff_commit(
+            commits_wait_for_25,
+            ubiquitous_premises=CORE_UBIQUITOUS_PRIMITIVES | {"congrFun'"},
+            tactic_meta_constants={"Ring.hidden_tactic_helper"},
+            train_records=train_recs,
+        )
+        self.assertEqual(res_waited["status"], "ready")
+        self.assertEqual(res_waited["closing_commit"], "2" * 40)
+        self.assertEqual(res_waited["commits_included"], 2)
+        self.assertEqual(res_waited["distinct_files_count"], 25)
+        self.assertEqual(res_waited["scorable_files_count"], 25)
+        self.assertEqual(res_waited["touched_files_count"], 28)
+        self.assertEqual(res_waited["unscorable_touched_files_count"], 3)
+        self.assertEqual(
+            res_waited["unscorable_touched_files"],
+            [
+                "PhysProof.UnscorableSorry",
+                "PhysProof.UnscorableTacticOnly",
+                "PhysProof.UnscorableTrainDup",
+            ],
+        )
+        self.assertEqual(res_waited["excluded_sorry_count"], 1)
+        self.assertEqual(res_waited["excluded_empty_gold_count"], 1)
+        self.assertEqual(res_waited["excluded_train_type_graph_dup_count"], 1)
+        self.assertNotIn("PhysProof.Scorable99", res_waited["distinct_files"])
+
+        # Same 25 touched / 22 scorable files with NO second commit before cutoff -> MUST fail closed!
+        commits_only_22_scorable = [
+            commits_wait_for_25[0],
+            {
+                "commit": "4" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS - 120,
+                "files": ["PhysProof.DefsOnlyNoTheorems"],
+                "theorems": [],
+            },
+            {
+                "commit": "5" * 40,
+                "unix_ts": T1_CUTOFF_UNIX_TS + 100,  # strictly past cutoff -> ignored
+                "theorems": [self._make_scorable_t1_theorem(f"PhysProof.Late{i:02d}", 200 + i) for i in range(10)],
+            },
+        ]
+        res_fail = select_t1_cutoff_commit(
+            commits_only_22_scorable,
+            ubiquitous_premises=CORE_UBIQUITOUS_PRIMITIVES | {"congrFun'"},
+            tactic_meta_constants={"Ring.hidden_tactic_helper"},
+            train_records=train_recs,
+        )
+        self.assertEqual(res_fail["status"], "not_tested_insufficient_files")
+        self.assertFalse(res_fail["sufficient_files"])
+        self.assertEqual(res_fail["distinct_files_count"], 22)
+        self.assertEqual(res_fail["scorable_files_count"], 22)
+        self.assertEqual(res_fail["touched_files_count"], 26)
+        self.assertEqual(res_fail["unscorable_touched_files_count"], 4)
+        self.assertIn("PhysProof.DefsOnlyNoTheorems", res_fail["unscorable_touched_files"])
+
+    def test_t1_cutoff_commit_and_type_graph_dedup_helpers(self) -> None:
+        # Reaches time cutoff with only 12 scorable files -> fail-closed `not_tested_insufficient_files`
         commits_few = [
             {
                 "commit": "d" * 40,
                 "unix_ts": T1_CUTOFF_UNIX_TS - 100,
-                "new_non_validation_files": [f"PhysProof.New{i:02d}" for i in range(12)],
+                "theorems": [self._make_scorable_t1_theorem(f"PhysProof.New{i:02d}", i) for i in range(12)],
             },
             {
                 "commit": "e" * 40,
                 "unix_ts": T1_CUTOFF_UNIX_TS + 100,  # strictly past cutoff -> ignored
-                "new_non_validation_files": [f"PhysProof.Late{i:02d}" for i in range(30)],
+                "theorems": [self._make_scorable_t1_theorem(f"PhysProof.Late{i:02d}", 100 + i) for i in range(30)],
             },
         ]
         res_few = select_t1_cutoff_commit(commits_few)
