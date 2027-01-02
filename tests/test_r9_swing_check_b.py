@@ -1062,6 +1062,139 @@ class TestCheckerBStandaloneAndPlanAlignment(unittest.TestCase):
             self.assertIn("INTER_SAMPLE_STAY_VIOLATION", ver["violation_codes"])
             self.assertIn("GOAL_RANK_INVALID", ver["violation_codes"])
 
+    def test_16_flat_spec_py_format_and_s2_schema_parity(self) -> None:
+        """Checker B natively reads flat `spec.py` specs (`q411_mlp`, `hand`, `table`, `small_table`, `tree`) fail-closed."""
+        nt, nw = 40, 24
+        sin_t = list(self.trig_400["sin_q"])
+        cos_t = list(self.trig_400["cos_q"])
+
+        def _flat(ctrl: dict, **extra) -> dict:
+            d = {
+                "schema": "r9-swing-pendulum-v1",
+                "n_theta": nt,
+                "n_omega": nw,
+                "delta_num": 1,
+                "delta_den": 200,
+                "m_trig": 400,
+                "rho_theta_num": 1,
+                "rho_theta_den": 2048,
+                "rho_omega_num": 1,
+                "rho_omega_den": 2048,
+                "require_s1_weight_cap": False,
+                "sin_table": list(sin_t),
+                "cos_table": list(cos_t),
+                "controller": ctrl,
+            }
+            d.update(extra)
+            return d
+
+        # 1. q411_mlp alias with weights/biases/dims
+        mlp_ctrl = {
+            "kind": "q411_mlp",
+            "ibp_mode": "box_ibp",
+            "dims": [3, 2, 9],
+            "weights": [
+                [[2048, 0, 0], [-2048, 0, 0]],
+                [[(k - 4) * 100, -(k - 4) * 100] for k in range(9)],
+            ],
+            "biases": [[0, 0], [0] * 9],
+        }
+        res_mlp = cb.evaluate_controller(_flat(mlp_ctrl), flow_mode="plan_q30")
+        self.assertTrue(res_mlp["ok"])
+        self.assertEqual(res_mlp["controller_kind"], "mlp_q411")
+        self.assertEqual(res_mlp["weight_count"], 35)
+
+        # 2. table with direct_cell_index=True (oracle) vs direct_cell_index=False (fair)
+        flat_acts = [(i * 7 + j * 3) % 9 for i in range(nt) for j in range(nw)]
+        res_oracle = cb.evaluate_controller(
+            _flat({"kind": "table", "n_theta": nt, "n_omega": nw, "actions": flat_acts, "direct_cell_index": True}),
+            flow_mode="plan_q30",
+        )
+        self.assertTrue(res_oracle["ok"])
+        self.assertEqual(res_oracle["stats"]["multi_action_cells"], 0)
+        self.assertEqual(res_oracle["allowed_actions"][5][7], ((5 * 7 + 7 * 3) % 9,))
+
+        res_fair = cb.evaluate_controller(
+            _flat({"kind": "table", "n_theta": nt, "n_omega": nw, "actions": flat_acts, "direct_cell_index": False}),
+            flow_mode="plan_q30",
+        )
+        self.assertTrue(res_fair["ok"])
+        self.assertGreater(res_fair["stats"]["multi_action_cells"], 0)
+
+        # 3. small_table (non-divisor grid 15x11)
+        st_acts = [(ti * 5 + tj) % 9 for ti in range(15) for tj in range(11)]
+        res_st = cb.evaluate_controller(
+            _flat({"kind": "small_table", "n_theta": 15, "n_omega": 11, "actions": st_acts}),
+            flow_mode="plan_q30",
+        )
+        self.assertTrue(res_st["ok"])
+        self.assertEqual(res_st["controller_kind"], "coarse_lut")
+
+        # 4. tree with spec.py integer features (0=s_q, 1=c_q, 2=w_q), non-zero root, and unclamped w_q=+/-2049!
+        tree_ctrl = {
+            "kind": "tree",
+            "root": 1,
+            "nodes": [
+                {"action": 4},  # idx 0 (leaf, not root!)
+                {"feature": 2, "threshold": 2048, "left": 2, "right": 3},  # root=1: w_q <= 2048
+                {"feature": 1, "threshold": 0, "left": 4, "right": 5},     # c_q <= 0
+                {"action": 8},  # w_q > 2048 (only reachable via unclamped w_q = 2049!)
+                {"feature": 0, "threshold": 0, "left": 6, "right": 0},     # s_q <= 0
+                {"action": 5},
+                {"action": 1},
+            ],
+        }
+        res_tree = cb.evaluate_controller(_flat(tree_ctrl), flow_mode="plan_q30")
+        self.assertTrue(res_tree["ok"])
+        self.assertEqual(res_tree["controller_kind"], "decision_tree")
+        # Top row j=nw-1 reaches unclamped w_q=2049 -> MUST include action 8!
+        self.assertIn(8, res_tree["allowed_actions"][20][nw - 1])
+        # Interior row j=12 never reaches w_q=2049 -> MUST NOT include action 8!
+        self.assertNotIn(8, res_tree["allowed_actions"][20][12])
+        # Upright cell i=20 has c_q > 0 -> must select action 5 on j=12!
+        self.assertEqual(res_tree["allowed_actions"][20][12], (5,))
+
+        # 5. hand with spec.py exact integer payload + unclamped w_q=+/-2049 boundary!
+        hand_ctrl = {
+            "kind": "hand",
+            "c_catch": 1924,
+            "w_catch_max": 655,
+            "kp_s": 220,
+            "kd_w": 400,
+            "catch_thresholds": [-71680, -51200, -30720, -10240, 10240, 30720, 51200, 71680],
+            "e_cos_coeff": 655,
+            "e_band": 15000,
+            "pump_hi_action": 8,
+            "pump_lo_action": 0,
+            "coast_action": 4,
+            "brake_hi_action": 8,
+            "brake_lo_action": 0,
+        }
+        res_hand = cb.evaluate_controller(_flat(hand_ctrl), flow_mode="plan_q30")
+        self.assertTrue(res_hand["ok"])
+        self.assertEqual(res_hand["controller_kind"], "hand_energy")
+        # Hanging cell (0, 12) has c_q ~ -2048 -> low energy -> pumping (actions 0 and/or 8).
+        self.assertTrue(set(res_hand["allowed_actions"][0][12]).issubset({0, 8}))
+
+        # 6. Fail-closed checks on flat specs
+        bad_trig_flat = _flat(hand_ctrl)
+        bad_trig_flat["sin_table"][200] += 2
+        res_bt = cb.evaluate_controller(bad_trig_flat, flow_mode="plan_q30")
+        self.assertFalse(res_bt["ok"])
+        self.assertFalse(res_bt["trig_table_ok"])
+        self.assertIn("TRIG_TABLE_ENTRY_OUT_OF_TOLERANCE", res_bt["violation_codes"])
+
+        bad_tree_feat = _flat({"kind": "tree", "root": 0, "nodes": [{"feature": 3, "threshold": 0, "left": 1, "right": 1}, {"action": 4}]})
+        res_bf = cb.evaluate_controller(bad_tree_feat, flow_mode="plan_q30")
+        self.assertFalse(res_bf["ok"])
+        self.assertIn("NETWORK_INVALID", res_bf["violation_codes"])
+
+        bad_hand_th = dict(hand_ctrl)
+        bad_hand_th["catch_thresholds"] = [0, -1, 1, 2, 3, 4, 5, 6]
+        res_bh = cb.evaluate_controller(_flat(bad_hand_th), flow_mode="plan_q30")
+        self.assertFalse(res_bh["ok"])
+        self.assertIn("NETWORK_INVALID", res_bh["violation_codes"])
+
 
 if __name__ == "__main__":
     unittest.main()

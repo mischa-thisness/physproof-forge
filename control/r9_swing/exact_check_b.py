@@ -353,7 +353,7 @@ def build_exact_trig_table(
 
 
 def _extract_trig_arrays(trig: dict[str, Any]) -> tuple[list[Any] | None, list[Any] | None, str | None]:
-    """Accept both Plan §2.5 `sin_q`/`cos_q` and legacy `sin`/`cos` trig arrays."""
+    """Accept Plan §2.5 `sin_q`/`cos_q`, legacy `sin`/`cos`, and flat `sin_table`/`cos_table`."""
     sin_arr = trig.get("sin_q") if "sin_q" in trig else trig.get("sin")
     cos_arr = trig.get("cos_q") if "cos_q" in trig else trig.get("cos")
     if "sin_q" in trig and "sin" in trig and trig["sin_q"] != trig["sin"]:
@@ -363,8 +363,43 @@ def _extract_trig_arrays(trig: dict[str, Any]) -> tuple[list[Any] | None, list[A
     return sin_arr, cos_arr, None
 
 
+def _extract_trig_spec(
+    spec_dict: dict[str, Any],
+) -> tuple[int | None, int | None, list[Any] | None, list[Any] | None, str | None, str | None]:
+    """Extract `(m_trig, q_shift, sin_arr, cos_arr, err_code, err_detail)` from nested or flat spec."""
+    trig = spec_dict.get("trig_table")
+    has_flat = ("sin_table" in spec_dict) or ("cos_table" in spec_dict)
+    if isinstance(trig, dict):
+        m_trig = trig.get("m_trig", spec_dict.get("m_trig"))
+        q_shift = trig.get("q_shift", 11)
+        if not _is_strict_int(m_trig) or m_trig <= 0:
+            return None, None, None, None, "TRIG_TABLE_INVALID", "trig_table.m_trig invalid"
+        if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
+            return None, None, None, None, "TRIG_TABLE_INVALID", "trig_table.q_shift invalid"
+        sin_arr, cos_arr, conflict_err = _extract_trig_arrays(trig)
+        if conflict_err is not None:
+            return None, None, None, None, "TRIG_TABLE_INVALID", conflict_err
+        if has_flat:
+            if "sin_table" in spec_dict and spec_dict["sin_table"] != sin_arr:
+                return None, None, None, None, "TRIG_TABLE_INVALID", "trig_table disagrees with sin_table"
+            if "cos_table" in spec_dict and spec_dict["cos_table"] != cos_arr:
+                return None, None, None, None, "TRIG_TABLE_INVALID", "trig_table disagrees with cos_table"
+        return m_trig, q_shift, sin_arr, cos_arr, None, None
+
+    if has_flat:
+        m_trig = spec_dict.get("m_trig", 1600)
+        q_shift = spec_dict.get("q_shift", 11)
+        if not _is_strict_int(m_trig) or m_trig <= 0:
+            return None, None, None, None, "TRIG_TABLE_INVALID", "m_trig invalid"
+        if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
+            return None, None, None, None, "TRIG_TABLE_INVALID", "q_shift invalid"
+        return m_trig, q_shift, spec_dict.get("sin_table"), spec_dict.get("cos_table"), None, None
+
+    return None, None, None, None, "SPEC_INVALID", "missing trig_table dict or flat sin_table/cos_table"
+
+
 def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
-    """Independently verify every sin/cos entry in `spec_dict['trig_table']`.
+    """Independently verify every sin/cos entry in `spec_dict['trig_table']` or flat `sin_table`/`cos_table`.
 
     Locked Plan §2.2 tolerance:
       `tol = Fraction(1, 2 * 2^q_shift) + Fraction(1, 1_000_000)`
@@ -376,16 +411,10 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
     if not isinstance(spec_dict, dict):
         return False, [{"code": "SPEC_INVALID", "detail": "spec_dict must be a dict"}]
 
-    trig = spec_dict.get("trig_table")
-    if not isinstance(trig, dict):
-        return False, [{"code": "SPEC_INVALID", "detail": "missing trig_table dict"}]
-
-    m_trig = trig.get("m_trig")
-    q_shift = trig.get("q_shift")
-    if not _is_strict_int(m_trig) or m_trig <= 0:
-        return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.m_trig invalid"}]
-    if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
-        return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift invalid"}]
+    m_trig, q_shift, sin_arr, cos_arr, err_code, err_detail = _extract_trig_spec(spec_dict)
+    if err_code is not None:
+        return False, [{"code": err_code, "detail": err_detail or "trig table invalid"}]
+    assert m_trig is not None and q_shift is not None
 
     # Cross-check with legacy `model` block if present.
     model = spec_dict.get("model")
@@ -395,9 +424,6 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
         if "q_shift" in model and model["q_shift"] != q_shift:
             return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift != model.q_shift"}]
 
-    sin_arr, cos_arr, conflict_err = _extract_trig_arrays(trig)
-    if conflict_err is not None:
-        return False, [{"code": "TRIG_TABLE_INVALID", "detail": conflict_err}]
     if (
         not isinstance(sin_arr, list)
         or not isinstance(cos_arr, list)
@@ -407,7 +433,7 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
         return False, [
             {
                 "code": "TRIG_TABLE_INVALID",
-                "detail": "trig_table sin_q/cos_q (or sin/cos) must be lists of length m_trig",
+                "detail": "trig_table sin_q/cos_q (or sin/cos or sin_table/cos_table) must be lists of length m_trig",
             }
         ]
 
@@ -1467,12 +1493,26 @@ def _extract_mlp_layers(
     return tuple(inferred_dims), tuple(parsed_W), tuple(parsed_b)
 
 
+_CONTROLLER_KIND_ALIASES: dict[str, str] = {
+    "mlp_q411": "mlp_q411",
+    "q411_mlp": "mlp_q411",
+    "hand_energy": "hand_energy",
+    "hand": "hand_energy",
+    "full_lut": "full_lut",
+    "table": "full_lut",
+    "coarse_lut": "coarse_lut",
+    "small_table": "coarse_lut",
+    "decision_tree": "decision_tree",
+    "tree": "decision_tree",
+}
+
+
 def parse_and_validate_spec(
     spec_dict: dict[str, Any],
     *,
     check_trig: bool = True,
 ) -> tuple[ParsedSpec | None, bool, list[dict[str, Any]]]:
-    """Validate unified `r9-swing-pendulum-v1` spec (Plan §2.5 AND legacy formats)."""
+    """Validate unified `r9-swing-pendulum-v1` spec (Plan §2.5, flat `spec.py`, AND legacy formats)."""
     if not isinstance(spec_dict, dict):
         return None, False, [{"code": "SPEC_INVALID", "detail": "spec_dict must be a dict"}]
     if spec_dict.get("schema") != SCHEMA_SPEC:
@@ -1483,24 +1523,25 @@ def parse_and_validate_spec(
             }
         ]
 
-    trig = spec_dict.get("trig_table")
-    if not isinstance(trig, dict):
-        return None, False, [{"code": "SPEC_INVALID", "detail": "missing trig_table dict"}]
+    m_trig, q_shift, sin_arr, cos_arr, trig_err_code, trig_err_detail = _extract_trig_spec(spec_dict)
+    if trig_err_code is not None:
+        return None, False, [{"code": trig_err_code, "detail": trig_err_detail or "trig table invalid"}]
+    assert m_trig is not None and q_shift is not None
+    q_scale = 1 << q_shift
 
     plant = spec_dict.get("plant")
     model = spec_dict.get("model")
     grid = spec_dict.get("grid")
-    if not isinstance(plant, dict) and not isinstance(model, dict):
-        return None, False, [{"code": "SPEC_INVALID", "detail": "missing plant or model dict"}]
-
     has_plan_plant = isinstance(plant, dict)
-    q_shift = trig.get("q_shift")
-    m_trig = trig.get("m_trig")
-    if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
-        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift invalid"}]
-    if not _is_strict_int(m_trig) or m_trig <= 0:
-        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.m_trig invalid"}]
-    q_scale = 1 << q_shift
+    has_legacy_model = isinstance(model, dict)
+    has_flat_spec = (
+        not has_plan_plant
+        and not has_legacy_model
+        and "n_theta" in spec_dict
+        and "n_omega" in spec_dict
+    )
+    if not has_plan_plant and not has_legacy_model and not has_flat_spec:
+        return None, False, [{"code": "SPEC_INVALID", "detail": "missing plant, model, or flat n_theta/n_omega spec"}]
 
     try:
         if has_plan_plant:
@@ -1571,6 +1612,38 @@ def parse_and_validate_spec(
                 start_theta = start_omega = Fraction(1, 20)
                 goal_theta = goal_omega = Fraction(3, 20)
                 stay_theta = stay_omega = Fraction(3, 10)
+        elif has_flat_spec:
+            # Canonical flat `spec.py` (`make_spec`) format with pinned Plan §2.4 plant constants.
+            has_plan_plant = True
+            gn_th = spec_dict.get("n_theta")
+            gn_om = spec_dict.get("n_omega")
+            if not _is_strict_int(gn_th) or gn_th <= 0 or not _is_strict_int(gn_om) or gn_om <= 0:
+                raise ValueError("flat spec n_theta and n_omega must be positive ints")
+            dt = Fraction(1, 5)
+            substeps = 4
+            w_max = Fraction(5, 2)
+            torques_num_raw = [-4, -3, -2, -1, 0, 1, 2, 3, 4]
+            u_scale = Fraction(1, 10)
+            q_flow_shift = 30
+            if "delta_num" in spec_dict or "delta_den" in spec_dict:
+                delta = _parse_frac_pair(spec_dict, "delta_num", "delta_den", allow_zero=True, label="delta")
+            else:
+                delta = Fraction(1, 200)
+            if "rho_theta_num" in spec_dict or "rho_theta_den" in spec_dict:
+                rho_theta = _parse_frac_pair(
+                    spec_dict, "rho_theta_num", "rho_theta_den", allow_zero=True, label="rho_theta"
+                )
+            else:
+                rho_theta = Fraction(1, 2048)
+            if "rho_omega_num" in spec_dict or "rho_omega_den" in spec_dict:
+                rho_omega = _parse_frac_pair(
+                    spec_dict, "rho_omega_num", "rho_omega_den", allow_zero=True, label="rho_omega"
+                )
+            else:
+                rho_omega = Fraction(1, 2048)
+            start_theta = start_omega = Fraction(1, 20)
+            goal_theta = goal_omega = Fraction(3, 20)
+            stay_theta = stay_omega = Fraction(3, 10)
         else:
             assert isinstance(model, dict)
             dt = _parse_frac_pair(model, "dt_num", "dt_den", label="model.dt")
@@ -1619,7 +1692,7 @@ def parse_and_validate_spec(
     torques = tuple(Fraction(t) * u_scale for t in torques_num)
     n_actions = len(torques_num)
 
-    # Parse controller (`controller` Plan §2.5 OR legacy `network`).
+    # Parse controller (`controller` Plan §2.5 / `spec.py` OR legacy `network`).
     ctrl = spec_dict.get("controller")
     net = spec_dict.get("network")
     if not isinstance(ctrl, dict) and not isinstance(net, dict):
@@ -1634,9 +1707,10 @@ def parse_and_validate_spec(
 
     try:
         if isinstance(ctrl, dict):
-            kind = ctrl.get("kind", "mlp_q411")
-            if kind not in ("mlp_q411", "hand_energy", "full_lut", "coarse_lut", "decision_tree"):
-                raise ValueError(f"unsupported controller.kind {kind!r}")
+            raw_kind = ctrl.get("kind", "mlp_q411")
+            if not isinstance(raw_kind, str) or raw_kind not in _CONTROLLER_KIND_ALIASES:
+                raise ValueError(f"unsupported controller.kind {raw_kind!r}")
+            kind = _CONTROLLER_KIND_ALIASES[raw_kind]
             c_q = ctrl.get("q_shift", q_shift)
             if c_q != q_shift:
                 raise ValueError("controller.q_shift disagrees with trig_table.q_shift")
@@ -1658,7 +1732,7 @@ def parse_and_validate_spec(
 
             payload = ctrl.get("payload")
             if not isinstance(payload, dict):
-                # Allow inline fields directly on `controller` for convenience.
+                # Allow inline fields directly on `controller` (canonical `spec.py` flat controllers).
                 payload = ctrl
             ctrl_payload = payload
 
@@ -1698,20 +1772,26 @@ def parse_and_validate_spec(
     except ValueError as exc:
         return None, False, [{"code": "NETWORK_INVALID", "detail": str(exc)}]
 
+    if spec_dict.get("require_s1_weight_cap") is True and kind == "mlp_q411" and weight_count > S1_MAX_WEIGHTS:
+        return None, False, [
+            {
+                "code": "WEIGHT_LIMIT_EXCEEDED",
+                "detail": f"MLP weight_count {weight_count} exceeds S1_MAX_WEIGHTS={S1_MAX_WEIGHTS}",
+            }
+        ]
+
     trig_ok = True
     if check_trig:
         trig_ok, trig_violations = verify_trig_table(spec_dict)
         if not trig_ok:
             return None, False, trig_violations
-    sin_arr, cos_arr, conflict_err = _extract_trig_arrays(trig)
     if (
-        conflict_err is not None
-        or not isinstance(sin_arr, list)
+        not isinstance(sin_arr, list)
         or not isinstance(cos_arr, list)
         or len(sin_arr) != m_trig
         or len(cos_arr) != m_trig
     ):
-        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": conflict_err or "trig_table malformed"}]
+        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table malformed"}]
 
     parsed = ParsedSpec(
         dt=dt,
@@ -2220,9 +2300,13 @@ def _decode_lut_flat(
     expected_len: int,
     n_actions: int,
 ) -> tuple[int, ...]:
-    """Decode a LUT from 2D `actions`/`table`, flat list, hex nibbles, or base64 bytes."""
-    if "actions" in payload or "table" in payload:
-        raw = payload["actions"] if "actions" in payload else payload["table"]
+    """Decode a LUT from 2D/1D `actions`/`table`/`lut`, hex nibbles, or base64 bytes."""
+    if "actions" in payload or "table" in payload or "lut" in payload:
+        raw = (
+            payload["actions"]
+            if "actions" in payload
+            else (payload["table"] if "table" in payload else payload["lut"])
+        )
         if isinstance(raw, list) and raw and isinstance(raw[0], list):
             flat = [int(v) for row in raw for v in row]
             if not all(_is_strict_int(v) and 0 <= v < n_actions for row in raw for v in row):
@@ -2232,7 +2316,7 @@ def _decode_lut_flat(
                 raise ValueError("LUT 1D entry out of action range")
             flat = list(raw)
         else:
-            raise ValueError("LUT actions/table must be list or 2D list")
+            raise ValueError("LUT actions/table/lut must be list or 2D list")
         if len(flat) != expected_len:
             raise ValueError(f"LUT length {len(flat)} != expected {expected_len}")
         return tuple(flat)
@@ -2260,14 +2344,10 @@ def _decode_lut_flat(
             return tuple(b)
         raise ValueError(f"unsupported bits_per_entry {bits!r}")
 
-    raise ValueError("LUT payload missing actions, table, packed_hex, or packed_b64")
+    raise ValueError("LUT payload missing actions, table, lut, packed_hex, or packed_b64")
 
 
-_TREE_FEATURE_MAP = {
-    0: 0,
-    1: 1,
-    2: 2,
-    3: 3,
+_TREE_STR_FEATURE_MAP: dict[str, int] = {
     "m": 0,
     "s_q": 1,
     "sin_q": 1,
@@ -2280,26 +2360,58 @@ _TREE_FEATURE_MAP = {
     "omega": 3,
 }
 
+# Canonical `spec.py` integer feature indices: 0 -> s_q, 1 -> c_q, 2 -> w_q.
+_TREE_INT_FEATURE_MAPS: dict[str, dict[int, int]] = {
+    "scw": {0: 1, 1: 2, 2: 3},
+    "mscw": {0: 0, 1: 1, 2: 2, 3: 3},
+    "mw": {0: 0, 1: 3},
+}
+
+
+def _resolve_tree_feature(feat_raw: Any, feature_space: str) -> int:
+    if isinstance(feat_raw, bool):
+        raise ValueError(f"tree feature cannot be bool: {feat_raw!r}")
+    if isinstance(feat_raw, str):
+        if feat_raw not in _TREE_STR_FEATURE_MAP:
+            raise ValueError(f"invalid tree feature {feat_raw!r}")
+        return _TREE_STR_FEATURE_MAP[feat_raw]
+    if isinstance(feat_raw, int):
+        imap = _TREE_INT_FEATURE_MAPS.get(feature_space)
+        if imap is None or feat_raw not in imap:
+            raise ValueError(f"invalid tree int feature {feat_raw!r} for feature_space={feature_space!r}")
+        return imap[feat_raw]
+    raise ValueError(f"invalid tree feature {feat_raw!r}")
+
 
 def _normalize_decision_tree(
     payload: dict[str, Any],
     n_actions: int,
-) -> tuple[tuple[tuple[int, int, int, int], ...], int, int, bool]:
+) -> tuple[tuple[tuple[int, int, int, int], ...], int, int, int, bool]:
     """Normalize decision tree to flat array `(feat, thresh, left, right)`.
 
-    Leaf encoded as `feat == -1`, `thresh == action_idx`, `left == -1`, `right == -1`.
-    Returns `(nodes, n_leaves, n_internal, uses_trig)`.
+    Internal feature codes: `0=m, 1=s_q, 2=c_q, 3=w_q`, leaf `feat == -1`, `thresh == action_idx`.
+    Integer feature indices follow canonical `spec.py` `(0=s_q, 1=c_q, 2=w_q)` unless
+    `feature_space` explicitly selects `"mscw"` or `"mw"`.
+    Returns `(nodes, root_idx, n_leaves, n_internal, uses_trig)`.
     """
     nodes: list[tuple[int, int, int, int]] = []
     uses_trig = False
     n_leaves = 0
     n_internal = 0
+    root_idx = 0
+    feature_space = payload.get("feature_space", "scw")
+    if feature_space not in _TREE_INT_FEATURE_MAPS:
+        raise ValueError(f"unsupported decision_tree feature_space {feature_space!r}")
 
     if "nodes" in payload:
         raw_nodes = payload["nodes"]
         if not isinstance(raw_nodes, list) or not raw_nodes:
             raise ValueError("decision_tree.nodes must be a non-empty list")
         n_tot = len(raw_nodes)
+        root_raw = payload.get("root", 0)
+        if not _is_strict_int(root_raw) or not (0 <= root_raw < n_tot):
+            raise ValueError(f"decision_tree.root {root_raw!r} out of range 0..{n_tot - 1}")
+        root_idx = root_raw
         for idx, nd in enumerate(raw_nodes):
             if isinstance(nd, dict):
                 if "action" in nd and nd["action"] is not None:
@@ -2309,10 +2421,7 @@ def _normalize_decision_tree(
                     nodes.append((-1, act, -1, -1))
                     n_leaves += 1
                 else:
-                    feat_raw = nd.get("feature")
-                    if isinstance(feat_raw, bool) or feat_raw not in _TREE_FEATURE_MAP:
-                        raise ValueError(f"tree node {idx} invalid feature {feat_raw!r}")
-                    feat = _TREE_FEATURE_MAP[feat_raw]
+                    feat = _resolve_tree_feature(nd.get("feature"), feature_space)
                     if feat in (1, 2):
                         uses_trig = True
                     thresh = nd.get("threshold")
@@ -2346,10 +2455,7 @@ def _normalize_decision_tree(
                 nodes[my_idx] = (-1, act, -1, -1)
                 n_leaves += 1
                 return my_idx
-            feat_raw = obj.get("feature")
-            if isinstance(feat_raw, bool) or feat_raw not in _TREE_FEATURE_MAP:
-                raise ValueError(f"invalid tree feature {feat_raw!r}")
-            feat = _TREE_FEATURE_MAP[feat_raw]
+            feat = _resolve_tree_feature(obj.get("feature"), feature_space)
             if feat in (1, 2):
                 uses_trig = True
             thresh = obj.get("threshold")
@@ -2361,11 +2467,11 @@ def _normalize_decision_tree(
             n_internal += 1
             return my_idx
 
-        _walk(root_obj)
+        root_idx = _walk(root_obj)
     else:
         raise ValueError("decision_tree payload missing nodes/root/tree")
 
-    # Verify acyclicity from root 0.
+    # Verify acyclicity reachable from root_idx.
     state = [0] * len(nodes)  # 0=unvisited, 1=visiting, 2=done
 
     def _dfs(u: int) -> None:
@@ -2379,8 +2485,13 @@ def _normalize_decision_tree(
                     _dfs(ch)
         state[u] = 2
 
-    _dfs(0)
-    return tuple(nodes), n_leaves, n_internal, uses_trig
+    _dfs(root_idx)
+    return tuple(nodes), root_idx, n_leaves, n_internal, uses_trig
+
+
+def _is_int_hand_payload(payload: dict[str, Any]) -> bool:
+    """True when `hand`/`hand_energy` uses canonical `spec.py` exact-integer threshold schema."""
+    return "catch_thresholds" in payload
 
 
 def _validate_s2_payload(
@@ -2393,7 +2504,42 @@ def _validate_s2_payload(
     """Validate S2 competitor payload and return `(param_count, controller_bytes, total_bytes_incl_trig)`."""
     trig_bytes = 4 * m_trig
     if kind == "hand_energy":
-        # Validate exact rational parameters (Plan §4 Competitor 1).
+        if _is_int_hand_payload(payload):
+            # Canonical `spec.py` exact-integer hand controller (`eval_hand`).
+            for req_key in ("c_catch", "w_catch_max", "kp_s", "kd_w", "e_cos_coeff", "e_band"):
+                if not _is_strict_int(payload.get(req_key)):
+                    raise ValueError(f"hand controller missing exact int {req_key}")
+            th = payload.get("catch_thresholds")
+            if (
+                not isinstance(th, list)
+                or len(th) != n_actions - 1
+                or not all(_is_strict_int(x) for x in th)
+            ):
+                raise ValueError(f"hand catch_thresholds must be {n_actions - 1} exact ints")
+            if any(th[idx] > th[idx + 1] for idx in range(len(th) - 1)):
+                raise ValueError("hand catch_thresholds must be non-decreasing")
+            for act_key in (
+                "pump_hi_action",
+                "pump_lo_action",
+                "coast_action",
+                "brake_hi_action",
+                "brake_lo_action",
+            ):
+                if act_key in payload:
+                    av = payload[act_key]
+                    if not _is_strict_int(av) or not (0 <= av < n_actions):
+                        raise ValueError(f"hand.{act_key} must be int in 0..{n_actions - 1}")
+            step = th[4] if len(th) >= 5 else 0
+            uniform = (
+                len(th) == 8
+                and step > 0
+                and th == [(-7 + 2 * k) * step for k in range(8)]
+            )
+            c_bytes = 21 if uniform else (17 + 4 * len(th))
+            p_cnt = 9 if uniform else (6 + len(th))
+            return p_cnt, c_bytes, c_bytes + trig_bytes
+
+        # Rational `hand_energy` schema (Plan §4 Competitor 1).
         _parse_optional_frac_from_payload(payload, "c_catch", q_scale, default=Fraction(9, 10))
         _parse_optional_frac_from_payload(payload, "w_catch", q_scale, default=Fraction(1, 2), allow_neg=False)
         _parse_optional_frac_from_payload(payload, "e_catch", q_scale, default=Fraction(10), allow_neg=False)
@@ -2419,6 +2565,8 @@ def _validate_s2_payload(
         nw = payload.get("n_omega", payload.get("c_omega"))
         if not _is_strict_int(nt) or nt <= 0 or not _is_strict_int(nw) or nw <= 0:
             raise ValueError(f"{kind} requires positive int n_theta/n_omega (or c_theta/c_omega)")
+        if "direct_cell_index" in payload and not isinstance(payload["direct_cell_index"], bool):
+            raise ValueError(f"{kind}.direct_cell_index must be bool")
         mirror_half = bool(payload.get("mirror_half", False))
         stored_n_theta = nt // 2 if mirror_half and payload.get("mirror_axis", "theta") == "theta" else nt
         stored_n_omega = nw // 2 if mirror_half and payload.get("mirror_axis", "theta") == "omega" else nw
@@ -2429,13 +2577,16 @@ def _validate_s2_payload(
             raise ValueError(f"{kind} mirror_half requires even axis dimension")
         expected = stored_n_theta * stored_n_omega
         _decode_lut_flat(payload, expected, n_actions)
-        bits = payload.get("bits_per_entry", 8 if ("actions" in payload or "table" in payload) else 4)
+        bits = payload.get(
+            "bits_per_entry",
+            8 if ("actions" in payload or "table" in payload or "lut" in payload) else 4,
+        )
         c_bytes = (expected * bits + 7) // 8
         # Direct (m, w_q) indexing requires ZERO trig table bytes (Plan §4).
         return expected, c_bytes, c_bytes
 
     if kind == "decision_tree":
-        _nodes, n_leaves, n_internal, uses_trig = _normalize_decision_tree(payload, n_actions)
+        _nodes, _root, n_leaves, n_internal, uses_trig = _normalize_decision_tree(payload, n_actions)
         params = 4 * n_internal + n_leaves
         c_bytes = 6 * n_internal + n_leaves
         return params, c_bytes, c_bytes + (trig_bytes if uses_trig else 0)
@@ -2452,72 +2603,106 @@ class S2ControllerEvaluator:
         self.n_actions = len(spec.torques)
         p = spec.controller_payload
         q_scale = spec.q_scale
+        self._hand_int_mode = False
+        self._hand_seg_cache: dict[tuple[int, int, int, int], int] = {}
+        self._mask_to_tuple_cache: dict[int, tuple[int, ...]] = {}
+        self._lut_ci_cache: dict[tuple[int, int], tuple[int, ...]] = {}
+        self._lut_cj_cache: dict[tuple[int, int], tuple[int, int]] = {}
+        self.tree_root = 0
 
         if self.kind == "hand_energy":
-            self.c_catch = _parse_optional_frac_from_payload(p, "c_catch", q_scale, default=Fraction(9, 10))
-            self.w_catch = _parse_optional_frac_from_payload(
-                p, "w_catch", q_scale, default=Fraction(1, 2), allow_neg=False
-            )
-            self.e_catch = _parse_optional_frac_from_payload(
-                p, "e_catch", q_scale, default=Fraction(10), allow_neg=False
-            )
-            self.kp = _parse_optional_frac_from_payload(p, "kp", q_scale, default=Fraction(2))
-            self.kd = _parse_optional_frac_from_payload(p, "kd", q_scale, default=Fraction(8, 5))
-            self.c_kick = _parse_optional_frac_from_payload(p, "c_kick", q_scale, default=Fraction(95, 100))
-            self.w_kick = _parse_optional_frac_from_payload(
-                p, "w_kick", q_scale, default=Fraction(1, 10), allow_neg=False
-            )
-            self.kick_action: int | None = p.get("kick_action")
-            self.u_kick = (
-                spec.torques[self.kick_action]
-                if self.kick_action is not None
-                else _parse_optional_frac_from_payload(p, "u_kick", q_scale, default=Fraction(4, 10))
-            )
-            self.ke = _parse_optional_frac_from_payload(p, "ke", q_scale, default=Fraction(1))
-            self.e_ref = _parse_optional_frac_from_payload(p, "e_ref", q_scale, default=Fraction(0))
-            self.pump_mode = p.get("pump_mode", "sign")
-            self._torques = spec.torques
-            # Precompute exact pure-integer constants for fast zero-Fraction inner loop.
-            self._wn = spec.w_max.numerator
-            self._wd = spec.w_max.denominator
-            self._e_den = 2 * self._wd * self._wd * q_scale * q_scale
-            self._e_c_coeff = 2 * self._wd * self._wd * q_scale
-            self._kick_idx = (
-                self.kick_action
-                if self.kick_action is not None
-                else self._nearest_torque_index_frac(self.u_kick)
-            )
-            self._torques_sorted = all(
-                self._torques[i] <= self._torques[i + 1] for i in range(self.n_actions - 1)
-            )
-            self._torque_mids: tuple[tuple[int, int], ...] = tuple(
-                ((self._torques[i] + self._torques[i + 1]) / 2).as_integer_ratio()
-                for i in range(self.n_actions - 1)
-            )
-            # Precompute exact linear denominators for PD and pumping modes.
-            self._pd_s_num, self._pd_s_den = (-self.kp / q_scale).as_integer_ratio()
-            self._pd_w_num, self._pd_w_den = (-self.kd * spec.w_max / q_scale).as_integer_ratio()
-            self._pd_den = self._pd_s_den * self._pd_w_den
-            self._pd_s_scale = self._pd_s_num * self._pd_w_den
-            self._pd_w_scale = self._pd_w_num * self._pd_s_den
-            self._ke_n, self._ke_d = self.ke.as_integer_ratio()
-            self._eref_n, self._eref_d = self.e_ref.as_integer_ratio()
-            self._pump_den_sign = self._ke_d * self._e_den * self._eref_d
-            self._pump_den_prop = self._pump_den_sign * self._wd * q_scale
+            if _is_int_hand_payload(p):
+                self._hand_int_mode = True
+                self._hi_c_catch = int(p["c_catch"])
+                self._hi_w_catch_max = int(p["w_catch_max"])
+                self._hi_kp_s = int(p["kp_s"])
+                self._hi_kd_w = int(p["kd_w"])
+                self._hi_catch_th = tuple(int(x) for x in p["catch_thresholds"])
+                self._hi_e_cos_coeff = int(p["e_cos_coeff"])
+                self._hi_e_band = int(p["e_band"])
+                self._hi_pump_hi = int(p.get("pump_hi_action", self.n_actions - 1))
+                self._hi_pump_lo = int(p.get("pump_lo_action", 0))
+                self._hi_coast = int(p.get("coast_action", self.n_actions // 2))
+                self._hi_brake_hi = int(p.get("brake_hi_action", self.n_actions - 1))
+                self._hi_brake_lo = int(p.get("brake_lo_action", 0))
+            else:
+                self.c_catch = _parse_optional_frac_from_payload(p, "c_catch", q_scale, default=Fraction(9, 10))
+                self.w_catch = _parse_optional_frac_from_payload(
+                    p, "w_catch", q_scale, default=Fraction(1, 2), allow_neg=False
+                )
+                self.e_catch = _parse_optional_frac_from_payload(
+                    p, "e_catch", q_scale, default=Fraction(10), allow_neg=False
+                )
+                self.kp = _parse_optional_frac_from_payload(p, "kp", q_scale, default=Fraction(2))
+                self.kd = _parse_optional_frac_from_payload(p, "kd", q_scale, default=Fraction(8, 5))
+                self.c_kick = _parse_optional_frac_from_payload(p, "c_kick", q_scale, default=Fraction(95, 100))
+                self.w_kick = _parse_optional_frac_from_payload(
+                    p, "w_kick", q_scale, default=Fraction(1, 10), allow_neg=False
+                )
+                self.kick_action: int | None = p.get("kick_action")
+                self.u_kick = (
+                    spec.torques[self.kick_action]
+                    if self.kick_action is not None
+                    else _parse_optional_frac_from_payload(p, "u_kick", q_scale, default=Fraction(4, 10))
+                )
+                self.ke = _parse_optional_frac_from_payload(p, "ke", q_scale, default=Fraction(1))
+                self.e_ref = _parse_optional_frac_from_payload(p, "e_ref", q_scale, default=Fraction(0))
+                self.pump_mode = p.get("pump_mode", "sign")
+                self._torques = spec.torques
+                # Precompute exact pure-integer constants for fast zero-Fraction inner loop.
+                self._wn = spec.w_max.numerator
+                self._wd = spec.w_max.denominator
+                self._e_den = 2 * self._wd * self._wd * q_scale * q_scale
+                self._e_c_coeff = 2 * self._wd * self._wd * q_scale
+                self._kick_idx = (
+                    self.kick_action
+                    if self.kick_action is not None
+                    else self._nearest_torque_index_frac(self.u_kick)
+                )
+                self._torques_sorted = all(
+                    self._torques[i] <= self._torques[i + 1] for i in range(self.n_actions - 1)
+                )
+                self._torque_mids: tuple[tuple[int, int], ...] = tuple(
+                    ((self._torques[i] + self._torques[i + 1]) / 2).as_integer_ratio()
+                    for i in range(self.n_actions - 1)
+                )
+                # Precompute exact linear denominators for PD and pumping modes.
+                self._pd_s_num, self._pd_s_den = (-self.kp / q_scale).as_integer_ratio()
+                self._pd_w_num, self._pd_w_den = (-self.kd * spec.w_max / q_scale).as_integer_ratio()
+                self._pd_den = self._pd_s_den * self._pd_w_den
+                self._pd_s_scale = self._pd_s_num * self._pd_w_den
+                self._pd_w_scale = self._pd_w_num * self._pd_s_den
+                self._ke_n, self._ke_d = self.ke.as_integer_ratio()
+                self._eref_n, self._eref_d = self.e_ref.as_integer_ratio()
+                self._pump_den_sign = self._ke_d * self._e_den * self._eref_d
+                self._pump_den_prop = self._pump_den_sign * self._wd * q_scale
         elif self.kind in ("full_lut", "coarse_lut"):
             self.lut_nt = int(p.get("n_theta", p.get("c_theta")))
             self.lut_nw = int(p.get("n_omega", p.get("c_omega")))
-            self.oracle_mode = bool(p.get("oracle", False)) or (p.get("sensor_rounded") is False)
+            self.oracle_mode = (
+                bool(p.get("direct_cell_index", False))
+                or bool(p.get("oracle", False))
+                or (p.get("sensor_rounded") is False)
+            )
             self.mirror_half = bool(p.get("mirror_half", False))
             self.mirror_axis = str(p.get("mirror_axis", "theta"))
             self.stored_nt = self.lut_nt // 2 if (self.mirror_half and self.mirror_axis == "theta") else self.lut_nt
             self.stored_nw = self.lut_nw // 2 if (self.mirror_half and self.mirror_axis == "omega") else self.lut_nw
             self.lut_flat = _decode_lut_flat(p, self.stored_nt * self.stored_nw, self.n_actions)
         elif self.kind == "decision_tree":
-            nodes, _nl, _ni, _ut = _normalize_decision_tree(p, self.n_actions)
+            nodes, root_idx, _nl, _ni, _ut = _normalize_decision_tree(p, self.n_actions)
             self.tree_nodes = nodes
+            self.tree_root = root_idx
         else:
             raise ValueError(f"S2ControllerEvaluator does not handle kind={self.kind!r}")
+
+    def _mask_to_tuple(self, mask: int) -> tuple[int, ...]:
+        cached = self._mask_to_tuple_cache.get(mask)
+        if cached is not None:
+            return cached
+        res = tuple(k for k in range(self.n_actions) if (mask >> k) & 1)
+        self._mask_to_tuple_cache[mask] = res
+        return res
 
     def _nearest_torque_index_frac(self, u_des: Fraction) -> int:
         best_k = 0
@@ -2538,6 +2723,58 @@ class S2ControllerEvaluator:
                     return k
             return self.n_actions - 1
         return self._nearest_torque_index_frac(Fraction(u_num, u_den))
+
+    def _eval_hand_int_range_mask(self, s_q: int, c_q: int, w_lo: int, w_hi: int) -> int:
+        """Exact integer `spec.py` hand rule bitmask across `w_q in [w_lo, w_hi]`."""
+        key = (s_q, c_q, w_lo, w_hi)
+        cached = self._hand_seg_cache.get(key)
+        if cached is not None:
+            return cached
+        c_catch = self._hi_c_catch
+        w_catch_max = self._hi_w_catch_max
+        kp_s = self._hi_kp_s
+        kd_w = self._hi_kd_w
+        catch_th = self._hi_catch_th
+        e_base = self._hi_e_cos_coeff * (c_q - self.spec.q_scale)
+        e_band = self._hi_e_band
+        neg_e_band = -e_band
+        pump_hi = self._hi_pump_hi
+        pump_lo = self._hi_pump_lo
+        coast = self._hi_coast
+        brake_hi = self._hi_brake_hi
+        brake_lo = self._hi_brake_lo
+        n_act_m1 = self.n_actions - 1
+        full_mask = (1 << self.n_actions) - 1
+        in_c_catch = c_q >= c_catch
+        neg_kp_s = -kp_s * s_q
+
+        mask = 0
+        for w_q in range(w_lo, w_hi + 1):
+            if in_c_catch and -w_catch_max <= w_q <= w_catch_max:
+                score = neg_kp_s - kd_w * w_q
+                act = n_act_m1
+                for k, th in enumerate(catch_th):
+                    if score <= th:
+                        act = k
+                        break
+            else:
+                e_val = w_q * w_q + e_base
+                if e_val < neg_e_band:
+                    act = pump_hi if (w_q > 0 or (w_q == 0 and s_q >= 0)) else pump_lo
+                elif e_val > e_band:
+                    if w_q > 0:
+                        act = brake_lo
+                    elif w_q < 0:
+                        act = brake_hi
+                    else:
+                        act = coast
+                else:
+                    act = coast
+            mask |= 1 << act
+            if mask == full_mask:
+                break
+        self._hand_seg_cache[key] = mask
+        return mask
 
     def _eval_hand_energy_point(self, m: int, w_q: int) -> int:
         q_s = self.spec.q_scale
@@ -2588,6 +2825,41 @@ class S2ControllerEvaluator:
         mj = self.lut_nw - 1 - cj
         return (self.n_actions - 1) - self.lut_flat[mi * self.stored_nw + mj]
 
+    def _lut_ci_list(self, i: int, n_theta: int) -> tuple[int, ...]:
+        key = (n_theta, i)
+        cached = self._lut_ci_cache.get(key)
+        if cached is not None:
+            return cached
+        ds = self.spec.rho_theta / (2 * PI_LO)
+        u_t_lo = self.lut_nt * (Fraction(i, n_theta) - ds)
+        u_t_hi = self.lut_nt * (Fraction(i + 1, n_theta) + ds)
+        ti_start = _frac_floor(u_t_lo)
+        ti_end = _frac_floor(u_t_hi)
+        if ti_end - ti_start + 1 >= self.lut_nt:
+            res = tuple(range(self.lut_nt))
+        else:
+            res = tuple(sorted({ti % self.lut_nt for ti in range(ti_start, ti_end + 1)}))
+        self._lut_ci_cache[key] = res
+        return res
+
+    def _lut_cj_range(self, j: int, n_omega: int) -> tuple[int, int]:
+        key = (n_omega, j)
+        cached = self._lut_cj_cache.get(key)
+        if cached is not None:
+            return cached
+        v_lo = max(Fraction(-1), Fraction(2 * j - n_omega, n_omega) - self.spec.rho_omega)
+        v_hi = min(Fraction(1), Fraction(2 * (j + 1) - n_omega, n_omega) + self.spec.rho_omega)
+        u_w_lo = (v_lo + 1) * Fraction(self.lut_nw, 2)
+        u_w_hi = (v_hi + 1) * Fraction(self.lut_nw, 2)
+        cj_lo = max(0, _frac_ceil(u_w_lo) - 1)
+        cj_hi = min(self.lut_nw - 1, _frac_floor(u_w_hi))
+        if cj_lo > cj_hi:
+            cj_lo = max(0, min(self.lut_nw - 1, _frac_floor(u_w_lo)))
+            cj_hi = max(0, min(self.lut_nw - 1, _frac_floor(u_w_hi)))
+        res = (cj_lo, cj_hi)
+        self._lut_cj_cache[key] = res
+        return res
+
     def _tree_actions_for_m(self, m: int, w_lo: int, w_hi: int) -> set[int]:
         """Exact leaf union for fixed `(m, s_q, c_q)` and integer range `w_q in [w_lo, w_hi]`."""
         s_q = self.spec.sin_table[m]
@@ -2595,7 +2867,7 @@ class S2ControllerEvaluator:
         fixed = (m, s_q, c_q)
         nodes = self.tree_nodes
         found: set[int] = set()
-        stack: list[tuple[int, int, int]] = [(0, w_lo, w_hi)]
+        stack: list[tuple[int, int, int]] = [(self.tree_root, w_lo, w_hi)]
         while stack:
             idx, lo, hi = stack.pop()
             feat, thr, left, right = nodes[idx]
@@ -2628,6 +2900,16 @@ class S2ControllerEvaluator:
         w_hi: int,
     ) -> tuple[int, ...]:
         if self.kind == "hand_energy":
+            if self._hand_int_mode:
+                sin_t = self.spec.sin_table
+                cos_t = self.spec.cos_table
+                mask = 0
+                full_mask = (1 << self.n_actions) - 1
+                for m in m_indices:
+                    mask |= self._eval_hand_int_range_mask(sin_t[m], cos_t[m], w_lo, w_hi)
+                    if mask == full_mask:
+                        break
+                return self._mask_to_tuple(mask)
             found: set[int] = set()
             for m in m_indices:
                 for w_q in range(w_lo, w_hi + 1):
@@ -2639,19 +2921,16 @@ class S2ControllerEvaluator:
         if self.kind in ("full_lut", "coarse_lut"):
             if self.oracle_mode and self.lut_nt == n_theta and self.lut_nw == n_omega:
                 return (self._lut_lookup(i, j),)
-            q = self.spec.q_scale
-            two_q = 2 * q
-            m_trig = self.spec.m_trig
-            ci_set = {(m * self.lut_nt) // m_trig for m in m_indices}
-            cj_lo = max(0, min(self.lut_nw - 1, ((w_lo + q) * self.lut_nw) // two_q))
-            cj_hi = max(0, min(self.lut_nw - 1, ((w_hi + q) * self.lut_nw) // two_q))
-            found_lut: set[int] = set()
-            for ci in ci_set:
+            ci_list = self._lut_ci_list(i, n_theta)
+            cj_lo, cj_hi = self._lut_cj_range(j, n_omega)
+            mask_lut = 0
+            full_mask = (1 << self.n_actions) - 1
+            for ci in ci_list:
                 for cj in range(cj_lo, cj_hi + 1):
-                    found_lut.add(self._lut_lookup(ci, cj))
-                    if len(found_lut) == self.n_actions:
-                        return tuple(range(self.n_actions))
-            return tuple(sorted(found_lut))
+                    mask_lut |= 1 << self._lut_lookup(ci, cj)
+                    if mask_lut == full_mask:
+                        return self._mask_to_tuple(mask_lut)
+            return self._mask_to_tuple(mask_lut)
 
         if self.kind == "decision_tree":
             found_t: set[int] = set()
@@ -2929,6 +3208,10 @@ def check_grid(
         n_theta = spec_dict["grid"].get("n_theta")
     if n_omega is None and isinstance(spec_dict, dict) and isinstance(spec_dict.get("grid"), dict):
         n_omega = spec_dict["grid"].get("n_omega")
+    if n_theta is None and isinstance(spec_dict, dict):
+        n_theta = spec_dict.get("n_theta")
+    if n_omega is None and isinstance(spec_dict, dict):
+        n_omega = spec_dict.get("n_omega")
 
     if not _is_strict_int(n_theta) or n_theta <= 0 or not _is_strict_int(n_omega) or n_omega <= 0:
         raise ValueError("n_theta and n_omega must be positive ints (or provided in spec['grid'])")
