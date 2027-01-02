@@ -4,10 +4,15 @@ Must pass both under bare Python >= 3.10 standard library (without NumPy) AND wi
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
+import tempfile
 import unittest
 
 from campaigns.r9_ring_second import independent_ring as ring
+from campaigns.r9_ring_second import run_r5
+from guards.pple_receipt import assert_zero_pii
 
 
 class TestLeaverKerrQNM(unittest.TestCase):
@@ -660,6 +665,291 @@ class TestR5ComparatorCatalogAndCleanRoom(unittest.TestCase):
         for blocked in ("ringdown", "surfinBH", "jimgw", "lalsuite", "pycbc", "gwpy", "ripplegw"):
             with self.assertRaises(RuntimeError):
                 ring._lazy_import(blocked)
+
+
+class TestRunR5Stage3Runner(unittest.TestCase):
+    """Positive & negative tests for standalone clean-room Stage-3 CLI runner `run_r5.py`."""
+
+    def test_blindness_and_freeze_guards_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            cfg = td / "frozen_config.json"
+            cfg.write_text(json.dumps({"cut_m": 10.0, "n_tones": 1}), encoding="utf-8")
+            bad_cfg = td / "bad_config.json"
+            bad_cfg.write_text("{not-valid-json", encoding="utf-8")
+            out_p = td / "out.json"
+            sha = "0022d8d625eb255ad5300e15642351feebe44d05"
+
+            # 1. Missing --allow-on-source MUST fail closed
+            with self.assertRaisesRegex(ValueError, "blindness_guard"):
+                run_r5.validate_run_guards(
+                    synthetic=False, allow_on_source=False, data_dir=td,
+                    frozen_plan_commit=sha, frozen_config=cfg, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=2000,
+                )
+            rc = run_r5.main(["--data-dir", str(td), "--frozen-plan-commit", sha, "--frozen-config", str(cfg), "--out", str(out_p)])
+            self.assertNotEqual(rc, 0)
+            self.assertFalse(out_p.exists())
+
+            # 2. --allow-on-source without --frozen-plan-commit or invalid SHA MUST fail closed
+            for bad_sha in (None, "", "short", "zzzzzzzz"):
+                with self.assertRaisesRegex(ValueError, "frozen_plan_commit"):
+                    run_r5.validate_run_guards(
+                        synthetic=False, allow_on_source=True, data_dir=td,
+                        frozen_plan_commit=bad_sha, frozen_config=cfg, cut_m=10.0, pre_cut_m=0.0,
+                        n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=2000,
+                    )
+
+            # 3. --allow-on-source without valid --frozen-config MUST fail closed
+            with self.assertRaisesRegex(ValueError, "frozen_config"):
+                run_r5.validate_run_guards(
+                    synthetic=False, allow_on_source=True, data_dir=td,
+                    frozen_plan_commit=sha, frozen_config=None, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=2000,
+                )
+            with self.assertRaisesRegex(ValueError, "invalid_frozen_config_json"):
+                run_r5.validate_run_guards(
+                    synthetic=False, allow_on_source=True, data_dir=td,
+                    frozen_plan_commit=sha, frozen_config=bad_cfg, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=2000,
+                )
+
+            # 4. Conflicting --synthetic and --allow-on-source MUST fail closed
+            with self.assertRaisesRegex(ValueError, "conflicting_flags"):
+                run_r5.validate_run_guards(
+                    synthetic=True, allow_on_source=True, data_dir=None,
+                    frozen_plan_commit=None, frozen_config=None, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=0,
+                )
+
+            # 5. Real-data off-source margin < 64 s and 0 < n_e3 < 2000 MUST fail closed
+            with self.assertRaisesRegex(ValueError, "off_source_margin_too_small"):
+                run_r5.validate_run_guards(
+                    synthetic=False, allow_on_source=True, data_dir=td,
+                    frozen_plan_commit=sha, frozen_config=cfg, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=32.0, n_e3=2000,
+                )
+            with self.assertRaisesRegex(ValueError, "e3_too_few_real_stretches"):
+                run_r5.validate_run_guards(
+                    synthetic=False, allow_on_source=True, data_dir=td,
+                    frozen_plan_commit=sha, frozen_config=cfg, cut_m=10.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=500,
+                )
+
+            # 6. Negative cut_m or invalid n_tones MUST fail closed
+            with self.assertRaisesRegex(ValueError, "invalid_cut_m"):
+                run_r5.validate_run_guards(
+                    synthetic=True, allow_on_source=False, data_dir=None,
+                    frozen_plan_commit=None, frozen_config=None, cut_m=-1.0, pre_cut_m=0.0,
+                    n_tones=1, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=0,
+                )
+
+            # 7. Valid real-data guard configuration passes validation
+            info = run_r5.validate_run_guards(
+                synthetic=False, allow_on_source=True, data_dir=td,
+                frozen_plan_commit=sha, frozen_config=cfg, cut_m=10.0, pre_cut_m=0.0,
+                n_tones=2, gw250207_option="option_b", off_source_margin_s=64.0, n_e3=2000,
+            )
+            self.assertEqual(info["mode"], "real_gwosc")
+            self.assertTrue(info["on_source_unlocked"])
+            self.assertEqual(info["frozen_config_basename"], "frozen_config.json")
+            self.assertEqual(len(info["frozen_config_sha256"]), 64)
+
+    def test_dqmask_injmask_vetoes_and_optional_synthetic_hdf5(self) -> None:
+        dq_names = ["DATA", "CBC_CAT1", "CBC_CAT2", "CBC_CAT3"]
+        inj_names = ["NO_CBC_HW_INJ", "NO_BURST_HW_INJ", "NO_DETCHAR_HW_INJ"]
+        # Bit 3 (CBC_CAT3) unpopulated (0 everywhere) to emulate O4 files; sec 2 fails CBC_CAT2, sec 5 has CBC HW inj
+        dq_mask = [0b0111, 0b0111, 0b0011, 0b0111, 0b0111, 0b0111, 0b0111, 0b0111]
+        inj_mask = [0b0111, 0b0111, 0b0111, 0b0111, 0b0111, 0b0110, 0b0111, 0b0111]
+
+        vetoes, summary = run_r5.compute_mask_veto_intervals(
+            1000.0, 8 * 64, 64.0,
+            dq_mask=dq_mask, dq_shortnames=dq_names,
+            inj_mask=inj_mask, inj_shortnames=inj_names,
+            nonfinite_seconds=[7],
+        )
+        self.assertTrue(summary["dq_present"])
+        self.assertTrue(summary["inj_present"])
+        self.assertEqual(summary["dq_checked_bits"], ["DATA", "CBC_CAT1", "CBC_CAT2"])
+        self.assertEqual(summary["dq_vetoed_seconds"], 1)
+        self.assertEqual(summary["inj_vetoed_seconds"], 1)
+        self.assertEqual(vetoes, [(1002.0, 1003.0), (1005.0, 1006.0), (1007.0, 1008.0)])
+
+        # Optional synthetic HDF5 test (NEVER touches any real GWOSC file)
+        h5py = ring._lazy_import("h5py")
+        np = ring._get_numpy(True)
+        if h5py is not None and np is not None:
+            with tempfile.TemporaryDirectory() as tmp:
+                h5_path = Path(tmp) / "H-H1_SYNTH_4_V1-1000-8.hdf5"
+                arr = np.zeros(8 * 64, dtype=np.float64)
+                arr[7 * 64 + 3] = float("nan")
+                with h5py.File(h5_path, "w") as f:
+                    ds = f.create_dataset("strain/Strain", data=arr)
+                    ds.attrs["Xstart"] = 1000.0
+                    ds.attrs["Xspacing"] = 1.0 / 64.0
+                    ds_dq = f.create_dataset("quality/simple/DQmask", data=np.array(dq_mask, dtype=np.int32))
+                    ds_dq.attrs["Xstart"] = 1000.0
+                    ds_dq.attrs["Xspacing"] = 1.0
+                    f.create_dataset("quality/simple/DQShortnames", data=np.array([s.encode() for s in dq_names]))
+                    ds_inj = f.create_dataset("quality/injections/Injmask", data=np.array(inj_mask, dtype=np.int32))
+                    ds_inj.attrs["Xstart"] = 1000.0
+                    ds_inj.attrs["Xspacing"] = 1.0
+                    f.create_dataset("quality/injections/InjShortnames", data=np.array([s.encode() for s in inj_names]))
+                good_sha = run_r5._sha256_file(h5_path)
+                st_clean, fs_out, t0_out, vet_out, msum = run_r5.load_gwosc_hdf5_with_masks(
+                    h5_path, expected_sha256=good_sha
+                )
+                self.assertEqual(fs_out, 64.0)
+                self.assertEqual(t0_out, 1000.0)
+                self.assertEqual(vet_out, [(1002.0, 1003.0), (1005.0, 1006.0), (1007.0, 1008.0)])
+                self.assertTrue(bool(np.all(np.isfinite(st_clean))))
+                self.assertEqual(msum["nonfinite_vetoed_seconds"], 1)
+
+                with self.assertRaisesRegex(ValueError, "sha256_mismatch"):
+                    run_r5.load_gwosc_hdf5_with_masks(h5_path, expected_sha256="0" * 64)
+
+    def test_single_detector_zenith_and_detector_options(self) -> None:
+        ev_230814 = ring.lookup_frozen_event("GW230814")
+        ra, dec, psi = run_r5.detector_zenith_sky("L1", ev_230814.gps_merger_s)
+        fp, fx, dt = ring.antenna_response_and_delay(
+            "L1", ra_rad=ra, dec_rad=dec, psi_rad=psi, gps_s=ev_230814.gps_merger_s, ref_detector="L1"
+        )
+        self.assertAlmostEqual(dt, 0.0, places=12)
+        self.assertGreater(fp * fp + fx * fx, 0.99)
+
+        # Verify GW250207 option_b vs option_a detector & calibration policy
+        ev_250207 = ring.lookup_frozen_event("GW250207")
+        dets_b, _, _, inc_b, flags_b = run_r5._resolve_event_detectors_and_cal(ev_250207, "option_b")
+        self.assertEqual(dets_b, ("L1", "V1"))
+        self.assertFalse(inc_b)
+        self.assertIn("TRAP4_H1_CALIBRATION_UNCERTAIN", flags_b)
+
+        dets_a, raw_a, _, inc_a, _ = run_r5._resolve_event_detectors_and_cal(ev_250207, "option_a")
+        self.assertEqual(set(dets_a), {"H1", "L1", "V1"})
+        self.assertTrue(inc_a)
+        self.assertAlmostEqual(raw_a["H1"][0], 0.20, places=6)
+        self.assertAlmostEqual(raw_a["H1"][1], math.radians(20.0), places=6)
+
+    def test_cli_synthetic_end_to_end_and_decoupled_r5_comparison(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            out_blind = td / "r5_blind.json"
+            out_agree = td / "r5_agree.json"
+            out_opt_a = td / "r5_opt_a_2tone.json"
+            out_g0 = td / "r5_g0.json"
+
+            # 1. Run full 6-event synthetic suite (GW150914 rehearsal + 5 loudest) WITHOUT primary receipt
+            rc = run_r5.main([
+                "--synthetic",
+                "--synthetic-target-g", "1.0",
+                "--cut-m", "10.0",
+                "--n-tones", "1",
+                "--gw250207-option", "option_b",
+                "--n-e3", "20",
+                "--out", str(out_blind),
+            ])
+            self.assertEqual(rc, 0)
+            raw_blind = out_blind.read_text(encoding="utf-8")
+            assert_zero_pii(raw_blind, context="test_r5_blind")
+            blind = json.loads(raw_blind)
+
+            self.assertEqual(blind["epistemic_grade"], "E0")
+            self.assertEqual(blind["kernel_authority"], 0)
+            self.assertTrue(blind["computed_not_proved"])
+            self.assertFalse(blind["on_source_data_opened"])
+            self.assertIn("Gravitational Wave Open Science Center (gwosc.org)", blind["gwosc_credit_line"])
+            self.assertIsNone(blind["r5_comparison"])
+            self.assertEqual(set(blind["events"].keys()), set(run_r5.DEFAULT_R5_EVENT_ORDER))
+
+            # Verify GW230814 used single-detector zenith and GW250207 used L1+V1 excluded from primary sum
+            self.assertEqual(blind["events"]["GW230814_230901"]["sky_and_timing"]["method"], "single_detector_zenith")
+            self.assertEqual(blind["events"]["GW230814_230901"]["active_detectors"], ["L1"])
+            self.assertEqual(blind["events"]["GW250207_115645"]["active_detectors"], ["L1", "V1"])
+            self.assertFalse(blind["events"]["GW250207_115645"]["include_in_primary_sum"])
+            self.assertEqual(blind["combined_g_primary_prior"]["all_included"]["n_events"], 5)
+
+            # Combined 90% CI recovers planted g = 1.0 cleanly under both spin priors
+            c_prim = blind["combined_g_primary_prior"]["all_included"]
+            c_sec = blind["combined_g_secondary_prior"]["all_included"]
+            self.assertLessEqual(c_prim["q05"], 1.0)
+            self.assertGreaterEqual(c_prim["q95"], 1.0)
+            self.assertLessEqual(c_sec["q05"], 1.0)
+            self.assertGreaterEqual(c_sec["q95"], 1.0)
+
+            # Independent multi-detector arrival delays match planted truth (not hardcoded!)
+            for cname in ("GW150914", "GW240920_124024", "GW250207_115645", "GW250114_082203"):
+                rec = blind["events"][cname]
+                st = rec["sky_and_timing"]
+                tr = rec["data_provenance"]["planted_truth"]
+                self.assertEqual(st["method"], "whitened_analytic_xcorr_triangulation")
+                for det in rec["active_detectors"]:
+                    self.assertLess(abs(st["dt_model_s"][det] - tr["dt_true_s"][det]), 0.001)
+
+            # 2. Post-hoc decoupled --primary-receipt comparison (positive + negative + exact invariance)
+            prim_agree = {
+                "events": {
+                    cname: {
+                        "lo": rec["g_primary"]["q05"],
+                        "mid": rec["g_primary"]["median"] + 0.05 * rec["g_primary"]["ci90_width"],
+                        "hi": rec["g_primary"]["q95"],
+                    }
+                    for cname, rec in blind["events"].items()
+                }
+            }
+            prim_agree_p = td / "primary_agree.json"
+            prim_agree_p.write_text(json.dumps(prim_agree), encoding="utf-8")
+
+            rc_a = run_r5.main([
+                "--synthetic", "--synthetic-target-g", "1.0", "--cut-m", "10.0", "--n-tones", "1",
+                "--gw250207-option", "option_b", "--n-e3", "20",
+                "--primary-receipt", str(prim_agree_p), "--out", str(out_agree),
+            ])
+            self.assertEqual(rc_a, 0)
+            raw_agree = out_agree.read_text(encoding="utf-8")
+            assert_zero_pii(raw_agree, context="test_r5_agree")
+            agree = json.loads(raw_agree)
+            # Independent posteriors MUST be bit-for-bit identical regardless of --primary-receipt
+            self.assertEqual(agree["events"], blind["events"])
+            self.assertTrue(agree["r5_comparison"]["decoupled_post_hoc_read"])
+            self.assertTrue(agree["r5_comparison"]["loudest_5_complete"])
+            self.assertTrue(agree["r5_comparison"]["loudest_5"]["all_pass_r5"])
+
+            prim_disagree = json.loads(json.dumps(prim_agree))
+            prim_disagree["events"]["GW250114_082203"]["mid"] += 0.60 * (
+                prim_disagree["events"]["GW250114_082203"]["hi"] - prim_disagree["events"]["GW250114_082203"]["lo"]
+            )
+            prim_disagree_p = td / "primary_disagree.json"
+            prim_disagree_p.write_text(json.dumps(prim_disagree), encoding="utf-8")
+
+            disagree = run_r5.attach_r5_primary_comparison(json.loads(raw_blind), prim_disagree_p)
+            self.assertEqual(disagree["events"], blind["events"])
+            self.assertFalse(disagree["r5_comparison"]["loudest_5"]["all_pass_r5"])
+            self.assertFalse(disagree["r5_comparison"]["loudest_5"]["per_event"]["GW250114_082203"]["passes_r5"])
+
+            # 3. Verify GW250207 option_a + 2-tone mode works cleanly
+            rc_oa = run_r5.main([
+                "--synthetic", "--events", "GW250207", "--cut-m", "5.0", "--n-tones", "2",
+                "--gw250207-option", "option_a", "--n-e3", "0", "--out", str(out_opt_a),
+            ])
+            self.assertEqual(rc_oa, 0)
+            opt_a = json.loads(out_opt_a.read_text(encoding="utf-8"))
+            ev_oa = opt_a["events"]["GW250207_115645"]
+            self.assertEqual(set(ev_oa["active_detectors"]), {"H1", "L1", "V1"})
+            self.assertTrue(ev_oa["include_in_primary_sum"])
+            self.assertEqual(ev_oa["ringdown"]["modes"], [[2, 2, 0], [2, 2, 1]])
+            self.assertTrue(ev_oa["echo"]["e3_skipped"])
+
+            # 4. Verify planted g = 0.0 null-growth synthetic recovery via CLI
+            rc_g0 = run_r5.main([
+                "--synthetic", "--synthetic-target-g", "0.0",
+                "--events", "GW150914,GW230814,GW250114", "--cut-m", "10.0", "--n-tones", "1",
+                "--n-e3", "0", "--out", str(out_g0),
+            ])
+            self.assertEqual(rc_g0, 0)
+            g0 = json.loads(out_g0.read_text(encoding="utf-8"))
+            c_g0 = g0["combined_g_primary_prior"]["all_included"]
+            self.assertLessEqual(c_g0["q05"], 0.0)
+            self.assertGreaterEqual(c_g0["q95"], 0.0)
 
 
 if __name__ == "__main__":
