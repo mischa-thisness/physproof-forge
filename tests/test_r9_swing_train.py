@@ -321,6 +321,65 @@ class TestBareStdlibCore(unittest.TestCase):
         }
         self.assertTrue(len(tp.watch_problems("swing", "tick", bad_payload)) > 0)
 
+    def test_load_rivals_json_flat_and_nested(self) -> None:
+        """load_rivals_json must parse both flat maps and nested rivals_summary.json objects."""
+        self.assertEqual(tp.load_rivals_json(None), {})
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            flat_path = root / "rivals_watch.json"
+            flat_path.write_text(
+                json.dumps(
+                    {
+                        "rival_table": 94.15,
+                        "rival_hand": 81.64,
+                        "rival_tree": 84.2,
+                        "rival_small_table": 90.01,
+                        "ignored_key": 12.3,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                tp.load_rivals_json(flat_path),
+                {
+                    "rival_table": 94.15,
+                    "rival_hand": 81.64,
+                    "rival_tree": 84.2,
+                    "rival_small_table": 90.01,
+                },
+            )
+
+            nested_path = root / "rivals_summary.json"
+            nested_path.write_text(
+                json.dumps(
+                    {
+                        "rival_table": {"good_pct": 94.1484, "start_all_good": True},
+                        "rival_hand": {"good_pct": 81.641},
+                        "rival_tree": {"good_pct": 84.199},
+                        "rival_small_table": {"good_pct": 90.012},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                tp.load_rivals_json(nested_path),
+                {
+                    "rival_table": 94.15,
+                    "rival_hand": 81.64,
+                    "rival_tree": 84.2,
+                    "rival_small_table": 90.01,
+                },
+            )
+
+    def test_exact_grid_regions_800x480_counts(self) -> None:
+        """Exact Plan §2.4 rational region masks match locked (800, 480) counts."""
+        goal_in, goal_hit, stay_out, start_cells = tp._exact_grid_regions(800, 480)
+        self.assertEqual(len(start_cells), 140)
+        self.assertEqual(len(goal_hit), 1200)
+        self.assertGreater(len(goal_in), 0)
+        self.assertLessEqual(len(goal_in), len(goal_hit))
+        self.assertGreater(len(stay_out), len(goal_hit))
+
 
 @unittest.skipIf(_NP is None, "NumPy not installed; skipping NumPy training tests")
 class TestNumpyTrainingAndSmoke(unittest.TestCase):
@@ -400,6 +459,79 @@ class TestNumpyTrainingAndSmoke(unittest.TestCase):
                     )
                     checked += 1
             self.assertGreater(checked, 20)
+
+    def test_analytical_gradients_with_active_row_l1_cap(self) -> None:
+        """Verify soft row-L1 excess cap gradients match central finite differences (sym & free)."""
+        np = _NP
+        assert np is not None
+        rng = np.random.default_rng(19)
+        bsz = 8
+        x_c = rng.uniform(-0.7, 0.7, size=(bsz, 3)).astype(np.float32)
+        x_r = rng.uniform(0.01, 0.03, size=(bsz, 3)).astype(np.float32)
+        q_prob = np.zeros((bsz, 9), dtype=np.float32)
+        g_mask = np.zeros((bsz, 9), dtype=bool)
+        for i in range(bsz):
+            k_act = 0 if (i % 2 == 0) else 8
+            q_prob[i, k_act] = 1.0
+            g_mask[i, k_act] = True
+        has_ibp = np.ones((bsz,), dtype=bool)
+        sample_w = np.ones((bsz,), dtype=np.float32)
+
+        for mir in (True, False):
+            small_spec = tp.ArchSpec(
+                name=f"tiny_l1_{mir}",
+                dims=(3, 6, 6, 9),
+                mirror_symmetric=mir,
+                weight_count=tp.mlp_weight_count((3, 6, 6, 9)),
+                unique_weight_count=tp.mlp_unique_weight_count((3, 6, 6, 9), mir),
+            )
+            params = [p * np.float32(5.0) for p in tp._init_params(np, small_spec, np.random.default_rng(77))]
+            _, grads, stats = tp._forward_and_grad(
+                np, params, small_spec, x_c, x_r, q_prob, g_mask, has_ibp, sample_w,
+                ibp_weight=0.25, ibp_margin=0.5, quantize_ste=False, l1_reg=2.0e-3,
+            )
+            self.assertGreater(stats["loss_l1"], 0.0)
+            eps = 1e-3
+            for p_idx, (p_arr, g_arr) in enumerate(zip(params, grads)):
+                flat_p = p_arr.ravel()
+                flat_g = g_arr.ravel()
+                for k in range(0, len(flat_p), max(1, len(flat_p) // 4)):
+                    orig = float(flat_p[k])
+                    flat_p[k] = np.float32(orig + eps)
+                    l_plus, _, _ = tp._forward_and_grad(
+                        np, params, small_spec, x_c, x_r, q_prob, g_mask, has_ibp, sample_w,
+                        ibp_weight=0.25, ibp_margin=0.5, quantize_ste=False, l1_reg=2.0e-3,
+                    )
+                    flat_p[k] = np.float32(orig - eps)
+                    l_minus, _, _ = tp._forward_and_grad(
+                        np, params, small_spec, x_c, x_r, q_prob, g_mask, has_ibp, sample_w,
+                        ibp_weight=0.25, ibp_margin=0.5, quantize_ste=False, l1_reg=2.0e-3,
+                    )
+                    flat_p[k] = np.float32(orig)
+                    num_g = (l_plus - l_minus) / (2.0 * eps)
+                    ana_g = float(flat_g[k])
+                    scale = max(1.0, abs(num_g), abs(ana_g))
+                    self.assertLess(
+                        abs(num_g - ana_g) / scale,
+                        2e-2,
+                        msg=f"mir={mir} param[{p_idx}][{k}]: num={num_g} ana={ana_g}",
+                    )
+
+    def test_q30_grid_and_sensor_boxes_mirror_symmetry(self) -> None:
+        """Exact Q30 transition grid and sensor boxes must satisfy exact mirror pairing."""
+        np = _NP
+        assert np is not None
+        sin_q, cos_q = tp.build_canonical_trig_table(1600, 11)
+        nt, nw = 40, 24
+        grid = tp._build_q30_grid(np, nt, nw, 1, 200)
+        self.assertTrue(np.array_equal(grid["oob"], grid["oob"][::-1, ::-1, ::-1]))
+        self.assertTrue(np.array_equal(grid["stay_box_ok"], grid["stay_box_ok"][::-1, ::-1, ::-1]))
+        x_lo, x_hi = tp._exact_sensor_boxes_grid(np, nt, nw, sin_q, cos_q)
+        x_lo_2d = x_lo.reshape(nt, nw, 3)
+        x_hi_2d = x_hi.reshape(nt, nw, 3)
+        self.assertTrue(np.allclose(x_lo_2d[:, :, 0], -x_hi_2d[::-1, ::-1, 0]))
+        self.assertTrue(np.allclose(x_lo_2d[:, :, 1], x_lo_2d[::-1, ::-1, 1]))
+        self.assertTrue(np.allclose(x_lo_2d[:, :, 2], -x_hi_2d[::-1, ::-1, 2]))
 
     def test_ibp_loss_zero_penalty_on_symmetric_start_tie(self) -> None:
         """On StartCells with G(c) = {0, 8}, mirror tie y_0 == y_8 must incur zero self-penalty."""

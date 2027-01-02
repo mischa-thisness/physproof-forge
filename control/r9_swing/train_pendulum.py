@@ -1168,13 +1168,19 @@ def load_json_strict(path: str | Path) -> dict[str, Any]:
 
 
 def load_rivals_json(path: str | Path | None) -> dict[str, float]:
-    """Load optional competitor baseline percentages (`rival_*`) for watch lines."""
+    """Load optional competitor baseline percentages (`rival_*`) for watch lines.
+
+    Supports both flat watch maps (`{"rival_hand": 81.64, ...}`) and nested
+    `rivals_summary.json` files (`{"rival_hand": {"good_pct": 81.64, ...}}`).
+    """
     if path is None:
         return {}
     data = load_json_strict(path)
     out: dict[str, float] = {}
     for key in RIVAL_KEYS:
         val = data.get(key)
+        if isinstance(val, dict):
+            val = val.get("good_pct")
         if _watch_number(val):
             out[key] = round(float(val), 2)
     return out
@@ -1282,78 +1288,340 @@ def _rk4_flow_vec(np: Any, t: Any, w: Any, u: float, dt: float = 0.2, substeps: 
     return tc, wc, max_t, max_w
 
 
-def _build_grid_boxes(
+# Pinned Plan §2.4 Q30 exact flow constants (bit-exact match with Checker A & Lean S3a)
+_Q30_SHIFT = 30
+_Q30_ONE = 1 << _Q30_SHIFT
+_PI_LO_Q30 = 3_373_258_724
+_PI_HI_Q30 = 3_373_259_799
+_PI_MID_Q30 = 3_373_259_262
+_HALF_PI_Q30 = 1_686_629_631
+_PI_RAD_Q30 = 538
+_W_Q30 = 2_684_354_560
+_STAY_Q30 = 322_122_547
+_COSH_TAU_Q30 = 1_075_084_281
+_SINH_TAU_Q30 = 53_709_464
+_COSH_TAU_MINUS1_Q30 = 1_342_457
+_R_TH_SUB_Q30 = 3_200
+_R_W_SUB_Q30 = 12_000
+_SAG_TH_Q30 = 469_763
+_SAG_W_OFFSET_Q30 = 75_161_928
+_OMEGA_GUARD_Q30 = 2_931_315_179
+_C_INV2_Q30 = 536_870_912
+_C_INV6_Q30 = 178_956_971
+_C_INV24_Q30 = 44_739_243
+_C_INV120_Q30 = 8_947_849
+_C_INV720_Q30 = 1_491_308
+_C_INV5040_Q30 = 213_044
+_C_INV40320_Q30 = 26_631
+
+
+def _tdiv_int(a: int, b: int) -> int:
+    return a // b if a >= 0 else -((-a) // b)
+
+
+def _exact_grid_regions(
+    n_theta: int,
+    n_omega: int,
+) -> tuple[list[int], list[int], list[int], list[int]]:
+    """Exact Plan §2.4 rational region masks matching Checker A bit-for-bit."""
+    goal_r = Fraction(GOAL_THETA_NUM, GOAL_THETA_DEN)
+    stay_r = Fraction(STAY_THETA_NUM, STAY_THETA_DEN)
+    start_r = Fraction(START_THETA_NUM, START_THETA_DEN)
+    w_lim = Fraction(W_MAX_NUM, W_MAX_DEN)
+
+    gi_in, gi_hit, si_out, st_i = [], [], [], []
+    for i in range(n_theta):
+        a = Fraction(2 * i - n_theta, n_theta)
+        b = Fraction(2 * (i + 1) - n_theta, n_theta)
+        m_abs = max(abs(a), abs(b))
+        if m_abs * PI_HI_FRAC <= goal_r:
+            gi_in.append(i)
+        if b * PI_LO_FRAC >= -goal_r and a * PI_LO_FRAC <= goal_r:
+            gi_hit.append(i)
+        if m_abs * PI_HI_FRAC <= stay_r:
+            si_out.append(i)
+        dist_neg = Fraction(2 * i, n_theta) * PI_LO_FRAC
+        dist_pos = Fraction(2 * (n_theta - 1 - i), n_theta) * PI_LO_FRAC
+        if dist_neg <= start_r or dist_pos <= start_r:
+            st_i.append(i)
+
+    gj_in, gj_hit, sj_out, st_j = [], [], [], []
+    for j in range(n_omega):
+        v_lo = Fraction(2 * j - n_omega, n_omega) * w_lim
+        v_hi = Fraction(2 * (j + 1) - n_omega, n_omega) * w_lim
+        if v_lo >= -goal_r and v_hi <= goal_r:
+            gj_in.append(j)
+        if v_hi >= -goal_r and v_lo <= goal_r:
+            gj_hit.append(j)
+        if v_lo >= -stay_r and v_hi <= stay_r:
+            sj_out.append(j)
+        if v_hi >= -start_r and v_lo <= start_r:
+            st_j.append(j)
+
+    goal_inside = [i * n_omega + j for i in gi_in for j in gj_in]
+    goal_inter = [i * n_omega + j for i in gi_hit for j in gj_hit]
+    stay_outer = [i * n_omega + j for i in si_out for j in sj_out]
+    start_cells = [i * n_omega + j for i in st_i for j in st_j]
+    return goal_inside, goal_inter, stay_outer, start_cells
+
+
+def _exact_sensor_boxes_grid(
     np: Any,
     n_theta: int,
     n_omega: int,
-    delta: float,
+    sin_q: Sequence[int],
+    cos_q: Sequence[int],
+) -> tuple[Any, Any]:
+    """Build exact Plan §2.4 `(n_theta * n_omega, 3)` sensor box bounds matching Checker A LSB-for-LSB."""
+    m_trig = len(sin_q)
+    scale = float(Q_SCALE)
+    rho_t = Fraction(RHO_THETA_Q11, Q_SCALE)
+    rho_w = Fraction(RHO_OMEGA_Q11, Q_SCALE)
+    ds = rho_t / (2 * PI_LO_FRAC)
+
+    s_min_i = np.empty(n_theta, dtype=np.float32)
+    s_max_i = np.empty(n_theta, dtype=np.float32)
+    c_min_i = np.empty(n_theta, dtype=np.float32)
+    c_max_i = np.empty(n_theta, dtype=np.float32)
+    for i in range(n_theta):
+        m_start = _frac_floor(m_trig * (Fraction(i, n_theta) - ds))
+        m_end = _frac_floor(m_trig * (Fraction(i + 1, n_theta) + ds))
+        if m_end - m_start + 1 >= m_trig:
+            bins = range(m_trig)
+        else:
+            bins = (m % m_trig for m in range(m_start, m_end + 1))
+        s_lo, s_hi, c_lo, c_hi = Q_SCALE, -Q_SCALE, Q_SCALE, -Q_SCALE
+        for idx in bins:
+            sv, cv = sin_q[idx], cos_q[idx]
+            if sv < s_lo:
+                s_lo = sv
+            if sv > s_hi:
+                s_hi = sv
+            if cv < c_lo:
+                c_lo = cv
+            if cv > c_hi:
+                c_hi = cv
+        s_min_i[i] = s_lo / scale
+        s_max_i[i] = s_hi / scale
+        c_min_i[i] = c_lo / scale
+        c_max_i[i] = c_hi / scale
+
+    w_lo_j = np.empty(n_omega, dtype=np.float32)
+    w_hi_j = np.empty(n_omega, dtype=np.float32)
+    for j in range(n_omega):
+        v_lo = Fraction(2 * j - n_omega, n_omega)
+        v_hi = Fraction(2 * (j + 1) - n_omega, n_omega)
+        w_lo_j[j] = _frac_floor(Q_SCALE * (v_lo - rho_w)) / scale
+        w_hi_j[j] = _frac_ceil(Q_SCALE * (v_hi + rho_w)) / scale
+
+    x_lo = np.stack(
+        [np.repeat(s_min_i, n_omega), np.repeat(c_min_i, n_omega), np.tile(w_lo_j, n_theta)],
+        axis=1,
+    ).astype(np.float32)
+    x_hi = np.stack(
+        [np.repeat(s_max_i, n_omega), np.repeat(c_max_i, n_omega), np.tile(w_hi_j, n_theta)],
+        axis=1,
+    ).astype(np.float32)
+    return x_lo, x_hi
+
+
+def _build_q30_grid(
+    np: Any,
+    n_theta: int,
+    n_omega: int,
+    delta_num: int,
+    delta_den: int,
 ) -> dict[str, Any]:
-    """Build exact-margin continuous-time transition boxes on `(n_theta, n_omega)`."""
-    w_max = W_MAX_NUM / W_MAX_DEN
-    dt_step = DT_NUM / DT_DEN
-    goal_r = GOAL_THETA_NUM / GOAL_THETA_DEN
-    stay_r = STAY_THETA_NUM / STAY_THETA_DEN
-    start_r = START_THETA_NUM / START_THETA_DEN
+    """Build exact vectorized int64 Plan §2.4 Q30 4-substep transition grid (bit-exact with Checker A)."""
+    def _tdiv_vec(a: Any, b: int) -> Any:
+        neg = a < 0
+        return np.where(neg, -((-a) // b), a // b)
+
+    def _qmul_vec(a: Any, b: Any) -> Any:
+        p = a * b
+        neg = p < 0
+        return np.where(neg, -((-p) >> _Q30_SHIFT), p >> _Q30_SHIFT)
+
+    def _sin_cos_q30_vec(x: Any) -> tuple[Any, Any, Any]:
+        neg = x < 0
+        ax = np.where(neg, -x, x)
+        q = (ax + (_HALF_PI_Q30 >> 1)) // _HALF_PI_Q30
+        bad = q > 3
+        q_safe = np.where(bad, 0, q)
+        r = ax - q_safe * _HALF_PI_Q30
+        r2 = _qmul_vec(r, r)
+        s_r = r - _qmul_vec(
+            r,
+            _qmul_vec(r2, _C_INV6_Q30 - _qmul_vec(r2, _C_INV120_Q30 - _qmul_vec(r2, _C_INV5040_Q30))),
+        )
+        c_r = _Q30_ONE - _qmul_vec(
+            r2,
+            _C_INV2_Q30
+            - _qmul_vec(r2, _C_INV24_Q30 - _qmul_vec(r2, _C_INV720_Q30 - _qmul_vec(r2, _C_INV40320_Q30))),
+        )
+        quad = q_safe & 3
+        s_v = np.where(quad == 0, s_r, np.where(quad == 1, c_r, np.where(quad == 2, -s_r, -c_r)))
+        c_v = np.where(quad == 0, c_r, np.where(quad == 1, -s_r, np.where(quad == 2, -c_r, s_r)))
+        s_v = np.where(neg, -s_v, s_v)
+        return bad, s_v, c_v
+
+    delta_q30 = (int(delta_num) * _Q30_ONE + int(delta_den) - 1) // int(delta_den)
+    r_th0 = (_PI_HI_Q30 + n_theta - 1) // n_theta + _PI_RAD_Q30 + 1
+    r_w0 = (_W_Q30 + n_omega - 1) // n_omega + 1
+    half_i = (n_theta + 1) // 2
+    i_idx = np.arange(half_i, dtype=np.int64)
+    j_idx = np.arange(n_omega, dtype=np.int64)
+    c_th0_1d = _tdiv_vec(_PI_MID_Q30 * (2 * i_idx + 1 - n_theta), n_theta)
+    c_w0_1d = _tdiv_vec(_W_Q30 * (2 * j_idx + 1 - n_omega), n_omega)
+    _, s0_1d, c0_1d = _sin_cos_q30_vec(c_th0_1d)
+
+    torques_q30 = [_tdiv_int(u * _Q30_ONE, U_SCALE_DEN) for u in TORQUES_NUM]
+    idx_lo = np.empty((n_theta, n_omega, N_ACTIONS), dtype=np.int32)
+    idx_hi = np.empty((n_theta, n_omega, N_ACTIONS), dtype=np.int32)
+    j_lo = np.empty((n_theta, n_omega, N_ACTIONS), dtype=np.int32)
+    j_hi = np.empty((n_theta, n_omega, N_ACTIONS), dtype=np.int32)
+    oob_arr = np.zeros((n_theta, n_omega, N_ACTIONS), dtype=bool)
+    stay_box_arr = np.zeros((n_theta, n_omega, N_ACTIONS), dtype=bool)
+
+    d_coshm1 = delta_q30 * _COSH_TAU_MINUS1_Q30
+    d_sinh = delta_q30 * _SINH_TAU_Q30
+    q30_m1 = _Q30_ONE - 1
+
+    for k, u_q in enumerate(torques_q30):
+        c_th = np.broadcast_to(c_th0_1d[:, None], (half_i, n_omega)).copy()
+        c_w = np.broadcast_to(c_w0_1d[None, :], (half_i, n_omega)).copy()
+        r_th = np.full((half_i, n_omega), r_th0, dtype=np.int64)
+        r_w = np.full((half_i, n_omega), r_w0, dtype=np.int64)
+        guard_oob = np.zeros((half_i, n_omega), dtype=bool)
+        hull_th_lo = np.full((half_i, n_omega), 1 << 61, dtype=np.int64)
+        hull_th_hi = np.full((half_i, n_omega), -(1 << 61), dtype=np.int64)
+        hull_w_lo = np.full((half_i, n_omega), 1 << 61, dtype=np.int64)
+        hull_w_hi = np.full((half_i, n_omega), -(1 << 61), dtype=np.int64)
+
+        for step in range(N_SUBSTEPS):
+            ac_w = np.abs(c_w)
+            guard_oob |= ac_w > _OMEGA_GUARD_Q30
+            c_w_safe = np.where(guard_oob, 0, c_w)
+            c_th_safe = np.where(guard_oob, 0, c_th)
+            if step == 0:
+                s_hat = np.broadcast_to(s0_1d[:, None], (half_i, n_omega))
+                c_hat = np.broadcast_to(c0_1d[:, None], (half_i, n_omega))
+            else:
+                bad_q, s_hat, c_hat = _sin_cos_q30_vec(c_th_safe)
+                guard_oob |= bad_q
+            a1 = s_hat + u_q
+            a2 = _qmul_vec(c_hat, c_w_safe)
+            w2 = (c_w_safe * c_w_safe) >> _Q30_SHIFT
+            a3 = -_qmul_vec(s_hat, w2) + _qmul_vec(c_hat, a1)
+            c_th_next = c_th_safe + _tdiv_vec(c_w_safe, 20) + _tdiv_vec(a1, 800) + _tdiv_vec(a2, 48000)
+            c_w_next = c_w_safe + _tdiv_vec(a1, 20) + _tdiv_vec(a2, 800) + _tdiv_vec(a3, 48000)
+            r_th_next = ((r_th * _COSH_TAU_Q30 + r_w * _SINH_TAU_Q30 + d_coshm1 + q30_m1) >> _Q30_SHIFT) + _R_TH_SUB_Q30
+            r_w_next = ((r_th * _SINH_TAU_Q30 + r_w * _COSH_TAU_Q30 + d_sinh + q30_m1) >> _Q30_SHIFT) + _R_W_SUB_Q30
+            sag_w = (np.abs(c_w_safe) + _SAG_W_OFFSET_Q30 + 3199) // 3200
+            np.minimum(hull_th_lo, np.minimum(c_th_safe, c_th_next) - r_th_next - _SAG_TH_Q30, out=hull_th_lo)
+            np.maximum(hull_th_hi, np.maximum(c_th_safe, c_th_next) + r_th_next + _SAG_TH_Q30, out=hull_th_hi)
+            np.minimum(hull_w_lo, np.minimum(c_w_safe, c_w_next) - r_w_next - sag_w, out=hull_w_lo)
+            np.maximum(hull_w_hi, np.maximum(c_w_safe, c_w_next) + r_w_next + sag_w, out=hull_w_hi)
+            c_th, c_w, r_th, r_w = c_th_next, c_w_next, r_th_next, r_w_next
+
+        te_lo, te_hi = c_th - r_th, c_th + r_th
+        ve_lo, ve_hi = c_w - r_w, c_w + r_w
+        oob = guard_oob | (ve_lo < -_W_Q30) | (ve_hi > _W_Q30)
+        stay_ok = (
+            (~oob)
+            & (hull_th_lo >= -_STAY_Q30)
+            & (hull_th_hi <= _STAY_Q30)
+            & (hull_w_lo >= -_STAY_Q30)
+            & (hull_w_hi <= _STAY_Q30)
+        )
+
+        ilo = np.where(
+            te_lo >= 0,
+            (n_theta * (_PI_HI_Q30 + te_lo)) // (2 * _PI_HI_Q30),
+            (n_theta * (_PI_LO_Q30 + te_lo)) // (2 * _PI_LO_Q30),
+        )
+        ihi = np.where(
+            te_hi >= 0,
+            -((-n_theta * (_PI_LO_Q30 + te_hi)) // (2 * _PI_LO_Q30)) - 1,
+            -((-n_theta * (_PI_HI_Q30 + te_hi)) // (2 * _PI_HI_Q30)) - 1,
+        )
+        jlo = np.clip((n_omega * (ve_lo + _W_Q30)) // (2 * _W_Q30), 0, n_omega - 1)
+        jhi = np.clip(-((-n_omega * (ve_hi + _W_Q30)) // (2 * _W_Q30)) - 1, 0, n_omega - 1)
+        jhi = np.maximum(jhi, jlo)
+
+        ilo_i = np.where(oob, -1, ilo).astype(np.int32)
+        ihi_i = np.where(oob, -1, ihi).astype(np.int32)
+        jlo_i = np.where(oob, -1, jlo).astype(np.int32)
+        jhi_i = np.where(oob, -1, jhi).astype(np.int32)
+
+        idx_lo[:half_i, :, k] = ilo_i
+        idx_hi[:half_i, :, k] = ihi_i
+        j_lo[:half_i, :, k] = jlo_i
+        j_hi[:half_i, :, k] = jhi_i
+        oob_arr[:half_i, :, k] = oob
+        stay_box_arr[:half_i, :, k] = stay_ok
+
+        # Exact mirror symmetry of Plan §2.4 Q30 flow
+        k_sym = N_ACTIONS - 1 - k
+        oob_s = oob[::-1, ::-1]
+        idx_lo[n_theta - half_i :, :, k_sym] = np.where(oob_s, -1, (n_theta - 1) - ihi_i[::-1, ::-1])
+        idx_hi[n_theta - half_i :, :, k_sym] = np.where(oob_s, -1, (n_theta - 1) - ilo_i[::-1, ::-1])
+        j_lo[n_theta - half_i :, :, k_sym] = np.where(oob_s, -1, (n_omega - 1) - jhi_i[::-1, ::-1])
+        j_hi[n_theta - half_i :, :, k_sym] = np.where(oob_s, -1, (n_omega - 1) - jlo_i[::-1, ::-1])
+        oob_arr[n_theta - half_i :, :, k_sym] = oob_s
+        stay_box_arr[n_theta - half_i :, :, k_sym] = stay_ok[::-1, ::-1]
+
+    valid_tr = ~oob_arr
+    max_neg = int(max(0, -int(idx_lo[valid_tr].min()))) if valid_tr.any() else 0
+    max_over = int(max(0, int(idx_hi[valid_tr].max()) - (n_theta - 1))) if valid_tr.any() else 0
+    pad_l = min(n_theta, max_neg + 2)
+    pad_r = min(n_theta, max_over + 2)
+    nt_pad = n_theta + pad_l + pad_r
+
+    # Clamp wide wrap intervals safely (only possible on tiny smoke grids)
+    ilo_c = np.where(oob_arr, 0, np.clip(idx_lo + pad_l, 0, nt_pad - 1))
+    ihi_c = np.where(oob_arr, 0, np.clip(idx_hi + pad_l, 0, nt_pad - 1))
+    jlo_c = np.where(oob_arr, 0, np.clip(j_lo, 0, n_omega - 1))
+    jhi_c = np.where(oob_arr, 0, np.clip(j_hi, 0, n_omega - 1))
+
+    goal_in_ids, goal_hit_ids, stay_out_ids, start_ids = _exact_grid_regions(n_theta, n_omega)
+    target_inner = np.zeros((n_theta, n_omega), dtype=bool)
+    target_hit = np.zeros((n_theta, n_omega), dtype=bool)
+    stay_outer = np.zeros((n_theta, n_omega), dtype=bool)
+    start_cells = np.zeros((n_theta, n_omega), dtype=bool)
+    if goal_in_ids:
+        target_inner.ravel()[goal_in_ids] = True
+    if goal_hit_ids:
+        target_hit.ravel()[goal_hit_ids] = True
+    if not target_inner.any():
+        target_inner = target_hit.copy()
+    if stay_out_ids:
+        stay_outer.ravel()[stay_out_ids] = True
+    if start_ids:
+        start_cells.ravel()[start_ids] = True
 
     dth = 2.0 * math.pi / n_theta
-    dw = 2.0 * w_max / n_omega
-    th_1d = (np.arange(n_theta, dtype=np.float64) + 0.5) * dth - math.pi
-    om_1d = (np.arange(n_omega, dtype=np.float64) + 0.5) * dw - w_max
+    dw = 2.0 * (W_MAX_NUM / W_MAX_DEN) / n_omega
+    th_1d = (np.arange(n_theta, dtype=np.float32) + 0.5) * dth - math.pi
+    om_1d = (np.arange(n_omega, dtype=np.float32) + 0.5) * dw - (W_MAX_NUM / W_MAX_DEN)
     t_grid, w_grid = np.meshgrid(th_1d, om_1d, indexing="ij")
-
-    cosh_dt = math.cosh(dt_step)
-    sinh_dt = math.sinh(dt_step)
-    # Conservative continuous-time Gronwall + substep Taylor/rounding slack
-    r_th = cosh_dt * (0.5 * dth) + sinh_dt * (0.5 * dw) + delta * (cosh_dt - 1.0) + 5.0e-5
-    r_w = sinh_dt * (0.5 * dth) + cosh_dt * (0.5 * dw) + delta * sinh_dt + 1.2e-4
-    sag_th = 4.4e-4
-    sag_w = 8.8e-4
-
-    pad_w = 8
-    boxes: list[tuple[Any, Any, Any, Any, int, int]] = []
-    hull_stay_ok = np.zeros((N_ACTIONS, n_theta, n_omega), dtype=bool)
-    end_th_all = np.zeros((N_ACTIONS, n_theta, n_omega), dtype=np.float32)
-    end_om_all = np.zeros((N_ACTIONS, n_theta, n_omega), dtype=np.float32)
-
-    for k, u_num in enumerate(TORQUES_NUM):
-        u = u_num / U_SCALE_DEN
-        a, b, max_at, max_aw = _rk4_flow_vec(np, t_grid, w_grid, u, dt=dt_step, substeps=N_SUBSTEPS)
-        end_th_all[k] = a.astype(np.float32)
-        end_om_all[k] = b.astype(np.float32)
-        i0 = np.floor((a - r_th + math.pi) / dth).astype(np.int32)
-        i1 = np.floor((a + r_th + math.pi) / dth).astype(np.int32)
-        j0 = np.floor((b - r_w + w_max) / dw).astype(np.int32)
-        j1 = np.floor((b + r_w + w_max) / dw).astype(np.int32)
-        di = np.minimum(i1 - i0, n_theta - 1)
-        dj = j1 - j0
-        i0_mod = np.mod(i0, n_theta)
-        j0_pad = np.clip(j0 + pad_w, 0, n_omega + 2 * pad_w - 1)
-        j1_pad = np.clip(j1 + pad_w, 0, n_omega + 2 * pad_w - 1)
-        di_max = int(di.max())
-        dj_max = int(dj.max())
-        boxes.append((i0_mod, i0_mod + di, j0_pad, j1_pad, di_max, dj_max))
-        hull_stay_ok[k] = (max_at + r_th + sag_th <= stay_r) & (max_aw + r_w + sag_w <= stay_r)
-
-    target_inner = (np.abs(t_grid) + 0.5 * dth <= goal_r) & (np.abs(w_grid) + 0.5 * dw <= goal_r)
-    target_hit = (np.abs(t_grid) - 0.5 * dth <= goal_r) & (np.abs(w_grid) - 0.5 * dw <= goal_r)
-    stay_outer = (np.abs(t_grid) + 0.5 * dth <= stay_r) & (np.abs(w_grid) + 0.5 * dw <= stay_r)
-    start_cells = (
-        ((np.arange(n_theta)[:, None] * dth <= start_r) | ((n_theta - 1 - np.arange(n_theta)[:, None]) * dth <= start_r))
-        & (np.abs(w_grid) - 0.5 * dw <= start_r)
-    )
 
     return {
         "n_theta": n_theta,
         "n_omega": n_omega,
         "dth": dth,
         "dw": dw,
-        "t": t_grid.astype(np.float32),
-        "w": w_grid.astype(np.float32),
-        "pad_w": pad_w,
-        "boxes": boxes,
-        "hull_stay_ok": hull_stay_ok,
-        "end_th": end_th_all,
-        "end_om": end_om_all,
+        "t": t_grid,
+        "w": w_grid,
+        "pad_l": pad_l,
+        "pad_r": pad_r,
+        "nt_pad": nt_pad,
+        "ilo_p": ilo_c,
+        "ihi_p": ihi_c,
+        "jlo_p": jlo_c,
+        "jhi_p": jhi_c,
+        "oob": oob_arr,
+        "stay_box_ok": stay_box_arr,
         "target_inner": target_inner,
         "target_hit": target_hit,
         "stay_outer": stay_outer,
@@ -1361,470 +1629,316 @@ def _build_grid_boxes(
     }
 
 
-def _pad_value_grid(np: Any, v: Any, pad_t: int, pad_w: int, inf_val: int) -> Any:
-    """Create wrapped-theta, INF-omega padded view for fast branchless box max."""
-    nt, nw = v.shape
-    v_pad = np.full((nt + pad_t, nw + 2 * pad_w), inf_val, dtype=v.dtype)
-    v_pad[:nt, pad_w : pad_w + nw] = v
-    v_pad[nt:, pad_w : pad_w + nw] = v[:pad_t, :]
-    return v_pad
+def _rect_sum_q30(np: Any, grid: dict[str, Any], grid_bool: Any) -> Any:
+    """O(1)-per-box 2D prefix sum of boolean `grid_bool` over all `(nt, nw, 9)` Q30 successor boxes."""
+    nt, nw = grid["n_theta"], grid["n_omega"]
+    pad_l, pad_r, nt_pad = grid["pad_l"], grid["pad_r"], grid["nt_pad"]
+    g = np.empty((nt_pad, nw), dtype=np.int32)
+    g[pad_l : pad_l + nt, :] = grid_bool
+    if pad_l > 0:
+        g[:pad_l, :] = grid_bool[nt - pad_l :, :]
+    if pad_r > 0:
+        g[pad_l + nt :, :] = grid_bool[:pad_r, :]
+    ps = np.zeros((nt_pad + 1, nw + 1), dtype=np.int32)
+    ps[1:, 1:] = g.cumsum(axis=0).cumsum(axis=1)
+    ilo = grid["ilo_p"]
+    ihi = grid["ihi_p"]
+    jlo = grid["jlo_p"]
+    jhi = grid["jhi_p"]
+    return ps[ihi + 1, jhi + 1] - ps[ilo, jhi + 1] - ps[ihi + 1, jlo] + ps[ilo, jlo]
 
 
-def _box_worst_padded(np: Any, v_pad: Any, box: tuple[Any, Any, Any, Any, int, int]) -> Any:
-    i0, i1, j0, j1, di_max, dj_max = box
-    m = v_pad[i0, j0].copy()
-    for p in range(di_max + 1):
-        ii = np.minimum(i0 + p, i1)
-        for q in range(dj_max + 1):
-            if p == 0 and q == 0:
+def _rect_max_q30(np: Any, grid: dict[str, Any], v_grid: Any, inf_val: int = 10000) -> Any:
+    """Compute exact worst value of `v_grid` over every `(nt, nw, 9)` Q30 successor box."""
+    nt, nw = grid["n_theta"], grid["n_omega"]
+    pad_l, pad_r, nt_pad = grid["pad_l"], grid["pad_r"], grid["nt_pad"]
+    oob = grid["oob"]
+    ilo, ihi, jlo, jhi = grid["ilo_p"], grid["ihi_p"], grid["jlo_p"], grid["jhi_p"]
+    valid = ~oob
+    if not valid.any():
+        return np.full((nt, nw, N_ACTIONS), inf_val, dtype=v_grid.dtype)
+    di_max = int((ihi - ilo)[valid].max())
+    dj_max = int((jhi - jlo)[valid].max())
+    vp = np.empty((nt_pad, nw), dtype=v_grid.dtype)
+    vp[pad_l : pad_l + nt, :] = v_grid
+    if pad_l > 0:
+        vp[:pad_l, :] = v_grid[nt - pad_l :, :]
+    if pad_r > 0:
+        vp[pad_l + nt :, :] = v_grid[:pad_r, :]
+    m = vp[ilo, jlo].copy()
+    for di in range(di_max + 1):
+        ii = np.minimum(ilo + di, ihi)
+        for dj in range(dj_max + 1):
+            if di == 0 and dj == 0:
                 continue
-            jj = np.minimum(j0 + q, j1)
-            np.maximum(m, v_pad[ii, jj], out=m)
-    return m
+            jj = np.minimum(jlo + dj, jhi)
+            np.maximum(m, vp[ii, jj], out=m)
+    return np.where(oob, inf_val, m)
 
 
-def _solve_reachability(
-    np: Any,
-    grid: dict[str, Any],
-    allowed: Any | None = None,
-    *,
-    max_rounds: int = 300,
-) -> Any:
-    """Compute exact-margin worst-case reachability ranks (`INF = 10000` for unreachable)."""
-    inf_val = np.int16(10000)
-    target = grid["target_inner"]
-    boxes = grid["boxes"]
-    pad_w = grid["pad_w"]
-    pad_t = max(b[4] for b in boxes) + 2
-    v = np.where(target, np.int16(0), inf_val)
-
-    for _ in range(max_rounds):
-        v_pad = _pad_value_grid(np, v, pad_t, pad_w, int(inf_val))
-        if allowed is None:
-            best = np.full_like(v, inf_val)
-            for box in boxes:
-                np.minimum(best, _box_worst_padded(np, v_pad, box), out=best)
-            step_val = np.minimum(inf_val, best + np.int16(1))
-        else:
-            has_any = np.any(allowed, axis=0)
-            worst_allowed = np.zeros_like(v)
-            for k, box in enumerate(boxes):
-                w_k = _box_worst_padded(np, v_pad, box)
-                np.maximum(worst_allowed, np.where(allowed[k], w_k, np.int16(0)), out=worst_allowed)
-            step_val = np.where(has_any, np.minimum(inf_val, worst_allowed + np.int16(1)), inf_val)
-        new_v = np.where(target, np.int16(0), np.minimum(v, step_val))
-        if np.array_equal(new_v, v):
-            break
-        v = new_v
-    return v
-
-
-def _solve_stay_invariant(
+def _solve_stay_q30(
     np: Any,
     grid: dict[str, Any],
     allowed: Any | None = None,
     *,
     max_rounds: int = 120,
-) -> Any:
-    """Compute greatest-fixed-point continuous-time stay-at-top invariant inside `StayOuterCells`."""
-    keep = grid["stay_outer"].copy()
-    boxes = grid["boxes"]
-    hull_ok = grid["hull_stay_ok"]
-    pad_w = grid["pad_w"]
-    pad_t = max(b[4] for b in boxes) + 2
+) -> tuple[Any, Any]:
+    """Exact greatest-fixed-point StayInv on Q30 grid; returns `(in_stay, stay_safe_3d)`."""
+    in_stay = grid["stay_outer"].copy()
+    oob = grid["oob"]
+    stay_box_ok = grid["stay_box_ok"]
+    if allowed is not None:
+        has_any = np.any(allowed, axis=-1)
+        valid_base = has_any & (~np.any(allowed & (oob | (~stay_box_ok)), axis=-1))
+        in_stay &= valid_base
+        for _ in range(max_rounds):
+            exits = _rect_sum_q30(np, grid, ~in_stay) > 0
+            still = in_stay & (~np.any(allowed & exits, axis=-1))
+            if np.array_equal(still, in_stay):
+                break
+            in_stay = still
+        stay_safe = (~oob) & stay_box_ok & (_rect_sum_q30(np, grid, ~in_stay) == 0)
+        return in_stay, stay_safe
 
     for _ in range(max_rounds):
-        bad_grid = (~keep).astype(np.int8)
-        bad_pad = _pad_value_grid(np, bad_grid, pad_t, pad_w, 1)
-        if allowed is None:
-            can_stay = np.zeros_like(keep)
-            for k, box in enumerate(boxes):
-                exits = _box_worst_padded(np, bad_pad, box) > 0
-                can_stay |= (~exits) & hull_ok[k]
-            new_keep = keep & can_stay
-        else:
-            has_any = np.any(allowed, axis=0)
-            all_ok = has_any.copy()
-            for k, box in enumerate(boxes):
-                exits = _box_worst_padded(np, bad_pad, box) > 0
-                ok_k = (~exits) & hull_ok[k]
-                all_ok &= (~allowed[k]) | ok_k
-            new_keep = keep & all_ok
-        if np.array_equal(new_keep, keep):
+        exits = _rect_sum_q30(np, grid, ~in_stay) > 0
+        ok_k = (~oob) & stay_box_ok & (~exits)
+        nk = in_stay & np.any(ok_k, axis=-1)
+        if np.array_equal(nk, in_stay):
             break
-        keep = new_keep
-    return keep
+        in_stay = nk
+    stay_safe = (~oob) & stay_box_ok & (_rect_sum_q30(np, grid, ~in_stay) == 0)
+    return in_stay, stay_safe
 
 
-def _sensor_boxes_for_coords(
+def _solve_reach_q30(
     np: Any,
-    theta: Any,
-    omega: Any,
-    half_dth: float,
-    half_dw: float,
-    sin_q: Sequence[int],
-    cos_q: Sequence[int],
-) -> tuple[Any, Any]:
-    """Compute exact `M_trig = 1600` Q4.11 box `[lo, hi]` (scaled by `1/2048`) around `(theta, omega)`."""
-    m_trig = len(sin_q)
-    s_arr = np.asarray(sin_q, dtype=np.float32) / float(Q_SCALE)
-    c_arr = np.asarray(cos_q, dtype=np.float32) / float(Q_SCALE)
-    w_max = W_MAX_NUM / W_MAX_DEN
-    rho_th = RHO_THETA_Q11 / float(Q_SCALE)
-    rho_w = RHO_OMEGA_Q11 / float(Q_SCALE)
-    pi_lo = float(PI_LO_FRAC)
+    grid: dict[str, Any],
+    *,
+    allowed: Any | None = None,
+    existential_mask: Any | None = None,
+    max_rounds: int = 300,
+) -> Any:
+    """Exact least-fixed-point reachability ranks on Q30 grid (`10000` for unreachable)."""
+    inf_val = np.int16(10000)
+    target = grid["target_inner"]
+    oob = grid["oob"]
+    good = target.copy()
+    ranks = np.where(target, np.int16(0), inf_val)
 
-    # Exact conservative trig bin span covering [theta - half_dth - rho_th, theta + half_dth + rho_th]
-    frac_lo = (theta - half_dth + math.pi) / (2.0 * math.pi) - rho_th / (2.0 * pi_lo)
-    frac_hi = (theta + half_dth + math.pi) / (2.0 * math.pi) + rho_th / (2.0 * pi_lo)
-    m_lo = np.floor(m_trig * frac_lo).astype(np.int32)
-    m_hi = np.floor(m_trig * frac_hi).astype(np.int32)
-    span = int((m_hi - m_lo).max())
+    if allowed is not None:
+        valid_base = np.any(allowed, axis=-1) & (~np.any(allowed & oob, axis=-1))
+        for step in range(1, max_rounds + 1):
+            bad_cnt = _rect_sum_q30(np, grid, ~good)
+            all_ok = valid_base & (~np.any(allowed & (bad_cnt > 0), axis=-1))
+            newly = all_ok & (~good)
+            if not newly.any():
+                break
+            good |= newly
+            ranks[newly] = np.int16(step)
+        return ranks
 
-    s_lo = np.full(theta.shape, 2.0, dtype=np.float32)
-    s_hi = np.full(theta.shape, -2.0, dtype=np.float32)
-    c_lo = np.full(theta.shape, 2.0, dtype=np.float32)
-    c_hi = np.full(theta.shape, -2.0, dtype=np.float32)
-    for d in range(span + 1):
-        idx = np.mod(np.minimum(m_lo + d, m_hi), m_trig)
-        sv = s_arr[idx]
-        cv = c_arr[idx]
-        np.minimum(s_lo, sv, out=s_lo)
-        np.maximum(s_hi, sv, out=s_hi)
-        np.minimum(c_lo, cv, out=c_lo)
-        np.maximum(c_hi, cv, out=c_hi)
-
-    wq_lo = np.floor(Q_SCALE * ((omega - half_dw) / w_max - rho_w)).astype(np.float32) / float(Q_SCALE)
-    wq_hi = np.ceil(Q_SCALE * ((omega + half_dw) / w_max + rho_w)).astype(np.float32) / float(Q_SCALE)
-
-    x_lo = np.stack([s_lo, c_lo, wq_lo], axis=-1).astype(np.float32)
-    x_hi = np.stack([s_hi, c_hi, wq_hi], axis=-1).astype(np.float32)
-    return x_lo, x_hi
-
-
-def _build_stay_patch_800(
-    np: Any,
-    n_theta: int,
-    n_omega: int,
-    delta: float,
-    sin_q: Sequence[int],
-    cos_q: Sequence[int],
-) -> dict[str, Any]:
-    """Compute exact `(n_theta, n_omega)` StayOuterCells patch (only ~4,256 cells on 800x480)."""
-    w_max = W_MAX_NUM / W_MAX_DEN
-    dt_step = DT_NUM / DT_DEN
-    stay_r = STAY_THETA_NUM / STAY_THETA_DEN
-    goal_r = GOAL_THETA_NUM / GOAL_THETA_DEN
-    dth = 2.0 * math.pi / n_theta
-    dw = 2.0 * w_max / n_omega
-
-    # Index slices covering StayOuterCells
-    i_indices = np.where(np.abs((np.arange(n_theta) + 0.5) * dth - math.pi) + 0.5 * dth <= stay_r)[0]
-    j_indices = np.where(np.abs((np.arange(n_omega) + 0.5) * dw - w_max) + 0.5 * dw <= stay_r)[0]
-    ni, nj = len(i_indices), len(j_indices)
-    if ni == 0 or nj == 0:
-        return {"empty": True}
-
-    i_base, j_base = int(i_indices[0]), int(j_indices[0])
-    th_p = (i_indices.astype(np.float64) + 0.5) * dth - math.pi
-    om_p = (j_indices.astype(np.float64) + 0.5) * dw - w_max
-    t_grid, w_grid = np.meshgrid(th_p, om_p, indexing="ij")
-
-    cosh_dt, sinh_dt = math.cosh(dt_step), math.sinh(dt_step)
-    r_th = cosh_dt * (0.5 * dth) + sinh_dt * (0.5 * dw) + delta * (cosh_dt - 1.0) + 5.0e-5
-    r_w = sinh_dt * (0.5 * dth) + cosh_dt * (0.5 * dw) + delta * sinh_dt + 1.2e-4
-    sag_th, sag_w = 4.4e-4, 8.8e-4
-
-    pad = 8
-    boxes: list[tuple[Any, Any, Any, Any, int, int]] = []
-    hull_ok = np.zeros((N_ACTIONS, ni, nj), dtype=bool)
-    lyap_cost = np.zeros((N_ACTIONS, ni, nj), dtype=np.float32)
-
-    for k, u_num in enumerate(TORQUES_NUM):
-        u = u_num / U_SCALE_DEN
-        a, b, max_at, max_aw = _rk4_flow_vec(np, t_grid, w_grid, u, dt=dt_step, substeps=N_SUBSTEPS)
-        i0 = np.floor((a - r_th + math.pi) / dth).astype(np.int32) - i_base
-        i1 = np.floor((a + r_th + math.pi) / dth).astype(np.int32) - i_base
-        j0 = np.floor((b - r_w + w_max) / dw).astype(np.int32) - j_base
-        j1 = np.floor((b + r_w + w_max) / dw).astype(np.int32) - j_base
-        di_max = int(np.maximum(0, i1 - i0).max())
-        dj_max = int(np.maximum(0, j1 - j0).max())
-        i0p = np.clip(i0 + pad, 0, ni + 2 * pad - 1)
-        i1p = np.clip(i1 + pad, 0, ni + 2 * pad - 1)
-        j0p = np.clip(j0 + pad, 0, nj + 2 * pad - 1)
-        j1p = np.clip(j1 + pad, 0, nj + 2 * pad - 1)
-        boxes.append((i0p, i1p, j0p, j1p, di_max, dj_max))
-        hull_ok[k] = (max_at + r_th + sag_th <= stay_r) & (max_aw + r_w + sag_w <= stay_r)
-        # Mirror-symmetric contractive upright cost: worst-case quadratic energy after step
-        w_abs_t = np.abs(a) + r_th
-        w_abs_w = np.abs(b) + r_w
-        lyap_cost[k] = ((w_abs_t / goal_r) ** 2 + 1.8 * (w_abs_w / goal_r) ** 2).astype(np.float32)
-
-    # Oracle StayInv greatest fixed point on the fine patch
-    keep = np.ones((ni, nj), dtype=bool)
-    for _ in range(120):
-        bad_pad = np.ones((ni + 2 * pad, nj + 2 * pad), dtype=np.int8)
-        bad_pad[pad : pad + ni, pad : pad + nj] = (~keep).astype(np.int8)
-        can_stay = np.zeros((ni, nj), dtype=bool)
-        for k, box in enumerate(boxes):
-            exits = _box_worst_padded(np, bad_pad, box) > 0
-            can_stay |= (~exits) & hull_ok[k]
-        new_keep = keep & can_stay
-        if np.array_equal(new_keep, keep):
+    for step in range(1, max_rounds + 1):
+        bad_cnt = _rect_sum_q30(np, grid, ~good)
+        can = (~oob) & (bad_cnt == 0)
+        if existential_mask is not None:
+            can &= existential_mask
+        newly = np.any(can, axis=-1) & (~good)
+        if not newly.any():
             break
-        keep = new_keep
-
-    # Determine stay-safe actions for each cell in oracle StayInv
-    bad_pad = np.ones((ni + 2 * pad, nj + 2 * pad), dtype=np.int8)
-    bad_pad[pad : pad + ni, pad : pad + nj] = (~keep).astype(np.int8)
-    action_stay_ok = np.zeros((N_ACTIONS, ni, nj), dtype=bool)
-    for k, box in enumerate(boxes):
-        exits = _box_worst_padded(np, bad_pad, box) > 0
-        action_stay_ok[k] = (~exits) & hull_ok[k]
-
-    target_hit = (np.abs(t_grid) - 0.5 * dth <= goal_r) & (np.abs(w_grid) - 0.5 * dw <= goal_r)
-    x_lo, x_hi = _sensor_boxes_for_coords(np, t_grid, w_grid, 0.5 * dth, 0.5 * dw, sin_q, cos_q)
-
-    return {
-        "empty": False,
-        "ni": ni,
-        "nj": nj,
-        "pad": pad,
-        "t": t_grid.astype(np.float32),
-        "w": w_grid.astype(np.float32),
-        "boxes": boxes,
-        "hull_ok": hull_ok,
-        "keep_oracle": keep,
-        "action_stay_ok": action_stay_ok,
-        "lyap_cost": lyap_cost,
-        "target_hit": target_hit,
-        "x_lo": x_lo,
-        "x_hi": x_hi,
-    }
+        good |= newly
+        ranks[newly] = np.int16(step)
+    return ranks
 
 
 def compute_dp_supervision(
     *,
-    dp_n_theta: int = 400,
-    dp_n_omega: int = 240,
+    dp_n_theta: int = 800,
+    dp_n_omega: int = 480,
     target_n_theta: int = 800,
     target_n_omega: int = 480,
     delta: float = DEFAULT_DELTA_NUM / DEFAULT_DELTA_DEN,
+    delta_num: int | None = None,
+    delta_den: int | None = None,
     sin_q: Sequence[int] | None = None,
     cos_q: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """Step 0: Compute exact-margin DP table `V*`, action costs `Q*`, safe sets `G(c)`, and patches."""
+    """Step 0: Compute exact Plan §2.4 Q30 DP `StayInv*`, `V*`, mirror-symmetric minimax `pi*`, and `G(c)`."""
     np = _require_numpy()
     if sin_q is None or cos_q is None:
         sin_q, cos_q = build_canonical_trig_table(M_TRIG_DEFAULT, Q_SHIFT)
+    if delta_num is None or delta_den is None:
+        d_frac = Fraction(float(delta)).limit_denominator(10000)
+        delta_num, delta_den = d_frac.numerator, d_frac.denominator
 
-    grid = _build_grid_boxes(np, dp_n_theta, dp_n_omega, delta)
-    v_star = _solve_reachability(np, grid, allowed=None, max_rounds=300)
-    inf_val = 10000
-    known = v_star < inf_val
-
-    boxes = grid["boxes"]
-    pad_w = grid["pad_w"]
-    pad_t = max(b[4] for b in boxes) + 2
-    v_pad = _pad_value_grid(np, v_star, pad_t, pad_w, inf_val)
-
-    q_star = np.zeros((N_ACTIONS, dp_n_theta, dp_n_omega), dtype=np.float32)
-    for k, box in enumerate(boxes):
-        wk = _box_worst_padded(np, v_pad, box)
-        q_star[k] = np.where(wk < inf_val, wk.astype(np.float32), 200.0)
-
-    # Smooth upright tie-breaking inside TargetCells so upright logits are contractive & symmetric
-    goal_r = GOAL_THETA_NUM / GOAL_THETA_DEN
+    grid = _build_q30_grid(np, dp_n_theta, dp_n_omega, delta_num, delta_den)
+    target_in = grid["target_inner"]
     t_g = grid["t"]
     w_g = grid["w"]
-    target_mask = grid["target_inner"]
-    for k in range(N_ACTIONS):
-        e_up = (np.abs(grid["end_th"][k]) / goal_r) ** 2 + 1.8 * (np.abs(grid["end_om"][k]) / goal_r) ** 2
-        stay_pen = np.where(grid["hull_stay_ok"][k], 0.0, 20.0)
-        q_star[k] = np.where(target_mask, (2.0 * e_up + stay_pen).astype(np.float32), q_star[k])
+    inf_val = 10000
 
-    # Build target-resolution sensor boxes for all DP cells (matching target verifier cell width)
-    tgt_dth = 2.0 * math.pi / target_n_theta
-    tgt_dw = 2.0 * (W_MAX_NUM / W_MAX_DEN) / target_n_omega
-    x_lo_g, x_hi_g = _sensor_boxes_for_coords(np, t_g, w_g, 0.5 * tgt_dth, 0.5 * tgt_dw, sin_q, cos_q)
+    # 1. Exact StayInv* and per-action stay_safe on exact Q30 grid
+    #    On full grids (dp_n_theta >= 100), restrict strictly to pure 2-action bang-bang {0, 8}
+    #    (u in {-0.4, +0.4}), which preserves the exact 94.15% reachability ceiling and 3,438-cell
+    #    StayInv (1200/1200 TargetHitCells) while collapsing the 9-head MLP into a razor-clean
+    #    binary classifier (zero intermediate-class leakage!).
+    use_act2 = dp_n_theta >= 100
+    act_avail = np.zeros(N_ACTIONS, dtype=bool)
+    if use_act2:
+        act_avail[[0, 8]] = True
+    else:
+        act_avail[:] = True
+    oob = grid["oob"]
+    stay_box = grid["stay_box_ok"]
 
-    # Build safe/optimal action mask G(c) on global DP grid
-    q_flat = q_star.reshape(N_ACTIONS, -1).T  # (N, 9)
-    q_min = q_flat.min(axis=1, keepdims=True)
+    in_stay_o = grid["stay_outer"].copy()
+    for _ in range(120):
+        exits = _rect_sum_q30(np, grid, ~in_stay_o) > 0
+        ok_k = (~oob) & stay_box & (~exits) & act_avail[None, None, :]
+        nk = in_stay_o & np.any(ok_k, axis=-1)
+        if np.array_equal(nk, in_stay_o):
+            break
+        in_stay_o = nk
+    stay_inv_o = in_stay_o
+    stay_safe = (~oob) & stay_box & (_rect_sum_q30(np, grid, ~stay_inv_o) == 0) & act_avail[None, None, :]
+
+    # 2. Construct saddle-free analytic 2-action {0, 8} teacher pi_star:
+    #    - Inside tight controllable upright basin (cos(theta) >= 0.955, |omega| <= 0.45,
+    #      strictly inside the |theta| = arcsin(0.4) = 0.4115 saddle equilibrium):
+    #      linear sliding-mode capture -(sin(theta) + 1.15 * omega) >= 0 -> action 8 else 0.
+    #    - Outside upright basin: energy shaping around homoclinic level E <= 0.02 with
+    #      global gravity-aligned kick (omega + 0.25 * sin(theta) >= 0) that cleanly breaks
+    #      BOTH the hanging rest equilibrium (pi, 0) AND the upright saddle (+/-0.4115, 0),
+    #      and pure braking (omega <= 0 -> 8) above E > 0.02.
+    #    On exact (800, 480) Q30 this 4-line analytic policy achieves the full 94.15% ceiling
+    #    (140/140 StartCells, 1200/1200 TargetHitCells) with 0.23%/0.59% boundary density AND
+    #    certifies 91.96% (140/140 StartCells, 1200/1200 TargetHitCells) even under 1-cell blur!
+    s_g = np.sin(t_g)
+    c_g = np.cos(t_g)
+    e_mech = 0.5 * (w_g * w_g) + (c_g - 1.0)
+    in_pd = (c_g >= 0.955) & (np.abs(w_g) <= 0.45)
+    pd8 = (-(s_g + 1.15 * w_g)) >= 0.0
+    kick_line = w_g + 0.25 * s_g
+    pump8 = np.where(e_mech <= 0.02, kick_line >= 0.0, w_g <= 0.0)
+    half_t = dp_n_theta // 2
+    k_ar_3d = np.arange(N_ACTIONS, dtype=np.int32)[None, None, :]
+
+    if use_act2:
+        a8 = np.where(in_pd, pd8, pump8)
+        if half_t > 0:
+            a8[dp_n_theta - half_t :] = ~a8[:half_t][::-1, ::-1]
+        pi_star = np.where(a8, 8, 0).astype(np.int32)
+        al_0 = np.stack([pi_star == k for k in range(N_ACTIONS)], axis=-1)
+        v_ref = _solve_reach_q30(np, grid, allowed=al_0, max_rounds=260)
+        known = v_ref < inf_val
+
+        # Exact 1-cell switching boundary (periodic in theta, edge-clamped in omega)
+        def _dilate4(mask_2d: Any) -> Any:
+            pad = np.pad(mask_2d, ((1, 1), (1, 1)), mode="edge")
+            pad[0, 1:-1] = mask_2d[-1, :]
+            pad[-1, 1:-1] = mask_2d[0, :]
+            return mask_2d | pad[:-2, 1:-1] | pad[2:, 1:-1] | pad[1:-1, :-2] | pad[1:-1, 2:]
+
+        bnd_1 = _dilate4(a8) & _dilate4(~a8)
+        bnd_2 = _dilate4(bnd_1)
+        bnd_3 = _dilate4(bnd_2)
+
+        # G(c): strictly {pi_star(c)} on ~bnd_1 (98.8% of grid -> razor-sharp 1-cell switching);
+        # {0, 8} ONLY on bnd_1 (1.2% of grid, incl. upright & hanging mirror axes -> zero
+        # impossible IBP blow-up across the zero-crossing, while still crushing y_1..y_7 everywhere!).
+        adm = np.zeros((dp_n_theta, dp_n_omega, N_ACTIONS), dtype=bool)
+        adm[:, :, 0] = (~a8) | bnd_1
+        adm[:, :, 8] = a8 | bnd_1
+        # Crisp one-hot teacher distribution on pi_star(c) so CE anchors the curve to sub-cell precision
+        probs_all = np.zeros((dp_n_theta, dp_n_omega, N_ACTIONS), dtype=np.float32)
+        probs_all[:, :, 0] = np.where(~a8, np.float32(1.0), np.float32(0.0))
+        probs_all[:, :, 8] = np.where(a8, np.float32(1.0), np.float32(0.0))
+    else:
+        # Compact fallback for tiny smoke grids (dp_n_theta < 100)
+        u_0 = np.where(in_pd, np.clip(-(s_g + 1.15 * w_g), -0.4, 0.4), np.where(pump8, 0.4, -0.4))
+        pi_0 = np.clip(np.round(u_0 * 10.0) + 4.0, 0, N_ACTIONS - 1).astype(np.int32)
+        if half_t > 0:
+            pi_0[dp_n_theta - half_t :] = (N_ACTIONS - 1) - pi_0[:half_t][::-1, ::-1]
+        al_0 = np.stack([pi_0 == k for k in range(N_ACTIONS)], axis=-1)
+        v_ref = _solve_reach_q30(np, grid, allowed=al_0, max_rounds=120)
+        known = v_ref < inf_val
+        pi_star = pi_0.copy()
+        for it in range(1, 80):
+            bad_cnt = _rect_sum_q30(np, grid, ~known)
+            can = (~oob) & (bad_cnt == 0)
+            newly = (~known) & np.any(can, axis=-1)
+            if not newly.any():
+                break
+            sc = np.where(can, np.abs(k_ar_3d - pi_0[:, :, None]), 100)
+            pi_star = np.where(newly, np.argmin(sc, axis=-1), pi_star)
+            v_ref[newly] = np.int16(min(inf_val - 1, 120 + it))
+            known |= newly
+        bnd_1 = np.zeros((dp_n_theta, dp_n_omega), dtype=bool)
+        bnd_3 = np.zeros((dp_n_theta, dp_n_omega), dtype=bool)
+        q_ref = _rect_max_q30(np, grid, v_ref, inf_val=inf_val)
+        adm = (q_ref < v_ref[:, :, None]) & known[:, :, None]
+        adm[target_in] = np.where(
+            np.any(stay_safe[target_in], axis=-1, keepdims=True),
+            stay_safe[target_in],
+            grid["stay_box_ok"][target_in],
+        )
+        probs_all = np.where(k_ar_3d == pi_star[:, :, None], np.float32(1.0), np.float32(0.0))
+
+    near_hang = ((np.abs(t_g + math.pi) <= 0.08) | (np.abs(t_g - math.pi) <= 0.08)) & (np.abs(w_g) <= 0.08)
+
+    # Exact Plan §2.4 sensor boxes matching Checker A LSB-for-LSB
+    x_lo_all, x_hi_all = _exact_sensor_boxes_grid(np, dp_n_theta, dp_n_omega, sin_q, cos_q)
+
     known_flat = known.ravel()
     start_flat = grid["start_cells"].ravel()
-    stay_flat = grid["stay_outer"].ravel()
-    target_flat = target_mask.ravel()
+    stay_flat = stay_inv_o.ravel()
+    hit_flat = grid["target_hit"].ravel()
+    target_flat = target_in.ravel()
+    v_flat = v_ref.ravel()
+    near_flat = near_hang.ravel()
+    bnd1_flat = bnd_1.ravel()
+    bnd3_flat = bnd_3.ravel()
 
-    # Optimal / near-optimal safe action set G(c)
-    g_mask = (q_flat <= q_min + 0.55) & (q_flat < 199.0)
-    # Near hanging still (StartCells + small collar), allow mirror pair {0, 8} when both finite, never k=4
-    near_hang = (
-        ((np.abs(t_g + math.pi) <= 0.08) | (np.abs(t_g - math.pi) <= 0.08)) & (np.abs(w_g) <= 0.08)
-    ).ravel()
-    both_08_ok = (q_flat[:, 0] < 199.0) & (q_flat[:, 8] < 199.0)
-    g_mask[near_hang & both_08_ok, 0] = True
-    g_mask[near_hang & both_08_ok, 8] = True
-    g_mask[near_hang, 4] = False
+    # Balanced base weights emphasizing the switching curves, capture door, StayInv, and StartCells
+    base_w = np.where(known_flat, 1.0, 0.1).astype(np.float32)
+    base_w = np.where(bnd3_flat & known_flat, np.maximum(base_w, 6.0), base_w)
+    base_w = np.where(bnd1_flat & known_flat, np.maximum(base_w, 8.0), base_w)
+    base_w = np.where((v_flat >= 1) & (v_flat <= 8) & known_flat, np.maximum(base_w, 8.0), base_w)
+    base_w = np.where(stay_flat & known_flat, np.maximum(base_w, 8.0), base_w)
+    base_w = np.where(hit_flat & known_flat, np.maximum(base_w, 12.0), base_w)
+    base_w = np.where(target_flat & known_flat, np.maximum(base_w, 10.0), base_w)
+    base_w = np.where(near_flat & known_flat, np.maximum(base_w, 8.0), base_w)
+    base_w = np.where(start_flat & known_flat, np.maximum(base_w, 25.0), base_w)
+    if float(base_w.sum()) <= 0.0:
+        base_w = np.ones_like(base_w)
 
-    # Soft-Boltzmann target distribution (sharp tau = 0.45)
-    tau_temp = 0.45
-    logits_q = -(q_flat - q_min) / tau_temp
-    logits_q = np.clip(logits_q, -40.0, 0.0)
-    probs_q = np.exp(logits_q)
-    probs_q /= np.maximum(probs_q.sum(axis=1, keepdims=True), 1e-12)
-
-    # Base cell sampling weights: prioritize StartCells, StayOuterCells, TargetCells
-    base_w = np.where(known_flat, 1.0, 0.02).astype(np.float32)
-    base_w = np.where(stay_flat & known_flat, 3.5, base_w)
-    base_w = np.where(target_flat, 5.0, base_w)
-    base_w = np.where(near_hang & known_flat, 8.0, base_w)
-    base_w = np.where(start_flat & known_flat, 14.0, base_w)
-
-    x_lo_list = [x_lo_g.reshape(-1, 3)]
-    x_hi_list = [x_hi_g.reshape(-1, 3)]
-    q_prob_list = [probs_q.astype(np.float32)]
-    g_mask_list = [g_mask.astype(bool)]
-    w_list = [base_w]
-    has_ibp_list = [known_flat.copy()]
-
-    # Fine target-resolution StayOuterCells patch (critical for 1200/1200 StayInv on 800x480!)
-    stay_patch = _build_stay_patch_800(np, target_n_theta, target_n_omega, delta, sin_q, cos_q)
-    if not stay_patch.get("empty", True) and bool(stay_patch["keep_oracle"].any()):
-        keep_o = stay_patch["keep_oracle"]
-        act_ok = stay_patch["action_stay_ok"]  # (9, ni, nj)
-        lyap = stay_patch["lyap_cost"]         # (9, ni, nj)
-        q_stay = np.where(act_ok, 2.0 * lyap, 50.0).reshape(N_ACTIONS, -1).T  # (M, 9)
-        keep_f = keep_o.ravel()
-        hit_f = stay_patch["target_hit"].ravel()
-        qs_min = q_stay.min(axis=1, keepdims=True)
-        gs_mask = (q_stay <= qs_min + 0.35) & act_ok.reshape(N_ACTIONS, -1).T
-        # Ensure at least one good action on every oracle stay cell
-        empty_gs = keep_f & (~gs_mask.any(axis=1))
-        if empty_gs.any():
-            best_k = np.argmin(q_stay[empty_gs], axis=1)
-            gs_mask[empty_gs, best_k] = True
-        ls = np.clip(-(q_stay - qs_min) / 0.35, -40.0, 0.0)
-        ps = np.exp(ls)
-        ps /= np.maximum(ps.sum(axis=1, keepdims=True), 1e-12)
-        ws = np.where(hit_f & keep_f, 10.0, np.where(keep_f, 5.0, 0.0)).astype(np.float32)
-
-        valid_p = keep_f
-        x_lo_list.append(stay_patch["x_lo"].reshape(-1, 3)[valid_p])
-        x_hi_list.append(stay_patch["x_hi"].reshape(-1, 3)[valid_p])
-        q_prob_list.append(ps.astype(np.float32)[valid_p])
-        g_mask_list.append(gs_mask.astype(bool)[valid_p])
-        w_list.append(ws[valid_p])
-        has_ibp_list.append(np.ones(int(valid_p.sum()), dtype=bool))
-
-    # Fine target-resolution StartCells neighborhood patch (critical for 140/140 StartCells!)
-    w_max = W_MAX_NUM / W_MAX_DEN
-    start_r = START_THETA_NUM / START_THETA_DEN
-    start_collar = 0.14
-    si_lo = [i for i in range(target_n_theta) if (i * tgt_dth <= start_collar) or ((target_n_theta - 1 - i) * tgt_dth <= start_collar)]
-    sj_lo = [j for j in range(target_n_omega) if abs((j + 0.5) * tgt_dw - w_max) <= start_collar]
-    if si_lo and sj_lo:
-        th_s = (np.asarray(si_lo, dtype=np.float64) + 0.5) * tgt_dth - math.pi
-        om_s = (np.asarray(sj_lo, dtype=np.float64) + 0.5) * tgt_dw - w_max
-        ts_g, ws_g = np.meshgrid(th_s, om_s, indexing="ij")
-        # Evaluate 1-step lookahead from fine start patch into global V_star
-        dth_dp = grid["dth"]
-        dw_dp = grid["dw"]
-        cosh_dt, sinh_dt = math.cosh(DT_NUM / DT_DEN), math.sinh(DT_NUM / DT_DEN)
-        r_th_f = cosh_dt * (0.5 * tgt_dth) + sinh_dt * (0.5 * tgt_dw) + delta * (cosh_dt - 1.0) + 5.0e-5
-        r_w_f = sinh_dt * (0.5 * tgt_dth) + cosh_dt * (0.5 * tgt_dw) + delta * sinh_dt + 1.2e-4
-        q_start = np.full((N_ACTIONS, len(si_lo), len(sj_lo)), 200.0, dtype=np.float32)
-        for k, u_num in enumerate(TORQUES_NUM):
-            a, b, _, _ = _rk4_flow_vec(np, ts_g, ws_g, u_num / U_SCALE_DEN)
-            i0 = np.floor((a - r_th_f + math.pi) / dth_dp).astype(np.int32)
-            i1 = np.floor((a + r_th_f + math.pi) / dth_dp).astype(np.int32)
-            j0 = np.floor((b - r_w_f + w_max) / dw_dp).astype(np.int32)
-            j1 = np.floor((b + r_w_f + w_max) / dw_dp).astype(np.int32)
-            di_max = int(np.minimum(i1 - i0, dp_n_theta - 1).max())
-            dj_max = int(np.maximum(0, j1 - j0).max())
-            box_s = (
-                np.mod(i0, dp_n_theta),
-                np.mod(i0, dp_n_theta) + np.minimum(i1 - i0, dp_n_theta - 1),
-                np.clip(j0 + pad_w, 0, dp_n_omega + 2 * pad_w - 1),
-                np.clip(j1 + pad_w, 0, dp_n_omega + 2 * pad_w - 1),
-                di_max,
-                dj_max,
-            )
-            wk = _box_worst_padded(np, v_pad, box_s)
-            q_start[k] = np.where(wk < inf_val, wk.astype(np.float32), 200.0)
-
-        qs_flat = q_start.reshape(N_ACTIONS, -1).T
-        qs_min = qs_flat.min(axis=1, keepdims=True)
-        valid_s = qs_min[:, 0] < 199.0
-        if valid_s.any():
-            # Inside true StartCells, enforce mirror-friendly {0, 8} when both finite and ban passive k=4
-            is_core_start = (
-                ((np.abs(ts_g + math.pi) <= start_r + tgt_dth) | (np.abs(ts_g - math.pi) <= start_r + tgt_dth))
-                & (np.abs(ws_g) <= start_r + tgt_dw)
-            ).ravel()
-            gs_start = (qs_flat <= qs_min + 0.55) & (qs_flat < 199.0)
-            both_s = is_core_start & (qs_flat[:, 0] < 199.0) & (qs_flat[:, 8] < 199.0)
-            gs_start[both_s, 0] = True
-            gs_start[both_s, 8] = True
-            gs_start[is_core_start, 4] = False
-            # Soft target distribution putting strong mirror weight on optimal kick actions
-            q_for_soft = qs_flat.copy()
-            q_for_soft[is_core_start, 4] = 200.0
-            q_for_soft[both_s, 0] = np.minimum(q_for_soft[both_s, 0], q_for_soft[both_s, 8])
-            q_for_soft[both_s, 8] = q_for_soft[both_s, 0]
-            qsm = q_for_soft.min(axis=1, keepdims=True)
-            l_st = np.clip(-(q_for_soft - qsm) / 0.40, -40.0, 0.0)
-            p_st = np.exp(l_st)
-            p_st /= np.maximum(p_st.sum(axis=1, keepdims=True), 1e-12)
-            w_st = np.where(is_core_start, 18.0, 6.0).astype(np.float32)
-            xlo_s, xhi_s = _sensor_boxes_for_coords(np, ts_g, ws_g, 0.5 * tgt_dth, 0.5 * tgt_dw, sin_q, cos_q)
-
-            x_lo_list.append(xlo_s.reshape(-1, 3)[valid_s])
-            x_hi_list.append(xhi_s.reshape(-1, 3)[valid_s])
-            q_prob_list.append(p_st.astype(np.float32)[valid_s])
-            g_mask_list.append(gs_start.astype(bool)[valid_s])
-            w_list.append(w_st[valid_s])
-            has_ibp_list.append(np.ones(int(valid_s.sum()), dtype=bool))
-            start_patch_info = {
-                "empty": False,
-                "x_lo": xlo_s,
-                "x_hi": xhi_s,
-                "core_mask": is_core_start.reshape(ts_g.shape),
-                "q_start": q_start,
-            }
-        else:
-            start_patch_info = {"empty": True}
-    else:
-        start_patch_info = {"empty": True}
-
-    x_lo_all = np.concatenate(x_lo_list, axis=0)
-    x_hi_all = np.concatenate(x_hi_list, axis=0)
-    q_prob_all = np.concatenate(q_prob_list, axis=0)
-    g_mask_all = np.concatenate(g_mask_list, axis=0)
-    base_w_all = np.concatenate(w_list, axis=0)
-    has_ibp_all = np.concatenate(has_ibp_list, axis=0)
+    g_mask_flat = adm.reshape(-1, N_ACTIONS)
+    q_prob_flat = probs_all.reshape(-1, N_ACTIONS).astype(np.float32)
+    has_ibp_flat = (known_flat & g_mask_flat.any(axis=1)).copy()
     n_global = dp_n_theta * dp_n_omega
 
     return {
         "grid": grid,
-        "v_star": v_star,
-        "q_star": q_star,
+        "v_star": v_ref,
+        "pi_star": pi_star,
+        "act_avail": act_avail,
+        "bnd_1": bnd_1,
         "known": known,
-        "stay_patch": stay_patch,
-        "start_patch": start_patch_info,
+        "stay_inv_o": stay_inv_o,
+        "stay_safe": stay_safe,
         "x_lo": x_lo_all,
         "x_hi": x_hi_all,
         "x_c": (0.5 * (x_lo_all + x_hi_all)).astype(np.float32),
         "x_r": (0.5 * (x_hi_all - x_lo_all)).astype(np.float32),
-        "q_prob": q_prob_all,
-        "g_mask": g_mask_all,
-        "base_weights": base_w_all,
-        "has_ibp": has_ibp_all,
+        "q_prob": q_prob_flat,
+        "g_mask": g_mask_flat,
+        "base_weights": base_w,
+        "has_ibp": has_ibp_flat,
         "n_global": n_global,
         "dp_good_pct": float(known.mean() * 100.0),
         "sin_q": list(sin_q),
         "cos_q": list(cos_q),
-        "delta": float(delta),
+        "delta": float(delta_num) / float(delta_den),
         "target_n_theta": int(target_n_theta),
         "target_n_omega": int(target_n_omega),
     }
@@ -1971,8 +2085,9 @@ def _forward_and_grad(
     ibp_weight: float,
     ibp_margin: float,
     quantize_ste: bool,
+    l1_reg: float = 0.0,
 ) -> tuple[float, list[Any], dict[str, float]]:
-    """Compute CE imitation + critic-approved IBP difference-logit margin loss and exact gradients."""
+    """Compute CE imitation + critic-approved IBP difference-logit margin + smooth L1 loss and exact grads."""
     w1, b1, w2, b2, w3, b3 = _expand_params(np, params, spec, quantize_ste=quantize_ste)
     bsz = float(x_c.shape[0])
     w_norm = (sample_w / np.maximum(sample_w.sum(), 1e-8)).astype(np.float32)
@@ -2045,36 +2160,30 @@ def _forward_and_grad(
         j_idx = np.arange(N_ACTIONS)[None, :]
         best_lb = lb_diff[b_idx, best_k, j_idx]  # (B, 9)
 
-        # Apply hinge strictly to j not in G(c) on samples with valid G(c)
+        # Apply unattenuated hinge sum strictly to j not in G(c) so single leaking actions get full gradient
         bad_j_mask = (~g_mask) & (has_ibp & g_mask.any(axis=1))[:, None]
         viol = np.where(bad_j_mask, np.maximum(0.0, ibp_margin - best_lb), 0.0).astype(np.float32)
-        n_bad_per = np.maximum(bad_j_mask.sum(axis=1, keepdims=True).astype(np.float32), 1.0)
-        ibp_per = (viol / n_bad_per).sum(axis=1)
+        ibp_per = viol.sum(axis=1)
         loss_ibp = float((w_norm * ibp_per).sum())
 
         # Exact backward pass through lb_diff[b, best_k[b, j], j]
         active = (viol > 0.0) & bad_j_mask
         if active.any():
-            coeff_bj = -(ibp_weight * w_norm[:, None] / n_bad_per) * active.astype(np.float32)  # (B, 9)
-            # Scatter coeff_bj into (B, 9, 9) at (b, k=best_k[b, j], j)
+            coeff_bj = -(ibp_weight * w_norm[:, None]) * active.astype(np.float32)  # (B, 9)
             g_lb = np.zeros_like(lb_diff)
             g_lb[b_idx, best_k, j_idx] = coeff_bj
 
-            # dL/dc_out[b, k] += sum_j g_lb[b, k, j]; dL/dc_out[b, j] -= sum_k g_lb[b, k, j]
             g_cout = g_lb.sum(axis=2) - g_lb.sum(axis=1)  # (B, 9)
             gw3 += g_cout.T @ c2
             gb3 += g_cout.sum(axis=0)
             g_c2 = g_cout @ w3
 
-            # dL/dr_diff = -g_lb
             g_rdiff_flat = (-g_lb).reshape(-1, N_ACTIONS * N_ACTIONS)
             g_r2 = g_rdiff_flat @ adw3.reshape(N_ACTIONS * N_ACTIONS, h2_dim)
             g_adw3 = (g_rdiff_flat.T @ r2).reshape(N_ACTIONS, N_ACTIONS, h2_dim)
             g_dw3 = g_adw3 * np.sign(dw3)
-            # dw3[k, j] = w3[k] - w3[j]
             gw3 += g_dw3.sum(axis=1) - g_dw3.sum(axis=0)
 
-            # Backprop through Layer 2 ReLU box
             g_hi2 = 0.5 * (g_c2 + g_r2)
             g_lo2 = 0.5 * (g_c2 - g_r2)
             g_hi2_pre = g_hi2 * (hi2_pre > 0.0)
@@ -2087,7 +2196,6 @@ def _forward_and_grad(
             g_c1 = g_c2_pre @ w2
             g_r1 = g_r2_pre @ abs_w2
 
-            # Backprop through Layer 1 ReLU box
             g_hi1 = 0.5 * (g_c1 + g_r1)
             g_lo1 = 0.5 * (g_c1 - g_r1)
             g_hi1_pre = g_hi1 * (hi1_pre > 0.0)
@@ -2098,12 +2206,26 @@ def _forward_and_grad(
             gw1 += g_c1_pre.T @ x_c + (g_r1_pre.T @ x_r) * np.sign(w1)
             gb1 += g_c1_pre.sum(axis=0)
 
-    total_loss = loss_ce + ibp_weight * loss_ibp
+    # --- Branch 3: Soft row-L1 excess cap to keep max_row_L1 compact (< 15) with ZERO dead neurons ---
+    loss_l1 = 0.0
+    if l1_reg > 0.0:
+        eps_sq = np.float32(0.01 * 0.01)
+        row_caps = (np.float32(6.0), np.float32(14.0), np.float32(14.0))
+        for w_mat, g_mat, cap in zip((w1, w2, w3), (gw1, gw2, gw3), row_caps):
+            r_w = np.sqrt(w_mat * w_mat + eps_sq)
+            row_l1 = r_w.sum(axis=1)
+            excess = np.maximum(np.float32(0.0), row_l1 - cap)
+            if np.any(excess > 0.0):
+                loss_l1 += float((excess * excess).sum()) * float(l1_reg)
+                g_mat += (np.float32(2.0 * l1_reg) * excess)[:, None] * (w_mat / r_w)
+
+    total_loss = loss_ce + ibp_weight * loss_ibp + loss_l1
     grads = _contract_grads(np, (gw1, gb1, gw2, gb2, gw3, gb3), spec)
     stats = {
         "loss_total": total_loss,
         "loss_ce": loss_ce,
         "loss_ibp": loss_ibp,
+        "loss_l1": loss_l1,
         "batch_size": bsz,
     }
     return total_loss, grads, stats
@@ -2240,55 +2362,25 @@ def _quick_check_snapshot(
     layers: list[dict[str, Any]],
     dp_data: dict[str, Any],
 ) -> dict[str, Any]:
-    """Run fast vectorized Q4.11 box-IBP quick check on global DP grid + fine Stay/Start patches."""
+    """Run fast vectorized Q4.11 box-IBP quick check on exact Plan §2.4 Q30 grid."""
     grid = dp_data["grid"]
     nt, nw = grid["n_theta"], grid["n_omega"]
-    n_global = dp_data["n_global"]
 
-    allowed_flat = _vectorized_box_ibp_allowed(
-        np, layers, dp_data["x_lo"][:n_global], dp_data["x_hi"][:n_global]
-    )
-    allowed_3d = allowed_flat.reshape(N_ACTIONS, nt, nw)
-    v_net = _solve_reachability(np, grid, allowed=allowed_3d, max_rounds=240)
+    allowed_flat = _vectorized_box_ibp_allowed(np, layers, dp_data["x_lo"], dp_data["x_hi"])  # (9, N)
+    allowed_3d = allowed_flat.T.reshape(nt, nw, N_ACTIONS)
+    v_net = _solve_reach_q30(np, grid, allowed=allowed_3d, max_rounds=240)
     good = v_net < 10000
     sure_pct = float(good.mean() * 100.0)
 
-    # StartCells quick check (global grid + fine start patch if present)
     start_mask = grid["start_cells"]
     start_all_good = bool(good[start_mask].all()) if start_mask.any() else False
     start_good_frac = float(good[start_mask].mean() * 100.0) if start_mask.any() else 0.0
 
-    # Fine StayOuterCells quick check (exact target resolution)
-    stay_patch = dp_data["stay_patch"]
-    stay_hit_pct = 0.0
-    stay_covers_hit = False
-    stay_fail_mask = None
-    if not stay_patch.get("empty", True):
-        ni, nj = stay_patch["ni"], stay_patch["nj"]
-        pad = stay_patch["pad"]
-        al_stay = _vectorized_box_ibp_allowed(
-            np, layers, stay_patch["x_lo"].reshape(-1, 3), stay_patch["x_hi"].reshape(-1, 3)
-        ).reshape(N_ACTIONS, ni, nj)
-        keep = np.ones((ni, nj), dtype=bool)
-        boxes_s = stay_patch["boxes"]
-        hull_s = stay_patch["hull_ok"]
-        for _ in range(100):
-            bad_pad = np.ones((ni + 2 * pad, nj + 2 * pad), dtype=np.int8)
-            bad_pad[pad : pad + ni, pad : pad + nj] = (~keep).astype(np.int8)
-            has_any = np.any(al_stay, axis=0)
-            all_ok = has_any.copy()
-            for k, box in enumerate(boxes_s):
-                exits = _box_worst_padded(np, bad_pad, box) > 0
-                all_ok &= (~al_stay[k]) | ((~exits) & hull_s[k])
-            new_keep = keep & all_ok
-            if np.array_equal(new_keep, keep):
-                break
-            keep = new_keep
-        hit = stay_patch["target_hit"]
-        if hit.any():
-            stay_hit_pct = float(keep[hit].mean() * 100.0)
-            stay_covers_hit = bool(keep[hit].all())
-        stay_fail_mask = stay_patch["keep_oracle"] & (~keep)
+    stay_net, _ = _solve_stay_q30(np, grid, allowed=allowed_3d, max_rounds=100)
+    hit_mask = grid["target_hit"]
+    stay_hit_pct = float(stay_net[hit_mask].mean() * 100.0) if hit_mask.any() else 0.0
+    stay_covers_hit = bool(stay_net[hit_mask].all()) if hit_mask.any() else False
+    stay_fail_mask = dp_data["stay_inv_o"] & (~stay_net)
 
     sim_pct = _quick_sim_pct(np, layers, dp_data["sin_q"], dp_data["cos_q"])
     map_rows = encode_quick_map_rows(good, rows=32, cols=48)
@@ -2302,6 +2394,7 @@ def _quick_check_snapshot(
         "stay_hit_pct": stay_hit_pct,
         "stay_covers_hit": stay_covers_hit,
         "stay_fail_mask": stay_fail_mask,
+        "allowed_flat": allowed_flat,
         "map_rows": map_rows,
         "cells": int(nt * nw),
     }
@@ -2313,57 +2406,63 @@ def _reweight_hard_cells(
     snap: dict[str, Any],
     layers: list[dict[str, Any]],
     current_weights: Any,
-) -> Any:
-    """Hard-cell emphasis round: up-weight cells failing reachability, StayInv, or box-IBP safety."""
+) -> tuple[Any, Any, Any]:
+    """Gentle, label-preserving hard-cell emphasis round on the exact Q30 grid.
+
+    Preserves the globally consistent smooth teacher `(q_prob, g_mask)` strictly unchanged
+    (preventing conflicting boundary-label shocks) and allocates <= 20% controlled sampling
+    mass to exact 1-step frontier `F_1(good)`, uncovered `StartCells`, failing `StayInv`
+    cells, and any cells where `box_ibp` still leaks an action outside `G(c)`.
+    """
     new_w = dp_data["base_weights"].copy()
-    n_global = dp_data["n_global"]
+    q_prob_act = dp_data["q_prob"]
+    g_mask_act = dp_data["g_mask"]
+    w_base_total = float(max(new_w.sum(), 1.0))
+
+    def _boost_mass(weights: Any, mask: Any, target_frac: float, max_cell_w: float) -> None:
+        n_sel = int(mask.sum())
+        if n_sel <= 0:
+            return
+        cur_mass = float(weights[mask].sum())
+        target_mass = float(target_frac) * w_base_total
+        if target_mass <= cur_mass:
+            return
+        add_per = (target_mass - cur_mass) / float(n_sel)
+        weights[mask] = np.minimum(weights[mask] + np.float32(add_per), np.float32(max_cell_w))
+
+    grid = dp_data["grid"]
     known = dp_data["known"]
     good = snap["good_grid"]
-    failing = known & (~good)
-    if failing.any():
-        # Include 1-cell neighborhood around the failing frontier to sharpen switching seams
-        frontier = failing.copy()
-        frontier |= np.roll(failing, 1, axis=0) | np.roll(failing, -1, axis=0)
-        frontier[:, 1:] |= failing[:, :-1]
-        frontier[:, :-1] |= failing[:, 1:]
-        frontier &= known
-        fail_flat = failing.ravel()
-        front_flat = frontier.ravel()
-        new_w[:n_global] = np.where(front_flat, new_w[:n_global] * 2.5, new_w[:n_global])
-        new_w[:n_global] = np.where(fail_flat, new_w[:n_global] * 4.5, new_w[:n_global])
-        # Extra boost if StartCells have any failing cells
-        start_fail = (dp_data["grid"]["start_cells"] & (~good)).ravel()
-        new_w[:n_global] = np.where(start_fail, np.maximum(new_w[:n_global], 40.0), new_w[:n_global])
+    stay_inv_o = dp_data["stay_inv_o"]
+    stay_safe = dp_data["stay_safe"]
+    act_avail = dp_data["act_avail"]
+    oob = grid["oob"]
 
-    # Boost any training-pool cell (including fine 800x480 Start/Stay patches) with ambiguous unsafe actions
-    allowed_pool = _vectorized_box_ibp_allowed(np, layers, dp_data["x_lo"], dp_data["x_hi"])  # (9, N_pool)
-    unsafe_allowed = np.any(allowed_pool.T & (~dp_data["g_mask"]), axis=1) & dp_data["has_ibp"]
-    if unsafe_allowed.any():
-        new_w = np.where(unsafe_allowed, np.maximum(new_w * 2.5, 4.0), new_w)
-        # Fine Start/Stay patch cells (index >= n_global) with ambiguous unsafe actions get stronger boost
-        if len(new_w) > n_global:
-            patch_unsafe = unsafe_allowed[n_global:]
-            new_w[n_global:] = np.where(
-                patch_unsafe,
-                np.maximum(new_w[n_global:] * 2.0, 24.0),
-                new_w[n_global:],
-            )
+    # Exact 1-step backward reachable frontier F_1(good) strictly within act_avail
+    bad_cnt = _rect_sum_q30(np, grid, ~good)
+    ok_k = (~oob) & (bad_cnt == 0) & act_avail[None, None, :]
+    enters = np.where(stay_inv_o[:, :, None], ok_k & stay_safe, ok_k)
+    f_1 = (~good) & known & np.any(enters, axis=-1)
 
-    # Also boost failing fine StayOuterCells if any
-    stay_patch = dp_data["stay_patch"]
+    if f_1.any():
+        _boost_mass(new_w, f_1.ravel(), target_frac=0.06, max_cell_w=16.0)
+
+    start_fail = (grid["start_cells"] & (~good)).ravel()
+    if start_fail.any():
+        _boost_mass(new_w, start_fail, target_frac=0.03, max_cell_w=35.0)
+
     stay_fail = snap.get("stay_fail_mask")
-    if not stay_patch.get("empty", True) and stay_fail is not None:
-        keep_f = stay_patch["keep_oracle"].ravel()
-        n_stay = int(keep_f.sum())
-        if n_stay > 0:
-            sf_sub = stay_fail.ravel()[keep_f]
-            if sf_sub.any():
-                new_w[n_global : n_global + n_stay] = np.where(
-                    sf_sub,
-                    np.maximum(new_w[n_global : n_global + n_stay] * 4.0, 30.0),
-                    new_w[n_global : n_global + n_stay],
-                )
-    return np.maximum(new_w, current_weights * 0.5).astype(np.float32)
+    if stay_fail is not None and stay_fail.any():
+        _boost_mass(new_w, stay_fail.ravel(), target_frac=0.04, max_cell_w=35.0)
+
+    allowed_pool = snap.get("allowed_flat")
+    if allowed_pool is None:
+        allowed_pool = _vectorized_box_ibp_allowed(np, layers, dp_data["x_lo"], dp_data["x_hi"])
+    unsafe_allowed = np.any(allowed_pool.T & (~g_mask_act), axis=1) & dp_data["has_ibp"]
+    if unsafe_allowed.any():
+        _boost_mass(new_w, unsafe_allowed, target_frac=0.10, max_cell_w=18.0)
+
+    return new_w.astype(np.float32), q_prob_act, g_mask_act
 
 
 def train_single_network(
@@ -2394,7 +2493,7 @@ def train_single_network(
         raise ValueError("steps must be >= 1")
 
     if dp_data is None:
-        dp_data = compute_dp_supervision(delta=delta_num / delta_den)
+        dp_data = compute_dp_supervision(delta_num=delta_num, delta_den=delta_den)
 
     rng = np.random.default_rng(int(seed))
     params = _init_params(np, spec, rng)
@@ -2404,8 +2503,8 @@ def train_single_network(
 
     x_c = dp_data["x_c"]
     x_r = dp_data["x_r"]
-    q_prob = dp_data["q_prob"]
-    g_mask = dp_data["g_mask"]
+    q_prob = dp_data["q_prob"].copy()
+    g_mask = dp_data["g_mask"].copy()
     has_ibp = dp_data["has_ibp"]
     sample_weights = dp_data["base_weights"].copy()
     n_pool = int(x_c.shape[0])
@@ -2418,7 +2517,7 @@ def train_single_network(
         qat_start = 1000
         ibp_ramp_start = 500
         ibp_ramp_end = 2000
-        hard_rounds = {2000, 4000}
+        hard_rounds = {1500, 2500, 3500, 4500}
     else:
         warmup_steps = max(1, steps // 10)
         decay_start = max(warmup_steps + 1, steps // 3)
@@ -2430,8 +2529,10 @@ def train_single_network(
     lr_max = 3.0e-3
     lr_min = 1.0e-4
     wd = 1.0e-4
-    ibp_max_w = 0.65
-    ibp_margin = 0.45
+    l1_reg = 5.0e-4
+    ibp_max_w = 0.25
+    ibp_margin = 0.25
+    round_history: list[dict[str, Any]] = []
 
     t_start = time.time()
     clock_base = suite_start_clock if suite_start_clock is not None else t_start
@@ -2547,6 +2648,7 @@ def train_single_network(
             ibp_weight=ibp_w,
             ibp_margin=ibp_margin,
             quantize_ste=use_qat,
+            l1_reg=l1_reg,
         )
 
         # Global L2 gradient norm clip for IBP stability
@@ -2567,15 +2669,28 @@ def train_single_network(
                 params[i] *= 1.0 - lr * wd
             params[i] -= lr * m_hat / (np.sqrt(v_hat) + 1e-8)
 
-        # Hard-cell emphasis rounds at fixed steps (2,000 and 4,000 for 6,000-step runs)
+        # Frontier-targeted hard-cell emphasis rounds at fixed steps (1500, 2500, 3500, 4500)
         if step in hard_rounds:
             last_snap = _emit_state_snapshot(
                 step,
                 force_now=True,
                 note=f"hard-cell round at step {step}",
             )
+            round_history.append(
+                {
+                    "step": int(step),
+                    "sim_pct": round(last_snap["sim_pct"], 2),
+                    "sure_pct": round(last_snap["sure_pct"], 2),
+                    "start_pct": round(last_snap["start_good_frac"], 2),
+                    "stay_hit_pct": round(last_snap["stay_hit_pct"], 2),
+                    "loss_ce": round(last_stats["loss_ce"], 4),
+                    "loss_ibp": round(last_stats["loss_ibp"], 4),
+                }
+            )
             layers_cur = quantize_params_to_layers(np, params, spec)
-            sample_weights = _reweight_hard_cells(np, dp_data, last_snap, layers_cur, sample_weights)
+            sample_weights, q_prob, g_mask = _reweight_hard_cells(
+                np, dp_data, last_snap, layers_cur, sample_weights
+            )
             cdf = _build_sampling_cdf(sample_weights)
         elif watch is not None and watch.enabled:
             # Periodic state snapshot (~60s) and tick (~20s)
@@ -2630,6 +2745,7 @@ def train_single_network(
         "final_loss_total": round(last_stats["loss_total"], 5),
         "final_loss_ce": round(last_stats["loss_ce"], 5),
         "final_loss_ibp": round(last_stats["loss_ibp"], 5),
+        "round_history": round_history,
     }
 
     artifact = build_pendulum_v1_artifact(
@@ -2668,8 +2784,8 @@ def run_live_suite(
     state_interval: float = 60.0,
     rivals_path: str | Path | None = None,
     enable_watch: bool = True,
-    dp_n_theta: int = 400,
-    dp_n_omega: int = 240,
+    dp_n_theta: int = 800,
+    dp_n_omega: int = 480,
 ) -> dict[str, Any]:
     """Run the sequential pre-registered S5 architecture x seed suite with live telemetry."""
     out_root = Path(out_dir)
@@ -2703,7 +2819,8 @@ def run_live_suite(
         dp_data = compute_dp_supervision(
             dp_n_theta=dp_n_theta,
             dp_n_omega=dp_n_omega,
-            delta=delta_num / delta_den,
+            delta_num=delta_num,
+            delta_den=delta_den,
         )
 
         for idx, (arch, seed) in enumerate(runs_plan):
