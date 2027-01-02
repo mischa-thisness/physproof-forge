@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Entropy and Surfaces on Lattices (`campaigns/r8_area_{instrument,breakers,search,decay}.py`, `docs/research/2027-01-01_r8_area_{plan,breakers_results,search_results,decay_results}.md`):** everything here is computed, not proved.
+  - *Where entropy outgrows the surface:* for eight known kinds of lattices the entropy of a box grows faster than its surface up to the size we computed. For three of them the test fixed before the run failed, and growth showed only in a test chosen afterwards. Five systems used as a check stay flat.
+  - *How large it can get:* a search over springs and free fermions with a gap and a reach of three sites. Every search without a fixed total strength ends at the limit it was given, so it finds no largest value.
+  - *Does sharing fade with distance?* Between thick slabs, none of four fields passes on the coarse grids fixed first. On finer grids the two scalar fields pass, and the two Dirac fields don't. A Fermi surface fails, as it has to.
+  - A lattice has a frame at rest and is not spacetime. Nothing here contradicts the theorem on one surface factor in PhysProof.
 - **Zenodo Community & Preprint References (`CITATION.cff`, `.zenodo.json`, `README.md`):** routed future Zenodo releases to the [PhysProof Zenodo Community](https://zenodo.org/communities/physproof/), added both companion unreviewed Zenodo preprints (`10.5281/zenodo.25858954`, `10.5281/zenodo.25858984`) under `CITATION.cff` `references:`, and synced the shared papers block.
 - **Table of Extra Assumptions (`campaigns/extra_assumptions.py`, `docs/research/2026-12-31_extra_assumptions_{plan,report}.md`):** 25 proposals for the missing step between quantum information and gravity, each put to five questions that were written down first. None passes all five. Computed, not proved.
 - **Controllers with a Limited Actuator (`campaigns/engine2_saturated_controller_r7.py`, `docs/research/2026-12-31_engine2_saturated_controller_{plan,receipt}.md`):** on one of five test systems a small neural controller holds a region with about twice the radius of the best of 394 linear controllers tested (1.24 against 0.63). On the other four there was no clear gain. Both certificates pass two kernels, for an idealised model with fixed time steps.
