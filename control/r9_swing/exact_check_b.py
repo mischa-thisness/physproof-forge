@@ -4,36 +4,37 @@
 certificate verifier (zero imports from sibling modules, zero third-party
 packages, zero floating-point trust in any verification decision).
 
-Mathematical architecture (independent of center-Taylor + Gronwall methods):
-  1. Exact rational (`fractions.Fraction`) trig-table verification using
-     `PI_LO = 3141592/10^6`, `PI_HI = 3141593/10^6`, exact octant reduction,
-     and alternating Taylor series with rigorous Lagrange remainder.
-  2. Exact 40-bit dyadic integer interval arithmetic (`k / 2^40`, exact bit-shift
-     outward rounding) + verified Picard-Lindelof a-priori continuous-time tube
-     + 2x2 linear Taylor-Model (order-4 theta / order-3 omega integral Taylor
-     expansion with exact MVT Jacobian propagation and re-centering) over
-     substeps `h <= 1/20` for the differential inclusion:
-       theta'(t) = omega(t),
-       omega'(t) = sin(theta(t)) + u + d(t),  |d(t)| <= delta,  t in [0, dt].
-  3. Exact Q4.11 integer network semantics with `smallest_index` tie-breaking,
-     supporting fast exact integer interval + difference-logit bounding,
-     per-trig-bin interval bounding, an exact exhaustive discrete-input oracle
-     over all `(m, w_q)` in a cell, and a hybrid exact-refinement mode.
-  4. Linear-time `O(N + E)` reverse-edge Kahn backward reachability (acyclic
-     well-founded worst-case step ranking), greatest-fixed-point continuous-time
-     stay-at-top invariant set, forward reachable tube from hanging still, and
-     independent fail-closed certificate verification with structured violation
-     codes.
+Supports TWO exact-arithmetic continuous-time ODE flow engines:
+  1. `flow_mode="plan_q30"` — Independently implemented canonical Locked Plan
+     `b3af7468f` §2.4 Q30 4-substep Taylor-3 + Cosh/Sinh Gronwall flow engine
+     (exact `tdiv`, `sin_cos_q30`, `C^2` inter-sample chord-sag hull, and
+     sign-aware cyclic wrap-around) matching Lean S3a `q30FlowStep` bit-for-bit
+     for 100% `cell_mask_sha256` and `allowed_mask_sha256` parity.
+  2. `flow_mode="picard_tm40"` — Independent 40-bit dyadic integer interval
+     arithmetic (`k / 2^40`, exact bit-shift outward rounding) + verified
+     Knaster-Tarski Picard-Lindelof a-priori continuous-time tube + 2x2 linear
+     Taylor-Model (order-4 theta / order-3 omega integral Taylor flow with MVT
+     Jacobian propagation and remainder re-centering) for independent ODE
+     cross-verification across arbitrary `dt`, `u`, and `delta`.
+
+Controller kinds supported (all exact integer / exact rational):
+  - `mlp_q411` (`box_ibp`, `per_m_ibp`, `exact_enum`, `interval`, `hybrid`)
+  - `hand_energy` (Astrom-Furuta style energy pumping + catch + rest kick)
+  - `full_lut` (fair sensor-rounded and zero-noise oracle modes)
+  - `coarse_lut` (unpacked, nibble-packed, and mirror-symmetric modes)
+  - `decision_tree` (exact axis-aligned integer splits on `(m, s_q, c_q, w_q)`)
 """
 from __future__ import annotations
 
 import argparse
+import base64
 from collections import deque
 from dataclasses import dataclass
 from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 import time
 from typing import Any
@@ -43,14 +44,17 @@ SCHEMA_CERT = "r9-swing-cert-v1"
 SCHEMA_GRID_RESULT = "r9-swing-check-b-result-v1"
 SCHEMA_CERT_VERIFY = "r9-swing-cert-verify-b-v1"
 
-# Rigorous rational bounds on pi: 3.141592 < pi < 3.141593.
+# Pre-registered S1 parameter budget (Locked Plan §2.3 / §3).
+S1_MAX_WEIGHTS = 5001
+
+# Rigorous rational bounds on pi: 3.141592 < pi < 3.141593 (Plan §2.1).
 PI_LO_NUM = 3141592
 PI_HI_NUM = 3141593
 PI_DEN = 10**6
 PI_LO = Fraction(PI_LO_NUM, PI_DEN)
 PI_HI = Fraction(PI_HI_NUM, PI_DEN)
 
-# Fixed-scale exact dyadic integer interval arithmetic: value = int_val / 2^40.
+# Fixed-scale exact 40-bit dyadic integer interval arithmetic (`picard_tm40`).
 DYADIC_SHIFT = 40
 DYADIC_SCALE = 1 << DYADIC_SHIFT
 DYADIC_MASK = DYADIC_SCALE - 1
@@ -58,7 +62,32 @@ DYADIC_HALF = DYADIC_SCALE >> 1
 DYADIC_SCALE_SQ_M1 = (DYADIC_SCALE * DYADIC_SCALE) - 1
 DYADIC_SHIFT_2 = 2 * DYADIC_SHIFT
 
-# Precomputed factorials for alternating Taylor trig enclosures (up to 13!).
+# Pinned canonical Q30 flow constants (Locked Plan §2.4).
+Q30_SHIFT = 30
+Q30_SCALE = 1 << Q30_SHIFT  # 1,073,741,824
+Q30_MASK = Q30_SCALE - 1
+PI_LO_Q30 = 3373258724
+PI_HI_Q30 = 3373259799
+PI_MID_Q30 = 3373259262
+HALF_PI_Q30 = 1686629631  # PI_MID_Q30 // 2 exact
+PI_RAD_Q30 = 538
+COSH_TAU_Q30 = 1075084281
+SINH_TAU_Q30 = 53709464
+COSH_TAU_MINUS1_Q30 = 1342457  # COSH_TAU_Q30 - Q30_SCALE
+Q30_C_INV2 = 536870912
+Q30_C_INV6 = 178956971
+Q30_C_INV24 = 44739243
+Q30_C_INV120 = 8947849
+Q30_C_INV720 = 1491308
+Q30_C_INV5040 = 213044
+Q30_C_INV40320 = 26631
+R_TH_SUB_Q30 = 3200
+R_W_SUB_Q30 = 12000
+SAG_TH_Q30 = 469763
+SAG_W_OFFSET_Q30 = 75161928  # >= (7/100) * 2^30
+CW_MAX_Q30 = 2931315179  # 2.73 * 2^30
+
+# Factorials for alternating Taylor trig enclosures.
 _FACT = (
     1,
     1,
@@ -78,7 +107,7 @@ _FACT = (
 
 
 def _is_strict_int(x: Any) -> bool:
-    """Return True iff `x` is a true Python int (excluding bool)."""
+    """Return True iff `x` is a Python int (excluding bool)."""
     return isinstance(x, int) and not isinstance(x, bool)
 
 
@@ -104,6 +133,35 @@ def _frac_to_iv_d(f: Fraction) -> tuple[int, int]:
     return (_frac_floor_d(f), _frac_ceil_d(f))
 
 
+def _tdiv(a: int, b: int) -> int:
+    """Sign-symmetric integer division truncating toward zero (b > 0)."""
+    return a // b if a >= 0 else -((-a) // b)
+
+
+def _qmul30(a: int, b: int) -> int:
+    """Sign-symmetric Q30 multiply `tdiv(a * b, 2^30)`."""
+    p = a * b
+    return (p >> Q30_SHIFT) if p >= 0 else -((-p) >> Q30_SHIFT)
+
+
+def _compute_machin_pi_frac() -> Fraction:
+    """Exact rational pi via Machin's formula: pi = 16*atan(1/5) - 4*atan(1/239) (>25 digits)."""
+    def _atan_inv(inv_x: int, terms: int) -> Fraction:
+        total = Fraction(0)
+        pow_den = inv_x
+        inv_sq = inv_x * inv_x
+        for k in range(terms):
+            term = Fraction(1, (2 * k + 1) * pow_den)
+            total = total + term if (k & 1) == 0 else total - term
+            pow_den *= inv_sq
+        return total
+
+    return 16 * _atan_inv(5, 20) - 4 * _atan_inv(239, 8)
+
+
+# >25-digit exact rational pi for canonical table generation (Plan §2.2 >= 18 digits).
+PI_MACHIN_FRAC: Fraction = _compute_machin_pi_frac()
+
 PI_LO_D = _frac_floor_d(PI_LO)
 PI_HI_D = _frac_ceil_d(PI_HI)
 HALF_PI_LO_D = _frac_floor_d(PI_LO / 2)
@@ -111,7 +169,6 @@ HALF_PI_HI_D = _frac_ceil_d(PI_HI / 2)
 HALF_PI_MID_D = (HALF_PI_LO_D + HALF_PI_HI_D) >> 1
 TWO_PI_LO_D = _frac_floor_d(PI_LO * 2)
 TWO_PI_HI_D = _frac_ceil_d(PI_HI * 2)
-# 1.5 < pi/2 (~1.570796), ensuring cos(xi) > 0 on [0, 1.5].
 _TRIG_REDUCED_LIMIT_D = (3 * DYADIC_SCALE) >> 1
 
 
@@ -121,13 +178,7 @@ _TRIG_REDUCED_LIMIT_D = (3 * DYADIC_SCALE) >> 1
 
 
 def _sin_cos_pos_frac(t: Fraction) -> tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction]]:
-    """Exact rational enclosure of (sin(t), cos(t)) for 0 <= t <= 1 (< pi/2).
-
-    Uses alternating Taylor series with rigorous Lagrange remainder:
-      sin(t): partial sum through -t^11/11! <= sin(t) <= partial sum through +t^9/9!
-              (since cos(xi) >= 0 on [0, t] subset [0, pi/2])
-      cos(t): partial sum through -t^10/10! <= cos(t) <= partial sum through +t^12/12!
-    """
+    """Exact rational enclosure of (sin(t), cos(t)) for 0 <= t <= 1 (< pi/2)."""
     if t < 0 or t > 1:
         raise ValueError(f"Expected 0 <= t <= 1, got {t}")
     if t == 0:
@@ -145,7 +196,6 @@ def _sin_cos_pos_frac(t: Fraction) -> tuple[tuple[Fraction, Fraction], tuple[Fra
     t11 = t10 * t
     t12 = t10 * t2
 
-    # sin(t) = t - t^3/3! + t^5/5! - t^7/7! + t^9/9! - t^11/11! + cos(xi)*t^13/13!
     s_hi = t - t3 / _FACT[3] + t5 / _FACT[5] - t7 / _FACT[7] + t9 / _FACT[9]
     s_lo = s_hi - t11 / _FACT[11]
     if s_lo < 0:
@@ -153,7 +203,6 @@ def _sin_cos_pos_frac(t: Fraction) -> tuple[tuple[Fraction, Fraction], tuple[Fra
     if s_hi > 1:
         s_hi = Fraction(1)
 
-    # cos(t) = 1 - t^2/2! + t^4/4! - t^6/6! + t^8/8! - t^10/10! + cos(xi)*t^12/12!
     c_lo = (
         Fraction(1)
         - t2 / _FACT[2]
@@ -174,34 +223,29 @@ def _sin_cos_pos_frac(t: Fraction) -> tuple[tuple[Fraction, Fraction], tuple[Fra
 def sincos_alpha_pi_frac(
     alpha: Fraction,
 ) -> tuple[tuple[Fraction, Fraction], tuple[Fraction, Fraction]]:
-    """Exact rational enclosure of (sin(alpha * pi), cos(alpha * pi)) for any rational alpha.
+    """Exact rational enclosure of (sin(alpha*pi), cos(alpha*pi)) for pi in [PI_LO, PI_HI].
 
-    Performs exact range reduction on `alpha` into [0, 1/4] BEFORE multiplying
-    by `PI_LO` / `PI_HI`, keeping interval half-width <= 2.6e-7.
+    Octant-reduces `alpha` into [0, 1/4] before multiplying by PI_LO/PI_HI,
+    yielding interval width <= 2.52e-7 across all m.
     """
-    # Reduce alpha mod 2 into (-1, 1].
     k2 = _frac_floor((alpha + 1) / 2)
-    a = alpha - 2 * k2  # a in [-1, 1)
+    a = alpha - 2 * k2
 
     sin_sign = 1
     cos_sign = 1
     if a < 0:
         a = -a
         sin_sign = -1
-    # Now a in [0, 1].
     if a > Fraction(1, 2):
         a = Fraction(1) - a
         cos_sign = -cos_sign
-    # Now a in [0, 1/2].
     swap = False
     if a > Fraction(1, 4):
         a = Fraction(1, 2) - a
         swap = True
-    # Now a in [0, 1/4], so a * PI_HI <= 0.7854 < 1 < pi/2.
+
     x_lo = a * PI_LO
     x_hi = a * PI_HI
-
-    # On [0, pi/4], sin is increasing and cos is decreasing.
     (s_at_lo, _), (_, c_at_lo_hi) = _sin_cos_pos_frac(x_lo)
     (_, s_at_hi), (c_at_hi_lo, _) = _sin_cos_pos_frac(x_hi)
 
@@ -217,8 +261,69 @@ def sincos_alpha_pi_frac(
     return s_iv, c_iv
 
 
-def build_exact_trig_table(m_trig: int = 1600, q_shift: int = 11) -> dict[str, Any]:
-    """Build an exact Q-fixed trig table using pure rational arithmetic (zero floats)."""
+def _sincos_alpha_pi_high_prec_frac(alpha: Fraction) -> tuple[Fraction, Fraction]:
+    """High-precision (>20-digit) exact rational (sin(alpha*pi), cos(alpha*pi)) via Machin pi."""
+    k2 = _frac_floor((alpha + 1) / 2)
+    a = alpha - 2 * k2
+    sin_sign = 1
+    cos_sign = 1
+    if a < 0:
+        a = -a
+        sin_sign = -1
+    if a > Fraction(1, 2):
+        a = Fraction(1) - a
+        cos_sign = -cos_sign
+    swap = False
+    if a > Fraction(1, 4):
+        a = Fraction(1, 2) - a
+        swap = True
+
+    # Round Machin pi to 18 decimal digits (exact denominator 10^18, matching Plan §2.2).
+    pi_18 = Fraction(round(PI_MACHIN_FRAC * 10**18), 10**18)
+    x = a * pi_18
+    x2 = x * x
+    # Degree-19 sin and degree-20 cos on [0, pi/4]: error < 10^-20.
+    s_val = Fraction(0)
+    term_s = x
+    for k in range(10):
+        s_val = s_val + term_s if (k & 1) == 0 else s_val - term_s
+        term_s = term_s * x2 / ((2 * k + 2) * (2 * k + 3))
+    c_val = Fraction(0)
+    term_c = Fraction(1)
+    for k in range(11):
+        c_val = c_val + term_c if (k & 1) == 0 else c_val - term_c
+        term_c = term_c * x2 / ((2 * k + 1) * (2 * k + 2))
+
+    if swap:
+        s_val, c_val = c_val, s_val
+    if sin_sign < 0:
+        s_val = -s_val
+    if cos_sign < 0:
+        c_val = -c_val
+    return s_val, c_val
+
+
+def trig_table_sha256(m_trig: int, q_shift: int, sin_q: list[int] | tuple[int, ...], cos_q: list[int] | tuple[int, ...]) -> str:
+    """Canonical SHA-256 of trig table payload."""
+    raw = json.dumps(
+        {"m_trig": m_trig, "q_shift": q_shift, "sin_q": list(sin_q), "cos_q": list(cos_q)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def build_exact_trig_table(
+    m_trig: int = 1600,
+    q_shift: int = 11,
+    *,
+    legacy_keys: bool = False,
+) -> dict[str, Any]:
+    """Build the canonical Q4.11 trig table via 18-digit Machin pi + round-half-to-even (Plan §2.2).
+
+    Uses pure exact rational arithmetic (zero floats) and satisfies exact mirror
+    symmetry `sin_q[m_trig - 1 - m] == -sin_q[m]`, `cos_q[m_trig - 1 - m] == cos_q[m]`.
+    """
     if not _is_strict_int(m_trig) or m_trig <= 0:
         raise ValueError("m_trig must be a positive int")
     if not _is_strict_int(q_shift) or q_shift < 1:
@@ -228,57 +333,71 @@ def build_exact_trig_table(m_trig: int = 1600, q_shift: int = 11) -> dict[str, A
     cos_tbl: list[int] = []
     for m in range(m_trig):
         alpha = Fraction(-1) + Fraction(2 * m + 1, m_trig)
-        (s_lo, s_hi), (c_lo, c_hi) = sincos_alpha_pi_frac(alpha)
-        s_mid = (s_lo + s_hi) / 2
-        c_mid = (c_lo + c_hi) / 2
-        # Round-to-nearest integer in [-q_scale, q_scale].
-        s_q = _frac_floor(s_mid * q_scale + Fraction(1, 2))
-        c_q = _frac_floor(c_mid * q_scale + Fraction(1, 2))
-        s_q = max(-q_scale, min(q_scale, s_q))
-        c_q = max(-q_scale, min(q_scale, c_q))
+        s_val, c_val = _sincos_alpha_pi_high_prec_frac(alpha)
+        # Python's round(Fraction) implements exact round-half-to-even.
+        s_q = max(-q_scale, min(q_scale, int(round(s_val * q_scale))))
+        c_q = max(-q_scale, min(q_scale, int(round(c_val * q_scale))))
         sin_tbl.append(s_q)
         cos_tbl.append(c_q)
-    return {
+    out: dict[str, Any] = {
         "m_trig": m_trig,
         "q_shift": q_shift,
-        "sin": sin_tbl,
-        "cos": cos_tbl,
+        "sin_q": sin_tbl,
+        "cos_q": cos_tbl,
+        "sha256": trig_table_sha256(m_trig, q_shift, sin_tbl, cos_tbl),
     }
+    if legacy_keys:
+        out["sin"] = list(sin_tbl)
+        out["cos"] = list(cos_tbl)
+    return out
+
+
+def _extract_trig_arrays(trig: dict[str, Any]) -> tuple[list[Any] | None, list[Any] | None, str | None]:
+    """Accept both Plan §2.5 `sin_q`/`cos_q` and legacy `sin`/`cos` trig arrays."""
+    sin_arr = trig.get("sin_q") if "sin_q" in trig else trig.get("sin")
+    cos_arr = trig.get("cos_q") if "cos_q" in trig else trig.get("cos")
+    if "sin_q" in trig and "sin" in trig and trig["sin_q"] != trig["sin"]:
+        return None, None, "trig_table contains conflicting sin_q and sin arrays"
+    if "cos_q" in trig and "cos" in trig and trig["cos_q"] != trig["cos"]:
+        return None, None, "trig_table contains conflicting cos_q and cos arrays"
+    return sin_arr, cos_arr, None
 
 
 def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
     """Independently verify every sin/cos entry in `spec_dict['trig_table']`.
 
-    Tolerance: `Fraction(1, 2 * 2^q_shift) + Fraction(1, 100000)`
-    (for `q_shift = 11`: `Fraction(1, 4096) + Fraction(1, 100000)`).
-    Rejects if ANY single entry is non-int, out of [-2^q_shift, 2^q_shift],
-    or outside tolerance of the true value for any pi in [PI_LO, PI_HI].
+    Locked Plan §2.2 tolerance:
+      `tol = Fraction(1, 2 * 2^q_shift) + Fraction(1, 1_000_000)`
+      (for `q_shift = 11`: `Fraction(1, 4096) + Fraction(1, 1_000_000)`).
+    Rejects the entire check if ANY single entry is non-int (excluding bool),
+    out of `[-2^q_shift, 2^q_shift]`, or outside tolerance across `[PI_LO, PI_HI]`.
     """
     violations: list[dict[str, Any]] = []
     if not isinstance(spec_dict, dict):
         return False, [{"code": "SPEC_INVALID", "detail": "spec_dict must be a dict"}]
 
-    model = spec_dict.get("model")
     trig = spec_dict.get("trig_table")
-    if not isinstance(model, dict) or not isinstance(trig, dict):
-        return False, [{"code": "SPEC_INVALID", "detail": "missing model or trig_table dict"}]
+    if not isinstance(trig, dict):
+        return False, [{"code": "SPEC_INVALID", "detail": "missing trig_table dict"}]
 
     m_trig = trig.get("m_trig")
     q_shift = trig.get("q_shift")
     if not _is_strict_int(m_trig) or m_trig <= 0:
         return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.m_trig invalid"}]
-    if not _is_strict_int(q_shift) or q_shift < 1:
+    if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
         return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift invalid"}]
-    if model.get("m_trig") != m_trig or model.get("q_shift") != q_shift:
-        return False, [
-            {
-                "code": "TRIG_TABLE_INVALID",
-                "detail": "trig_table m_trig/q_shift disagrees with model",
-            }
-        ]
 
-    sin_arr = trig.get("sin")
-    cos_arr = trig.get("cos")
+    # Cross-check with legacy `model` block if present.
+    model = spec_dict.get("model")
+    if isinstance(model, dict):
+        if "m_trig" in model and model["m_trig"] != m_trig:
+            return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.m_trig != model.m_trig"}]
+        if "q_shift" in model and model["q_shift"] != q_shift:
+            return False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift != model.q_shift"}]
+
+    sin_arr, cos_arr, conflict_err = _extract_trig_arrays(trig)
+    if conflict_err is not None:
+        return False, [{"code": "TRIG_TABLE_INVALID", "detail": conflict_err}]
     if (
         not isinstance(sin_arr, list)
         or not isinstance(cos_arr, list)
@@ -288,12 +407,13 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
         return False, [
             {
                 "code": "TRIG_TABLE_INVALID",
-                "detail": "trig_table sin/cos arrays must be lists of length m_trig",
+                "detail": "trig_table sin_q/cos_q (or sin/cos) must be lists of length m_trig",
             }
         ]
 
     q_scale = 1 << q_shift
-    tol = Fraction(1, 2 * q_scale) + Fraction(1, 100000)
+    # Locked Plan §2.2 tightened tolerance.
+    tol = Fraction(1, 2 * q_scale) + Fraction(1, 1_000_000)
 
     for m in range(m_trig):
         sv = sin_arr[m]
@@ -327,8 +447,6 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
         s_val = Fraction(sv, q_scale)
         c_val = Fraction(cv, q_scale)
 
-        # Sound check: |s_val - s_true| <= tol for ALL s_true in [s_lo, s_hi]
-        # iff s_hi - tol <= s_val <= s_lo + tol.
         if s_val < s_hi - tol or s_val > s_lo + tol:
             violations.append(
                 {
@@ -360,7 +478,7 @@ def verify_trig_table(spec_dict: dict[str, Any]) -> tuple[bool, list[dict[str, A
 
 
 # ---------------------------------------------------------------------------
-# Section 2: Exact 40-bit Dyadic Integer Interval Arithmetic & Trig
+# Section 2: Exact 40-bit Dyadic Integer Interval Arithmetic (`picard_tm40`)
 # ---------------------------------------------------------------------------
 
 
@@ -387,7 +505,6 @@ def _iv_mul_d(a_lo: int, a_hi: int, b_lo: int, b_hi: int) -> tuple[int, int]:
 
 
 def _iv_mul_nonneg_d(a_lo: int, a_hi: int, c_lo: int, c_hi: int) -> tuple[int, int]:
-    """Multiply arbitrary [a_lo, a_hi] by nonnegative [c_lo, c_hi] (0 <= c_lo <= c_hi)."""
     lo_p = a_lo * c_hi if a_lo < 0 else a_lo * c_lo
     hi_p = a_hi * c_hi if a_hi >= 0 else a_hi * c_lo
     return (lo_p >> DYADIC_SHIFT, (hi_p + DYADIC_MASK) >> DYADIC_SHIFT)
@@ -403,22 +520,13 @@ def _iv_sq_d(a_lo: int, a_hi: int) -> tuple[int, int]:
 
 
 def _mul_0_h_d(lo: int, hi: int, h_hi_d: int) -> tuple[int, int]:
-    """Exact enclosure of [0, h] * [lo, hi] where h <= h_hi_d / 2^DYADIC_SHIFT."""
     out_lo = (lo * h_hi_d) >> DYADIC_SHIFT if lo < 0 else 0
     out_hi = (hi * h_hi_d + DYADIC_MASK) >> DYADIC_SHIFT if hi > 0 else 0
     return (out_lo, out_hi)
 
 
 def _pt_sincos_pos_d(t_d: int) -> tuple[int, int, int, int]:
-    """Return (s_lo, s_hi, c_lo, c_hi) in dyadic units for 0 <= t_d <= 1.5 * 2^40.
-
-    Since 0 <= t <= 1.5 < pi/2, cos(xi) > 0 on [0, t], giving rigorous
-    alternating Taylor bounds:
-      s_lo = t - t^3/3! + t^5/5! - t^7/7!                     (rem +cos(xi)t^9/9! >= 0)
-      s_hi = t - t^3/3! + t^5/5! - t^7/7! + t^9/9!            (rem -cos(xi)t^11/11! <= 0)
-      c_lo = 1 - t^2/2! + t^4/4! - t^6/6! + t^8/8! - t^10/10! (rem +cos(xi)t^12/12! >= 0)
-      c_hi = 1 - t^2/2! + t^4/4! - t^6/6! + t^8/8!            (rem -cos(xi)t^10/10! <= 0)
-    """
+    """Return (s_lo, s_hi, c_lo, c_hi) in 40-bit dyadic units for 0 <= t_d <= 1.5 * 2^40."""
     if t_d == 0:
         return (0, 0, DYADIC_SCALE, DYADIC_SCALE)
 
@@ -478,7 +586,7 @@ def _pt_sincos_pos_d(t_d: int) -> tuple[int, int, int, int]:
 
 
 def pt_sincos_d(x_d: int) -> tuple[int, int, int, int]:
-    """Exact dyadic enclosure `(s_lo, s_hi, c_lo, c_hi)` of sin(x), cos(x) at x = x_d / 2^40."""
+    """Exact 40-bit dyadic enclosure `(s_lo, s_hi, c_lo, c_hi)` of sin(x), cos(x)."""
     q = (x_d + (HALF_PI_MID_D >> 1)) // HALF_PI_MID_D
     if q == 0:
         r_lo = x_d
@@ -500,7 +608,6 @@ def pt_sincos_d(x_d: int) -> tuple[int, int, int, int]:
             sp_lo, sp_hi, cr_lo, cr_hi = _pt_sincos_pos_d(-r_lo)
             sr_lo, sr_hi = -sp_hi, -sp_lo
     else:
-        # 1-Lipschitz MVT bound around midpoint r_m: |sin'| <= 1, |cos'| <= 1.
         r_m = (r_lo + r_hi) >> 1
         eps = r_hi - r_m
         if r_m - r_lo > eps:
@@ -534,7 +641,7 @@ def pt_sincos_d(x_d: int) -> tuple[int, int, int, int]:
 
 
 def iv_sincos_d(a_d: int, b_d: int) -> tuple[int, int, int, int]:
-    """Exact dyadic enclosure `(s_lo, s_hi, c_lo, c_hi)` of sin and cos over [a_d, b_d]/2^40."""
+    """Exact 40-bit dyadic enclosure `(s_lo, s_hi, c_lo, c_hi)` of sin and cos over [a_d, b_d]/2^40."""
     if a_d > b_d:
         raise ValueError(f"Empty interval [{a_d}, {b_d}]")
     if a_d == b_d:
@@ -550,7 +657,6 @@ def iv_sincos_d(a_d: int, b_d: int) -> tuple[int, int, int, int]:
     c_lo = ca_lo if ca_lo < cb_lo else cb_lo
     c_hi = ca_hi if ca_hi > cb_hi else cb_hi
 
-    # Check all multiples m * (pi/2) that could intersect [a_d, b_d] for pi in [PI_LO, PI_HI].
     den_lo = HALF_PI_HI_D if a_d >= 0 else HALF_PI_LO_D
     m_min = (a_d + den_lo - 1) // den_lo
     den_hi = HALF_PI_LO_D if b_d >= 0 else HALF_PI_HI_D
@@ -581,13 +687,13 @@ def iv_sincos_d(a_d: int, b_d: int) -> tuple[int, int, int, int]:
 
 
 # ---------------------------------------------------------------------------
-# Section 3: Independent Verified Picard-Lindelof + 2x2 Linear Taylor-Model ODE
+# Section 3A: Independent Picard-Lindelof + 2x2 Linear Taylor-Model (`picard_tm40`)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class OdeStepConstants:
-    """Precomputed exact dyadic constants for `n_substeps` over `[0, dt]`."""
+    """Precomputed exact 40-bit dyadic constants for `picard_tm40`."""
 
     dt: Fraction
     delta: Fraction
@@ -613,7 +719,6 @@ def build_ode_constants(
     n_substeps: int | None = None,
 ) -> OdeStepConstants:
     if n_substeps is None:
-        # Ensure substep h <= 1/20 (gives exactly 4 substeps for dt = 1/5).
         n_substeps = max(4, _frac_ceil(dt * 20))
     if not _is_strict_int(n_substeps) or n_substeps < 1:
         raise ValueError("n_substeps must be a positive int")
@@ -659,15 +764,7 @@ def enclose_ode_step_d(
     ud_hi: int,
     c: OdeStepConstants,
 ) -> tuple[int, int, int, int, int, int, int, int]:
-    """Verified Picard-Lindelof + 2x2 Linear Taylor-Model enclosure over [0, dt].
-
-    Returns 8 dyadic ints:
-      (end_th_lo, end_th_hi, end_om_lo, end_om_hi,
-       tube_th_lo, tube_th_hi, tube_om_lo, tube_om_hi)
-    where `(end_*)` rigorously encloses `(theta(dt), omega(dt))` and
-    `(tube_*)` rigorously encloses `(theta(t), omega(t))` for ALL `t in [0, dt]`
-    and ALL measurable disturbances `d(t) in [-delta, +delta]`.
-    """
+    """Verified Picard-Lindelof + 2x2 Linear Taylor-Model enclosure over [0, dt]."""
     sh = DYADIC_SHIFT
     mk = DYADIC_MASK
     half = DYADIC_HALF
@@ -682,7 +779,6 @@ def enclose_ode_step_d(
     dist_th = c.dist_th_hi
     dist_om = c.dist_om_hi
 
-    # Initial 2x2 Taylor model: z_0 = m_0 + I * Delta_0 + 0, |Delta_0| <= (e_th, e_om).
     m_th = (th0_lo + th0_hi) >> 1
     e_th = th0_hi - m_th
     if m_th - th0_lo > e_th:
@@ -707,7 +803,6 @@ def enclose_ode_step_d(
     a0_acc_hi = sc + ud_hi
 
     for _ in range(c.n_substeps):
-        # 1. Current box enclosure B_k = m_k + |A_k|[-e, e] + R_k (0 in R_k => m_k in B_k).
         rad_th = ((abs(a00) * e_th + abs(a01) * e_om) + mk) >> sh
         rad_om = ((abs(a10) * e_th + abs(a11) * e_om) + mk) >> sh
         th_lo = m_th - rad_th + r_th_lo
@@ -715,8 +810,7 @@ def enclose_ode_step_d(
         om_lo = m_om - rad_om + r_om_lo
         om_hi = m_om + rad_om + r_om_hi
 
-        # 2. Verified Picard-Lindelof a-priori box on [0, h]:
-        #    Base box X_0 uses |sin(theta)| <= 1 (unconditionally valid for all t in [0, h]).
+        # Verified Picard-Lindelof a-priori box on [0, h].
         d_lo, d_hi = _mul_0_h_d(a0_acc_lo, a0_acc_hi, h_hi)
         t_om_lo = om_lo + d_lo
         t_om_hi = om_hi + d_hi
@@ -724,8 +818,6 @@ def enclose_ode_step_d(
         t_th_lo = th_lo + d_lo
         t_th_hi = th_hi + d_hi
 
-        #    Two Knaster-Tarski Picard contractions; reuse iteration-2 trig enclosure
-        #    for G_k because t_th_new subset t_th_old preserves enclosure validity.
         st_lo, st_hi, ct_lo, ct_hi = iv_sincos_d(t_th_lo, t_th_hi)
         d_lo, d_hi = _mul_0_h_d(st_lo + ud_lo, st_hi + ud_hi, h_hi)
         n_om_lo = om_lo + d_lo
@@ -758,7 +850,6 @@ def enclose_ode_step_d(
         if n_th_hi < t_th_hi:
             t_th_hi = n_th_hi
 
-        #    Update continuous-time inter-sample union tube.
         if t_th_lo < tube_th_lo:
             tube_th_lo = t_th_lo
         if t_th_hi > tube_th_hi:
@@ -768,8 +859,7 @@ def enclose_ode_step_d(
         if t_om_hi > tube_om_hi:
             tube_om_hi = t_om_hi
 
-        # 3. 2nd-derivative enclosure G_k of sin(theta(t)) on verified Picard tube:
-        #    g = -sin(theta)*omega^2 + cos(theta)*(sin(theta) + u + d).
+        # 2nd-derivative enclosure G_k of sin(theta(t)).
         om2_lo, om2_hi = _iv_sq_d(t_om_lo, t_om_hi)
         g1_lo, g1_hi = _iv_mul_d(-st_hi, -st_lo, om2_lo, om2_hi)
         g2_lo, g2_hi = _iv_mul_d(ct_lo, ct_hi, st_lo + ud_lo, st_hi + ud_hi)
@@ -784,9 +874,7 @@ def enclose_ode_step_d(
         w_om_lo -= dist_om
         w_om_hi += dist_om
 
-        # 4. Evaluate nominal Taylor flow Phi(m_th, m_om) at midpoint:
-        #    Phi_th = m_th + h*m_om + (h^2/2)*(sin(m_th) + u) + (h^3/6)*cos(m_th)*m_om
-        #    Phi_om = m_om + h*(sin(m_th) + u) + (h^2/2)*cos(m_th)*m_om
+        # Nominal Taylor flow Phi(m_th, m_om).
         sm_lo, sm_hi, cm_lo, cm_hi = pt_sincos_d(m_th)
         su_lo = sm_lo + u_lo
         su_hi = sm_hi + u_hi
@@ -811,9 +899,7 @@ def enclose_ode_step_d(
         dphi_om_lo = phi_om_lo - m_om_new
         dphi_om_hi = phi_om_hi - m_om_new
 
-        # 5. Interval Jacobian J_k of Phi over B_k:
-        #    Bound sin/cos(B_k) via 1-Lipschitz around m_th intersected with Picard tube
-        #    (since B_k subset t_th and m_th in B_k).
+        # Interval Jacobian J_k over B_k via 1-Lipschitz around m_th intersected with Picard tube.
         half_th = th_hi - m_th
         if m_th - th_lo > half_th:
             half_th = m_th - th_lo
@@ -846,28 +932,23 @@ def enclose_ode_step_d(
         j11_lo = sc + h2c_lo
         j11_hi = sc + h2c_hi
 
-        # Midpoint matrix M_k and radius matrix E_k.
         M00 = (j00_lo + j00_hi) >> 1
         E00 = j00_hi - M00
         if M00 - j00_lo > E00:
             E00 = M00 - j00_lo
-
         M01 = (j01_lo + j01_hi) >> 1
         E01 = j01_hi - M01
         if M01 - j01_lo > E01:
             E01 = M01 - j01_lo
-
         M10 = (j10_lo + j10_hi) >> 1
         E10 = j10_hi - M10
         if M10 - j10_lo > E10:
             E10 = M10 - j10_lo
-
         M11 = (j11_lo + j11_hi) >> 1
         E11 = j11_hi - M11
         if M11 - j11_lo > E11:
             E11 = M11 - j11_lo
 
-        # 6. Linear matrix update A_{k+1} = round(M_k @ A_k) with exact rounding residual.
         p00 = M00 * a00 + M01 * a10
         p01 = M00 * a01 + M01 * a11
         p10 = M10 * a00 + M11 * a10
@@ -881,17 +962,14 @@ def enclose_ode_step_d(
         mat_err_0 = (abs(p00 - (na00 << sh)) * e_th + abs(p01 - (na01 << sh)) * e_om + sq_m1) >> sh2
         mat_err_1 = (abs(p10 - (na10 << sh)) * e_th + abs(p11 - (na11 << sh)) * e_om + sq_m1) >> sh2
 
-        # 7. Nonlinear Jacobian spread E_k @ |A_k| e.
         jac_err_0 = (E00 * rad_th + E01 * rad_om + mk) >> sh
         jac_err_1 = (E10 * rad_th + E11 * rad_om + mk) >> sh
 
-        # 8. Propagated prior remainder J_k @ R_k.
         jr00_lo, jr00_hi = _iv_mul_d(j00_lo, j00_hi, r_th_lo, r_th_hi)
         jr01_lo, jr01_hi = _iv_mul_d(j01_lo, j01_hi, r_om_lo, r_om_hi)
         jr10_lo, jr10_hi = _iv_mul_d(j10_lo, j10_hi, r_th_lo, r_th_hi)
         jr11_lo, jr11_hi = _iv_mul_d(j11_lo, j11_hi, r_om_lo, r_om_hi)
 
-        # 9. Combine remainders & re-center so 0 in R_{k+1}.
         nr_th_lo = dphi_th_lo - mat_err_0 - jac_err_0 + jr00_lo + jr01_lo + w_th_lo
         nr_th_hi = dphi_th_hi + mat_err_0 + jac_err_0 + jr00_hi + jr01_hi + w_th_hi
         nr_om_lo = dphi_om_lo - mat_err_1 - jac_err_1 + jr10_lo + jr11_lo + w_om_lo
@@ -909,7 +987,6 @@ def enclose_ode_step_d(
 
         a00, a01, a10, a11 = na00, na01, na10, na11
 
-    # Final endpoint box at t = dt.
     rad_th = ((abs(a00) * e_th + abs(a01) * e_om) + mk) >> sh
     rad_om = ((abs(a10) * e_th + abs(a11) * e_om) + mk) >> sh
     end_th_lo = m_th - rad_th + r_th_lo
@@ -946,7 +1023,7 @@ def enclose_ode_step_frac(
     delta: Fraction,
     n_substeps: int | None = None,
 ) -> dict[str, tuple[Fraction, Fraction]]:
-    """Convenience exact-Fraction wrapper around the verified Picard+Taylor-Model engine."""
+    """Exact-Fraction wrapper around `picard_tm40`."""
     c = build_ode_constants(dt, delta, (u,), n_substeps=n_substeps)
     th0_lo, th0_hi = _frac_floor_d(th0[0]), _frac_ceil_d(th0[1])
     om0_lo, om0_hi = _frac_floor_d(om0[0]), _frac_ceil_d(om0[1])
@@ -964,13 +1041,247 @@ def enclose_ode_step_frac(
 
 
 # ---------------------------------------------------------------------------
-# Section 4: Spec Parsing, Strict Validation & Canonical SHA-256
+# Section 3B: Canonical Locked Plan §2.4 Q30 4-Substep Flow Engine (`plan_q30`)
+# ---------------------------------------------------------------------------
+
+
+def sin_cos_q30(x: int) -> tuple[int, int, bool]:
+    """Canonical sign-symmetric Q30 degree-7/8 Horner sin/cos (Locked Plan §2.4).
+
+    Returns `(s_q30, c_q30, ok)` where `ok=False` fail-closed if quadrant `q > 3`.
+    Satisfies `sin_cos_q30(-x) == (-s, c, ok)` bit-for-bit.
+    """
+    neg = x < 0
+    ax = -x if neg else x
+    q = (ax + (HALF_PI_Q30 >> 1)) // HALF_PI_Q30
+    if q > 3:
+        return (0, 0, False)
+    r = ax - q * HALF_PI_Q30
+    r2 = _qmul30(r, r)
+
+    # s_r = r - qmul(r, qmul(r2, C_INV6 - qmul(r2, C_INV120 - qmul(r2, C_INV5040))))
+    t_s = Q30_C_INV120 - _qmul30(r2, Q30_C_INV5040)
+    t_s = Q30_C_INV6 - _qmul30(r2, t_s)
+    s_r = r - _qmul30(r, _qmul30(r2, t_s))
+
+    # c_r = 2^30 - qmul(r2, C_INV2 - qmul(r2, C_INV24 - qmul(r2, C_INV720 - qmul(r2, C_INV40320))))
+    t_c = Q30_C_INV720 - _qmul30(r2, Q30_C_INV40320)
+    t_c = Q30_C_INV24 - _qmul30(r2, t_c)
+    t_c = Q30_C_INV2 - _qmul30(r2, t_c)
+    c_r = Q30_SCALE - _qmul30(r2, t_c)
+
+    quad = q & 3
+    if quad == 0:
+        s_out, c_out = s_r, c_r
+    elif quad == 1:
+        s_out, c_out = c_r, -s_r
+    elif quad == 2:
+        s_out, c_out = -s_r, -c_r
+    else:
+        s_out, c_out = -c_r, s_r
+
+    if neg:
+        s_out = -s_out
+    return (s_out, c_out, True)
+
+
+@dataclass(frozen=True)
+class PlanQ30Constants:
+    """Precomputed exact Q30 constants for Locked Plan §2.4 4-substep flow."""
+
+    w_max_q30: int
+    delta_q30: int
+    stay_th_q30: int
+    stay_om_q30: int
+    u_q30: tuple[int, ...]
+
+
+def can_use_plan_q30(spec: ParsedSpec) -> bool:
+    """True iff `spec` matches the pinned Q30 `tau=1/20, |u|<=4/10` domain of Plan §2.4."""
+    return (
+        spec.dt == Fraction(1, 5)
+        and spec.substeps == 4
+        and all(abs(u) <= Fraction(4, 10) for u in spec.torques)
+    )
+
+
+def build_plan_q30_constants(spec: ParsedSpec) -> PlanQ30Constants:
+    if not can_use_plan_q30(spec):
+        raise ValueError(
+            "flow_mode='plan_q30' requires dt=1/5, substeps=4, and |u_k|<=4/10 "
+            "(per Locked Plan §2.4); use flow_mode='picard_tm40' for custom plants"
+        )
+    w_max_q30 = _frac_ceil(spec.w_max * Q30_SCALE)
+    delta_q30 = _frac_ceil(spec.delta * Q30_SCALE)
+    stay_th_q30 = _frac_floor(spec.stay_theta * Q30_SCALE)
+    stay_om_q30 = _frac_floor(spec.stay_omega * Q30_SCALE)
+    u_q30 = tuple(_tdiv(u.numerator * Q30_SCALE, u.denominator) for u in spec.torques)
+    return PlanQ30Constants(
+        w_max_q30=w_max_q30,
+        delta_q30=delta_q30,
+        stay_th_q30=stay_th_q30,
+        stay_om_q30=stay_om_q30,
+        u_q30=u_q30,
+    )
+
+
+def enclose_block_plan_q30(
+    i0: int,
+    i1: int,
+    j0: int,
+    j1: int,
+    n_theta: int,
+    n_omega: int,
+    u_q: int,
+    q30_c: PlanQ30Constants,
+) -> tuple[bool, int, int, int, int, bool, int, int, int, int, int, int, int, int]:
+    """Exact Locked Plan §2.4 Q30 4-substep flow for cell/block `[i0, i1) x [j0, j1)`.
+
+    Returns:
+      `(in_bounds, p_lo, p_hi, j_lo, j_hi, inter_sample_in_stay,
+        th_end_lo, th_end_hi, om_end_lo, om_end_hi,
+        th_hull_lo, th_hull_hi, om_hull_lo, om_hull_hi)`
+    where all 8 coordinate bounds are exact Q30 integers.
+    """
+    w_max_q30 = q30_c.w_max_q30
+    delta_q30 = q30_c.delta_q30
+
+    # Initial cell / block enclosure (bit-for-bit mirror-symmetric, Plan §2.4).
+    c_th = _tdiv(PI_MID_Q30 * (i0 + i1 - n_theta), n_theta)
+    r_th = (PI_HI_Q30 * (i1 - i0) + n_theta - 1) // n_theta + PI_RAD_Q30 + 1
+    c_om = _tdiv(w_max_q30 * (j0 + j1 - n_omega), n_omega)
+    r_om = (w_max_q30 * (j1 - j0) + n_omega - 1) // n_omega + 1
+
+    th_hull_lo: int | None = None
+    th_hull_hi: int | None = None
+    om_hull_lo: int | None = None
+    om_hull_hi: int | None = None
+
+    d_cosh_m1 = delta_q30 * COSH_TAU_MINUS1_Q30
+    d_sinh = delta_q30 * SINH_TAU_Q30
+
+    for _ in range(4):
+        abs_c_om = -c_om if c_om < 0 else c_om
+        if abs_c_om > CW_MAX_Q30:
+            return (False, 0, -1, 0, -1, False, 0, 0, 0, 0, 0, 0, 0, 0)
+        s_hat, c_hat, sc_ok = sin_cos_q30(c_th)
+        if not sc_ok:
+            return (False, 0, -1, 0, -1, False, 0, 0, 0, 0, 0, 0, 0, 0)
+
+        a1 = s_hat + u_q
+        a2 = _qmul30(c_hat, c_om)
+        w2 = _qmul30(c_om, c_om)
+        a3 = -_qmul30(s_hat, w2) + _qmul30(c_hat, a1)
+
+        c_th_next = c_th + _tdiv(c_om, 20) + _tdiv(a1, 800) + _tdiv(a2, 48000)
+        c_om_next = c_om + _tdiv(a1, 20) + _tdiv(a2, 800) + _tdiv(a3, 48000)
+
+        r_th_next = (
+            (r_th * COSH_TAU_Q30 + r_om * SINH_TAU_Q30 + d_cosh_m1 + Q30_MASK) >> Q30_SHIFT
+        ) + R_TH_SUB_Q30
+        r_om_next = (
+            (r_th * SINH_TAU_Q30 + r_om * COSH_TAU_Q30 + d_sinh + Q30_MASK) >> Q30_SHIFT
+        ) + R_W_SUB_Q30
+
+        sag_w = (abs_c_om + SAG_W_OFFSET_Q30 + 3199) // 3200
+
+        sub_th_lo = (c_th if c_th < c_th_next else c_th_next) - r_th_next - SAG_TH_Q30
+        sub_th_hi = (c_th if c_th > c_th_next else c_th_next) + r_th_next + SAG_TH_Q30
+        sub_om_lo = (c_om if c_om < c_om_next else c_om_next) - r_om_next - sag_w
+        sub_om_hi = (c_om if c_om > c_om_next else c_om_next) + r_om_next + sag_w
+
+        if th_hull_lo is None or sub_th_lo < th_hull_lo:
+            th_hull_lo = sub_th_lo
+        if th_hull_hi is None or sub_th_hi > th_hull_hi:
+            th_hull_hi = sub_th_hi
+        if om_hull_lo is None or sub_om_lo < om_hull_lo:
+            om_hull_lo = sub_om_lo
+        if om_hull_hi is None or sub_om_hi > om_hull_hi:
+            om_hull_hi = sub_om_hi
+
+        c_th = c_th_next
+        c_om = c_om_next
+        r_th = r_th_next
+        r_om = r_om_next
+
+    assert th_hull_lo is not None and th_hull_hi is not None
+    assert om_hull_lo is not None and om_hull_hi is not None
+
+    th_end_lo = c_th - r_th
+    th_end_hi = c_th + r_th
+    om_end_lo = c_om - r_om
+    om_end_hi = c_om + r_om
+
+    # Velocity out-of-box guard.
+    if om_end_lo < -w_max_q30 or om_end_hi > w_max_q30:
+        return (
+            False,
+            0,
+            -1,
+            0,
+            -1,
+            False,
+            th_end_lo,
+            th_end_hi,
+            om_end_lo,
+            om_end_hi,
+            th_hull_lo,
+            th_hull_hi,
+            om_hull_lo,
+            om_hull_hi,
+        )
+
+    two_w = 2 * w_max_q30
+    j_lo = (n_omega * (om_end_lo + w_max_q30)) // two_w
+    j_hi = (n_omega * (om_end_hi + w_max_q30) + two_w - 1) // two_w - 1
+
+    # Sign-aware angle wrap-around (Plan §2.4).
+    two_pi_lo = 2 * PI_LO_Q30
+    two_pi_hi = 2 * PI_HI_Q30
+    if th_end_lo >= 0:
+        p_lo = (n_theta * (PI_HI_Q30 + th_end_lo)) // two_pi_hi
+    else:
+        p_lo = (n_theta * (PI_LO_Q30 + th_end_lo)) // two_pi_lo
+    if th_end_hi >= 0:
+        p_hi = (n_theta * (PI_LO_Q30 + th_end_hi) + two_pi_lo - 1) // two_pi_lo - 1
+    else:
+        p_hi = (n_theta * (PI_HI_Q30 + th_end_hi) + two_pi_hi - 1) // two_pi_hi - 1
+
+    inter_stay = (
+        th_hull_lo >= -q30_c.stay_th_q30
+        and th_hull_hi <= q30_c.stay_th_q30
+        and om_hull_lo >= -q30_c.stay_om_q30
+        and om_hull_hi <= q30_c.stay_om_q30
+    )
+
+    return (
+        True,
+        p_lo,
+        p_hi,
+        j_lo,
+        j_hi,
+        inter_stay,
+        th_end_lo,
+        th_end_hi,
+        om_end_lo,
+        om_end_hi,
+        th_hull_lo,
+        th_hull_hi,
+        om_hull_lo,
+        om_hull_hi,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Section 4: Unified Spec Parsing (`plant`+`controller` AND `model`+`network`)
 # ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class ParsedSpec:
+    # Plant & grid defaults
     dt: Fraction
+    substeps: int
     u_scale: Fraction
     torques_num: tuple[int, ...]
     torques: tuple[Fraction, ...]
@@ -985,16 +1296,32 @@ class ParsedSpec:
     q_shift: int
     q_scale: int
     m_trig: int
-    rho_theta_q11: int
-    rho_omega_q11: int
     rho_theta: Fraction
+    rho_omega: Fraction
     sin_table: tuple[int, ...]
     cos_table: tuple[int, ...]
+    grid_n_theta: int | None
+    grid_n_omega: int | None
+    has_plan_plant_block: bool
+    q_flow_shift: int | None
+
+    # Controller metadata & payload
+    controller_kind: str  # mlp_q411 | hand_energy | full_lut | coarse_lut | decision_tree
+    ibp_mode: str | None  # box_ibp | per_m_ibp | exact_enum | None
+    tie_break: str
+    mirror_paired: bool
+    weight_count: int
+    controller_bytes: int
+    total_bytes_incl_trig: int
+    declared_weight_count: int | None
+
+    # MLP-specific (populated when controller_kind == "mlp_q411")
     dims: tuple[int, ...]
     layers_W: tuple[tuple[tuple[int, ...], ...], ...]
     layers_b: tuple[tuple[int, ...], ...]
-    tie_break: str
-    mirror_symmetric: bool
+
+    # S2 competitor payload (populated for non-MLP kinds)
+    controller_payload: dict[str, Any]
 
 
 def canonical_spec_sha256(spec_dict: dict[str, Any]) -> str:
@@ -1003,19 +1330,141 @@ def canonical_spec_sha256(spec_dict: dict[str, Any]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _parse_pos_frac(model: dict[str, Any], prefix: str, allow_zero: bool = False) -> Fraction:
-    num = model.get(f"{prefix}_num")
-    den = model.get(f"{prefix}_den")
+def _parse_frac_pair(
+    obj: dict[str, Any],
+    num_key: str,
+    den_key: str,
+    *,
+    allow_zero: bool = False,
+    label: str = "",
+) -> Fraction:
+    num = obj.get(num_key)
+    den = obj.get(den_key)
     if not _is_strict_int(num) or not _is_strict_int(den) or den <= 0:
-        raise ValueError(f"model.{prefix}_num/_den must be ints with den > 0")
+        raise ValueError(f"{label or num_key} must be ints with den > 0")
     val = Fraction(num, den)
     if allow_zero:
         if val < 0:
-            raise ValueError(f"model.{prefix} must be >= 0")
+            raise ValueError(f"{label or num_key} must be >= 0")
     else:
         if val <= 0:
-            raise ValueError(f"model.{prefix} must be > 0")
+            raise ValueError(f"{label or num_key} must be > 0")
     return val
+
+
+def _parse_optional_frac_from_payload(
+    payload: dict[str, Any],
+    base_name: str,
+    q_scale: int,
+    *,
+    default: Fraction | None = None,
+    allow_neg: bool = True,
+) -> Fraction:
+    """Parse an exact rational scalar from `*_num`/`*_den`, `*_q11`, `*_q`, or int."""
+    if f"{base_name}_num" in payload and f"{base_name}_den" in payload:
+        n = payload[f"{base_name}_num"]
+        d = payload[f"{base_name}_den"]
+        if not _is_strict_int(n) or not _is_strict_int(d) or d <= 0:
+            raise ValueError(f"payload.{base_name}_num/_den must be ints with den > 0")
+        val = Fraction(n, d)
+    elif f"{base_name}_q11" in payload:
+        v = payload[f"{base_name}_q11"]
+        if not _is_strict_int(v):
+            raise ValueError(f"payload.{base_name}_q11 must be int")
+        val = Fraction(v, q_scale)
+    elif f"{base_name}_q" in payload:
+        v = payload[f"{base_name}_q"]
+        if not _is_strict_int(v):
+            raise ValueError(f"payload.{base_name}_q must be int")
+        val = Fraction(v, q_scale)
+    elif base_name in payload:
+        v = payload[base_name]
+        if _is_strict_int(v):
+            val = Fraction(v)
+        elif isinstance(v, list) and len(v) == 2 and _is_strict_int(v[0]) and _is_strict_int(v[1]) and v[1] > 0:
+            val = Fraction(v[0], v[1])
+        else:
+            raise ValueError(f"payload.{base_name} must be int or [num, den]")
+    elif default is not None:
+        val = default
+    else:
+        raise ValueError(f"missing required payload parameter {base_name!r}")
+    if not allow_neg and val < 0:
+        raise ValueError(f"payload.{base_name} must be >= 0")
+    return val
+
+
+def _extract_mlp_layers(
+    container: dict[str, Any],
+    n_actions: int,
+) -> tuple[tuple[int, ...], tuple[tuple[tuple[int, ...], ...], ...], tuple[tuple[int, ...], ...]]:
+    """Parse MLP weights from either `layers: [{W, b}]` OR `W1/b1/W2/b2/W3/b3`."""
+    raw_layers: list[tuple[Any, Any]] = []
+    if "layers" in container:
+        layers_list = container["layers"]
+        if not isinstance(layers_list, list) or len(layers_list) == 0:
+            raise ValueError("MLP layers must be a non-empty list")
+        for li, layer in enumerate(layers_list):
+            if not isinstance(layer, dict):
+                raise ValueError(f"layer {li} must be a dict")
+            raw_layers.append((layer.get("W"), layer.get("b")))
+    elif "W1" in container and "b1" in container:
+        idx = 1
+        while f"W{idx}" in container:
+            raw_layers.append((container.get(f"W{idx}"), container.get(f"b{idx}")))
+            idx += 1
+    elif "weights" in container and "biases" in container:
+        ws = container["weights"]
+        bs = container["biases"]
+        if not isinstance(ws, list) or not isinstance(bs, list) or len(ws) != len(bs) or not ws:
+            raise ValueError("weights/biases must be non-empty equal-length lists")
+        raw_layers = list(zip(ws, bs))
+    else:
+        raise ValueError("MLP payload missing layers or W1/b1...")
+
+    parsed_W: list[tuple[tuple[int, ...], ...]] = []
+    parsed_b: list[tuple[int, ...]] = []
+    inferred_dims: list[int] = []
+
+    for li, (W, b) in enumerate(raw_layers):
+        if not isinstance(W, list) or len(W) == 0:
+            raise ValueError(f"layer {li} W must be a non-empty 2D list")
+        n_out = len(W)
+        if not isinstance(b, list) or len(b) != n_out or not all(_is_strict_int(v) for v in b):
+            raise ValueError(f"layer {li} b must be list[{n_out}] of ints")
+        first_row = W[0]
+        if not isinstance(first_row, list) or len(first_row) == 0:
+            raise ValueError(f"layer {li} W[0] must be non-empty list[int]")
+        n_in = len(first_row)
+        if li == 0:
+            inferred_dims.append(n_in)
+        elif n_in != inferred_dims[-1]:
+            raise ValueError(f"layer {li} input dim {n_in} != previous output dim {inferred_dims[-1]}")
+        inferred_dims.append(n_out)
+
+        rows: list[tuple[int, ...]] = []
+        for r, row in enumerate(W):
+            if not isinstance(row, list) or len(row) != n_in or not all(_is_strict_int(v) for v in row):
+                raise ValueError(f"layer {li} W[{r}] must be list[{n_in}] of ints")
+            rows.append(tuple(row))
+        parsed_W.append(tuple(rows))
+        parsed_b.append(tuple(b))
+
+    if inferred_dims[0] != 3:
+        raise ValueError(f"MLP input dim must be 3, got {inferred_dims[0]}")
+    if inferred_dims[-1] != n_actions:
+        raise ValueError(f"MLP output dim {inferred_dims[-1]} != n_actions {n_actions}")
+
+    if "dims" in container:
+        dims_raw = container["dims"]
+        if (
+            not isinstance(dims_raw, list)
+            or not all(_is_strict_int(d) for d in dims_raw)
+            or list(dims_raw) != inferred_dims
+        ):
+            raise ValueError(f"declared dims {dims_raw!r} != inferred dims {inferred_dims!r}")
+
+    return tuple(inferred_dims), tuple(parsed_W), tuple(parsed_b)
 
 
 def parse_and_validate_spec(
@@ -1023,7 +1472,7 @@ def parse_and_validate_spec(
     *,
     check_trig: bool = True,
 ) -> tuple[ParsedSpec | None, bool, list[dict[str, Any]]]:
-    """Validate spec structure, integer types, network shapes, and trig table."""
+    """Validate unified `r9-swing-pendulum-v1` spec (Plan §2.5 AND legacy formats)."""
     if not isinstance(spec_dict, dict):
         return None, False, [{"code": "SPEC_INVALID", "detail": "spec_dict must be a dict"}]
     if spec_dict.get("schema") != SCHEMA_SPEC:
@@ -1034,163 +1483,239 @@ def parse_and_validate_spec(
             }
         ]
 
-    model = spec_dict.get("model")
     trig = spec_dict.get("trig_table")
-    net = spec_dict.get("network")
-    if not isinstance(model, dict) or not isinstance(trig, dict) or not isinstance(net, dict):
-        return None, False, [
-            {"code": "SPEC_INVALID", "detail": "model, trig_table, and network must be dicts"}
-        ]
+    if not isinstance(trig, dict):
+        return None, False, [{"code": "SPEC_INVALID", "detail": "missing trig_table dict"}]
+
+    plant = spec_dict.get("plant")
+    model = spec_dict.get("model")
+    grid = spec_dict.get("grid")
+    if not isinstance(plant, dict) and not isinstance(model, dict):
+        return None, False, [{"code": "SPEC_INVALID", "detail": "missing plant or model dict"}]
+
+    has_plan_plant = isinstance(plant, dict)
+    q_shift = trig.get("q_shift")
+    m_trig = trig.get("m_trig")
+    if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
+        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.q_shift invalid"}]
+    if not _is_strict_int(m_trig) or m_trig <= 0:
+        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table.m_trig invalid"}]
+    q_scale = 1 << q_shift
 
     try:
-        dt = _parse_pos_frac(model, "dt")
-        u_scale = _parse_pos_frac(model, "u_scale")
-        w_max = _parse_pos_frac(model, "w_max")
-        goal_theta = _parse_pos_frac(model, "goal_theta")
-        goal_omega = _parse_pos_frac(model, "goal_omega")
-        stay_theta = _parse_pos_frac(model, "stay_theta")
-        stay_omega = _parse_pos_frac(model, "stay_omega")
-        start_theta = _parse_pos_frac(model, "start_theta")
-        start_omega = _parse_pos_frac(model, "start_omega")
-        delta = _parse_pos_frac(model, "delta", allow_zero=True)
+        if has_plan_plant:
+            assert isinstance(plant, dict)
+            dt = _parse_frac_pair(plant, "h_num", "h_den", label="plant.h")
+            substeps = plant.get("substeps", 4)
+            if not _is_strict_int(substeps) or substeps < 1:
+                raise ValueError("plant.substeps must be a positive int")
+            w_max = _parse_frac_pair(plant, "w_max_num", "w_max_den", label="plant.w_max")
+            delta = _parse_frac_pair(plant, "delta_num", "delta_den", allow_zero=True, label="plant.delta")
+            torques_num_raw = plant.get("torques_num")
+            if (
+                not isinstance(torques_num_raw, list)
+                or len(torques_num_raw) == 0
+                or not all(_is_strict_int(t) for t in torques_num_raw)
+            ):
+                raise ValueError("plant.torques_num must be non-empty list[int]")
+            if "torques_den" in plant:
+                td = plant["torques_den"]
+                if not _is_strict_int(td) or td <= 0:
+                    raise ValueError("plant.torques_den must be positive int")
+                u_scale = Fraction(1, td)
+            else:
+                u_scale = _parse_frac_pair(plant, "u_scale_num", "u_scale_den", label="plant.u_scale")
+            rho_theta = _parse_frac_pair(
+                plant, "rho_theta_num", "rho_theta_den", allow_zero=True, label="plant.rho_theta"
+            )
+            rho_omega = _parse_frac_pair(
+                plant, "rho_omega_num", "rho_omega_den", allow_zero=True, label="plant.rho_omega"
+            )
+            # Validate pinned pi bounds if specified in plant.
+            if "pi_lo_num" in plant or "pi_hi_num" in plant or "pi_den" in plant:
+                p_lo = _parse_frac_pair(plant, "pi_lo_num", "pi_den", label="plant.pi_lo")
+                p_hi = _parse_frac_pair(plant, "pi_hi_num", "pi_den", label="plant.pi_hi")
+                if p_lo != PI_LO or p_hi != PI_HI:
+                    raise ValueError(f"plant pi bounds [{p_lo}, {p_hi}] != pinned [{PI_LO}, {PI_HI}]")
+            q_flow_shift = plant.get("q_flow_shift", 30)
+            if not _is_strict_int(q_flow_shift) or q_flow_shift < 1:
+                raise ValueError("plant.q_flow_shift invalid")
+
+            if isinstance(grid, dict):
+                gn_th = grid.get("n_theta")
+                gn_om = grid.get("n_omega")
+                if gn_th is not None and (not _is_strict_int(gn_th) or gn_th <= 0):
+                    raise ValueError("grid.n_theta invalid")
+                if gn_om is not None and (not _is_strict_int(gn_om) or gn_om <= 0):
+                    raise ValueError("grid.n_omega invalid")
+                start_r = (
+                    _parse_frac_pair(grid, "start_radius_num", "start_radius_den", label="grid.start_radius")
+                    if "start_radius_num" in grid
+                    else Fraction(1, 20)
+                )
+                target_r = (
+                    _parse_frac_pair(grid, "target_radius_num", "target_radius_den", label="grid.target_radius")
+                    if "target_radius_num" in grid
+                    else Fraction(3, 20)
+                )
+                stay_r = (
+                    _parse_frac_pair(grid, "stay_radius_num", "stay_radius_den", label="grid.stay_radius")
+                    if "stay_radius_num" in grid
+                    else Fraction(3, 10)
+                )
+                start_theta = start_omega = start_r
+                goal_theta = goal_omega = target_r
+                stay_theta = stay_omega = stay_r
+            else:
+                gn_th = gn_om = None
+                start_theta = start_omega = Fraction(1, 20)
+                goal_theta = goal_omega = Fraction(3, 20)
+                stay_theta = stay_omega = Fraction(3, 10)
+        else:
+            assert isinstance(model, dict)
+            dt = _parse_frac_pair(model, "dt_num", "dt_den", label="model.dt")
+            substeps = model.get("substeps", 4)
+            if not _is_strict_int(substeps) or substeps < 1:
+                raise ValueError("model.substeps invalid")
+            u_scale = _parse_frac_pair(model, "u_scale_num", "u_scale_den", label="model.u_scale")
+            w_max = _parse_frac_pair(model, "w_max_num", "w_max_den", label="model.w_max")
+            goal_theta = _parse_frac_pair(model, "goal_theta_num", "goal_theta_den", label="model.goal_theta")
+            goal_omega = _parse_frac_pair(model, "goal_omega_num", "goal_omega_den", label="model.goal_omega")
+            stay_theta = _parse_frac_pair(model, "stay_theta_num", "stay_theta_den", label="model.stay_theta")
+            stay_omega = _parse_frac_pair(model, "stay_omega_num", "stay_omega_den", label="model.stay_omega")
+            start_theta = _parse_frac_pair(model, "start_theta_num", "start_theta_den", label="model.start_theta")
+            start_omega = _parse_frac_pair(model, "start_omega_num", "start_omega_den", label="model.start_omega")
+            delta = _parse_frac_pair(model, "delta_num", "delta_den", allow_zero=True, label="model.delta")
+            torques_num_raw = model.get("torques_num")
+            if (
+                not isinstance(torques_num_raw, list)
+                or len(torques_num_raw) == 0
+                or not all(_is_strict_int(t) for t in torques_num_raw)
+            ):
+                raise ValueError("model.torques_num must be non-empty list[int]")
+            if model.get("q_shift") != q_shift or model.get("m_trig") != m_trig:
+                raise ValueError("model.q_shift / m_trig disagrees with trig_table")
+            rt_q = model.get("rho_theta_q11")
+            rw_q = model.get("rho_omega_q11")
+            if not _is_strict_int(rt_q) or rt_q < 0:
+                raise ValueError("model.rho_theta_q11 invalid")
+            if not _is_strict_int(rw_q) or rw_q < 0:
+                raise ValueError("model.rho_omega_q11 invalid")
+            rho_theta = Fraction(rt_q, q_scale)
+            rho_omega = Fraction(rw_q, q_scale)
+            gn_th = gn_om = None
+            q_flow_shift = None
     except ValueError as exc:
         return None, False, [{"code": "SPEC_INVALID", "detail": str(exc)}]
 
     if stay_theta < goal_theta or stay_omega < goal_omega:
-        return None, False, [
-            {"code": "SPEC_INVALID", "detail": "stay box must contain goal box"}
-        ]
+        return None, False, [{"code": "SPEC_INVALID", "detail": "stay box must contain goal box"}]
     if stay_theta >= PI_LO:
-        return None, False, [
-            {"code": "SPEC_INVALID", "detail": "stay_theta must be strictly less than PI_LO"}
-        ]
+        return None, False, [{"code": "SPEC_INVALID", "detail": "stay_theta must be < PI_LO"}]
     if stay_omega > w_max:
-        return None, False, [
-            {"code": "SPEC_INVALID", "detail": "stay_omega must be <= w_max"}
-        ]
+        return None, False, [{"code": "SPEC_INVALID", "detail": "stay_omega must be <= w_max"}]
 
-    torques_num_raw = model.get("torques_num")
-    if (
-        not isinstance(torques_num_raw, list)
-        or len(torques_num_raw) == 0
-        or not all(_is_strict_int(t) for t in torques_num_raw)
-    ):
-        return None, False, [
-            {"code": "SPEC_INVALID", "detail": "model.torques_num must be non-empty list[int]"}
-        ]
     torques_num = tuple(torques_num_raw)
     torques = tuple(Fraction(t) * u_scale for t in torques_num)
+    n_actions = len(torques_num)
 
-    q_shift = model.get("q_shift")
-    m_trig = model.get("m_trig")
-    rho_theta_q11 = model.get("rho_theta_q11")
-    rho_omega_q11 = model.get("rho_omega_q11")
-    if not _is_strict_int(q_shift) or q_shift < 1 or q_shift > 30:
-        return None, False, [{"code": "SPEC_INVALID", "detail": "model.q_shift invalid"}]
-    if not _is_strict_int(m_trig) or m_trig <= 0:
-        return None, False, [{"code": "SPEC_INVALID", "detail": "model.m_trig invalid"}]
-    if not _is_strict_int(rho_theta_q11) or rho_theta_q11 < 0:
-        return None, False, [{"code": "SPEC_INVALID", "detail": "model.rho_theta_q11 invalid"}]
-    if not _is_strict_int(rho_omega_q11) or rho_omega_q11 < 0:
-        return None, False, [{"code": "SPEC_INVALID", "detail": "model.rho_omega_q11 invalid"}]
+    # Parse controller (`controller` Plan §2.5 OR legacy `network`).
+    ctrl = spec_dict.get("controller")
+    net = spec_dict.get("network")
+    if not isinstance(ctrl, dict) and not isinstance(net, dict):
+        return None, False, [{"code": "SPEC_INVALID", "detail": "missing controller or network dict"}]
 
-    # Network validation.
-    if net.get("q_shift") != q_shift:
-        return None, False, [
-            {"code": "NETWORK_INVALID", "detail": "network.q_shift disagrees with model.q_shift"}
-        ]
-    tie_break = net.get("tie_break")
-    if tie_break != "smallest_index":
-        return None, False, [
-            {
-                "code": "NETWORK_INVALID",
-                "detail": f"unsupported tie_break {tie_break!r}; expected 'smallest_index'",
-            }
-        ]
-    mirror_symmetric = net.get("mirror_symmetric", False)
-    if not isinstance(mirror_symmetric, bool):
-        return None, False, [
-            {"code": "NETWORK_INVALID", "detail": "network.mirror_symmetric must be bool"}
-        ]
+    dims: tuple[int, ...] = ()
+    layers_W: tuple[tuple[tuple[int, ...], ...], ...] = ()
+    layers_b: tuple[tuple[int, ...], ...] = ()
+    ctrl_payload: dict[str, Any] = {}
+    ibp_mode: str | None = None
+    declared_wc: int | None = None
 
-    dims_raw = net.get("dims")
-    layers_raw = net.get("layers")
-    if (
-        not isinstance(dims_raw, list)
-        or len(dims_raw) < 2
-        or not all(_is_strict_int(d) and d > 0 for d in dims_raw)
-    ):
-        return None, False, [
-            {"code": "NETWORK_INVALID", "detail": "network.dims must be list of >= 2 positive ints"}
-        ]
-    if dims_raw[0] != 3:
-        return None, False, [
-            {"code": "NETWORK_INVALID", "detail": f"network.dims[0] must be 3, got {dims_raw[0]}"}
-        ]
-    if dims_raw[-1] != len(torques_num):
-        return None, False, [
-            {
-                "code": "NETWORK_INVALID",
-                "detail": f"network.dims[-1]={dims_raw[-1]} != len(torques_num)={len(torques_num)}",
-            }
-        ]
-    if not isinstance(layers_raw, list) or len(layers_raw) != len(dims_raw) - 1:
-        return None, False, [
-            {"code": "NETWORK_INVALID", "detail": "network.layers length must equal len(dims)-1"}
-        ]
+    try:
+        if isinstance(ctrl, dict):
+            kind = ctrl.get("kind", "mlp_q411")
+            if kind not in ("mlp_q411", "hand_energy", "full_lut", "coarse_lut", "decision_tree"):
+                raise ValueError(f"unsupported controller.kind {kind!r}")
+            c_q = ctrl.get("q_shift", q_shift)
+            if c_q != q_shift:
+                raise ValueError("controller.q_shift disagrees with trig_table.q_shift")
+            tie_break = ctrl.get("tie_break", "smallest_index")
+            if tie_break != "smallest_index":
+                raise ValueError(f"unsupported tie_break {tie_break!r}")
+            mirror_paired = ctrl.get("mirror_paired", ctrl.get("mirror_symmetric", False))
+            if not isinstance(mirror_paired, bool):
+                raise ValueError("controller.mirror_paired must be bool")
+            ibp_raw = ctrl.get("ibp_mode")
+            if ibp_raw is not None:
+                if ibp_raw not in ("box_ibp", "per_m_ibp", "exact_enum"):
+                    raise ValueError(f"unsupported controller.ibp_mode {ibp_raw!r}")
+                ibp_mode = ibp_raw
+            if "weight_count" in ctrl and ctrl["weight_count"] is not None:
+                if not _is_strict_int(ctrl["weight_count"]) or ctrl["weight_count"] < 0:
+                    raise ValueError("controller.weight_count invalid")
+                declared_wc = ctrl["weight_count"]
 
-    layers_W: list[tuple[tuple[int, ...], ...]] = []
-    layers_b: list[tuple[int, ...]] = []
-    for li, layer in enumerate(layers_raw):
-        if not isinstance(layer, dict):
-            return None, False, [
-                {"code": "NETWORK_INVALID", "detail": f"layer {li} must be a dict"}
-            ]
-        W = layer.get("W")
-        b = layer.get("b")
-        n_in = dims_raw[li]
-        n_out = dims_raw[li + 1]
-        if not isinstance(W, list) or len(W) != n_out:
-            return None, False, [
-                {"code": "NETWORK_INVALID", "detail": f"layer {li} W row count != {n_out}"}
-            ]
-        if not isinstance(b, list) or len(b) != n_out or not all(_is_strict_int(v) for v in b):
-            return None, False, [
-                {"code": "NETWORK_INVALID", "detail": f"layer {li} b must be list[{n_out}] of ints"}
-            ]
-        parsed_rows: list[tuple[int, ...]] = []
-        for r, row in enumerate(W):
-            if not isinstance(row, list) or len(row) != n_in or not all(_is_strict_int(v) for v in row):
-                return None, False, [
-                    {
-                        "code": "NETWORK_INVALID",
-                        "detail": f"layer {li} W[{r}] must be list[{n_in}] of ints",
-                    }
-                ]
-            parsed_rows.append(tuple(row))
-        layers_W.append(tuple(parsed_rows))
-        layers_b.append(tuple(b))
+            payload = ctrl.get("payload")
+            if not isinstance(payload, dict):
+                # Allow inline fields directly on `controller` for convenience.
+                payload = ctrl
+            ctrl_payload = payload
+
+            if kind == "mlp_q411":
+                dims, layers_W, layers_b = _extract_mlp_layers(payload, n_actions)
+                weight_count = sum(len(r) for W in layers_W for r in W) + sum(len(b) for b in layers_b)
+                controller_bytes = 2 * weight_count
+                total_bytes_incl_trig = controller_bytes + 4 * m_trig
+            else:
+                weight_count, controller_bytes, total_bytes_incl_trig = _validate_s2_payload(
+                    kind, payload, n_actions, q_scale, m_trig
+                )
+        else:
+            assert isinstance(net, dict)
+            kind = "mlp_q411"
+            if net.get("q_shift") != q_shift:
+                raise ValueError("network.q_shift disagrees with trig_table.q_shift")
+            tie_break = net.get("tie_break", "smallest_index")
+            if tie_break != "smallest_index":
+                raise ValueError(f"unsupported tie_break {tie_break!r}")
+            mirror_paired = net.get("mirror_paired", net.get("mirror_symmetric", False))
+            if not isinstance(mirror_paired, bool):
+                raise ValueError("network.mirror_symmetric must be bool")
+            ibp_raw = net.get("ibp_mode")
+            if ibp_raw is not None:
+                if ibp_raw not in ("box_ibp", "per_m_ibp", "exact_enum"):
+                    raise ValueError(f"unsupported network.ibp_mode {ibp_raw!r}")
+                ibp_mode = ibp_raw
+            if "weight_count" in net and net["weight_count"] is not None:
+                if not _is_strict_int(net["weight_count"]) or net["weight_count"] < 0:
+                    raise ValueError("network.weight_count invalid")
+                declared_wc = net["weight_count"]
+            dims, layers_W, layers_b = _extract_mlp_layers(net, n_actions)
+            weight_count = sum(len(r) for W in layers_W for r in W) + sum(len(b) for b in layers_b)
+            controller_bytes = 2 * weight_count
+            total_bytes_incl_trig = controller_bytes + 4 * m_trig
+    except ValueError as exc:
+        return None, False, [{"code": "NETWORK_INVALID", "detail": str(exc)}]
 
     trig_ok = True
-    trig_violations: list[dict[str, Any]] = []
     if check_trig:
         trig_ok, trig_violations = verify_trig_table(spec_dict)
         if not trig_ok:
             return None, False, trig_violations
-    else:
-        if (
-            trig.get("m_trig") != m_trig
-            or trig.get("q_shift") != q_shift
-            or not isinstance(trig.get("sin"), list)
-            or not isinstance(trig.get("cos"), list)
-            or len(trig["sin"]) != m_trig
-            or len(trig["cos"]) != m_trig
-        ):
-            return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": "trig_table malformed"}]
+    sin_arr, cos_arr, conflict_err = _extract_trig_arrays(trig)
+    if (
+        conflict_err is not None
+        or not isinstance(sin_arr, list)
+        or not isinstance(cos_arr, list)
+        or len(sin_arr) != m_trig
+        or len(cos_arr) != m_trig
+    ):
+        return None, False, [{"code": "TRIG_TABLE_INVALID", "detail": conflict_err or "trig_table malformed"}]
 
-    q_scale = 1 << q_shift
     parsed = ParsedSpec(
         dt=dt,
+        substeps=substeps,
         u_scale=u_scale,
         torques_num=torques_num,
         torques=torques,
@@ -1205,22 +1730,32 @@ def parse_and_validate_spec(
         q_shift=q_shift,
         q_scale=q_scale,
         m_trig=m_trig,
-        rho_theta_q11=rho_theta_q11,
-        rho_omega_q11=rho_omega_q11,
-        rho_theta=Fraction(rho_theta_q11, q_scale),
-        sin_table=tuple(trig["sin"]),
-        cos_table=tuple(trig["cos"]),
-        dims=tuple(dims_raw),
-        layers_W=tuple(layers_W),
-        layers_b=tuple(layers_b),
+        rho_theta=rho_theta,
+        rho_omega=rho_omega,
+        sin_table=tuple(sin_arr),
+        cos_table=tuple(cos_arr),
+        grid_n_theta=gn_th,
+        grid_n_omega=gn_om,
+        has_plan_plant_block=has_plan_plant,
+        q_flow_shift=q_flow_shift,
+        controller_kind=kind,
+        ibp_mode=ibp_mode,
         tie_break=tie_break,
-        mirror_symmetric=mirror_symmetric,
+        mirror_paired=mirror_paired,
+        weight_count=weight_count,
+        controller_bytes=controller_bytes,
+        total_bytes_incl_trig=total_bytes_incl_trig,
+        declared_weight_count=declared_wc,
+        dims=dims,
+        layers_W=layers_W,
+        layers_b=layers_b,
+        controller_payload=ctrl_payload,
     )
     return parsed, trig_ok, []
 
 
 # ---------------------------------------------------------------------------
-# Section 5: Exact Q4.11 Network Semantics & Independent Action-Set Bounder
+# Section 5: Exact Q4.11 MLP Bounders & All 4 S2 Competitor Evaluators
 # ---------------------------------------------------------------------------
 
 
@@ -1266,7 +1801,7 @@ def infer_q411_exact(spec: ParsedSpec, s_q: int, c_q: int, w_q: int) -> int:
 
 
 class NetworkBounder:
-    """Precomputed exact integer network interval/difference-logit bounder + discrete oracle."""
+    """Precomputed exact integer MLP bounder supporting all Plan §2.4 & Checker B modes."""
 
     def __init__(self, spec: ParsedSpec) -> None:
         self.spec = spec
@@ -1274,10 +1809,11 @@ class NetworkBounder:
         self.n_layers = len(spec.layers_W)
         self.n_actions = spec.dims[-1]
 
-        # Precompute layer-0 sin/cos + bias contribution for each trig index m in 0..m_trig-1.
         W0 = spec.layers_W[0]
         b0 = spec.layers_b[0]
         h0 = len(W0)
+        self.w0_s: tuple[int, ...] = tuple(W0[r][0] for r in range(h0))
+        self.w0_c: tuple[int, ...] = tuple(W0[r][1] for r in range(h0))
         self.w0_omega: tuple[int, ...] = tuple(W0[r][2] for r in range(h0))
         q = spec.q_shift
         sin_t = spec.sin_table
@@ -1291,12 +1827,10 @@ class NetworkBounder:
             )
         self.base_m: tuple[tuple[int, ...], ...] = tuple(base_m)
 
-        # Precompute shifted biases for layers 1..L-1.
         self.shifted_b: tuple[tuple[int, ...], ...] = tuple(
             tuple(v << q for v in spec.layers_b[li]) for li in range(self.n_layers)
         )
 
-        # Precompute exact output difference rows (W_out[p] - W_out[k], (b_out[p] - b_out[k]) << q).
         W_out = spec.layers_W[-1]
         b_out = spec.layers_b[-1]
         d_in = len(W_out[0])
@@ -1333,6 +1867,27 @@ class NetworkBounder:
                     b_hi[r] = v
         return b_lo, b_hi
 
+    def sc_box_bounds(self, m_indices: tuple[int, ...]) -> tuple[int, int, int, int]:
+        """Exact `[s_lo, s_hi, c_lo, c_hi]` over `m in m_indices` for Plan §2.4 `box_ibp`."""
+        sin_t = self.spec.sin_table
+        cos_t = self.spec.cos_table
+        m0 = m_indices[0]
+        s_lo = s_hi = sin_t[m0]
+        c_lo = c_hi = cos_t[m0]
+        for idx in range(1, len(m_indices)):
+            m = m_indices[idx]
+            sv = sin_t[m]
+            cv = cos_t[m]
+            if sv < s_lo:
+                s_lo = sv
+            elif sv > s_hi:
+                s_hi = sv
+            if cv < c_lo:
+                c_lo = cv
+            elif cv > c_hi:
+                c_hi = cv
+        return (s_lo, s_hi, c_lo, c_hi)
+
     def _actions_from_penultimate(self, z_lo: list[int], z_hi: list[int]) -> tuple[int, ...]:
         """Exact output interval + difference-logit pruning with `smallest_index` tie-break."""
         W_out = self.spec.layers_W[-1]
@@ -1340,7 +1895,6 @@ class NetworkBounder:
         n_act = self.n_actions
         d_in = len(z_lo)
 
-        # Stage 1: fast per-action logit bounds [y_lo[k], y_hi[k]].
         y_lo = [0] * n_act
         y_hi = [0] * n_act
         for k in range(n_act):
@@ -1358,7 +1912,6 @@ class NetworkBounder:
             y_lo[k] = lo
             y_hi[k] = hi
 
-        # Quick elimination against the strongest lower bound.
         best_p = 0
         best_lo = y_lo[0]
         for p in range(1, n_act):
@@ -1371,7 +1924,6 @@ class NetworkBounder:
             if k == best_p:
                 candidates.append(k)
                 continue
-            # If best_p beats k strictly (or ties with best_p < k), k is impossible.
             if best_p < k:
                 if best_lo >= y_hi[k]:
                     continue
@@ -1383,7 +1935,6 @@ class NetworkBounder:
         if len(candidates) <= 1:
             return tuple(candidates)
 
-        # Stage 2: sharper exact difference-logit lower bounds lb(y_p - y_k) across all pairs.
         diff_W = self.diff_W
         diff_b = self.diff_b
         surviving: list[int] = []
@@ -1408,61 +1959,9 @@ class NetworkBounder:
                 surviving.append(k)
         return tuple(surviving)
 
-    def _actions_from_layer0_base(
-        self,
-        base_lo: list[int] | tuple[int, ...],
-        base_hi: list[int] | tuple[int, ...],
-        w_lo: int,
-        w_hi: int,
-    ) -> tuple[int, ...]:
-        """Exact integer interval propagation from layer-0 base bounds + `w_q in [w_lo, w_hi]`."""
+    def _actions_from_hidden_boxes(self, z_lo: list[int], z_hi: list[int]) -> tuple[int, ...]:
+        """Propagate exact integer IBP through hidden layers `1..L-2` and output layer `L-1`."""
         q = self.q
-        w0_om = self.w0_omega
-        h0 = len(w0_om)
-
-        if self.n_layers == 1:
-            # Direct linear layer [3, n_actions]: evaluate difference rows on exact box.
-            y_lo = [0] * h0
-            y_hi = [0] * h0
-            for r in range(h0):
-                w = w0_om[r]
-                if w >= 0:
-                    y_lo[r] = base_lo[r] + w * w_lo
-                    y_hi[r] = base_hi[r] + w * w_hi
-                else:
-                    y_lo[r] = base_lo[r] + w * w_hi
-                    y_hi[r] = base_hi[r] + w * w_lo
-            surviving: list[int] = []
-            for k in range(h0):
-                ruled_out = False
-                for p in range(h0):
-                    if p == k:
-                        continue
-                    lb = y_lo[p] - y_hi[k]
-                    if (p < k and lb >= 0) or (p > k and lb > 0):
-                        ruled_out = True
-                        break
-                if not ruled_out:
-                    surviving.append(k)
-            return tuple(surviving)
-
-        # Layer 0 (hidden + ReLU).
-        z_lo = [0] * h0
-        z_hi = [0] * h0
-        for r in range(h0):
-            w = w0_om[r]
-            if w >= 0:
-                acc_lo = base_lo[r] + w * w_lo
-                acc_hi = base_hi[r] + w * w_hi
-            else:
-                acc_lo = base_lo[r] + w * w_hi
-                acc_hi = base_hi[r] + w * w_lo
-            v_lo = acc_lo >> q
-            v_hi = acc_hi >> q
-            z_lo[r] = v_lo if v_lo > 0 else 0
-            z_hi[r] = v_hi if v_hi > 0 else 0
-
-        # Remaining hidden layers 1 .. n_layers - 2.
         for li in range(1, self.n_layers - 1):
             W = self.spec.layers_W[li]
             sb = self.shifted_b[li]
@@ -1488,8 +1987,111 @@ class NetworkBounder:
                 nz_hi[r] = v_hi if v_hi > 0 else 0
             z_lo = nz_lo
             z_hi = nz_hi
-
         return self._actions_from_penultimate(z_lo, z_hi)
+
+    def actions_box_ibp(
+        self,
+        s_lo: int,
+        s_hi: int,
+        c_lo: int,
+        c_hi: int,
+        w_lo: int,
+        w_hi: int,
+    ) -> tuple[int, ...]:
+        """Canonical Plan §2.4 `box_ibp`: exact integer IBP on 3D box `[s_lo,s_hi]x[c_lo,c_hi]x[w_lo,w_hi]`."""
+        if self.n_layers == 1:
+            return self._actions_from_penultimate([s_lo, c_lo, w_lo], [s_hi, c_hi, w_hi])
+
+        q = self.q
+        sb0 = self.shifted_b[0]
+        w0_s = self.w0_s
+        w0_c = self.w0_c
+        w0_om = self.w0_omega
+        h0 = len(w0_om)
+        z_lo = [0] * h0
+        z_hi = [0] * h0
+        for r in range(h0):
+            acc_lo = sb0[r]
+            acc_hi = acc_lo
+            ws = w0_s[r]
+            if ws >= 0:
+                acc_lo += ws * s_lo
+                acc_hi += ws * s_hi
+            else:
+                acc_lo += ws * s_hi
+                acc_hi += ws * s_lo
+            wc = w0_c[r]
+            if wc >= 0:
+                acc_lo += wc * c_lo
+                acc_hi += wc * c_hi
+            else:
+                acc_lo += wc * c_hi
+                acc_hi += wc * c_lo
+            ww = w0_om[r]
+            if ww >= 0:
+                acc_lo += ww * w_lo
+                acc_hi += ww * w_hi
+            else:
+                acc_lo += ww * w_hi
+                acc_hi += ww * w_lo
+            v_lo = acc_lo >> q
+            v_hi = acc_hi >> q
+            z_lo[r] = v_lo if v_lo > 0 else 0
+            z_hi[r] = v_hi if v_hi > 0 else 0
+
+        return self._actions_from_hidden_boxes(z_lo, z_hi)
+
+    def _actions_from_layer0_base(
+        self,
+        base_lo: list[int] | tuple[int, ...],
+        base_hi: list[int] | tuple[int, ...],
+        w_lo: int,
+        w_hi: int,
+    ) -> tuple[int, ...]:
+        q = self.q
+        w0_om = self.w0_omega
+        h0 = len(w0_om)
+
+        if self.n_layers == 1:
+            y_lo = [0] * h0
+            y_hi = [0] * h0
+            for r in range(h0):
+                w = w0_om[r]
+                if w >= 0:
+                    y_lo[r] = base_lo[r] + w * w_lo
+                    y_hi[r] = base_hi[r] + w * w_hi
+                else:
+                    y_lo[r] = base_lo[r] + w * w_hi
+                    y_hi[r] = base_hi[r] + w * w_lo
+            surviving: list[int] = []
+            for k in range(h0):
+                ruled_out = False
+                for p in range(h0):
+                    if p == k:
+                        continue
+                    lb = y_lo[p] - y_hi[k]
+                    if (p < k and lb >= 0) or (p > k and lb > 0):
+                        ruled_out = True
+                        break
+                if not ruled_out:
+                    surviving.append(k)
+            return tuple(surviving)
+
+        z_lo = [0] * h0
+        z_hi = [0] * h0
+        for r in range(h0):
+            w = w0_om[r]
+            if w >= 0:
+                acc_lo = base_lo[r] + w * w_lo
+                acc_hi = base_hi[r] + w * w_hi
+            else:
+                acc_lo = base_lo[r] + w * w_hi
+                acc_hi = base_hi[r] + w * w_lo
+            v_lo = acc_lo >> q
+            v_hi = acc_hi >> q
+            z_lo[r] = v_lo if v_lo > 0 else 0
+            z_hi[r] = v_hi if v_hi > 0 else 0
+        return self._actions_from_hidden_boxes(z_lo, z_hi)
 
     def actions_interval_box(
         self,
@@ -1498,7 +2100,7 @@ class NetworkBounder:
         w_lo: int,
         w_hi: int,
     ) -> tuple[int, ...]:
-        """Fast single-box exact integer interval + difference-logit bounder."""
+        """Fast layer-0 exact-`m` base interval + difference-logit bounder."""
         return self._actions_from_layer0_base(base_lo, base_hi, w_lo, w_hi)
 
     def actions_per_m_interval(
@@ -1507,7 +2109,7 @@ class NetworkBounder:
         w_lo: int,
         w_hi: int,
     ) -> tuple[int, ...]:
-        """Tighter per-trig-bin exact integer interval + difference-logit union."""
+        """Canonical Plan §2.4 `per_m_ibp`: exact union of 1D IBP per trig bin `m`."""
         found: set[int] = set()
         base_m = self.base_m
         for m in m_indices:
@@ -1523,7 +2125,7 @@ class NetworkBounder:
         w_lo: int,
         w_hi: int,
     ) -> tuple[int, ...]:
-        """Exact exhaustive discrete-input oracle over EVERY `(m, w_q)` in the cell."""
+        """Canonical Plan §2.4 `exact_enum`: exact union over every `(m, w_q)` in cell."""
         found: set[int] = set()
         q = self.q
         base_m = self.base_m
@@ -1584,41 +2186,494 @@ class NetworkBounder:
         *,
         mode: str = "hybrid",
         exact_enum_threshold: int = 256,
+        sc_box: tuple[int, int, int, int] | None = None,
     ) -> tuple[int, ...]:
         """Compute sound allowed actions in cell using chosen exact mode."""
+        if mode == "box_ibp":
+            if sc_box is None:
+                sc_box = self.sc_box_bounds(m_indices)
+            return self.actions_box_ibp(sc_box[0], sc_box[1], sc_box[2], sc_box[3], w_lo, w_hi)
         if mode == "interval":
             return self.actions_interval_box(base_lo, base_hi, w_lo, w_hi)
-        if mode == "per_m_interval":
+        if mode in ("per_m_ibp", "per_m_interval"):
             return self.actions_per_m_interval(m_indices, w_lo, w_hi)
-        if mode == "exact":
+        if mode in ("exact_enum", "exact"):
             return self.actions_exact_discrete(m_indices, w_lo, w_hi)
         if mode == "hybrid":
             acts = self.actions_interval_box(base_lo, base_hi, w_lo, w_hi)
             if len(acts) <= 1:
                 return acts
-            # Refine with per-m exact integer intervals first.
             acts = self.actions_per_m_interval(m_indices, w_lo, w_hi)
             if len(acts) <= 1:
                 return acts
-            # If discrete input set is small, run exact exhaustive oracle for sharpest set.
             if len(m_indices) * (w_hi - w_lo + 1) <= exact_enum_threshold:
                 return self.actions_exact_discrete(m_indices, w_lo, w_hi)
             return acts
         raise ValueError(f"Unknown action_mode {mode!r}")
 
 
+# --- S2 Competitor Validation & Exact Action-Set Evaluators (Plan §4) ---
+
+
+def _decode_lut_flat(
+    payload: dict[str, Any],
+    expected_len: int,
+    n_actions: int,
+) -> tuple[int, ...]:
+    """Decode a LUT from 2D `actions`/`table`, flat list, hex nibbles, or base64 bytes."""
+    if "actions" in payload or "table" in payload:
+        raw = payload["actions"] if "actions" in payload else payload["table"]
+        if isinstance(raw, list) and raw and isinstance(raw[0], list):
+            flat = [int(v) for row in raw for v in row]
+            if not all(_is_strict_int(v) and 0 <= v < n_actions for row in raw for v in row):
+                raise ValueError("LUT 2D entry out of action range")
+        elif isinstance(raw, list):
+            if not all(_is_strict_int(v) and 0 <= v < n_actions for v in raw):
+                raise ValueError("LUT 1D entry out of action range")
+            flat = list(raw)
+        else:
+            raise ValueError("LUT actions/table must be list or 2D list")
+        if len(flat) != expected_len:
+            raise ValueError(f"LUT length {len(flat)} != expected {expected_len}")
+        return tuple(flat)
+
+    if "packed_hex" in payload or "packed_b64" in payload:
+        if "packed_hex" in payload:
+            b = bytes.fromhex(payload["packed_hex"])
+        else:
+            b = base64.b64decode(payload["packed_b64"])
+        bits = payload.get("bits_per_entry", 4)
+        if bits == 4:
+            vals: list[int] = []
+            for byte in b:
+                vals.append(byte & 0x0F)
+                if len(vals) < expected_len:
+                    vals.append((byte >> 4) & 0x0F)
+                if len(vals) >= expected_len:
+                    break
+            if len(vals) != expected_len or any(v >= n_actions for v in vals):
+                raise ValueError("packed 4-bit LUT length or action index invalid")
+            return tuple(vals)
+        if bits == 8:
+            if len(b) != expected_len or any(v >= n_actions for v in b):
+                raise ValueError("packed 8-bit LUT length or action index invalid")
+            return tuple(b)
+        raise ValueError(f"unsupported bits_per_entry {bits!r}")
+
+    raise ValueError("LUT payload missing actions, table, packed_hex, or packed_b64")
+
+
+_TREE_FEATURE_MAP = {
+    0: 0,
+    1: 1,
+    2: 2,
+    3: 3,
+    "m": 0,
+    "s_q": 1,
+    "sin_q": 1,
+    "sin": 1,
+    "c_q": 2,
+    "cos_q": 2,
+    "cos": 2,
+    "w_q": 3,
+    "omega_q": 3,
+    "omega": 3,
+}
+
+
+def _normalize_decision_tree(
+    payload: dict[str, Any],
+    n_actions: int,
+) -> tuple[tuple[tuple[int, int, int, int], ...], int, int, bool]:
+    """Normalize decision tree to flat array `(feat, thresh, left, right)`.
+
+    Leaf encoded as `feat == -1`, `thresh == action_idx`, `left == -1`, `right == -1`.
+    Returns `(nodes, n_leaves, n_internal, uses_trig)`.
+    """
+    nodes: list[tuple[int, int, int, int]] = []
+    uses_trig = False
+    n_leaves = 0
+    n_internal = 0
+
+    if "nodes" in payload:
+        raw_nodes = payload["nodes"]
+        if not isinstance(raw_nodes, list) or not raw_nodes:
+            raise ValueError("decision_tree.nodes must be a non-empty list")
+        n_tot = len(raw_nodes)
+        for idx, nd in enumerate(raw_nodes):
+            if isinstance(nd, dict):
+                if "action" in nd and nd["action"] is not None:
+                    act = nd["action"]
+                    if not _is_strict_int(act) or not (0 <= act < n_actions):
+                        raise ValueError(f"tree leaf {idx} invalid action {act!r}")
+                    nodes.append((-1, act, -1, -1))
+                    n_leaves += 1
+                else:
+                    feat_raw = nd.get("feature")
+                    if isinstance(feat_raw, bool) or feat_raw not in _TREE_FEATURE_MAP:
+                        raise ValueError(f"tree node {idx} invalid feature {feat_raw!r}")
+                    feat = _TREE_FEATURE_MAP[feat_raw]
+                    if feat in (1, 2):
+                        uses_trig = True
+                    thresh = nd.get("threshold")
+                    left = nd.get("left")
+                    right = nd.get("right")
+                    if (
+                        not _is_strict_int(thresh)
+                        or not _is_strict_int(left)
+                        or not _is_strict_int(right)
+                        or not (0 <= left < n_tot)
+                        or not (0 <= right < n_tot)
+                    ):
+                        raise ValueError(f"tree node {idx} invalid threshold/children")
+                    nodes.append((feat, thresh, left, right))
+                    n_internal += 1
+            else:
+                raise ValueError(f"tree node {idx} must be a dict")
+    elif "root" in payload or "tree" in payload or "action" in payload or "feature" in payload:
+        root_obj = payload.get("root", payload.get("tree", payload))
+
+        def _walk(obj: Any) -> int:
+            nonlocal uses_trig, n_leaves, n_internal
+            if not isinstance(obj, dict):
+                raise ValueError("nested tree node must be a dict")
+            my_idx = len(nodes)
+            nodes.append((-1, 0, -1, -1))
+            if "action" in obj and obj["action"] is not None and "feature" not in obj:
+                act = obj["action"]
+                if not _is_strict_int(act) or not (0 <= act < n_actions):
+                    raise ValueError(f"invalid leaf action {act!r}")
+                nodes[my_idx] = (-1, act, -1, -1)
+                n_leaves += 1
+                return my_idx
+            feat_raw = obj.get("feature")
+            if isinstance(feat_raw, bool) or feat_raw not in _TREE_FEATURE_MAP:
+                raise ValueError(f"invalid tree feature {feat_raw!r}")
+            feat = _TREE_FEATURE_MAP[feat_raw]
+            if feat in (1, 2):
+                uses_trig = True
+            thresh = obj.get("threshold")
+            if not _is_strict_int(thresh):
+                raise ValueError(f"tree threshold must be int, got {thresh!r}")
+            left_idx = _walk(obj.get("left"))
+            right_idx = _walk(obj.get("right"))
+            nodes[my_idx] = (feat, thresh, left_idx, right_idx)
+            n_internal += 1
+            return my_idx
+
+        _walk(root_obj)
+    else:
+        raise ValueError("decision_tree payload missing nodes/root/tree")
+
+    # Verify acyclicity from root 0.
+    state = [0] * len(nodes)  # 0=unvisited, 1=visiting, 2=done
+
+    def _dfs(u: int) -> None:
+        state[u] = 1
+        feat, _thr, left, right = nodes[u]
+        if feat != -1:
+            for ch in (left, right):
+                if state[ch] == 1:
+                    raise ValueError("decision_tree contains a cycle")
+                if state[ch] == 0:
+                    _dfs(ch)
+        state[u] = 2
+
+    _dfs(0)
+    return tuple(nodes), n_leaves, n_internal, uses_trig
+
+
+def _validate_s2_payload(
+    kind: str,
+    payload: dict[str, Any],
+    n_actions: int,
+    q_scale: int,
+    m_trig: int,
+) -> tuple[int, int, int]:
+    """Validate S2 competitor payload and return `(param_count, controller_bytes, total_bytes_incl_trig)`."""
+    trig_bytes = 4 * m_trig
+    if kind == "hand_energy":
+        # Validate exact rational parameters (Plan §4 Competitor 1).
+        _parse_optional_frac_from_payload(payload, "c_catch", q_scale, default=Fraction(9, 10))
+        _parse_optional_frac_from_payload(payload, "w_catch", q_scale, default=Fraction(1, 2), allow_neg=False)
+        _parse_optional_frac_from_payload(payload, "e_catch", q_scale, default=Fraction(10), allow_neg=False)
+        _parse_optional_frac_from_payload(payload, "kp", q_scale, default=Fraction(2))
+        _parse_optional_frac_from_payload(payload, "kd", q_scale, default=Fraction(8, 5))
+        _parse_optional_frac_from_payload(payload, "c_kick", q_scale, default=Fraction(95, 100))
+        _parse_optional_frac_from_payload(payload, "w_kick", q_scale, default=Fraction(1, 10), allow_neg=False)
+        if "kick_action" in payload:
+            ka = payload["kick_action"]
+            if not _is_strict_int(ka) or not (0 <= ka < n_actions):
+                raise ValueError("hand_energy.kick_action invalid")
+        else:
+            _parse_optional_frac_from_payload(payload, "u_kick", q_scale, default=Fraction(4, 10))
+        _parse_optional_frac_from_payload(payload, "ke", q_scale, default=Fraction(1))
+        _parse_optional_frac_from_payload(payload, "e_ref", q_scale, default=Fraction(0))
+        pump_mode = payload.get("pump_mode", "sign")
+        if pump_mode not in ("sign", "proportional", "linear"):
+            raise ValueError(f"unsupported hand_energy.pump_mode {pump_mode!r}")
+        return 9, 18, 18 + trig_bytes
+
+    if kind in ("full_lut", "coarse_lut"):
+        nt = payload.get("n_theta", payload.get("c_theta"))
+        nw = payload.get("n_omega", payload.get("c_omega"))
+        if not _is_strict_int(nt) or nt <= 0 or not _is_strict_int(nw) or nw <= 0:
+            raise ValueError(f"{kind} requires positive int n_theta/n_omega (or c_theta/c_omega)")
+        mirror_half = bool(payload.get("mirror_half", False))
+        stored_n_theta = nt // 2 if mirror_half and payload.get("mirror_axis", "theta") == "theta" else nt
+        stored_n_omega = nw // 2 if mirror_half and payload.get("mirror_axis", "theta") == "omega" else nw
+        if mirror_half and (
+            (payload.get("mirror_axis", "theta") == "theta" and nt % 2 != 0)
+            or (payload.get("mirror_axis", "theta") == "omega" and nw % 2 != 0)
+        ):
+            raise ValueError(f"{kind} mirror_half requires even axis dimension")
+        expected = stored_n_theta * stored_n_omega
+        _decode_lut_flat(payload, expected, n_actions)
+        bits = payload.get("bits_per_entry", 8 if ("actions" in payload or "table" in payload) else 4)
+        c_bytes = (expected * bits + 7) // 8
+        # Direct (m, w_q) indexing requires ZERO trig table bytes (Plan §4).
+        return expected, c_bytes, c_bytes
+
+    if kind == "decision_tree":
+        _nodes, n_leaves, n_internal, uses_trig = _normalize_decision_tree(payload, n_actions)
+        params = 4 * n_internal + n_leaves
+        c_bytes = 6 * n_internal + n_leaves
+        return params, c_bytes, c_bytes + (trig_bytes if uses_trig else 0)
+
+    raise ValueError(f"unknown S2 controller kind {kind!r}")
+
+
+class S2ControllerEvaluator:
+    """Exact integer / exact rational cell action-set evaluator for all 4 S2 competitor kinds."""
+
+    def __init__(self, spec: ParsedSpec) -> None:
+        self.spec = spec
+        self.kind = spec.controller_kind
+        self.n_actions = len(spec.torques)
+        p = spec.controller_payload
+        q_scale = spec.q_scale
+
+        if self.kind == "hand_energy":
+            self.c_catch = _parse_optional_frac_from_payload(p, "c_catch", q_scale, default=Fraction(9, 10))
+            self.w_catch = _parse_optional_frac_from_payload(
+                p, "w_catch", q_scale, default=Fraction(1, 2), allow_neg=False
+            )
+            self.e_catch = _parse_optional_frac_from_payload(
+                p, "e_catch", q_scale, default=Fraction(10), allow_neg=False
+            )
+            self.kp = _parse_optional_frac_from_payload(p, "kp", q_scale, default=Fraction(2))
+            self.kd = _parse_optional_frac_from_payload(p, "kd", q_scale, default=Fraction(8, 5))
+            self.c_kick = _parse_optional_frac_from_payload(p, "c_kick", q_scale, default=Fraction(95, 100))
+            self.w_kick = _parse_optional_frac_from_payload(
+                p, "w_kick", q_scale, default=Fraction(1, 10), allow_neg=False
+            )
+            self.kick_action: int | None = p.get("kick_action")
+            self.u_kick = (
+                spec.torques[self.kick_action]
+                if self.kick_action is not None
+                else _parse_optional_frac_from_payload(p, "u_kick", q_scale, default=Fraction(4, 10))
+            )
+            self.ke = _parse_optional_frac_from_payload(p, "ke", q_scale, default=Fraction(1))
+            self.e_ref = _parse_optional_frac_from_payload(p, "e_ref", q_scale, default=Fraction(0))
+            self.pump_mode = p.get("pump_mode", "sign")
+            self._torques = spec.torques
+            # Precompute exact pure-integer constants for fast zero-Fraction inner loop.
+            self._wn = spec.w_max.numerator
+            self._wd = spec.w_max.denominator
+            self._e_den = 2 * self._wd * self._wd * q_scale * q_scale
+            self._e_c_coeff = 2 * self._wd * self._wd * q_scale
+            self._kick_idx = (
+                self.kick_action
+                if self.kick_action is not None
+                else self._nearest_torque_index_frac(self.u_kick)
+            )
+            self._torques_sorted = all(
+                self._torques[i] <= self._torques[i + 1] for i in range(self.n_actions - 1)
+            )
+            self._torque_mids: tuple[tuple[int, int], ...] = tuple(
+                ((self._torques[i] + self._torques[i + 1]) / 2).as_integer_ratio()
+                for i in range(self.n_actions - 1)
+            )
+            # Precompute exact linear denominators for PD and pumping modes.
+            self._pd_s_num, self._pd_s_den = (-self.kp / q_scale).as_integer_ratio()
+            self._pd_w_num, self._pd_w_den = (-self.kd * spec.w_max / q_scale).as_integer_ratio()
+            self._pd_den = self._pd_s_den * self._pd_w_den
+            self._pd_s_scale = self._pd_s_num * self._pd_w_den
+            self._pd_w_scale = self._pd_w_num * self._pd_s_den
+            self._ke_n, self._ke_d = self.ke.as_integer_ratio()
+            self._eref_n, self._eref_d = self.e_ref.as_integer_ratio()
+            self._pump_den_sign = self._ke_d * self._e_den * self._eref_d
+            self._pump_den_prop = self._pump_den_sign * self._wd * q_scale
+        elif self.kind in ("full_lut", "coarse_lut"):
+            self.lut_nt = int(p.get("n_theta", p.get("c_theta")))
+            self.lut_nw = int(p.get("n_omega", p.get("c_omega")))
+            self.oracle_mode = bool(p.get("oracle", False)) or (p.get("sensor_rounded") is False)
+            self.mirror_half = bool(p.get("mirror_half", False))
+            self.mirror_axis = str(p.get("mirror_axis", "theta"))
+            self.stored_nt = self.lut_nt // 2 if (self.mirror_half and self.mirror_axis == "theta") else self.lut_nt
+            self.stored_nw = self.lut_nw // 2 if (self.mirror_half and self.mirror_axis == "omega") else self.lut_nw
+            self.lut_flat = _decode_lut_flat(p, self.stored_nt * self.stored_nw, self.n_actions)
+        elif self.kind == "decision_tree":
+            nodes, _nl, _ni, _ut = _normalize_decision_tree(p, self.n_actions)
+            self.tree_nodes = nodes
+        else:
+            raise ValueError(f"S2ControllerEvaluator does not handle kind={self.kind!r}")
+
+    def _nearest_torque_index_frac(self, u_des: Fraction) -> int:
+        best_k = 0
+        best_d = abs(self._torques[0] - u_des)
+        for k in range(1, self.n_actions):
+            d = abs(self._torques[k] - u_des)
+            if d < best_d:
+                best_d = d
+                best_k = k
+        return best_k
+
+    def _nearest_torque_index_rat(self, u_num: int, u_den: int) -> int:
+        """Smallest action index minimizing |torques[k] - u_num/u_den| (pure int, u_den > 0)."""
+        if self._torques_sorted:
+            # Strict <= gives exact smallest_index on midpoint ties.
+            for k, (m_n, m_d) in enumerate(self._torque_mids):
+                if u_num * m_d <= m_n * u_den:
+                    return k
+            return self.n_actions - 1
+        return self._nearest_torque_index_frac(Fraction(u_num, u_den))
+
+    def _eval_hand_energy_point(self, m: int, w_q: int) -> int:
+        q_s = self.spec.q_scale
+        s_q = self.spec.sin_table[m]
+        c_q = self.spec.cos_table[m]
+        wn = self._wn
+        wd = self._wd
+        abs_wq = -w_q if w_q < 0 else w_q
+
+        # energy = e_num / e_den exact.
+        w_term = wn * w_q
+        e_num = w_term * w_term + self._e_c_coeff * (c_q - q_s)
+        abs_e_num = -e_num if e_num < 0 else e_num
+
+        if (
+            c_q * self.c_catch.denominator >= self.c_catch.numerator * q_s
+            and abs_wq * wn * self.w_catch.denominator <= self.w_catch.numerator * wd * q_s
+            and abs_e_num * self.e_catch.denominator <= self.e_catch.numerator * self._e_den
+        ):
+            u_num = self._pd_s_scale * s_q + self._pd_w_scale * w_q
+            return self._nearest_torque_index_rat(u_num, self._pd_den)
+
+        if (
+            c_q * self.c_kick.denominator <= -self.c_kick.numerator * q_s
+            and abs_wq * wn * self.w_kick.denominator <= self.w_kick.numerator * wd * q_s
+        ):
+            return self._kick_idx
+
+        # Energy pumping with pinned sign(0) = 0 (Plan §4).
+        de_num = e_num * self._eref_d - self._eref_n * self._e_den
+        if self.pump_mode == "sign":
+            sgn = 1 if w_q > 0 else (-1 if w_q < 0 else 0)
+            return self._nearest_torque_index_rat(-self._ke_n * de_num * sgn, self._pump_den_sign)
+        return self._nearest_torque_index_rat(-self._ke_n * de_num * wn * w_q, self._pump_den_prop)
+
+    def _lut_lookup(self, ci: int, cj: int) -> int:
+        if not self.mirror_half:
+            return self.lut_flat[ci * self.lut_nw + cj]
+        if self.mirror_axis == "theta":
+            if ci < self.stored_nt:
+                return self.lut_flat[ci * self.lut_nw + cj]
+            mi = self.lut_nt - 1 - ci
+            mj = self.lut_nw - 1 - cj
+            return (self.n_actions - 1) - self.lut_flat[mi * self.lut_nw + mj]
+        if cj < self.stored_nw:
+            return self.lut_flat[ci * self.stored_nw + cj]
+        mi = self.lut_nt - 1 - ci
+        mj = self.lut_nw - 1 - cj
+        return (self.n_actions - 1) - self.lut_flat[mi * self.stored_nw + mj]
+
+    def _tree_actions_for_m(self, m: int, w_lo: int, w_hi: int) -> set[int]:
+        """Exact leaf union for fixed `(m, s_q, c_q)` and integer range `w_q in [w_lo, w_hi]`."""
+        s_q = self.spec.sin_table[m]
+        c_q = self.spec.cos_table[m]
+        fixed = (m, s_q, c_q)
+        nodes = self.tree_nodes
+        found: set[int] = set()
+        stack: list[tuple[int, int, int]] = [(0, w_lo, w_hi)]
+        while stack:
+            idx, lo, hi = stack.pop()
+            feat, thr, left, right = nodes[idx]
+            if feat == -1:
+                found.add(thr)
+                continue
+            if feat < 3:
+                if fixed[feat] <= thr:
+                    stack.append((left, lo, hi))
+                else:
+                    stack.append((right, lo, hi))
+            else:
+                if hi <= thr:
+                    stack.append((left, lo, hi))
+                elif lo > thr:
+                    stack.append((right, lo, hi))
+                else:
+                    stack.append((left, lo, thr))
+                    stack.append((right, thr + 1, hi))
+        return found
+
+    def allowed_actions_for_cell(
+        self,
+        i: int,
+        j: int,
+        n_theta: int,
+        n_omega: int,
+        m_indices: tuple[int, ...],
+        w_lo: int,
+        w_hi: int,
+    ) -> tuple[int, ...]:
+        if self.kind == "hand_energy":
+            found: set[int] = set()
+            for m in m_indices:
+                for w_q in range(w_lo, w_hi + 1):
+                    found.add(self._eval_hand_energy_point(m, w_q))
+                    if len(found) == self.n_actions:
+                        return tuple(range(self.n_actions))
+            return tuple(sorted(found))
+
+        if self.kind in ("full_lut", "coarse_lut"):
+            if self.oracle_mode and self.lut_nt == n_theta and self.lut_nw == n_omega:
+                return (self._lut_lookup(i, j),)
+            q = self.spec.q_scale
+            two_q = 2 * q
+            m_trig = self.spec.m_trig
+            ci_set = {(m * self.lut_nt) // m_trig for m in m_indices}
+            cj_lo = max(0, min(self.lut_nw - 1, ((w_lo + q) * self.lut_nw) // two_q))
+            cj_hi = max(0, min(self.lut_nw - 1, ((w_hi + q) * self.lut_nw) // two_q))
+            found_lut: set[int] = set()
+            for ci in ci_set:
+                for cj in range(cj_lo, cj_hi + 1):
+                    found_lut.add(self._lut_lookup(ci, cj))
+                    if len(found_lut) == self.n_actions:
+                        return tuple(range(self.n_actions))
+            return tuple(sorted(found_lut))
+
+        if self.kind == "decision_tree":
+            found_t: set[int] = set()
+            for m in m_indices:
+                found_t.update(self._tree_actions_for_m(m, w_lo, w_hi))
+                if len(found_t) == self.n_actions:
+                    return tuple(range(self.n_actions))
+            return tuple(sorted(found_t))
+
+        raise ValueError(f"Unsupported kind {self.kind!r}")
+
+
 # ---------------------------------------------------------------------------
-# Section 6: Exact Grid Geometry, Sensor Bins & Cyclic Wrap-Around Mapping
+# Section 6: Exact Grid Geometry, Unclamped Sensor Ranges & Packed Digests
 # ---------------------------------------------------------------------------
 
 
 def cell_theta_alpha(i: int, n_theta: int) -> tuple[Fraction, Fraction]:
-    """Exact rational coefficients `(alpha_lo, alpha_hi)` where theta = alpha * pi."""
     return (Fraction(-1) + Fraction(2 * i, n_theta), Fraction(-1) + Fraction(2 * (i + 1), n_theta))
 
 
 def cell_theta_box_d(i: int, n_theta: int) -> tuple[int, int]:
-    """Outward-rounded dyadic radian box `[th_lo_d, th_hi_d]` for theta-cell `i`."""
     a_lo, a_hi = cell_theta_alpha(i, n_theta)
     th_lo = a_lo * (PI_HI if a_lo < 0 else PI_LO)
     th_hi = a_hi * (PI_HI if a_hi > 0 else PI_LO)
@@ -1636,48 +2691,27 @@ def cell_omega_box_d(j: int, n_omega: int, w_max: Fraction) -> tuple[int, int]:
 
 
 def trig_bins_for_theta_cell(spec: ParsedSpec, i: int, n_theta: int) -> tuple[int, ...]:
-    """All cyclic trig-table indices `m` touching `[theta_lo - rho_theta, theta_hi + rho_theta]`.
-
-    Uses exact rational arithmetic with outward `PI_LO` in the denominator of
-    `rho_theta / (2*pi)` so the index interval strictly encloses the true
-    perturbed angle interval whenever `rho_theta > 0`.
-    """
+    """Exact Plan §2.4 reachable trig-table indices `M_cell(i)`."""
     m_trig = spec.m_trig
-    # Unperturbed normalized bin coordinate u in [i*m_trig/n_theta, (i+1)*m_trig/n_theta].
-    u_base_lo = Fraction(i * m_trig, n_theta)
-    u_base_hi = Fraction((i + 1) * m_trig, n_theta)
-    if spec.rho_theta > 0:
-        pad = (spec.rho_theta * m_trig) / (2 * PI_LO)
-        u_min = u_base_lo - pad
-        u_max = u_base_hi + pad
-        # Since PI_LO < pi strictly and rho_theta > 0, u_min < u_true < u_max strictly.
-        m_lo = _frac_floor(u_min)
-        m_hi = _frac_ceil(u_max) - 1
-    else:
-        # Zero sensor noise: closed cell [u_base_lo, u_base_hi].
-        m_lo = _frac_floor(u_base_lo)
-        m_hi = _frac_floor(u_base_hi)
-        if u_base_lo.denominator == 1:
-            # Exact boundary could tie-break to m_lo - 1 under nearest-center lookup.
-            m_lo -= 1
+    pad = spec.rho_theta / (2 * PI_LO)
+    m_lo = _frac_floor(m_trig * (Fraction(i, n_theta) - pad))
+    m_hi = _frac_floor(m_trig * (Fraction(i + 1, n_theta) + pad))
     if m_hi - m_lo + 1 >= m_trig:
         return tuple(range(m_trig))
     return tuple(sorted({m % m_trig for m in range(m_lo, m_hi + 1)}))
 
 
 def omega_q_range_for_cell(spec: ParsedSpec, j: int, n_omega: int) -> tuple[int, int]:
-    """Exact integer range `[w_lo, w_hi]` clamped to `[-Q, Q]` for omega in cell `j` +- rho_omega.
+    """Exact UNCLAMPED quantized velocity range `[w_q_min(j), w_q_max(j)]` (Locked Plan §2.4).
 
-    Outward floor/ceil covers every possible ADC quantization convention
-    (round-to-nearest, floor, ceil, truncation) simultaneously.
+    Unclamped: at `|omega| = W` with `rho_omega = 1/2048` and `q_shift = 11`,
+    reaches `[-2049, +2049]`, closing the boundary-clamping exploit.
     """
-    Q = spec.q_scale
-    rho = spec.rho_omega_q11
-    # r_lo = -Q + (2*Q*j) / n_omega, r_hi = -Q + (2*Q*(j+1)) / n_omega
-    r_lo_floor = -Q + (2 * Q * j) // n_omega
-    r_hi_ceil = -Q + (2 * Q * (j + 1) + n_omega - 1) // n_omega
-    w_lo = max(-Q, r_lo_floor - rho)
-    w_hi = min(Q, r_hi_ceil + rho)
+    q_s = spec.q_scale
+    norm_lo = Fraction(-1) + Fraction(2 * j, n_omega)
+    norm_hi = Fraction(-1) + Fraction(2 * (j + 1), n_omega)
+    w_lo = _frac_floor(q_s * (norm_lo - spec.rho_omega))
+    w_hi = _frac_ceil(q_s * (norm_hi + spec.rho_omega))
     return (w_lo, w_hi)
 
 
@@ -1690,22 +2724,14 @@ def map_endpoint_box_to_cells(
     n_omega: int,
     w_max: Fraction,
 ) -> tuple[bool, int, int, int, int]:
-    """Map dyadic endpoint box to `(in_bounds, i_lo_unwrapped, i_hi_unwrapped, j_lo, j_hi)`.
-
-    - `in_bounds` is False iff `[end_om_lo, end_om_hi]` exits `[-w_max, +w_max]`.
-    - `i_lo_unwrapped .. i_hi_unwrapped` are unwrapped cyclic indices; target
-      theta cells are `{(k % n_theta) for k in range(i_lo, i_hi + 1)}` (or all
-      `0..n_theta-1` if `i_hi - i_lo + 1 >= n_theta`).
-    """
+    """Map 40-bit dyadic endpoint box to `(in_bounds, i_lo, i_hi, j_lo, j_hi)`."""
     w_n = w_max.numerator
     w_d = w_max.denominator
     sc = DYADIC_SCALE
 
-    # Exact integer out-of-bounds check on omega.
     if end_om_lo_d * w_d < -w_n * sc or end_om_hi_d * w_d > w_n * sc:
         return (False, 0, -1, 0, -1)
 
-    # Exact omega cell indices.
     om_den = 2 * w_n * sc
     j_lo = ((end_om_lo_d * w_d + w_n * sc) * n_omega) // om_den
     j_hi = ((end_om_hi_d * w_d + w_n * sc) * n_omega) // om_den
@@ -1718,10 +2744,8 @@ def map_endpoint_box_to_cells(
     elif j_hi >= n_omega:
         j_hi = n_omega - 1
 
-    # Exact unwrapped cyclic theta cell indices using outward [PI_LO, PI_HI].
     pi_den_lo = PI_HI_NUM if end_th_lo_d >= 0 else PI_LO_NUM
     pi_den_hi = PI_LO_NUM if end_th_hi_d >= 0 else PI_HI_NUM
-
     i_lo = (end_th_lo_d * n_theta * PI_DEN + pi_den_lo * n_theta * sc) // (2 * pi_den_lo * sc)
     i_hi = (end_th_hi_d * n_theta * PI_DEN + pi_den_hi * n_theta * sc) // (2 * pi_den_hi * sc)
     return (True, i_lo, i_hi, j_lo, j_hi)
@@ -1743,7 +2767,6 @@ def tube_in_stay_box(
     stay_theta: Fraction,
     stay_omega: Fraction,
 ) -> bool:
-    """Exact integer check that continuous-time tube stays in `[-stay_theta, stay_theta] x [-stay_omega, stay_omega]`."""
     st_n, st_d = stay_theta.numerator, stay_theta.denominator
     sw_n, sw_d = stay_omega.numerator, stay_omega.denominator
     sc = DYADIC_SCALE
@@ -1760,12 +2783,7 @@ def classify_grid_regions(
     n_theta: int,
     n_omega: int,
 ) -> dict[str, set[tuple[int, int]]]:
-    """Compute exact inner/outer cell sets for start, goal, and stay regions.
-
-    Soundness directions:
-      - `goal_inner`, `stay_inner`: INNER (PI_HI, guaranteed wholly inside box).
-      - `goal_outer`, `start_outer`: OUTER (PI_LO, covers every cell touching box).
-    """
+    """Compute exact Locked Plan §2.4 regions (`StartCells`, `TargetCells`, `TargetHitCells`, `StayOuterCells`)."""
     th_goal_in = [False] * n_theta
     th_goal_out = [False] * n_theta
     th_stay_in = [False] * n_theta
@@ -1774,20 +2792,16 @@ def classify_grid_regions(
     for i in range(n_theta):
         a_lo, a_hi = cell_theta_alpha(i, n_theta)
         max_abs_a = max(abs(a_lo), abs(a_hi))
-        # Inner bounds (conservative with PI_HI).
         if max_abs_a * PI_HI <= spec.goal_theta:
             th_goal_in[i] = True
         if max_abs_a * PI_HI <= spec.stay_theta:
             th_stay_in[i] = True
-        # Outer bound for goal box [-goal_theta, +goal_theta].
-        th_lo_out = a_lo * (PI_HI if a_lo < 0 else PI_LO)
-        th_hi_out = a_hi * (PI_HI if a_hi > 0 else PI_LO)
-        if th_lo_out <= spec.goal_theta and th_hi_out >= -spec.goal_theta:
+        if a_hi * PI_LO >= -spec.goal_theta and a_lo * PI_LO <= spec.goal_theta:
             th_goal_out[i] = True
-        # Outer bound for hanging-still start box around theta = +-pi (PI_LO outward).
-        dist_neg_pi_min = Fraction(2 * i, n_theta) * PI_LO
-        dist_pos_pi_min = Fraction(2 * (n_theta - 1 - i), n_theta) * PI_LO
-        if dist_neg_pi_min <= spec.start_theta or dist_pos_pi_min <= spec.start_theta:
+        if (
+            Fraction(2 * i, n_theta) * PI_LO <= spec.start_theta
+            or Fraction(2 * (n_theta - 1 - i), n_theta) * PI_LO <= spec.start_theta
+        ):
             th_start_out[i] = True
 
     om_goal_in = [False] * n_omega
@@ -1797,14 +2811,13 @@ def classify_grid_regions(
 
     for j in range(n_omega):
         o_lo, o_hi = cell_omega_box_frac(j, n_omega, spec.w_max)
-        max_abs_o = max(abs(o_lo), abs(o_hi))
-        if max_abs_o <= spec.goal_omega:
+        if o_lo >= -spec.goal_omega and o_hi <= spec.goal_omega:
             om_goal_in[j] = True
-        if max_abs_o <= spec.stay_omega:
+        if o_lo >= -spec.stay_omega and o_hi <= spec.stay_omega:
             om_stay_in[j] = True
-        if o_lo <= spec.goal_omega and o_hi >= -spec.goal_omega:
+        if o_hi >= -spec.goal_omega and o_lo <= spec.goal_omega:
             om_goal_out[j] = True
-        if o_lo <= spec.start_omega and o_hi >= -spec.start_omega:
+        if o_hi >= -spec.start_omega and o_lo <= spec.start_omega:
             om_start_out[j] = True
 
     goal_inner: set[tuple[int, int]] = set()
@@ -1831,31 +2844,116 @@ def classify_grid_regions(
     }
 
 
+def pack_cell_mask_bytes(
+    steps_flat: list[int | None],
+    in_stay_flat: list[bool],
+) -> bytes:
+    """Pack Plan §2.5 `cell_mask_sha256` byte layout: `<BBH` per cell in row-major `(i, j)`."""
+    n = len(steps_flat)
+    buf = bytearray(4 * n)
+    pack_into = struct.pack_into
+    for idx in range(n):
+        r = steps_flat[idx]
+        if r is None:
+            g = 0
+            r16 = 65535
+        else:
+            g = 1
+            r16 = r if r < 65535 else 65534
+        s = 1 if in_stay_flat[idx] else 0
+        pack_into("<BBH", buf, 4 * idx, g, s, r16)
+    return bytes(buf)
+
+
+def pack_allowed_mask_bytes(allowed_flat: list[tuple[int, ...]]) -> bytes:
+    """Pack Plan §2.5 `allowed_mask_sha256` byte layout: `<H` 9-bit mask per cell in row-major `(i, j)`."""
+    n = len(allowed_flat)
+    buf = bytearray(2 * n)
+    pack_into = struct.pack_into
+    for idx in range(n):
+        mask = 0
+        for k in allowed_flat[idx]:
+            mask |= 1 << k
+        pack_into("<H", buf, 2 * idx, mask)
+    return bytes(buf)
+
+
+def _resolve_flow_mode(spec: ParsedSpec, flow_mode: str) -> str:
+    if flow_mode == "auto":
+        if spec.has_plan_plant_block and spec.q_flow_shift == 30 and can_use_plan_q30(spec):
+            return "plan_q30"
+        return "picard_tm40"
+    if flow_mode not in ("plan_q30", "picard_tm40"):
+        raise ValueError(f"Unknown flow_mode {flow_mode!r}; expected 'auto', 'plan_q30', or 'picard_tm40'")
+    return flow_mode
+
+
+def _resolve_action_mode(spec: ParsedSpec, action_mode: str | None, resolved_flow_mode: str) -> str:
+    if action_mode is not None:
+        return action_mode
+    if spec.ibp_mode is not None:
+        return spec.ibp_mode
+    if resolved_flow_mode == "plan_q30":
+        return "box_ibp"
+    return "hybrid"
+
+
 # ---------------------------------------------------------------------------
-# Section 7: Full Grid Checker (`check_grid`)
+# Section 7: Full Grid Checker (`check_grid`) & Plan §2.5 `evaluate_controller`
 # ---------------------------------------------------------------------------
 
 
 def check_grid(
     spec_dict: dict[str, Any],
-    n_theta: int,
-    n_omega: int,
+    n_theta: int | None = None,
+    n_omega: int | None = None,
     *,
-    action_mode: str = "hybrid",
+    flow_mode: str = "auto",
+    action_mode: str | None = None,
     n_substeps: int | None = None,
     exact_enum_threshold: int = 256,
     include_transitions: bool = True,
+    include_packed_masks: bool = False,
 ) -> dict[str, Any]:
     """Run independent Checker B over an `(n_theta, n_omega)` pendulum state grid."""
     t0 = time.perf_counter()
-    if not _is_strict_int(n_theta) or n_theta <= 0 or not _is_strict_int(n_omega) or n_omega <= 0:
-        raise ValueError("n_theta and n_omega must be positive ints")
 
     spec, trig_ok, spec_violations = parse_and_validate_spec(spec_dict, check_trig=True)
     spec_digest = canonical_spec_sha256(spec_dict) if isinstance(spec_dict, dict) else ""
+
+    if n_theta is None and spec is not None:
+        n_theta = spec.grid_n_theta
+    if n_omega is None and spec is not None:
+        n_omega = spec.grid_n_omega
+    if n_theta is None and isinstance(spec_dict, dict) and isinstance(spec_dict.get("grid"), dict):
+        n_theta = spec_dict["grid"].get("n_theta")
+    if n_omega is None and isinstance(spec_dict, dict) and isinstance(spec_dict.get("grid"), dict):
+        n_omega = spec_dict["grid"].get("n_omega")
+
+    if not _is_strict_int(n_theta) or n_theta <= 0 or not _is_strict_int(n_omega) or n_omega <= 0:
+        raise ValueError("n_theta and n_omega must be positive ints (or provided in spec['grid'])")
+
     total_cells = n_theta * n_omega
 
     if spec is None or not trig_ok:
+        empty_report = {
+            "checker_id": "checker_b",
+            "trig_table_ok": False,
+            "good_cells": 0,
+            "total_cells": total_cells,
+            "good_fraction_num": 0,
+            "good_fraction_den": total_cells,
+            "start_box_all_good": False,
+            "start_box_good_cells": 0,
+            "start_box_total_cells": 0,
+            "max_rank_overall": 0,
+            "max_rank_start_box": 0,
+            "stay_inv_cells": 0,
+            "stay_covers_target_hit": False,
+            "tube_from_start_cells": 0,
+            "cell_mask_sha256": "",
+            "allowed_mask_sha256": "",
+        }
         return {
             "schema": SCHEMA_GRID_RESULT,
             "checker": "exact_check_b",
@@ -1867,8 +2965,14 @@ def check_grid(
             "n_theta": n_theta,
             "n_omega": n_omega,
             "total_cells": total_cells,
-            "action_mode": action_mode,
+            "flow_mode": flow_mode,
+            "action_mode": action_mode or "",
             "n_substeps": n_substeps,
+            "controller_kind": "",
+            "weight_count": 0,
+            "weight_count_ok": False,
+            "controller_bytes": 0,
+            "total_bytes_incl_trig": 0,
             "good": [[False] * n_omega for _ in range(n_theta)],
             "steps": [[None] * n_omega for _ in range(n_theta)],
             "stay": [[False] * n_omega for _ in range(n_theta)],
@@ -1884,39 +2988,69 @@ def check_grid(
             "max_start_steps": None,
             "stay_count": 0,
             "stay_invariant_covers_goal": False,
+            "stay_covers_target_hit": False,
+            "tube_from_start_cells": 0,
             "reachable_from_start_count": 0,
             "reachable_from_start_in_bounds": False,
             "reachable_from_start_all_good": False,
             "reachable_from_start_all_good_or_stay": False,
             "reachable_to_goal_count": 0,
             "reachable_to_goal_all_good": False,
+            "cell_mask_sha256": "",
+            "allowed_mask_sha256": "",
             "cell_digest_sha256": "",
+            "verdict_report": empty_report,
             "stats": {"elapsed_s": time.perf_counter() - t0},
         }
 
-    ode_c = build_ode_constants(spec.dt, spec.delta, spec.torques, n_substeps=n_substeps)
-    bounder = NetworkBounder(spec)
+    resolved_flow = _resolve_flow_mode(spec, flow_mode)
+    resolved_action = _resolve_action_mode(spec, action_mode, resolved_flow)
+
+    q30_c: PlanQ30Constants | None = None
+    ode_c: OdeStepConstants | None = None
+    if resolved_flow == "plan_q30":
+        q30_c = build_plan_q30_constants(spec)
+        used_substeps = 4
+    else:
+        ode_c = build_ode_constants(spec.dt, spec.delta, spec.torques, n_substeps=n_substeps)
+        used_substeps = ode_c.n_substeps
+
+    mlp_bounder: NetworkBounder | None = None
+    s2_eval: S2ControllerEvaluator | None = None
+    if spec.controller_kind == "mlp_q411":
+        mlp_bounder = NetworkBounder(spec)
+    else:
+        s2_eval = S2ControllerEvaluator(spec)
+
     regions = classify_grid_regions(spec, n_theta, n_omega)
     goal_inner = regions["goal_inner"]
     goal_outer = regions["goal_outer"]
     stay_inner = regions["stay_inner"]
     start_outer = regions["start_outer"]
 
-    # Precompute per-i and per-j geometry and sensor ranges.
-    theta_boxes = [cell_theta_box_d(i, n_theta) for i in range(n_theta)]
-    omega_boxes = [cell_omega_box_d(j, n_omega, spec.w_max) for j in range(n_omega)]
+    # Precompute per-i and per-j geometry and unclamped sensor ranges.
     m_bins_by_i = [trig_bins_for_theta_cell(spec, i, n_theta) for i in range(n_theta)]
-    base_bounds_by_i = [bounder.layer0_base_bounds(m_bins_by_i[i]) for i in range(n_theta)]
     w_ranges_by_j = [omega_q_range_for_cell(spec, j, n_omega) for j in range(n_omega)]
 
-    # Flat cell arrays indexed by idx = i * n_omega + j.
+    theta_boxes: list[tuple[int, int]] = []
+    omega_boxes: list[tuple[int, int]] = []
+    if resolved_flow == "picard_tm40":
+        theta_boxes = [cell_theta_box_d(i, n_theta) for i in range(n_theta)]
+        omega_boxes = [cell_omega_box_d(j, n_omega, spec.w_max) for j in range(n_omega)]
+
+    base_bounds_by_i: list[tuple[list[int], list[int]]] = []
+    sc_boxes_by_i: list[tuple[int, int, int, int]] = []
+    if mlp_bounder is not None:
+        if resolved_action == "box_ibp":
+            sc_boxes_by_i = [mlp_bounder.sc_box_bounds(m_bins_by_i[i]) for i in range(n_theta)]
+        else:
+            base_bounds_by_i = [mlp_bounder.layer0_base_bounds(m_bins_by_i[i]) for i in range(n_theta)]
+
     allowed_flat: list[tuple[int, ...]] = [()] * total_cells
-    # Per-cell transition records: list of (k, in_bounds, i_lo, i_hi, j_lo, j_hi, inter_stay)
     trans_flat: list[tuple[tuple[int, bool, int, int, int, int, bool], ...]] = [()] * total_cells
     in_bounds_flat: list[bool] = [True] * total_cells
     inter_stay_flat: list[bool] = [False] * total_cells
 
-    # Reverse adjacency for backward reachability & forward successors for stay/start BFS.
     succ_flat: list[tuple[int, ...]] = [()] * total_cells
     rev_adj: list[list[int]] = [[] for _ in range(total_cells)]
 
@@ -1927,67 +3061,103 @@ def check_grid(
     total_ode_evals = 0
     oob_transitions = 0
 
-    u_bounds = ode_c.u_bounds_d
-    ud_bounds = ode_c.ud_bounds_d
     w_max = spec.w_max
     stay_th = spec.stay_theta
     stay_om = spec.stay_omega
 
     for i in range(n_theta):
-        th_lo_d, th_hi_d = theta_boxes[i]
         m_bins = m_bins_by_i[i]
-        b_lo, b_hi = base_bounds_by_i[i]
         row_off = i * n_omega
+        if resolved_flow == "picard_tm40":
+            th_lo_d, th_hi_d = theta_boxes[i]
+        if mlp_bounder is not None:
+            if resolved_action == "box_ibp":
+                sc_box = sc_boxes_by_i[i]
+                b_lo = b_hi = []
+            else:
+                sc_box = None
+                b_lo, b_hi = base_bounds_by_i[i]
+
         for j in range(n_omega):
             idx = row_off + j
             w_lo, w_hi = w_ranges_by_j[j]
-            acts = bounder.allowed_actions(
-                m_bins,
-                b_lo,
-                b_hi,
-                w_lo,
-                w_hi,
-                mode=action_mode,
-                exact_enum_threshold=exact_enum_threshold,
-            )
+            if mlp_bounder is not None:
+                acts = mlp_bounder.allowed_actions(
+                    m_bins,
+                    b_lo,
+                    b_hi,
+                    w_lo,
+                    w_hi,
+                    mode=resolved_action,
+                    exact_enum_threshold=exact_enum_threshold,
+                    sc_box=sc_box,
+                )
+            else:
+                assert s2_eval is not None
+                acts = s2_eval.allowed_actions_for_cell(i, j, n_theta, n_omega, m_bins, w_lo, w_hi)
+
             allowed_flat[idx] = acts
             if len(acts) > 1:
                 multi_action_cells += 1
 
-            om_lo_d, om_hi_d = omega_boxes[j]
             cell_all_ib = len(acts) > 0
             cell_in_stay_inner = idx in stay_inner_flat
             cell_inter_stay = cell_in_stay_inner and cell_all_ib
             cell_succs: set[int] = set()
             t_list: list[tuple[int, bool, int, int, int, int, bool]] = []
 
-            for k in acts:
-                total_ode_evals += 1
-                u_lo, u_hi = u_bounds[k]
-                ud_lo, ud_hi = ud_bounds[k]
-                et_lo, et_hi, eo_lo, eo_hi, tt_lo, tt_hi, to_lo, to_hi = enclose_ode_step_d(
-                    th_lo_d, th_hi_d, om_lo_d, om_hi_d, u_lo, u_hi, ud_lo, ud_hi, ode_c
-                )
-                ib, ti_lo, ti_hi, tj_lo, tj_hi = map_endpoint_box_to_cells(
-                    et_lo, et_hi, eo_lo, eo_hi, n_theta, n_omega, w_max
-                )
-                is_inter_stay = (
-                    ib
-                    and cell_in_stay_inner
-                    and tube_in_stay_box(tt_lo, tt_hi, to_lo, to_hi, stay_th, stay_om)
-                )
-                t_list.append((k, ib, ti_lo, ti_hi, tj_lo, tj_hi, is_inter_stay))
-                if not ib:
-                    cell_all_ib = False
-                    cell_inter_stay = False
-                    oob_transitions += 1
-                else:
-                    if not is_inter_stay:
+            if resolved_flow == "plan_q30":
+                assert q30_c is not None
+                for k in acts:
+                    total_ode_evals += 1
+                    ib, ti_lo, ti_hi, tj_lo, tj_hi, ist, *_ = enclose_block_plan_q30(
+                        i, i + 1, j, j + 1, n_theta, n_omega, q30_c.u_q30[k], q30_c
+                    )
+                    is_inter_stay = ib and cell_in_stay_inner and ist
+                    t_list.append((k, ib, ti_lo, ti_hi, tj_lo, tj_hi, is_inter_stay))
+                    if not ib:
+                        cell_all_ib = False
                         cell_inter_stay = False
-                    for ti in expand_wrapped_i_indices(ti_lo, ti_hi, n_theta):
-                        ti_off = ti * n_omega
-                        for tj in range(tj_lo, tj_hi + 1):
-                            cell_succs.add(ti_off + tj)
+                        oob_transitions += 1
+                    else:
+                        if not is_inter_stay:
+                            cell_inter_stay = False
+                        for ti in expand_wrapped_i_indices(ti_lo, ti_hi, n_theta):
+                            ti_off = ti * n_omega
+                            for tj in range(tj_lo, tj_hi + 1):
+                                cell_succs.add(ti_off + tj)
+            else:
+                assert ode_c is not None
+                om_lo_d, om_hi_d = omega_boxes[j]
+                u_bounds = ode_c.u_bounds_d
+                ud_bounds = ode_c.ud_bounds_d
+                for k in acts:
+                    total_ode_evals += 1
+                    u_lo, u_hi = u_bounds[k]
+                    ud_lo, ud_hi = ud_bounds[k]
+                    et_lo, et_hi, eo_lo, eo_hi, tt_lo, tt_hi, to_lo, to_hi = enclose_ode_step_d(
+                        th_lo_d, th_hi_d, om_lo_d, om_hi_d, u_lo, u_hi, ud_lo, ud_hi, ode_c
+                    )
+                    ib, ti_lo, ti_hi, tj_lo, tj_hi = map_endpoint_box_to_cells(
+                        et_lo, et_hi, eo_lo, eo_hi, n_theta, n_omega, w_max
+                    )
+                    is_inter_stay = (
+                        ib
+                        and cell_in_stay_inner
+                        and tube_in_stay_box(tt_lo, tt_hi, to_lo, to_hi, stay_th, stay_om)
+                    )
+                    t_list.append((k, ib, ti_lo, ti_hi, tj_lo, tj_hi, is_inter_stay))
+                    if not ib:
+                        cell_all_ib = False
+                        cell_inter_stay = False
+                        oob_transitions += 1
+                    else:
+                        if not is_inter_stay:
+                            cell_inter_stay = False
+                        for ti in expand_wrapped_i_indices(ti_lo, ti_hi, n_theta):
+                            ti_off = ti * n_omega
+                            for tj in range(tj_lo, tj_hi + 1):
+                                cell_succs.add(ti_off + tj)
 
             trans_flat[idx] = tuple(t_list)
             in_bounds_flat[idx] = cell_all_ib
@@ -2049,10 +3219,11 @@ def check_grid(
                 in_stay_flat[p_idx] = False
                 prune_q.append(p_idx)
 
-    # 3. Forward reachable tubes from hanging-still start_outer:
-    #    (a) infinite-horizon reachable set `visited_start`
-    #    (b) pre-goal swing-up tube `visited_to_goal` (stopping expansion at goal_inner)
+    # 3. Start box status + canonical Plan §2.4 `tube_from_start_cells` BFS + infinite-horizon tube.
     start_flat = sorted(i * n_omega + j for (i, j) in start_outer)
+    start_good_cells = sum(1 for idx in start_flat if steps_flat[idx] is not None)
+    start_box_all_good = len(start_flat) > 0 and start_good_cells == len(start_flat)
+
     visited_start: set[int] = set(start_flat)
     bfs_q: deque[int] = deque(start_flat)
     reachable_in_bounds = True
@@ -2077,9 +3248,21 @@ def check_grid(
                 visited_to_goal.add(nxt)
                 goal_q.append(nxt)
 
-    # 4. Stream deterministic canonical cell_digest_sha256 & build 2D outputs.
+    # Locked Plan §2.4: strictly 0 when not start_box_all_good.
+    tube_from_start_cells = len(visited_to_goal) if start_box_all_good else 0
+
+    # 4. Canonical Plan §2.5 packed digests (`cell_mask_sha256`, `allowed_mask_sha256`) & legacy digest.
+    cell_mask_bytes = pack_cell_mask_bytes(steps_flat, in_stay_flat)
+    allowed_mask_bytes = pack_allowed_mask_bytes(allowed_flat)
+    cell_mask_sha256 = hashlib.sha256(cell_mask_bytes).hexdigest()
+    allowed_mask_sha256 = hashlib.sha256(allowed_mask_bytes).hexdigest()
+
     hasher = hashlib.sha256()
-    hasher.update(f"{SCHEMA_GRID_RESULT}|{spec_digest}|{n_theta}|{n_omega}\n".encode("ascii"))
+    hasher.update(
+        f"{SCHEMA_GRID_RESULT}|{spec_digest}|{n_theta}|{n_omega}|{resolved_flow}|{resolved_action}\n".encode(
+            "ascii"
+        )
+    )
 
     good_2d: list[list[bool]] = [[False] * n_omega for _ in range(n_theta)]
     steps_2d: list[list[int | None]] = [[None] * n_omega for _ in range(n_theta)]
@@ -2112,7 +3295,6 @@ def check_grid(
                     max_steps = st_val
             if is_st:
                 stay_count += 1
-            # Compact deterministic line per cell for SHA-256 digest.
             acts_s = ",".join(str(k) for k in acts)
             t_parts = []
             for k, ib, ti_lo, ti_hi, tj_lo, tj_hi, ist in trans_flat[idx]:
@@ -2128,7 +3310,6 @@ def check_grid(
 
     cell_digest = hasher.hexdigest()
 
-    start_box_all_good = len(start_flat) > 0 and all(steps_flat[idx] is not None for idx in start_flat)
     max_start_steps: int | None = (
         max(steps_flat[idx] for idx in start_flat if steps_flat[idx] is not None)
         if start_box_all_good
@@ -2147,6 +3328,36 @@ def check_grid(
         steps_flat[idx] is not None for idx in visited_to_goal
     )
 
+    weight_count_ok = (spec.weight_count <= S1_MAX_WEIGHTS) if spec.controller_kind == "mlp_q411" else True
+    s1_pass = bool(
+        spec.controller_kind == "mlp_q411"
+        and weight_count_ok
+        and total_cells <= 400_000
+        and spec.delta >= Fraction(1, 200)
+        and start_box_all_good
+        and stay_covers_goal
+        and Fraction(good_count, total_cells) >= Fraction(85, 100)
+    )
+
+    verdict_report = {
+        "checker_id": "checker_b",
+        "trig_table_ok": True,
+        "good_cells": good_count,
+        "total_cells": total_cells,
+        "good_fraction_num": good_count,
+        "good_fraction_den": total_cells,
+        "start_box_all_good": start_box_all_good,
+        "start_box_good_cells": start_good_cells,
+        "start_box_total_cells": len(start_flat),
+        "max_rank_overall": max_steps if max_steps is not None else 0,
+        "max_rank_start_box": max_start_steps if max_start_steps is not None else 0,
+        "stay_inv_cells": stay_count,
+        "stay_covers_target_hit": stay_covers_goal,
+        "tube_from_start_cells": tube_from_start_cells,
+        "cell_mask_sha256": cell_mask_sha256,
+        "allowed_mask_sha256": allowed_mask_sha256,
+    }
+
     result: dict[str, Any] = {
         "schema": SCHEMA_GRID_RESULT,
         "checker": "exact_check_b",
@@ -2158,8 +3369,16 @@ def check_grid(
         "n_theta": n_theta,
         "n_omega": n_omega,
         "total_cells": total_cells,
-        "action_mode": action_mode,
-        "n_substeps": ode_c.n_substeps,
+        "flow_mode": resolved_flow,
+        "action_mode": resolved_action,
+        "n_substeps": used_substeps,
+        "controller_kind": spec.controller_kind,
+        "weight_count": spec.weight_count,
+        "weight_count_ok": weight_count_ok,
+        "s1_max_weights": S1_MAX_WEIGHTS,
+        "s1_pass": s1_pass,
+        "controller_bytes": spec.controller_bytes,
+        "total_bytes_incl_trig": spec.total_bytes_incl_trig,
         "good": good_2d,
         "steps": steps_2d,
         "stay": stay_2d,
@@ -2175,13 +3394,18 @@ def check_grid(
         "max_start_steps": max_start_steps,
         "stay_count": stay_count,
         "stay_invariant_covers_goal": stay_covers_goal,
+        "stay_covers_target_hit": stay_covers_goal,
+        "tube_from_start_cells": tube_from_start_cells,
         "reachable_from_start_count": len(visited_start),
         "reachable_from_start_in_bounds": reachable_in_bounds,
         "reachable_from_start_all_good": reachable_all_good,
         "reachable_from_start_all_good_or_stay": reachable_all_good_or_stay,
         "reachable_to_goal_count": len(visited_to_goal),
         "reachable_to_goal_all_good": reachable_to_goal_all_good,
+        "cell_mask_sha256": cell_mask_sha256,
+        "allowed_mask_sha256": allowed_mask_sha256,
         "cell_digest_sha256": cell_digest,
+        "verdict_report": verdict_report,
         "stats": {
             "elapsed_s": time.perf_counter() - t0,
             "multi_action_cells": multi_action_cells,
@@ -2191,7 +3415,31 @@ def check_grid(
     }
     if include_transitions:
         result["transitions_flat"] = trans_flat
+    if include_packed_masks:
+        result["cell_mask_bytes"] = cell_mask_bytes
+        result["allowed_mask_bytes"] = allowed_mask_bytes
     return result
+
+
+def evaluate_controller(
+    spec_dict: dict[str, Any],
+    *,
+    n_theta: int | None = None,
+    n_omega: int | None = None,
+    flow_mode: str = "plan_q30",
+    action_mode: str | None = None,
+    include_packed_masks: bool = True,
+) -> dict[str, Any]:
+    """Locked Plan §2.5 Entrypoint 1: evaluate any `r9-swing-pendulum-v1` controller artifact."""
+    return check_grid(
+        spec_dict,
+        n_theta,
+        n_omega,
+        flow_mode=flow_mode,
+        action_mode=action_mode,
+        include_transitions=False,
+        include_packed_masks=include_packed_masks,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2254,9 +3502,15 @@ def export_certificate(
         "spec_sha256": grid_result["spec_sha256"],
         "n_theta": n_theta,
         "n_omega": n_omega,
+        "flow_mode": grid_result.get("flow_mode", "picard_tm40"),
+        "action_mode": grid_result.get("action_mode", "hybrid"),
         "start_box_all_good": bool(grid_result["start_box_all_good"]),
         "stay_invariant_covers_goal": bool(grid_result["stay_invariant_covers_goal"]),
-        "cell_digest_sha256": grid_result["cell_digest_sha256"],
+        "stay_covers_target_hit": bool(grid_result.get("stay_covers_target_hit", grid_result["stay_invariant_covers_goal"])),
+        "tube_from_start_cells": int(grid_result.get("tube_from_start_cells", 0)),
+        "cell_mask_sha256": grid_result.get("cell_mask_sha256", ""),
+        "allowed_mask_sha256": grid_result.get("allowed_mask_sha256", ""),
+        "cell_digest_sha256": grid_result.get("cell_digest_sha256", ""),
         "cells": cells,
     }
 
@@ -2266,7 +3520,6 @@ def _extract_claimed_targets(
     n_theta: int,
     n_omega: int,
 ) -> tuple[bool, set[tuple[int, int]] | None, str | None]:
-    """Parse claimed transition target cells from flexible certificate encodings."""
     if not isinstance(t_obj, dict):
         return False, None, "transition entry must be a dict"
     ib = t_obj.get("in_bounds")
@@ -2325,27 +3578,41 @@ def _extract_claimed_targets(
 
 
 def _is_wrap_seam_cell(src_i: int, dst_i: int, n_theta: int) -> bool:
-    """Detect whether transitioning `src_i -> dst_i` crosses the +/-pi seam."""
     return abs(dst_i - src_i) > (n_theta // 2)
+
+
+def _decode_optional_packed_mask(cert_dict: dict[str, Any], key_base: str) -> bytes | None:
+    if f"{key_base}_bytes" in cert_dict and cert_dict[f"{key_base}_bytes"] is not None:
+        v = cert_dict[f"{key_base}_bytes"]
+        if isinstance(v, (bytes, bytearray)):
+            return bytes(v)
+        raise ValueError(f"{key_base}_bytes must be bytes")
+    if f"{key_base}_hex" in cert_dict and cert_dict[f"{key_base}_hex"] is not None:
+        return bytes.fromhex(cert_dict[f"{key_base}_hex"])
+    if f"{key_base}_b64" in cert_dict and cert_dict[f"{key_base}_b64"] is not None:
+        return base64.b64decode(cert_dict[f"{key_base}_b64"])
+    return None
 
 
 def verify_certificate(
     spec_dict: dict[str, Any],
     cert_dict: dict[str, Any],
     *,
-    action_mode: str = "hybrid",
+    flow_mode: str = "auto",
+    action_mode: str | None = None,
     n_substeps: int | None = None,
     exact_enum_threshold: int = 256,
     require_start_box: bool | None = None,
     require_stay_covers_goal: bool | None = None,
+    enforce_s1_weight_limit: bool = False,
 ) -> dict[str, Any]:
     """Independently verify every claim in `cert_dict` against `spec_dict`.
 
-    Never trusts `cert_dict`'s action sets, transition boxes, ranks, stay flags,
-    or hashes. Re-checks the full trig table, exact Q4.11 network actions,
-    Picard+Taylor-Model ODE transitions (including cyclic +/-pi wrap-around and
-    continuous-time inter-sample stay bounds), well-founded strict rank
-    decrease (rejecting every self-loop and cycle), and start/goal coverage.
+    Supports BOTH:
+      - Cell-list certificates (`cert_dict["cells"]`, including valid empty `cells: []`
+        when `require_start_box=False` and `require_stay_covers_goal=False`), AND
+      - Plan §2.5 packed-mask certificates (`cell_mask_bytes` / `cell_mask_hex` /
+        `cell_mask_b64`, `allowed_mask_bytes`, and `verdict_report`).
     """
     violations: list[dict[str, Any]] = []
 
@@ -2364,6 +3631,7 @@ def verify_certificate(
             "ok": False,
             "trig_table_ok": False,
             "spec_sha256": spec_digest,
+            "weight_count": 0,
             "checked_cells": 0,
             "checked_transitions": 0,
             "stay_cells_verified": 0,
@@ -2371,6 +3639,18 @@ def verify_certificate(
             "violation_codes": sorted({v["code"] for v in violations}),
             "violations": violations,
         }
+
+    # Check declared weight_count mismatch and optional S1 budget.
+    if spec.declared_weight_count is not None and spec.declared_weight_count != spec.weight_count:
+        add_v(
+            "CONTROLLER_METADATA_MISMATCH",
+            f"declared weight_count {spec.declared_weight_count} != actual {spec.weight_count}",
+        )
+    if enforce_s1_weight_limit and spec.controller_kind == "mlp_q411" and spec.weight_count > S1_MAX_WEIGHTS:
+        add_v(
+            "WEIGHT_LIMIT_EXCEEDED",
+            f"MLP weight_count {spec.weight_count} exceeds S1_MAX_WEIGHTS={S1_MAX_WEIGHTS}",
+        )
 
     if not isinstance(cert_dict, dict):
         add_v("CERT_SCHEMA_INVALID", "cert_dict must be a dict")
@@ -2380,6 +3660,7 @@ def verify_certificate(
             "ok": False,
             "trig_table_ok": True,
             "spec_sha256": spec_digest,
+            "weight_count": spec.weight_count,
             "checked_cells": 0,
             "checked_transitions": 0,
             "stay_cells_verified": 0,
@@ -2388,7 +3669,6 @@ def verify_certificate(
             "violations": violations,
         }
 
-    # Check spec_sha256 if present (do NOT abort early — still check weights/actions/ODE!).
     if "spec_sha256" in cert_dict and cert_dict["spec_sha256"] is not None:
         if cert_dict["spec_sha256"] != spec_digest:
             add_v(
@@ -2396,8 +3676,8 @@ def verify_certificate(
                 f"cert spec_sha256 {cert_dict['spec_sha256']!r} != actual {spec_digest!r}",
             )
 
-    n_theta = cert_dict.get("n_theta")
-    n_omega = cert_dict.get("n_omega")
+    n_theta = cert_dict.get("n_theta", spec.grid_n_theta)
+    n_omega = cert_dict.get("n_omega", spec.grid_n_omega)
     if not _is_strict_int(n_theta) or n_theta <= 0 or not _is_strict_int(n_omega) or n_omega <= 0:
         add_v("CERT_SCHEMA_INVALID", "cert n_theta and n_omega must be positive ints")
         return {
@@ -2406,6 +3686,7 @@ def verify_certificate(
             "ok": False,
             "trig_table_ok": True,
             "spec_sha256": spec_digest,
+            "weight_count": spec.weight_count,
             "checked_cells": 0,
             "checked_transitions": 0,
             "stay_cells_verified": 0,
@@ -2414,67 +3695,177 @@ def verify_certificate(
             "violations": violations,
         }
 
-    raw_cells = cert_dict.get("cells")
-    if not isinstance(raw_cells, list) or len(raw_cells) == 0:
-        add_v("CERT_SCHEMA_INVALID", "cert.cells must be a non-empty list")
-        return {
-            "schema": SCHEMA_CERT_VERIFY,
-            "checker": "exact_check_b",
-            "ok": False,
-            "trig_table_ok": True,
-            "spec_sha256": spec_digest,
-            "checked_cells": 0,
-            "checked_transitions": 0,
-            "stay_cells_verified": 0,
-            "ranked_cells_verified": 0,
-            "violation_codes": sorted({v["code"] for v in violations}),
-            "violations": violations,
-        }
+    total_cells = n_theta * n_omega
+    verdict_rep = cert_dict.get("verdict_report") if isinstance(cert_dict.get("verdict_report"), dict) else None
 
-    # Index all claimed cells and check duplicates / index validity.
+    # Resolve flow_mode & action_mode (honoring explicit caller override first).
+    if flow_mode == "auto":
+        cert_fm = cert_dict.get("flow_mode")
+        if cert_fm in ("plan_q30", "picard_tm40") and (cert_fm != "plan_q30" or can_use_plan_q30(spec)):
+            resolved_flow = cert_fm
+        else:
+            resolved_flow = _resolve_flow_mode(spec, "auto")
+    else:
+        resolved_flow = _resolve_flow_mode(spec, flow_mode)
+
+    if action_mode is not None:
+        resolved_action = action_mode
+    elif cert_dict.get("action_mode") in ("box_ibp", "per_m_ibp", "exact_enum", "interval", "per_m_interval", "exact", "hybrid"):
+        resolved_action = cert_dict["action_mode"]
+    else:
+        resolved_action = _resolve_action_mode(spec, None, resolved_flow)
+
+    # Decode cells from EITHER packed mask bytes OR cell list `cells`.
     cell_map: dict[tuple[int, int], dict[str, Any]] = {}
-    for idx_in_list, c_obj in enumerate(raw_cells):
-        if not isinstance(c_obj, dict):
-            add_v("CERT_SCHEMA_INVALID", f"cells[{idx_in_list}] must be a dict")
-            continue
-        ci = c_obj.get("i")
-        cj = c_obj.get("j")
-        if (
-            not _is_strict_int(ci)
-            or not _is_strict_int(cj)
-            or not (0 <= ci < n_theta)
-            or not (0 <= cj < n_omega)
-        ):
-            add_v(
-                "CELL_INDEX_OUT_OF_RANGE",
-                f"cells[{idx_in_list}] has invalid indices ({ci!r}, {cj!r})",
-            )
-            continue
-        key = (ci, cj)
-        if key in cell_map:
-            add_v("DUPLICATE_CELL_ENTRY", f"duplicate cell entry {key}", cell=list(key))
-            continue
-        cell_map[key] = c_obj
+    packed_cell_mask: bytes | None = None
+    packed_allowed_mask: bytes | None = None
+    try:
+        packed_cell_mask = _decode_optional_packed_mask(cert_dict, "cell_mask")
+        packed_allowed_mask = _decode_optional_packed_mask(cert_dict, "allowed_mask")
+    except ValueError as exc:
+        add_v("CERT_SCHEMA_INVALID", str(exc))
 
-    ode_c = build_ode_constants(spec.dt, spec.delta, spec.torques, n_substeps=n_substeps)
-    bounder = NetworkBounder(spec)
+    if packed_cell_mask is not None:
+        if len(packed_cell_mask) != 4 * total_cells:
+            add_v(
+                "CERT_SCHEMA_INVALID",
+                f"cell_mask_bytes length {len(packed_cell_mask)} != expected {4 * total_cells}",
+            )
+        else:
+            claimed_cm_sha = cert_dict.get("cell_mask_sha256") or (
+                verdict_rep.get("cell_mask_sha256") if verdict_rep else None
+            )
+            actual_cm_sha = hashlib.sha256(packed_cell_mask).hexdigest()
+            if claimed_cm_sha and claimed_cm_sha != actual_cm_sha:
+                add_v(
+                    "CELL_MASK_SHA256_MISMATCH",
+                    f"claimed cell_mask_sha256 {claimed_cm_sha!r} != packed bytes sha256 {actual_cm_sha!r}",
+                )
+            unpack_from = struct.unpack_from
+            for i in range(n_theta):
+                row_off = i * n_omega
+                for j in range(n_omega):
+                    idx = row_off + j
+                    g_bit, s_bit, r16 = unpack_from("<BBH", packed_cell_mask, 4 * idx)
+                    if g_bit not in (0, 1) or s_bit not in (0, 1):
+                        add_v("CERT_SCHEMA_INVALID", f"invalid packed bit at {(i, j)}")
+                        continue
+                    if g_bit == 1 and r16 == 65535:
+                        add_v("RANK_INVALID", f"cell {(i, j)} has good=1 with rank=65535", cell=[i, j])
+                        continue
+                    if g_bit == 0 and s_bit == 0:
+                        continue
+                    c_entry: dict[str, Any] = {
+                        "i": i,
+                        "j": j,
+                        "rank": r16 if g_bit == 1 else None,
+                        "in_stay": bool(s_bit),
+                    }
+                    if packed_allowed_mask is not None and len(packed_allowed_mask) == 2 * total_cells:
+                        (amask,) = unpack_from("<H", packed_allowed_mask, 2 * idx)
+                        c_entry["actions"] = [k for k in range(len(spec.torques)) if (amask >> k) & 1]
+                    cell_map[(i, j)] = c_entry
+    elif "cells" in cert_dict:
+        raw_cells = cert_dict.get("cells")
+        if not isinstance(raw_cells, list):
+            add_v("CERT_SCHEMA_INVALID", "cert.cells must be a list")
+        else:
+            for idx_in_list, c_obj in enumerate(raw_cells):
+                if not isinstance(c_obj, dict):
+                    add_v("CERT_SCHEMA_INVALID", f"cells[{idx_in_list}] must be a dict")
+                    continue
+                ci = c_obj.get("i")
+                cj = c_obj.get("j")
+                if (
+                    not _is_strict_int(ci)
+                    or not _is_strict_int(cj)
+                    or not (0 <= ci < n_theta)
+                    or not (0 <= cj < n_omega)
+                ):
+                    add_v(
+                        "CELL_INDEX_OUT_OF_RANGE",
+                        f"cells[{idx_in_list}] has invalid indices ({ci!r}, {cj!r})",
+                    )
+                    continue
+                key = (ci, cj)
+                if key in cell_map:
+                    add_v("DUPLICATE_CELL_ENTRY", f"duplicate cell entry {key}", cell=list(key))
+                    continue
+                cell_map[key] = c_obj
+    else:
+        add_v("CERT_SCHEMA_INVALID", "cert must contain 'cells' list or packed 'cell_mask_*'")
+
+    if packed_allowed_mask is not None:
+        if len(packed_allowed_mask) != 2 * total_cells:
+            add_v(
+                "CERT_SCHEMA_INVALID",
+                f"allowed_mask_bytes length {len(packed_allowed_mask)} != expected {2 * total_cells}",
+            )
+        else:
+            claimed_am_sha = cert_dict.get("allowed_mask_sha256") or (
+                verdict_rep.get("allowed_mask_sha256") if verdict_rep else None
+            )
+            actual_am_sha = hashlib.sha256(packed_allowed_mask).hexdigest()
+            if claimed_am_sha and claimed_am_sha != actual_am_sha:
+                add_v(
+                    "ALLOWED_MASK_SHA256_MISMATCH",
+                    f"claimed allowed_mask_sha256 {claimed_am_sha!r} != packed bytes sha256 {actual_am_sha!r}",
+                )
+
+    # Check cell_mask_sha256 against full reconstructed cell_map if provided without packed bytes.
+    claimed_cm_sha_only = cert_dict.get("cell_mask_sha256") or (
+        verdict_rep.get("cell_mask_sha256") if verdict_rep else None
+    )
+    if claimed_cm_sha_only and packed_cell_mask is None and "cells" in cert_dict:
+        # Reconstruct row-major <BBH mask from cell_map (uncertified cells default to good=0,stay=0,rank=65535).
+        recon_steps: list[int | None] = [None] * total_cells
+        recon_stay: list[bool] = [False] * total_cells
+        for (ci, cj), c_obj in cell_map.items():
+            rk = c_obj.get("rank")
+            if _is_strict_int(rk) and rk >= 0:
+                recon_steps[ci * n_omega + cj] = rk
+            if c_obj.get("in_stay") is True:
+                recon_stay[ci * n_omega + cj] = True
+        actual_cm_sha = hashlib.sha256(pack_cell_mask_bytes(recon_steps, recon_stay)).hexdigest()
+        if claimed_cm_sha_only != actual_cm_sha:
+            add_v(
+                "CELL_MASK_SHA256_MISMATCH",
+                f"claimed cell_mask_sha256 {claimed_cm_sha_only!r} != reconstructed {actual_cm_sha!r}",
+            )
+
+    q30_c = build_plan_q30_constants(spec) if resolved_flow == "plan_q30" else None
+    ode_c = (
+        build_ode_constants(spec.dt, spec.delta, spec.torques, n_substeps=n_substeps)
+        if resolved_flow == "picard_tm40"
+        else None
+    )
+    mlp_bounder = NetworkBounder(spec) if spec.controller_kind == "mlp_q411" else None
+    s2_eval = S2ControllerEvaluator(spec) if spec.controller_kind != "mlp_q411" else None
+
     regions = classify_grid_regions(spec, n_theta, n_omega)
     goal_inner = regions["goal_inner"]
     goal_outer = regions["goal_outer"]
     stay_inner = regions["stay_inner"]
     start_outer = regions["start_outer"]
 
-    # Determine whether start_box and stay_covers_goal are required.
-    req_start = (
-        require_start_box
-        if require_start_box is not None
-        else bool(cert_dict.get("start_box_all_good", False))
+    # Determine start/stay coverage requirements (allowing valid empty cells: [] when neither required!).
+    claim_start = bool(
+        cert_dict.get(
+            "start_box_all_good",
+            verdict_rep.get("start_box_all_good", False) if verdict_rep else False,
+        )
     )
-    req_stay_goal = (
-        require_stay_covers_goal
-        if require_stay_covers_goal is not None
-        else bool(cert_dict.get("stay_invariant_covers_goal", False))
+    claim_stay = bool(
+        cert_dict.get(
+            "stay_invariant_covers_goal",
+            cert_dict.get(
+                "stay_covers_target_hit",
+                verdict_rep.get("stay_covers_target_hit", False) if verdict_rep else False,
+            ),
+        )
     )
+    req_start = require_start_box if require_start_box is not None else claim_start
+    req_stay_goal = require_stay_covers_goal if require_stay_covers_goal is not None else claim_stay
 
     if req_start:
         for sc in sorted(start_outer):
@@ -2498,20 +3889,30 @@ def verify_certificate(
                     cell=list(gc),
                 )
 
-    # Caches for per-i and per-j geometry/sensor ranges.
+    # Check tube_from_start_cells invariant if claimed (Plan §2.4: must be 0 when not start_box_all_good).
+    claimed_tube = cert_dict.get(
+        "tube_from_start_cells",
+        verdict_rep.get("tube_from_start_cells") if verdict_rep else None,
+    )
+    if claimed_tube is not None and not claim_start and claimed_tube != 0:
+        add_v(
+            "TUBE_FROM_START_NONZERO_WHEN_NOT_ALL_GOOD",
+            f"tube_from_start_cells={claimed_tube} must be 0 when start_box_all_good=False",
+        )
+
     theta_box_cache: dict[int, tuple[int, int]] = {}
     omega_box_cache: dict[int, tuple[int, int]] = {}
     m_bins_cache: dict[int, tuple[int, ...]] = {}
     base_bounds_cache: dict[int, tuple[list[int], list[int]]] = {}
+    sc_box_cache: dict[int, tuple[int, int, int, int]] = {}
     w_range_cache: dict[int, tuple[int, int]] = {}
 
-    n_actions = spec.dims[-1]
+    n_actions = len(spec.torques)
     checked_transitions = 0
     stay_cells_verified = 0
     ranked_cells_verified = 0
 
     for (ci, cj), c_obj in sorted(cell_map.items()):
-        # Validate rank & in_stay field types.
         rank = c_obj.get("rank")
         if rank is not None and (not _is_strict_int(rank) or rank < 0):
             add_v("RANK_INVALID", f"cell {(ci, cj)} has invalid rank {rank!r}", cell=[ci, cj])
@@ -2539,32 +3940,53 @@ def verify_certificate(
                 cell=[ci, cj],
             )
 
-        # Independently compute actual allowed actions from spec_dict['network'].
         if ci not in m_bins_cache:
             m_bins_cache[ci] = trig_bins_for_theta_cell(spec, ci, n_theta)
-            base_bounds_cache[ci] = bounder.layer0_base_bounds(m_bins_cache[ci])
-            theta_box_cache[ci] = cell_theta_box_d(ci, n_theta)
+            if mlp_bounder is not None:
+                if resolved_action == "box_ibp":
+                    sc_box_cache[ci] = mlp_bounder.sc_box_bounds(m_bins_cache[ci])
+                else:
+                    base_bounds_cache[ci] = mlp_bounder.layer0_base_bounds(m_bins_cache[ci])
+            if resolved_flow == "picard_tm40":
+                theta_box_cache[ci] = cell_theta_box_d(ci, n_theta)
         if cj not in w_range_cache:
             w_range_cache[cj] = omega_q_range_for_cell(spec, cj, n_omega)
-            omega_box_cache[cj] = cell_omega_box_d(cj, n_omega, spec.w_max)
+            if resolved_flow == "picard_tm40":
+                omega_box_cache[cj] = cell_omega_box_d(cj, n_omega, spec.w_max)
 
-        b_lo, b_hi = base_bounds_cache[ci]
         w_lo, w_hi = w_range_cache[cj]
-        actual_actions = set(
-            bounder.allowed_actions(
-                m_bins_cache[ci],
-                b_lo,
-                b_hi,
-                w_lo,
-                w_hi,
-                mode=action_mode,
-                exact_enum_threshold=exact_enum_threshold,
+        if mlp_bounder is not None:
+            if resolved_action == "box_ibp":
+                actual_actions = set(
+                    mlp_bounder.allowed_actions(
+                        m_bins_cache[ci],
+                        [],
+                        [],
+                        w_lo,
+                        w_hi,
+                        mode="box_ibp",
+                        sc_box=sc_box_cache[ci],
+                    )
+                )
+            else:
+                b_lo, b_hi = base_bounds_cache[ci]
+                actual_actions = set(
+                    mlp_bounder.allowed_actions(
+                        m_bins_cache[ci],
+                        b_lo,
+                        b_hi,
+                        w_lo,
+                        w_hi,
+                        mode=resolved_action,
+                        exact_enum_threshold=exact_enum_threshold,
+                    )
+                )
+        else:
+            assert s2_eval is not None
+            actual_actions = set(
+                s2_eval.allowed_actions_for_cell(ci, cj, n_theta, n_omega, m_bins_cache[ci], w_lo, w_hi)
             )
-        )
 
-        # Validate claimed actions (if present); refine with exact discrete oracle on
-        # any disagreement so valid tighter certificates (e.g. CROWN) are never falsely
-        # rejected while genuine missing actions are always caught.
         claimed_actions_raw = c_obj.get("actions")
         claimed_actions: set[int] = set()
         if claimed_actions_raw is not None:
@@ -2584,21 +4006,26 @@ def verify_certificate(
                         )
                     else:
                         claimed_actions.add(a)
-                if actual_actions - claimed_actions and action_mode != "exact":
+                # Refine with exact discrete oracle on any MLP action disagreement so valid
+                # tighter certificates are never falsely rejected while real missing actions fail.
+                if (
+                    mlp_bounder is not None
+                    and actual_actions - claimed_actions
+                    and resolved_action not in ("exact", "exact_enum")
+                ):
                     actual_actions = set(
-                        bounder.actions_exact_discrete(m_bins_cache[ci], w_lo, w_hi)
+                        mlp_bounder.actions_exact_discrete(m_bins_cache[ci], w_lo, w_hi)
                     )
                 missing_acts = sorted(actual_actions - claimed_actions)
                 if missing_acts:
                     add_v(
                         "MISSING_ALLOWED_ACTION",
-                        f"cell {(ci, cj)} omits network-reachable actions {missing_acts} "
+                        f"cell {(ci, cj)} omits reachable actions {missing_acts} "
                         f"(claimed={sorted(claimed_actions)}, actual={sorted(actual_actions)})",
                         cell=[ci, cj],
                         missing_actions=missing_acts,
                     )
 
-        # Check every actual action (plus any extra claimed action if transitions given).
         claimed_trans = c_obj.get("transitions")
         if claimed_trans is not None and not isinstance(claimed_trans, dict):
             add_v(
@@ -2608,23 +4035,31 @@ def verify_certificate(
             )
             claimed_trans = None
 
-        th_lo_d, th_hi_d = theta_box_cache[ci]
-        om_lo_d, om_hi_d = omega_box_cache[cj]
-
         cell_rank_ok = rank is not None
         cell_stay_ok = in_stay
 
-        actions_to_check = sorted(actual_actions)
-        for k in actions_to_check:
+        for k in sorted(actual_actions):
             checked_transitions += 1
-            u_lo, u_hi = ode_c.u_bounds_d[k]
-            ud_lo, ud_hi = ode_c.ud_bounds_d[k]
-            et_lo, et_hi, eo_lo, eo_hi, tt_lo, tt_hi, to_lo, to_hi = enclose_ode_step_d(
-                th_lo_d, th_hi_d, om_lo_d, om_hi_d, u_lo, u_hi, ud_lo, ud_hi, ode_c
-            )
-            ib, ti_lo, ti_hi, tj_lo, tj_hi = map_endpoint_box_to_cells(
-                et_lo, et_hi, eo_lo, eo_hi, n_theta, n_omega, spec.w_max
-            )
+            if resolved_flow == "plan_q30":
+                assert q30_c is not None
+                ib, ti_lo, ti_hi, tj_lo, tj_hi, inter_stay_ok, *_ = enclose_block_plan_q30(
+                    ci, ci + 1, cj, cj + 1, n_theta, n_omega, q30_c.u_q30[k], q30_c
+                )
+            else:
+                assert ode_c is not None
+                th_lo_d, th_hi_d = theta_box_cache[ci]
+                om_lo_d, om_hi_d = omega_box_cache[cj]
+                u_lo, u_hi = ode_c.u_bounds_d[k]
+                ud_lo, ud_hi = ode_c.ud_bounds_d[k]
+                et_lo, et_hi, eo_lo, eo_hi, tt_lo, tt_hi, to_lo, to_hi = enclose_ode_step_d(
+                    th_lo_d, th_hi_d, om_lo_d, om_hi_d, u_lo, u_hi, ud_lo, ud_hi, ode_c
+                )
+                ib, ti_lo, ti_hi, tj_lo, tj_hi = map_endpoint_box_to_cells(
+                    et_lo, et_hi, eo_lo, eo_hi, n_theta, n_omega, spec.w_max
+                )
+                inter_stay_ok = ib and tube_in_stay_box(
+                    tt_lo, tt_hi, to_lo, to_hi, spec.stay_theta, spec.stay_omega
+                )
 
             need_in_bounds = (rank is not None and rank > 0) or in_stay
             if not ib:
@@ -2651,7 +4086,6 @@ def verify_certificate(
             i_wrapped = expand_wrapped_i_indices(ti_lo, ti_hi, n_theta)
             actual_targets = {(ti, tj) for ti in i_wrapped for tj in range(tj_lo, tj_hi + 1)}
 
-            # Check claimed transition targets (if provided in cert).
             if claimed_trans is not None:
                 t_obj = claimed_trans.get(str(k))
                 if t_obj is None:
@@ -2700,7 +4134,6 @@ def verify_certificate(
                                 missing_count=len(missing_targets),
                             )
 
-            # Check strict rank decrease for non-goal ranked cells.
             if rank is not None and rank > 0:
                 for tgt in sorted(actual_targets):
                     if tgt == (ci, cj):
@@ -2753,12 +4186,11 @@ def verify_certificate(
                             )
                         cell_rank_ok = False
 
-            # Check continuous-time inter-sample stay invariance.
             if in_stay:
-                if not tube_in_stay_box(tt_lo, tt_hi, to_lo, to_hi, spec.stay_theta, spec.stay_omega):
+                if not inter_stay_ok:
                     add_v(
                         "INTER_SAMPLE_STAY_VIOLATION",
-                        f"cell {(ci, cj)} action {k} inter-sample tube exits stay box "
+                        f"cell {(ci, cj)} action {k} inter-sample hull exits stay box "
                         f"|theta|<={spec.stay_theta}, |omega|<={spec.stay_omega}",
                         cell=[ci, cj],
                         action=k,
@@ -2787,6 +4219,10 @@ def verify_certificate(
         "ok": len(violations) == 0,
         "trig_table_ok": True,
         "spec_sha256": spec_digest,
+        "flow_mode": resolved_flow,
+        "action_mode": resolved_action,
+        "controller_kind": spec.controller_kind,
+        "weight_count": spec.weight_count,
         "checked_cells": len(cell_map),
         "checked_transitions": checked_transitions,
         "stay_cells_verified": stay_cells_verified,
@@ -2809,12 +4245,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_grid = sub.add_parser("check-grid", help="Run exact grid checker on a spec JSON file.")
     p_grid.add_argument("spec_json", type=Path)
-    p_grid.add_argument("--n-theta", type=int, required=True)
-    p_grid.add_argument("--n-omega", type=int, required=True)
+    p_grid.add_argument("--n-theta", type=int, default=None)
+    p_grid.add_argument("--n-omega", type=int, default=None)
+    p_grid.add_argument("--flow-mode", choices=("auto", "plan_q30", "picard_tm40"), default="auto")
     p_grid.add_argument(
         "--action-mode",
-        choices=("hybrid", "interval", "per_m_interval", "exact"),
-        default="hybrid",
+        choices=("box_ibp", "per_m_ibp", "exact_enum", "hybrid", "interval", "per_m_interval", "exact"),
+        default=None,
     )
     p_grid.add_argument("--n-substeps", type=int, default=None)
     p_grid.add_argument("--export-cert", type=Path, default=None)
@@ -2822,10 +4259,11 @@ def main(argv: list[str] | None = None) -> int:
     p_cert = sub.add_parser("verify-cert", help="Independently verify a certificate JSON.")
     p_cert.add_argument("spec_json", type=Path)
     p_cert.add_argument("cert_json", type=Path)
+    p_cert.add_argument("--flow-mode", choices=("auto", "plan_q30", "picard_tm40"), default="auto")
     p_cert.add_argument(
         "--action-mode",
-        choices=("hybrid", "interval", "per_m_interval", "exact"),
-        default="hybrid",
+        choices=("box_ibp", "per_m_ibp", "exact_enum", "hybrid", "interval", "per_m_interval", "exact"),
+        default=None,
     )
     p_cert.add_argument("--n-substeps", type=int, default=None)
 
@@ -2837,6 +4275,7 @@ def main(argv: list[str] | None = None) -> int:
             spec_dict,
             args.n_theta,
             args.n_omega,
+            flow_mode=args.flow_mode,
             action_mode=args.action_mode,
             n_substeps=args.n_substeps,
             include_transitions=args.export_cert is not None,
@@ -2847,7 +4286,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = {
             k: v
             for k, v in res.items()
-            if k not in ("good", "steps", "stay", "allowed_actions", "transitions_flat")
+            if k not in ("good", "steps", "stay", "allowed_actions", "transitions_flat", "cell_mask_bytes", "allowed_mask_bytes")
         }
         print(json.dumps(summary, indent=2))
         return 0 if res["ok"] else 1
@@ -2856,6 +4295,7 @@ def main(argv: list[str] | None = None) -> int:
     ver = verify_certificate(
         spec_dict,
         cert_dict,
+        flow_mode=args.flow_mode,
         action_mode=args.action_mode,
         n_substeps=args.n_substeps,
     )
