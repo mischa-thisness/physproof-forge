@@ -42,6 +42,16 @@ def _make_mock_decay_receipt() -> dict:
         for i, a in enumerate((1.0, 0.5, 1.0 / 3.0))
     }
     ok_a4 = r8.evaluate_a4_share_fades(ok_series, decay_law="power_law")
+    bad_dirac_series = {
+        f"a{i}": {
+            "spacing": a,
+            "distances": ds,
+            "eta": [(5.54e-3 * (1.0 + 0.6 * a)) / (d * d) for d in ds],
+            "w_doubling_checks": [{"d_phys": 1.0, "eta_w": 5.5e-3, "eta_2w": 5.54e-3}],
+        }
+        for i, a in enumerate((1.0, 0.5, 1.0 / 3.0))
+    }
+    bad_dirac_a4 = r8.evaluate_a4_share_fades(bad_dirac_series, decay_law="power_law")
     bad_fs_series = {
         f"a{i}": {
             "spacing": a,
@@ -54,6 +64,15 @@ def _make_mock_decay_receipt() -> dict:
     bad_fs_a4 = r8.evaluate_a4_share_fades(bad_fs_series, decay_law="power_law")
     bell_series = decay.build_bell_sheet_floor_series(ok_series, floor_c0=5.0e-4)
     bell_a4 = r8.evaluate_a4_share_fades(bell_series, decay_law="power_law")
+    dirac_mock = {
+        "a4_evaluation": ok_a4,
+        "run1_preregistered": {"a4_evaluation": bad_dirac_a4},
+        "run2a_amended": {"a4_evaluation": bad_dirac_a4},
+        "run2b_exploratory_posthoc": {
+            "post_hoc_exploratory_not_preregistered": True,
+            "a4_evaluation": ok_a4,
+        },
+    }
     return {
         "schema": decay.SCHEMA_VERSION,
         "kernel_authority": 0,
@@ -63,12 +82,15 @@ def _make_mock_decay_receipt() -> dict:
             "refinement_date": decay.RUN2_REFINEMENT_DATE,
             "refinement_reason": decay.RUN2_REFINEMENT_REASON,
             "run1_spacings": [1.0, 0.5, 1.0 / 3.0],
-            "run2_spacings_bosons_and_fermi_surface": [0.5, 1.0 / 3.0, 0.25],
+            "run2a_amended_spacings": [0.5, 1.0 / 3.0, 0.25],
+            "tier1_preregistered_run1": {"standard_fading_fields_passed": 0, "standard_fading_fields_total": 4},
+            "tier2_amended_run2a": {"standard_fading_fields_passed": 2, "standard_fading_fields_total": 4},
+            "tier3_posthoc_exploratory_run2b": {"post_hoc_exploratory_not_preregistered": True},
         },
         "massless_scalar_3d": {"a4_evaluation": ok_a4},
         "massive_scalar_3d": {"a4_evaluation": ok_a4},
-        "massless_dirac_3d": {"a4_evaluation": ok_a4},
-        "massive_dirac_3d": {"a4_evaluation": ok_a4},
+        "massless_dirac_3d": json.loads(json.dumps(dirac_mock)),
+        "massive_dirac_3d": json.loads(json.dumps(dirac_mock)),
         "lifshitz_anisotropic_3d": {"axis_x": {"a4_evaluation": ok_a4}, "axis_y": {"a4_evaluation": ok_a4}},
         "negative_control_fermi_surface_3d": {
             "mu_0": {
@@ -180,6 +202,18 @@ class TestR8AreaDecayStdlib(unittest.TestCase):
         with self.assertRaises(ValueError):
             decay.validate_area_decay_receipt(bad_fs)
 
+        # Missing post_hoc_exploratory_not_preregistered flag on Run 2b fails closed
+        bad_ph = json.loads(json.dumps(valid))
+        bad_ph["massless_dirac_3d"]["run2b_exploratory_posthoc"]["post_hoc_exploratory_not_preregistered"] = False
+        with self.assertRaises(ValueError):
+            decay.validate_area_decay_receipt(bad_ph)
+
+        # Missing three-tier summary fails closed
+        bad_tier = json.loads(json.dumps(valid))
+        del bad_tier["run1_vs_run2_comparison"]["tier2_amended_run2a"]
+        with self.assertRaises(ValueError):
+            decay.validate_area_decay_receipt(bad_tier)
+
         # Local path / PII fails closed (built dynamically so the test file itself stays zero-PII)
         bad_pii = dict(valid, note="/" + "home" + "/example_user/private")
         with self.assertRaises(ValueError):
@@ -190,26 +224,52 @@ class TestR8AreaDecayStdlib(unittest.TestCase):
             self.skipTest("Raw receipt not yet generated")
         data = json.loads(RECEIPT_PATH.read_text(encoding="utf-8"))
         decay.validate_area_decay_receipt(data)
-        # Run 1 (a = 1, 1/2, 1/3 at d in [1, 12]) MUST be preserved verbatim (even where FAIL)
+        cmp_b = data["run1_vs_run2_comparison"]
+
+        # Tier 1 (Pre-registered Run 1: a = 1, 1/2, 1/3 at d in [1, 12]): 0/4 standard fading fields pass
+        self.assertEqual(cmp_b["tier1_preregistered_run1"]["standard_fading_fields_passed"], 0)
+        self.assertEqual(cmp_b["tier1_preregistered_run1"]["standard_fading_fields_total"], 4)
+        for sec in ("massless_scalar_3d", "massive_scalar_3d", "massless_dirac_3d", "massive_dirac_3d"):
+            self.assertEqual(data[sec]["run1_preregistered"]["a4_evaluation"]["verdict"], "not_confirmed_fading")
         self.assertEqual(
-            data["massless_scalar_3d"]["run1_preregistered"]["a4_evaluation"]["verdict"],
+            data["massive_dirac_3d"]["run1_preregistered_unrenormalized"]["a4_evaluation"]["verdict"],
             "not_confirmed_fading",
         )
+
+        # Tier 2 (Amended Run 2a: a = 1/2, 1/3, 1/4 at d in [1, 12]): ONLY the two free scalars pass (2/4)!
+        self.assertEqual(cmp_b["tier2_amended_run2a"]["standard_fading_fields_passed"], 2)
+        self.assertEqual(cmp_b["tier2_amended_run2a"]["standard_fading_fields_total"], 4)
+        self.assertEqual(data["massless_scalar_3d"]["run2_refined"]["a4_evaluation"]["verdict"], "fades")
+        self.assertEqual(data["massive_scalar_3d"]["run2_refined"]["a4_evaluation"]["verdict"], "fades")
+        self.assertEqual(data["massless_dirac_3d"]["run2a_amended"]["a4_evaluation"]["verdict"], "not_confirmed_fading")
+        self.assertEqual(data["massive_dirac_3d"]["run2a_amended"]["a4_evaluation"]["verdict"], "not_confirmed_fading")
         self.assertEqual(
-            data["massive_scalar_3d"]["run1_preregistered"]["a4_evaluation"]["verdict"],
+            data["massive_dirac_3d"]["run2a_amended_unrenormalized"]["a4_evaluation"]["verdict"],
             "not_confirmed_fading",
         )
-        # Run 2 (refined spacings) passes for all fading field families
-        self.assertEqual(data["massless_scalar_3d"]["a4_evaluation"]["verdict"], "fades")
-        self.assertEqual(data["massive_scalar_3d"]["a4_evaluation"]["verdict"], "fades")
-        self.assertEqual(data["massless_dirac_3d"]["a4_evaluation"]["verdict"], "fades")
-        self.assertEqual(data["massive_dirac_3d"]["a4_evaluation"]["verdict"], "fades")
+
+        # Tier 3 (Post-hoc exploratory Run 2b, NOT pre-registered): Wilson-Dirac at 1/3, 1/4, 1/5 & shifted Lifshitz
+        self.assertTrue(data["massless_dirac_3d"]["run2b_exploratory_posthoc"]["post_hoc_exploratory_not_preregistered"])
+        self.assertTrue(data["massive_dirac_3d"]["run2b_exploratory_posthoc"]["post_hoc_exploratory_not_preregistered"])
+        self.assertEqual(data["massless_dirac_3d"]["run2b_exploratory_posthoc"]["a4_evaluation"]["verdict"], "fades")
+        self.assertEqual(data["massive_dirac_3d"]["run2b_exploratory_posthoc"]["a4_evaluation"]["verdict"], "fades")
+        self.assertTrue(data["lifshitz_anisotropic_3d"]["post_hoc_exploratory_not_preregistered"])
+        self.assertTrue(data["lifshitz_anisotropic_3d"]["window_shifted_from_preregistered_1_12"])
         self.assertEqual(data["lifshitz_anisotropic_3d"]["axis_x"]["a4_evaluation"]["verdict"], "fades")
         self.assertEqual(data["lifshitz_anisotropic_3d"]["axis_y"]["a4_evaluation"]["verdict"], "fades")
         self.assertTrue(
             data["lifshitz_anisotropic_3d"]["anisotropy_guard_verification"]["use_axis_degeneracy_true_rejected"]
         )
-        # Fermi-surface negative control FAILS on BOTH Run 1 and Run 2!
+
+        # Fresh held-out odd-integer grid confirmation at a = 1/3, 1/4, 1/5
+        ml_fresh = data["massless_dirac_3d"]["fresh_heldout_grid_confirmation"]["a4_evaluation"]
+        ms_fresh = data["massive_dirac_3d"]["fresh_heldout_grid_confirmation"]["a4_evaluation"]
+        self.assertEqual(ml_fresh["verdict"], "fades")
+        self.assertLessEqual(ms_fresh["cross_spacing_pointwise_spread"], 0.15)
+        self.assertEqual(ms_fresh["verdict"], "not_confirmed_fading")
+        self.assertTrue(all("r2_below_limit" in r for r in ms_fresh["failure_reasons"]))
+
+        # Fermi-surface negative control FAILS on BOTH Run 1 and Run 2a!
         for subk in ("mu_0", "mu_neg1"):
             for rk in ("run1_preregistered", "run2_refined"):
                 self.assertEqual(

@@ -257,6 +257,18 @@ def validate_area_decay_receipt(receipt: Mapping[str, Any]) -> None:
         raise ValueError(f"Missing or mismatched refinement_date: {cmp_block.get('refinement_date')!r}")
     if not cmp_block.get("refinement_reason"):
         raise ValueError("Missing refinement_reason in run1_vs_run2_comparison")
+    for tier_key in ("tier1_preregistered_run1", "tier2_amended_run2a", "tier3_posthoc_exploratory_run2b"):
+        if tier_key not in cmp_block or not isinstance(cmp_block[tier_key], Mapping):
+            raise ValueError(f"Missing required three-tier summary key {tier_key!r} in run1_vs_run2_comparison")
+
+    # Every standard-range Dirac family MUST carry verbatim Run 1 + Run 2a + post-hoc Run 2b records
+    for d_key in ("massless_dirac_3d", "massive_dirac_3d"):
+        d_sec = receipt[d_key]
+        for rk in ("run1_preregistered", "run2a_amended", "run2b_exploratory_posthoc"):
+            if rk not in d_sec or not isinstance(d_sec[rk], Mapping):
+                raise ValueError(f"Missing {rk!r} in {d_key!r}")
+        if not bool(d_sec["run2b_exploratory_posthoc"].get("post_hoc_exploratory_not_preregistered")):
+            raise ValueError(f"{d_key!r}.run2b_exploratory_posthoc must flag post_hoc_exploratory_not_preregistered=True")
 
     # Mandatory negative control MUST NOT return "fades" on EITHER Run 1 or Run 2
     fs_ctrl = receipt["negative_control_fermi_surface_3d"]
@@ -1724,6 +1736,295 @@ def run_massive_scalar_3d(*, m_phys: float = 0.5, n_quad: int = 24) -> dict[str,
     }
 
 
+def _compute_massive_dirac_spacing_curve(
+    a: float,
+    m_phys: float,
+    d_grid: Sequence[float],
+    w_check_ds: Sequence[float],
+    *,
+    n_quad: int = 18,
+    gl_order_1d: int = 24,
+    pole_matched: bool = True,
+) -> tuple[dict[str, Any], list[dict[str, Any]], float | None]:
+    """Compute one lattice spacing curve for 3D massive Wilson-Dirac (r_W=1, n_F=4)."""
+    m_bare = wilson_bare_mass_for_pole_mass(m_phys, a, r_w=1.0) if pole_matched else (m_phys * a)
+    ds_out: list[float] = []
+    etas_out: list[float] = []
+    rows: list[dict[str, Any]] = []
+    cliff_c: float | None = None
+    for d_phys in d_grid:
+        g = int(round(d_phys / a))
+        w_phys = thick_slab_width_phys(d_phys, min_w=4.0, factor=4.0)
+        w_lat = int(round(w_phys / a))
+        res = dirac_mi_slabs_3d(w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=gl_order_1d)
+        eta = res["mutual_info_raw"] / (a * a)
+        if not res["mi_diagnostic"]["safe"] and cliff_c is None:
+            cliff_c = d_phys
+        ds_out.append(float(d_phys))
+        etas_out.append(eta)
+        rows.append(
+            {
+                "d_phys": float(d_phys),
+                "g_lat": g,
+                "w_phys": w_phys,
+                "w_lat": w_lat,
+                "m_bare_lat": m_bare,
+                "pole_matched": pole_matched,
+                "eta": eta,
+                "eta_d1p5_exp2md": eta * (d_phys ** 1.5) * math.exp(2.0 * m_phys * d_phys),
+                "fp64_guard_safe": res["mi_diagnostic"]["safe"],
+                "fp64_est_rel_err": res["mi_diagnostic"]["estimated_rel_err"],
+                "active_modes": res["active_modes"],
+            }
+        )
+    w_checks: list[dict[str, Any]] = []
+    for d_chk in w_check_ds:
+        g = int(round(d_chk / a))
+        w_phys = thick_slab_width_phys(d_chk, min_w=4.0, factor=4.0)
+        w_lat = int(round(w_phys / a))
+        r1 = dirac_mi_slabs_3d(w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=gl_order_1d)
+        r2 = dirac_mi_slabs_3d(2 * w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=gl_order_1d)
+        ew = r1["mutual_info_raw"] / (a * a)
+        e2w = r2["mutual_info_raw"] / (a * a)
+        w_checks.append(
+            {
+                "d_phys": float(d_chk),
+                "w_phys": w_phys,
+                "eta_w": ew,
+                "eta_2w": e2w,
+                "rel_change": abs(e2w - ew) / max(abs(e2w), abs(ew), 1e-30),
+            }
+        )
+    entry = {
+        "spacing": a,
+        "distances": ds_out,
+        "eta": etas_out,
+        "w_doubling_checks": w_checks,
+    }
+    return entry, rows, cliff_c
+
+
+def _run_dirac_fresh_heldout_grid(*, m_phys: float = 0.5, n_quad: int = 16) -> dict[str, Any]:
+    """Fresh held-out distance-grid confirmation for Wilson-Dirac at a = 1/3, 1/4, 1/5.
+
+    Uses the odd-integer 11x window d in [1, 3, 5, 7, 9, 11] (preserving the hardest UV
+    boundary d_min = 1.0 -> g_min = 3, 4, 5 while replacing 4/6 interior/tail points
+    with brand-new odd separations [5, 7, 9, 11] absent from [1, 2, 3, 4, 6, 8, 10, 12]).
+    Explicitly labeled as a post-hoc held-out confirmation on the refined a = 1/3, 1/4, 1/5 spacings.
+    """
+    spacings = [("a_third", 1.0 / 3.0), ("a_quarter", 0.25), ("a_fifth", 0.2)]
+    d_fresh = [1.0, 3.0, 5.0, 7.0, 9.0, 11.0]
+
+    ml_series: dict[str, dict[str, Any]] = {}
+    for label, a in spacings:
+        ds_out, etas_out = [], []
+        for d_phys in d_fresh:
+            g = int(round(d_phys / a))
+            w_phys = thick_slab_width_phys(d_phys, min_w=5.0, factor=5.0)
+            w_lat = int(round(w_phys / a))
+            res = dirac_mi_slabs_3d(w_lat, g, mass_lat=0.0, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
+            ds_out.append(d_phys)
+            etas_out.append(res["mutual_info_raw"] / (a * a))
+        w_checks = []
+        for d_chk in (1.0, 5.0):
+            g = int(round(d_chk / a))
+            w_phys = thick_slab_width_phys(d_chk, min_w=5.0, factor=5.0)
+            w_lat = int(round(w_phys / a))
+            r1 = dirac_mi_slabs_3d(w_lat, g, mass_lat=0.0, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
+            r2 = dirac_mi_slabs_3d(2 * w_lat, g, mass_lat=0.0, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
+            ew, e2w = r1["mutual_info_raw"] / (a * a), r2["mutual_info_raw"] / (a * a)
+            w_checks.append(
+                {
+                    "d_phys": d_chk,
+                    "w_phys": w_phys,
+                    "eta_w": ew,
+                    "eta_2w": e2w,
+                    "rel_change": abs(e2w - ew) / max(abs(e2w), abs(ew), 1e-30),
+                }
+            )
+        ml_series[label] = {"spacing": a, "distances": ds_out, "eta": etas_out, "w_doubling_checks": w_checks}
+    ml_a4 = r8.evaluate_a4_share_fades(ml_series, decay_law="power_law")
+
+    ms_series: dict[str, dict[str, Any]] = {}
+    for label, a in spacings:
+        entry, _, _ = _compute_massive_dirac_spacing_curve(
+            a, m_phys, d_fresh, (1.0, 5.0), n_quad=n_quad, gl_order_1d=24, pole_matched=True
+        )
+        ms_series[label] = entry
+    ms_a4 = r8.evaluate_a4_share_fades(ms_series, decay_law="exponential")
+
+    return {
+        "massless_fresh_grid": {
+            "label": "Fresh held-out odd-integer grid confirmation (post-hoc exploratory a = 1/3, 1/4, 1/5)",
+            "post_hoc_exploratory_not_preregistered": True,
+            "spacings": [1.0 / 3.0, 0.25, 0.2],
+            "distances": d_fresh,
+            "new_distances_not_in_1_12": [5.0, 7.0, 9.0, 11.0],
+            "spacing_series": ml_series,
+            "a4_evaluation": ml_a4,
+        },
+        "massive_fresh_grid": {
+            "label": "Fresh held-out odd-integer grid confirmation (post-hoc exploratory a = 1/3, 1/4, 1/5, pole-matched)",
+            "post_hoc_exploratory_not_preregistered": True,
+            "spacings": [1.0 / 3.0, 0.25, 0.2],
+            "distances": d_fresh,
+            "new_distances_not_in_1_12": [5.0, 7.0, 9.0, 11.0],
+            "spacing_series": ms_series,
+            "a4_evaluation": ms_a4,
+        },
+    }
+
+
+def _build_three_tier_summary(
+    res_ml_scalar: Mapping[str, Any],
+    res_ms_scalar: Mapping[str, Any],
+    res_ml_dirac: Mapping[str, Any],
+    res_ms_dirac: Mapping[str, Any],
+    res_lif: Mapping[str, Any],
+    res_fs: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build exact 3-tier epistemic comparison (Run 1 vs Amended Run 2a vs Post-Hoc Run 2b)."""
+    std_four_keys = (
+        "3D_massless_free_scalar",
+        "3D_massive_free_scalar_m0p5",
+        "3D_massless_wilson_dirac_nF4",
+        "3D_massive_wilson_dirac_m0p5_nF4_pole_matched",
+    )
+    t1_verdicts = {
+        "3D_massless_free_scalar": {
+            "verdict": res_ml_scalar["run1_preregistered"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ml_scalar["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_free_scalar_m0p5": {
+            "verdict": res_ms_scalar["run1_preregistered"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_scalar["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massless_wilson_dirac_nF4": {
+            "verdict": res_ml_dirac["run1_preregistered"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ml_dirac["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_wilson_dirac_m0p5_nF4_pole_matched": {
+            "verdict": res_ms_dirac["run1_preregistered"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_dirac["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_wilson_dirac_m0p5_nF4_unrenormalized": {
+            "verdict": res_ms_dirac["run1_preregistered_unrenormalized"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_dirac["run1_preregistered_unrenormalized"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+    }
+    t1 = {
+        "label": "Tier 1 — Pre-registered Plan §6.1 Run 1 (a = 1, 1/2, 1/3; d in [1, 12])",
+        "spacings": [1.0, 0.5, 1.0 / 3.0],
+        "window_phys": [1.0, 12.0],
+        "standard_fading_fields_passed": sum(1 for k in std_four_keys if t1_verdicts[k]["verdict"] == "fades"),
+        "standard_fading_fields_total": len(std_four_keys),
+        "verdicts": t1_verdicts,
+    }
+    t2_verdicts = {
+        "3D_massless_free_scalar": {
+            "verdict": res_ml_scalar["run2_refined"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ml_scalar["run2_refined"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_free_scalar_m0p5": {
+            "verdict": res_ms_scalar["run2_refined"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_scalar["run2_refined"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massless_wilson_dirac_nF4": {
+            "verdict": res_ml_dirac["run2a_amended"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ml_dirac["run2a_amended"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_wilson_dirac_m0p5_nF4_pole_matched": {
+            "verdict": res_ms_dirac["run2a_amended"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_dirac["run2a_amended"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+        "3D_massive_wilson_dirac_m0p5_nF4_unrenormalized": {
+            "verdict": res_ms_dirac["run2a_amended_unrenormalized"]["a4_evaluation"]["verdict"],
+            "pointwise_spread": res_ms_dirac["run2a_amended_unrenormalized"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+        },
+    }
+    t2_passed = [k for k in std_four_keys if t2_verdicts[k]["verdict"] == "fades"]
+    t2 = {
+        "label": "Tier 2 — Amended Run 2a (a = 1/2, 1/3, 1/4; d in [1, 12])",
+        "date": RUN2_REFINEMENT_DATE,
+        "refinement_reason": RUN2_REFINEMENT_REASON,
+        "spacings": [0.5, 1.0 / 3.0, 0.25],
+        "window_phys": [1.0, 12.0],
+        "standard_fading_fields_passed": len(t2_passed),
+        "standard_fading_fields_total": len(std_four_keys),
+        "passed_fields": t2_passed,
+        "honest_summary": (
+            "ONLY the two 3D free scalar fields pass the amended a = 1/2, 1/3, 1/4 mark "
+            "(massless scalar and massive scalar); BOTH massless and massive "
+            "Wilson-Dirac fermions FAIL at a = 1/2, 1/3, 1/4 due to Wilson O(a) discretization at g = 2."
+        ),
+        "verdicts": t2_verdicts,
+    }
+    t3 = {
+        "label": "Tier 3 — Post-Hoc Exploratory Refined Settings (Run 2b, NOT pre-registered)",
+        "post_hoc_exploratory_not_preregistered": True,
+        "date": RUN2_REFINEMENT_DATE,
+        "note": (
+            "Chosen after Run 2a failed on Wilson-Dirac (g=2 O(a) Wilson error) and using "
+            "shifted windows [2, 24] / [2, 20] for Lifshitz anisotropy; reported transparently as exploratory."
+        ),
+        "verdicts": {
+            "3D_massless_wilson_dirac_nF4_a_third_quarter_fifth": {
+                "spacings": [1.0 / 3.0, 0.25, 0.2],
+                "window_phys": [1.0, 12.0],
+                "verdict": res_ml_dirac["run2b_exploratory_posthoc"]["a4_evaluation"]["verdict"],
+                "pointwise_spread": res_ml_dirac["run2b_exploratory_posthoc"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+            },
+            "3D_massive_wilson_dirac_m0p5_nF4_a_third_quarter_fifth_pole_matched": {
+                "spacings": [1.0 / 3.0, 0.25, 0.2],
+                "window_phys": [1.0, 12.0],
+                "verdict": res_ms_dirac["run2b_exploratory_posthoc"]["a4_evaluation"]["verdict"],
+                "pointwise_spread": res_ms_dirac["run2b_exploratory_posthoc"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+            },
+            "3D_lifshitz_axis_x_shifted_2_24": {
+                "spacings": [1.0, 0.5, 1.0 / 3.0],
+                "window_phys": [2.0, 24.0],
+                "verdict": res_lif["axis_x"]["a4_evaluation"]["verdict"],
+                "pointwise_spread": res_lif["axis_x"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+            },
+            "3D_lifshitz_axis_y_shifted_2_20": {
+                "spacings": [0.5, 1.0 / 3.0, 0.25],
+                "window_phys": [2.0, 20.0],
+                "verdict": res_lif["axis_y"]["a4_evaluation"]["verdict"],
+                "pointwise_spread": res_lif["axis_y"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
+            },
+        },
+    }
+    return {
+        "refinement_date": RUN2_REFINEMENT_DATE,
+        "refinement_reason": RUN2_REFINEMENT_REASON,
+        "run1_spacings": [1.0, 0.5, 1.0 / 3.0],
+        "run2a_amended_spacings": [0.5, 1.0 / 3.0, 0.25],
+        "run2b_exploratory_wilson_dirac_spacings": [1.0 / 3.0, 0.25, 0.2],
+        "common_window_phys": [1.0, 12.0],
+        "tier1_preregistered_run1": t1,
+        "tier2_amended_run2a": t2,
+        "tier3_posthoc_exploratory_run2b": t3,
+        "negative_controls": {
+            "3D_fermi_surface_mu0": {
+                "run1_verdict": res_fs["mu_0"]["run1_preregistered"]["a4_evaluation"]["verdict"],
+                "run2a_verdict": res_fs["mu_0"]["run2_refined"]["a4_evaluation"]["verdict"],
+                "run2a_max_w_doubling": max(
+                    ps["max_w_doubling_rel_change"]
+                    for ps in res_fs["mu_0"]["run2_refined"]["a4_evaluation"]["per_spacing"].values()
+                ),
+            },
+            "3D_fermi_surface_mu_neg1": {
+                "run1_verdict": res_fs["mu_neg1"]["run1_preregistered"]["a4_evaluation"]["verdict"],
+                "run2a_verdict": res_fs["mu_neg1"]["run2_refined"]["a4_evaluation"]["verdict"],
+                "run2a_max_w_doubling": max(
+                    ps["max_w_doubling_rel_change"]
+                    for ps in res_fs["mu_neg1"]["run2_refined"]["a4_evaluation"]["per_spacing"].values()
+                ),
+            },
+        },
+    }
+
+
 def run_dirac_fermion_3d(*, m_phys: float = 0.5, n_quad: int = 18) -> dict[str, Any]:
     """Family 3: 3D Massless AND Massive Wilson-Dirac Fermions (n_F = 4 real Majorana d.o.f.)."""
     import numpy as np
@@ -1900,71 +2201,46 @@ def run_dirac_fermion_3d(*, m_phys: float = 0.5, n_quad: int = 18) -> dict[str, 
         dcube_rows.append({"d_center": dc, "I": ic, "I_d6": ic * (dc ** 6)})
     dcube_fit = fit_power_law_series(dcube_ds, dcube_is)
 
-    # --- 3b. 3D Massive Wilson-Dirac (m_phys = 0.5, pole-mass matched m_0(a) = exp(m*a) - 1) ---
-    ms_series: dict[str, dict[str, Any]] = {}
+    # --- 3b. 3D Massive Wilson-Dirac (m_phys = 0.5) on ALL 5 spacings (1, 1/2, 1/3, 1/4, 1/5) ---
+    # Compute pole-mass-matched m_0(a) = exp(m*a) - 1 across all 5 spacings AND unrenormalized
+    # m_lat = m*a across (1, 1/2, 1/3, 1/4) so Run 1, Run 2a, and post-hoc Run 2b are complete!
+    all_ms_series: dict[str, dict[str, Any]] = {}
     ms_rows: dict[str, list[dict[str, Any]]] = {}
     ms_yukawa: dict[str, dict[str, Any]] = {}
     ms_cliff_cutoffs: dict[str, float | None] = {}
-
-    for label, a in spacings:
-        m_bare = wilson_bare_mass_for_pole_mass(m_phys, a, r_w=1.0)
-        ds_out = []
-        etas_out = []
-        rows = []
-        cliff_c: float | None = None
-        for d_phys in d_grid:
-            g = int(round(d_phys / a))
-            w_phys = thick_slab_width_phys(d_phys, min_w=4.0, factor=4.0)
-            w_lat = int(round(w_phys / a))
-            res = dirac_mi_slabs_3d(w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
-            eta = res["mutual_info_raw"] / (a * a)
-            if not res["mi_diagnostic"]["safe"] and cliff_c is None:
-                cliff_c = d_phys
-            ds_out.append(d_phys)
-            etas_out.append(eta)
-            rows.append(
-                {
-                    "d_phys": d_phys,
-                    "g_lat": g,
-                    "w_phys": w_phys,
-                    "w_lat": w_lat,
-                    "m_bare_lat": m_bare,
-                    "eta": eta,
-                    "eta_d1p5_exp2md": eta * (d_phys ** 1.5) * math.exp(2.0 * m_phys * d_phys),
-                    "fp64_guard_safe": res["mi_diagnostic"]["safe"],
-                    "fp64_est_rel_err": res["mi_diagnostic"]["estimated_rel_err"],
-                    "active_modes": res["active_modes"],
-                }
-            )
-        ms_cliff_cutoffs[label] = cliff_c
-        w_checks = []
-        for d_chk in w_check_ds:
-            g = int(round(d_chk / a))
-            w_phys = thick_slab_width_phys(d_chk, min_w=4.0, factor=4.0)
-            w_lat = int(round(w_phys / a))
-            r1 = dirac_mi_slabs_3d(w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
-            r2 = dirac_mi_slabs_3d(2 * w_lat, g, mass_lat=m_bare, r_w=1.0, n_quad=n_quad, gl_order_1d=24)
-            ew = r1["mutual_info_raw"] / (a * a)
-            e2w = r2["mutual_info_raw"] / (a * a)
-            w_checks.append(
-                {
-                    "d_phys": d_chk,
-                    "w_phys": w_phys,
-                    "eta_w": ew,
-                    "eta_2w": e2w,
-                    "rel_change": abs(e2w - ew) / max(abs(e2w), abs(ew), 1e-30),
-                }
-            )
-        ms_series[label] = {
-            "spacing": a,
-            "distances": ds_out,
-            "eta": etas_out,
-            "w_doubling_checks": w_checks,
-        }
+    for label, a in all_ml_spacings:
+        entry, rows, cliff_c = _compute_massive_dirac_spacing_curve(
+            a, m_phys, d_grid, w_check_ds, n_quad=n_quad, gl_order_1d=24, pole_matched=True
+        )
+        all_ms_series[label] = entry
         ms_rows[label] = rows
-        ms_yukawa[label] = fit_exponential_and_yukawa(ds_out, etas_out)
+        ms_cliff_cutoffs[label] = cliff_c
+        ms_yukawa[label] = fit_exponential_and_yukawa(entry["distances"], entry["eta"])
 
+    unrenorm_series: dict[str, dict[str, Any]] = {}
+    for label, a in all_ml_spacings[:4]:  # 1, 1/2, 1/3, 1/4
+        entry_u, _, _ = _compute_massive_dirac_spacing_curve(
+            a, m_phys, d_grid, w_check_ds, n_quad=n_quad, gl_order_1d=24, pole_matched=False
+        )
+        unrenorm_series[label] = entry_u
+
+    ms_r1_ts = datetime.now(timezone.utc).isoformat()
+    ms_run1_series = {k: all_ms_series[k] for k in ("a_1", "a_half", "a_third")}
+    ms_run1_a4 = r8.evaluate_a4_share_fades(ms_run1_series, decay_law="exponential")
+    ms_run1_un_series = {k: unrenorm_series[k] for k in ("a_1", "a_half", "a_third")}
+    ms_run1_un_a4 = r8.evaluate_a4_share_fades(ms_run1_un_series, decay_law="exponential")
+
+    ms_r2a_ts = datetime.now(timezone.utc).isoformat()
+    ms_run2a_series = {k: all_ms_series[k] for k in ("a_half", "a_third", "a_quarter")}
+    ms_run2a_a4 = r8.evaluate_a4_share_fades(ms_run2a_series, decay_law="exponential")
+    ms_run2a_un_series = {k: unrenorm_series[k] for k in ("a_half", "a_third", "a_quarter")}
+    ms_run2a_un_a4 = r8.evaluate_a4_share_fades(ms_run2a_un_series, decay_law="exponential")
+
+    ms_r2b_ts = datetime.now(timezone.utc).isoformat()
+    ms_series = {k: all_ms_series[k] for k in ("a_third", "a_quarter", "a_fifth")}
     a4_massive = r8.evaluate_a4_share_fades(ms_series, decay_law="exponential")
+
+    fresh_grids = _run_dirac_fresh_heldout_grid(m_phys=m_phys, n_quad=min(n_quad, 16))
 
     # Document O(a) unrenormalized Wilson pole-mass shift diagnostic at d_phys = 4.0 across a=1/2, 1/3, 1/4
     unrenorm_diag: list[dict[str, Any]] = []
@@ -2025,21 +2301,26 @@ def run_dirac_fermion_3d(*, m_phys: float = 0.5, n_quad: int = 18) -> dict[str, 
                 "spacing_series": ml_run1_series,
                 "a4_evaluation": ml_run1_a4,
             },
-            "run2_intermediate_half_third_quarter": {
-                "label": "Run 2a (boson-refined spacings 1/2, 1/3, 1/4 — shows O(a) Wilson g=2 artifact)",
+            "run2a_amended": {
+                "label": "Run 2a (amended spacings 1/2, 1/3, 1/4 — FAILS due to O(a) Wilson artifact at g=2)",
                 "date": RUN2_REFINEMENT_DATE,
                 "spacings": [0.5, 1.0 / 3.0, 0.25],
+                "spacing_series": ml_mid_series,
                 "a4_evaluation": ml_mid_a4,
             },
-            "run2_refined": {
-                "label": "Run 2b (Wilson-refined spacings 1/3, 1/4, 1/5)",
+            "run2b_exploratory_posthoc": {
+                "label": "Run 2b (post-hoc exploratory Wilson-refined spacings 1/3, 1/4, 1/5 — NOT pre-registered)",
+                "post_hoc_exploratory_not_preregistered": True,
                 "date": RUN2_REFINEMENT_DATE,
                 "timestamp_utc": ml_run2_ts,
-                "refinement_reason": RUN2_REFINEMENT_REASON + "; Wilson fermions carry O(a) error at g=2 so refined to a = 1/3, 1/4, 1/5",
+                "refinement_reason": RUN2_REFINEMENT_REASON + "; post-hoc refinement to a = 1/3, 1/4, 1/5 after Run 2a failed at g=2",
                 "spacings": [1.0 / 3.0, 0.25, 0.2],
                 "spacing_series": ml_series,
                 "a4_evaluation": a4_massless,
             },
+            "primary_amended_run2a_verdict": ml_mid_a4["verdict"],
+            "a4_evaluation_tier": "tier3_posthoc_exploratory_run2b",
+            "fresh_heldout_grid_confirmation": fresh_grids["massless_fresh_grid"],
             "spacing_series": ml_series,
             "detailed_rows": ml_rows,
             "a4_evaluation": a4_massless,
@@ -2063,6 +2344,48 @@ def run_dirac_fermion_3d(*, m_phys: float = 0.5, n_quad: int = 18) -> dict[str, 
             "expected_asymptotic_rate_2m": 2.0 * m_phys,
             "precision_cliff_cutoffs_d_phys": ms_cliff_cutoffs,
             "wilson_pole_mass_renormalization_diagnostic": wilson_mass_diag,
+            "run1_preregistered": {
+                "label": "Run 1 (pre-registered spacings 1, 1/2, 1/3, pole-mass matched m_0 = exp(m*a) - 1)",
+                "timestamp_utc": ms_r1_ts,
+                "spacings": [1.0, 0.5, 1.0 / 3.0],
+                "spacing_series": ms_run1_series,
+                "a4_evaluation": ms_run1_a4,
+            },
+            "run1_preregistered_unrenormalized": {
+                "label": "Run 1 (pre-registered spacings 1, 1/2, 1/3, naive bare mass m_lat = m*a)",
+                "timestamp_utc": ms_r1_ts,
+                "spacings": [1.0, 0.5, 1.0 / 3.0],
+                "spacing_series": ms_run1_un_series,
+                "a4_evaluation": ms_run1_un_a4,
+            },
+            "run2a_amended": {
+                "label": "Run 2a (amended spacings 1/2, 1/3, 1/4, pole-mass matched — FAILS due to O(a) Wilson artifact at g=2)",
+                "date": RUN2_REFINEMENT_DATE,
+                "timestamp_utc": ms_r2a_ts,
+                "spacings": [0.5, 1.0 / 3.0, 0.25],
+                "spacing_series": ms_run2a_series,
+                "a4_evaluation": ms_run2a_a4,
+            },
+            "run2a_amended_unrenormalized": {
+                "label": "Run 2a (amended spacings 1/2, 1/3, 1/4, naive bare mass m_lat = m*a)",
+                "date": RUN2_REFINEMENT_DATE,
+                "timestamp_utc": ms_r2a_ts,
+                "spacings": [0.5, 1.0 / 3.0, 0.25],
+                "spacing_series": ms_run2a_un_series,
+                "a4_evaluation": ms_run2a_un_a4,
+            },
+            "run2b_exploratory_posthoc": {
+                "label": "Run 2b (post-hoc exploratory Wilson-refined spacings 1/3, 1/4, 1/5, pole-mass matched — NOT pre-registered)",
+                "post_hoc_exploratory_not_preregistered": True,
+                "date": RUN2_REFINEMENT_DATE,
+                "timestamp_utc": ms_r2b_ts,
+                "spacings": [1.0 / 3.0, 0.25, 0.2],
+                "spacing_series": ms_series,
+                "a4_evaluation": a4_massive,
+            },
+            "primary_amended_run2a_verdict": ms_run2a_a4["verdict"],
+            "a4_evaluation_tier": "tier3_posthoc_exploratory_run2b",
+            "fresh_heldout_grid_confirmation": fresh_grids["massive_fresh_grid"],
             "spacing_series": ms_series,
             "detailed_rows": ms_rows,
             "exponential_and_yukawa_fits": ms_yukawa,
@@ -2197,14 +2520,18 @@ def run_lifshitz_anisotropic_3d(*, n_quad: int = 18) -> dict[str, Any]:
         "model": "3D_anisotropic_lifshitz_scalar",
         "dispersion": "omega_lat^2 = kx_hat^2 + (ell0/a)^2 * (ky_hat^2 + kz_hat^2)^2",
         "ell0": 1.0,
+        "post_hoc_exploratory_not_preregistered": True,
+        "window_shifted_from_preregistered_1_12": True,
         "axis_x": {
             "expected_exponent_alpha": 1.0,
+            "window_phys": [2.0, 24.0],
             "spacing_series": x_series,
             "detailed_rows": x_rows,
             "a4_evaluation": a4_x,
         },
         "axis_y": {
             "expected_exponent_alpha": 3.0,
+            "window_phys": [2.0, 20.0],
             "spacing_series": y_series,
             "detailed_rows": y_rows,
             "a4_evaluation": a4_y,
@@ -2540,65 +2867,14 @@ def run_all_area4_campaigns(*, smoke: bool = False) -> dict[str, Any]:
         flush=True,
     )
 
-    run1_vs_run2 = {
-        "refinement_date": RUN2_REFINEMENT_DATE,
-        "refinement_reason": RUN2_REFINEMENT_REASON,
-        "run1_spacings": [1.0, 0.5, 1.0 / 3.0],
-        "run2_spacings_bosons_and_fermi_surface": [0.5, 1.0 / 3.0, 0.25],
-        "run2_spacings_wilson_dirac": [1.0 / 3.0, 0.25, 0.2],
-        "common_window_phys": [1.0, 12.0],
-        "summary_table": [
-            {
-                "model": "3D_massless_free_scalar",
-                "run1_verdict": res_ml_scalar["run1_preregistered"]["a4_evaluation"]["verdict"],
-                "run1_pointwise_spread": res_ml_scalar["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-                "run2_verdict": res_ml_scalar["run2_refined"]["a4_evaluation"]["verdict"],
-                "run2_pointwise_spread": res_ml_scalar["run2_refined"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-            },
-            {
-                "model": "3D_massive_free_scalar_m0p5",
-                "run1_verdict": res_ms_scalar["run1_preregistered"]["a4_evaluation"]["verdict"],
-                "run1_pointwise_spread": res_ms_scalar["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-                "run2_verdict": res_ms_scalar["run2_refined"]["a4_evaluation"]["verdict"],
-                "run2_pointwise_spread": res_ms_scalar["run2_refined"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-            },
-            {
-                "model": "3D_massless_wilson_dirac_nF4",
-                "run1_verdict": res_dirac["massless_dirac_3d"]["run1_preregistered"]["a4_evaluation"]["verdict"],
-                "run1_pointwise_spread": res_dirac["massless_dirac_3d"]["run1_preregistered"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-                "run2_half_third_quarter_verdict": res_dirac["massless_dirac_3d"]["run2_intermediate_half_third_quarter"]["a4_evaluation"]["verdict"],
-                "run2_half_third_quarter_pointwise_spread": res_dirac["massless_dirac_3d"]["run2_intermediate_half_third_quarter"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-                "run2_verdict": res_dirac["massless_dirac_3d"]["run2_refined"]["a4_evaluation"]["verdict"],
-                "run2_pointwise_spread": res_dirac["massless_dirac_3d"]["run2_refined"]["a4_evaluation"]["cross_spacing_pointwise_spread"],
-            },
-            {
-                "model": "3D_fermi_surface_neg_ctrl_mu0",
-                "run1_verdict": res_fs["mu_0"]["run1_preregistered"]["a4_evaluation"]["verdict"],
-                "run1_max_w_doubling": max(
-                    ps["max_w_doubling_rel_change"]
-                    for ps in res_fs["mu_0"]["run1_preregistered"]["a4_evaluation"]["per_spacing"].values()
-                ),
-                "run2_verdict": res_fs["mu_0"]["run2_refined"]["a4_evaluation"]["verdict"],
-                "run2_max_w_doubling": max(
-                    ps["max_w_doubling_rel_change"]
-                    for ps in res_fs["mu_0"]["run2_refined"]["a4_evaluation"]["per_spacing"].values()
-                ),
-            },
-            {
-                "model": "3D_fermi_surface_neg_ctrl_mu_neg1",
-                "run1_verdict": res_fs["mu_neg1"]["run1_preregistered"]["a4_evaluation"]["verdict"],
-                "run1_max_w_doubling": max(
-                    ps["max_w_doubling_rel_change"]
-                    for ps in res_fs["mu_neg1"]["run1_preregistered"]["a4_evaluation"]["per_spacing"].values()
-                ),
-                "run2_verdict": res_fs["mu_neg1"]["run2_refined"]["a4_evaluation"]["verdict"],
-                "run2_max_w_doubling": max(
-                    ps["max_w_doubling_rel_change"]
-                    for ps in res_fs["mu_neg1"]["run2_refined"]["a4_evaluation"]["per_spacing"].values()
-                ),
-            },
-        ],
-    }
+    run1_vs_run2 = _build_three_tier_summary(
+        res_ml_scalar,
+        res_ms_scalar,
+        res_dirac["massless_dirac_3d"],
+        res_dirac["massive_dirac_3d"],
+        res_lif,
+        res_fs,
+    )
 
     receipt = {
         "schema": SCHEMA_VERSION,
@@ -2621,6 +2897,129 @@ def run_all_area4_campaigns(*, smoke: bool = False) -> dict[str, Any]:
     return receipt
 
 
+def augment_receipt_with_massive_dirac_r1_r2a_and_tiers(json_path: Path) -> dict[str, Any]:
+    """Preserve all existing Run 1 / Run 2 entries & timestamps verbatim while computing
+    the missing massive Wilson-Dirac Run 1 (1, 1/2, 1/3) & Run 2a (1/2, 1/3, 1/4)
+    curves (both pole-mass-matched and unrenormalized) + fresh held-out grid confirmation
+    and upgrading to the explicit three-tier epistemic summary ledger.
+    """
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    d_grid = [1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 10.0, 12.0]
+    w_check_ds = [1.0, 4.0]
+    m_phys = float(data["massive_dirac_3d"]["mass_phys"])
+
+    # Normalize massless_dirac_3d keys (preserving existing Run 1 / Run 2a / Run 2b data & timestamps verbatim!)
+    ml_d = data["massless_dirac_3d"]
+    if "run2_intermediate_half_third_quarter" in ml_d:
+        r2a_old = ml_d.pop("run2_intermediate_half_third_quarter")
+        r2a_old["label"] = "Run 2a (amended spacings 1/2, 1/3, 1/4 — FAILS due to O(a) Wilson artifact at g=2)"
+        ml_d["run2a_amended"] = r2a_old
+    if "run2_refined" in ml_d:
+        r2b_old = ml_d.pop("run2_refined")
+        r2b_old["label"] = "Run 2b (post-hoc exploratory Wilson-refined spacings 1/3, 1/4, 1/5 — NOT pre-registered)"
+        r2b_old["post_hoc_exploratory_not_preregistered"] = True
+        ml_d["run2b_exploratory_posthoc"] = r2b_old
+
+    # Compute ONLY the missing a = 1.0 and a = 0.5 pole-mass-matched massive Dirac curves
+    # and combine verbatim with existing a = 1/3, 1/4, 1/5 curves!
+    ms_d = data["massive_dirac_3d"]
+    existing_ms_series = ms_d["spacing_series"]
+    all_ms_series = dict(existing_ms_series)
+    for label, a in (("a_1", 1.0), ("a_half", 0.5)):
+        print(f"  [augment] Computing massive Wilson-Dirac (pole-matched) {label} (a={a})...", flush=True)
+        entry, rows, cliff_c = _compute_massive_dirac_spacing_curve(
+            a, m_phys, d_grid, w_check_ds, n_quad=18, gl_order_1d=24, pole_matched=True
+        )
+        all_ms_series[label] = entry
+        ms_d["detailed_rows"][label] = rows
+        ms_d["precision_cliff_cutoffs_d_phys"][label] = cliff_c
+        ms_d["exponential_and_yukawa_fits"][label] = fit_exponential_and_yukawa(entry["distances"], entry["eta"])
+
+    # Also compute unrenormalized m_lat = m_phys * a across (1, 1/2, 1/3, 1/4) for complete Run 1 / Run 2a audit!
+    unrenorm_series: dict[str, dict[str, Any]] = {}
+    for label, a in (("a_1", 1.0), ("a_half", 0.5), ("a_third", 1.0 / 3.0), ("a_quarter", 0.25)):
+        print(f"  [augment] Computing massive Wilson-Dirac (unrenormalized m*a) {label} (a={a:.4f})...", flush=True)
+        entry_u, _, _ = _compute_massive_dirac_spacing_curve(
+            a, m_phys, d_grid, w_check_ds, n_quad=18, gl_order_1d=24, pole_matched=False
+        )
+        unrenorm_series[label] = entry_u
+
+    ts_now = datetime.now(timezone.utc).isoformat()
+    ms_run1_series = {k: all_ms_series[k] for k in ("a_1", "a_half", "a_third")}
+    ms_run2a_series = {k: all_ms_series[k] for k in ("a_half", "a_third", "a_quarter")}
+    ms_run1_un = {k: unrenorm_series[k] for k in ("a_1", "a_half", "a_third")}
+    ms_run2a_un = {k: unrenorm_series[k] for k in ("a_half", "a_third", "a_quarter")}
+
+    ms_d["run1_preregistered"] = {
+        "label": "Run 1 (pre-registered spacings 1, 1/2, 1/3, pole-mass matched m_0 = exp(m*a) - 1)",
+        "timestamp_utc": ts_now,
+        "spacings": [1.0, 0.5, 1.0 / 3.0],
+        "spacing_series": ms_run1_series,
+        "a4_evaluation": r8.evaluate_a4_share_fades(ms_run1_series, decay_law="exponential"),
+    }
+    ms_d["run1_preregistered_unrenormalized"] = {
+        "label": "Run 1 (pre-registered spacings 1, 1/2, 1/3, naive bare mass m_lat = m*a)",
+        "timestamp_utc": ts_now,
+        "spacings": [1.0, 0.5, 1.0 / 3.0],
+        "spacing_series": ms_run1_un,
+        "a4_evaluation": r8.evaluate_a4_share_fades(ms_run1_un, decay_law="exponential"),
+    }
+    ms_d["run2a_amended"] = {
+        "label": "Run 2a (amended spacings 1/2, 1/3, 1/4, pole-mass matched — FAILS due to O(a) Wilson artifact at g=2)",
+        "date": RUN2_REFINEMENT_DATE,
+        "timestamp_utc": ts_now,
+        "spacings": [0.5, 1.0 / 3.0, 0.25],
+        "spacing_series": ms_run2a_series,
+        "a4_evaluation": r8.evaluate_a4_share_fades(ms_run2a_series, decay_law="exponential"),
+    }
+    ms_d["run2a_amended_unrenormalized"] = {
+        "label": "Run 2a (amended spacings 1/2, 1/3, 1/4, naive bare mass m_lat = m*a)",
+        "date": RUN2_REFINEMENT_DATE,
+        "timestamp_utc": ts_now,
+        "spacings": [0.5, 1.0 / 3.0, 0.25],
+        "spacing_series": ms_run2a_un,
+        "a4_evaluation": r8.evaluate_a4_share_fades(ms_run2a_un, decay_law="exponential"),
+    }
+    ms_d["run2b_exploratory_posthoc"] = {
+        "label": "Run 2b (post-hoc exploratory Wilson-refined spacings 1/3, 1/4, 1/5, pole-mass matched — NOT pre-registered)",
+        "post_hoc_exploratory_not_preregistered": True,
+        "date": RUN2_REFINEMENT_DATE,
+        "timestamp_utc": data.get("generated_utc", ts_now),
+        "spacings": [1.0 / 3.0, 0.25, 0.2],
+        "spacing_series": existing_ms_series,
+        "a4_evaluation": ms_d["a4_evaluation"],
+    }
+
+    ml_d["primary_amended_run2a_verdict"] = ml_d["run2a_amended"]["a4_evaluation"]["verdict"]
+    ml_d["a4_evaluation_tier"] = "tier3_posthoc_exploratory_run2b"
+    ms_d["primary_amended_run2a_verdict"] = ms_d["run2a_amended"]["a4_evaluation"]["verdict"]
+    ms_d["a4_evaluation_tier"] = "tier3_posthoc_exploratory_run2b"
+
+    print("  [augment] Running fresh held-out distance-grid confirmation for Wilson-Dirac (a=1/3, 1/4, 1/5)...", flush=True)
+    fresh = _run_dirac_fresh_heldout_grid(m_phys=m_phys, n_quad=16)
+    ml_d["fresh_heldout_grid_confirmation"] = fresh["massless_fresh_grid"]
+    ms_d["fresh_heldout_grid_confirmation"] = fresh["massive_fresh_grid"]
+
+    # Explicit post-hoc shifted-window labeling on Lifshitz
+    lif = data["lifshitz_anisotropic_3d"]
+    lif["post_hoc_exploratory_not_preregistered"] = True
+    lif["window_shifted_from_preregistered_1_12"] = True
+    lif["axis_x"]["window_phys"] = [2.0, 24.0]
+    lif["axis_y"]["window_phys"] = [2.0, 20.0]
+
+    data["run1_vs_run2_comparison"] = _build_three_tier_summary(
+        data["massless_scalar_3d"],
+        data["massive_scalar_3d"],
+        ml_d,
+        ms_d,
+        lif,
+        data["negative_control_fermi_surface_3d"],
+    )
+    data["augmented_utc"] = ts_now
+    validate_area_decay_receipt(data)
+    return data
+
+
 def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
     os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -2632,11 +3031,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-all", action="store_true", help="Run full deterministic AREA-4 campaign")
     parser.add_argument("--smoke", action="store_true", help="Run reduced-quadrature smoke pass")
     parser.add_argument(
+        "--augment-massive-dirac-r1-r2a",
+        action="store_true",
+        help="Preserve existing receipt entries/timestamps and fill massive Dirac Run 1/2a + fresh grid + 3-tier summary",
+    )
+    parser.add_argument(
         "--json-out",
         default="campaigns/receipts/r8_area_decay_raw.json",
         help="Path for raw deterministic JSON receipt",
     )
     args = parser.parse_args(argv)
+
+    if args.augment_massive_dirac_r1_r2a:
+        out_path = Path(args.json_out)
+        receipt = augment_receipt_with_massive_dirac_r1_r2a_and_tiers(out_path)
+        payload = json.dumps(receipt, indent=2, sort_keys=True) + "\n"
+        assert_zero_pii(payload, context=str(out_path))
+        out_path.write_text(payload, encoding="utf-8")
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+        print(f"[AREA-4 AUGMENT COMPLETE] wrote {out_path} ({len(payload)} bytes, sha256={digest})", flush=True)
+        return 0
 
     if not args.run_all and not args.smoke:
         parser.print_help()
