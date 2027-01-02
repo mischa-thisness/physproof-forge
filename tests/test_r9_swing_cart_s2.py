@@ -70,6 +70,17 @@ class TestStage2StdlibPurityAndCurriculum(unittest.TestCase):
         reloaded = cs2.RadiusCurriculum.from_dict(curr.to_dict())
         self.assertEqual(reloaded.to_dict(), curr.to_dict())
 
+    def test_smooth_tvlqr_teacher_preserves_horizon_and_finite_gains(self) -> None:
+        phys = cs1.CartPolePhysics(u_max=1.5, x_max=2.4, delta=0.005)
+        riv = cs1.build_tvlqr_rival(phys, horizon=16, tuning_trials=1, ilqr_iters=3, bisect_iters=2)
+        tv = riv["controller"]
+        sm = cs2._compute_smooth_tvlqr_teacher(tv, phys)
+        self.assertEqual(len(sm.u_nom), len(tv.u_nom))
+        self.assertEqual(len(sm.gains_K), len(tv.gains_K))
+        self.assertEqual(sm.hold_gain, tv.hold_gain)
+        for K in sm.gains_K:
+            self.assertTrue(all(math.isfinite(v) for v in K))
+
 
 class TestStage2SmokeResumeDualVerifyAndWatch(unittest.TestCase):
     def test_smoke_pipeline_dual_verify_resume_and_watch_lines(self) -> None:
@@ -215,7 +226,8 @@ class TestStage2SmokeResumeDualVerifyAndWatch(unittest.TestCase):
             ]
             roll = cs2._diff_deepz_tube_rollout_torch(
                 torch_mod, W_params, b_params, phys, P_norm,
-                r_init=0.005, horizon=12, input_mode=mode, use_ste=True, n_sub=2, max_gens=16,
+                r_init=0.005, horizon=12, input_mode=mode, use_ste=True,
+                n_sub=1, max_gens=72, bptt_decay=0.90,
             )
             loss = roll["loss"]
             self.assertTrue(math.isfinite(float(loss.item())))
@@ -224,6 +236,51 @@ class TestStage2SmokeResumeDualVerifyAndWatch(unittest.TestCase):
             self.assertEqual(len(grad_norms), len(W_params) + len(b_params))
             self.assertTrue(all(math.isfinite(g) for g in grad_norms))
             self.assertGreater(sum(grad_norms), 0.0)
+
+    def test_optional_torch_aff_clamp_width_cap_and_batch_parity(self) -> None:
+        """Verify affine clamp strictly caps u_err <= u_max on wide crossing zonotopes
+        and _exact_deepz_zono_batch_torch matches _diff_deepz_mlp_step_torch in the linear regime.
+        """
+        torch_mod = cs1._try_import_torch()
+        if torch_mod is None:
+            self.skipTest("PyTorch not installed in stdlib-only environment")
+
+        torch_mod.manual_seed(7)
+        u_max = 1.5
+        W_big = [
+            torch_mod.randn((16, 6), dtype=torch_mod.float32) * 3.0,
+            torch_mod.randn((16, 16), dtype=torch_mod.float32) * 3.0,
+            torch_mod.randn((1, 16), dtype=torch_mod.float32) * 3.0,
+        ]
+        b_big = [torch_mod.zeros((16,)), torch_mod.zeros((16,)), torch_mod.zeros((1,))]
+        c = torch_mod.tensor([0.1, -0.2, 2.5, 0.3], dtype=torch_mod.float32)
+        G = torch_mod.eye(4, dtype=torch_mod.float32) * 0.8
+        u_c, u_g, u_err, _, _ = cs2._diff_deepz_mlp_step_torch(
+            torch_mod, W_big, b_big, c, G, 0.5, "trig5_time", u_max, use_ste=False
+        )
+        rad = float((u_g.abs().sum() + u_err).item())
+        self.assertLessEqual(float(u_err.item()), u_max + 1e-5)
+        self.assertLessEqual(rad, u_max + 1e-5)
+        self.assertLessEqual(abs(float(u_c.item())), u_max + 1e-5)
+
+        # Unclamped parity between batched and single-zonotope DeepZ passes
+        W_sm = [
+            torch_mod.randn((12, 6), dtype=torch_mod.float32) * 0.1,
+            torch_mod.randn((12, 12), dtype=torch_mod.float32) * 0.1,
+            torch_mod.randn((1, 12), dtype=torch_mod.float32) * 0.1,
+        ]
+        b_sm = [torch_mod.zeros((12,)), torch_mod.zeros((12,)), torch_mod.zeros((1,))]
+        G_sm = torch_mod.eye(4, dtype=torch_mod.float32) * 0.02
+        uc1, ug1, ue1, _, _ = cs2._diff_deepz_mlp_step_torch(
+            torch_mod, W_sm, b_sm, c, G_sm, 0.25, "trig5_time", u_max, use_ste=False
+        )
+        ucb, ugb, ueb, _, _ = cs2._exact_deepz_zono_batch_torch(
+            torch_mod, W_sm, b_sm, c.unsqueeze(0), G_sm.unsqueeze(0),
+            torch_mod.tensor([0.25], dtype=torch_mod.float32), "trig5_time", use_ste=False
+        )
+        self.assertAlmostEqual(float(uc1.item()), float(ucb[0].item()), places=5)
+        self.assertAlmostEqual(float(ue1.item()), float(ueb[0].item()), places=5)
+        self.assertLess(float((ug1 - ugb[0]).abs().max().item()), 1e-5)
 
 
 if __name__ == "__main__":

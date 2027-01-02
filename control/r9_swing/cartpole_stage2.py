@@ -7,18 +7,24 @@ for multi-seed (``101, 202, 303``) certified zonotope radius maximization across
   - Model A (``trig5``, ``5->48->48->1``, ``2,689`` Q4.11 weights, stretch S4b target)
 
 Training pipeline per ``(model_mode, seed)``:
-  1. Phase 1 (Warmup): TV-LQR off-trajectory tube supervision + Jacobian matching +
-     single-step exact DeepZ relaxation penalty (with independent per-seed weight init).
+  1. Phase 1 (Warmup):
+       - For ``trig5_time``: structured linear-passthrough + stratified time-hinge
+         random init trained via plateau-cosine exact correlated-zonotope DeepZ matching
+         (``u_c, u_g, u_err``) and Jacobian matching against a smooth TV-LQR teacher
+         (progressively ramping correlated tubes ``r: 0.012 -> 0.035`` + Q4.11 STE).
+       - For autonomous ``trig5``: 3-subphase warmup (TV-LQR manifold BC -> differentiable
+         RK4 non-looping trajectory discovery -> self-TV-LQR DeepZ tube polishing along
+         the autonomous network's own trajectory + Q4.11 STE).
   2. Phase 2 (Differentiable Multi-Step DeepZ Zonotope Tube-Width Maximization):
      Directly backpropagates through closed-loop multi-step DeepZ zonotope propagation
-     over the true nonlinear CartPole ODE (Taylor-2 analytical Jacobian + nonlinear
-     curvature remainder + continuous disturbance ``delta = 0.005`` + differentiable
-     Girard order reduction) with:
-       - Q4.11 Straight-Through Estimator (STE),
-       - Progressive radius curriculum ``r: 0.005 -> 0.015 -> 0.025 -> 0.035``,
-       - Neuron-stability regularization (pushing crossing ReLUs out of the tube),
-       - Output slope / Lipschitz regularization (preventing sharp gain spikes),
-       - Periodic exact ``cartpole_stage1.propagate_tube`` selection of best Q4.11 weights.
+     over the true nonlinear CartPole ODE (vectorized RK2-midpoint + 4th-order Taylor
+     transition operators ``T4/D4`` + calibrated nonlinear curvature remainder + continuous
+     disturbance ``delta = 0.005`` + exact clamp-width cap + ``max_gens = 72`` Girard
+     order reduction + leaky BPTT gradient damping ``bptt_decay = 0.90``) with:
+       - Q4.11 Straight-Through Estimator (STE) & soft Q4.11 weight-range guard,
+       - Smooth Adam moment continuation & low cosine LR (zero transition shock),
+       - Progressive 4-stage radius curriculum + correlated-zonotope DeepZ anchor,
+       - Strictly deterministic final-step Q4.11 export (zero intermediate cherry-picking).
   3. Dual Verification Gate on EVERY final Q4.11 checkpoint:
        - Verifier A: ``cartpole_stage1.find_max_start_radius`` & ``propagate_tube``,
        - Verifier B: standalone pure-stdlib outward-rounded ``exact_check_cart_b``
@@ -135,16 +141,38 @@ def _q411_ste_torch(torch_mod: Any, t: Any) -> Any:
     return t + (q - t).detach()
 
 
-def _cartpole_rhs_and_jac_torch(
+def _cartpole_rhs_only_torch(
+    torch_mod: Any,
+    s: Any,
+    u_eff: Any,
+    phys: cs1.CartPolePhysics,
+) -> Any:
+    """Differentiable CartPole ODE rhs ``f(4,)`` for a single state vector ``s(4,)``."""
+    xd = s[1]
+    th = s[2]
+    thd = s[3]
+    tot = phys.total_mass
+    ml = phys.m * phys.l
+    mu = phys.m / tot
+    st = torch_mod.sin(th)
+    ct = torch_mod.cos(th)
+    denom = phys.l * (4.0 / 3.0 - mu * ct * ct)
+    temp = (phys.G_u * u_eff + ml * thd * thd * st - phys.b_x * xd) / tot
+    a_th = (phys.g * st - ct * temp - (phys.b_th / tot) * thd) / denom
+    a_x = temp - (ml / tot) * ct * a_th
+    return torch_mod.stack([xd, a_x, thd, a_th])
+
+
+def _cartpole_rhs_and_jac_batch_torch(
     torch_mod: Any,
     s: Any,
     u_eff: Any,
     phys: cs1.CartPolePhysics,
 ) -> Tuple[Any, Any, Any]:
-    """Differentiable CartPole ODE rhs ``f(4,)`` and analytical Jacobians ``J_s(4,4), B_u(4,)``."""
-    xd = s[1]
-    th = s[2]
-    thd = s[3]
+    """Vectorized differentiable CartPole ODE rhs ``(B,4)`` and Jacobians ``J_s(B,4,4), B_u(B,4)``."""
+    xd = s[:, 1]
+    th = s[:, 2]
+    thd = s[:, 3]
     tot = phys.total_mass
     ml = phys.m * phys.l
     ml_tot = ml / tot
@@ -153,16 +181,18 @@ def _cartpole_rhs_and_jac_torch(
     st = torch_mod.sin(th)
     ct = torch_mod.cos(th)
     denom = phys.l * (4.0 / 3.0 - mu * ct * ct)
+    inv_den = 1.0 / denom
     d_denom_dth = 2.0 * ml_tot * st * ct
 
-    temp = (phys.G_u * u_eff + ml * thd * thd * st - phys.b_x * xd) / tot
+    thd2 = thd * thd
+    temp = (phys.G_u * u_eff + ml * thd2 * st - phys.b_x * xd) / tot
     dtemp_dxd = -phys.b_x / tot
-    dtemp_dth = ml_tot * thd * thd * ct
+    dtemp_dth = ml_tot * thd2 * ct
     dtemp_dthd = 2.0 * ml_tot * thd * st
     dtemp_du = phys.G_u / tot
 
     n_th = phys.g * st - ct * temp - (phys.b_th / tot) * thd
-    a_th = n_th / denom
+    a_th = n_th * inv_den
     a_x = temp - ml_tot * ct * a_th
 
     dn_dxd = -ct * dtemp_dxd
@@ -170,27 +200,40 @@ def _cartpole_rhs_and_jac_torch(
     dn_dthd = -ct * dtemp_dthd - phys.b_th / tot
     dn_du = -ct * dtemp_du
 
-    dath_dxd = dn_dxd / denom
-    dath_dth = (dn_dth - a_th * d_denom_dth) / denom
-    dath_dthd = dn_dthd / denom
-    dath_du = dn_du / denom
+    dath_dxd = dn_dxd * inv_den
+    dath_dth = (dn_dth - a_th * d_denom_dth) * inv_den
+    dath_dthd = dn_dthd * inv_den
+    dath_du = dn_du * inv_den
 
     dax_dxd = dtemp_dxd - ml_tot * ct * dath_dxd
     dax_dth = dtemp_dth - ml_tot * (-st * a_th + ct * dath_dth)
     dax_dthd = dtemp_dthd - ml_tot * ct * dath_dthd
     dax_du = dtemp_du - ml_tot * ct * dath_du
 
-    z0 = s.new_tensor(0.0)
-    z1 = s.new_tensor(1.0)
-    f_vec = torch_mod.stack([xd, a_x, thd, a_th])
+    z0 = torch_mod.zeros_like(xd)
+    z1 = torch_mod.ones_like(xd)
+    f_vec = torch_mod.stack([xd, a_x, thd, a_th], dim=-1)
     J_s = torch_mod.stack([
-        torch_mod.stack([z0, z1, z0, z0]),
-        torch_mod.stack([z0, dax_dxd, dax_dth, dax_dthd]),
-        torch_mod.stack([z0, z0, z0, z1]),
-        torch_mod.stack([z0, dath_dxd, dath_dth, dath_dthd]),
-    ])
-    B_u = torch_mod.stack([z0, dax_du, z0, dath_du])
+        torch_mod.stack([z0, z1, z0, z0], dim=-1),
+        torch_mod.stack([z0, dax_dxd, dax_dth, dax_dthd], dim=-1),
+        torch_mod.stack([z0, z0, z0, z1], dim=-1),
+        torch_mod.stack([z0, dath_dxd, dath_dth, dath_dthd], dim=-1),
+    ], dim=-2)
+    B_u = torch_mod.stack([z0, dax_du, z0, dath_du], dim=-1)
     return f_vec, J_s, B_u
+
+
+def _cartpole_rhs_and_jac_torch(
+    torch_mod: Any,
+    s: Any,
+    u_eff: Any,
+    phys: cs1.CartPolePhysics,
+) -> Tuple[Any, Any, Any]:
+    """Differentiable CartPole ODE rhs ``f(4,)`` and analytical Jacobians ``J_s(4,4), B_u(4,)``."""
+    f_b, J_b, B_b = _cartpole_rhs_and_jac_batch_torch(
+        torch_mod, s.unsqueeze(0), u_eff.reshape(1), phys
+    )
+    return f_b[0], J_b[0], B_b[0]
 
 
 def _diff_deepz_mlp_step_torch(
@@ -199,15 +242,20 @@ def _diff_deepz_mlp_step_torch(
     b_params: Sequence[Any],
     c: Any,
     G: Any,
-    t_norm: float,
+    t_norm: Any,
     input_mode: str,
     u_max: float,
     use_ste: bool = True,
+    *,
+    u_max_t: Any = None,
+    neg_u_max_t: Any = None,
+    zero_t: Any = None,
 ) -> Tuple[Any, Any, Any, Any, Any]:
     """Differentiable single-zonotope DeepZ pass through ``in_dim -> H1 -> H2 -> 1`` MLP.
 
     Returns ``(u_c, u_g (M,), u_err, stab_loss, slope_loss)`` where ``u_g`` stays aligned
-    with the ``M`` generator columns of ``G`` (shape ``(4, M)``).
+    with the ``M`` generator columns of ``G`` (shape ``(4, M)``) and the affine clamp
+    strictly enforces ``u_err <= u_max`` matching ``cartpole_stage1.aff_clamp`` and Checker B.
     """
     M = G.shape[1]
     th_c = c[2]
@@ -216,26 +264,29 @@ def _diff_deepz_mlp_step_torch(
     r_th = G[2].abs().sum()
     rem_trig = 0.5 * r_th * r_th
 
-    z_m = G.new_zeros((M,))
-    z_1 = G.new_zeros((1,))
-    rem_v = rem_trig.reshape(1)
-
-    row0 = torch_mod.cat([G[0], z_1, z_1])
-    row1 = torch_mod.cat([G[1], z_1, z_1])
-    row2 = torch_mod.cat([cos_c * G[2], rem_v, z_1])
-    row3 = torch_mod.cat([-sin_c * G[2], z_1, rem_v])
-    row4 = torch_mod.cat([G[3], z_1, z_1])
+    if zero_t is None:
+        zero_t = c.new_tensor(0.0)
+    if u_max_t is None:
+        u_max_t = c.new_tensor(float(u_max))
+    if neg_u_max_t is None:
+        neg_u_max_t = -u_max_t
 
     if input_mode == "trig5_time":
-        t_val = c.new_tensor(t_norm)
+        t_val = t_norm if hasattr(t_norm, "device") else c.new_tensor(float(t_norm))
         h_c = torch_mod.stack([c[0], c[1], sin_c, cos_c, c[3], t_val])
-        row5 = torch_mod.cat([z_m, z_1, z_1])
-        h_G = torch_mod.stack([row0, row1, row2, row3, row4, row5], dim=0)
+        h_G = G.new_zeros((6, M + 2))
     else:
         h_c = torch_mod.stack([c[0], c[1], sin_c, cos_c, c[3]])
-        h_G = torch_mod.stack([row0, row1, row2, row3, row4], dim=0)
+        h_G = G.new_zeros((5, M + 2))
+    h_G[0, :M] = G[0]
+    h_G[1, :M] = G[1]
+    h_G[2, :M] = cos_c * G[2]
+    h_G[2, M] = rem_trig
+    h_G[3, :M] = -sin_c * G[2]
+    h_G[3, M + 1] = rem_trig
+    h_G[4, :M] = G[3]
 
-    stab_loss = c.new_tensor(0.0)
+    stab_loss = zero_t
     n_layers = len(W_params)
     last_e_tri = None
 
@@ -259,10 +310,7 @@ def _diff_deepz_mlp_step_torch(
                 torch_mod.where(hi <= 0.0, torch_mod.zeros_like(lo), pos_hi / span),
             )
 
-            # Neuron-stability regularization: penalize crossing ReLU triangle height & near-zero margin
-            margin = 0.015
-            near_cross = torch_mod.relu(margin - lo) * torch_mod.relu(hi + margin) / (span + 2.0 * margin)
-            stab_loss = stab_loss + (e_tri.pow(2).mean() + 0.35 * e_tri.mean() + 0.05 * near_cross.mean())
+            stab_loss = stab_loss + (e_tri.pow(2).mean() + 0.25 * e_tri.mean())
 
             h_c = torch_mod.where(
                 lo >= 0.0,
@@ -284,13 +332,13 @@ def _diff_deepz_mlp_step_torch(
             if last_e_tri is not None:
                 u_err_raw = u_err_raw + (w_out.abs() * last_e_tri).sum()
 
-            # Slope regularization: bound effective generator amplification |u_g| relative to state radius
+            # Sanity slope ceiling only above TV-LQR's physical gain regime (||K||_1 up to ~113)
             state_r = G.abs().sum(dim=1).max().clamp(min=1e-4)
             u_g_l1 = u_g_raw.abs().sum()
             eff_gain = u_g_l1 / state_r
-            slope_loss = torch_mod.relu(eff_gain - 14.0).pow(2) + 0.002 * eff_gain.pow(2)
+            slope_loss = torch_mod.relu(eff_gain - 160.0).pow(2)
 
-            # Differentiable affine clamp relaxation to [-u_max, u_max]
+            # Differentiable affine clamp relaxation to [-u_max, u_max] with exact width cap
             u_rad_raw = u_g_l1 + u_err_raw
             u_lo = u_c_raw - u_rad_raw
             u_hi = u_c_raw + u_rad_raw
@@ -303,7 +351,6 @@ def _diff_deepz_mlp_step_torch(
             sat_hi = u_lo >= u_max
 
             lam_cl = torch_mod.clamp((y_hi - y_lo) / span_u, 0.0, 1.0)
-            # Worst-case residual of clamp(x) - lam_cl * x across {u_lo, -u_max, u_max, u_hi}
             r_lo_c = y_lo - lam_cl * u_lo
             r_hi_c = y_hi - lam_cl * u_hi
             r_m_neg = torch_mod.where((u_lo < -u_max) & (-u_max < u_hi), -u_max + lam_cl * u_max, r_lo_c)
@@ -318,9 +365,16 @@ def _diff_deepz_mlp_step_torch(
             u_g_ch = lam_cl * u_g_raw
             u_err_ch = lam_cl * u_err_raw + e_cl
 
+            # Exact width fallback matching cartpole_stage1.aff_clamp & Checker B affine_clamp_b
+            ch_rad = u_g_ch.abs().sum() + u_err_ch
+            too_wide = ((u_c_ch - ch_rad < -u_max) | (u_c_ch + ch_rad > u_max)) & (ch_rad >= u_max)
+            u_c_ch = torch_mod.where(too_wide, 0.5 * (y_lo + y_hi), u_c_ch)
+            u_g_ch = torch_mod.where(too_wide, torch_mod.zeros_like(u_g_ch), u_g_ch)
+            u_err_ch = torch_mod.where(too_wide, 0.5 * (y_hi - y_lo), u_err_ch)
+
             u_c = torch_mod.where(
                 unsat, u_c_raw,
-                torch_mod.where(sat_lo, c.new_tensor(-u_max), torch_mod.where(sat_hi, c.new_tensor(u_max), u_c_ch)),
+                torch_mod.where(sat_lo, neg_u_max_t, torch_mod.where(sat_hi, u_max_t, u_c_ch)),
             )
             u_g = torch_mod.where(
                 unsat, u_g_raw,
@@ -328,14 +382,14 @@ def _diff_deepz_mlp_step_torch(
             )
             u_err = torch_mod.where(
                 unsat, u_err_raw,
-                torch_mod.where(sat_lo | sat_hi, c.new_tensor(0.0), u_err_ch),
+                torch_mod.where(sat_lo | sat_hi, zero_t, u_err_ch),
             )
             return u_c, u_g, u_err, stab_loss, slope_loss
 
     raise RuntimeError("MLP must have at least one layer")
 
 
-def _girard_reduce_torch(torch_mod: Any, G: Any, max_gens: int = 32) -> Any:
+def _girard_reduce_torch(torch_mod: Any, G: Any, max_gens: int = 72) -> Any:
     """Differentiable Girard zonotope order reduction keeping top ``max_gens - 4`` columns + 4D box."""
     M = G.shape[1]
     if M <= max_gens:
@@ -362,88 +416,136 @@ def _diff_deepz_tube_rollout_torch(
     input_mode: str,
     *,
     use_ste: bool = True,
-    n_sub: int = 2,
-    max_gens: int = 32,
+    n_sub: int = 1,
+    max_gens: int = 72,
     tail_window: int = 28,
+    rem_nl_scale: float = 0.78,
+    bptt_decay: float = 0.90,
 ) -> Dict[str, Any]:
-    """Differentiable multi-step DeepZ zonotope rollout from ``(0, 0, pi, 0) +- r_init``."""
+    """Fast, calibrated differentiable multi-step DeepZ zonotope rollout from ``(0, 0, pi, 0) +- r_init``.
+
+    Uses:
+      - Single pre-quantization of Q4.11 STE weights per rollout,
+      - Vectorized 5-point batched nonlinear curvature probe capturing ``(xd, th, thd)``
+        plus inter-sample motion ``0.5 * tau * |f0|``,
+      - 4th-order Taylor matrix exponential ``T4/D4`` (accurate at ``n_sub = 1``),
+      - Exact clamp width cap (``u_err <= u_max``) and ``max_gens = 72`` Girard reduction,
+      - Zero CPU-GPU ``.item()`` syncs inside the horizon loop,
+      - Leaky BPTT gradient damping ``bptt_decay`` preventing 96-step gradient explosion
+        while keeping the forward zonotope rollout 100% exact,
+      - Smooth, bounded-gradient Lyapunov objective (zero early-blowup reward inversion).
+    """
     dev = W_params[0].device
     dtype = W_params[0].dtype
+    W_q = [_q411_ste_torch(torch_mod, w) if use_ste else w for w in W_params]
+    b_q = [_q411_ste_torch(torch_mod, b) if use_ste else b for b in b_params]
+
     c = torch_mod.tensor([0.0, 0.0, math.pi, 0.0], device=dev, dtype=dtype)
     G = torch_mod.eye(4, device=dev, dtype=dtype) * float(r_init)
     I4 = torch_mod.eye(4, device=dev, dtype=dtype)
-    tau = phys.dt / float(n_sub)
+    n_sub_eff = max(1, int(n_sub))
+    tau = phys.dt / float(n_sub_eff)
+    probe_dirs = torch_mod.tensor([
+        [0.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 1.0, 1.0],
+        [0.0, -1.0, -1.0, -1.0],
+        [0.0, 1.0, 1.0, -1.0],
+        [0.0, -1.0, -1.0, 1.0],
+    ], device=dev, dtype=dtype)
 
-    loss_wall = c.new_tensor(0.0)
-    loss_stab = c.new_tensor(0.0)
-    loss_slope = c.new_tensor(0.0)
-    loss_u_err = c.new_tensor(0.0)
+    zero_t = c.new_tensor(0.0)
+    u_max_t = c.new_tensor(float(phys.u_max))
+    neg_u_max_t = -u_max_t
+    t_norms_t = torch_mod.clamp(
+        torch_mod.arange(horizon, device=dev, dtype=dtype) / float(max(1, horizon)),
+        max=1.0,
+    )
+
+    loss_wall = zero_t
+    loss_stab = zero_t
+    loss_slope = zero_t
+    loss_u_err = zero_t
+    u_err_max = zero_t
+    peak_x_t = c.new_tensor(float(r_init))
+    cap_penalty = zero_t
     v_window: List[Any] = []
     tail_start = max(0, horizon - tail_window)
-    peak_x_val = float(r_init)
-    hit_wall_flag = False
-    blew_up = False
-    steps_survived = 0
+    v_stride = 2 if (horizon - tail_start) > 10 else 1
 
     for k in range(horizon):
-        t_norm = min(1.0, float(k) / float(max(1, horizon)))
         u_c, u_g, u_err, step_stab, step_slope = _diff_deepz_mlp_step_torch(
-            torch_mod, W_params, b_params, c, G, t_norm, input_mode, phys.u_max, use_ste=use_ste
+            torch_mod, W_q, b_q, c, G, t_norms_t[k], input_mode, phys.u_max,
+            use_ste=False, u_max_t=u_max_t, neg_u_max_t=neg_u_max_t, zero_t=zero_t,
         )
         loss_stab = loss_stab + step_stab
         loss_slope = loss_slope + step_slope
-        loss_u_err = loss_u_err + u_err.pow(2) + 0.25 * u_err
+        loss_u_err = (
+            loss_u_err
+            + u_err.pow(2)
+            + 0.30 * u_err
+            + 30.0 * torch_mod.log1p(torch_mod.relu(u_err - 0.0008).pow(2))
+        )
+        u_err_max = torch_mod.maximum(u_err_max, u_err)
 
         u_g_cur = u_g
-        for sub_i in range(n_sub):
+        for _ in range(n_sub_eff):
             M_cur = G.shape[1]
             if u_g_cur.shape[0] < M_cur:
                 u_g_cur = torch_mod.cat([u_g_cur, G.new_zeros((M_cur - u_g_cur.shape[0],))])
 
-            # Midpoint RK2 center step + midpoint analytical Jacobian
-            f0, _, _ = _cartpole_rhs_and_jac_torch(torch_mod, c, u_c, phys)
+            f0 = _cartpole_rhs_only_torch(torch_mod, c, u_c, phys)
             c_mid = c + (0.5 * tau) * f0
-            f_mid, J_c, B_c = _cartpole_rhs_and_jac_torch(torch_mod, c_mid, u_c, phys)
+
+            r_box = G.abs().sum(dim=1)
+            r_probe = torch_mod.clamp(r_box + 0.5 * tau * f0.abs(), max=1.5)
+            probes = c_mid.unsqueeze(0) + probe_dirs * r_probe.unsqueeze(0)
+            f_all, J_all, B_all = _cartpole_rhs_and_jac_batch_torch(
+                torch_mod, probes, u_c.expand(5), phys
+            )
+            f_mid = f_all[0]
+            J_c = J_all[0]
+            B_c = B_all[0]
             c_next = c + tau * f_mid
 
-            # Taylor-2 transition operators matching Checker B
-            J2 = J_c @ J_c
-            T2 = I4 + tau * J_c + (0.5 * tau * tau) * J2
-            D2 = (tau * I4 + (0.5 * tau * tau) * J_c) @ B_c
+            # 4th-order Taylor matrix exponential T4 = exp(tau*J_c), D4 = Psi(tau*J_c) @ B_c
+            A = tau * J_c
+            A2 = A @ A
+            A3 = A2 @ A
+            A4 = A2 @ A2
+            T4 = I4 + A + 0.5 * A2 + (1.0 / 6.0) * A3 + (1.0 / 24.0) * A4
+            Psi = tau * (I4 + 0.5 * A + (1.0 / 6.0) * A2 + (1.0 / 24.0) * A3)
+            D4 = Psi @ B_c
 
-            G_prop = T2 @ G + D2.unsqueeze(1) * u_g_cur.unsqueeze(0)
+            G_prop = T4 @ G + D4.unsqueeze(1) * u_g_cur.unsqueeze(0)
 
-            # Differentiable nonlinear curvature + disturbance variation remainder estimate
-            r_box = G.abs().sum(dim=1)
-            r_probe = torch_mod.clamp(r_box, max=1.2)
-            _, J_p, B_p = _cartpole_rhs_and_jac_torch(torch_mod, c_mid + 0.7 * r_probe, u_c, phys)
-            _, J_m, B_m = _cartpole_rhs_and_jac_torch(torch_mod, c_mid - 0.7 * r_probe, u_c, phys)
-            dJ_est = 0.5 * (J_p - J_m).abs() + (0.5 * (J_p + J_m) - J_c).abs()
-            dB_est = 0.5 * (B_p - B_m).abs() + (0.5 * (B_p + B_m) - B_c).abs()
+            dJ_max = (J_all[1:] - J_c.unsqueeze(0)).abs().amax(dim=0)
+            dB_max = (B_all[1:] - B_c.unsqueeze(0)).abs().amax(dim=0)
             u_rad_tot = u_g_cur.abs().sum() + u_err + phys.delta
-            rem_nl = tau * (dJ_est @ r_box + dB_est * u_rad_tot) + (0.25 * tau * tau * phys.delta) * (J_c @ B_c).abs()
-
-            extra_cols = [
-                (D2 * u_err).unsqueeze(1),
-                (D2 * phys.delta).unsqueeze(1),
+            rem_nl = (
+                rem_nl_scale * tau * (dJ_max @ r_box + dB_max * u_rad_tot)
+                + (0.25 * tau * tau * phys.delta) * (J_c @ B_c).abs()
+            )
+            G = torch_mod.cat([
+                G_prop,
+                (D4 * u_err).unsqueeze(1),
+                (D4 * phys.delta).unsqueeze(1),
                 torch_mod.diag(rem_nl),
-            ]
-            G = torch_mod.cat([G_prop, *extra_cols], dim=1)
+            ], dim=1)
             c = c_next
 
-        G = _girard_reduce_torch(torch_mod, G, max_gens=max_gens)
-        steps_survived = k + 1
-
+        # Smooth radius cap prevents NaN/overflow without early-exit reward inversion or .item() syncs
         rad_vec = G.abs().sum(dim=1)
-        x_ub = c[0].abs() + rad_vec[0]
-        x_ub_val = float(x_ub.detach().item())
-        peak_x_val = max(peak_x_val, x_ub_val)
-        if x_ub_val > phys.x_max:
-            hit_wall_flag = True
-        loss_wall = loss_wall + torch_mod.relu(x_ub - 0.88 * phys.x_max).pow(2)
+        rad_max = rad_vec.max()
+        cap_penalty = cap_penalty + torch_mod.relu(rad_max - 5.0)
+        scale_cap = torch_mod.clamp(6.0 / (rad_max + 1e-6), max=1.0)
+        G = G * scale_cap
+        G = _girard_reduce_torch(torch_mod, G, max_gens=max_gens)
 
-        # Lyapunov upper bound in arrival window
-        if k >= tail_start:
+        x_ub = c[0].abs() + G[0].abs().sum()
+        peak_x_t = torch_mod.maximum(peak_x_t, x_ub)
+        loss_wall = loss_wall + torch_mod.log1p(torch_mod.relu(x_ub - 0.88 * phys.x_max).pow(2))
+
+        if k >= tail_start and (((k - tail_start) % v_stride == 0) or (k == horizon - 1)):
             th_w = torch_mod.atan2(torch_mod.sin(c[2]), torch_mod.cos(c[2]))
             cw = torch_mod.stack([c[0], c[1], th_w, c[3]])
             Pc = P_norm @ cw
@@ -451,50 +553,225 @@ def _diff_deepz_tube_rollout_torch(
             v_ub = (cw * Pc).sum() + 2.0 * (G.T @ Pc).abs().sum() + (G.T @ PG).abs().sum()
             v_window.append(v_ub)
 
-        # Numerical stability guard: halt rollout cleanly if tube explodes mid-swing
-        if float(rad_vec.max().detach().item()) > 6.5 or not bool(torch_mod.isfinite(c).all().item()):
-            blew_up = True
-            break
+        # Leaky BPTT gradient damping: exact forward rollout, bounded backward gradients
+        if bptt_decay < 1.0:
+            c = bptt_decay * c + (1.0 - bptt_decay) * c.detach()
+            G = bptt_decay * G + (1.0 - bptt_decay) * G.detach()
 
-    if v_window and not blew_up:
-        v_stack = torch_mod.stack(v_window)
-        log_v = torch_mod.log1p(torch_mod.clamp(v_stack, min=0.0))
-        beta = 6.0
-        soft_min_log = -torch_mod.logsumexp(-beta * log_v, dim=0) / beta
-        min_v_t = v_stack.min()
-        # Hinge pushes min_v_ub strictly below 0.82 * 107,374 (leaving room for strict outward rounding)
-        loss_v = 0.6 * soft_min_log + 0.4 * torch_mod.log1p(min_v_t) + 2.5 * torch_mod.relu(min_v_t - 0.82).pow(2)
-        min_v_norm = float(min_v_t.detach().item())
-    else:
-        # Smooth survival + radius contraction loss so gradients recover from early blowup
-        rad_end = G.abs().sum(dim=1)
-        th_w = torch_mod.atan2(torch_mod.sin(c[2]), torch_mod.cos(c[2]))
-        cw = torch_mod.stack([c[0], c[1], th_w, c[3]])
-        v_center = (cw * (P_norm @ cw)).sum()
-        unreached_frac = float(horizon - steps_survived) / float(max(1, horizon))
-        loss_v = (
-            torch_mod.log1p(torch_mod.clamp(v_center, min=0.0))
-            + 2.0 * torch_mod.log1p(rad_end.sum())
-            + 4.0 * unreached_frac
-        )
-        min_v_norm = math.inf
+    v_stack = torch_mod.stack(v_window)
+    log_v = torch_mod.log1p(torch_mod.clamp(v_stack, min=0.0))
+    beta = 6.0
+    soft_min_log = -torch_mod.logsumexp(-beta * log_v, dim=0) / beta
+    min_v_t = v_stack.min()
+    # Bounded-gradient smooth Lyapunov objective pushing min_v_ub strictly below 0.72 * 107,374
+    loss_v = (
+        0.6 * soft_min_log
+        + 0.4 * torch_mod.log1p(torch_mod.clamp(min_v_t, min=0.0))
+        + 2.5 * torch_mod.relu(min_v_t - 0.72).pow(2) / (1.0 + torch_mod.clamp(min_v_t, min=0.0))
+    )
 
-    inv_steps = 1.0 / float(max(1, steps_survived))
+    inv_h = 1.0 / float(max(1, horizon))
     total_loss = (
         loss_v
-        + 6.0 * (loss_wall * inv_steps)
-        + 4.0 * (loss_stab * inv_steps)
-        + 0.25 * (loss_slope * inv_steps)
-        + 8.0 * (loss_u_err * inv_steps)
+        + 6.0 * (loss_wall * inv_h)
+        + 14.0 * (loss_u_err * inv_h)
+        + 3.0 * u_err_max
+        + 0.15 * (loss_stab * inv_h)
+        + 0.05 * (loss_slope * inv_h)
+        + 0.5 * (cap_penalty * inv_h)
     )
+
+    # Single end-of-rollout sync for lightweight diagnostics
+    min_v_norm = float(min_v_t.detach().item())
+    peak_x_val = float(peak_x_t.detach().item())
+    blew_up = (not math.isfinite(min_v_norm)) or (float(cap_penalty.detach().item()) > 1e-3)
     return {
         "loss": total_loss,
         "min_v_norm": min_v_norm,
         "peak_abs_x": peak_x_val,
-        "hit_wall": hit_wall_flag,
+        "hit_wall": peak_x_val > phys.x_max,
         "blew_up": blew_up,
-        "steps_survived": steps_survived,
+        "steps_survived": horizon,
     }
+
+
+def _compute_smooth_tvlqr_teacher(
+    tvlqr: cs1.TVLQRController,
+    phys: cs1.CartPolePhysics,
+    *,
+    q_diag: Tuple[float, float, float, float] = (6.0, 2.0, 24.0, 4.0),
+    r_base: float = 0.2,
+    r_horiz: float = 2.0,
+    qf_scale: float = 60.0,
+) -> cs1.TVLQRController:
+    """Compute horizon-regularized TV-LQR feedback gains along ``tvlqr.s_nom, u_nom`` using
+    ``R(k) = r_base + r_horiz * sin(th_k)^4`` to tame the horizontal ``cos(th) = 0`` gain spike
+    while preserving (or slightly improving) full ``r_max ~ 0.0366`` zonotope contraction.
+    """
+    H = len(tvlqr.u_nom)
+    P_f = [
+        [qf_scale * (cs1.LEAN_CONTRACT.p_mat[i][j] / float(cs1.LEAN_CONTRACT.cartpole_c)) for j in range(4)]
+        for i in range(4)
+    ]
+    P = [row[:] for row in P_f]
+    gains: List[Tuple[float, float, float, float]] = [(0.0, 0.0, 0.0, 0.0)] * H
+    Q = [[q_diag[i] if i == j else 0.0 for j in range(4)] for i in range(4)]
+    for k in range(H - 1, -1, -1):
+        A, B = cs1._discrete_linearize_rk4(tvlqr.s_nom[k], tvlqr.u_nom[k], phys)
+        sin_th = math.sin(tvlqr.s_nom[k][2])
+        rk = r_base + r_horiz * (sin_th ** 4)
+        PB = [sum(P[i][j] * B[j] for j in range(4)) for i in range(4)]
+        BtPB = sum(B[i] * PB[i] for i in range(4))
+        denom = rk + BtPB
+        PA = [[sum(P[i][m] * A[m][j] for m in range(4)) for j in range(4)] for i in range(4)]
+        BtPA = [sum(B[i] * PA[i][j] for i in range(4)) for j in range(4)]
+        K = [BtPA[j] / denom for j in range(4)]
+        gains[k] = (K[0], K[1], K[2], K[3])
+        AtPA = [[sum(A[m][i] * PA[m][j] for m in range(4)) for j in range(4)] for i in range(4)]
+        P = [[Q[i][j] + AtPA[i][j] - (BtPA[i] * BtPA[j]) / denom for j in range(4)] for i in range(4)]
+    return cs1.TVLQRController(
+        list(tvlqr.s_nom), list(tvlqr.u_nom), gains, phys.u_max, tvlqr.hold_gain
+    )
+
+
+def _collect_correlated_zono_tube(
+    torch_mod: Any,
+    dev: Any,
+    tvlqr: cs1.TVLQRController,
+    phys: cs1.CartPolePhysics,
+    r0: float,
+    *,
+    max_gens: int = 28,
+) -> Optional[Dict[str, Any]]:
+    """Precompute exact sound correlated TV-LQR zonotope tube ``(C, G, T, U_raw, UG_raw)`` at ``r0``.
+
+    Records UNCLAMPED linear targets ``U_raw, UG_raw = -K @ G`` so DeepZ generator supervision
+    remains 100% consistent with Jacobian matching ``J_eff == -K`` even near actuator limits.
+    """
+    H = len(tvlqr.u_nom)
+    if H < 1:
+        return None
+    z = cs1.Zonotope4.from_center_radii(tvlqr.s_nom[0], (r0, r0, r0, r0))
+    cs_l: List[List[float]] = []
+    gs_l: List[List[List[float]]] = []
+    ts_l: List[float] = []
+    us_raw_l: List[float] = []
+    ugs_raw_l: List[List[float]] = []
+    M_pad = max_gens + 4
+    for k in range(H):
+        z_red = z.reduce_order(max_gens=max_gens)
+        sn = tvlqr.s_nom[k]
+        K = tvlqr.gains_K[k]
+        dc = [z_red.center[i] - sn[i] for i in range(4)]
+        u_raw_c = tvlqr.u_nom[k] - sum(K[i] * dc[i] for i in range(4))
+        G_mat = [[0.0] * M_pad for _ in range(4)]
+        ug_vec = [0.0] * M_pad
+        for j, gj in enumerate(z_red.gens[:M_pad]):
+            for i in range(4):
+                G_mat[i][j] = gj[i]
+            ug_vec[j] = -sum(K[i] * gj[i] for i in range(4))
+        cs_l.append(list(z_red.center))
+        gs_l.append(G_mat)
+        ts_l.append(min(1.0, float(k) / float(max(1, H))))
+        us_raw_l.append(u_raw_c)
+        ugs_raw_l.append(ug_vec)
+        res = cs1.step_zonotope_ode_sound(
+            z, tvlqr.eval_zonotope(z, step_idx=k), phys, n_sub=2, max_gens=96
+        )
+        if res is None:
+            return None
+        z, _ = res
+    return {
+        "C": torch_mod.tensor(cs_l, device=dev, dtype=torch_mod.float32),
+        "G": torch_mod.tensor(gs_l, device=dev, dtype=torch_mod.float32),
+        "T": torch_mod.tensor(ts_l, device=dev, dtype=torch_mod.float32),
+        "U": torch_mod.tensor(us_raw_l, device=dev, dtype=torch_mod.float32),
+        "UG": torch_mod.tensor(ugs_raw_l, device=dev, dtype=torch_mod.float32),
+    }
+
+
+def _exact_deepz_zono_batch_torch(
+    torch_mod: Any,
+    W_params: Sequence[Any],
+    b_params: Sequence[Any],
+    C: Any,
+    G: Any,
+    T: Any,
+    input_mode: str,
+    use_ste: bool = True,
+) -> Tuple[Any, Any, Any, Any, Any]:
+    """Exact vectorized DeepZ pass over ``B`` correlated zonotopes ``C:(B,4), G:(B,4,M), T:(B,)``.
+
+    Returns ``(u_c (B,), u_g (B, M), u_err (B,), e_l1 (B, H1), last_e (B, H_last))``.
+    """
+    B, _, M = G.shape
+    sin_c = torch_mod.sin(C[:, 2])
+    cos_c = torch_mod.cos(C[:, 2])
+    r_th = G[:, 2, :].abs().sum(dim=-1)
+    rem_trig = 0.5 * r_th * r_th
+
+    if input_mode == "trig5_time":
+        h_c = torch_mod.stack([C[:, 0], C[:, 1], sin_c, cos_c, C[:, 3], T], dim=-1)
+        in_dim = 6
+    else:
+        h_c = torch_mod.stack([C[:, 0], C[:, 1], sin_c, cos_c, C[:, 3]], dim=-1)
+        in_dim = 5
+
+    h_G = C.new_zeros((B, M + 2, in_dim))
+    h_G[:, :M, 0] = G[:, 0, :]
+    h_G[:, :M, 1] = G[:, 1, :]
+    h_G[:, :M, 2] = cos_c.unsqueeze(1) * G[:, 2, :]
+    h_G[:, :M, 3] = -sin_c.unsqueeze(1) * G[:, 2, :]
+    h_G[:, :M, 4] = G[:, 3, :]
+    h_G[:, M, 2] = rem_trig
+    h_G[:, M + 1, 3] = rem_trig
+
+    n_layers = len(W_params)
+    e_l1 = C.new_zeros((B, 1))
+    last_e = None
+    for li in range(n_layers):
+        Wl = _q411_ste_torch(torch_mod, W_params[li]) if use_ste else W_params[li]
+        bl = _q411_ste_torch(torch_mod, b_params[li]) if use_ste else b_params[li]
+        if li < n_layers - 1:
+            h_c = h_c @ Wl.T + bl
+            h_G = h_G @ Wl.T
+            rad = h_G.abs().sum(dim=1)
+            lo = h_c - rad
+            hi = h_c + rad
+            neg_lo = torch_mod.relu(-lo)
+            pos_hi = torch_mod.relu(hi)
+            span = hi - lo + 1e-7
+            e_tri = 0.5 * (neg_lo * pos_hi) / span
+            lam = torch_mod.where(
+                lo >= 0.0,
+                torch_mod.ones_like(lo),
+                torch_mod.where(hi <= 0.0, torch_mod.zeros_like(lo), pos_hi / span),
+            )
+            h_c = torch_mod.where(
+                lo >= 0.0,
+                h_c,
+                torch_mod.where(hi <= 0.0, torch_mod.zeros_like(h_c), lam * h_c + e_tri),
+            )
+            h_G = h_G * lam.unsqueeze(1)
+            if li < n_layers - 2:
+                h_G = torch_mod.cat([h_G, torch_mod.diag_embed(e_tri)], dim=1)
+                if li == 0:
+                    e_l1 = e_tri
+            else:
+                last_e = e_tri
+                if li == 0:
+                    e_l1 = e_tri
+        else:
+            w_out = Wl[0]
+            u_c = h_c @ w_out + bl[0]
+            G_out = h_G @ w_out
+            u_g = G_out[:, :M]
+            u_err = G_out[:, M:].abs().sum(dim=-1)
+            if last_e is not None:
+                u_err = u_err + (w_out.abs() * last_e).sum(dim=-1)
+            return u_c, u_g, u_err, e_l1, (last_e if last_e is not None else e_l1)
+
+    raise RuntimeError("MLP must have at least one layer")
 
 
 # ---------------------------------------------------------------------------
@@ -751,17 +1028,40 @@ def _train_stage2_single_torch_impl(
     torch_mod.manual_seed(seed)
     in_dim = 6 if input_mode == "trig5_time" else 5
     dims = [in_dim, *hidden, 1]
+    n_lin = min(10, max(2, dims[1] // 4)) if len(dims) >= 3 else 0
 
     W_params: List[Any] = []
     b_params: List[Any] = []
     for li, (d_in, d_out) in enumerate(zip(dims[:-1], dims[1:])):
         w = torch_mod.randn((d_out, d_in), device=dev, dtype=torch_mod.float32) * math.sqrt(2.0 / d_in)
         b = torch_mod.zeros((d_out,), device=dev, dtype=torch_mod.float32)
-        if li == 0 and tvlqr_teacher is not None:
+        if tvlqr_teacher is not None:
             with torch_mod.no_grad():
                 if input_mode == "trig5_time":
-                    w[:, 5] *= 5.0
-                b.uniform_(-2.0, 2.0)
+                    if li == 0 and d_out > n_lin:
+                        # Smooth always-active linear state channels + alternating stratified random time hinges
+                        w[:n_lin, :5] *= 0.8
+                        w[:n_lin, 5] = 0.0
+                        b[:n_lin].uniform_(4.5, 6.0)
+                        n_tg = d_out - n_lin
+                        signs = torch_mod.tensor(
+                            [1.0 if (i % 2 == 0) else -1.0 for i in range(n_tg)],
+                            device=dev,
+                            dtype=torch_mod.float32,
+                        )
+                        wt = signs * torch_mod.empty((n_tg,), device=dev, dtype=torch_mod.float32).uniform_(7.5, 11.5)
+                        tau_k = (
+                            torch_mod.arange(n_tg, device=dev, dtype=torch_mod.float32)
+                            + torch_mod.rand((n_tg,), device=dev, dtype=torch_mod.float32)
+                        ) / float(n_tg)
+                        w[n_lin:, :5] *= 0.01
+                        w[n_lin:, 5] = wt
+                        b[n_lin:] = -wt * tau_k
+                    elif li == 1 and d_in > n_lin:
+                        w[:, n_lin:] *= 3.0
+                        b.uniform_(-2.0, 2.0)
+                elif li == 0:
+                    b.uniform_(-2.0, 2.0)
         w.requires_grad_(True)
         b.requires_grad_(True)
         W_params.append(w)
@@ -794,37 +1094,164 @@ def _train_stage2_single_torch_impl(
                 h = torch_mod.relu(h)
         return h.squeeze(-1)
 
+    tot_m = phys.total_mass
+    ml_m = phys.m * phys.l
+    mu_m = phys.m / tot_m
+
+    def step_diff_rk4(st: Any, u_b: Any) -> Any:
+        h_dt = phys.dt
+        x, xd, th, thd = st[:, 0], st[:, 1], st[:, 2], st[:, 3]
+
+        def rhs(x_: Any, xd_: Any, th_: Any, thd_: Any) -> Tuple[Any, Any, Any, Any]:
+            s_ = torch_mod.sin(th_)
+            c_ = torch_mod.cos(th_)
+            den = phys.l * (4.0 / 3.0 - mu_m * c_ * c_)
+            tmp = (phys.G_u * u_b + ml_m * thd_ * thd_ * s_ - phys.b_x * xd_) / tot_m
+            ath = (phys.g * s_ - c_ * tmp - (phys.b_th / tot_m) * thd_) / den
+            ax = tmp - (ml_m / tot_m) * c_ * ath
+            return xd_, ax, thd_, ath
+
+        k1 = rhs(x, xd, th, thd)
+        k2 = rhs(x + 0.5 * h_dt * k1[0], xd + 0.5 * h_dt * k1[1], th + 0.5 * h_dt * k1[2], thd + 0.5 * h_dt * k1[3])
+        k3 = rhs(x + 0.5 * h_dt * k2[0], xd + 0.5 * h_dt * k2[1], th + 0.5 * h_dt * k2[2], thd + 0.5 * h_dt * k2[3])
+        k4 = rhs(x + h_dt * k3[0], xd + h_dt * k3[1], th + h_dt * k3[2], thd + h_dt * k3[3])
+        return torch_mod.stack([
+            x + (h_dt / 6.0) * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]),
+            xd + (h_dt / 6.0) * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]),
+            th + (h_dt / 6.0) * (k1[2] + 2.0 * k2[2] + 2.0 * k3[2] + k4[2]),
+            thd + (h_dt / 6.0) * (k1[3] + 2.0 * k2[3] + 2.0 * k3[3] + k4[3]),
+        ], dim=-1)
+
     P_norm = torch_mod.tensor(cs1.LEAN_CONTRACT.p_mat, device=dev, dtype=torch_mod.float32) / float(cs1.LEAN_CONTRACT.cartpole_c)
 
-    # Prepare TV-LQR tube supervision dataset for Phase 1 warmup + gentle Phase 2 anchor
+    # Prepare teacher supervision datasets & exact correlated zonotope tubes
     has_teacher = tvlqr_teacher is not None
+    smooth_teacher: Optional[cs1.TVLQRController] = None
+    corr_tubes: List[Tuple[float, Dict[str, Any]]] = []
+    S_data = T_data = Uc_data = Ur_data = K_data = W_data = None
+    S_nom_t = T_nom_t = U_nom_t = K_nom_t = R_nom_t = R_full_t = K_nom_n2 = R_tiny_t = s_launch_tgt = None
+
     if tvlqr_teacher is not None:
         H_t = len(tvlqr_teacher.u_nom)
-        t_start = cs1._detect_prewindup_loop_start(tvlqr_teacher) if input_mode == "trig5" else 0
-        ds = cs1.generate_tvlqr_tube_dataset(tvlqr_teacher, phys, seed=seed + 31, t_start=t_start)
-        ref_rads = list(ds["ref_rads"])
-        S_data = torch_mod.tensor(ds["states"], device=dev, dtype=torch_mod.float32)
-        T_data = torch_mod.tensor(ds["t_norms"], device=dev, dtype=torch_mod.float32).unsqueeze(-1)
-        Uc_data = torch_mod.tensor(ds["u_clamped"], device=dev, dtype=torch_mod.float32)
-        Ur_data = torch_mod.tensor(ds["u_raw"], device=dev, dtype=torch_mod.float32)
-        K_data = torch_mod.tensor(ds["gains_k"], device=dev, dtype=torch_mod.float32)
-        W_data = torch_mod.tensor(ds["weights"], device=dev, dtype=torch_mod.float32)
+        if input_mode == "trig5_time":
+            smooth_teacher = _compute_smooth_tvlqr_teacher(tvlqr_teacher, phys)
+            for r_cand in (0.012, 0.022, 0.030, 0.035):
+                tb = _collect_correlated_zono_tube(torch_mod, dev, smooth_teacher, phys, r_cand, max_gens=28)
+                if tb is not None:
+                    corr_tubes.append((r_cand, tb))
+            S_nom_t = torch_mod.tensor(smooth_teacher.s_nom[:H_t], device=dev, dtype=torch_mod.float32)
+            T_nom_t = torch_mod.tensor(
+                [float(t) / float(max(1, H_t)) for t in range(H_t)], device=dev, dtype=torch_mod.float32
+            ).unsqueeze(-1)
+            U_nom_t = torch_mod.tensor(smooth_teacher.u_nom[:H_t], device=dev, dtype=torch_mod.float32)
+            K_nom_t = torch_mod.tensor(smooth_teacher.gains_K[:H_t], device=dev, dtype=torch_mod.float32)
+            K_nom_n2 = torch_mod.sum(K_nom_t ** 2, dim=-1) + 4.0
+            R_tiny_t = torch_mod.full((H_t, 4), 0.002, device=dev, dtype=torch_mod.float32)
+            ref_rads_t = cs1._compute_tvlqr_tube_radii(smooth_teacher, phys)
+            R_nom_t = torch_mod.tensor(ref_rads_t[:H_t], device=dev, dtype=torch_mod.float32)
+        else:
+            t_start = cs1._detect_prewindup_loop_start(tvlqr_teacher)
+            t_anch = min(H_t - 1, t_start + 6) if warmup_steps >= 60 else t_start
+            ds = cs1.generate_tvlqr_tube_dataset(tvlqr_teacher, phys, seed=seed + 31, t_start=t_start)
+            ref_rads = list(ds["ref_rads"])
+            S_data = torch_mod.tensor(ds["states"], device=dev, dtype=torch_mod.float32)
+            T_data = torch_mod.tensor(ds["t_norms"], device=dev, dtype=torch_mod.float32).unsqueeze(-1)
+            Uc_data = torch_mod.tensor(ds["u_clamped"], device=dev, dtype=torch_mod.float32)
+            Ur_data = torch_mod.tensor(ds["u_raw"], device=dev, dtype=torch_mod.float32)
+            K_data = torch_mod.tensor(ds["gains_k"], device=dev, dtype=torch_mod.float32)
+            W_data = torch_mod.tensor(ds["weights"], device=dev, dtype=torch_mod.float32)
 
-        S_nom_t = torch_mod.tensor(tvlqr_teacher.s_nom[t_start:H_t], device=dev, dtype=torch_mod.float32)
-        T_nom_t = torch_mod.tensor(
-            [float(t) / float(max(1, H_t)) for t in range(t_start, H_t)], device=dev, dtype=torch_mod.float32
-        ).unsqueeze(-1)
-        U_nom_t = torch_mod.tensor(tvlqr_teacher.u_nom[t_start:H_t], device=dev, dtype=torch_mod.float32)
-        K_nom_t = torch_mod.tensor(tvlqr_teacher.gains_K[t_start:H_t], device=dev, dtype=torch_mod.float32)
-        R_nom_t = torch_mod.tensor(ref_rads[t_start:H_t], device=dev, dtype=torch_mod.float32)
-        K_nom_n2 = torch_mod.sum(K_nom_t ** 2, dim=-1) + 4.0
+            S_nom_t = torch_mod.tensor(tvlqr_teacher.s_nom[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+            T_nom_t = torch_mod.zeros((H_t - t_anch, 1), device=dev, dtype=torch_mod.float32)
+            U_nom_t = torch_mod.tensor(tvlqr_teacher.u_nom[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+            K_nom_t = torch_mod.tensor(tvlqr_teacher.gains_K[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+            R_nom_t = torch_mod.tensor(ref_rads[t_anch:H_t], device=dev, dtype=torch_mod.float32)
+            if len(ref_rads) >= horizon:
+                r_full_list = ref_rads[:horizon]
+            else:
+                r_full_list = ref_rads + [ref_rads[-1]] * (horizon - len(ref_rads))
+            R_full_t = torch_mod.tensor(r_full_list, device=dev, dtype=torch_mod.float32)
+            K_nom_n2 = torch_mod.sum(K_nom_t ** 2, dim=-1) + 4.0
+            s_launch_tgt = torch_mod.tensor(
+                tvlqr_teacher.s_nom[min(H_t - 1, t_start + 8)], device=dev, dtype=torch_mod.float32
+            )
+
+    S_hold_t = torch_mod.zeros((1, 4), device=dev, dtype=torch_mod.float32)
+    T_hold_t = torch_mod.zeros((1, 1), device=dev, dtype=torch_mod.float32)
+    R_hold_t = torch_mod.tensor([[0.10, 0.18, 0.05, 0.14]], device=dev, dtype=torch_mod.float32)
+    K_hold_t = (
+        torch_mod.tensor([list(tvlqr_teacher.hold_gain)], device=dev, dtype=torch_mod.float32)
+        if tvlqr_teacher is not None else None
+    )
+    K_hold_scale = (K_hold_t.abs() + 0.5) if K_hold_t is not None else None
+
+    # Autonomous trig5 warmup subphase boundaries (inside fixed warmup_steps)
+    if input_mode == "trig5" and has_teacher and warmup_steps >= 60:
+        w_bc_end = max(1, int(round(warmup_steps * 0.4285)))  # 1500 / 3500
+        w_rk4_end = min(warmup_steps, w_bc_end + max(1, int(round(warmup_steps * 0.11))))  # 1885 / 3500
     else:
-        S_data = T_data = Uc_data = Ur_data = K_data = W_data = None
-        S_nom_t = T_nom_t = U_nom_t = K_nom_t = R_nom_t = K_nom_n2 = None
+        w_bc_end = warmup_steps
+        w_rk4_end = warmup_steps
+
+    # Self-TV-LQR polish buffers for autonomous trig5 (built dynamically after RK4 rollout)
+    auto_own_ready = False
+    auto_p2_refreshed = False
+    A_S_nom = A_U_nom = A_K_nom = A_R_nom = A_K_n2 = A_T_zero = None
+    A_S_tube = A_Uc_tube = A_Ur_tube = A_W_tube = None
+
+    def _build_autonomous_own_tvlqr(tag_seed_offset: int, reset_opt_lr: Optional[float] = None) -> bool:
+        nonlocal auto_own_ready, A_S_nom, A_U_nom, A_K_nom, A_R_nom, A_K_n2, A_T_zero
+        nonlocal A_S_tube, A_Uc_tube, A_Ur_tube, A_W_tube, opt
+        cur_net = export_net()
+        s_own: List[Tuple[float, float, float, float]] = [(0.0, 0.0, math.pi, 0.0)]
+        u_own: List[float] = []
+        min_v_own = math.inf
+        ok_own = True
+        for k_p in range(horizon):
+            uk = cur_net.eval_point(s_own[-1], step_idx=k_p)
+            u_own.append(uk)
+            sn = cs1.true_cartpole_step_rk4(s_own[-1], uk, phys, d_const=0.0, n_sub=2)
+            s_own.append(sn)
+            if abs(sn[0]) > phys.x_max:
+                ok_own = False
+                break
+            min_v_own = min(min_v_own, cs1.lean_cartpole_energy(sn))
+        if (not ok_own) or (min_v_own > float(cs1.LEAN_CONTRACT.cartpole_c) * 4.0):
+            return False
+
+        own_tv = cs1.compute_tvlqr_gains(
+            s_own, u_own, phys, q_diag=(2.0, 1.0, 8.0, 2.0), r_val=0.5, qf_scale=25.0
+        )
+        own_rads = cs1._compute_tvlqr_tube_radii(own_tv, phys)
+        own_ds = cs1.generate_tvlqr_tube_dataset(
+            own_tv, phys,
+            radii=(0.002, 0.008, 0.02, 0.04),
+            n_per_step_radius=8,
+            n_rollouts=80,
+            n_upright_samples=800,
+            seed=seed + tag_seed_offset,
+            t_start=0,
+            ref_rads=own_rads,
+        )
+        A_S_nom = torch_mod.tensor(s_own[:horizon], device=dev, dtype=torch_mod.float32)
+        A_U_nom = torch_mod.tensor(u_own, device=dev, dtype=torch_mod.float32)
+        A_K_nom = torch_mod.tensor(own_tv.gains_K, device=dev, dtype=torch_mod.float32)
+        A_R_nom = torch_mod.tensor(own_rads, device=dev, dtype=torch_mod.float32)
+        A_K_n2 = torch_mod.sum(A_K_nom ** 2, dim=-1) + 4.0
+        A_T_zero = torch_mod.zeros((horizon, 1), device=dev, dtype=torch_mod.float32)
+        A_S_tube = torch_mod.tensor(own_ds["states"], device=dev, dtype=torch_mod.float32)
+        A_Uc_tube = torch_mod.tensor(own_ds["u_clamped"], device=dev, dtype=torch_mod.float32)
+        A_Ur_tube = torch_mod.tensor(own_ds["u_raw"], device=dev, dtype=torch_mod.float32)
+        A_W_tube = torch_mod.tensor(own_ds["weights"], device=dev, dtype=torch_mod.float32)
+        auto_own_ready = True
+        if reset_opt_lr is not None:
+            opt = torch_mod.optim.Adam(W_params + b_params, lr=reset_opt_lr)
+        return True
 
     tube_steps = sum(stage_steps)
     total_steps = warmup_steps + tube_steps
-    opt = torch_mod.optim.Adam(W_params + b_params, lr=8e-3 if warmup_steps > 0 else 1.2e-3)
+    init_lr = (1.4e-2 if input_mode == "trig5_time" else 8e-3) if warmup_steps > 0 else 7e-4
+    opt = torch_mod.optim.Adam(W_params + b_params, lr=init_lr)
     curr = RadiusCurriculum(stages=curriculum_radii, patience_advance=3)
     step_done = 0
     curve_r_cert: List[List[float]] = []
@@ -851,6 +1278,10 @@ def _train_stage2_single_torch_impl(
         curr = RadiusCurriculum.from_dict(ck.get("curriculum", {}))
         curve_r_cert = list(ck.get("curve_r_cert", []))
         curve_v_ub = list(ck.get("curve_v_ub", []))
+        if input_mode == "trig5" and has_teacher and step_done >= w_rk4_end:
+            _build_autonomous_own_tvlqr(777 if step_done < warmup_steps else 991, reset_opt_lr=None)
+            if step_done >= warmup_steps:
+                auto_p2_refreshed = True
 
     def _cosine_lr(i: int, span: int, hi: float, lo: float) -> float:
         if span <= 1:
@@ -861,6 +1292,9 @@ def _train_stage2_single_torch_impl(
     def _set_lr(val: float) -> None:
         for pg in opt.param_groups:
             pg["lr"] = val
+
+    def _qrange_guard() -> Any:
+        return sum((torch_mod.relu(p.abs() - 14.8) ** 2).sum() for p in W_params + b_params)
 
     def _log_telemetry_probe(cur_step_i: int, phase_name: str, r_cur_val: float, loss_val: float) -> None:
         """Diagnostic-only telemetry probe (never selects or overwrites the final checkpoint)."""
@@ -898,80 +1332,337 @@ def _train_stage2_single_torch_impl(
     bsz_bc = min(256, int(S_data.shape[0])) if S_data is not None else 0
 
     for step in range(step_done, total_steps):
-        if step == warmup_steps and tube_steps > 0:
-            # Transition cleanly into Phase 2 on the exact step-warmup_steps weights with fresh Adam moments
-            opt = torch_mod.optim.Adam(W_params + b_params, lr=1.2e-3)
+        # Clean autonomous subphase transitions (keep Adam moments on Phase 1 -> Phase 2!)
+        if input_mode == "trig5" and has_teacher:
+            if step == w_bc_end and w_rk4_end > w_bc_end:
+                opt = torch_mod.optim.Adam(W_params + b_params, lr=1.5e-3)
+            if step == w_rk4_end and warmup_steps > w_rk4_end and not auto_own_ready:
+                _build_autonomous_own_tvlqr(777, reset_opt_lr=2.5e-3)
+            if step == warmup_steps and tube_steps > 0 and not auto_p2_refreshed:
+                auto_p2_refreshed = True
+                _build_autonomous_own_tvlqr(991, reset_opt_lr=None)
 
         opt.zero_grad()
         if step < warmup_steps and has_teacher:
             phase_name = "warmup"
             r_cur_val = curriculum_radii[0]
-            _set_lr(_cosine_lr(step, warmup_steps, 8e-3, 3e-4))
-            use_ste = step >= int(warmup_steps * 0.72)
-            r_sc = 0.30 if step < int(warmup_steps * 0.35) else 0.65
-            u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
-                torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * r_sc, input_mode, use_ste=use_ste
-            )
-            loss_nom_u = torch_mod.mean((u_c_dz - U_nom_t) ** 2)
-            loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
-            loss_err = (
-                torch_mod.mean(u_err_dz ** 2)
-                + 0.3 * torch_mod.mean(u_err_dz)
-                + 25.0 * torch_mod.mean(torch_mod.relu(u_err_dz - 0.002) ** 2)
-            )
-            idx = torch_mod.randint(0, S_data.shape[0], (bsz_bc,), device=dev)
-            sb, tb, uc, ur, wb = S_data[idx], T_data[idx], Uc_data[idx], Ur_data[idx], W_data[idx]
-            u_raw = forward_raw(sb, tb, use_ste=use_ste)
-            unsat = (ur.abs() < 0.98 * phys.u_max).float()
-            sat = 1.0 - unsat
-            sgn_u = torch_mod.sign(uc)
-            loss_val_b = torch_mod.mean(wb * (
-                unsat * (u_raw - ur) ** 2
-                + sat * (torch_mod.relu(phys.u_max + 0.04 - sgn_u * u_raw) ** 2)
-            ))
-            loss_l1 = sum(w.abs().mean() for w in W_params) / len(W_params)
-            loss = 10.0 * loss_nom_u + 1.8 * loss_nom_j + 6.0 * loss_err + 0.6 * loss_val_b + 0.002 * loss_l1
+            if input_mode == "trig5_time" and corr_tubes:
+                # Plateau-then-cosine LR + exact correlated-zonotope DeepZ ramping 0.012 -> 0.035
+                plat_end = int(warmup_steps * 0.45)
+                if step < plat_end:
+                    _set_lr(1.4e-2)
+                else:
+                    _set_lr(_cosine_lr(step - plat_end, max(1, warmup_steps - plat_end), 1.4e-2, 3e-4))
+                use_ste = step >= int(warmup_steps * 0.80)
+
+                _, J_eff, _ = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_tiny_t, input_mode, use_ste=use_ste
+                )
+                loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+
+                frac_w = float(step) / float(max(1, warmup_steps))
+                if frac_w < 0.25:
+                    tb_idx = 0
+                    w_err = 0.2
+                elif frac_w < 0.52:
+                    tb_idx = min(1, len(corr_tubes) - 1)
+                    w_err = 3.5
+                elif frac_w < 0.78:
+                    tb_idx = min(2, len(corr_tubes) - 1)
+                    w_err = 9.0
+                else:
+                    tb_idx = len(corr_tubes) - 1
+                    w_err = 14.0
+                r_cur_val, tb = corr_tubes[tb_idx]
+
+                uc, ug, ue, e1, _ = _exact_deepz_zono_batch_torch(
+                    torch_mod, W_params, b_params, tb["C"], tb["G"], tb["T"], input_mode, use_ste=use_ste
+                )
+                du2 = (uc - tb["U"]) ** 2
+                loss_u = du2.mean() + 0.05 * du2.max()
+                ug_n2 = (tb["UG"] ** 2).sum(dim=-1) + 1e-4
+                dg2 = ((ug - tb["UG"]) ** 2).sum(dim=-1) / ug_n2
+                loss_g = dg2.mean() + 0.05 * dg2.max()
+                loss_err = (
+                    (ue ** 2).mean()
+                    + 0.25 * ue.mean()
+                    + 25.0 * (torch_mod.relu(ue - 0.0005) ** 2).mean()
+                    + 0.20 * ue.max()
+                )
+                loss_e1 = (e1 ** 2).mean() + 0.2 * e1.mean()
+                loss = (
+                    60.0 * loss_u
+                    + 22.0 * loss_nom_j
+                    + 24.0 * loss_g
+                    + w_err * loss_err
+                    + 4.0 * loss_e1
+                    + 2.0 * _qrange_guard()
+                )
+            elif input_mode == "trig5" and step < w_bc_end:
+                # Autonomous Subphase 1a: TV-LQR off-trajectory manifold BC + directional Jacobian + DeepZ
+                _set_lr(_cosine_lr(step, w_bc_end, 8e-3, 5e-4))
+                u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.5, input_mode, use_ste=False
+                )
+                loss_nom_u = torch_mod.mean((u_c_dz - U_nom_t) ** 2)
+                loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                w_err_1a = 0.5 if step < int(w_bc_end * 0.18) else 6.0
+                loss_err = (
+                    torch_mod.mean(u_err_dz ** 2)
+                    + 0.3 * torch_mod.mean(u_err_dz)
+                    + 25.0 * torch_mod.mean(torch_mod.relu(u_err_dz - 0.002) ** 2)
+                )
+                idx = torch_mod.randint(0, S_data.shape[0], (bsz_bc,), device=dev)
+                sb, tb_d, uc, ur, kb, wb = (
+                    S_data[idx], T_data[idx], Uc_data[idx], Ur_data[idx], K_data[idx], W_data[idx]
+                )
+                u_raw = forward_raw(sb, tb_d, use_ste=False)
+                unsat = (ur.abs() < 0.98 * phys.u_max).float()
+                sat = 1.0 - unsat
+                sgn_u = torch_mod.sign(uc)
+                loss_val_b = torch_mod.mean(wb * (
+                    unsat * (u_raw - ur) ** 2
+                    + sat * (
+                        torch_mod.relu(phys.u_max + 0.04 - sgn_u * u_raw) ** 2
+                        + 0.05 * torch_mod.relu(u_raw.abs() - 3.0 * phys.u_max) ** 2
+                    )
+                ))
+                v_dir = torch_mod.randn_like(sb)
+                v_dir = v_dir / (torch_mod.norm(v_dir, dim=-1, keepdim=True) + 1e-8)
+                fd_dir = (
+                    forward_raw(sb + 0.004 * v_dir, tb_d, use_ste=False)
+                    - forward_raw(sb - 0.004 * v_dir, tb_d, use_ste=False)
+                ) / 0.008
+                tgt_dir = -torch_mod.sum(kb * v_dir, dim=-1)
+                k_mask = (torch_mod.sum(kb ** 2, dim=-1) > 1e-4).float() * unsat
+                k_b_n2 = torch_mod.sum(kb ** 2, dim=-1) + 4.0
+                loss_jac_b = (
+                    torch_mod.sum(wb * k_mask * ((fd_dir - tgt_dir) ** 2) / k_b_n2)
+                    / torch_mod.clamp(torch_mod.sum(wb * k_mask), min=1.0)
+                )
+                loss = (
+                    10.0 * loss_nom_u
+                    + 4.0 * loss_nom_j
+                    + 1.0 * loss_jac_b
+                    + w_err_1a * loss_err
+                    + 0.6 * loss_val_b
+                    + 2.0 * _qrange_guard()
+                )
+            elif input_mode == "trig5" and step < w_rk4_end:
+                # Autonomous Subphase 1b: Differentiable RK4 multi-trajectory non-looping swing-up + DeepZ err
+                r_step = step - w_bc_end
+                r_span = max(1, w_rk4_end - w_bc_end)
+                _set_lr(_cosine_lr(r_step, r_span, 1.5e-3, 1e-4))
+                use_ste_1b = r_step >= int(r_span * 0.70)
+                B_rk = 32 if horizon >= 48 else 12
+                r_b = 0.012 if r_step < r_span // 2 else 0.015
+                pert = (torch_mod.rand((B_rk, 4), device=dev) * 2.0 - 1.0) * r_b
+                pert[0] = 0.0
+                st = pert.clone()
+                st[:, 2] = st[:, 2] + math.pi
+                wall_pen = st.new_tensor(0.0)
+                spread_pen = st.new_tensor(0.0)
+                v_tail = st.new_tensor(0.0)
+                launch_loss = st.new_tensor(0.0)
+                tail_s = max(0, horizon - 16)
+                t_col_z = st.new_zeros((B_rk, 1))
+                traj_nom_l: List[Any] = []
+                for k_r in range(horizon):
+                    u_b = torch_mod.clamp(forward_raw(st, t_col_z, use_ste=use_ste_1b), -phys.u_max, phys.u_max)
+                    dist = (torch_mod.rand((B_rk,), device=dev) * 2.0 - 1.0) * phys.delta
+                    st = step_diff_rk4(st, u_b + dist)
+                    wall_pen = wall_pen + torch_mod.mean(torch_mod.relu(st[:, 0].abs() - 0.85 * phys.x_max) ** 2)
+                    if k_r >= 4:
+                        spread_pen = spread_pen + torch_mod.mean((st[1:] - st[0:1]) ** 2)
+                    if k_r >= tail_s:
+                        th_w = torch_mod.atan2(torch_mod.sin(st[:, 2]), torch_mod.cos(st[:, 2]))
+                        st_w = torch_mod.stack([st[:, 0], st[:, 1], th_w, st[:, 3]], dim=-1)
+                        v_tail = v_tail + torch_mod.mean(torch_mod.log1p(torch_mod.einsum("bi,ij,bj->b", st_w, P_norm, st_w)))
+                    if k_r == min(8, horizon - 1) and s_launch_tgt is not None:
+                        launch_loss = torch_mod.mean((st - s_launch_tgt) ** 2)
+                    traj_nom_l.append(st[0].detach())
+                u_c_dz, J_eff, _ = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.5, input_mode, use_ste=use_ste_1b
+                )
+                l_anch = torch_mod.mean((u_c_dz - U_nom_t) ** 2) + 0.5 * torch_mod.mean(
+                    torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2
+                )
+                traj_t = torch_mod.stack(traj_nom_l, dim=0)
+                _, _, u_err_tr = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, traj_t,
+                    torch_mod.zeros((horizon, 1), device=dev, dtype=torch_mod.float32),
+                    R_full_t * 0.5, input_mode, use_ste=use_ste_1b,
+                )
+                w_launch = 0.25 if r_step < r_span // 2 else 0.05
+                loss = (
+                    (v_tail / float(max(1, horizon - tail_s)))
+                    + 5.0 * (wall_pen / float(max(1, horizon)))
+                    + 1.8 * (spread_pen / float(max(1, horizon)))
+                    + w_launch * launch_loss
+                    + 0.35 * l_anch
+                    + 3.0 * torch_mod.mean(u_err_tr ** 2 + 0.2 * u_err_tr)
+                )
+            elif input_mode == "trig5" and auto_own_ready and A_S_nom is not None:
+                # Autonomous Subphase 1c: Self-TV-LQR DeepZ tube polishing along trig5's own trajectory
+                p_step = step - w_rk4_end
+                p_span = max(1, warmup_steps - w_rk4_end)
+                _set_lr(_cosine_lr(p_step, p_span, 2.5e-3, 1.5e-4))
+                use_ste = p_step >= int(p_span * 0.72)
+                r_sc_p = 0.30 if p_step < p_span // 3 else 0.50
+                u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, A_S_nom, A_T_zero, A_R_nom * r_sc_p, input_mode, use_ste=use_ste
+                )
+                loss_nom_u = torch_mod.mean((u_c_dz - A_U_nom) ** 2)
+                loss_nom_j = torch_mod.mean(torch_mod.sum((J_eff + A_K_nom) ** 2, dim=-1) / A_K_n2)
+                loss_err = (
+                    torch_mod.mean(u_err_dz ** 2)
+                    + 0.3 * torch_mod.mean(u_err_dz)
+                    + 25.0 * torch_mod.mean(torch_mod.relu(u_err_dz - 0.002) ** 2)
+                )
+                idx_p = torch_mod.randint(0, A_S_tube.shape[0], (min(256, int(A_S_tube.shape[0])),), device=dev)
+                sb_p, uc_p, ur_p, wb_p = A_S_tube[idx_p], A_Uc_tube[idx_p], A_Ur_tube[idx_p], A_W_tube[idx_p]
+                u_raw_p = forward_raw(sb_p, sb_p.new_zeros((sb_p.shape[0], 1)), use_ste=use_ste)
+                unsat_p = (ur_p.abs() < 0.98 * phys.u_max).float()
+                sat_p = 1.0 - unsat_p
+                sgn_p = torch_mod.sign(uc_p)
+                loss_val_p = torch_mod.mean(wb_p * (
+                    unsat_p * (u_raw_p - ur_p) ** 2
+                    + sat_p * (
+                        torch_mod.relu(phys.u_max + 0.04 - sgn_p * u_raw_p) ** 2
+                        + 0.05 * torch_mod.relu(u_raw_p.abs() - 3.0 * phys.u_max) ** 2
+                    )
+                ))
+                loss = (
+                    35.0 * loss_nom_u
+                    + 4.0 * loss_nom_j
+                    + 6.0 * loss_err
+                    + 0.6 * loss_val_p
+                    + 2.0 * _qrange_guard()
+                )
+                if K_hold_t is not None and K_hold_scale is not None:
+                    uh, Jh, eh = cs1._exact_deepz_batch_torch(
+                        torch_mod, W_params, b_params, S_hold_t, T_hold_t, R_hold_t, input_mode, use_ste=use_ste
+                    )
+                    loss = loss + (
+                        15.0 * torch_mod.mean(uh ** 2)
+                        + 6.0 * torch_mod.mean(((Jh + K_hold_t) / K_hold_scale) ** 2)
+                        + 4.0 * torch_mod.mean(eh ** 2 + 0.3 * eh)
+                    )
+            else:
+                # Fallback teacher warmup (e.g. tiny smoke horizon where correlated tubes don't converge)
+                _set_lr(_cosine_lr(step, warmup_steps, 8e-3, 3e-4))
+                use_ste = step >= int(warmup_steps * 0.78)
+                u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
+                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.5, input_mode, use_ste=use_ste
+                )
+                loss = (
+                    10.0 * torch_mod.mean((u_c_dz - U_nom_t) ** 2)
+                    + 4.0 * torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                    + 6.0 * torch_mod.mean(u_err_dz ** 2 + 0.3 * u_err_dz)
+                    + 2.0 * _qrange_guard()
+                )
         else:
             phase_name = "tubemax"
             t_idx = max(0, step - warmup_steps)
             st_idx = _stage_index_for_tube_step(t_idx, stage_steps)
             r_stage = curriculum_radii[min(st_idx, len(curriculum_radii) - 1)]
-            # Anchor radius tracks strictly the training-loss surrogate (never verifier probes!)
-            r_anchor = min(r_stage, curr.current_radius)
             r_cur_val = r_stage
-            _set_lr(_cosine_lr(t_idx, max(1, tube_steps), 1.2e-3, 1e-4))
             use_ste = True
 
-            roll_anchor = _diff_deepz_tube_rollout_torch(
-                torch_mod, W_params, b_params, phys, P_norm,
-                r_init=r_anchor, horizon=horizon, input_mode=input_mode,
-                use_ste=use_ste, n_sub=2, max_gens=32,
-            )
-            if r_stage > r_anchor + 1e-9:
-                roll_stage = _diff_deepz_tube_rollout_torch(
+            if input_mode == "trig5_time":
+                # Smooth Adam continuation (zero LR spike), calibrated n_sub=1 T4/D4 rollout every step
+                _set_lr(_cosine_lr(t_idx, max(1, tube_steps), 9e-4, 3e-5))
+                r_roll = max(0.014, min(0.033, 0.5 * r_stage + 0.0155))
+                roll = _diff_deepz_tube_rollout_torch(
                     torch_mod, W_params, b_params, phys, P_norm,
-                    r_init=r_stage, horizon=horizon, input_mode=input_mode,
-                    use_ste=use_ste, n_sub=2, max_gens=32,
+                    r_init=r_roll, horizon=horizon, input_mode=input_mode,
+                    use_ste=use_ste, n_sub=1, max_gens=72, tail_window=28,
+                    rem_nl_scale=0.78, bptt_decay=0.90,
                 )
-                loss = 0.55 * roll_anchor["loss"] + 0.45 * roll_stage["loss"]
-                curr.update_surrogate(roll_anchor["min_v_norm"], roll_anchor["hit_wall"])
-            else:
-                loss = roll_anchor["loss"]
-                curr.update_surrogate(roll_anchor["min_v_norm"], roll_anchor["hit_wall"])
+                curr.update_surrogate(roll["min_v_norm"], roll["hit_wall"])
+                loss = 14.0 * roll["loss"] + 2.0 * _qrange_guard()
 
-            if has_teacher and S_nom_t is not None:
-                u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
-                    torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.55, input_mode, use_ste=use_ste
+                if has_teacher and corr_tubes:
+                    tb_idx = min(len(corr_tubes) - 1, max(1, st_idx + 1)) if len(corr_tubes) >= 2 else 0
+                    _, tb_ref = corr_tubes[tb_idx]
+                    _, J_eff, _ = cs1._exact_deepz_batch_torch(
+                        torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_tiny_t, input_mode, use_ste=use_ste
+                    )
+                    l_j = torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                    uc, ug, ue, e1, _ = _exact_deepz_zono_batch_torch(
+                        torch_mod, W_params, b_params, tb_ref["C"], tb_ref["G"], tb_ref["T"], input_mode, use_ste=use_ste
+                    )
+                    du2 = (uc - tb_ref["U"]) ** 2
+                    l_u = du2.mean() + 0.05 * du2.max()
+                    ug_n2 = (tb_ref["UG"] ** 2).sum(dim=-1) + 1e-4
+                    dg2 = ((ug - tb_ref["UG"]) ** 2).sum(dim=-1) / ug_n2
+                    l_g = dg2.mean() + 0.05 * dg2.max()
+                    l_e = (
+                        (ue ** 2).mean()
+                        + 0.25 * ue.mean()
+                        + 30.0 * (torch_mod.relu(ue - 0.0005) ** 2).mean()
+                        + 0.25 * ue.max()
+                    )
+                    l_e1 = (e1 ** 2).mean() + 0.2 * e1.mean()
+                    loss = loss + (20.0 * l_u + 8.0 * l_j + 10.0 * l_g + 16.0 * l_e + 3.0 * l_e1)
+            else:
+                # Autonomous trig5 Phase 2: direct differentiable DeepZ tube-width maximization
+                # with widened tail_window=56 (autonomous arrives earlier), decaying self-TV-LQR
+                # anchor (so late Phase-2 steps aren't dragged back to step-3500 trajectory),
+                # and per-axis upright-hold origin lock (preventing x/xd generator drift).
+                _set_lr(_cosine_lr(t_idx, max(1, tube_steps), 1.0e-3, 3e-5))
+                frac_p2 = min(1.0, float(t_idx) / float(max(1, tube_steps - 1)))
+                r_roll = max(0.001, min(0.0075, 0.21 * r_stage + 0.0001))
+                roll = _diff_deepz_tube_rollout_torch(
+                    torch_mod, W_params, b_params, phys, P_norm,
+                    r_init=r_roll, horizon=horizon, input_mode=input_mode,
+                    use_ste=use_ste, n_sub=1, max_gens=72, tail_window=min(horizon, 56),
+                    rem_nl_scale=0.78, bptt_decay=0.90,
                 )
-                anchor_loss = (
-                    0.35 * torch_mod.mean((u_c_dz - U_nom_t) ** 2)
-                    + 0.20 * torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
-                    + 1.50 * torch_mod.mean(u_err_dz ** 2 + 0.2 * u_err_dz)
-                )
-                loss = loss + (0.30 if input_mode == "trig5_time" else 0.15) * anchor_loss
+                curr.update_surrogate(roll["min_v_norm"], roll["hit_wall"])
+                loss = 10.0 * roll["loss"] + 2.0 * _qrange_guard()
+
+                w_anch = 0.03 + 0.32 * 0.5 * (1.0 + math.cos(math.pi * frac_p2))
+                if auto_own_ready and A_S_nom is not None:
+                    u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
+                        torch_mod, W_params, b_params, A_S_nom, A_T_zero, A_R_nom * 0.40, input_mode, use_ste=use_ste
+                    )
+                    l_anch = (
+                        15.0 * torch_mod.mean((u_c_dz - A_U_nom) ** 2)
+                        + 3.0 * torch_mod.mean(torch_mod.sum((J_eff + A_K_nom) ** 2, dim=-1) / A_K_n2)
+                        + 8.0 * torch_mod.mean(u_err_dz ** 2 + 0.3 * u_err_dz)
+                    )
+                    loss = loss + w_anch * l_anch
+                elif has_teacher and S_nom_t is not None:
+                    u_c_dz, J_eff, u_err_dz = cs1._exact_deepz_batch_torch(
+                        torch_mod, W_params, b_params, S_nom_t, T_nom_t, R_nom_t * 0.40, input_mode, use_ste=use_ste
+                    )
+                    l_anch = (
+                        15.0 * torch_mod.mean((u_c_dz - U_nom_t) ** 2)
+                        + 3.0 * torch_mod.mean(torch_mod.sum((J_eff + K_nom_t) ** 2, dim=-1) / K_nom_n2)
+                        + 8.0 * torch_mod.mean(u_err_dz ** 2 + 0.3 * u_err_dz)
+                    )
+                    loss = loss + w_anch * l_anch
+                if K_hold_t is not None and K_hold_scale is not None:
+                    uh, Jh, eh = cs1._exact_deepz_batch_torch(
+                        torch_mod, W_params, b_params, S_hold_t, T_hold_t, R_hold_t, input_mode, use_ste=use_ste
+                    )
+                    loss = loss + (
+                        25.0 * torch_mod.mean(uh ** 2)
+                        + 12.0 * torch_mod.mean(((Jh + K_hold_t) / K_hold_scale) ** 2)
+                        + 6.0 * torch_mod.mean(eh ** 2 + 0.3 * eh)
+                    )
 
         loss.backward()
-        torch_mod.nn.utils.clip_grad_norm_(W_params + b_params, 2.5 if phase_name == "tubemax" else 5.0)
+        if phase_name == "tubemax":
+            clip_norm = 3.5 if input_mode == "trig5_time" else 3.0
+        elif input_mode == "trig5" and w_bc_end <= step < w_rk4_end:
+            clip_norm = 3.0
+        elif input_mode == "trig5":
+            clip_norm = 5.0
+        else:
+            clip_norm = 6.0
+        torch_mod.nn.utils.clip_grad_norm_(W_params + b_params, clip_norm)
         opt.step()
         loss_val = float(loss.detach().item())
 
@@ -1219,6 +1910,7 @@ def run_stage2_pipeline(
                 "checkpoint_rule": tr["checkpoint_rule"],
                 "curriculum": tr["curriculum"],
                 "curve_r_cert": tr.get("curve_r_cert", []),
+                "curve_v_ub": tr.get("curve_v_ub", []),
                 "elapsed_s": elapsed_s,
                 "dual_verification": {k: v for k, v in dual.items() if k != "best_path"},
             }
