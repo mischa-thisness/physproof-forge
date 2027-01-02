@@ -1368,6 +1368,41 @@ def _pn_inspiral_polarizations_array(
 
 
 _NRSUR_CACHE: dict[str, Any] = {}
+_NRSUR_H5_PATH: str | None = None
+
+
+def set_nrsur7dq4_path(path: str | Path | None) -> None:
+    """Configure an explicit local path to `NRSur7dq4.h5` (avoids network downloads)."""
+    global _NRSUR_H5_PATH
+    resolved = str(Path(path)) if path is not None else None
+    if resolved != _NRSUR_H5_PATH:
+        _NRSUR_H5_PATH = resolved
+        _NRSUR_CACHE.pop("gwsurrogate", None)
+        _NRSUR_CACHE.pop("jaxnrsur", None)
+
+
+def _resolve_nrsur7dq4_h5_path() -> str:
+    if _NRSUR_H5_PATH:
+        return _NRSUR_H5_PATH
+    env_path = os.environ.get("RING_NRSUR7DQ4_H5", "").strip()
+    if env_path:
+        return env_path
+    return "NRSur7dq4"
+
+
+def load_gwsurrogate_nrsur7dq4(h5_path: str | Path | None = None) -> Any:
+    """Lazily load and cache `gwsurrogate` `NRSur7dq4` model from a local HDF5 path or default name."""
+    gws = _try_import("gwsurrogate")
+    if gws is None:
+        raise RuntimeError(
+            "NRSur7dq4 backend requires optional MIT `gwsurrogate` + `numpy`; "
+            "use backend='pn_inspiral' for offline / pure-stdlib execution."
+        )
+    target = str(Path(h5_path)) if h5_path is not None else _resolve_nrsur7dq4_h5_path()
+    cache_key = f"gwsurrogate::{target}"
+    if cache_key not in _NRSUR_CACHE:
+        _NRSUR_CACHE[cache_key] = gws.LoadSurrogate(target)
+    return _NRSUR_CACHE[cache_key]
 
 
 def _nrsur7dq4_polarizations(
@@ -1396,81 +1431,72 @@ def _nrsur7dq4_polarizations(
     assert_waveform_covers_premerger_window(times_geo_s, t_model_start, t_cut_eff)
 
     if prefer_jax:
-        jax_nrsur = _try_import("jaxnrsur") or _try_import("jaxNRSur")
-        if jax_nrsur is not None and hasattr(jax_nrsur, "NRSur7dq4"):
-            np = _try_import("numpy")
-            # Runtime compatibility shim for numpy>=2.5 where upstream wigner_d_coefficients
-            # passes abstract jnp.complexfloating into .astype(...), raising TypeError.
-            jnp_mod = _try_import("jax.numpy")
-            if jnp_mod is not None and hasattr(jax_nrsur, "NRSur7dq4") and not _NRSUR_CACHE.get("_jaxnrsur_patched"):
-                for sub_attr in ("NRSur7dq4", "wigner"):
-                    sub = getattr(jax_nrsur, sub_attr, None)
-                    orig_fn = getattr(sub, "wigner_d_coefficients", None) if sub is not None else None
-                    if callable(orig_fn):
-                        def _wrap_wigner(fn: Any) -> Any:
-                            def _safe_wigner(*args: Any, **kwargs: Any) -> Any:
-                                try:
-                                    return fn(*args, **kwargs)
-                                except TypeError:
-                                    old_cf = getattr(jnp_mod, "complexfloating", None)
-                                    try:
-                                        setattr(jnp_mod, "complexfloating", complex)
-                                        return fn(*args, **kwargs)
-                                    finally:
-                                        if old_cf is not None:
-                                            setattr(jnp_mod, "complexfloating", old_cf)
-                            return _safe_wigner
-                        setattr(sub, "wigner_d_coefficients", _wrap_wigner(orig_fn))
-                _NRSUR_CACHE["_jaxnrsur_patched"] = True
+        jax_nrsur_mod = _try_import("jaxnrsur.NRSur7dq4")
+        jax_mod = _try_import("jax")
+        np = _try_import("numpy")
+        if jax_nrsur_mod is not None and jax_mod is not None and np is not None and hasattr(jax_nrsur_mod, "NRSur7dq4Model"):
             t_arr_m = np.asarray([(float(t) - float(params.t_c_geo)) / m_sec for t in times_geo_s], dtype=np.float64)
             if float(np.min(t_arr_m)) < -NRSUR7DQ4_START_OFFSET_M - 1e-6:
                 raise PreMergerWindowError("premerger_window_before_model_start: jaxnrsur domain exceeded")
-            sur = _NRSUR_CACHE.setdefault("jaxnrsur", jax_nrsur.NRSur7dq4())
-            h_complex = sur(q, v1, v2, times=t_arr_m, inclination=params.iota, phi_ref=params.phi_ref)
-            # Geometric h = h_+ - i h_x scaled to physical strain
+            if "jaxnrsur" not in _NRSUR_CACHE:
+                # If a local NRSur7dq4.h5 sits alongside `.jaxNRSur/NRSur7dq4.h5`, point HOME temporarily for offline load
+                h5_target = Path(_resolve_nrsur7dq4_h5_path())
+                alt_home = h5_target.parent if (h5_target.parent / ".jaxNRSur" / "NRSur7dq4.h5").is_file() else None
+                old_home = os.environ.get("HOME")
+                try:
+                    if alt_home is not None:
+                        os.environ["HOME"] = str(alt_home)
+                    _NRSUR_CACHE["jaxnrsur"] = jax_nrsur_mod.NRSur7dq4Model()
+                finally:
+                    if alt_home is not None:
+                        if old_home is None:
+                            os.environ.pop("HOME", None)
+                        else:
+                            os.environ["HOME"] = old_home
+            sur_jax = _NRSUR_CACHE["jaxnrsur"]
+            jnp = jax_mod.numpy
+            p_vec = jnp.asarray([q, v1[0], v1[1], v1[2], v2[0], v2[1], v2[2]], dtype=jnp.float64)
+            hp_j, hx_j = sur_jax.get_waveform_geometric(
+                jnp.asarray(t_arr_m, dtype=jnp.float64),
+                p_vec,
+                theta=float(params.iota),
+                phi=float(params.phi_ref),
+            )
             scale = (mtot * G_MSUN_OVER_C2_M) / (float(params.d_l_mpc) * MPC_M) * float(strain_scale)
-            hc = np.asarray(h_complex) * scale
-            hp = [float(z.real) for z in hc]
-            hx = [float(-z.imag) for z in hc]
-            # Exact quadrature partner for complex analytical signal h = h_+ - i h_x -> i*h
-            hp_q = [float(-z.imag) for z in hc]
-            hx_q = [float(-z.real) for z in hc]
+            hp_arr = np.asarray(hp_j, dtype=np.float64) * scale
+            hx_arr = np.asarray(hx_j, dtype=np.float64) * scale
+            hp = [float(x) for x in hp_arr]
+            hx = [float(x) for x in hx_arr]
+            hp_q = [float(x) for x in hx_arr]
+            hx_q = [float(-x) for x in hp_arr]
             return hp, hx, hp_q, hx_q
 
-    gws = _try_import("gwsurrogate")
     np = _try_import("numpy")
-    if gws is None or np is None:
+    if np is None:
         raise RuntimeError(
             "NRSur7dq4 backend requires optional MIT `gwsurrogate` (or `jaxNRSur`) + `numpy`; "
             "use backend='pn_inspiral' for offline / pure-stdlib execution."
         )
-    if "gwsurrogate" not in _NRSUR_CACHE:
-        _NRSUR_CACHE["gwsurrogate"] = gws.LoadSurrogate("NRSur7dq4")
-    sur = _NRSUR_CACHE["gwsurrogate"]
-    t_rel_s = np.asarray([float(t) - float(params.t_c_geo) for t in times_geo_s], dtype=np.float64)
-    dt_s = float(t_rel_s[1] - t_rel_s[0]) if len(t_rel_s) > 1 else m_sec
-    f_low = 0.0  # Use full surrogate duration starting strictly at t_model_start (-4300 M)
-    t_sur, h_sur, _dyn = sur(
+    sur = load_gwsurrogate_nrsur7dq4()
+    t_arr_m = np.asarray([(float(t) - float(params.t_c_geo)) / m_sec for t in times_geo_s], dtype=np.float64)
+    if float(np.min(t_arr_m)) < -NRSUR7DQ4_START_OFFSET_M - 1e-6:
+        raise PreMergerWindowError("premerger_window_before_model_start: nrsur7dq4 domain exceeded")
+    _t_sur, h_sur, _dyn = sur(
         q,
         list(v1),
         list(v2),
-        dt=dt_s,
-        f_low=f_low,
-        M=mtot,
-        dist_mpc=float(params.d_l_mpc),
+        times=t_arr_m,
+        f_low=0.0,
         inclination=float(params.iota),
         phi_ref=float(params.phi_ref),
-        units="mks",
+        units="dimensionless",
     )
-    t_sur_min = float(t_sur[0]) + float(params.t_c_geo)
-    assert_waveform_covers_premerger_window(times_geo_s, t_sur_min, t_cut_eff)
-    # Interpolate strictly inside [t_sur[0], t_sur[-1]] with zero extrapolation/fill-in
-    re_interp = np.interp(t_rel_s, t_sur, np.real(h_sur)) * float(strain_scale)
-    im_interp = np.interp(t_rel_s, t_sur, np.imag(h_sur)) * float(strain_scale)
-    hp = [float(x) for x in re_interp]
-    hx = [float(-y) for y in im_interp]
-    hp_q = [float(-y) for y in im_interp]
-    hx_q = [float(-x) for x in re_interp]
+    scale = (mtot * G_MSUN_OVER_C2_M) / (float(params.d_l_mpc) * MPC_M) * float(strain_scale)
+    hc = np.asarray(h_sur, dtype=np.complex128) * scale
+    hp = [float(x) for x in np.real(hc)]
+    hx = [float(-y) for y in np.imag(hc)]
+    hp_q = [float(-y) for y in np.imag(hc)]
+    hx_q = [float(-x) for x in np.real(hc)]
     return hp, hx, hp_q, hx_q
 
 

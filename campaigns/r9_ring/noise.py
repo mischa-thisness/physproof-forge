@@ -94,11 +94,15 @@ def build_gwosc_dq_mask(
     *,
     sample_rate_hz: float,
     required_bits: Sequence[str] = GWOSC_REQUIRED_DQ_BITS,
+    inj_mask_1hz: Sequence[int] | None = None,
+    inj_shortnames: Sequence[str] | None = None,
+    required_inj_bits: Sequence[str] = ("NO_CBC_HW_INJ",),
 ) -> list[bool]:
-    """Build per-sample boolean data-quality mask from GWOSC HDF5 `quality/simple` bitmask & finite strain.
+    """Build per-sample boolean data-quality mask from GWOSC HDF5 `quality/simple` & `quality/injections` bitmasks.
 
-    Requires every sample to be finite (catching `DATA=0` NaN stretches such as GW150914 L1's first 189 s)
-    AND all present `required_bits` (`DATA`, `CBC_CAT3`, `NO_CBC_HW_INJ`) set in the 1 Hz GWOSC DQ bitmask.
+    Requires every sample to be finite (catching `DATA=0` NaN stretches such as GW150914 L1's first 189 s),
+    all present `required_bits` (`DATA`, `CBC_CAT3`) set in `quality/simple/DQmask`, and (when provided)
+    all present `required_inj_bits` (`NO_CBC_HW_INJ`) set in `quality/injections/Injmask`.
     """
     if not math.isfinite(sample_rate_hz) or sample_rate_hz <= 0.0:
         raise ValueError(f"ring_noise_invalid_sample_rate: {sample_rate_hz}")
@@ -110,10 +114,20 @@ def build_gwosc_dq_mask(
         if bit_name in names:
             req_mask |= 1 << names.index(bit_name)
 
+    req_inj_mask = 0
+    if inj_mask_1hz is not None and inj_shortnames is not None:
+        inj_names = [str(s.decode("utf-8") if isinstance(s, (bytes, bytearray)) else s).strip() for s in inj_shortnames]
+        for bit_name in required_inj_bits:
+            if bit_name in inj_names:
+                req_inj_mask |= 1 << inj_names.index(bit_name)
+
     n_strain = len(strain_samples)
     n_dq = len(dq_mask_1hz)
     if n_strain == 0 or n_dq == 0:
         raise ValueError("ring_noise_empty_strain_or_dq_array")
+    if inj_mask_1hz is not None and len(inj_mask_1hz) == 0:
+        raise ValueError("ring_noise_empty_inj_mask_array")
+    n_inj = len(inj_mask_1hz) if inj_mask_1hz is not None else 0
     fs = float(sample_rate_hz)
     out: list[bool] = [False] * n_strain
     for i, x in enumerate(strain_samples):
@@ -122,7 +136,10 @@ def build_gwosc_dq_mask(
             out[i] = False
             continue
         dq_ok = (int(dq_mask_1hz[sec_idx]) & req_mask) == req_mask
-        out[i] = dq_ok and math.isfinite(float(x))
+        inj_ok = True
+        if inj_mask_1hz is not None and req_inj_mask != 0:
+            inj_ok = sec_idx < n_inj and ((int(inj_mask_1hz[sec_idx]) & req_inj_mask) == req_inj_mask)
+        out[i] = dq_ok and inj_ok and math.isfinite(float(x))
     return out
 
 
