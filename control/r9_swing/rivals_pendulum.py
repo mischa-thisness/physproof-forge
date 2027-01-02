@@ -43,6 +43,7 @@ from control.r9_swing.exact_check_a import (
     goal_intersecting_cells,
     goal_wholly_inside_cells,
     start_intersecting_cells,
+    stay_outer_cells,
     velocity_q_range,
     verify_certificate,
     verify_trig_table,
@@ -457,6 +458,7 @@ class GridContext:
     goal_inter: list[int]
     start_cells: list[int]
     start_cells_set: set[int]
+    stay_outer_set: set[int]
     stay_outer_cand_cells: list[int]
 
     @property
@@ -512,11 +514,12 @@ def build_grid_context(
     goal_inside = goal_wholly_inside_cells(n_theta, n_omega)
     goal_inter = goal_intersecting_cells(n_theta, n_omega)
     start_cells = start_intersecting_cells(n_theta, n_omega)
+    stay_outer_set = set(stay_outer_cells(n_theta, n_omega))
 
-    # Identify all cells that have at least one stay_box_ok action (StayOuterCells subset)
+    # Identify all cells in StayOuterCells that have at least one stay_box_ok action
     stay_cands: list[int] = []
     flags = transitions.flags
-    for cid in range(n_theta * n_omega):
+    for cid in sorted(stay_outer_set):
         base = cid * N_ACTIONS
         for k in range(N_ACTIONS):
             fl = flags[base + k]
@@ -545,6 +548,7 @@ def build_grid_context(
         goal_inter=goal_inter,
         start_cells=start_cells,
         start_cells_set=set(start_cells),
+        stay_outer_set=stay_outer_set,
         stay_outer_cand_cells=stay_cands,
     )
 
@@ -556,14 +560,13 @@ def _table_axis_maps(
     n_theta = ctx.n_theta
     n_omega = ctx.n_omega
     rho_theta = Fraction(ctx.rho_theta_num, ctx.rho_theta_den)
-    ds = rho_theta / PI_LO
-    half_t = Fraction(t_nt, 2)
+    ds = rho_theta / (2 * PI_LO)
 
     ti_lists: list[list[int]] = []
     for i in range(n_theta):
-        u_t_lo = Fraction(i * t_nt, n_theta) - ds * half_t
-        u_t_hi = Fraction((i + 1) * t_nt, n_theta) + ds * half_t
-        ti_start = frac_ceil(u_t_lo) - 1
+        u_t_lo = t_nt * (Fraction(i, n_theta) - ds)
+        u_t_hi = t_nt * (Fraction(i + 1, n_theta) + ds)
+        ti_start = frac_floor(u_t_lo)
         ti_end = frac_floor(u_t_hi)
         if ti_end - ti_start + 1 >= t_nt:
             ti_lists.append(list(range(t_nt)))
@@ -674,18 +677,21 @@ def _masks_from_w_segments_by_bin(
 
 
 def _segments_from_critical_points(
-    crit_points: set[int], eval_fn: Callable[[int], int]
+    crit_points: set[int],
+    eval_fn: Callable[[int], int],
+    w_min: int = -Q_SCALE,
+    w_max: int = Q_SCALE,
 ) -> list[tuple[int, int, int]]:
-    """Build exact disjoint sorted (lo, hi, action) segments covering [-Q_SCALE, Q_SCALE].
+    """Build exact disjoint sorted (lo, hi, action) segments covering [w_min, w_max].
 
     Every integer threshold transition boundary must be present in crit_points with +/-1 neighbors
     so eval_fn is provably constant across every open gap between consecutive critical points.
     """
-    pts = sorted(p for p in crit_points if -Q_SCALE <= p <= Q_SCALE)
-    if not pts or pts[0] > -Q_SCALE:
-        pts.insert(0, -Q_SCALE)
-    if pts[-1] < Q_SCALE:
-        pts.append(Q_SCALE)
+    pts = sorted(p for p in crit_points if w_min <= p <= w_max)
+    if not pts or pts[0] > w_min:
+        pts.insert(0, w_min)
+    if pts[-1] < w_max:
+        pts.append(w_max)
 
     segs: list[tuple[int, int, int]] = []
     prev_p = pts[0]
@@ -718,45 +724,57 @@ def _segments_from_critical_points(
     return segs
 
 
-def _add_crit(pts: set[int], val: int) -> None:
+def _add_crit(pts: set[int], val: int, w_min: int = -Q_SCALE, w_max: int = Q_SCALE) -> None:
     for d in (-1, 0, 1):
         v = val + d
-        if -Q_SCALE <= v <= Q_SCALE:
+        if w_min <= v <= w_max:
             pts.add(v)
 
 
-def _add_quad_crit(pts: set[int], rhs: int) -> None:
+def _add_quad_crit(pts: set[int], rhs: int, w_min: int = -Q_SCALE, w_max: int = Q_SCALE) -> None:
     """Add integer transition points where w^2 crosses rhs (exact via math.isqrt)."""
     if rhs < 0:
         return
     r = math.isqrt(rhs)
-    _add_crit(pts, r)
-    _add_crit(pts, -r)
+    _add_crit(pts, r, w_min, w_max)
+    _add_crit(pts, -r, w_min, w_max)
 
 
-def _add_linear_crit(pts: set[int], coeff: int, const_term: int, rhs: int) -> None:
+def _add_linear_crit(
+    pts: set[int],
+    coeff: int,
+    const_term: int,
+    rhs: int,
+    w_min: int = -Q_SCALE,
+    w_max: int = Q_SCALE,
+) -> None:
     """Add integer transition points where coeff * w + const_term crosses rhs."""
     if coeff == 0:
         return
     # Solve coeff * w = rhs - const_term
     num = rhs - const_term
     q = num // coeff
-    _add_crit(pts, q)
+    _add_crit(pts, q, w_min, w_max)
 
 
 def _add_cubic_monotone_roots(
-    pts: set[int], k_e: int, c_term: int, thresholds: Sequence[int]
+    pts: set[int],
+    k_e: int,
+    c_term: int,
+    thresholds: Sequence[int],
+    w_min: int = -Q_SCALE,
+    w_max: int = Q_SCALE,
 ) -> None:
-    """Exact integer roots of -k_e * (w^2 + c_term) * w <= th on [-Q_SCALE, Q_SCALE]."""
+    """Exact integer roots of -k_e * (w^2 + c_term) * w <= th on [w_min, w_max]."""
     if k_e == 0:
         return
     # f(w) = -k_e * (w^3 + c_term * w); f'(w) = -k_e * (3*w^2 + c_term).
     # Extrema at w = +-sqrt(-c_term / 3) when c_term < 0.
-    bounds = [-Q_SCALE, Q_SCALE]
+    bounds = [w_min, w_max]
     if c_term < 0:
         r = math.isqrt((-c_term) // 3)
         for v in (-r - 1, -r, -r + 1, r - 1, r, r + 1):
-            if -Q_SCALE < v < Q_SCALE:
+            if w_min < v < w_max:
                 bounds.append(v)
                 pts.add(v)
     bounds = sorted(set(bounds))
@@ -788,7 +806,7 @@ def _add_cubic_monotone_roots(
                     lo = mid + 1
                 else:
                     hi = mid
-            _add_crit(pts, lo)
+            _add_crit(pts, lo, w_min, w_max)
 
 
 def allowed_masks_for_hand_fast(ctx: GridContext, ctrl: dict[str, Any]) -> list[int]:
@@ -800,24 +818,28 @@ def allowed_masks_for_hand_fast(ctx: GridContext, ctrl: dict[str, Any]) -> list[
     catch_th = ctrl["catch_thresholds"]
     e_cos_coeff = ctrl["e_cos_coeff"]
     e_band = ctrl["e_band"]
+    w_min = min(r[0] for r in ctx.w_range_cache)
+    w_max = max(r[1] for r in ctx.w_range_cache)
 
     segments_by_bin: list[list[tuple[int, int, int]]] = []
     for m in range(ctx.m_trig):
         s_q = ctx.sin_table[m]
         c_q = ctx.cos_table[m]
-        pts: set[int] = {-Q_SCALE, Q_SCALE}
-        _add_crit(pts, 0)
+        pts: set[int] = {w_min, w_max}
+        _add_crit(pts, 0, w_min, w_max)
         if c_q >= c_catch:
-            _add_crit(pts, w_catch_max)
-            _add_crit(pts, -w_catch_max)
+            _add_crit(pts, w_catch_max, w_min, w_max)
+            _add_crit(pts, -w_catch_max, w_min, w_max)
             for th in catch_th:
-                _add_linear_crit(pts, -kd_w, -kp_s * s_q, th)
+                _add_linear_crit(pts, -kd_w, -kp_s * s_q, th, w_min, w_max)
         c_term = e_cos_coeff * (c_q - Q_SCALE)
-        _add_quad_crit(pts, -e_band - c_term)
-        _add_quad_crit(pts, e_band - c_term)
+        _add_quad_crit(pts, -e_band - c_term, w_min, w_max)
+        _add_quad_crit(pts, e_band - c_term, w_min, w_max)
 
         segments_by_bin.append(
-            _segments_from_critical_points(pts, lambda wq, sq=s_q, cq=c_q: eval_hand(ctrl, sq, cq, wq))
+            _segments_from_critical_points(
+                pts, lambda wq, sq=s_q, cq=c_q: eval_hand(ctrl, sq, cq, wq), w_min, w_max
+            )
         )
     return _masks_from_w_segments_by_bin(ctx, segments_by_bin)
 
@@ -835,44 +857,46 @@ def allowed_masks_for_hand_af_fast(ctx: GridContext, ctrl: dict[str, Any]) -> li
     e_cos_coeff = ctrl["e_cos_coeff"]
     e_ref = ctrl["e_ref"]
     pm = ctrl.get("pump_mode", "proportional_sign")
+    w_min = min(r[0] for r in ctx.w_range_cache)
+    w_max = max(r[1] for r in ctx.w_range_cache)
 
     segments_by_bin: list[list[tuple[int, int, int]]] = []
     for m in range(ctx.m_trig):
         s_q = ctx.sin_table[m]
         c_q = ctx.cos_table[m]
         c_term = e_cos_coeff * (c_q - Q_SCALE) - e_ref
-        pts: set[int] = {-Q_SCALE, Q_SCALE}
-        _add_crit(pts, 0)
+        pts: set[int] = {w_min, w_max}
+        _add_crit(pts, 0, w_min, w_max)
         if c_q >= c_catch:
-            _add_crit(pts, w_catch_max)
-            _add_crit(pts, -w_catch_max)
-            _add_quad_crit(pts, e_catch_max - c_term)
-            _add_quad_crit(pts, -e_catch_max - c_term)
+            _add_crit(pts, w_catch_max, w_min, w_max)
+            _add_crit(pts, -w_catch_max, w_min, w_max)
+            _add_quad_crit(pts, e_catch_max - c_term, w_min, w_max)
+            _add_quad_crit(pts, -e_catch_max - c_term, w_min, w_max)
             for th in catch_th:
-                _add_linear_crit(pts, -kd_w, -kp_s * s_q, th)
+                _add_linear_crit(pts, -kd_w, -kp_s * s_q, th, w_min, w_max)
         if c_q <= c_kick:
-            _add_crit(pts, w_kick_max)
-            _add_crit(pts, -w_kick_max)
+            _add_crit(pts, w_kick_max, w_min, w_max)
+            _add_crit(pts, -w_kick_max, w_min, w_max)
         if pm == "proportional_sign":
             k_e = ctrl["k_e"]
             if k_e > 0:
                 for th in ctrl["pump_thresholds"]:
                     # For w_q > 0: -k_e * (w^2 + c_term) <= th  =>  w^2 >= -th/k_e - c_term
                     # For w_q < 0: +k_e * (w^2 + c_term) <= th  =>  w^2 <=  th/k_e - c_term
-                    _add_quad_crit(pts, (-th) // k_e - c_term)
-                    _add_quad_crit(pts, (-th + k_e - 1) // k_e - c_term)
-                    _add_quad_crit(pts, th // k_e - c_term)
-                    _add_quad_crit(pts, (th + k_e - 1) // k_e - c_term)
+                    _add_quad_crit(pts, (-th) // k_e - c_term, w_min, w_max)
+                    _add_quad_crit(pts, (-th + k_e - 1) // k_e - c_term, w_min, w_max)
+                    _add_quad_crit(pts, th // k_e - c_term, w_min, w_max)
+                    _add_quad_crit(pts, (th + k_e - 1) // k_e - c_term, w_min, w_max)
         elif pm == "proportional_vel":
-            _add_cubic_monotone_roots(pts, ctrl["k_e"], c_term, ctrl["pump_thresholds"])
+            _add_cubic_monotone_roots(pts, ctrl["k_e"], c_term, ctrl["pump_thresholds"], w_min, w_max)
         else:
             e_band = ctrl["e_band"]
-            _add_quad_crit(pts, -e_band - c_term)
-            _add_quad_crit(pts, e_band - c_term)
+            _add_quad_crit(pts, -e_band - c_term, w_min, w_max)
+            _add_quad_crit(pts, e_band - c_term, w_min, w_max)
 
         segments_by_bin.append(
             _segments_from_critical_points(
-                pts, lambda wq, sq=s_q, cq=c_q: eval_hand_af(ctrl, sq, cq, wq)
+                pts, lambda wq, sq=s_q, cq=c_q: eval_hand_af(ctrl, sq, cq, wq), w_min, w_max
             )
         )
     return _masks_from_w_segments_by_bin(ctx, segments_by_bin)
@@ -884,6 +908,8 @@ def allowed_masks_for_tree_fast(ctx: GridContext, ctrl: dict[str, Any]) -> list[
     nodes = ctrl["nodes"]
     root = int(ctrl.get("root", 0))
     is_mw = kind == "tree_mw"
+    w_min = min(r[0] for r in ctx.w_range_cache)
+    w_max = max(r[1] for r in ctx.w_range_cache)
 
     segments_by_bin: list[list[tuple[int, int, int]]] = []
     for m in range(ctx.m_trig):
@@ -891,7 +917,7 @@ def allowed_masks_for_tree_fast(ctx: GridContext, ctrl: dict[str, Any]) -> list[
         c_q = ctx.cos_table[m]
         segs: list[tuple[int, int, int]] = []
         # Traverse tree in left-to-right order of w_q so emitted segments are already sorted!
-        stack: list[tuple[int, int, int]] = [(root, -Q_SCALE, Q_SCALE)]
+        stack: list[tuple[int, int, int]] = [(root, w_min, w_max)]
         while stack:
             nid, lo, hi = stack.pop()
             node = nodes[nid]
@@ -1016,6 +1042,7 @@ def certify_from_allowed_masks(
     goal_inside_set = ctx.goal_inside_set
     goal_inter = ctx.goal_inter
     start_cells = ctx.start_cells
+    stay_outer_set = ctx.stay_outer_set
 
     # Compactly store successors for every non-OOB cell
     succ_lists: list[list[int] | None] = [None] * n_cells
@@ -1046,11 +1073,11 @@ def certify_from_allowed_masks(
                 succ_lists[cid] = succs
             else:
                 succ_lists[cid] = sorted(_iter_successors(ilo, ihi, jlo, jhi, n_theta, n_omega))
-            if fl & FLAG_STAY_BOX_OK:
+            if (fl & FLAG_STAY_BOX_OK) and cid in stay_outer_set:
                 stay_cand[cid] = 1
         else:
             any_oob = False
-            all_stay_ok = True
+            all_stay_ok = cid in stay_outer_set
             succ_set: set[int] = set()
             m_tmp = mask
             while m_tmp:

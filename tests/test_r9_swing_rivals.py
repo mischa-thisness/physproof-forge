@@ -441,6 +441,67 @@ class TestExactEnumAndCheckerAParity(unittest.TestCase):
                 expected = 8 if (m >= 2 and w >= 2) else 0
                 self.assertEqual(eval_tree_mw(tree, m, w), expected, f"wrong at ({m},{w})")
 
+    def test_unclamped_wq_2049_boundary_parity_tree_and_hand(self) -> None:
+        """Regression: fast evaluators MUST include unclamped w_q = +/-2049 on boundary rows."""
+        ctx = self.ctx80
+        self.assertEqual(ctx.w_range_cache[0][0], -2049)
+        self.assertEqual(ctx.w_range_cache[-1][1], 2049)
+
+        # Tree splitting right at w_q = 2048 and w_q = -2049: only unclamped w_q reaches leaves 8 and 0!
+        tree_edge = {
+            "kind": "tree",
+            "root": 0,
+            "nodes": [
+                {"feature": 2, "threshold": 2048, "left": 1, "right": 2},
+                {"feature": 2, "threshold": -2049, "left": 3, "right": 4},
+                {"action": 8},
+                {"action": 0},
+                {"action": 4},
+            ],
+        }
+        fast_tree = allowed_masks_for_tree_fast(ctx, tree_edge)
+        spec_tree = build_rival_spec(ctx, tree_edge)
+        for i in (0, 40, 79):
+            for j in (0, 24, 47):
+                cid = i * ctx.n_omega + j
+                ref = allowed_actions_mask_for_cell(
+                    spec_tree, i, j, bins_cache=ctx.bins_cache, w_range_cache=ctx.w_range_cache
+                )
+                self.assertEqual(fast_tree[cid], ref, f"unclamped tree mismatch at ({i},{j})")
+        # Bottom row j=0 must see action 0 (from w_q=-2049) and 4; top row j=47 must see 8 (from w_q=2049) and 4.
+        self.assertEqual(fast_tree[40 * ctx.n_omega + 0], (1 << 0) | (1 << 4))
+        self.assertEqual(fast_tree[40 * ctx.n_omega + 47], (1 << 4) | (1 << 8))
+
+        # Hand controller whose e_band triggers precisely between |w_q|=2048 and |w_q|=2049!
+        # At c_q=2048, e_val = w_q^2: 2048^2 = 4194304 <= e_band=4194304 < 2049^2 = 4198401.
+        hand_edge = {
+            "kind": "hand",
+            "c_catch": 3000,  # disable catch
+            "w_catch_max": 0,
+            "kp_s": 0,
+            "kd_w": 0,
+            "catch_thresholds": [-7, -5, -3, -1, 1, 3, 5, 7],
+            "e_cos_coeff": 0,
+            "e_band": 2048 * 2048,
+            "pump_hi_action": 8,
+            "pump_lo_action": 0,
+            "coast_action": 4,
+            "brake_hi_action": 7,
+            "brake_lo_action": 1,
+        }
+        fast_hand = allowed_masks_for_hand_fast(ctx, hand_edge)
+        spec_hand = build_rival_spec(ctx, hand_edge)
+        for i in (0, 40, 79):
+            for j in (0, 24, 47):
+                cid = i * ctx.n_omega + j
+                ref = allowed_actions_mask_for_cell(
+                    spec_hand, i, j, bins_cache=ctx.bins_cache, w_range_cache=ctx.w_range_cache
+                )
+                self.assertEqual(fast_hand[cid], ref, f"unclamped hand mismatch at ({i},{j})")
+        # At w_q=-2049 -> brake_hi (7); at w_q=+2049 -> brake_lo (1).
+        self.assertEqual(fast_hand[40 * ctx.n_omega + 0], (1 << 4) | (1 << 7))
+        self.assertEqual(fast_hand[40 * ctx.n_omega + 47], (1 << 1) | (1 << 4))
+
 
 class TestMultiStepDPAndEndToEndRivals(unittest.TestCase):
     def test_exact_dp_matches_brute_force_and_all_competitors_work_multistep(self) -> None:
