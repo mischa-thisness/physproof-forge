@@ -59,6 +59,28 @@ N_REALIZATIONS_EXCITED = 30
 LEAN_TARGET_THEOREM = "PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor"
 ASSUMPTION_MAPPING_STATUS = "analytical_structural_pre_run_argument_not_numerical_result"
 
+# Explicit top-level receipt glossary explaining how to read frozen evaluator flags
+RECEIPT_FIELD_GLOSSARY: dict[str, str] = {
+    "breaks_area_rule": (
+        "Raw boolean returned by the frozen evaluator `r8_area_instrument.evaluate_a2_area_break`. "
+        "Read `breaks_area_rule: true` strictly as finite-size `'growth seen up to size L'` "
+        "(computed, not proved) and `false` as `'no growth above area seen up to size L'`. "
+        "Finite-size numerical runs NEVER prove asymptotic area-law violation (e.g., a gapped "
+        "chain with tiny gap 1e-4 looks like growth on L=8..128 yet obeys the area law "
+        "asymptotically); only a Lean kernel theorem proves asymptotic breaking."
+    ),
+    "verdict": (
+        "Raw string returned by frozen `r8_area_instrument.evaluate_a2_area_break` kept verbatim "
+        "for auditability; always prefer the paired `empirical_label` field (`growth seen up to "
+        "size L` / `no growth above area seen up to size L`) in prose and tables."
+    ),
+    "hypothesis_mapping": (
+        "Pre-registered analytical / structural argument mapping each lattice family to the "
+        "hypotheses of `PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor` that exclude it; "
+        "NOT a numerical output of the runs."
+    ),
+}
+
 # A1 Check 3 Run-2 vs Run-4 disclosure (from frozen plan 2e83d25 Sections 3.2-3.3)
 A1_REFERENCE_DISCLOSURE: dict[str, Any] = {
     "plan_commit": PLAN_COMMIT,
@@ -167,6 +189,8 @@ FAMILY_HYPOTHESIS_MAP: dict[str, dict[str, Any]] = {
             "stacks/slabs along x_1, which additionally break SameInAllDirections."
         ),
         "references": [
+            "arXiv:1003.1292 (Vitagliano, Riera, & Latorre 2010)",
+            "arXiv:1407.3456 (Ramirez, Rodriguez-Laguna, & Sierra 2014)",
             "PhysProof/Physics/Gravity/BoxEntropy.lean",
             "PhysProof/Physics/Gravity/OneSurfaceFactor.lean",
         ],
@@ -199,6 +223,7 @@ FAMILY_HYPOTHESIS_MAP: dict[str, dict[str, Any]] = {
             "SameInAllDirections unless isotropized)."
         ),
         "references": [
+            "arXiv:cond-mat/0406737 (Refael & Moore 2004)",
             "PhysProof/Physics/Gravity/BoxEntropy.lean",
             "PhysProof/Physics/Gravity/CellEntropyLimitedFrames.lean",
             "PhysProof/Physics/Gravity/OneSurfaceFactor.lean",
@@ -207,8 +232,8 @@ FAMILY_HYPOTHESIS_MAP: dict[str, dict[str, Any]] = {
     "family_4_long_range": {
         "family_id": 4,
         "title": "1D & 2D Power-Law Long-Range Couplings r^(-alpha)",
-        "growth_law": "ln L (gapped Kitaev alpha < 1 & gapless hopping); area law (gapped Kitaev alpha >= 1 & gapped bosons)",
-        "pre_registered_basis": "ln L (strictly pre-registered; in-sample gamma tuning forbidden)",
+        "growth_law": "ln L (exploratory gapped Kitaev alpha < 1 & gapless hopping); area law (Kitaev alpha >= 1 & pre-registered gapped bosons)",
+        "pre_registered_basis": "ln L (fixed basis; Kitaev alpha=0.5, 0.8 are exploratory additions; in-sample gamma tuning forbidden)",
         "lean_theorem": LEAN_TARGET_THEOREM,
         "failing_hypotheses": [
             "IsCellEntropyUpTo.bending",
@@ -234,6 +259,7 @@ FAMILY_HYPOTHESIS_MAP: dict[str, dict[str, Any]] = {
             "ShareFadesAcross failures carry directly to 3D power-law couplings at alpha <= d."
         ),
         "references": [
+            "arXiv:1405.5440 (Vodola, Lepori, Ercolessi, Gorshkov, & Pupillo 2014)",
             "PhysProof/Physics/Gravity/CellEntropyLimitedFrames.lean",
             "PhysProof/Physics/Gravity/OneSurfaceFactor.lean",
         ],
@@ -441,6 +467,9 @@ def validate_breakers_receipt(receipt: Mapping[str, Any]) -> None:
         raise ValueError(f"epistemic_label must be {EPISTEMIC_LABEL!r}")
     if receipt.get("plan_commit") != PLAN_COMMIT:
         raise ValueError(f"plan_commit mismatch: {receipt.get('plan_commit')!r} != {PLAN_COMMIT!r}")
+    glossary = receipt.get("field_glossary")
+    if not isinstance(glossary, Mapping) or "breaks_area_rule" not in glossary:
+        raise ValueError("Missing top-level 'field_glossary' explaining 'breaks_area_rule'")
 
     fams = receipt.get("families")
     if not isinstance(fams, Mapping):
@@ -2514,6 +2543,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F1",
             "family": "2D/3D Fermi surface (3D tb mu=0)",
+            "plan_status": "pre_registered",
             "empirical_label": f1["primary_empirical_label"],
             "raw_a2_verdict": f1["primary_verdict"],
             "c_grow": f1["submodels"]["3d_tb_mu0"]["a2_sub"]["nested_ranges"][-1]["c_grow"],
@@ -2523,6 +2553,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F2",
             "family": "1D/2D Rainbow chain (1D h=0.5, >=70-digit mpmath QL)",
+            "plan_status": "pre_registered_grid_with_mpmath_ql_precision_fix",
             "empirical_label": f2["primary_empirical_label"],
             "raw_a2_verdict": f2["primary_verdict"],
             "c_grow": f2["submodels"]["1d_rainbow_h0p5"]["a2"]["nested_ranges"][-1]["c_grow"],
@@ -2532,6 +2563,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F3",
             "family": "1D Random-coupling XX (delta=2, 100 seeds, ring chord)",
+            "plan_status": "exploratory_followup_periodic_ring_chord (pre_registered plain ln L failed at delta=1,2,4)",
             "empirical_label": f3["primary_empirical_label"],
             "plain_lnL_empirical_label": f3["plain_lnL_empirical_label"],
             "raw_a2_verdict": f3["primary_verdict"],
@@ -2544,6 +2576,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F4",
             "family": "1D/2D Power-law long-range (Kitaev alpha=0.5 < 1)",
+            "plan_status": "exploratory_addition_kitaev_alpha_0p5_0p8 (pre_registered gapped bosons returned no growth; gapless hopping passed via Fermi surface)",
             "empirical_label": f4["primary_empirical_label"],
             "raw_a2_verdict": f4["primary_verdict"],
             "c_grow": f4["submodels"]["1d_gapped_kitaev_mu3_N4096"]["alpha_sweep"]["alpha_0p5"]["a2_ln_L"]["nested_ranges"][-1]["c_grow"],
@@ -2553,6 +2586,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F5",
             "family": "3D Thermal state (massless boson T=1.0)",
+            "plan_status": "pre_registered",
             "empirical_label": f5["primary_empirical_label"],
             "raw_a2_verdict": f5["primary_verdict"],
             "c_grow": f5["submodels"]["3d_boson_m0p0_T1p0"]["a2"]["nested_ranges"][-1]["c_grow"],
@@ -2562,6 +2596,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F6",
             "family": "1D/2D Global quench (1D boson t=2L/v)",
+            "plan_status": "pre_registered",
             "empirical_label": f6["primary_empirical_label"],
             "raw_a2_verdict": f6["primary_verdict"],
             "c_grow": f6["submodels"]["1d_boson_quench_t_2L_over_v"]["a2"]["nested_ranges"][-1]["c_grow"],
@@ -2571,6 +2606,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F7",
             "family": "1D/2D Excited eigenstate (2D checkerboard + thermo random)",
+            "plan_status": "pre_registered_checkerboard_passes; random_excited_requires_exploratory_larger_bath_N2048_or_256sq",
             "empirical_label": f7["primary_empirical_label"],
             "raw_a2_verdict": f7["primary_verdict"],
             "c_grow": f7["submodels"]["2d_checkerboard_N64x64"]["a2"]["nested_ranges"][-1]["c_grow"],
@@ -2580,6 +2616,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "F8",
             "family": "1D Motzkin / Fredkin spin chain (Motzkin s=2)",
+            "plan_status": "pre_registered",
             "empirical_label": f8["primary_empirical_label"],
             "raw_a2_verdict": f8["primary_verdict"],
             "c_grow": f8["submodels"]["1d_motzkin_s2"]["a2"]["nested_ranges"][-1]["c_grow"],
@@ -2589,6 +2626,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "NC1",
             "family": "Negative Control: 3D massless boson cubes",
+            "plan_status": "pre_registered_negative_control",
             "empirical_label": nc["nc1_3d_massless_boson_cubes"]["a2_ln_L"]["empirical_label"],
             "raw_a2_verdict": nc["nc1_3d_massless_boson_cubes"]["a2_ln_L"]["verdict"],
             "c_grow": nc["nc1_3d_massless_boson_cubes"]["a2_ln_L"]["nested_ranges"][-1]["c_grow"],
@@ -2598,6 +2636,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "NC2",
             "family": "Negative Control: 2D gapped boson boxes (m=1.0)",
+            "plan_status": "pre_registered_negative_control",
             "empirical_label": nc["nc2_2d_gapped_boson_m1p0"]["a2_ln_L"]["empirical_label"],
             "raw_a2_verdict": nc["nc2_2d_gapped_boson_m1p0"]["a2_ln_L"]["verdict"],
             "c_grow": nc["nc2_2d_gapped_boson_m1p0"]["a2_ln_L"]["nested_ranges"][-1]["c_grow"],
@@ -2607,6 +2646,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         {
             "id": "NC3",
             "family": "Negative Control: 1D gapped fermion intervals (m=0.5)",
+            "plan_status": "pre_registered_negative_control",
             "empirical_label": nc["nc3_1d_gapped_fermion_m0p5"]["a2_ln_L"]["empirical_label"],
             "raw_a2_verdict": nc["nc3_1d_gapped_fermion_m0p5"]["a2_ln_L"]["verdict"],
             "c_grow": nc["nc3_1d_gapped_fermion_m0p5"]["a2_ln_L"]["nested_ranges"][-1]["c_grow"],
@@ -2620,6 +2660,7 @@ def run_all_area_breakers(*, smoke: bool = False) -> dict[str, Any]:
         "kernel_authority": KERNEL_AUTHORITY,
         "epistemic_label": EPISTEMIC_LABEL,
         "plan_commit": PLAN_COMMIT,
+        "field_glossary": RECEIPT_FIELD_GLOSSARY,
         "assumption_mapping_status": ASSUMPTION_MAPPING_STATUS,
         "a1_reference_disclosure": A1_REFERENCE_DISCLOSURE,
         "mode": "smoke" if smoke else "full_table4",

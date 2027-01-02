@@ -1403,6 +1403,8 @@
           "IsBlockEntropy.{nonneg, strongSubadditive, triangle}"
         ],
         "references": [
+          "arXiv:1003.1292 (Vitagliano, Riera, & Latorre 2010)",
+          "arXiv:1407.3456 (Ramirez, Rodriguez-Laguna, & Sierra 2014)",
           "PhysProof/Physics/Gravity/BoxEntropy.lean",
           "PhysProof/Physics/Gravity/OneSurfaceFactor.lean"
         ],
@@ -2530,6 +2532,7 @@
           "IsBlockEntropy (incl. shift) for disorder-averaged entropy S_bar"
         ],
         "references": [
+          "arXiv:cond-mat/0406737 (Refael & Moore 2004)",
           "PhysProof/Physics/Gravity/BoxEntropy.lean",
           "PhysProof/Physics/Gravity/CellEntropyLimitedFrames.lean",
           "PhysProof/Physics/Gravity/OneSurfaceFactor.lean"
@@ -3640,16 +3643,17 @@
           "ShareFadesAcross"
         ],
         "family_id": 4,
-        "growth_law": "ln L (gapped Kitaev alpha < 1 & gapless hopping); area law (gapped Kitaev alpha >= 1 & gapped bosons)",
+        "growth_law": "ln L (exploratory gapped Kitaev alpha < 1 & gapless hopping); area law (Kitaev alpha >= 1 & pre-registered gapped bosons)",
         "lean_theorem": "PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor",
         "mapping_status": "analytical_structural_pre_run_argument_not_numerical_result",
         "mechanism": "Slowly decaying non-local couplings r^(-alpha) eliminate any finite Lieb-Robinson light cone (breaking spacelike slice invariance IsCellEntropyUpTo.bending) and keep facing-slab mutual information from vanishing at small alpha (breaking ShareFadesAcross). In strictly gapped 1D long-range Kitaev pairing fermions (mu = 3.0), A2 cleanly resolves the sharp area-law transition at alpha_c = 1.0 (breaks for alpha < 1, area law for alpha >= 1) with zero Fermi surface. By contrast, strictly gapped harmonic bosons (m = 0.1) remain area-law across alpha in [1.2, 4.0], while gapless half-filled hopping fermions t(r)=|r|^(-alpha) already break the area law via their Fermi surface.",
-        "pre_registered_basis": "ln L (strictly pre-registered; in-sample gamma tuning forbidden)",
+        "pre_registered_basis": "ln L (fixed basis; Kitaev alpha=0.5, 0.8 are exploratory additions; in-sample gamma tuning forbidden)",
         "preserved_hypotheses": [
           "IsBlockEntropy (incl. shift)",
           "SameInAllDirections (isotropic 2D/3D power-law lattices)"
         ],
         "references": [
+          "arXiv:1405.5440 (Vodola, Lepori, Ercolessi, Gorshkov, & Pupillo 2014)",
           "PhysProof/Physics/Gravity/CellEntropyLimitedFrames.lean",
           "PhysProof/Physics/Gravity/OneSurfaceFactor.lean"
         ],
@@ -15555,6 +15559,11 @@
       }
     }
   },
+  "field_glossary": {
+    "breaks_area_rule": "Raw boolean returned by the frozen evaluator `r8_area_instrument.evaluate_a2_area_break`. Read `breaks_area_rule: true` strictly as finite-size `'growth seen up to size L'` (computed, not proved) and `false` as `'no growth above area seen up to size L'`. Finite-size numerical runs NEVER prove asymptotic area-law violation (e.g., a gapped chain with tiny gap 1e-4 looks like growth on L=8..128 yet obeys the area law asymptotically); only a Lean kernel theorem proves asymptotic breaking.",
+    "hypothesis_mapping": "Pre-registered analytical / structural argument mapping each lattice family to the hypotheses of `PhysProof.Gravity.OneSurfaceFactor.entropy_has_factor` that exclude it; NOT a numerical output of the runs.",
+    "verdict": "Raw string returned by frozen `r8_area_instrument.evaluate_a2_area_break` kept verbatim for auditability; always prefer the paired `empirical_label` field (`growth seen up to size L` / `no growth above area seen up to size L`) in prose and tables."
+  },
   "kernel_authority": 0,
   "max_mpmath_rel_diff": 5.352555396511494e-13,
   "mode": "full_table4",
@@ -17409,6 +17418,7 @@
       ],
       "family": "2D/3D Fermi surface (3D tb mu=0)",
       "id": "F1",
+      "plan_status": "pre_registered",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17423,6 +17433,7 @@
       ],
       "family": "1D/2D Rainbow chain (1D h=0.5, >=70-digit mpmath QL)",
       "id": "F2",
+      "plan_status": "pre_registered_grid_with_mpmath_ql_precision_fix",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17440,6 +17451,7 @@
       "id": "F3",
       "plain_lnL_empirical_label": "no growth above area seen up to size 256",
       "plain_lnL_verdict": "no break seen up to size 256",
+      "plan_status": "exploratory_followup_periodic_ring_chord (pre_registered plain ln L failed at delta=1,2,4)",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17452,6 +17464,7 @@
       ],
       "family": "1D/2D Power-law long-range (Kitaev alpha=0.5 < 1)",
       "id": "F4",
+      "plan_status": "exploratory_addition_kitaev_alpha_0p5_0p8 (pre_registered gapped bosons returned no growth; gapless hopping passed via Fermi surface)",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17463,6 +17476,7 @@
       ],
       "family": "3D Thermal state (massless boson T=1.0)",
       "id": "F5",
+      "plan_status": "pre_registered",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17474,6 +17488,7 @@
       ],
       "family": "1D/2D Global quench (1D boson t=2L/v)",
       "id": "F6",
+      "plan_status": "pre_registered",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17485,6 +17500,7 @@
       ],
       "family": "1D/2D Excited eigenstate (2D checkerboard + thermo random)",
       "id": "F7",
+      "plan_status": "pre_registered_checkerboard_passes; random_excited_requires_exploratory_larger_bath_N2048_or_256sq",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17499,6 +17515,7 @@
       ],
       "family": "1D Motzkin / Fredkin spin chain (Motzkin s=2)",
       "id": "F8",
+      "plan_status": "pre_registered",
       "raw_a2_verdict": "breaks the area rule"
     },
     {
@@ -17508,6 +17525,7 @@
       "failing_hypotheses": [],
       "family": "Negative Control: 3D massless boson cubes",
       "id": "NC1",
+      "plan_status": "pre_registered_negative_control",
       "raw_a2_verdict": "no break seen up to size 16"
     },
     {
@@ -17517,6 +17535,7 @@
       "failing_hypotheses": [],
       "family": "Negative Control: 2D gapped boson boxes (m=1.0)",
       "id": "NC2",
+      "plan_status": "pre_registered_negative_control",
       "raw_a2_verdict": "no break seen up to size 24"
     },
     {
@@ -17526,6 +17545,7 @@
       "failing_hypotheses": [],
       "family": "Negative Control: 1D gapped fermion intervals (m=0.5)",
       "id": "NC3",
+      "plan_status": "pre_registered_negative_control",
       "raw_a2_verdict": "no break seen up to size 128"
     }
   ],

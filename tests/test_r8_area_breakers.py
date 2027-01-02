@@ -56,6 +56,7 @@ def _build_minimal_valid_receipt() -> dict:
         "kernel_authority": 0,
         "epistemic_label": "computed_not_proved",
         "plan_commit": ab.PLAN_COMMIT,
+        "field_glossary": copy.deepcopy(ab.RECEIPT_FIELD_GLOSSARY),
         "assumption_mapping_status": ab.ASSUMPTION_MAPPING_STATUS,
         "a1_reference_disclosure": copy.deepcopy(ab.A1_REFERENCE_DISCLOSURE),
         "mode": "unit_test",
@@ -170,6 +171,12 @@ class TestR8AreaBreakersStdlib(unittest.TestCase):
         with self.assertRaises(ValueError):
             ab.validate_breakers_receipt(bad_pc)
 
+        # Missing field_glossary explaining breaks_area_rule must fail
+        bad_gl = copy.deepcopy(good)
+        del bad_gl["field_glossary"]
+        with self.assertRaises(ValueError):
+            ab.validate_breakers_receipt(bad_gl)
+
         # Negative control false-positive break MUST fail closed
         bad_nc = copy.deepcopy(good)
         bad_nc["negative_controls"]["nc1_3d_massless_boson_cubes"]["a2_ln_L"] = {
@@ -197,6 +204,8 @@ class TestR8AreaBreakersStdlib(unittest.TestCase):
         with open(RAW_RECEIPT_PATH, "r", encoding="utf-8") as fh:
             receipt = json.load(fh)
         ab.validate_breakers_receipt(receipt)
+        self.assertIn("breaks_area_rule", receipt["field_glossary"])
+        self.assertIn("growth seen up to size L", receipt["field_glossary"]["breaks_area_rule"])
         self.assertEqual(receipt["mode"], "full_table4")
         self.assertLess(receipt["max_mpmath_rel_diff"], 1e-10)
         for key, fam in receipt["families"].items():
